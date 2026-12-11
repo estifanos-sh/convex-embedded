@@ -99,8 +99,6 @@
 
   html,
   body {
-    background: var(--background-primary);
-    color: var(--content-primary);
     width: 100%;
     min-width: 0;
     height: 100%;
@@ -194,10 +192,6 @@
 
   .muted {
     color: var(--content-secondary);
-  }
-
-  .hidden {
-    visibility: hidden;
   }
 
   .emoji {
@@ -542,7 +536,7 @@
     margin-top: var(--space-lg);
   }
 
-  .sheet .group {
+  .sheet .inset {
     margin: 0;
   }
 
@@ -686,18 +680,18 @@
     letter-spacing: -0.2px;
   }
 
-  .group {
+  .inset {
     display: block;
     overflow: hidden;
     border-radius: var(--corner-group);
     background: var(--background-secondary);
   }
 
-  .group:empty {
+  .inset:empty {
     display: none;
   }
 
-  .group + .group {
+  .inset + .inset {
     margin-top: var(--space-lg);
   }
 

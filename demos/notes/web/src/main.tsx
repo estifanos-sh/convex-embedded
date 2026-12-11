@@ -1,3 +1,4 @@
+import "./index.css";
 import "./style.css";
 
 import { ConvexProvider } from "convex/react";

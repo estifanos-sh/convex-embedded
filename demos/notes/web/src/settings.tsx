@@ -19,7 +19,7 @@ export function Settings(props: { name: string }): ReactElement {
   return (
     <div className="grouped settings">
       <section>
-        <div className="group">
+        <div className="inset">
           <div className="row profile">
             <Person user={principal(props.name)} name={props.name} size={44} />
             <span className="rowText">
@@ -33,7 +33,7 @@ export function Settings(props: { name: string }): ReactElement {
         </div>
       </section>
       <section>
-        <div className="group">
+        <div className="inset">
           <div className="row">
             <span className="rowName">Sync</span>
             <span className="rowValue">{phrase(sync)}</span>
@@ -51,7 +51,7 @@ export function Settings(props: { name: string }): ReactElement {
         <Devices name={props.name} />
       </Region>
       <section>
-        <div className="group">
+        <div className="inset">
           <button className="row" type="button" onClick={() => router.go({ kind: "trash" })}>
             <span className="rowName">Trash</span>
             <Icon name="disclosure" size={20} className="chevron" />

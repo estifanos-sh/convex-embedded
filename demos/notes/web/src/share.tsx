@@ -134,7 +134,7 @@ function Body(props: { space: Id<"spaces">; me: string; onClose: () => void }): 
       {members.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
-        <ul className="group">
+        <ul className="inset">
           {members.results.map((member) => (
             <Member
               key={member._id}
@@ -189,7 +189,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
       <header className="groupHeader">
         <h2>Invite with a link</h2>
       </header>
-      <div className="group">
+      <div className="inset">
         <div className="row">
           <span className="rowName">Whoever opens the link joins as</span>
           <RoleMenu roles={LINKED} role={role} onChange={setRole} />
@@ -225,7 +225,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
           <header className="groupHeader">
             <h2>Open links</h2>
           </header>
-          <ul className="group">
+          <ul className="inset">
             {open.results.map((each) => (
               <li key={each._id} className="row two">
                 <span className="rowText">
@@ -300,7 +300,7 @@ function Member(props: {
                     <Icon
                       name="check"
                       size={18}
-                      className={each.role === member.role ? undefined : "hidden"}
+                      className={each.role === member.role ? undefined : "invisible"}
                     />
                     <span className="menuText">
                       {each.label}
@@ -349,7 +349,7 @@ function RoleMenu<R extends Role>(props: {
                 <Icon
                   name="check"
                   size={18}
-                  className={each.role === props.role ? undefined : "hidden"}
+                  className={each.role === props.role ? undefined : "invisible"}
                 />
                 <span className="menuText">
                   {each.label}

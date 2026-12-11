@@ -101,7 +101,7 @@ function Group(props: {
           <SpaceName space={props.space} />
         </h2>
       </header>
-      <ul className="group">
+      <ul className="inset">
         {trashed.results.map((page) => (
           <li key={page._id} className="row">
             <button

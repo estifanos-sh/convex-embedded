@@ -251,7 +251,7 @@ function NotAdded(): ReactElement {
       <header className="groupHeader">
         <h2>Devices</h2>
       </header>
-      <div className="group">
+      <div className="inset">
         <div className="row">
           <Icon name="sealed" size={20} className="rowIcon" />
           <span className="rowName">This browser can't open sealed pages yet</span>
@@ -303,7 +303,7 @@ export function Devices(props: { name: string }): ReactElement {
       {listed === undefined ? (
         <Loading />
       ) : (
-        <ul className="group">
+        <ul className="inset">
           {ordered(listed).map((device) => (
             <li key={device.device} className="row device">
               <DeviceMark device={device.device} size={32} />
@@ -330,7 +330,7 @@ export function Devices(props: { name: string }): ReactElement {
         </ul>
       )}
       {failure === null ? null : <Banner failure={failure} />}
-      <div className="group">
+      <div className="inset">
         <button className="row" type="button" onClick={() => setAdding(true)}>
           <span className="rowName">Add a device</span>
           <Icon name="disclosure" size={20} className="chevron" />
@@ -475,7 +475,7 @@ function Approve(props: {
       <Dialog.Description className="sheetLede">
         Check that this mark matches the one on its screen.
       </Dialog.Description>
-      <div className="group">
+      <div className="inset">
         {count === null ? null : (
           <div className="row two">
             <span className="rowText">

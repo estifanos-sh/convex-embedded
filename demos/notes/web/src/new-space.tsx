@@ -68,7 +68,7 @@ export function NewSpace(props: {
               value={name}
               onChange={(event) => setName(event.currentTarget.value)}
             />
-            <div className="group choices" role="radiogroup" aria-label="Kind of space">
+            <div className="inset choices" role="radiogroup" aria-label="Kind of space">
               <button
                 type="button"
                 role="radio"

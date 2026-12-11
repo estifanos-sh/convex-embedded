@@ -86,7 +86,8 @@
     {
       "file": "**/_embedded/contract.ts",
       "exports": ["schema", "modules", "localModules", "moduleGraphHash", "schemaHash"]
-    }
+    },
+    { "file": "demos/notes/web/src/components/ui/*.tsx", "exports": ["*"] }
   ],
   "ignoreDependencies": [
     "binaryen",

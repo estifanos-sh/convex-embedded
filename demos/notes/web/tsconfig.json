@@ -21,6 +21,7 @@
 
     /* Path aliases — point at the workspace-root folders shared by all demos. */
     "paths": {
+      "@/*": ["./src/*"],
       "~convex/*": ["../convex/*"],
       "~local/*": ["../local/*"]
     }

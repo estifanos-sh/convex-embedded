@@ -1,7 +1,17 @@
 import { useConvexConnectionState } from "convex/react";
+import {
+  CloudCheck,
+  CloudOff,
+  RadioTower,
+  RefreshCw,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react";
 import { useSyncExternalStore, type ReactElement } from "react";
 
-import { Icon } from "./icon";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
 import { paused, peers, router } from "./lib/client";
 import { useFailure } from "./lib/failure";
 import { useProtocol } from "./lib/protocol";
@@ -51,39 +61,47 @@ export function useSync(): Sync {
 
 /**
  * Sync as a quiet glyph that opens Settings, and a word or two beside it once all is not well
- * (offline, sending, linked to a device); only a stop reads in the error colour.
+ * (offline, sending, linked to a device); only a stop reads in the destructive colour.
  */
 export function Badge(): ReactElement {
   const sync = useSync();
+  const said = phrase(sync);
+  const quiet = sync.link === "synced" && sync.links === 0;
+  const Glyph = glyph(sync);
   return (
-    <button
-      className="badge"
-      type="button"
-      data-link={sync.link}
-      data-quiet={sync.link === "synced" && sync.links === 0 ? "" : undefined}
-      aria-label={phrase(sync)}
-      title={phrase(sync)}
-      onClick={() => router.go({ kind: "settings" })}
-    >
-      <Icon name={glyph(sync)} size={18} />
-      <span className="badgeText">{phrase(sync)}</span>
-    </button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant={sync.link === "stopped" ? "destructive" : "ghost"}
+            size={quiet ? "icon-sm" : "sm"}
+            className={quiet ? "text-muted-foreground" : undefined}
+            aria-label={said}
+            onClick={() => router.go({ kind: "settings" })}
+          />
+        }
+      >
+        <Glyph data-icon={quiet ? undefined : "inline-start"} />
+        {quiet ? null : said}
+      </TooltipTrigger>
+      <TooltipContent>{said}</TooltipContent>
+    </Tooltip>
   );
 }
 
-function glyph(sync: Sync): "nearby" | "synced" | "unsettled" | "offline" | "refused" {
-  if (sync.links > 0) return "nearby";
+function glyph(sync: Sync): LucideIcon {
+  if (sync.links > 0) return RadioTower;
   switch (sync.link) {
     case "synced":
-      return "synced";
+      return CloudCheck;
     case "unsettled":
     case "dialed":
-      return "unsettled";
+      return RefreshCw;
     case "offline":
     case "outdated":
-      return "offline";
+      return CloudOff;
     case "stopped":
-      return "refused";
+      return TriangleAlert;
   }
 }
 

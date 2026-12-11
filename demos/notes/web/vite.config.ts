@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import { redact } from "@tanstack/redact/vite";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -144,6 +145,7 @@ export default defineConfig(async ({ mode }) => {
       alias: [
         { find: "~convex", replacement: convexDir },
         { find: "~local", replacement: localDir },
+        { find: /^@\//, replacement: `${fileURLToPath(new URL("./src/", import.meta.url))}` },
       ],
     },
     server: {
@@ -156,6 +158,7 @@ export default defineConfig(async ({ mode }) => {
     plugins: [
       watchEmbeddedWorkspaceBuild(),
       react(),
+      tailwindcss(),
       // Each feature is one the app or a dependency uses: context (convex/react, Base UI),
       // portal (Base UI's popups), memo and forwardRef (the app's components), classComponents
       // (DemoErrorBoundary).

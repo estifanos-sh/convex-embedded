@@ -1,8 +1,18 @@
 import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 import { ConvexError } from "convex/values";
+import { ShieldCheck, TriangleAlert } from "lucide-react";
 import { Component, type ReactElement, type ReactNode } from "react";
 
-import { Icon } from "./icon";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Empty as Blank,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 
 /** What a failure shows: its typed code where it carries one, and its message. */
 export type Failure = { readonly code: string | undefined; readonly message: string };
@@ -61,19 +71,21 @@ export function unheld(failure: Failure): boolean {
 /** A region's empty answer: one line, one line of help, one action at most. */
 export function Empty(props: { title: string; body?: string; children?: ReactNode }): ReactElement {
   return (
-    <div className="empty">
-      <p className="emptyTitle">{props.title}</p>
-      {props.body === undefined ? null : <p className="emptyBody">{props.body}</p>}
-      {props.children}
-    </div>
+    <Blank>
+      <EmptyHeader>
+        <EmptyTitle>{props.title}</EmptyTitle>
+        {props.body === undefined ? null : <EmptyDescription>{props.body}</EmptyDescription>}
+      </EmptyHeader>
+      {props.children === undefined ? null : <EmptyContent>{props.children}</EmptyContent>}
+    </Blank>
   );
 }
 
 /** A region whose answer has not landed: one small indicator, from the first frame. */
 export function Loading(props: { label?: string }): ReactElement {
   return (
-    <div className="loading" role="status" aria-label={props.label ?? "Loading"}>
-      <span className="spinner" />
+    <div className="flex justify-center p-6 text-muted-foreground" role="status">
+      <Spinner aria-label={props.label ?? "Loading"} />
     </div>
   );
 }
@@ -84,34 +96,37 @@ export function Banner(props: {
   action?: { label: string; run: () => void };
 }): ReactElement {
   return (
-    <div className="banner" role="alert">
-      <span className="bannerText">{props.failure.message}</span>
+    <Alert variant="destructive" className="my-3">
+      <TriangleAlert />
+      <AlertDescription>{props.failure.message}</AlertDescription>
       {props.action === undefined ? null : (
-        <button className="button quiet" type="button" onClick={props.action.run}>
-          {props.action.label}
-        </button>
+        <AlertAction>
+          <Button variant="outline" size="sm" onClick={props.action.run}>
+            {props.action.label}
+          </Button>
+        </AlertAction>
       )}
-    </div>
+    </Alert>
   );
 }
 
 /**
- * A sealed value this device cannot read yet: an inset row, never fake text (sealed.yaml,
- * Delivered). A forged one is the same row in the refused color.
+ * A sealed value this device cannot read yet: one line, never fake text (sealed.yaml,
+ * Delivered). A forged one is the same line in the refused colour.
  */
 export function SealedRow(props: { failure: Failure; locked: boolean }): ReactElement {
   const forged = props.failure.code === "EMBEDDED_SEALED";
   return (
-    <div className="sealedRow" data-forged={forged ? "" : undefined}>
-      <Icon name={forged ? "refused" : "sealed"} size={18} />
-      <span>
+    <Alert variant={forged ? "destructive" : "default"}>
+      {forged ? <TriangleAlert /> : <ShieldCheck />}
+      <AlertDescription>
         {forged
           ? "This was changed by someone outside the space, so it isn't shown."
           : props.locked
             ? "Sealed. Add this browser from a device that has your notes to read it."
             : "Sealed. It opens here once its key arrives."}
-      </span>
-    </div>
+      </AlertDescription>
+    </Alert>
   );
 }
 

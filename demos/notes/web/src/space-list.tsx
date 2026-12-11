@@ -1,14 +1,18 @@
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { Plus, ShieldCheck, Users } from "lucide-react";
 import { useEffect, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { title, type Page } from "../../lib/workspace";
-import { Icon } from "./icon";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
 import { router } from "./lib/client";
+import { Line } from "./line";
 import { useShell } from "./shell";
-import { brief, Loading, Region, when } from "./ui";
+import { Loading, Region } from "./ui";
 
 /** How many of a space's pages one page of `pages:list` loads. */
 const PAGE = 64;
@@ -32,7 +36,7 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
   const create = useMutation(api.pages.create);
   if (answer === undefined)
     return (
-      <aside className="listPane" aria-label="Pages">
+      <aside className="w-75 shrink-0 border-r max-[1099px]:hidden" aria-label="Pages">
         <Loading />
       </aside>
     );
@@ -57,48 +61,54 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
     }).then((page) => router.go({ kind: "page", id: page }), shell.report);
   };
   const now = Date.now();
+  const Glyph = sealed ? ShieldCheck : Users;
   return (
-    <aside className="listPane" aria-label="Pages">
-      <header className="listHead">
-        <button
-          className="listSpace"
-          type="button"
+    <aside
+      className="flex h-full w-75 shrink-0 flex-col border-r max-[1099px]:hidden"
+      aria-label="Pages"
+    >
+      <header className="flex h-12 shrink-0 items-center gap-1 px-2">
+        <Button
+          variant="ghost"
+          className="h-10 min-w-0 flex-1 justify-start gap-2 px-2 aria-[current=page]:bg-muted"
           disabled={home === undefined}
           aria-current={home === props.open ? "page" : undefined}
           onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
         >
-          <Icon name={sealed ? "sealed" : "shared"} size={18} className="rowGlyph" />
-          <span className="listSpaceText">
-            <span className="listSpaceName">
+          <Glyph className="text-muted-foreground" />
+          <span className="grid min-w-0 text-left">
+            <span className="truncate text-[13px] font-semibold">
               {home === undefined ? null : <HomeTitle id={home} />}
             </span>
-            <span className="listSpaceDetail">{detail}</span>
+            <span className="truncate text-xs font-normal text-muted-foreground">{detail}</span>
           </span>
-        </button>
+        </Button>
         {editable ? (
-          <button
-            className="iconButton small"
-            type="button"
-            aria-label="New page"
-            title="New page"
-            onClick={add}
-          >
-            <Icon name="new" size={18} />
-          </button>
+          <Tooltip>
+            <TooltipTrigger
+              render={<Button variant="ghost" size="icon-sm" aria-label="New page" />}
+              onClick={add}
+            >
+              <Plus />
+            </TooltipTrigger>
+            <TooltipContent>New page</TooltipContent>
+          </Tooltip>
         ) : null}
       </header>
-      <div className="listScroll">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-6">
         {status === "LoadingFirstPage" ? (
           <Loading />
         ) : rows.length === 0 ? (
-          <p className="listEmpty">
+          <p className="px-2 py-2 text-xs text-muted-foreground">
             {editable
               ? "No pages yet. New page starts one, and everyone in the space sees it."
               : "No pages yet."}
           </p>
         ) : (
           rows.map((page) => (
-            <PageLine key={page._id} page={page} open={page._id === props.open} now={now} />
+            <Region key={page._id} fallback={() => null}>
+              <PageLine page={page} open={page._id === props.open} now={now} />
+            </Region>
           ))
         )}
       </div>
@@ -112,47 +122,28 @@ function HomeTitle(props: { id: Id<"pages"> }): ReactElement | null {
   return <>{answer === null ? "Untitled space" : title(answer.page) || "Untitled space"}</>;
 }
 
-/** One page in the list: its name, who edited it last ("Edited by Ada"), and when, on the right. */
+/** One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right. */
 function PageLine(props: { page: Page; open: boolean; now: number }): ReactElement {
   const { page } = props;
+  const last = useQuery(api.pages.edited, { id: page._id });
   return (
-    <button
-      className="line"
-      type="button"
-      aria-current={props.open ? "page" : undefined}
-      onClick={() => router.go({ kind: "page", id: page._id })}
-    >
-      <span className="lineTitle">
-        {page.icon === undefined ? null : (
-          <span className="emoji" aria-hidden="true">
-            {page.icon}
-          </span>
-        )}
-        {title(page) || "Untitled"}
-      </span>
-      <Region fallback={() => null}>
-        <Edited id={page._id} at={page.updatedAt} now={props.now} />
-      </Region>
-    </button>
-  );
-}
-
-/** Who wrote the page last and when, as `pages:edited` answers; the row's own write until it does. */
-function Edited(props: { id: Id<"pages">; at: number; now: number }): ReactElement {
-  const last = useQuery(api.pages.edited, { id: props.id });
-  const at = last?.at ?? props.at;
-  return (
-    <>
-      <span className="lineSub">
-        {last === undefined || last === null
+    <Line
+      title={
+        <>
+          {page.icon === undefined ? null : <span className="mr-1.5">{page.icon}</span>}
+          {title(page) || "Untitled"}
+        </>
+      }
+      sub={
+        last === undefined || last === null
           ? "Edited"
           : last.by === null
             ? "Edited by you"
-            : `Edited by ${last.by}`}
-      </span>
-      <time className="lineTime" dateTime={new Date(at).toISOString()} title={when(at)}>
-        {brief(at, props.now)}
-      </time>
-    </>
+            : `Edited by ${last.by}`
+      }
+      at={{ at: last?.at ?? page.updatedAt, now: props.now }}
+      current={props.open}
+      onOpen={() => router.go({ kind: "page", id: page._id })}
+    />
   );
 }

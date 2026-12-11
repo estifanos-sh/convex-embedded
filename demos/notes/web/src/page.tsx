@@ -1,8 +1,20 @@
 import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
-import { Menu } from "@base-ui/react/menu";
-import { Popover } from "@base-ui/react/popover";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
+  History,
+  Lock,
+  MessageSquare,
+  MoreHorizontal,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  TriangleAlert,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -11,12 +23,40 @@ import {
   useState,
   useSyncExternalStore,
   type ReactElement,
+  type ReactNode,
 } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 import { pinned, toggle } from "~local/pins";
 import { list as recentList, visit } from "~local/recent";
+
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Badge as ShadBadge } from "@/components/ui/badge";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
+import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 import { ancestors, title as named, type Page, type Space } from "../../lib/workspace";
 import type { Title } from "../../lib/title";
@@ -25,29 +65,18 @@ import { Comments } from "./comments";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
 // parent in the same flush as its own update drops that update.
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
-import { History, reason } from "./history";
-import { Icon } from "./icon";
+import { History as HistoryPanel, reason } from "./history";
 import { AddNotice, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { held, router, session, titles } from "./lib/client";
+import { Line } from "./line";
 import { FirstSpace } from "./new-space";
 import { SpaceList } from "./space-list";
 import { SpaceName } from "./space-name";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import {
-  ago,
-  Banner,
-  brief,
-  Empty,
-  Loading,
-  Region,
-  SealedRow,
-  unheld,
-  when,
-  type Failure,
-} from "./ui";
+import { ago, Banner, Empty, Loading, Region, SealedRow, unheld, when, type Failure } from "./ui";
 
 const ICONS = [
   "📄",
@@ -68,6 +97,12 @@ const ICONS = [
   "🎨",
 ];
 
+/** The page's surface beside the list: its bar over its scrolling column. */
+const canvas = "relative flex h-full min-w-0 flex-1 flex-col";
+
+/** The page's column: its title, its line and its text, at a reading measure. */
+const column = "mx-auto w-full max-w-3xl px-12 pt-6 pb-[40vh] max-md:px-5 max-md:pt-3";
+
 /** The open page, or what stands in its place: loading, gone, or locked. */
 export function PageView(props: { id: Id<"pages"> }): ReactElement {
   const lock = useLock();
@@ -76,16 +111,16 @@ export function PageView(props: { id: Id<"pages"> }): ReactElement {
       key={props.id}
       fallback={(failure, retry) =>
         unheld(failure) && lock.kind === "locked" ? (
-          <div className="canvas">
+          <div className={canvas}>
             <TopBar crumbs={[]} />
-            <div className="column">
+            <div className={column}>
               <AddNotice text="This page is sealed. It opens here once a device that has your notes adds this browser." />
             </div>
           </div>
         ) : (
-          <div className="canvas">
+          <div className={canvas}>
             <TopBar crumbs={[]} />
-            <div className="column">
+            <div className={column}>
               {unheld(failure) ? (
                 <SealedRow failure={failure} locked={false} />
               ) : (
@@ -105,22 +140,22 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   const answer = useQuery(api.pages.get, { id: props.id });
   if (answer === undefined)
     return (
-      <div className="canvas">
+      <div className={canvas}>
         <TopBar crumbs={[]} />
         <Loading />
       </div>
     );
   if (answer === null)
     return (
-      <div className="canvas">
+      <div className={canvas}>
         <TopBar crumbs={[]} />
         <Empty
           title="This page isn't here"
           body="It was deleted, or you're no longer a member of its space."
         >
-          <button className="button" type="button" onClick={() => router.go({ kind: "home" })}>
+          <Button variant="outline" onClick={() => router.go({ kind: "home" })}>
             Go to Home
-          </button>
+          </Button>
         </Empty>
       </div>
     );
@@ -171,30 +206,33 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
   const trashed = page.trashedAt !== undefined;
   const restore = useMutation(api.pages.restore);
   return (
-    <div className="pageArea">
+    <div className="flex h-full min-h-0">
       {shell.compact ? null : (
         <Region fallback={() => null}>
           <SpaceList space={page.space} open={page._id} />
         </Region>
       )}
-      <div className="canvas" data-surface="page">
+      <div className={canvas}>
         <TopBar crumbs={crumbs}>
           <PageActions page={page} meta={meta} space={page.space} sealed={sealed} />
         </TopBar>
-        <div className="canvasScroll">
-          {trashed ? (
-            <div className="notice" role="status">
-              <span className="noticeText">This page is in Trash.</span>
-              <button
-                className="button small"
-                type="button"
-                onClick={() => restore({ id }).catch(shell.report)}
-              >
-                Restore
-              </button>
-            </div>
-          ) : null}
-          <article className="column page">
+        <div className="min-h-0 flex-1 overflow-auto">
+          <article className={cn(column, "group/page")}>
+            {trashed ? (
+              <Alert className="mb-4">
+                <Trash2 />
+                <AlertDescription>This page is in Trash.</AlertDescription>
+                <AlertAction>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => restore({ id }).catch(shell.report)}
+                  >
+                    Restore
+                  </Button>
+                </AlertAction>
+              </Alert>
+            ) : null}
             <PageIcon page={page} />
             {space === undefined ? null : (
               <TitleField
@@ -232,7 +270,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
           </article>
         </div>
         {shell.inspector === "history" ? (
-          <History
+          <HistoryPanel
             page={id}
             now={now}
             selected={viewing}
@@ -327,7 +365,7 @@ function useCrumbs(
   };
 }
 
-/** The bar over the canvas: the sidebar's toggle when it is hidden, the way back up, the actions. */
+/** The bar over the canvas: the sidebar's toggle, the way back up or the screen's name, the actions. */
 function TopBar(props: {
   crumbs: { space: { sealed: boolean } | null; pages: Crumb[] } | readonly [];
   /** The screen's name, where no page is open. */
@@ -337,30 +375,40 @@ function TopBar(props: {
   const shell = useShell();
   const above = "pages" in props.crumbs ? props.crumbs.pages.slice(0, -1) : [];
   return (
-    <header className="topBar">
-      {shell.sidebar && !shell.compact ? null : (
-        <button
-          className="iconButton"
-          type="button"
-          aria-label="Show sidebar"
-          title="Show sidebar (⌘\)"
-          onClick={shell.toggleSidebar}
-        >
-          <Icon name="sidebar" size={20} />
-        </button>
-      )}
-      {props.title === undefined ? null : <h1 className="topTitle">{props.title}</h1>}
-      <nav className="crumbs" aria-label="Breadcrumb">
-        {above.map((crumb, at) => (
-          <span key={crumb.id} className="crumb">
-            {at === 0 ? null : <Icon name="disclosure" size={16} className="crumbSeparator" />}
-            <button type="button" onClick={() => router.go({ kind: "page", id: crumb.id })}>
-              {crumb.title === "" ? <CrumbTitle id={crumb.id} /> : crumb.title}
-            </button>
-          </span>
-        ))}
-      </nav>
-      <div className="topActions">
+    <header className="flex h-12 shrink-0 items-center gap-2 px-3">
+      <Tooltip>
+        <TooltipTrigger render={<SidebarTrigger />} />
+        <TooltipContent>
+          {shell.sidebar ? "Hide sidebar" : "Show sidebar"} <Kbd>⌘\</Kbd>
+        </TooltipContent>
+      </Tooltip>
+      <Separator orientation="vertical" className="my-auto data-vertical:h-4" />
+      <Breadcrumb className="min-w-0 flex-1">
+        <BreadcrumbList className="flex-nowrap">
+          {props.title === undefined ? null : (
+            <BreadcrumbItem>
+              <BreadcrumbPage>
+                <h1 className="text-[13px] font-medium">{props.title}</h1>
+              </BreadcrumbPage>
+            </BreadcrumbItem>
+          )}
+          {above.map((crumb, at) => (
+            <Fragment key={crumb.id}>
+              {at === 0 ? null : <BreadcrumbSeparator />}
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbLink
+                  className="truncate"
+                  render={<button type="button" />}
+                  onClick={() => router.go({ kind: "page", id: crumb.id })}
+                >
+                  {crumb.title === "" ? <CrumbTitle id={crumb.id} /> : crumb.title}
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+            </Fragment>
+          ))}
+        </BreadcrumbList>
+      </Breadcrumb>
+      <div className="flex shrink-0 items-center gap-1">
         {shell.compact ? <Badge /> : null}
         {props.children}
       </div>
@@ -397,63 +445,60 @@ function PageActions(props: {
   const lock = useMutation(api.pages.lock);
   const trash = useMutation(api.pages.trash);
   const locked = meta?.locked === true;
+  const panel = (inspector: "comments" | "history", label: string, Glyph: LucideIcon) => (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={label}
+            aria-pressed={shell.inspector === inspector}
+            className="aria-pressed:bg-muted"
+            onClick={() => shell.inspect(shell.inspector === inspector ? null : inspector)}
+          />
+        }
+      >
+        <Glyph />
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
   return (
     <>
-      <button className="button quiet" type="button" onClick={() => shell.share(props.space)}>
+      <Button variant="ghost" size="sm" onClick={() => shell.share(props.space)}>
         Share
-      </button>
-      <button
-        className="iconButton"
-        type="button"
-        aria-label="Comments"
-        title="Comments"
-        aria-pressed={shell.inspector === "comments"}
-        onClick={() => shell.inspect(shell.inspector === "comments" ? null : "comments")}
-      >
-        <Icon name="comment" size={20} />
-      </button>
-      <button
-        className="iconButton"
-        type="button"
-        aria-label="History"
-        title="History"
-        aria-pressed={shell.inspector === "history"}
-        onClick={() => shell.inspect(shell.inspector === "history" ? null : "history")}
-      >
-        <Icon name="history" size={20} />
-      </button>
-      <Menu.Root>
-        <Menu.Trigger className="iconButton" aria-label="More">
-          <Icon name="more" size={20} />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
-            <Menu.Popup className="popup menu">
-              <Menu.Item
-                className="menuItem"
-                onClick={() => pin({ page: page._id }).catch(shell.report)}
-              >
-                {favorite ? "Remove from favorites" : "Add to favorites"}
-              </Menu.Item>
-              <Menu.Item
-                className="menuItem"
-                onClick={() => lock({ id: page._id, locked: !locked }).catch(shell.report)}
-              >
-                {locked ? "Unlock page" : "Lock page"}
-              </Menu.Item>
-              <Menu.Separator className="menuSeparator" />
-              <Menu.Item
-                className="menuItem danger"
-                onClick={() =>
-                  trash({ id: page._id }).then(() => router.go({ kind: "home" }), shell.report)
-                }
-              >
-                Move to Trash
-              </Menu.Item>
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+      </Button>
+      {panel("comments", "Comments", MessageSquare)}
+      {panel("history", "History", History)}
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="More" />}>
+          <MoreHorizontal />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuGroup>
+            <DropdownMenuItem onClick={() => pin({ page: page._id }).catch(shell.report)}>
+              {favorite ? "Remove from favorites" : "Add to favorites"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => lock({ id: page._id, locked: !locked }).catch(shell.report)}
+            >
+              {locked ? "Unlock page" : "Lock page"}
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={() =>
+                trash({ id: page._id }).then(() => router.go({ kind: "home" }), shell.report)
+              }
+            >
+              Move to Trash
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>
   );
 }
@@ -462,34 +507,56 @@ function PageActions(props: {
 function PageIcon(props: { page: Page }): ReactElement {
   const shell = useShell();
   const update = useMutation(api.pages.update);
+  const [open, setOpen] = useState(false);
   const set = (icon: string | null): void => {
+    setOpen(false);
     update({ id: props.page._id, icon }).catch(shell.report);
   };
+  const empty = props.page.icon === undefined;
   return (
-    <Popover.Root>
-      <Popover.Trigger
-        className="pageIcon"
-        data-empty={props.page.icon === undefined ? "" : undefined}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            size={empty ? "xs" : "icon-lg"}
+            className={cn(
+              "-ml-2 mb-1",
+              empty
+                ? "text-muted-foreground opacity-0 group-hover/page:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+                : "text-3xl",
+            )}
+          />
+        }
       >
         {props.page.icon ?? "Add icon"}
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner className="positioner" side="bottom" align="start" sideOffset={6}>
-          <Popover.Popup className="popup iconPicker">
-            {ICONS.map((icon) => (
-              <Popover.Close key={icon} className="iconChoice" onClick={() => set(icon)}>
-                {icon}
-              </Popover.Close>
-            ))}
-            {props.page.icon === undefined ? null : (
-              <Popover.Close className="button quiet small iconRemove" onClick={() => set(null)}>
-                Remove
-              </Popover.Close>
-            )}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-auto">
+        <div className="grid grid-cols-8 gap-0.5">
+          {ICONS.map((icon) => (
+            <Button
+              key={icon}
+              variant="ghost"
+              size="icon"
+              className="text-lg"
+              onClick={() => set(icon)}
+            >
+              {icon}
+            </Button>
+          ))}
+        </div>
+        {empty ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="justify-self-start"
+            onClick={() => set(null)}
+          >
+            Remove
+          </Button>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -508,7 +575,7 @@ const TitleField = memo(function TitleField(props: {
   const draft = useSyncExternalStore(subscribe, () => title.draft);
   return (
     <textarea
-      className="pageTitle"
+      className="field-sizing-content block w-full resize-none overflow-hidden bg-transparent text-2xl/8 font-semibold tracking-tight placeholder:text-muted-foreground focus-visible:outline-none"
       aria-label="Page title"
       placeholder="Untitled"
       rows={1}
@@ -553,46 +620,50 @@ function Properties(props: {
   const tags = [...(props.meta?.tags ?? [])].sort();
   const id = props.page._id;
   const last = useQuery(api.pages.edited, { id });
+  const Glyph = props.sealed ? ShieldCheck : Users;
   return (
-    <div className="properties">
-      <span className="property">
-        <Icon name={props.sealed ? "sealed" : "shared"} size={16} />
+    <div className="mt-1.5 mb-6 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+      <span className="inline-flex items-center gap-1">
+        <Glyph className="size-3.5" />
         {props.sealed ? "Sealed" : "Shared"}
       </span>
-      {props.editable ? null : <span className="property">View only</span>}
+      {props.editable ? null : <span>View only</span>}
       {props.meta?.locked === true ? (
-        <span className="property">
-          <Icon name="locked" size={16} />
+        <span className="inline-flex items-center gap-1">
+          <Lock className="size-3.5" />
           Locked
         </span>
       ) : null}
       {last === undefined || last === null ? null : (
-        <time className="edited" title={when(last.at)}>
+        <time title={when(last.at)}>
           Edited {ago(last.at, props.now)}
           {last.by === null ? null : ` by ${last.by}`}
         </time>
       )}
       {tags.map((name) => (
-        <span key={name} className="tag">
+        <ShadBadge key={name} variant="secondary" className="pr-0.5">
           {name}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="size-4"
             aria-label={`Remove tag ${name}`}
             onClick={() => tag({ id, tag: name, present: false }).catch(shell.report)}
           >
-            <Icon name="close" size={16} />
-          </button>
-        </span>
+            <X />
+          </Button>
+        </ShadBadge>
       ))}
       {draft === null ? (
-        <button
-          className="addTag"
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
+          className="-ml-2 text-muted-foreground"
           disabled={props.meta === null}
           onClick={() => setDraft("")}
         >
           Add tag
-        </button>
+        </Button>
       ) : (
         <form
           onSubmit={(event) => {
@@ -602,8 +673,8 @@ function Properties(props: {
             if (name !== "") tag({ id, tag: name, present: true }).catch(shell.report);
           }}
         >
-          <input
-            className="tagInput"
+          <Input
+            className="h-6 w-36 text-xs"
             aria-label="New tag"
             placeholder="Tag"
             autoFocus
@@ -628,7 +699,7 @@ function Properties(props: {
 export function Home(): ReactElement {
   const lock = useLock();
   return (
-    <div className="home">
+    <div className="flex max-w-3xl flex-col gap-5 px-3 pt-2 pb-24">
       {lock.kind === "locked" ? (
         <AddNotice text="Sealed spaces open once a device that has your notes adds this browser." />
       ) : null}
@@ -636,6 +707,23 @@ export function Home(): ReactElement {
         <Start />
       </Region>
     </div>
+  );
+}
+
+/** A labelled run of lines on Home. */
+function Section(props: {
+  label: string;
+  action?: ReactElement;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <section className="flex flex-col">
+      <h2 className="flex h-7 items-center justify-between px-2 text-xs font-medium text-muted-foreground">
+        {props.label}
+        {props.action}
+      </h2>
+      {props.children}
+    </section>
   );
 }
 
@@ -663,7 +751,7 @@ function Start(): ReactElement {
   );
   return (
     <>
-      <div className="lines needs">
+      <div className="flex flex-col empty:hidden">
         {recent.results.map(({ page }) => (
           <Region key={page._id} fallback={() => null}>
             <Refused page={page._id} />
@@ -671,65 +759,64 @@ function Start(): ReactElement {
         ))}
       </div>
       {opened.length === 0 ? null : (
-        <section>
-          <h2 className="sectionLabel">Recent</h2>
-          <div className="lines">
-            {opened.map(({ page }) => {
-              const space = spaces.get(page.space);
-              return (
-                <button
-                  key={page._id}
-                  className="line"
-                  type="button"
-                  onClick={() => router.go({ kind: "page", id: page._id })}
-                >
-                  <span className="lineTitle">
-                    <Region fallback={() => <>Sealed page</>}>
-                      <Named id={page._id} />
+        <Section label="Recent">
+          {opened.map(({ page }) => {
+            const space = spaces.get(page.space);
+            return (
+              <Line
+                key={page._id}
+                title={
+                  <Region fallback={() => <>Sealed page</>}>
+                    <Named id={page._id} />
+                  </Region>
+                }
+                sub={
+                  space === undefined ? undefined : (
+                    <Region fallback={() => <>Sealed space</>}>
+                      <SpaceName space={space} />
                     </Region>
-                  </span>
-                  <span className="lineSub">
-                    {space === undefined ? null : (
-                      <Region fallback={() => <>Sealed space</>}>
-                        <SpaceName space={space} />
-                      </Region>
-                    )}
-                  </span>
-                  <time className="lineTime" title={when(page.updatedAt)}>
-                    {brief(page.updatedAt, now)}
-                  </time>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+                  )
+                }
+                at={{ at: page.updatedAt, now }}
+                onOpen={() => router.go({ kind: "page", id: page._id })}
+              />
+            );
+          })}
+        </Section>
       )}
-      <section>
-        <h2 className="sectionLabel sectionLabelRow">
-          Spaces
-          <button
-            className="iconButton small"
-            type="button"
-            aria-label="New space"
-            title="New space"
-            onClick={shell.newSpace}
-          >
-            <Icon name="new" size={16} />
-          </button>
-        </h2>
-        <div className="lines">
-          {results.map((space) => (
-            <Region
-              key={space.space._id}
-              fallback={(failure) =>
-                unheld(failure) ? <LockedSpaceLine /> : <Banner failure={failure} />
-              }
+      <Section
+        label="Spaces"
+        action={
+          <Tooltip>
+            <TooltipTrigger
+              render={<Button variant="ghost" size="icon-xs" aria-label="New space" />}
+              onClick={shell.newSpace}
             >
-              <SpaceLine space={space} />
-            </Region>
-          ))}
-        </div>
-      </section>
+              <Plus />
+            </TooltipTrigger>
+            <TooltipContent>New space</TooltipContent>
+          </Tooltip>
+        }
+      >
+        {results.map((space) => (
+          <Region
+            key={space.space._id}
+            fallback={(failure) =>
+              unheld(failure) ? (
+                <Line
+                  glyph={ShieldCheck}
+                  title="Sealed space"
+                  sub="Opens once this browser is added"
+                />
+              ) : (
+                <Banner failure={failure} />
+              )
+            }
+          >
+            <SpaceLine space={space} />
+          </Region>
+        ))}
+      </Section>
     </>
   );
 }
@@ -752,29 +839,12 @@ function SpaceLine(props: { space: Space }): ReactElement {
       : []),
   ].join(" · ");
   return (
-    <button
-      className="line"
-      type="button"
-      disabled={home === undefined}
-      onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
-    >
-      <Icon name={sealed ? "sealed" : "shared"} size={18} className="lineGlyph" />
-      <span className="lineTitle">
-        <SpaceName space={props.space} />
-      </span>
-      <span className="lineSub">{detail}</span>
-    </button>
-  );
-}
-
-/** A sealed space this browser cannot open yet: its name is sealed with its pages. */
-function LockedSpaceLine(): ReactElement {
-  return (
-    <div className="line">
-      <Icon name="sealed" size={18} className="lineGlyph" />
-      <span className="lineTitle">Sealed space</span>
-      <span className="lineSub">Opens once this browser is added</span>
-    </div>
+    <Line
+      glyph={sealed ? ShieldCheck : Users}
+      title={<SpaceName space={props.space} />}
+      sub={detail}
+      {...(home === undefined ? {} : { onOpen: () => router.go({ kind: "page", id: home }) })}
+    />
   );
 }
 
@@ -794,22 +864,16 @@ function Refused(props: { page: Id<"pages"> }): ReactElement | null {
   );
   if (refused === undefined || answer === undefined || answer === null) return null;
   return (
-    <button
-      className="line"
-      type="button"
-      onClick={() => {
+    <Line
+      glyph={TriangleAlert}
+      tone="refused"
+      title={`Your edit to ${named(answer.page) || "Untitled"} wasn't saved`}
+      sub={`Not saved because ${reason(refused)}. It's kept in the page's history.`}
+      onOpen={() => {
         router.go({ kind: "page", id: props.page });
         shell.inspect("history");
       }}
-    >
-      <Icon name="refused" size={18} className="lineGlyph refused" />
-      <span className="lineTitle">
-        Your edit to {named(answer.page) || "Untitled"} wasn't saved
-      </span>
-      <span className="lineSub">
-        Not saved because {reason(refused)}. It's kept in the page's history.
-      </span>
-    </button>
+    />
   );
 }
 

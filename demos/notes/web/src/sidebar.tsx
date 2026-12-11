@@ -1,30 +1,78 @@
-import { AlertDialog } from "@base-ui/react/alert-dialog";
-import { Menu } from "@base-ui/react/menu";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
-  memo,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type DragEvent,
-  type ReactElement,
-} from "react";
+  ChevronRight,
+  ChevronsUpDown,
+  House,
+  MoreHorizontal,
+  Plus,
+  Search,
+  ShieldCheck,
+  Star,
+  Users,
+} from "lucide-react";
+import { memo, useEffect, useMemo, useState, type DragEvent, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
-import { principal } from "~convex/lib/access";
 import { pinned, toggle } from "~local/pins";
 
-import { title, Tree, type Drop, type Page, type Row, type Space } from "../../lib/workspace";
-import { Icon } from "./icon";
-import { SpaceName } from "./space-name";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Kbd } from "@/components/ui/kbd";
+import {
+  Sidebar as Frame,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupAction,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuAction,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSkeleton,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
+} from "@/components/ui/sidebar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+
+import { title, Tree, type Drop, type Page, type Space } from "../../lib/workspace";
 import { router, session } from "./lib/client";
-import { useLock } from "./keys";
-import { Person } from "./mark";
+import type { Route } from "./lib/route";
+import { SpaceName } from "./space-name";
 import { Badge } from "./status";
 import { useShell } from "./shell";
-import { Banner, Loading, Region, SealedRow, unheld, type Failure } from "./ui";
+import { Banner, Region, SealedRow, unheld, type Failure } from "./ui";
 
 /** How many pages of a space's tree one page of `pages:list` loads. */
 const PAGE = 64;
@@ -32,92 +80,80 @@ const PAGE = 64;
 /** The drag of a page in the sidebar carries its id under this type. */
 const pageType = "application/x-convex-embedded-notes-page";
 
-function useRoute() {
-  return useSyncExternalStore(router.subscribe, () => router.route);
-}
+/** No page tree hides its subpages: a space's pages show whole once it is open. */
+const shown: ReadonlySet<Id<"pages">> = new Set();
 
 /**
  * The sidebar, as Linear's: who is signed in at the top with search and New beside them, the
- * places (Home, this device's favorites), the spaces with their trees, and the sync badge at the
+ * places (Home, this device's favorites), the spaces with their trees, and the sync glyph at the
  * foot. Trash is in Settings, as on mobile.
  */
-export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElement {
+export const Sidebar = memo(function Sidebar(props: { name: string; route: Route }): ReactElement {
   const shell = useShell();
-  const route = useRoute();
+  const { route } = props;
   return (
-    <nav className="sidebar" aria-label="Workspace">
-      <header className="sidebarHead">
+    <Frame variant="inset" aria-label="Workspace">
+      <SidebarHeader className="flex-row items-center gap-1">
         <Account name={props.name} />
-        <span className="sidebarTools">
-          <button
-            className="iconButton small"
-            type="button"
-            aria-label="Search"
-            title="Search (⌘K)"
+        <Tooltip>
+          <TooltipTrigger
+            render={<Button variant="ghost" size="icon-sm" aria-label="Search" />}
             onClick={shell.search}
           >
-            <Icon name="search" size={18} />
-          </button>
-          <Compose />
-        </span>
-      </header>
-      <div className="sidebarScroll">
-        <div className="sidebarSection places">
-          <button
-            className="sidebarRow"
-            type="button"
-            data-active={route.kind === "home" ? "" : undefined}
-            onClick={() => router.go({ kind: "home" })}
-          >
-            <Icon name="home" size={18} className="rowGlyph" />
-            <span className="rowTitle">Home</span>
-          </button>
-        </div>
+            <Search />
+          </TooltipTrigger>
+          <TooltipContent>
+            Search <Kbd>⌘K</Kbd>
+          </TooltipContent>
+        </Tooltip>
+        <Compose />
+      </SidebarHeader>
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                isActive={route.kind === "home"}
+                onClick={() => router.go({ kind: "home" })}
+              >
+                <House />
+                <span>Home</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarGroup>
         <Region fallback={quiet}>
           <Favorites route={route} />
         </Region>
         <Spaces route={route} />
-      </div>
-      <footer className="sidebarFoot">
+      </SidebarContent>
+      <SidebarFooter className="flex-row">
         <Badge />
-        {shell.compact ? null : (
-          <button
-            className="iconButton small"
-            type="button"
-            aria-label="Hide sidebar"
-            title="Hide sidebar (⌘\)"
-            onClick={shell.toggleSidebar}
-          >
-            <Icon name="sidebar" size={18} />
-          </button>
-        )}
-      </footer>
-    </nav>
+      </SidebarFooter>
+    </Frame>
   );
 });
 
 /** Who is signed in, as Linear's workspace switcher: the avatar, the name, and its menu. */
 function Account(props: { name: string }): ReactElement {
   return (
-    <Menu.Root>
-      <Menu.Trigger className="account">
-        <Person user={principal(props.name)} name={props.name} size={22} />
-        <span className="accountName">{props.name}</span>
-        <Icon name="expand" size={16} className="muted" />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
-          <Menu.Popup className="popup menu">
-            <Menu.Item className="menuItem" onClick={() => router.go({ kind: "settings" })}>
-              Settings
-            </Menu.Item>
-            <Menu.Item className="menuItem" onClick={() => session.signOut()}>
-              Sign out
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<SidebarMenuButton className="min-w-0 flex-1 font-medium" />}>
+        <Avatar size="sm">
+          <AvatarFallback>{(Array.from(props.name.trim())[0] ?? "?").toUpperCase()}</AvatarFallback>
+        </Avatar>
+        <span className="truncate">{props.name}</span>
+        <ChevronsUpDown className="ml-auto text-muted-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-48">
+        <DropdownMenuGroup>
+          <DropdownMenuItem onClick={() => router.go({ kind: "settings" })}>
+            Settings
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => session.signOut()}>Sign out</DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -137,29 +173,31 @@ function Compose(): ReactElement {
   };
   const writable = results.filter((space) => space.member.role !== "viewer");
   return (
-    <Menu.Root>
-      <Menu.Trigger className="iconButton small" aria-label="New" title="New">
-        <Icon name="new" size={18} />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
-          <Menu.Popup className="popup menu">
-            {writable.map((space) => (
-              <Menu.Item key={space.space._id} className="menuItem" onClick={() => add(space)}>
-                New page in <SpaceName space={space} />
-              </Menu.Item>
-            ))}
-            {writable.length === 0 ? null : <Menu.Separator className="menuSeparator" />}
-            <Menu.Item className="menuItem" onClick={shell.newSpace}>
-              New space
-            </Menu.Item>
-            <Menu.Item className="menuItem" onClick={shell.scanJoin}>
-              Scan to join
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="New" />}>
+        <Plus />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        {writable.length === 0 ? null : (
+          <>
+            <DropdownMenuGroup>
+              {writable.map((space) => (
+                <DropdownMenuItem key={space.space._id} onClick={() => add(space)}>
+                  <span className="truncate">
+                    New page in <SpaceName space={space} />
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuGroup>
+          <DropdownMenuItem onClick={shell.newSpace}>New space</DropdownMenuItem>
+          <DropdownMenuItem onClick={shell.scanJoin}>Scan to join</DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -168,18 +206,10 @@ function quiet(failure: Failure): ReactElement | null {
   return unheld(failure) ? null : <Banner failure={failure} />;
 }
 
-type Routed = { route: ReturnType<typeof useRoute> };
+type Routed = { route: Route };
 
-function active(route: Routed["route"], page: Id<"pages">): boolean {
+function active(route: Route, page: Id<"pages">): boolean {
   return route.kind === "page" && route.id === page;
-}
-
-function PageGlyph(props: { page: Pick<Page, "icon"> }): ReactElement | null {
-  return props.page.icon === undefined ? null : (
-    <span className="emoji" aria-hidden="true">
-      {props.page.icon}
-    </span>
-  );
 }
 
 /** This device's pinned pages: a local table, never replicated. */
@@ -187,14 +217,16 @@ function Favorites(props: Routed): ReactElement | null {
   const { results } = usePaginatedQuery(pinned, {}, { initialNumItems: 32 });
   if (results.length === 0) return null;
   return (
-    <section className="sidebarSection">
-      <h3 className="sectionLabel">Favorites</h3>
-      {results.map((page) => (
-        <Region key={page._id} fallback={quiet}>
-          <Linked page={page._id} active={active(props.route, page._id)} />
-        </Region>
-      ))}
-    </section>
+    <SidebarGroup>
+      <SidebarGroupLabel>Favorites</SidebarGroupLabel>
+      <SidebarMenu>
+        {results.map((page) => (
+          <Region key={page._id} fallback={quiet}>
+            <Linked page={page._id} active={active(props.route, page._id)} />
+          </Region>
+        ))}
+      </SidebarMenu>
+    </SidebarGroup>
   );
 }
 
@@ -206,15 +238,15 @@ function Linked(props: { page: Id<"pages">; active: boolean }): ReactElement | n
   const answer = useQuery(api.pages.get, { id: props.page });
   if (answer === undefined || answer === null) return null;
   return (
-    <button
-      className="sidebarRow"
-      type="button"
-      data-active={props.active ? "" : undefined}
-      onClick={() => router.go({ kind: "page", id: props.page })}
-    >
-      <PageGlyph page={answer.page} />
-      <span className="rowTitle">{title(answer.page) || "Untitled"}</span>
-    </button>
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        isActive={props.active}
+        onClick={() => router.go({ kind: "page", id: props.page })}
+      >
+        {answer.page.icon === undefined ? <Star /> : <span>{answer.page.icon}</span>}
+        <span>{title(answer.page) || "Untitled"}</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   );
 }
 
@@ -230,63 +262,51 @@ function Spaces(props: Routed): ReactElement {
     if (status === "CanLoadMore") loadMore(32);
   }, [status, loadMore]);
   return (
-    <section className="sidebarSection">
-      <h3 className="sectionLabel sectionLabelRow">
-        Spaces
-        <span className="sectionActions">
-          <button
-            className="iconButton small"
-            type="button"
-            aria-label="New space"
-            title="New space"
-            onClick={shell.newSpace}
-          >
-            <Icon name="new" size={16} />
-          </button>
-        </span>
-      </h3>
-      {status === "LoadingFirstPage" ? (
-        <Loading />
-      ) : results.length === 0 ? (
-        <button className="sidebarRow quiet" type="button" onClick={shell.newSpace}>
-          <span className="rowTitle">New space</span>
-        </button>
-      ) : (
-        results.map((space) => (
-          <Region
-            key={space.space._id}
-            fallback={(failure) =>
-              unheld(failure) ? <LockedSpace /> : <SealedRow failure={failure} locked={false} />
-            }
-          >
-            <SpaceSection space={space} route={props.route} />
-          </Region>
-        ))
-      )}
-    </section>
+    <SidebarGroup>
+      <SidebarGroupLabel>Spaces</SidebarGroupLabel>
+      <SidebarGroupAction aria-label="New space" title="New space" onClick={shell.newSpace}>
+        <Plus />
+      </SidebarGroupAction>
+      <SidebarMenu>
+        {status === "LoadingFirstPage" ? (
+          <SidebarMenuSkeleton showIcon />
+        ) : results.length === 0 ? (
+          <SidebarMenuItem>
+            <SidebarMenuButton className="text-muted-foreground" onClick={shell.newSpace}>
+              <Plus />
+              <span>New space</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ) : (
+          results.map((space) => (
+            <Region
+              key={space.space._id}
+              fallback={(failure) =>
+                unheld(failure) ? <LockedSpace /> : <SealedRow failure={failure} locked={false} />
+              }
+            >
+              <SpaceSection space={space} route={props.route} />
+            </Region>
+          ))
+        )}
+      </SidebarMenu>
+    </SidebarGroup>
   );
 }
 
 /** A sealed space this browser cannot open yet: its name is sealed with its pages. */
 function LockedSpace(): ReactElement {
-  const lock = useLock();
   return (
-    <div
-      className="sidebarRow quiet"
-      title={
-        lock.kind === "locked"
-          ? "Opens once a device that has your notes adds this browser"
-          : "Opens here once its key arrives"
-      }
-    >
-      <span className="disclosure" aria-hidden="true" />
-      <Icon name="sealed" size={18} className="rowGlyph" />
-      <span className="rowTitle">Sealed space</span>
-    </div>
+    <SidebarMenuItem>
+      <SidebarMenuButton aria-disabled className="text-muted-foreground">
+        <ShieldCheck />
+        <span>Sealed space</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   );
 }
 
-/** One space: its home page as its row, and its page tree under it. */
+/** One space: its row opens its home page and shows its pages under it. */
 function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const { space, route } = props;
   const shell = useShell();
@@ -297,30 +317,21 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   useEffect(() => {
     if (status === "CanLoadMore") loadMore(PAGE);
   }, [status, loadMore]);
-  const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState<ReadonlySet<Id<"pages">>>(() => new Set());
   const create = useMutation(api.pages.create);
   const move = useMutation(api.pages.move);
   const byId = useMemo(
     () => new Map(pages.results.map((page) => [page._id, page] as const)),
     [pages.results],
   );
-  const tree = useMemo(() => {
-    const collapsed = new Set(
-      space.space.pages.map((node) => node.page).filter((page) => !expanded.has(page)),
-    );
-    return new Tree(space.space.pages, byId, collapsed);
-  }, [space.space.pages, byId, expanded]);
+  const tree = useMemo(() => new Tree(space.space.pages, byId, shown), [space.space.pages, byId]);
   const home = space.space.home;
+  const inside = route.kind === "page" && (route.id === home || byId.has(route.id));
+  const [open, setOpen] = useState(inside);
+  useEffect(() => {
+    if (inside) setOpen(true);
+  }, [inside]);
   const count = pages.results.filter((page) => page._id !== home).length;
-  const toggle = (page: Id<"pages">): void =>
-    setExpanded((now) => {
-      const next = new Set(now);
-      if (!next.delete(page)) next.add(page);
-      return next;
-    });
   const add = (parent: Id<"pages"> | null): void => {
-    if (parent !== null) setExpanded((now) => new Set(now).add(parent));
     create({
       space: id,
       parent,
@@ -332,91 +343,73 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const drop = (page: Id<"pages">, target: Id<"pages">, where: Drop): void => {
     const to = tree.moved(page, target, where);
     if (to === undefined) return;
-    if (where === "inside") setExpanded((now) => new Set(now).add(target));
     move({ id: page, ...to }).catch(shell.report);
   };
+  const Glyph = sealed ? ShieldCheck : Users;
   return (
-    <div className="space">
-      <div
-        className="sidebarRow spaceRow"
-        data-active={home !== undefined && active(route, home) ? "" : undefined}
+    <Collapsible open={open} onOpenChange={setOpen} render={<SidebarMenuItem />}>
+      <SidebarMenuButton
+        isActive={home !== undefined && active(route, home)}
+        onClick={() => {
+          if (home !== undefined) router.go({ kind: "page", id: home });
+        }}
       >
-        <button
-          className="disclosure"
-          type="button"
-          aria-label={open ? "Collapse space" : "Expand space"}
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          <Icon name="disclosure" size={16} />
-        </button>
-        <button
-          className="rowMain"
-          type="button"
-          onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
-        >
-          <Icon
-            name={sealed ? "sealed" : "shared"}
-            size={18}
-            className="rowGlyph"
-            label={sealed ? "Sealed" : "Shared"}
-          />
-          <span className="rowTitle">
-            <SpaceName space={space} />
-          </span>
-          {pages.status === "Exhausted" && count > 0 ? (
-            <span className="rowCount">{count}</span>
-          ) : null}
-        </button>
-        <span className="rowActions">
-          <SpaceMenu
-            space={space}
-            onEnd={() => {
-              if (route.kind === "page" && (route.id === home || byId.has(route.id)))
-                router.go({ kind: "home" });
-            }}
-          />
-          <button
-            className="iconButton small"
-            type="button"
-            aria-label="New page"
-            title="New page"
-            onClick={() => add(null)}
-          >
-            <Icon name="new" size={16} />
-          </button>
+        <Glyph aria-label={sealed ? "Sealed" : "Shared"} />
+        <span>
+          <SpaceName space={space} />
         </span>
-      </div>
-      {open ? (
-        pages.status === "LoadingFirstPage" ? (
-          <Loading />
-        ) : tree.rows.length === 0 ? (
-          <p className="treeEmpty">No pages yet</p>
-        ) : (
-          <div role="tree" aria-label="Pages">
-            {tree.rows.map((row) => (
-              <TreeRow
-                key={row.page}
-                row={row}
-                active={active(route, row.page)}
-                open={expanded.has(row.page)}
-                onToggle={toggle}
-                onAdd={add}
-                onDrop={drop}
-              />
-            ))}
-          </div>
-        )
+      </SidebarMenuButton>
+      {pages.status === "Exhausted" && count > 0 ? (
+        <SidebarMenuBadge className="group-focus-within/menu-item:hidden group-hover/menu-item:hidden">
+          {count}
+        </SidebarMenuBadge>
       ) : null}
-    </div>
+      <SpaceMenu
+        space={space}
+        onAdd={() => add(null)}
+        onEnd={() => {
+          if (inside) router.go({ kind: "home" });
+        }}
+      />
+      {tree.rows.length === 0 ? null : (
+        <>
+          <CollapsibleTrigger
+            render={
+              <SidebarMenuAction
+                className="right-auto left-1 bg-sidebar opacity-0 group-hover/menu-item:opacity-100 focus-visible:opacity-100 data-panel-open:rotate-90"
+                aria-label={open ? "Hide pages" : "Show pages"}
+              />
+            }
+          >
+            <ChevronRight />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <SidebarMenuSub>
+              {tree.rows.map((row) =>
+                row.row === undefined ? null : (
+                  <TreeRow
+                    key={row.page}
+                    page={row.row}
+                    depth={row.depth}
+                    active={active(route, row.page)}
+                    onAdd={add}
+                    onDrop={drop}
+                  />
+                ),
+              )}
+            </SidebarMenuSub>
+          </CollapsibleContent>
+        </>
+      )}
+    </Collapsible>
   );
 }
 
 /**
- * A space's actions: share it, and end it for the caller, an owner deleting it for everyone and a
- * member leaving it, each behind a confirmation that names it.
+ * A space's actions: a page in it, sharing it, and ending it for the caller, an owner deleting
+ * it for everyone and a member leaving it, behind a confirmation that names it.
  */
-function SpaceMenu(props: { space: Space; onEnd: () => void }): ReactElement {
+function SpaceMenu(props: { space: Space; onAdd: () => void; onEnd: () => void }): ReactElement {
   const shell = useShell();
   const [ending, setEnding] = useState(false);
   const remove = useMutation(api.spaces.remove);
@@ -430,45 +423,46 @@ function SpaceMenu(props: { space: Space; onEnd: () => void }): ReactElement {
   };
   return (
     <>
-      <Menu.Root>
-        <Menu.Trigger className="iconButton small" aria-label="Space actions">
-          <Icon name="more" size={16} />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
-            <Menu.Popup className="popup menu">
-              <Menu.Item className="menuItem" onClick={() => shell.share(space._id)}>
-                Share space
-              </Menu.Item>
-              <Menu.Item className="menuItem danger" onClick={() => setEnding(true)}>
-                {owner ? "Delete space" : "Leave space"}
-              </Menu.Item>
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
-      <AlertDialog.Root open={ending} onOpenChange={setEnding}>
-        <AlertDialog.Portal>
-          <AlertDialog.Backdrop className="backdrop" />
-          <AlertDialog.Popup className="sheet confirm">
-            <AlertDialog.Title className="sheetTitle">
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<SidebarMenuAction showOnHover aria-label="Space actions" />}>
+          <MoreHorizontal />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="right" align="start" className="w-44">
+          <DropdownMenuGroup>
+            {member.role === "viewer" ? null : (
+              <DropdownMenuItem onClick={props.onAdd}>New page</DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => shell.share(space._id)}>Share space</DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuItem variant="destructive" onClick={() => setEnding(true)}>
+              {owner ? "Delete space" : "Leave space"}
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AlertDialog open={ending} onOpenChange={setEnding}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
               {owner ? "Delete" : "Leave"} “<SpaceName space={props.space} />
               ”?
-            </AlertDialog.Title>
-            <AlertDialog.Description className="sheetLede">
+            </AlertDialogTitle>
+            <AlertDialogDescription>
               {owner
                 ? "Its pages, comments and files are deleted for everyone in it, right away. This can't be undone."
                 : "Its pages leave your devices, and you stop getting its changes. An owner can invite you back."}
-            </AlertDialog.Description>
-            <div className="actions end">
-              <AlertDialog.Close className="button">Cancel</AlertDialog.Close>
-              <button className="button destructive" type="button" onClick={end}>
-                {owner ? "Delete" : "Leave"}
-              </button>
-            </div>
-          </AlertDialog.Popup>
-        </AlertDialog.Portal>
-      </AlertDialog.Root>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={end}>
+              {owner ? "Delete" : "Leave"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
@@ -490,102 +484,69 @@ function carried(text: string): text is Id<"pages"> {
   return text !== "";
 }
 
+/** One page of a space's tree: a drag moves it, and its context menu holds its actions. */
 const TreeRow = memo(function TreeRow(props: {
-  row: Row;
+  page: Page;
+  depth: number;
   active: boolean;
-  open: boolean;
-  onToggle: (page: Id<"pages">) => void;
   onAdd: (parent: Id<"pages">) => void;
   onDrop: (page: Id<"pages">, target: Id<"pages">, where: Drop) => void;
-}): ReactElement | null {
-  const { row } = props;
+}): ReactElement {
+  const { page } = props;
   const shell = useShell();
-  const [over, setOver] = useState<Drop | null>(null);
   const trash = useMutation(api.pages.trash);
   const pin = useMutation(toggle);
-  const page = row.row;
-  if (page === undefined) return null;
   return (
-    <div
-      className="sidebarRow treeRow"
-      role="treeitem"
-      aria-selected={props.active}
-      aria-expanded={row.children ? props.open : undefined}
-      data-active={props.active ? "" : undefined}
-      data-drop={over ?? undefined}
-      style={{ paddingInlineStart: 4 + row.depth * 14 }}
-      draggable
-      onDragStart={(event) => {
-        event.dataTransfer.setData(pageType, row.page);
-        event.dataTransfer.effectAllowed = "move";
-      }}
-      onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes(pageType)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        const at = zone(event);
-        if (at !== over) setOver(at);
-      }}
-      onDragLeave={() => setOver(null)}
-      onDrop={(event) => {
-        event.preventDefault();
-        setOver(null);
-        const moving = dragged(event);
-        if (moving !== undefined) props.onDrop(moving, row.page, zone(event));
-      }}
-    >
-      <button
-        className="disclosure"
-        type="button"
-        aria-label={props.open ? "Collapse" : "Expand"}
-        data-open={props.open ? "" : undefined}
-        data-empty={row.children ? undefined : ""}
-        onClick={() => props.onToggle(row.page)}
-      >
-        <Icon name="disclosure" size={16} />
-      </button>
-      <button
-        className="rowMain"
-        type="button"
-        onClick={() => router.go({ kind: "page", id: row.page })}
-      >
-        <PageGlyph page={page} />
-        <span className="rowTitle">{title(page) || "Untitled"}</span>
-      </button>
-      <span className="rowActions">
-        <Menu.Root>
-          <Menu.Trigger className="iconButton small" aria-label="Page actions">
-            <Icon name="more" size={16} />
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
-              <Menu.Popup className="popup menu">
-                <Menu.Item
-                  className="menuItem"
-                  onClick={() => pin({ page: row.page }).catch(shell.report)}
-                >
-                  Add to favorites
-                </Menu.Item>
-                <Menu.Item
-                  className="menuItem danger"
-                  onClick={() => trash({ id: row.page }).catch(shell.report)}
-                >
-                  Move to Trash
-                </Menu.Item>
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.Root>
-        <button
-          className="iconButton small"
-          type="button"
-          aria-label="Add a page inside"
-          title="Add a page inside"
-          onClick={() => props.onAdd(row.page)}
+    <SidebarMenuSubItem>
+      <ContextMenu>
+        <ContextMenuTrigger
+          render={
+            <SidebarMenuSubButton
+              render={<button type="button" />}
+              isActive={props.active}
+              style={{ paddingInlineStart: 8 + props.depth * 12 }}
+              draggable
+              onClick={() => router.go({ kind: "page", id: page._id })}
+              onDragStart={(event) => {
+                event.dataTransfer.setData(pageType, page._id);
+                event.dataTransfer.effectAllowed = "move";
+              }}
+              onDragOver={(event) => {
+                if (!event.dataTransfer.types.includes(pageType)) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                const moving = dragged(event);
+                if (moving !== undefined) props.onDrop(moving, page._id, zone(event));
+              }}
+            />
+          }
         >
-          <Icon name="new" size={16} />
-        </button>
-      </span>
-    </div>
+          {page.icon === undefined ? null : <span>{page.icon}</span>}
+          <span>{title(page) || "Untitled"}</span>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="w-48">
+          <ContextMenuGroup>
+            <ContextMenuItem onClick={() => props.onAdd(page._id)}>
+              Add a page inside
+            </ContextMenuItem>
+            <ContextMenuItem onClick={() => pin({ page: page._id }).catch(shell.report)}>
+              Add to favorites
+            </ContextMenuItem>
+          </ContextMenuGroup>
+          <ContextMenuSeparator />
+          <ContextMenuGroup>
+            <ContextMenuItem
+              variant="destructive"
+              onClick={() => trash({ id: page._id }).catch(shell.report)}
+            >
+              Move to Trash
+            </ContextMenuItem>
+          </ContextMenuGroup>
+        </ContextMenuContent>
+      </ContextMenu>
+    </SidebarMenuSubItem>
   );
 });
