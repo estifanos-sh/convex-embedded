@@ -20,7 +20,7 @@
     "harness": "core pushed keystroke",
     "gate": "a keystroke push crosses the component boundary zero times at depths 1, 19 and 1000",
     "owner": "wpushtables / P3",
-    "cause": "4 crossings a push at most at depth 1 and 5 at 19 and 1000; a push at 1000 crosses chunks:view 2.0, fields:push 1.0, fields:refuse 1.0 and fields:walk 1.0 times, chunks:hold 0.5 at depth 1; the embedded tables live in the component, so every read or write of them is a crossing of 12-16 ms of system time on a preview (1210-pushspeed section 1)"
+    "cause": "4 crossings a push at depth 1 (chunks:view 2.0, chunks:hold 1.0, fields:push 1.0) and 5 at 19 and 1000 (fields:walk 1.0 besides, chunks:view 1.1 at 1000); the embedded tables live in the component, so every read or write of them is a crossing of 12-16 ms of system time on a preview (1210-pushspeed section 1)"
   },
   {
     "side": "scale",
@@ -34,7 +34,7 @@
     "harness": "core pushed keystroke",
     "gate": "a keystroke reads and writes within 1.6x a plain Convex patch's documents and its record's own at depths 1, 19 and 1000",
     "owner": "wpushtrace",
-    "cause": "a plain patch reads 1 and writes 1; a keystroke push reads 7.0 at depth 1, 4.2-4.4 at 19 and 3.1 at 1000, and writes 2.5 (plain) and 5.0 (text) at depth 1: the admission, receipt, log and settle documents each record touches"
+    "cause": "a plain patch reads 1 and writes 1; a keystroke push reads 8.0 at depth 1, 0.5 at 19 and 0.2 at 1000 (8.0, 9.0 and 10.9-12.0 a push), and writes 7.0 (plain) and 8.0 (text) at depth 1: the admission, receipt, log and settle documents a lone record touches"
   },
   {
     "side": "scale",

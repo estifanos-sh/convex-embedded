@@ -172,8 +172,7 @@ fn pushed(
         let mut devices = Vec::new();
         for session in 0..2u32 {
             socket.seat(session);
-            let mut driven =
-                Driven::opened(pack, &dir.join(session.to_string()), true, &|_| Ok(()))?;
+            let mut driven = Driven::apart(pack, &dir.join(session.to_string()))?;
             let id = held(&mut driven, &mut socket)?;
             driven.drive(vec![CoreInput::Network { online: false }])?;
             socket.answer(&mut driven)?;
