@@ -1,10 +1,10 @@
 /**
  * {@link Seated}: a shared run (`Runs.run`) of one record of a replicated mutation over a held
- * text whose head the push read past what its row holds (`read`, as an earlier record of the call
- * left it), over a counted model of the run's transaction. The handler reads the row, calls a
+ * text, which its run reads as its row holds it (docs/spec/fields/merge.yaml, Versioned), over a
+ * counted model of the run's transaction. The handler reads the row, calls a
  * nested mutation, then reads it again: `stamp` reads the text and writes what it read to a plain
  * column, `write` writes the text. A nested call reads what its caller read, the caller reads after
- * it what the call wrote, and the record's answer names a field the call wrote as written, for
+ * it what the call wrote, and the record's answer names a row the call wrote as written, for
  * every one of `n` and `10n` rows.
  */
 import { componentsGeneric, makeFunctionReference } from "convex/server";
@@ -13,7 +13,6 @@ import { v } from "convex/values";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
-import { digest } from "../../src/component/chunked/version";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
@@ -54,7 +53,7 @@ export class LiftedCheck {
       return TableNumber.encode(NUMBER, bits);
     });
     const stored = new Map<string, Row>(
-      ids.map((id) => [id, { _id: id, _creationTime: 1, body: "a", spent: null }]),
+      ids.map((id) => [id, { _id: id, _creationTime: 1, body: "b", spent: null }]),
     );
     const row = (id: string): Row => {
       const held = stored.get(id);
@@ -181,14 +180,6 @@ export class LiftedCheck {
           need: {},
           rows: {},
           seen: [],
-          judged: true,
-          heads: ids.map((id) => ({
-            table: "notes",
-            rowId: id,
-            name: "body",
-            read: "b",
-            digest: digest("b"),
-          })),
         },
       ],
     };
@@ -201,13 +192,15 @@ export class LiftedCheck {
       throw new EmbeddedInvariantError(
         `lifted: ${ran.answers.length} of 1 answered, ${JSON.stringify(ran.refused ?? ran.ended)}`,
       );
-    const answered: unknown = Reflect.get(Object(ran.answers[0]), "heads");
-    const heads = Array.isArray(answered) ? answered : [];
+    const answered: unknown = Reflect.get(Object(ran.answers[0]), "written");
+    const wrote = Array.isArray(answered) ? answered : [];
     const wanted = nested === "stamp" ? "b" : "c";
     return {
       read: [...stored.values()].filter(({ spent }) => spent === "b").length,
       after: after.filter((body) => body === wanted).length,
-      written: heads.filter((head) => Reflect.get(Object(head), "written") === "c").length,
+      written: wrote.filter(
+        (row) => stored.get(String(Reflect.get(Object(row), "rowId")))?.body === "c",
+      ).length,
       patches,
     };
   }

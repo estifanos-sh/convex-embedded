@@ -892,8 +892,6 @@ export class App {
       rows: settle.rows,
       driving: settle.driving,
       remint: settle.remint,
-      checking: settle.folds.checking,
-      further: settle.folds.further,
     };
     for (const [name, registration] of Object.entries(settled))
       registry.add(`${Transport.MODULE}/_settle:${name}`, registration);

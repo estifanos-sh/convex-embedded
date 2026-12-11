@@ -40,18 +40,15 @@ import {
   type PushedField,
   type Replayed,
   type Rerun,
-  type Seat,
-  type Wrote,
   transportedValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
+import { Carry } from "./carry";
+import type { HeadsAnswer, HeadsArgs } from "../component/chunked/heads";
+import { decodeValue } from "../runtime/context/values";
 import { Lineage } from "../component/sequenced/lineage";
-import { Stands } from "./stands";
 import { Missed } from "./missed";
 import { Overtaken } from "./overtaken";
-import { Unjudged } from "./unjudged";
-import { Folds } from "./folds";
-import { Packed } from "./packed";
 import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
@@ -67,7 +64,7 @@ import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
 import { Swaps } from "./swaps";
 import type { Mutation } from "./mutation";
-import { Settles, valueOf } from "./settles";
+import { Settles } from "./settles";
 import { Transport } from "./transport";
 import type { RoomPush } from "../component/room";
 import type { Marks } from "./marks";
@@ -87,7 +84,6 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added, Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
@@ -111,6 +107,8 @@ const HANDLE = 8;
 interface Unspelled {
   readonly spelling: Names;
   readonly minted: ReadonlySet<string>;
+  /** Each hosted id by the id its device minted. */
+  readonly spelled: ReadonlyMap<string, string>;
 }
 
 /** {@link Rendered}: a merge's row as its view's cuts render it, rendered once for its push and its store. */
@@ -131,6 +129,8 @@ export type LogEntry = PushArgs["records"][number] & Pick<PushArgs, "tails">;
 export interface Logs {
   readonly logged?: Logged;
   readonly handed: ReadonlyMap<string, Handed>;
+  /** What the push answered of the run's held fields, where the run carried any. */
+  readonly heads?: HeadsAnswer;
 }
 /**
  * A replicated mutation's transport: the internal mutation that runs the same handler for a
@@ -177,9 +177,7 @@ export class Replays {
     declared.sealed.ensure(authored);
     const room =
       "replay" in transport
-        ? transport.replay.room === undefined || transport.replay.trial === undefined
-          ? transport.replay.room
-          : transport.replay.room - 1
+        ? transport.replay.room
         : "join" in transport
           ? transport.join.room
           : undefined;
@@ -205,20 +203,15 @@ export class Replays {
       );
     if ("forward" in transport) return await this.forwarded(guarded, authored);
     const { replay } = transport;
-    const stood = new Stands(replay.stood);
-    const replayed = await this.replay(
+    return await this.replay(
       guarded,
       name,
       authored,
       {
         ...replay,
         written: new Set(replay.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
-        deferred: new Set(
-          (replay.deferred ?? []).map(({ table, rowId }) => memberKey(table, rowId)),
-        ),
         holds: new Set(replay.holds),
         woken: new Map(replay.woken.map(({ field, job }) => [field, job])),
-        stood,
       },
       opened,
       Meter.log(
@@ -227,14 +220,6 @@ export class Replays {
         1,
       ),
     );
-    await stood.restore(guarded.db, true);
-    if (replay.trial === undefined) return replayed;
-    await Folds.ensure(
-      guarded,
-      installation,
-      await Folds.left(guarded, Folds.crossed(replay.trial, [])),
-    );
-    return { ...replayed, contexts: replayed.contexts + 1 };
   }
 
   /**
@@ -309,12 +294,13 @@ export class Replays {
 
   /**
    * The arguments a record's handler runs with: `authored` itself, or a copy with each declared
-   * whole value a held field's head or a field row applied at the head its run reads rewrote
-   * ({@link Needed}, {@link Lowered}), which the replay validates as Convex validates a call's own.
+   * whole value its call hands again (`render(S + ops)`, {@link Carried}) or a field row applied at
+   * the head its run reads rewrote ({@link Needed}, {@link Lowered}), which the replay validates as
+   * Convex validates a call's own.
    */
   handed(
     authored: Record<string, unknown>,
-    heads: readonly { argument?: string; expected?: unknown }[] | undefined,
+    argued: readonly { argument: string; value: Value }[],
     fields: readonly { argument: string; value: Value }[],
   ): Record<string, unknown> {
     let handed = authored;
@@ -322,11 +308,10 @@ export class Replays {
       if (handed === authored) handed = { ...authored };
       handed[argument] = expected;
     };
-    for (const head of heads ?? []) {
-      if (head.argument === undefined) continue;
-      if (!Object.hasOwn(handed, head.argument))
-        throw hostedError("EMBEDDED_INVARIANT", `a held field's argument ${head.argument} unsent`);
-      rewrite(head.argument, head.expected);
+    for (const { argument, value } of argued) {
+      if (!Object.hasOwn(handed, argument))
+        throw hostedError("EMBEDDED_INVARIANT", `a held field's argument ${argument} unsent`);
+      rewrite(argument, value);
     }
     for (const { argument, value } of fields) {
       if (!Object.hasOwn(handed, argument))
@@ -352,19 +337,6 @@ export class Replays {
     return out;
   }
 
-  /** {@link Carried}: the held field's value as the record's row holds it, `render(S)` as the
-   * push's check read it on this transaction's snapshot. */
-  async #stored(
-    ctx: Ctx,
-    capture: Capture,
-    { table, rowId, name }: { table: string; rowId: string; name: string },
-  ): Promise<Value> {
-    const kind = this.mutation.installation.kinds.get(table)?.get(name);
-    if (kind === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
-    const id = ctx.db.normalizeId(table, rowId);
-    return valueOf(id === null ? null : await capture.row(table, id), name, kind);
-  }
-
   /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence}, {@link Born},
    * {@link Unnamed} */
   async replay(
@@ -376,7 +348,7 @@ export class Replays {
     logging: Partial<Usage>,
     log?: (record?: LogEntry) => Promise<Logs>,
     marks?: Marks,
-    lefts?: Map<string, Value>,
+    carry?: Carry,
     taken: ReadonlyMap<string, string> = new Map(),
   ): Promise<Replayed | Postponed> {
     const { component } = this.mutation.installation;
@@ -426,37 +398,14 @@ export class Replays {
       undefined,
       opened,
     );
-    for (const head of replay.heads ?? [])
-      run.capture.head(
-        head.table,
-        head.rowId,
-        head.name,
-        head.left === true
-          ? Replays.#left(lefts, head)
-          : head.read === undefined
-            ? await this.#stored(ctx, run.capture, head)
-            : head.read,
-        head.born === true,
-      );
-    run.capture.stand(
-      replay.stood,
-      new Set(
-        [...(replay.heads ?? []), ...pushed.fields].map(({ table, rowId }) =>
-          memberKey(table, rowId),
-        ),
-      ),
+    const held = carry ?? Replays.#carry(ctx, this.mutation.installation, replay);
+    const minting = new Set(Inserts.minted(pushed.inserts));
+    await held?.read(
+      [...pushed.fields, ...(pushed.held ?? [])].filter(({ rowId }) => !minting.has(rowId)),
     );
-    if (replay.need !== undefined) {
-      const need = Packed.decode(replay.need.rows);
-      if (need === undefined) throw hostedError("EMBEDDED_INVARIANT", "a replay's rows unpacked");
-      run.capture.need(
-        new Set(replay.need.tables),
-        new Set(need.map(({ table, rowId }) => memberKey(table, rowId))),
-      );
-    }
     const handed = this.handed(
       authored,
-      replay.heads,
+      replay.argued ?? [],
       await Replays.#authored(run.source, pushed.fields),
     );
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
@@ -503,7 +452,9 @@ export class Replays {
     };
     const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
-      (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
+      (pushed.held ?? []).map(({ table, rowId, name }) =>
+        Lineage.ref(table, names(table, rowId), name),
+      ),
     );
     const entries = await author.entries();
     const unheld: typeof entries = [];
@@ -538,30 +489,16 @@ export class Replays {
     await run.close();
     const beyond = Replays.#beyond(capture, run);
     const rendering =
-      this.#rendering(capture, verdicts, replay.heads ?? [], run, joined, beyond) ||
+      this.#rendering(capture, verdicts, pushed.held ?? [], run, joined, beyond) ||
       unheld.length > 0 ||
       starts.length > 0;
-    const tried = new Set((replay.tried ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
-    const deferring = replay.deferred ?? new Set<string>();
-    const wrote =
-      tried.size === 0 && deferring.size === 0
-        ? []
-        : [...capture.ledger.rows()].flatMap(({ table, id, plain }) => {
-            const row = memberKey(table, id);
-            return tried.has(row) || (plain && deferring.has(row)) ? [{ table, rowId: id }] : [];
-          });
-    if (
-      wrote.length > 0 ||
-      (rendering && replay.judged !== true && (replay.heads?.length ?? 0) > 0)
-    )
-      throw Unjudged.encode(0, wrote);
     const named = run.source?.rows ?? [];
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);
     const written = verdicts.flatMap((verdict) => (verdict.verdict === "refused" ? [] : [verdict]));
     const outcome = written.some(({ verdict }) => verdict === "head")
       ? "head"
-      : written.length > 0 || (replay.heads?.length ?? 0) > 0
+      : written.length > 0 || (pushed.held?.length ?? 0) > 0
         ? "merge"
         : "none";
     const merged = new Map<string, Merged>();
@@ -673,63 +610,48 @@ export class Replays {
         tail: tail.wire,
       })),
     };
-    const heads: Wrote[] = [];
     let unspelled: Unspelled | undefined;
     const unspelling = (): Unspelled =>
       (unspelled ??= Replays.#unspelled(
         new Map([...taken, ...minted]),
         capture.lineages.learned(replay.named, took),
       ));
-    for (const head of replay.heads ?? []) {
-      const { table, rowId, name, digest: expected, unminted, spelled, moved, emptied } = head;
-      const place = { table, rowId, name };
-      const held = (await capture.ledger.left(table, rowId, name))?.value;
-      const left = held === null && emptied !== true ? this.#empty(table, name) : held;
-      const authored =
-        emptied === true &&
-        (left === null || (left !== undefined && Values.equal(left, this.#empty(table, name))));
-      const wrote: Wrote =
-        left === null || authored
-          ? place
-          : left === undefined
-            ? {
-                ...place,
-                unwritten: true as const,
-                ...(capture.lifted(table, rowId, name) ? { seated: true as const } : {}),
-                ...(moved === true ? { kept: true as const } : {}),
-              }
-            : Replays.#wrote(
-                place,
-                left,
-                capture.digest(table, rowId, name, left),
-                { expected, unminted, spelled },
-                unspelling,
-                () => capture.restored(table, rowId, name),
-              );
-      heads.push(wrote);
-      const ref = Lineage.ref(table, rowId, name);
-      const exact = left !== undefined && left !== null && Replays.#exact(wrote);
-      const value =
-        wrote.respelled !== undefined && left !== undefined && left !== null
-          ? left
-          : (head.expected ?? (exact ? left : undefined));
-      if (value === undefined) lefts?.delete(ref);
-      else lefts?.set(ref, value);
+    held?.drop(
+      [...capture.ledger.rows()].flatMap(({ table, id, deleted }) =>
+        deleted ? [{ table, rowId: id }] : [],
+      ),
+    );
+    if (held !== undefined && (pushed.held ?? []).length > 0) {
+      const lefts = [];
+      for (const entry of pushed.held ?? []) {
+        const { name, emptied, argument } = entry;
+        const table = entry.table;
+        const rowId = names(table, entry.rowId);
+        const declared =
+          argument === undefined || !Object.hasOwn(handed, argument)
+            ? undefined
+            : Replays.#declared(capture, { table, rowId, name }, handed[argument]);
+        lefts.push({
+          ...entry,
+          rowId,
+          ...(declared === undefined ? {} : { declared }),
+          left: await this.#left(capture, { table, rowId, name }, emptied, declared, unspelling),
+        });
+      }
+      held.bear(inserts.taken.map(({ table, id }) => ({ table, rowId: id })));
+      held.spell([...unspelling().spelled].map(([id, lineage]) => [lineage, id] as const));
+      held.add({
+        counter: pushed.counter,
+        ...(replay.argued === undefined ? {} : { argued: true as const }),
+        wrote: [...capture.ledger.rows()].flatMap(({ table, id }) => [{ table, rowId: id }]),
+        held: lefts,
+      });
     }
-    let seats: ReadonlyMap<string, Seat> = new Map();
     const left = async () => {
       const digests = new Digests(pushed.rows, minted, pushed.randomSeed, placed);
       const rows = await capture.changes(digests);
       const same = Same.encode(digests.places);
       return {
-        ...(replay.heads === undefined
-          ? {}
-          : {
-              heads: heads.map((head) => {
-                const seat = seats.get(`${memberKey(head.table, head.rowId)}\u0000${head.name}`);
-                return seat === undefined ? head : { ...head, seat };
-              }),
-            }),
         rows,
         ...(same.length === 0 ? {} : { same }),
         written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
@@ -749,45 +671,135 @@ export class Replays {
     await run.owe(false, rendering && (written.length > 0 || starts.length > 0));
     const folds = written.length === 0 && starts.length === 0 && unheld.length === 0;
     if (prepared?.defers === true && (!rendering || folds)) {
-      if (rendering) seats = await this.#folds(ctx, capture, replay);
+      if (rendering) await this.#folds(ctx, capture);
       return { deferred, ...(await left()) };
     }
-    const logged =
+    const { logged, heads } =
       log === undefined
-        ? (
-            await ctx.runMutation(component.fields.push, {
-              ...Replays.pushing([args]),
-              ...(replay.admission === undefined ? {} : { admission: replay.admission }),
-            })
-          ).records[0]
-        : (await log(args)).logged;
+        ? await Replays.#push(ctx, component, args, replay.admission, held)
+        : await log(args);
     if (logged === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a field push answered no record");
     const digests = new Map<string, string>();
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
       writes.push(...(await this.#begun(capture, starts, logged.rendered)));
-      seats = await this.#folds(ctx, capture, replay, unheld);
+      await this.#folds(ctx, capture, unheld);
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     await run.owe(true);
-    return Replays.logged({ deferred, ...(await left()) }, logged, digests);
+    return Replays.carried(
+      Replays.logged({ deferred, ...(await left()) }, logged, digests),
+      pushed.counter,
+      heads,
+    );
+  }
+
+  /** {@link Delta}, {@link Carried}: a record replayed alone, its one `fields.push`, with its held
+   * fields where it carries any, each fold it answers written into its row. */
+  static async #push(
+    this: void,
+    ctx: Ctx,
+    component: Installation["component"],
+    args: LogEntry,
+    admission: Rerun["admission"],
+    held: Carry | undefined,
+  ): Promise<{ logged?: Logged; heads?: HeadsAnswer }> {
+    const heads =
+      held?.carried === true ? held.take({ bytesWritten: 0, documentsWritten: 0 }) : undefined;
+    const answered = await ctx.runMutation(component.fields.push, {
+      ...Replays.pushing([args]),
+      ...(admission === undefined ? {} : { admission }),
+      ...(heads === undefined ? {} : { heads }),
+    });
+    if (answered.heads !== undefined) await held?.enter(answered.heads);
+    return {
+      ...(answered.records[0] === undefined ? {} : { logged: answered.records[0] }),
+      ...(answered.heads === undefined ? {} : { heads: answered.heads }),
+    };
+  }
+
+  /** {@link Carried}: `replayed` with its held verdicts and the fields born in the call that
+   * `heads`, its push's answer of the held fields it carried, answers. */
+  static carried(
+    this: void,
+    replayed: Replayed,
+    counter: number,
+    heads: HeadsAnswer | undefined,
+  ): Replayed {
+    if (heads === undefined) return replayed;
+    const judged = heads.records.find((record) => record.counter === counter)?.held ?? [];
+    return {
+      ...replayed,
+      ...(judged.length === 0 ? {} : { verdicts: judged }),
+      folded: true,
+      ...(heads.landed.length === 0 ? {} : { landed: heads.landed }),
+    };
+  }
+
+  /** {@link Carried}: the held fields of a record replayed alone, which its push carries. */
+  static #carry(
+    this: void,
+    ctx: Ctx,
+    installation: Installation,
+    replay: Rerun,
+  ): Carry | undefined {
+    const { held } = replay;
+    return held === undefined
+      ? undefined
+      : new Carry(ctx, installation, held, replay.identity, replay.born ?? []);
   }
 
   /** {@link Deferred} */
-  async #folds(
-    ctx: Ctx,
-    capture: Capture,
-    replay: {
-      readonly pushed: { readonly counter: number };
-      readonly heads?: Parameters<Capture["leave"]>[0];
-    },
-    unheld: readonly Entry[] = [],
-  ): Promise<ReadonlyMap<string, Seat>> {
+  async #folds(ctx: Ctx, capture: Capture, unheld: readonly Entry[] = []): Promise<void> {
     await capture.render(await this.mutation.hold(ctx, capture, unheld));
-    capture.leave(replay.heads ?? []);
+    capture.leave([]);
     await capture.unseat();
-    return capture.seats;
+  }
+
+  /** {@link Carried}: the digest of a record's declared argument of a held field. */
+  static #declared(
+    this: void,
+    capture: Capture,
+    { table, rowId, name }: { table: string; rowId: string; name: string },
+    value: unknown,
+  ): string | undefined {
+    const declared = decodeValue(value);
+    return declared === undefined ? undefined : capture.digest(table, rowId, name, declared);
+  }
+
+  /** {@link Carried}: what the handler left of a held field it names, as `fields.push` judges it:
+   * its value only where it is not the declared argument `declared` digests. */
+  async #left(
+    capture: Capture,
+    place: { table: string; rowId: string; name: string },
+    emptied: true | undefined,
+    declared: string | undefined,
+    unspelling: () => Unspelled,
+  ): Promise<HeadsArgs["records"][number]["held"][number]["left"]> {
+    const { table, rowId, name } = place;
+    const held = (await capture.ledger.left(table, rowId, name))?.value;
+    const left = held === null && emptied !== true ? this.#empty(table, name) : held;
+    if (
+      left === null ||
+      (emptied === true && left !== undefined && Values.equal(left, this.#empty(table, name)))
+    )
+      return { kind: "removed" };
+    if (left === undefined)
+      return capture.lifted(table, rowId, name)
+        ? { kind: "unwritten", lifted: true }
+        : { kind: "unwritten" };
+    const at = capture.digest(table, rowId, name, left);
+    const { spelling, minted } = unspelling();
+    const minting = spelling.written(left);
+    return {
+      kind: "wrote",
+      digest: at,
+      ...(at === declared ? {} : { value: left }),
+      ...(minting === left ? {} : { spelled: digest(minting) }),
+      ...(Replays.#names(left, minted) ? { names: true as const } : {}),
+      ...(capture.restored(table, rowId, name) ? { restored: true as const } : {}),
+    };
   }
 
   /**
@@ -1026,31 +1038,6 @@ export class Replays {
     return { digest, unmoved };
   }
 
-  /** {@link Runs}: what the run's record before a head's on its field left, which it reads. */
-  static #left(
-    this: void,
-    lefts: ReadonlyMap<string, Value> | undefined,
-    head: { table: string; rowId: string; name: string },
-  ): Value {
-    const left = lefts?.get(Lineage.ref(head.table, head.rowId, head.name));
-    if (left === undefined)
-      throw hostedError(
-        "EMBEDDED_INVARIANT",
-        "a head handed what its run left, which it left none",
-      );
-    return left;
-  }
-
-  /** A record left its field as its `expected` digest names, no other value. */
-  static #exact(this: void, wrote: Wrote): boolean {
-    return (
-      wrote.written === undefined &&
-      wrote.respelled === undefined &&
-      wrote.unminted === undefined &&
-      wrote.unwritten === undefined
-    );
-  }
-
   /** {@link Removed}: the kind's empty value, which a handler's removal of a held field writes
    * over what it read, where the record it replays wrote another value. */
   #empty(table: string, name: string): Value {
@@ -1058,30 +1045,6 @@ export class Replays {
     const empty = kind === undefined ? undefined : Schema.empty(kind);
     if (empty === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
     return empty;
-  }
-
-  /** {@link Carried}: what the handler left of a held field it wrote, judged by `render(S + ops)`'s
-   * digest and by its unminted form's, the items the record added written new; and
-   * ({@link Respelled}) by its spelled form's, the ids the run took or found spelled as their
-   * devices minted them, where the run left none of those minted spellings. A value a restore
-   * wrote back stands for the record's ops ({@link Patch}). */
-  static #wrote(
-    this: void,
-    place: { table: string; rowId: string; name: string },
-    left: Value,
-    at: string,
-    { expected, unminted, spelled }: { expected: string; unminted?: string; spelled?: string },
-    unspelling: () => Unspelled,
-    restored: () => boolean,
-  ): Wrote {
-    if (at === expected) return place;
-    if (at === unminted) return { ...place, unminted: true };
-    const { spelling, minted } = unspelling();
-    const minting = spelling.written(left);
-    const found = minting === left ? at : digest(minting);
-    if (found === (spelled ?? expected) && !Replays.#names(left, minted))
-      return { ...place, respelled: at };
-    return restored() ? { ...place, written: left, restored: true } : { ...place, written: left };
   }
 
   /** {@link Respelled}: the run's pairs, each hosted id spelled as its device minted it. */
@@ -1095,6 +1058,7 @@ export class Replays {
     return {
       spelling: new Names((id) => spelled.get(id)),
       minted: new Set(spelled.values()),
+      spelled,
     };
   }
 

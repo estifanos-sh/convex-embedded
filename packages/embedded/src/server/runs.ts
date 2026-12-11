@@ -1,4 +1,4 @@
-import { ConvexError, v, type Value } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import {
   internalMutationGeneric,
   type GenericDataModel,
@@ -33,14 +33,12 @@ import {
   runValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
-import { Folds } from "./folds";
+import { Carry } from "./carry";
+import type { HeadsAnswer } from "../component/chunked/heads";
 import { Inserts } from "./inserts";
 import { Mutation } from "./mutation";
 import { Overtaken } from "./overtaken";
-import { Unjudged } from "./unjudged";
-import { Untried } from "./untried";
 import { type LogEntry, type Logs, Replays } from "./replays";
-import { Stands } from "./stands";
 import { Transport } from "./transport";
 import type {
   Runs as RunsLaw,
@@ -48,7 +46,7 @@ import type {
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Cut, Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Deferred, Fence, Hold, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
+import type { Deferred, Fence, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -98,11 +96,9 @@ export class Runs {
     rows,
     chain: carried,
     first: lone,
-    trial,
     ...common
   }: RunRequest): Promise<Ran> {
-    const trying = trial === undefined ? undefined : Folds.crossed(trial, rows);
-    const room = common.room === undefined || trial === undefined ? common.room : common.room - 1;
+    const { room } = common;
     const opened: Opened = {
       count: 1,
       state: { kind: "open" },
@@ -135,16 +131,8 @@ export class Runs {
         fences,
       );
     const written = new Set(common.written.map((row) => Runs.#key(row)));
-    const tried = new Set([
-      ...(common.tried ?? []).map((row) => Runs.#key(row)),
-      ...(trying?.fields.flatMap((page) => page.map((field) => Runs.#key(field))) ?? []),
-    ]);
-    /** {@link Hold}: the rows a record of the call wrote by a held field and no trial holds,
-     * the call's before the run and each of the run's records' as it returns. */
-    const deferred = new Set((common.deferred ?? []).map((row) => Runs.#key(row)));
     const logs = new Set(common.holds);
     const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
-    const stood = new Stands();
     let owed: Partial<Usage> = {};
     const reserved = new Set<string>();
     const rendered = new Set<string>();
@@ -162,7 +150,11 @@ export class Runs {
     let refused: Ran["refused"];
     const handed = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     const read = new Map(rows.map((held) => [Runs.#key(held), held]));
-    const lefts = new Map<string, Value>();
+    const carry =
+      common.held === undefined || first === undefined
+        ? undefined
+        : new Carry(this.ctx, first.installation, common.held, common.identity, common.born ?? []);
+    let heads: HeadsAnswer | undefined;
     const taken = new Map<string, string>();
     /** {@link Runs}: the rows the run's records inserted, by the id their devices minted, which a
      * later record of the run naming one in its arguments is handed whatever ran between. */
@@ -183,16 +175,26 @@ export class Runs {
         ...held.map(({ deferred }) => deferred.push),
         ...(record === undefined ? [] : [record]),
       ];
-      if (pushed.length === 0 || first === undefined) return { handed };
+      const carried =
+        record === undefined && carry?.carried === true
+          ? carry.take({ bytesWritten: 0, documentsWritten: 0 })
+          : undefined;
+      if ((pushed.length === 0 && carried === undefined) || first === undefined) return { handed };
       Transport.why("log", held.length, record === undefined ? "deferred" : "rendering");
       const pushing = marks.now();
-      const { records: logged, spent } = await guarded.runMutation(
-        first.installation.component.fields.push,
-        {
-          ...Replays.pushing(pushed),
-          ...(admission === undefined ? {} : { admission }),
-        },
-      );
+      const {
+        records: logged,
+        spent,
+        heads: judged,
+      } = await guarded.runMutation(first.installation.component.fields.push, {
+        ...Replays.pushing(pushed),
+        ...(admission === undefined ? {} : { admission }),
+        ...(carried === undefined ? {} : { heads: carried }),
+      });
+      if (judged !== undefined) {
+        heads = judged;
+        await carry?.enter(judged);
+      }
       admission = logged.at(-1)?.admission ?? admission;
       marks.add("push", pushing);
       marks.merge(spent, "push");
@@ -250,17 +252,6 @@ export class Runs {
         ended = { at, why: "untaken" };
         break;
       }
-      if (
-        (record.heads ?? []).some(
-          ({ table, rowId, name, left }) =>
-            left === true && !lefts.has(Lineage.ref(table, rowId, name)),
-        )
-      ) {
-        if (at === 0)
-          throw hostedError("EMBEDDED_INVARIANT", "a run's first record handed what none left");
-        ended = { at, why: "left" };
-        break;
-      }
       const before = Runs.#writes(metrics);
       const opening = opened.count;
       const viewing = [
@@ -276,8 +267,6 @@ export class Runs {
         record,
         viewing.map((viewed) => ({ ...viewed, row: read.get(Runs.#key(viewed))?.row })),
       );
-      stood.add(record.stood ?? []);
-      await stood.restore(this.ctx.db, false);
       try {
         const validating = marks.now();
         const ids = new Lineages(this.ctx, target.installation);
@@ -298,7 +287,6 @@ export class Runs {
           {
             ...common,
             written,
-            deferred,
             holds: logs,
             woken,
             named: behind.length === 0 ? named : [...named, ...behind],
@@ -306,10 +294,8 @@ export class Runs {
             unmetered,
             seq: record.seq,
             pushed: record.pushed,
-            ...(record.heads === undefined ? {} : { heads: record.heads }),
-            ...(record.judged === undefined ? {} : { judged: record.judged }),
+            ...(record.argued === undefined ? {} : { argued: record.argued }),
             ...(record.shown === undefined ? {} : { shown: record.shown }),
-            stood,
             tails: viewing.flatMap(({ table, rowId, field: name }) => {
               const field = Lineage.ref(table, rowId, name);
               const tail = handed.get(field);
@@ -331,19 +317,14 @@ export class Runs {
           logging(pending.length + 1),
           log,
           marks,
-          lefts,
+          carry,
           taken,
         );
         marks.add("replay", replaying);
         costliest = Math.max(costliest, opened.count - opening);
         ran += 1;
-        if (record.judged !== true)
-          for (const row of record.pushed.held ?? []) {
-            const key = Runs.#key(row);
-            if (!tried.has(key)) deferred.add(key);
-          }
         chain.step(record, from);
-        for (const { table, rowId, name } of record.heads ?? [])
+        for (const { table, rowId, name } of record.pushed.held ?? [])
           logs.add(Lineage.ref(table, rowId, name));
         const took = Inserts.taken(
           record.pushed.inserts,
@@ -411,8 +392,6 @@ export class Runs {
         }
       } catch (error) {
         if (Overtaken.decode(error) !== undefined) throw Overtaken.encode(at);
-        const unjudged = Unjudged.decode(error);
-        if (unjudged !== undefined) throw Unjudged.encode(at, unjudged.rows);
         const limit = await Runs.limit(meter, error);
         const refusal = await Runs.refusal(this.ctx, error, limit);
         const after = Runs.#writes(await meter.metrics());
@@ -425,7 +404,6 @@ export class Runs {
         break;
       }
     }
-    await stood.restore(this.ctx.db, true);
     // The last push is the run's, not a record's: a record that spent the room still logs, or the run fails whole.
     delete opened.room;
     // Each record's run held the log back past its handler: one whose handler read past it is the
@@ -439,21 +417,13 @@ export class Runs {
         [Transport.RUN]: { at: refused?.at ?? ran - 1, error: Runs.limited(short), limit: short },
       });
     await log();
-    if (trying !== undefined && ran > 0 && first !== undefined) {
-      const tried = await Folds.try(
-        guarded,
-        first.installation,
-        await Folds.left(this.ctx, trying),
-        ran,
-      );
-      Transport.why("tried", ran, tried.held ? "held" : "unheld");
-      if (!tried.held) throw Untried.encode(ran);
-    }
     const spent = marks.record;
     marks.add("run", began);
     marks.line("timed", "run", ran);
     return {
-      answers,
+      answers: answers.map((answer, k) =>
+        Replays.carried(answer, (records[k]?.seq ?? 0) - 1, heads),
+      ),
       contexts: opened.count,
       spent,
       ...(ended === undefined ? {} : { ended }),
@@ -470,10 +440,7 @@ export class Runs {
    * after it were prepared on the field as its ops left it; the call prepares them again
    * ({@link Turn}). A respelled write left it as its ops would ({@link Respelled}). */
   static #replaced(this: void, replayed: Replayed | Postponed): boolean {
-    return (
-      ("outcome" in replayed && replayed.outcome === "head") ||
-      (replayed.heads ?? []).some(({ written, kept }) => written !== undefined || kept === true)
-    );
+    return "outcome" in replayed && replayed.outcome === "head";
   }
 
   /** {@link Cut}: a held field a record's run wrote through the hosted path, which folds it in the
@@ -487,9 +454,7 @@ export class Runs {
   ): boolean {
     if (hosted.length === 0) return false;
     const fields = new Set(hosted.map(({ field }) => field));
-    return later.some(({ heads }) =>
-      (heads ?? []).some(({ table, rowId, name }) => fields.has(Lineage.ref(table, rowId, name))),
-    );
+    return later.some(({ pushed }) => (pushed.held ?? []).some(({ field }) => fields.has(field)));
   }
 
   /** {@link Walk}: a field whose route is not text answers each record a view from what is shown,

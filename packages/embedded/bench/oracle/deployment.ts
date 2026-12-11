@@ -1,8 +1,8 @@
 /**
- * The deployment's server call path around the component, in process: `server/folds.ts`'s push
- * check and further read, and the component's `chunks` view, bodies, log, hosted write and its
- * stale state, each run by its registered handler over a {@link Versions} transaction, as Convex
- * runs them. A call's `ctx` answers `runQuery` with the handler its reference names, on the stale
+ * The deployment's server call path around the component, in process: a push's held fields in
+ * its one `fields.push` (`component/chunked/heads.ts`), and the component's `chunks` view, bodies,
+ * kept parts, drafted hold, hosted write and its stale state, each run by its registered handler
+ * over a {@link Versions} transaction, as Convex runs them. A call's `ctx` answers `runQuery` with the handler its reference names, on the stale
  * snapshot the step chose under `useStaleSnapshot` and in the caller's transaction otherwise,
  * capped where its `transactionLimits` hand it fewer index ranges than the transaction has left;
  * `runMutation` in the caller's transaction behind a savepoint its throw drops; and a scheduled settle as a job id, which the
@@ -10,7 +10,23 @@
  */
 import { getFunctionName, makeFunctionReference } from "convex/server";
 
-import { bodies, hold, hosted, hostedState, log, status, view } from "../../src/component/chunks";
+import {
+  bodies,
+  drafted,
+  hosted,
+  hostedState,
+  kept,
+  status,
+  view,
+} from "../../src/component/chunks";
+import {
+  Heads,
+  type HeadsAnswer,
+  type HeadsArgs,
+  headsAnswerValidator,
+  headsValidator,
+} from "../../src/component/chunked/heads";
+import { mutation } from "../../src/component/server";
 import { Loads } from "../../src/component/loads";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
@@ -51,9 +67,23 @@ const named = (reference: unknown): string => {
 };
 
 export class Deployment {
-  /** What `Push` and `Folds` take of the installation: the component's functions they call, what
-   * each call holds back as it starts (a call's load, no context counted here), the held fields'
-   * kind, and the room tables and a row's room, none here. */
+  /** The name a push's one crossing goes by, which the harnesses count. */
+  static readonly PUSH = "fields:push";
+  /** `fields.push`'s part the held fields take: `Heads` over the call's records, as
+   * `component/fields.ts` runs it once it logged them. */
+  static readonly #push = mutation({
+    get args() {
+      return { heads: headsValidator() };
+    },
+    get returns() {
+      return headsAnswerValidator();
+    },
+    handler: async (ctx, { heads }) => await new Heads(ctx, heads).run(),
+  });
+
+  /** What the application's push and pull take of the installation: the component's functions
+   * they call, what each call holds back as it starts (a call's load, no context counted here), the
+   * held fields' kind, and the room tables and a row's room, none here. */
   readonly installation: {
     readonly component: { readonly chunks: Record<string, unknown> };
     readonly loads: Loads;
@@ -63,7 +93,7 @@ export class Deployment {
   };
   readonly #handlers = new Map<string, Registered>();
   #jobs = 0;
-  /** Whether the last push check read the stale snapshot: the view its push stood on. */
+  /** Whether the last push's view read the stale snapshot: the view its push stood on. */
   stale = false;
   /** Every function call a context made, the push check's own component reads among them. */
   calls = 0;
@@ -81,10 +111,6 @@ export class Deployment {
     kind: Kind,
   ) {
     const chunks = {
-      view: makeFunctionReference<"query">("chunks:view"),
-      bodies: makeFunctionReference<"query">("chunks:bodies"),
-      log: makeFunctionReference<"mutation">("chunks:log"),
-      hold: makeFunctionReference<"mutation">("chunks:hold"),
       hosted: makeFunctionReference<"mutation">("chunks:hosted"),
       status: makeFunctionReference<"query">("chunks:status"),
     };
@@ -95,20 +121,18 @@ export class Deployment {
       roomed: () => false,
       room: () => undefined,
     };
-    const folds: unknown = Reflect.construct(Folds, [this.installation]);
-    for (const [reference, registration] of [
-      [Folds.CHECK, Reflect.get(Object(folds), "checking")],
-      [Folds.FURTHER, Reflect.get(Object(folds), "further")],
-      [Settles.ROWS, Reflect.get(Object(folds), "rows")],
-      [chunks.view, view],
-      [chunks.bodies, bodies],
-      [chunks.log, log],
-      [chunks.hold, hold],
-      [chunks.hosted, hosted],
-      [chunks.status, status],
+    for (const [name, registration] of [
+      [named(Settles.ROWS), new Folds().rows],
+      [Deployment.PUSH, Deployment.#push],
+      ["chunks:view", view],
+      ["chunks:bodies", bodies],
+      ["chunks:kept", kept],
+      ["chunks:drafted", drafted],
+      ["chunks:hosted", hosted],
+      ["chunks:status", status],
+      ["chunks:hostedState", hostedState],
     ] as const)
-      this.#handlers.set(named(reference), registered(registration));
-    this.#handlers.set("chunks:hostedState", registered(hostedState));
+      this.#handlers.set(name, registered(registration));
     const pull: unknown = Reflect.construct(Pull, [this.installation]);
     this.#handlers.set("embedded:pull", registered(Reflect.get(Object(pull), "query")));
   }
@@ -117,7 +141,7 @@ export class Deployment {
     const name = named(reference);
     const found = this.#handlers.get(name);
     if (found === undefined) throw new EmbeddedInvariantError(`oracle: no function ${name}`);
-    const component = name.startsWith("chunks:");
+    const component = name.startsWith("chunks:") || name.startsWith("fields:");
     return async (ctx, args) => {
       const before = { ...this.store.counted };
       if (component && this.#inside === 0) this.crossed.push(name);
@@ -174,9 +198,8 @@ export class Deployment {
       ) => {
         const run = this.#handler(reference);
         this.calls += 1;
-        if (named(reference) === named(Folds.FURTHER)) this.store.meter("further", 1);
-        if (named(reference) === named(Folds.CHECK))
-          this.stale = options?.useStaleSnapshot === true;
+        if (named(reference) === "chunks:bodies") this.store.meter("further", 1);
+        if (named(reference) === "chunks:view") this.stale = options?.useStaleSnapshot === true;
         const ranges = options?.transactionLimits?.databaseQueries;
         if (options?.useStaleSnapshot !== true)
           return ranges === undefined
@@ -186,7 +209,7 @@ export class Deployment {
           stale,
           async (read) => await run(this.ctx(read, stale), args),
         );
-        if (named(reference) === named(Folds.FURTHER)) Deployment.#further(args, answer);
+        if (named(reference) === "chunks:bodies") Deployment.#further(args, answer);
         return answer;
       },
       runMutation: async (reference: unknown, args: unknown) => {
@@ -211,6 +234,11 @@ export class Deployment {
     );
   }
 
+  /** A value `fields.push`'s returns validator admitted, as it types it. */
+  static #heads(this: void, value: unknown): value is HeadsAnswer {
+    return typeof value === "object" && value !== null;
+  }
+
   /** {@link Snapshot}: a further read at the control's version answers every chunk asked, which
    * the router at that version names, so a correction moved past the check's reads is read and the
    * call never rolls back unread while the field stood still; `null` only where the control moved. */
@@ -226,6 +254,21 @@ export class Deployment {
       throw new EmbeddedInvariantError(
         `oracle: a further read at the control's version answered ${asked.length - missed.length} of ${asked.length} chunks asked`,
       );
+  }
+
+  /** A run's one `fields.push` of the held fields it carries (`server/carry.ts`), in the caller's
+   * transaction behind a savepoint its throw drops, as a nested run's throw rolls it back. */
+  async push(ctx: Ctx, stale: number, heads: HeadsArgs): Promise<HeadsAnswer> {
+    const restore = ctx.mark();
+    try {
+      const answer: unknown = await this.#handler(Deployment.PUSH)(this.ctx(ctx, stale), { heads });
+      if (!Deployment.#heads(answer))
+        throw new EmbeddedInvariantError("oracle: fields:push answered no heads");
+      return answer;
+    } catch (error) {
+      restore();
+      throw error;
+    }
   }
 
   /** A server mutation's write of the field, as `server/mutation.ts` calls the component's. */

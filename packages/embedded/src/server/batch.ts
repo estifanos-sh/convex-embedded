@@ -62,7 +62,6 @@ import type {
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-import type { Stands } from "./stands";
 
 /**
  * The wire contract id every request carries ({@link EnvelopeLaw}). Any string here, so a replica
@@ -112,49 +111,6 @@ export const heldFieldValidator = () =>
     emptied: v.optional(v.literal(true)),
   });
 export type HeldField = Infer<ReturnType<typeof heldFieldValidator>>;
-
-/** What a record's handler runs with for a field held as chunks (`component/chunked/push.ts`, Prepared). */
-export const headValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    read: v.optional(v.any()),
-    argument: v.optional(v.string()),
-    expected: v.optional(v.any()),
-    digest: v.string(),
-    unminted: v.optional(v.string()),
-    /** `expected`'s digest with each id the call found spelled hosted, where that is not `digest`
-     * (docs/spec/fields/lineage.yaml, Respelled). */
-    spelled: v.optional(v.string()),
-    moved: v.optional(v.literal(true)),
-    /** The counter of the call's record before it on the field whose `expected` `read` is. */
-    after: v.optional(v.number()),
-    /** {@link Runs}: `read` is what the run's record before it on the field left, which the call
-     * hands the run once. */
-    left: v.optional(v.literal(true)),
-    born: v.optional(v.literal(true)),
-    /** The digest of what the field's row holds, where the call knows it: a seat of it whose row
-     * held this before it the run leaves for the call's hold to store over ({@link SeatedLaw}). */
-    row: v.optional(v.string()),
-    /** The record wrote the kind's empty value, so a handler's removal of the field or write of
-     * that value authors its write (fields/log.yaml, Removed). */
-    emptied: v.optional(v.literal(true)),
-  });
-
-/** A held field a record does not name, as the head on the push's snapshot and the call's records
- * before it left it, which the record's reads of it answer from it on; none where that is the
- * row's value; `named` where a record of the call named it, so every later record reads it,
- * whatever its rows (`component/chunked/push.ts`, Prepared). */
-export const stoodValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    read: v.optional(v.any()),
-    named: v.optional(v.literal(true)),
-  });
-export type Stood = Infer<ReturnType<typeof stoodValidator>>;
 
 /** A seat a run left in its row for the call's hold (`wroteValidator`). */
 export const seatValidator = () =>
@@ -209,6 +165,10 @@ export const heldCallValidator = () =>
     after: v.optional(v.int64()),
   });
 export type HeldCall = Infer<ReturnType<typeof heldCallValidator>>;
+
+/** {@link HeldCall} as a call's run carries it to `fields.push`. */
+export const carriedCallValidator = () =>
+  v.object({ writer: v.string(), forget: v.array(v.string()), whole: v.boolean() });
 
 export type { HeldAnswer } from "../component/sequenced/answers";
 
@@ -527,9 +487,12 @@ const replayedValidator = () =>
   v.object({
     ...recordAnswerValidator().fields,
     ...leftValidator(),
-    heads: v.optional(v.array(wroteValidator())),
     contexts: v.number(),
     admission: heldValidator(),
+    /** Its held verdicts, in its held fields' order, where `fields.push` judged any. */
+    verdicts: v.optional(v.array(heldAnswerValidator())),
+    landed: v.optional(v.array(landedValidator())),
+    folded: v.optional(v.literal(true)),
   });
 export type Replayed = Infer<ReturnType<typeof replayedValidator>>;
 
@@ -547,7 +510,6 @@ const deferredValidator = () =>
     named: leftValidator().named,
     numbers: leftValidator().numbers,
     unmetered: readValidator(),
-    heads: v.optional(v.array(wroteValidator())),
     contexts: v.number(),
   });
 export type Postponed = Infer<ReturnType<typeof deferredValidator>>;
@@ -675,34 +637,14 @@ export const replayValidator = () =>
     unmetered: readValidator(),
     room: v.optional(v.number()),
     run: v.optional(preparedValidator()),
-    heads: v.optional(v.array(headValidator())),
-    /** The call tried the hold of the rows of `heads` and it holds them, so a run that renders
-     * them commits (docs/spec/fields/log.yaml, Deferred). */
-    judged: v.optional(v.literal(true)),
-    /** The rows the call tried the hold of before, past those its trial of the record or run
-     * holds: a run writing any column of one ends before the record, which is tried with it
-     * (docs/spec/fields/log.yaml, Hold). */
-    tried: v.optional(v.array(rowValidator())),
-    /** The rows a record of the call before it wrote by a held field the call did not try, whose
-     * fold the hold at the call's end makes beside the row's other columns: a run writing a plain
-     * column of one ends before the record, which is tried with it (docs/spec/fields/log.yaml,
-     * Hold). */
-    deferred: v.optional(v.array(rowValidator())),
-    /** `chunks.tried`'s trial of the rows a record replayed alone wrote of those its call tried,
-     * which its replay makes once its run wrote them and before it ends, thrown out whole where it
-     * does not hold (docs/spec/fields/log.yaml, Hold). The component checks it. */
-    trial: v.optional(v.any()),
-    stood: v.optional(v.array(stoodValidator())),
-    /** {@link Reads}: for a record replayed alone, the tables holding a field a record before it
-     * named and the rows it was handed besides its own, a read of any other row of those tables
-     * its miss. */
-    need: v.optional(
-      v.object({
-        tables: v.array(v.string()),
-        /** The rows, {@link Packed}. */
-        rows: v.string(),
-      }),
-    ),
+    /** The call's writer of its held rows and the markers its fence made durable, where its
+     * records hold any (`component/chunked/heads.ts`). */
+    held: v.optional(carriedCallValidator()),
+    /** The rows the call's records before it inserted, which hold nothing before the call. */
+    born: v.optional(v.array(rowValidator())),
+    /** The record's declared arguments as its call hands them again, `render(S + ops)`, once
+     * `fields.push` found them otherwise (`component/chunked/unpushed.ts`). */
+    argued: v.optional(v.array(v.object({ argument: v.string(), value: v.any() }))),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
     admission: v.optional(heldValidator()),
@@ -718,14 +660,10 @@ export type Replay = Infer<ReturnType<typeof replayValidator>>;
  * does not name reads. A shared run holds one of each for all its records and adds to them as each
  * returns.
  */
-export type Rerun = Omit<Replay, "written" | "holds" | "woken" | "stood" | "deferred"> & {
+export type Rerun = Omit<Replay, "written" | "holds" | "woken"> & {
   readonly written: ReadonlySet<string>;
-  /** {@link Replay}'s `deferred`, by `table\u0000rowId`, which a shared run adds each of its
-   * records' to as it returns. */
-  readonly deferred?: ReadonlySet<string>;
   readonly holds?: ReadonlySet<string>;
   readonly woken: ReadonlyMap<string, string>;
-  readonly stood: Stands;
 };
 
 const usageValidator = () =>
@@ -746,13 +684,8 @@ const usageValidator = () =>
 /** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
 export const runValidator = () =>
   v.object({
-    ...replayValidator().omit("seq", "pushed", "run", "heads", "stood", "need", "shown").fields,
+    ...replayValidator().omit("seq", "pushed", "run", "argued", "shown").fields,
     first: v.optional(v.literal(true)),
-    /** `chunks.tried`'s trial of the rows the run's records render or its call tried, which the run
-     * makes with the records it commits before it ends, thrown out whole where it does not hold
-     * (docs/spec/fields/log.yaml, Hold), a field's value crossing in the row `rows` hands where
-     * that row holds it (`Folds.crossing`). The component checks it. */
-    trial: v.optional(v.any()),
     bytes: v.number(),
     rows: preparedValidator().fields.rows,
     chain: preparedValidator().fields.from,
@@ -765,9 +698,7 @@ export const runValidator = () =>
         need: usageValidator(),
         rows: usageValidator(),
         seen: preparedValidator().fields.seen,
-        heads: v.optional(v.array(headValidator())),
-        judged: v.optional(v.literal(true)),
-        stood: v.optional(v.array(stoodValidator())),
+        argued: replayValidator().fields.argued,
         shown: v.optional(v.array(usageValidator())),
       }),
     ),

@@ -30,7 +30,6 @@ import {
   decodeSent,
   encodeAnswer,
   Envelopes,
-  type HeldCall,
   type HeldField,
   mutationTransportValidator,
   type Pushed,
@@ -49,18 +48,18 @@ import { Receipts } from "../../src/component/sequenced/receipts";
 import { Rows } from "../../src/component/sequenced/dropped";
 import type { Bare, Receipt } from "../../src/component/sequenced/answers";
 import { LIMITS } from "../../src/lib/limits";
-import type { Place } from "../../src/server/folds";
-import { Push } from "../../src/component/chunked/push";
-import { Installed } from "../../src/server/source";
+import type { HeadsAnswer, HeadsArgs } from "../../src/component/chunked/heads";
+import { Unpushed } from "../../src/component/chunked/unpushed";
+import { Carry as Run } from "../../src/server/carry";
 import { memberKey } from "../../src/server/capture";
 import { Missed } from "../../src/server/missed";
 import { Packed } from "../../src/server/packed";
-import { Stands } from "../../src/server/stands";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Fold } from "../../src/sequence/chunk/fold";
 import { Deployment } from "./deployment";
-import { type Doc, type Read, Versions, type Write } from "./store";
+import { Registry } from "./registry";
+import { type Ctx, type Doc, type Read, Versions, type Write } from "./store";
 
 const TABLE = "notes";
 const WRITER = "c1".repeat(16);
@@ -68,8 +67,10 @@ const ITEMS: Value = [
   { k: "t1", v: 0 },
   { k: "t2", v: 1 },
 ];
-const CALL: HeldCall = { writer: WRITER, forget: [], members: [], whole: false };
 const NONE = { fields: 0, rows: 0 };
+/** What a record's handler left of a held field, as its run hands it to `fields.push`. */
+type Left = HeadsArgs["records"][number]["held"][number]["left"];
+const UNWRITTEN: Left = { kind: "unwritten" };
 /** A held field's kind and the items without ids its rows hold, which `render(S)` stamps. */
 export interface Shape {
   readonly kind: Kind;
@@ -310,13 +311,6 @@ export class Carry {
     private readonly shape: Shape = LIST,
   ) {}
 
-  static #at(
-    this: void,
-    { table, rowId, name }: Place,
-  ): { table: string; rowId: string; name: string } {
-    return { table, rowId, name };
-  }
-
   static #row(this: void, at: number): string {
     return `${TABLE}:${at + 1}`;
   }
@@ -392,13 +386,40 @@ export class Carry {
     return { store, deployment };
   }
 
-  /** The fields the call's check reads, as `server/call.ts` derives them. */
-  static #places(this: void, deployment: Deployment, held: readonly HeldField[]): Place[] {
-    return Push.places(
-      deployment.installation.kinds,
-      held.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
-      held.map(({ table, rowId }) => ({ table, rowId, lineage: rowId })),
-    );
+  /** One run of `records` in `ctx`'s transaction as `server/runs.ts` makes it: each record's
+   * rows read before it runs, its held fields carried as its handler `left` them, and its run's one
+   * `fields.push`, whose folds the run writes into its rows (`server/carry.ts`), rolled back whole
+   * where the push throws; with what the push was handed. */
+  async #carried(
+    ctx: Ctx,
+    deployment: Deployment,
+    records: readonly (readonly HeldField[])[],
+    left: (entry: HeldField) => Left = () => UNWRITTEN,
+    writer = WRITER,
+    handle: (run: Run) => Promise<void> = async () => undefined,
+  ): Promise<{ answer: HeadsAnswer; args: HeadsArgs }> {
+    const run: Run = Reflect.construct(Run, [
+      deployment.ctx(ctx, ctx.version),
+      deployment.installation,
+      { writer, forget: [], whole: false },
+      undefined,
+      [...this.#unborn].map((rowId) => ({ table: TABLE, rowId })),
+    ]);
+    for (const entries of records) {
+      await run.read(entries);
+      await handle(run);
+      run.add({
+        counter: entries[0]?.counter ?? 0,
+        wrote: entries.flatMap((entry) =>
+          left(entry).kind === "unwritten" ? [] : [{ table: entry.table, rowId: entry.rowId }],
+        ),
+        held: entries.map((entry) => ({ ...entry, left: left(entry) })),
+      });
+    }
+    const args = run.take({ bytesWritten: 0, documentsWritten: 0 });
+    const answer = await deployment.push(ctx, ctx.version, args);
+    await run.enter(answer);
+    return { answer, args };
   }
 
   /** The call's records in one run, or each alone handed by need, its device's run reading only
@@ -447,59 +468,35 @@ export class Carry {
     const { store, deployment } = this.#open();
     return await store.write(async (ctx) => {
       const held = this.#entries;
-      const heads: Push = Reflect.construct(Push, [
-        Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-        CALL,
-        Carry.#places(deployment, held),
-        held.map((entry) => [entry]),
-      ]);
       let entries = 0;
       let bytes = 0;
       let most = 0;
       let again = 0;
+      const runs: HeldField[][] = [];
       for (const [at, entry] of held.entries()) {
         const own = new Set([`${TABLE}\u0000${entry.rowId}`]);
         const needed = need?.(at);
-        const hand = async (rows: ReadonlySet<string> | undefined): Promise<void> => {
-          const handed = await heads.reads(
-            entry.counter,
-            new Set([entry.field]),
-            begins(at),
-            own,
-            async () => undefined,
-            rows === undefined ? undefined : Carry.#wired(rows),
-          );
-          entries += handed.length;
-          bytes += DocumentSize.value(handed);
-          most = Math.max(most, handed.length);
-        };
-        await hand(needed);
         const missed = Carry.#thrown(
           [...(reads?.(at) ?? [])].filter((row) => !own.has(row) && needed?.has(row) !== true),
         );
         if (needed !== undefined && missed.length > 0) {
-          await heads.unrun();
+          Carry.#wired(new Set([...needed, ...missed]));
           again += 1;
-          await hand(new Set([...needed, ...missed]));
         }
-        const pushed = Carry.#pushed(entry);
-        if (
-          (
-            await heads.prepare(
-              pushed,
-              async () => undefined,
-              () => undefined,
-            )
-          ).kind !== "ready"
-        )
-          throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
-        await heads.judge(
-          pushed,
-          () => undefined,
-          () => undefined,
-        );
+        const last = runs.at(-1);
+        if (begins(at) || last === undefined) runs.push([entry]);
+        else last.push(entry);
       }
-      await heads.log();
+      for (const records of runs) {
+        const { args } = await this.#carried(
+          ctx,
+          deployment,
+          records.map((entry) => [entry]),
+        );
+        entries += args.places.length;
+        bytes += DocumentSize.value(args.places);
+        most = Math.max(most, args.places.length);
+      }
       return { entries, bytes, most, calls: deployment.calls, again };
     });
   }
@@ -615,13 +612,6 @@ export class Carry {
     > =>
       await store.write(async (ctx) => {
         const entries = held(counter);
-        const heads: Push = Reflect.construct(Push, [
-          Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-          CALL,
-          Carry.#places(deployment, entries),
-          [entries],
-          new Set([...this.#unborn].map((rowId) => `${TABLE}\u0000${rowId}`)),
-        ]);
         deployment.spent.clear();
         const none = { ranges: 0, gets: 0 };
         const crossed = (["databaseQueries", "documentsWritten", "bytesWritten"] as const).find(
@@ -633,102 +623,95 @@ export class Carry {
         }
         const began = spent();
         const charging = ctx.used.databaseQueries;
-        await heads.reads(
-          counter,
-          new Set(entries.map(({ field }) => field)),
-          true,
-          new Set(rowIds.map((rowId) => `${TABLE}\u0000${rowId}`)),
-          async () => undefined,
-        );
-        const checked = spent();
-        const pushed = {
-          ...Carry.#pushed(entries[0] ?? Carry.#none()),
-          counter,
-          clock: counter,
-          held: entries,
+        let checked = began;
+        let handled = began;
+        let inserting = false;
+        const handle = async (run: Run): Promise<void> => {
+          checked = spent();
+          if (handler) {
+            const cap =
+              ctx.used.databaseQueries +
+              LIMITS.indexRanges -
+              charging -
+              (holding.databaseQueries ?? 0) +
+              (Meter.written({
+                fields,
+                rows: this.rows,
+                started: stand === "started" ? { fields, rows: this.rows } : NONE,
+              }).databaseQueries ?? 0);
+            for (const rowId of rowIds) {
+              await ctx.db.get(TABLE, rowId);
+              await ctx.db.patch(TABLE, rowId, { touched: counter });
+              if (ctx.used.databaseQueries > cap) throw new Error(Limit.text("databaseQueries"));
+            }
+          }
+          inserting = this.#unborn.size > 0;
+          for (const rowId of this.#unborn)
+            await ctx.db.insert(TABLE, {
+              _id: rowId,
+              ...(stand === "replaced"
+                ? Object.fromEntries(this.#names.map((name) => [name, this.shape.items]))
+                : {}),
+            });
+          if (stand === "gone") {
+            for (const rowId of this.#unborn) await ctx.db.delete(TABLE, rowId);
+            run.drop([...this.#unborn].map((rowId) => ({ table: TABLE, rowId })));
+          }
+          // As a push's run does, the record's receipt is filed before its push keeps its
+          // verdicts and bare fields on it.
+          if (inserting) {
+            const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, WRITER]);
+            await receipts.file({
+              counter,
+              claim: "c".repeat(64),
+              seed: new ArrayBuffer(32),
+              outcome: "merge",
+              effects: {
+                inserts: Taken.encode(
+                  rowIds.map((id, ordinal) => ({ ordinal, id: Carry.#hosted(id) })),
+                ),
+                schedules: [],
+                uploads: [],
+                revisions: [],
+              },
+            });
+            await receipts.close();
+          }
+          handled = spent();
         };
-        const prepared = await heads.prepare(
-          pushed,
-          async () => undefined,
-          () => undefined,
-        );
-        if (prepared.kind !== "ready") {
-          if (stand !== "member") throw new EmbeddedInvariantError("carry: a wide record refused");
+        const carried = await this.#carried(
+          ctx,
+          deployment,
+          [entries],
+          (): Left =>
+            stand === "replaced"
+              ? { kind: "wrote", digest: digest(this.shape.items), value: this.shape.items }
+              : UNWRITTEN,
+          WRITER,
+          handle,
+        ).catch((error: unknown) => {
+          const unpush = Unpushed.decode(error);
+          if (unpush?.kind !== "refused" || stand !== "member") {
+            if (error instanceof Error && error.message === Limit.text("databaseQueries")) {
+              short = error.message;
+              return undefined;
+            }
+            throw error;
+          }
           refused = true;
-          const check = less(checked, began);
+          return undefined;
+        });
+        if (stand !== "gone") this.#unborn.clear();
+        if (carried === undefined)
           return {
-            check,
+            check: less(checked, began),
             view: deployment.spent.get("chunks:view") ?? none,
             admit: none,
             log: none,
             hold: none,
           };
-        }
-        read = prepared.held.filter((field) => field.read !== undefined).length;
-        if (handler) {
-          const cap =
-            ctx.used.databaseQueries +
-            LIMITS.indexRanges -
-            charging -
-            (holding.databaseQueries ?? 0) +
-            (Meter.written({
-              fields,
-              rows: this.rows,
-              started: stand === "started" ? { fields, rows: this.rows } : NONE,
-            }).databaseQueries ?? 0);
-          for (const rowId of rowIds) {
-            await ctx.db.get(TABLE, rowId);
-            await ctx.db.patch(TABLE, rowId, { touched: counter });
-            if (ctx.used.databaseQueries <= cap) continue;
-            short = Limit.text("databaseQueries");
-            const check = less(checked, began);
-            return {
-              check,
-              view: deployment.spent.get("chunks:view") ?? none,
-              admit: none,
-              log: none,
-              hold: none,
-            };
-          }
-        }
-        const inserting = this.#unborn.size > 0;
-        for (const rowId of this.#unborn)
-          await ctx.db.insert(TABLE, {
-            _id: rowId,
-            ...(stand === "replaced"
-              ? Object.fromEntries(this.#names.map((name) => [name, this.shape.items]))
-              : {}),
-          });
-        if (stand === "gone") for (const rowId of this.#unborn) await ctx.db.delete(TABLE, rowId);
-        else this.#unborn.clear();
-        await heads.judge(
-          pushed,
-          (place) =>
-            stand === "replaced" ? { ...Carry.#at(place), written: this.shape.items } : undefined,
-          () => undefined,
-        );
-        // As a push's settle does, the record's receipt is filed before the call's log keeps its
-        // verdicts and bare fields on it.
-        if (inserting) {
-          const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, WRITER]);
-          await receipts.file({
-            counter,
-            claim: "c".repeat(64),
-            seed: new ArrayBuffer(32),
-            outcome: "merge",
-            effects: {
-              inserts: Taken.encode(
-                rowIds.map((id, ordinal) => ({ ordinal, id: Carry.#hosted(id) })),
-              ),
-              schedules: [],
-              uploads: [],
-              revisions: [],
-            },
-          });
-          await receipts.close();
-        }
-        const admitted = spent();
-        const landed = await heads.log();
+        const { answer } = carried;
+        const landed = answer.landed;
         answered = landed.flatMap(({ field, chunks }) =>
           chunks.kind === "unstarted"
             ? [
@@ -745,15 +728,18 @@ export class Carry {
             ({ chunks }) =>
               chunks.kind !== "unstarted" || chunks.row.digest !== digest(this.shape.items),
           ).length;
-        const logged = less(spent(), admitted);
-        const log = deployment.spent.get("chunks:log") ?? none;
+        if (stand === "kept")
+          read = answer.entered.filter(
+            ({ value }) => value !== undefined && !Values.equal(value, NAMED),
+          ).length;
+        const log = deployment.spent.get(Deployment.PUSH) ?? none;
         charged = ctx.used.databaseQueries - charging;
         return {
           check: less(checked, began),
           view: deployment.spent.get("chunks:view") ?? none,
-          admit: less(admitted, checked),
+          admit: less(handled, checked),
           log,
-          hold: less(logged, log),
+          hold: less(less(spent(), handled), log),
         };
       });
     await store.write(async (ctx) => {
@@ -894,51 +880,13 @@ export class Carry {
       ),
     );
     return await store.write(async (ctx) => {
-      const heads: Push = Reflect.construct(Push, [
-        Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-        CALL,
-        Carry.#places(deployment, [...first, ...second]),
-        [first, second],
-      ]);
-      await heads.reads(
-        1,
-        new Set([Lineage.ref(TABLE, head, "f0")]),
-        true,
-        new Set([`${TABLE}\u0000${head}`]),
-        async () => undefined,
-        undefined,
-        new Set(),
-        new Set(),
-        reserve,
-      );
-      const checked = ctx.used.databaseQueries;
-      const viewed = second.filter(({ field }) => heads.held(field) !== undefined).length;
-      const cut = heads.unviewed(
-        new Set(second.map(({ field }) => field)),
-        new Set(rest.map((rowId) => `${TABLE}\u0000${rowId}`)),
-      );
-      const pushed = { ...Carry.#pushed(first[0] ?? Carry.#none()), held: first };
-      if (
-        (
-          await heads.prepare(
-            pushed,
-            async () => undefined,
-            () => undefined,
-          )
-        ).kind !== "ready"
-      )
-        throw new EmbeddedInvariantError("carry: the first record refused");
-      await heads.judge(
-        pushed,
-        () => undefined,
-        () => undefined,
-      );
-      await heads.log();
+      const { answer } = await this.#carried(ctx, deployment, [first, second]);
+      const ran = answer.records.some(({ counter }) => counter === 2);
       return {
         rows: second.length,
-        viewed,
-        cut,
-        checked,
+        viewed: ran ? second.length : 0,
+        cut: !ran,
+        checked: ctx.used.databaseQueries - (deployment.spent.get(Deployment.PUSH)?.ranges ?? 0),
         spent: ctx.used.databaseQueries,
         reserved: reserve.databaseQueries ?? 0,
       };
@@ -1049,42 +997,7 @@ export class Carry {
       counter: number,
     ): Promise<{ reads: readonly Read[]; writes: readonly Write[] }> => {
       await store.write(async (ctx) => {
-        const entries = held(names, counter);
-        const heads: Push = Reflect.construct(Push, [
-          Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-          { ...CALL, writer },
-          Carry.#places(deployment, entries),
-          [entries],
-        ]);
-        await heads.reads(
-          counter,
-          new Set(entries.map(({ field }) => field)),
-          true,
-          new Set([`${TABLE}\u0000${rowId}`]),
-          async () => undefined,
-        );
-        const pushed = {
-          ...Carry.#pushed(entries[0] ?? Carry.#none()),
-          counter,
-          clock: counter,
-          held: entries,
-        };
-        if (
-          (
-            await heads.prepare(
-              pushed,
-              async () => undefined,
-              () => undefined,
-            )
-          ).kind !== "ready"
-        )
-          throw new EmbeddedInvariantError("carry: a sibling push refused");
-        await heads.judge(
-          pushed,
-          () => undefined,
-          () => undefined,
-        );
-        await heads.log();
+        await this.#carried(ctx, deployment, [held(names, counter)], undefined, writer);
       });
       return store.footprint;
     };
@@ -1321,152 +1234,99 @@ export class Carry {
   }
 
   /** The cross-row read: the call's second record, on its own row, reads the first record's field
-   * of the first row as `S`, in one run and alone handed by need the first row its device's run
-   * read (`need_cross`), not as the row holds it. */
+   * of the first row as its row holds it (docs/spec/fields/merge.yaml, Versioned): in one run the
+   * row before the run's push, and alone the row the first record's push left. */
   async cross(): Promise<{ readonly run: boolean; readonly alone: boolean }> {
-    const head = await this.#head(Carry.#row(0), "f0");
     const read = async (alone: boolean): Promise<boolean> => {
       const { store, deployment } = this.#open();
+      const held = this.#entries;
+      const first = Carry.#row(0);
+      const row = async (ctx: Ctx): Promise<Value | undefined> =>
+        Registry.value((await ctx.db.get(TABLE, first))?.f0 ?? null);
       return await store.write(async (ctx) => {
-        const held = this.#entries;
-        const heads: Push = Reflect.construct(Push, [
-          Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-          CALL,
-          Carry.#places(deployment, held),
-          held.map((entry) => [entry]),
-        ]);
-        let stands = new Stands();
+        const before = await row(ctx);
         let seen: Value | undefined;
-        for (const [at, entry] of held.entries()) {
-          const rows = new Set([`${TABLE}\u0000${entry.rowId}`]);
-          const handed = await heads.reads(
-            entry.counter,
-            new Set([entry.field]),
-            alone || at === 0,
-            rows,
-            async () => undefined,
-            alone ? new Set([`${TABLE}\u0000${Carry.#row(0)}`]) : undefined,
+        let at = 0;
+        const handle = async (): Promise<void> => {
+          if (at === 1) seen = await row(ctx);
+          at += 1;
+        };
+        if (!alone) {
+          await this.#carried(
+            ctx,
+            deployment,
+            held.map((entry) => [entry]),
+            undefined,
+            WRITER,
+            handle,
           );
-          if (alone) stands = new Stands(handed);
-          else stands.add(handed);
-          if (at === 1) seen = stands.get(TABLE, Carry.#row(0), rows).get("f0") ?? this.shape.items;
-          const pushed = Carry.#pushed(entry);
-          if (
-            (
-              await heads.prepare(
-                pushed,
-                async () => undefined,
-                () => undefined,
-              )
-            ).kind !== "ready"
-          )
-            throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
-          await heads.judge(
-            pushed,
-            () => undefined,
-            () => undefined,
-          );
+          return seen !== undefined && Values.equal(seen, before ?? null);
         }
-        return seen !== undefined && Values.equal(seen, head);
+        let left: Value | undefined;
+        for (const entry of held) {
+          const { answer } = await this.#carried(
+            ctx,
+            deployment,
+            [[entry]],
+            undefined,
+            WRITER,
+            handle,
+          );
+          if (entry === held[0])
+            left =
+              answer.entered.find(({ rowId, name }) => rowId === first && name === "f0")?.value ??
+              before;
+          at = 1;
+        }
+        return seen !== undefined && Values.equal(seen, left ?? null);
       });
     };
     return { run: await read(false), alone: await read(true) };
   }
 
-  /** A run that ended before the records it prepared ran: its first record, run again, is handed
-   * no field only a record after it named, as in one run it reads it from its row
-   * (`lean/Embedded/Reads.lean`, `seen`). */
+  /** A run that ended before its records' push: its first record, run again alone, carries no
+   * field only a later record named (`lean/Embedded/Reads.lean`, `seen`). */
   async split(): Promise<boolean> {
     const { store, deployment } = this.#open();
     return await store.write(async (ctx) => {
       const held = this.#entries;
-      const heads: Push = Reflect.construct(Push, [
-        Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-        CALL,
-        Carry.#places(deployment, held),
-        held.map((entry) => [entry]),
-      ]);
       const first = held[0];
       if (first === undefined) throw new EmbeddedInvariantError("carry: a split of no records");
-      for (const [at, entry] of held.entries()) {
-        await heads.reads(
-          entry.counter,
-          new Set([entry.field]),
-          at === 0,
-          new Set([`${TABLE}\u0000${entry.rowId}`]),
-          async () => undefined,
-        );
-        if (
-          (
-            await heads.prepare(
-              Carry.#pushed(entry),
-              async () => undefined,
-              () => undefined,
-            )
-          ).kind !== "ready"
-        )
-          throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
-      }
-      await heads.unrun();
-      const handed = await heads.reads(
-        first.counter,
-        new Set([first.field]),
-        true,
-        new Set([`${TABLE}\u0000${first.rowId}`]),
-        async () => undefined,
+      const restore = ctx.mark();
+      await this.#carried(
+        ctx,
+        deployment,
+        held.map((entry) => [entry]),
       );
-      return handed.every(({ rowId }) => rowId === first.rowId);
+      restore();
+      const { args } = await this.#carried(ctx, deployment, [[first]]);
+      return args.places.every(({ rowId }) => rowId === first.rowId);
     });
   }
 
-  /** `name` of `rowId` as a record naming it reads it. */
-  async #head(rowId: string, name: string): Promise<Value> {
-    const { store, deployment } = this.#open();
-    return await store.write(async (ctx) => {
-      const heads: Push = Reflect.construct(Push, [
-        Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-        CALL,
-        [{ field: Lineage.ref(TABLE, rowId, name), table: TABLE, rowId, name }],
-        [],
-      ]);
-      const rows = new Set([`${TABLE}\u0000${rowId}`]);
-      const stood = await heads.reads(
-        Number.MAX_SAFE_INTEGER,
-        new Set(),
-        true,
-        rows,
-        async () => undefined,
-      );
-      return stood.find((entry) => entry.name === name)?.read ?? this.shape.items;
-    });
-  }
-
-  /** The written rows' fields the call's check does not read whose head is not the row. */
+  /** The fields of the call's rows its push was handed none of whose row it wrote: none where the
+   * push writes only the fields its run carried (docs/spec/fields/merge.yaml, Versioned). */
   async #unnamed(): Promise<Carried["unnamed"]> {
     const { store, deployment } = this.#open();
     return await store.write(async (ctx) => {
-      const viewed = Carry.#places(deployment, this.#entries);
-      const every: Push = Reflect.construct(Push, [
-        Reflect.construct(Installed, [deployment.ctx(ctx, store.now), deployment.installation]),
-        CALL,
-        Array.from({ length: this.rows }, (_, at) => Carry.#row(at)).flatMap((rowId) =>
-          this.#names.map((name) => ({
-            field: Lineage.ref(TABLE, rowId, name),
-            table: TABLE,
-            rowId,
-            name,
-          })),
-        ),
-        [],
-      ]);
-      const rows = new Set(
-        Array.from({ length: this.rows }, (_, at) => `${TABLE}\u0000${Carry.#row(at)}`),
+      const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
+      const before = new Map<string, Doc | null>();
+      for (const rowId of rowIds) before.set(rowId, await ctx.db.get(TABLE, rowId));
+      const { args } = await this.#carried(
+        ctx,
+        deployment,
+        this.#entries.map((entry) => [entry]),
       );
-      const unread = (
-        await every.reads(Number.MAX_SAFE_INTEGER, new Set(), true, rows, async () => undefined)
-      ).filter(
-        ({ rowId, name }) => !viewed.some((place) => place.rowId === rowId && place.name === name),
-      );
+      const unread: { rowId: string; name: string; value: Value }[] = [];
+      for (const rowId of rowIds) {
+        const after = await ctx.db.get(TABLE, rowId);
+        for (const name of this.#names) {
+          if (args.places.some((place) => place.rowId === rowId && place.name === name)) continue;
+          const value = Registry.value(after?.[name] ?? null);
+          if (!Values.equal(value, Registry.value(before.get(rowId)?.[name] ?? null)))
+            unread.push({ rowId, name, value });
+        }
+      }
       return { fields: unread.length, bytes: DocumentSize.value(unread) };
     });
   }

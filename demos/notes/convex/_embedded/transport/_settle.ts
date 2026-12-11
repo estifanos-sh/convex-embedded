@@ -15,4 +15,3 @@ const settled = new Settle({
 });
 
 export const { run, fold, rows, driving, remint } = settled;
-export const { checking, further } = settled.folds;

@@ -61,7 +61,7 @@ import { Row as LogRow } from "../../src/sequence/fold/row";
 import { PENDING as UNLANDED } from "../../src/sequence/fold/rows";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
-import { Folds } from "../../src/server/folds";
+import { Push } from "../../src/component/chunked/push";
 import { HeldKind } from "../../src/server/held";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
@@ -5741,7 +5741,7 @@ export class Replay {
     const pushed = await this.#registry.mutation(App.PUSH, { request }, at).then(
       (answer) => ({ answer }),
       (error: unknown) => {
-        if (!whole && Folds.unread(error)) return { unread: true as const };
+        if (!whole && Push.unread(error)) return { unread: true as const };
         const named =
           error instanceof ConvexError
             ? Values.get(Registry.value(error.data), "embeddedRefused")

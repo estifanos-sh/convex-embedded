@@ -240,11 +240,12 @@ export const check = query({
     new Check(new ConvexReads(ctx)).read({ ...args, kind: ensureKind(args.kind) }),
 });
 
-/** A call's `S` for each field it carries, on the caller's (stale) snapshot, in one read: each
+/** A call's `S` for each field it carries, on the caller's stale snapshot, in one read: each
  * field's documents as `check` reads them, the fields of a row read together, the writer's read
- * once ({@link Behind}), and the state's stamp they were read under; past the first, a field only
- * while the room left holds one more as costly as the costliest before it ({@link Uncharged}). */
-export const view = query({
+ * once ({@link Behind}), the state's stamp they were read under and the snapshot they were read
+ * at; past the first, a field only while the room left holds one more as costly as the costliest
+ * before it ({@link Uncharged}). */
+export const view = internalQuery({
   get args() {
     return {
       writer: v.string(),
@@ -266,6 +267,7 @@ export const view = query({
       snaps: pagedValidator(snapValidator()),
       writer: snapValidator(),
       stamp: v.string(),
+      at: v.int64(),
     });
   },
   handler: async (ctx, { writer, whole, fields: pages }) => {
@@ -284,7 +286,7 @@ export const view = query({
       snaps.push(await check.field({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
       costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
     }
-    return { snaps: Paged.encode(snaps), writer: written, stamp };
+    return { snaps: Paged.encode(snaps), writer: written, stamp, at: ctx.meta.getSnapshotTs() };
   },
 });
 
@@ -510,6 +512,51 @@ export const tried = query({
   },
 });
 
+const draftedValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("insert"), table: v.string(), id: v.string(), doc: v.any() }),
+    v.object({
+      kind: v.literal("patch"),
+      table: v.string(),
+      id: v.string(),
+      set: v.any(),
+      unset: v.array(v.string()),
+    }),
+    v.object({ kind: v.literal("delete"), table: v.string(), id: v.string() }),
+  );
+
+/** {@link Hold}: the fold of every field a push holds, on its stale snapshot, over a {@link Draft}:
+ * each field's answer and the records it took, and the documents and flips the push's own
+ * transaction writes for it, which it reads none of. */
+export const drafted = internalQuery({
+  get args() {
+    return { fields: holdArgs().fields };
+  },
+  get returns() {
+    return v.object({
+      answers: pagedValidator(v.object({ folded: heldValidator(), held: v.boolean() })),
+      taken: v.array(v.array(v.object({ writer: v.string(), counter: v.number() }))),
+      writes: v.array(draftedValidator()),
+      flips: v.array(v.object({ writer: v.string(), counter: v.number(), code: v.string() })),
+      reserve: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
+    });
+  },
+  handler: async (ctx, { fields }) => {
+    const draft = new Draft(
+      ctx,
+      new Map(Paged.decode(fields).map(({ field, rowId }) => [field, rowId])),
+    );
+    const { answers, reserve, taken } = await folds(draft, new Frames(ctx.db), fields, undefined);
+    return {
+      answers: Paged.encode(answers),
+      taken,
+      writes: draft.writes,
+      flips: [...draft.flips],
+      reserve,
+    };
+  },
+});
+
 /** {@link hold}'s fold of every field it is handed, answered per field. */
 const held = async (
   ctx: MutationCtx,
@@ -546,6 +593,7 @@ const folds = async (
   const patched = new Patched();
   const left = { bytes: 0, documents: 0 };
   const holds = new Map<string, { held: boolean; left: boolean }>();
+  const taken: { writer: string; counter: number }[][] = [];
   for (const { unstarted, left: seated, framed, logged, cuts, room, ...field } of fields) {
     const cut = through === undefined ? undefined : cuts?.[through - 1];
     const asked =
@@ -566,6 +614,7 @@ const folds = async (
     const folding = new Folder(store, room === undefined ? undefined : { order, room });
     const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
     if (room !== undefined) await rendered?.folded(asked, folding.taken, room);
+    taken.push([...folding.taken]);
     const held = folding.held;
     const row = holds.get(asked.rowId) ?? { held: false, left: false };
     holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
@@ -597,6 +646,7 @@ const folds = async (
   if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
   return {
     answers,
+    taken,
     reserve: {
       bytesWritten: patched.bytes + left.bytes,
       documentsWritten: patched.documents + left.documents,

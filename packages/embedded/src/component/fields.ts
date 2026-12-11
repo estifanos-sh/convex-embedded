@@ -20,6 +20,7 @@ import {
 import { Keyrings } from "./keyring";
 import { internal } from "./_generated/api";
 import { Pass } from "./pass";
+import { Heads, headsAnswerValidator, headsValidator } from "./chunked/heads";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Paged, pagedValidator } from "../server/paged";
@@ -1121,15 +1122,17 @@ export const push = mutation({
       records: v.array(pushedValidator()),
       tails: tailsValidator(),
       admission: v.optional(admissionValidator()),
+      heads: v.optional(headsValidator()),
     };
   },
   get returns() {
     return v.object({
       records: v.array(loggedAnswerValidator()),
       spent: v.record(v.string(), v.number()),
+      heads: v.optional(headsAnswerValidator()),
     });
   },
-  handler: async (ctx, { records, tails: handed, admission }) => {
+  handler: async (ctx, { records, tails: handed, admission, heads }) => {
     const out: Infer<ReturnType<typeof loggedAnswerValidator>>[] = [];
     const spent = new Spent();
     const snapshot = ctx.meta.getSnapshotTs();
@@ -1161,7 +1164,11 @@ export const push = mutation({
     const closing = spent.now();
     await admissions.close();
     spent.add("close", closing);
-    return { records: out, ...spent.wire };
+    if (heads === undefined) return { records: out, ...spent.wire };
+    const holding = spent.now();
+    const held = await new Heads(ctx, heads).run();
+    spent.add("heads", holding);
+    return { records: out, ...spent.wire, heads: held };
   },
 });
 

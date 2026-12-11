@@ -14,7 +14,6 @@ import { componentsGeneric, makeFunctionReference } from "convex/server";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
-import { digest } from "../../src/component/chunked/version";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
@@ -158,16 +157,6 @@ export class BornCheck {
           need: {},
           rows: {},
           seen: [],
-          judged: true,
-          heads: ids.map((id) => ({
-            table: "notes",
-            rowId: id,
-            name: "body",
-            read: "",
-            digest: digest("x"),
-            moved: true as const,
-            born: true as const,
-          })),
         },
       ],
     };

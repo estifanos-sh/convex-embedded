@@ -8,7 +8,6 @@
  * of its settle.
  */
 import { ConvexError, type Value } from "convex/values";
-import type { FunctionArgs } from "convex/server";
 
 import { Addressed } from "./addressed";
 import { Lineage } from "../sequenced/lineage";
@@ -35,14 +34,13 @@ import type { Edited } from "../../sequence/chunk/fold";
 import { Row } from "../../sequence/chunk/op";
 import { Values } from "../../sequence/values";
 import type { Kind } from "../../sequence/schema";
-import { hostedError, inadmissible } from "../../lib/error";
+import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
-import { Limit, type Usage } from "../../lib/limit";
+import type { Usage } from "../../lib/limit";
 import type { Bare, HeldVerdicts, Refused } from "../sequenced/answers";
 import { compare } from "../../lib/compare";
-import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "../../server/batch";
+import type { HeldAnswer, HeldCall, HeldField, Pushed as Sent, Wrote } from "../../server/batch";
 import type { Landed } from "../../server/batch";
-import { type Checked, Folds, type Place, type Stored } from "../../server/folds";
 import { type Wake, valueOf } from "../../server/settles";
 import { HeldKind } from "../../server/held";
 import { Transport } from "../../server/transport";
@@ -50,8 +48,8 @@ import { record as recordOf } from "../../lib/record";
 import { Unminted } from "../../server/unminted";
 import { Respelled as Names } from "../../server/respelled";
 import { Paged } from "../../server/paged";
-import type { EmbeddedComponent } from "../../server/define";
-import type { Source } from "./source";
+import type { Checked, Entered, Holds as Holding, Place, Source } from "./source";
+import { Unpushed } from "./unpushed";
 import type {
   Adopted,
   Applied,
@@ -59,26 +57,21 @@ import type {
   Born,
   Faithful,
   Hold,
-  Hosted as HostedLaw,
   Inserted,
   Prepared as Carried,
-  Reads,
   Rekeyed,
   Removed,
   Unlanded,
   Woken,
 } from "../../../../../docs/spec/fields/log.yaml";
-import type { Cut, Holds, Turn, Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Holds, Turn, Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Seated as SeatedLaw } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Runs as RunsLaw } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
-import type {
-  Replay,
-  Viewed as ViewedLaw,
-} from "../../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** What a record's handler runs with for one held field it names: each value at most once, and
  * only where the handler reads it ({@link Carried}). */
@@ -125,6 +118,9 @@ export type Preparation =
   | { readonly kind: "ready"; readonly held: readonly Prepared[] }
   | { readonly kind: "refused" };
 
+/** A record as the push prepares and judges it: its counter and its held entries. */
+type Pushed = Pick<Sent, "counter" | "held">;
+
 /** A field's state across the call. */
 interface Held {
   readonly place: Place;
@@ -148,13 +144,6 @@ interface Held {
   physical?: string;
   /** {@link Hold} */
   wrote?: true;
-  /** {@link SeatedLaw}: a run's seat of the field the call's hold stores over, `checked.value`
-   * standing for what the row held before it; with the row as that run left it, until a later run
-   * writes the row. */
-  seat?: {
-    readonly digest: string;
-    row?: { readonly rest: number; readonly entries?: Value; readonly bytes: number };
-  };
   /** Each with `record`, the counter of the call's record that logged it: a field's records count
    * in the held store, a receipt by the call's ({@link Resent}). */
   readonly logged: (Logged & { readonly record: number })[];
@@ -184,9 +173,6 @@ interface Held {
    * a rebuild stands on in place of every record before them ({@link Applied}): none once an
    * outside write's adoption moved `S`. */
   base?: { readonly kept: Pick<Kept, "docs" | "bytes">; readonly logged: number };
-  /** Opened for the records that do not name it before any record named it: the first that does
-   * opens it again where the call's records wrote its row since. */
-  eager?: true;
   /** Its read moved since the run's records were last handed it. */
   moved: boolean;
   /** The counter of the call's first record that named it, so every record after it reads it as
@@ -231,28 +217,18 @@ export class Push {
   readonly #ops = new Map<string, ArrayBuffer[]>();
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
   #viewed: Map<string, Viewed> | undefined;
-  #trusted: { logged: number | null; stamp: string } | undefined;
-  #refused = false;
   /** Each refused record's cause, as its receipt names it. */
   readonly #causes = new Map<number, string>();
   /** Each record's admission, by its counter. */
   readonly #admits = new Map<number, Admit>();
   /** Each row's held fields the call reads, by row. */
   readonly #rows = new Map<string, Set<string>>();
-  /** The run the records are handed in, one more each time a run begins. */
-  #run = 0;
   /** The fields a record of the call named, and those of them moved since they were handed. */
   readonly #named = new Set<Held>();
   readonly #dirty = new Set<Held>();
   /** Each table holding a field a record of the call named, with the least counter that named
    * one there. */
   readonly #tables = new Map<string, number>();
-  /** Every held field the call's records name is open, so a record that does not name it reads
-   * its `S`. */
-  #opened = false;
-  /** {@link ViewedLaw}: the held fields the call's check left unread in its transaction, and their
-   * rows, which a record naming ends the call at its boundary. */
-  readonly #unviewed = { fields: new Set<string>(), rows: new Set<string>() };
   /** Each chunk's parts a further read answered, by field, control version and chunk. */
   readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
 
@@ -360,166 +336,38 @@ export class Push {
     return this.born.has(`${place.table}\u0000${place.rowId}`);
   }
 
-  /** {@link Behind}: every field's `S` in one read on a stale snapshot, trusted when it is at or
-   * past the writer's last answered call the device names, if it names one, the call's log then
-   * reading the writer's admission again, and read again in the transaction for each field whose
-   * stale `S` does not know every chunk the call's rows name, and each unstarted there that the
-   * call's records write, an unstarted field beside them standing on a stale snapshot that is the
-   * transaction's own; every field read in the transaction
-   * where none is trusted, and for a call sent again whole. The rows are read on the stale snapshot
-   * alone where it is the transaction's own, so a check in the transaction reads `S` and no row
-   * ({@link Replay}). A field of a row a record of the call
-   * inserts is read nowhere: it holds no document and its row no value before the call
-   * ({@link Born}), so the check reads only the writer's documents for it, in the transaction where
-   * no other field's read is trusted. `first`, the reading record's fields and rows: a check in the
-   * transaction of any other field holds `reserve` back ({@link ViewedLaw}). */
-  async #view(
-    first?: {
-      readonly named: ReadonlySet<string>;
-      readonly rows: ReadonlySet<string>;
-      readonly reserve?: Partial<Usage>;
-    },
-    reserve: Partial<Usage> = {},
-  ): Promise<Map<string, Viewed>> {
+  /** {@link Behind}: every field's `S` in one read on the stale snapshot, which is the
+   * transaction's own ({@link Snapshot}), beside each row as the push's run read it, so the push
+   * reads no chunk in its transaction. A field of a row a record of the call inserts is read
+   * nowhere: it holds no document and its row no value before the call ({@link Born}), so the
+   * check reads only the writer's documents for it. */
+  async #view(): Promise<Map<string, Viewed>> {
     if (this.#viewed !== undefined) return this.#viewed;
-    const asking = (places: readonly Place[], unstarted: ReadonlySet<string> = new Set()) => ({
+    const read = this.places.filter((place) => !this.#born(place));
+    const checked = await this.source.check({
       writer: this.call.writer,
       whole: this.call.whole,
-      fields: places.map((place) => ({
-        ...place,
-        ops: this.#ops.get(place.field) ?? [],
-        ...(unstarted.has(place.field) ? { unstarted: true } : {}),
-      })),
+      fields: read.map((place) => ({ ...place, ops: this.#ops.get(place.field) ?? [] })),
     });
     const viewed = new Map<string, Viewed>();
-    const now = this.source.now;
-    let writer: Snap | undefined;
-    const take = (places: readonly Place[], checked: Checked): void => {
-      writer = checked.writer;
-      for (const [at, { field }] of places.entries()) {
-        const each = checked.fields[at];
-        if (each !== undefined)
-          viewed.set(field, {
-            ...each,
-            snap: Snapshot.join(each.snap, checked.writer),
-            current: checked.at === now,
-          });
-      }
-    };
-    const read = this.places.filter((place) => !this.#born(place));
-    const index = new Map(read.map((place, at) => [place, at] as const));
-    const opened = (place: Place): boolean =>
-      first === undefined ||
-      first.named.has(place.field) ||
-      first.rows.has(`${place.table}\u0000${place.rowId}`);
-    /** {@link ViewedLaw}: `places` checked in the transaction, `rows` each one's row where the stale
-     * snapshot read it: those of the reading record's fields and rows whole, the rest only while
-     * the transaction holds `reserve` back, each past the first it could not read left unviewed. */
-    const transacted = async (
-      places: readonly Place[],
-      unstarted?: ReadonlySet<string>,
-      rows?: readonly (Stored | undefined)[],
-    ): Promise<{ readonly place: Place; readonly at: number; readonly checked: Checked }[]> => {
-      const split = places.map((place, at) => ({ place, row: rows?.[at] }));
-      const own = split.filter(({ place }) => opened(place));
-      const rest = split.filter(({ place }) => !opened(place));
-      const rowsOf = (part: typeof split) =>
-        rows === undefined ? undefined : part.map(({ row }) => row);
-      const out: { place: Place; at: number; checked: Checked }[] = [];
-      if (own.length > 0 || writer === undefined) {
-        const mine = own.map(({ place }) => place);
-        const checked =
-          first?.reserve === undefined
-            ? await this.source.check(asking(mine, unstarted), false, rowsOf(own))
-            : await this.source.check(asking(mine, unstarted), false, rowsOf(own), first.reserve);
-        if (checked === undefined || checked.fields.length < mine.length)
-          throw inadmissible("limitExceeded", Limit.text("databaseQueries"));
-        take(mine, checked);
-        out.push(...mine.map((place, at) => ({ place, at, checked })));
-      }
-      if (rest.length === 0) return out;
-      const theirs = rest.map(({ place }) => place);
-      const checked = await this.source.check(
-        asking(theirs, unstarted),
-        false,
-        rowsOf(rest),
-        reserve,
-      );
-      const answered = checked?.fields.length ?? 0;
-      if (checked !== undefined) {
-        take(theirs.slice(0, answered), checked);
-        out.push(...theirs.slice(0, answered).map((place, at) => ({ place, at, checked })));
-      }
-      for (const place of theirs.slice(answered)) {
-        viewed.delete(place.field);
-        this.#unviewed.fields.add(place.field);
-        this.#unviewed.rows.add(`${place.table}\u0000${place.rowId}`);
-      }
-      return out;
-    };
-    const stored = (checked: Checked, places: readonly Place[]): Stored[] | undefined =>
-      checked.at !== now
-        ? undefined
-        : places.map((place) => {
-            const field = checked.fields[index.get(place) ?? -1];
-            if (field === undefined)
-              throw hostedError("EMBEDDED_INVARIANT", "a call's view answered fewer fields");
-            const { value, digest: hashed, entry, bytes } = field;
-            return { value, digest: hashed, ...(entry === undefined ? {} : { entry }), bytes };
-          });
-    if (this.call.whole || read.length === 0)
-      await transacted(
-        read,
-        undefined,
-        read.length === 0 ? undefined : await this.source.stored(read),
-      );
-    else {
-      const stale = await this.source.check(asking(read), true);
-      const behind = read.filter((_, at) => stale.fields[at]?.snap.behind === true);
-      const before = new Map(read.map((place, at) => [place.field, stale.fields[at]] as const));
-      const unstarted = new Set(
-        behind.flatMap(({ field }) => (before.get(field)?.snap.heads.length === 0 ? [field] : [])),
-      );
-      const { after } = this.call;
-      if (
-        (stale.fields.length > behind.length || unstarted.size > 0) &&
-        (after === undefined || stale.at >= after)
-      ) {
-        this.#trusted = {
-          logged: (await new Snapshot(stale.writer).admission(this.call.writer))?.logged ?? null,
-          stamp: stale.stamp,
-        };
-        take(read, stale);
-        const writes = behind.filter(
-          ({ field }) => !unstarted.has(field) || this.#ops.has(field) || stale.at !== now,
-        );
-        if (writes.length > 0)
-          for (const { place, at, checked: again } of await transacted(
-            writes,
-            unstarted,
-            stored(stale, writes),
-          )) {
-            const { field } = place;
-            const stood = before.get(field)?.snap;
-            const read = again.fields[at];
-            const each = viewed.get(field);
-            if (stood === undefined || read === undefined || each === undefined) continue;
-            if (unstarted.has(field) && read.snap.heads.length === 0)
-              viewed.set(field, {
-                ...each,
-                snap: Snapshot.join(Snapshot.again(stood, read.snap), again.writer),
-              });
-          }
-      } else await transacted(read, undefined, stored(stale, read));
+    for (const [at, { field }] of read.entries()) {
+      const each = checked.fields[at];
+      if (each !== undefined)
+        viewed.set(field, {
+          ...each,
+          snap: Snapshot.join(each.snap, checked.writer),
+          current: true,
+        });
     }
+    const now = this.source.now;
     for (const place of this.places) {
       const kind = this.source.kind(place.table, place.name);
-      if (writer === undefined || kind === undefined || !this.#born(place)) continue;
+      if (kind === undefined || !this.#born(place)) continue;
       const value = valueOf(null, place.name, kind);
       viewed.set(place.field, {
         value,
         digest: digest(value),
-        snap: Snapshot.join(Snapshot.born(place.field, this.call.writer, now), writer),
+        snap: Snapshot.join(Snapshot.born(place.field, this.call.writer, now), checked.writer),
         bytes: 0,
         current: true,
       });
@@ -528,99 +376,39 @@ export class Push {
     return viewed;
   }
 
-  async #open(
-    held: Place,
-    kind: Kind,
-    value: (place: Place) => Promise<Value | undefined>,
-  ): Promise<Held> {
+  async #open(held: Place, kind: Kind): Promise<Held> {
     const place = { field: held.field, table: held.table, rowId: held.rowId, name: held.name };
-    const viewed = await this.#view();
-    const written = await value(place);
-    const checked =
-      written !== undefined && !this.#born(place)
-        ? await this.#recheck(place, viewed, written)
-        : viewed.get(held.field);
+    const checked = (await this.#view()).get(held.field);
     if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
-    const at = written ?? checked.value;
-    const hashed = written === undefined ? checked.digest : digest(written);
     const asked = {
       field: held.field,
       kind,
       writer: this.call.writer,
-      digest: hashed,
+      digest: checked.digest,
       ops: this.#ops.get(held.field) ?? [],
       ...(this.#born(place) ? { born: true } : {}),
     };
-    const head = await Head.open(checked.snap, asked, kind, at, this.#further);
-    if (head.started && head.field.first !== undefined && this.#trusted !== undefined)
-      throw new ConvexError({ embeddedUnread: true });
+    const head = await Head.open(checked.snap, asked, kind, checked.value, this.#further);
     return {
       place,
       kind,
       checked: {
-        value: at,
+        value: checked.value,
         snap: checked.snap,
         bytes: checked.bytes,
         ...(checked.entry === undefined ? {} : { entry: checked.entry }),
       },
-      ...(written === undefined && checked.current ? { stored: true as const } : {}),
-      ...(written !== undefined || checked.current ? { physical: hashed } : {}),
+      stored: true,
+      physical: checked.digest,
       head,
       started: checked.snap.heads.length > 0,
-      row: hashed,
-      digested: { value: at, digest: hashed },
+      row: checked.digest,
+      digested: { value: checked.value, digest: checked.digest },
       logged: [],
       pending: [],
       stage: { kind: "applied", ahead: 0 },
       moved: true,
     };
-  }
-
-  /** `field` let go where the call holds none of its records, only records prepared ahead that did
-   * not run, and an earlier record of the call wrote its row past what `S` stands on: that record's
-   * hosted write ({@link HostedLaw}) is below every later record of the call ({@link Cut}), so the
-   * first of them opens the field again on what the write left. */
-  async #outrun(field: string, value: (place: Place) => Promise<Value | undefined>): Promise<void> {
-    const holding = this.#fields.get(field);
-    if (
-      holding === undefined ||
-      holding.logged.length > 0 ||
-      holding.pending.length !== Push.#ahead(holding)
-    )
-      return;
-    const now = await value(holding.place);
-    if (now === undefined || digest(now) === digest(holding.checked.value)) return;
-    this.#fields.delete(field);
-    this.#named.delete(holding);
-    this.#dirty.delete(holding);
-  }
-
-  /** The field as the call's transaction holds it, where an earlier record of the call wrote its row
-   * past what the call's check read: a hosted write in the push folds the field in the transaction
-   * ({@link HostedLaw}), so the check's `S` stands before that fold, and a record after it stands on
-   * the fold's state ({@link Cut}), never adopting the call's own write as an outside one. */
-  async #recheck(
-    place: Place,
-    viewed: Map<string, Viewed>,
-    written: Value,
-  ): Promise<Viewed | undefined> {
-    const checked = viewed.get(place.field);
-    if (checked === undefined || digest(written) === checked.digest) return checked;
-    const again = await this.source.check({
-      writer: this.call.writer,
-      whole: this.call.whole,
-      fields: [{ ...place, ops: this.#ops.get(place.field) ?? [] }],
-    });
-    const field = again?.fields[0];
-    if (again === undefined || field === undefined)
-      throw inadmissible("limitExceeded", Limit.text("databaseQueries"));
-    const now = {
-      ...field,
-      snap: Snapshot.join(field.snap, again.writer),
-      current: again.at === this.source.now,
-    };
-    viewed.set(place.field, now);
-    return now;
   }
 
   /** `S` again from the call's snapshot with the records the call logged so far, then those of
@@ -824,194 +612,14 @@ export class Push {
     );
   }
 
-  /** What the next record reads of a field it does not name, none where its row holds it: `S`, or
-   * while records prepared ahead did not run, `S` as the first of them was prepared on. */
   static #ahead(this: void, holding: Held): number {
     return holding.stage.kind === "applied" ? holding.stage.ahead : 0;
   }
 
-  static async #read(this: void, holding: Held): Promise<Value | undefined> {
-    const ahead = Push.#ahead(holding);
-    if (ahead > 0) return holding.pending[holding.pending.length - ahead]?.prepared.read;
-    const read = await Push.#render(holding);
-    return Push.#stored(holding, read) ? undefined : read;
-  }
-
-  /** {@link Carried}: what the next record reads of each held field it does not name of `rows`, the
-   * rows it names, and of each field a record of the call named, whatever its row: the head on the
-   * push's snapshot as the call's records before it left it, the same `S` a record naming it
-   * reads; any other field it reads as stored. `whole` where a run begins, its table holding none:
-   * each such field whose read is not its row's value; otherwise each field its table does not hold
-   * yet, and each moved since the table took it, one with no read back at its row's value, a field
-   * a record named marked `named` for every later record. `counter` is the reading record's: a
-   * field only records after it named, prepared ahead in a run that ended before them, is not
-   * named for it. The call opens every held field it reads once, at its first record. `need`, for
-   * a record replayed alone ({@link Reads}): of the fields named before it, only those of `need`'s
-   * rows, the rows its device's run read, never one a field named before it on every row. `read`,
-   * the rows its device's run read: each field of them the call holds that the run's table took or
-   * `unfolded` names, the fields holding the device's records no fold folded, reads as `S`, the
-   * writer's rows an earlier call logged and no fold folded included, for this record and every
-   * later one of its run, as Convex's queued mutations each read what the ones before wrote.
-   * `reserve`, what the reading record holds back past its handler, which the call's check of the
-   * fields of the records after it leaves the transaction, and `checked`, what it holds back past
-   * the check of its own, which that check leaves ({@link ViewedLaw}). */
-  async reads(
-    counter: number,
-    named: ReadonlySet<string>,
-    whole: boolean,
-    rows: ReadonlySet<string>,
-    value: (place: Place) => Promise<Value | undefined>,
-    need?: ReadonlySet<string>,
-    read: ReadonlySet<string> = new Set(),
-    unfolded: ReadonlySet<string> = new Set(),
-    reserve: Partial<Usage> = {},
-    checked?: Partial<Usage>,
-  ): Promise<Stood[]> {
-    if (!this.#opened && this.places.length > 0) {
-      this.#opened = true;
-      const viewed = await this.#view(
-        {
-          named,
-          rows: new Set([...rows, ...read, ...(need ?? [])]),
-          ...(checked === undefined ? {} : { reserve: checked }),
-        },
-        reserve,
-      );
-      for (const place of this.places) {
-        const kind = HeldKind.decode(this.source.kind(place.table, place.name));
-        if (kind === undefined || !viewed.has(place.field) || this.#fields.has(place.field))
-          continue;
-        const holding = await this.#open(place, kind, value);
-        holding.eager = true;
-        this.#hold(holding);
-      }
-    }
-    if (whole) this.#run += 1;
-    const out: Stood[] = [];
-    const seen = new Set<Held>();
-    const before = (holding: Held): boolean =>
-      holding.named !== undefined && holding.named < counter;
-    const hand = async (holding: Held | undefined): Promise<void> => {
-      if (holding === undefined || seen.has(holding)) return;
-      seen.add(holding);
-      const fresh = holding.handed !== this.#run;
-      if (named.has(holding.place.field) || !(fresh || holding.moved)) return;
-      holding.moved = false;
-      holding.handed = this.#run;
-      this.#dirty.delete(holding);
-      const read = await Push.#read(holding);
-      if (fresh && read === undefined) return;
-      const { table, rowId, name } = holding.place;
-      out.push({
-        table,
-        rowId,
-        name,
-        ...(read === undefined ? {} : { read }),
-        ...(before(holding) ? { named: true as const } : {}),
-      });
-    };
-    for (const row of read)
-      for (const field of this.#rows.get(row) ?? []) {
-        const holding = this.#fields.get(field);
-        if (holding === undefined || seen.has(holding) || named.has(field)) continue;
-        const fresh = holding.handed !== this.#run;
-        if (fresh && !unfolded.has(field)) continue;
-        seen.add(holding);
-        if (holding.wide === this.#run && !(fresh || holding.moved)) continue;
-        const stood = await Push.#read(holding);
-        if (fresh && stood === undefined) continue;
-        holding.moved = false;
-        holding.handed = this.#run;
-        holding.wide = this.#run;
-        this.#dirty.delete(holding);
-        const { table, rowId, name } = holding.place;
-        out.push({
-          table,
-          rowId,
-          name,
-          ...(stood === undefined ? {} : { read: stood }),
-          named: true,
-        });
-      }
-    for (const row of rows)
-      for (const field of this.#rows.get(row) ?? []) await hand(this.#fields.get(field));
-    if (need !== undefined) {
-      for (const row of need)
-        for (const field of this.#rows.get(row) ?? []) {
-          const holding = this.#fields.get(field);
-          if (holding !== undefined && before(holding)) await hand(holding);
-        }
-      return out;
-    }
-    for (const holding of whole ? [...this.#named] : [...this.#dirty])
-      if (before(holding)) await hand(holding);
-    return out;
-  }
-
-  /** {@link ViewedLaw}: whether a record naming `named` and the rows `rows` names a held field the
-   * call's check left unread, so it ends the call at its boundary. */
-  unviewed(named: ReadonlySet<string>, rows: ReadonlySet<string>): boolean {
-    for (const field of named) if (this.#unviewed.fields.has(field)) return true;
-    for (const row of rows) if (this.#unviewed.rows.has(row)) return true;
-    return false;
-  }
-
-  /** A held field as the call holds it, which the push's meter predicts its hold by: its value, `S`
-   * rendered past the records the call prepared, else its row's as the call's check read it; and
-   * whether the check read it started. None for a field the call has not opened. */
-  /** {@link ViewedLaw}: whether the call's check ran, at the first record that read its fields. */
-  get opened(): boolean {
-    return this.#opened;
-  }
-
-  /** {@link Replay}: what the call's hold reads at most of the rows of the fields its records
-   * logged so far ({@link Folds.reads}). */
-  get hold(): number {
-    return Folds.reads(
-      [...this.#fields.values()].flatMap(({ logged, place, seat, checked }) =>
-        logged.length === 0
-          ? []
-          : [{ place, ...(seat === undefined ? {} : { seat }), bytes: checked.bytes }],
-      ),
-    );
-  }
-
-  held(
-    field: string,
-  ): { readonly value: Value; readonly started: boolean; readonly bytes: number } | undefined {
-    const holding = this.#fields.get(field);
-    return holding === undefined
-      ? undefined
-      : {
-          value: holding.shown ?? holding.checked.value,
-          started: holding.started,
-          bytes: holding.checked.bytes,
-        };
-  }
-
-  /** {@link Cut}: the held fields the call's records logged so far, which its hold folds only at
-   * its end: a later record's run writing one through the hosted path would stand below them. */
-  get logs(): string[] {
-    return [...this.#fields.values()].flatMap(({ logged, place }) =>
-      logged.length === 0 ? [] : [Lineage.ref(place.table, place.rowId, place.name)],
-    );
-  }
-
-  /** {@link Reads}: the tables holding a field a record of the call before `counter` named, the
-   * ones a record replayed alone reads outside its rows only by a miss. */
-  withheld(counter: number): string[] {
-    return [...this.#tables].flatMap(([table, least]) => (least < counter ? [table] : []));
-  }
-
   /** A record before its handler runs. `value`: a row's field as the call's earlier records left
    * it, for a row the call inserted; a record past {@link Commands} is refused. {@link Unlanded} */
-  async prepare(
-    record: Pushed,
-    value: (place: Place) => Promise<Value | undefined>,
-    hosted: (id: string) => string | undefined,
-  ): Promise<Preparation> {
+  async prepare(record: Pushed, hosted: (id: string) => string | undefined): Promise<Preparation> {
     const spelling = new Names(hosted);
-    for (const held of record.held ?? []) await this.#outrun(held.field, value);
     const again =
       record.held === undefined || record.held.length === 0 ? undefined : this.#stands(record);
     const prep: Prep =
@@ -1043,14 +651,8 @@ export class Push {
         return await this.#done(record, unheld, touched);
       }
       let holding = this.#fields.get(held.field);
-      const handed = holding?.handed;
-      if (holding?.eager === true) {
-        delete holding.eager;
-        if ((await value(holding.place)) !== undefined) holding = undefined;
-      }
       if (holding === undefined) {
-        holding = await this.#open(held, kind, value);
-        if (handed !== undefined) holding.handed = handed;
+        holding = await this.#open(held, kind);
         this.#hold(holding);
       }
       if (holding.named === undefined || record.counter < holding.named) {
@@ -1061,8 +663,6 @@ export class Push {
         if (least === undefined || record.counter < least)
           this.#tables.set(held.table, record.counter);
       }
-      if (this.#trusted !== undefined && holding.head.ahead(held.pair))
-        throw new ConvexError({ embeddedUnread: true });
       if (holding.head.replaced(held.pair)) throw new ConvexError({ [Transport.REKEY]: true });
       if (holding.head.restored(held.pair, holding.checked.entry)) {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
@@ -1071,13 +671,21 @@ export class Push {
       if (holding.pending.length === 0) Push.#base(holding);
       const before = holding.pending.at(-1);
       const read = await Push.#render(holding);
+      if (
+        holding.started &&
+        holding.logged.length === 0 &&
+        holding.pending.length === 0 &&
+        !this.#born(holding.place) &&
+        Push.#digest(holding, read) !== holding.row
+      )
+        throw Unpushed.encode({ kind: "held" });
       touched.push(holding);
       const fielded: Fielded = holding.head.moved(held.pair)
         ? { kind: "moved" }
         : {
             kind: "checked",
             check: await holding.head.admit(edits),
-            view: this.#trusted === undefined ? "current" : "stale",
+            view: "current",
           };
       const checked = this.#step(record, { kind: "field", fielded });
       const ended = await this.#prepared(record, checked, touched, holding);
@@ -1097,7 +705,7 @@ export class Push {
         name: held.name,
         ...(Push.#stored(holding, read) ? {} : { read }),
         ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
-        digest: digest(expected),
+        digest: Push.#digest(holding, expected),
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
         ...(spelled === expected ? {} : { spelled: digest(spelled) }),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
@@ -1212,7 +820,6 @@ export class Push {
     cause: string,
   ): Promise<Preparation> {
     Transport.why("held", "refused", record.counter, code, cause);
-    this.#refused = true;
     this.#causes.set(record.counter, cause);
     for (const holding of new Set(touched)) await this.#rebuild(holding, [...holding.pending]);
     return { kind: "refused" };
@@ -1239,32 +846,16 @@ export class Push {
     throw hostedError("EMBEDDED_INVARIANT", "a held record rejected unrefused");
   }
 
-  /** A refusal of a record prepared ahead of its run: it is prepared again in its turn. */
-  drop(record: Pushed): void {
-    this.#step(record, { kind: "drop" });
-  }
-
   /** Whether `error` is a judge's unread throw, which ends the call rolled back whole. */
   static unread(this: void, error: unknown): boolean {
-    return Folds.unread(error);
+    return (
+      error instanceof ConvexError && Reflect.get(Object(error.data), "embeddedUnread") === true
+    );
   }
 
   /** {@link Rekeyed} */
   static rekeyed(this: void, error: unknown): boolean {
     return error instanceof ConvexError && recordOf(error.data)?.[Transport.REKEY] === true;
-  }
-
-  /** Records prepared that did not run (a handler threw, or a run ended before them): `S` keeps
-   * their ops for the call's next records, which are they in its order, and stands without them
-   * once a record the call prepares or judges is not. */
-  async unrun(): Promise<void> {
-    for (const holding of this.#fields.values()) {
-      await this.#restore(holding);
-      holding.stage = { kind: "applied", ahead: holding.pending.length };
-      this.#move(holding);
-    }
-    for (const [counter, admit] of this.#admits)
-      this.#admits.set(counter, new Admit(admit.step({ kind: "unrun" }).state));
   }
 
   /** The record ran and left `written` of each held field it names where that is not the record's
@@ -1308,14 +899,7 @@ export class Push {
         left?.respelled === undefined ? undefined : spelling.written(prepared.expected);
       if (rewritten !== undefined && digest(rewritten) !== left?.respelled)
         throw hostedError("EMBEDDED_INVARIANT", "a respelled write the call spells otherwise");
-      if (left?.seat !== undefined) {
-        const { digest: seated, ...row } = left.seat;
-        holding.physical = seated;
-        holding.seat = {
-          digest: seated,
-          row: { rest: row.rest, entries: row.entries, bytes: row.bytes },
-        };
-      } else if (left?.seated === true) holding.physical = undefined;
+      if (left?.seated === true) holding.physical = undefined;
       if (left?.written !== undefined) holding.row = digest(left.written);
       else if (left?.respelled !== undefined) holding.row = left.respelled;
       else if (left !== undefined && left.unwritten !== true)
@@ -1461,17 +1045,14 @@ export class Push {
     return verdicts;
   }
 
-  /** {@link SeatedLaw}: a run wrote `rows` past the seats it answered (`answered`, by table, row
-   * and name): the call no longer knows what they hold. */
-  written(rows: readonly { table: string; rowId: string }[], answered: ReadonlySet<string>): void {
+  /** {@link SeatedLaw}: the call's run wrote `rows`, so the call no longer knows what they hold. */
+  written(rows: readonly { table: string; rowId: string }[]): void {
     for (const { table, rowId } of rows)
       for (const field of this.#rows.get(`${table}\u0000${rowId}`) ?? []) {
         const holding = this.#fields.get(field);
         if (holding === undefined) continue;
         holding.wrote = true;
-        if (answered.has(Push.#at(table, rowId, holding.place.name))) continue;
         holding.physical = undefined;
-        if (holding.seat !== undefined) delete holding.seat.row;
       }
   }
 
@@ -1483,69 +1064,42 @@ export class Push {
     return respelled ? "respelled" : "other";
   }
 
-  /** {@link Hold}, {@link Holds}, {@link Woken}, {@link Behind}, {@link Adopted}, {@link Replay} */
-  async log(identity?: string, after: Partial<Usage> = {}): Promise<Landed[]> {
-    const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
+  /** {@link Hold}, {@link Holds}, {@link Woken}, {@link Behind}, {@link Adopted}, {@link Replay}:
+   * the fields born in the call as the push answers them, the rows whose settle the call wakes, and
+   * each fold its run writes into its row. */
+  async log(
+    identity?: string,
+    after: Partial<Usage> = {},
+  ): Promise<{ landed: Landed[]; woken: Wake[]; entered: readonly Entered[] }> {
+    const logged: { holding: Held; last: number; row: Line }[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
       await this.#restore(holding);
       const last = holding.logged[holding.logged.length - 1];
-      const first = holding.logged[0];
-      if (last === undefined || first === undefined) continue;
+      if (last === undefined) continue;
       deployed = Math.max(deployed ?? 0, holding.head.counter);
-      const row = this.#line(holding, holding.logged, identity);
-      logged.push({ holding, last: last.counter, row });
+      logged.push({
+        holding,
+        last: last.counter,
+        row: this.#line(holding, holding.logged, identity),
+      });
     }
-    const handed = new Set(
-      logged.flatMap(({ holding }) => (this.#born(holding.place) ? [] : [holding])),
-    );
-    for (const holding of this.#fields.values())
-      if (holding.seat !== undefined && !handed.has(holding))
-        await this.source.unseat(holding.place, {
-          base: holding.checked.value,
-          digest: holding.seat.digest,
-          ...(holding.seat.row === undefined ? {} : { row: holding.seat.row }),
-        });
-    if (
-      logged.length === 0 &&
-      this.call.forget.length === 0 &&
-      !(this.#refused && this.#trusted !== undefined)
-    )
-      return [];
+    if (logged.length === 0 && this.call.forget.length === 0)
+      return { landed: [], woken: [], entered: [] };
     const bare = logged.filter(({ holding }) => this.#born(holding.place));
     const { writer } = this.call;
-    const unhanded = logged.filter(({ holding }) => !handed.has(holding));
-    let last: number | undefined;
-    for (const { holding, last: counter } of logged)
-      if (handed.has(holding)) last = Math.max(last ?? counter, counter);
-    const verdicts = Paged.encode(this.#kept(bare.map(({ holding }) => holding)));
-    const folded = await this.source.hold(
-      logged.flatMap(({ holding, row }) =>
-        handed.has(holding) ? [this.#holds(holding, row)] : [],
-      ),
-      {
-        writer,
-        rows: Paged.encode(
-          unhanded.map(({ row: { field, rowId, last: counter } }) => ({
-            field,
-            rowId,
-            last: counter,
-          })),
-        ),
-        forget: Paged.encode(this.call.forget),
-        ...(deployed === undefined ? {} : { deployed }),
-        ...(last === undefined ? {} : { held: last }),
-        ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
-        verdicts,
-      },
-      {
-        bytes: unhanded.reduce(
-          (bytes, { row }) => bytes + Log.bytes(writer, row),
-          after.bytesWritten ?? 0,
-        ),
-        documents: unhanded.length + (after.documentsWritten ?? 0),
-      },
-    );
+    const handed = logged.filter(({ holding }) => !this.#born(holding.place));
+    const verdicts = this.#kept(bare.map(({ holding }) => holding));
+    const folded =
+      handed.length === 0
+        ? { held: new Set<string>(), entered: [] }
+        : await this.source.hold(
+            handed.map(({ holding, row }) => this.#holds(holding, row)),
+            {
+              bytes: after.bytesWritten ?? 0,
+              documents: after.documentsWritten ?? 0,
+            },
+          );
     const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
     const landed: Landed[] = bare.map(({ holding }) => ({
       field: holding.place.field,
@@ -1559,36 +1113,26 @@ export class Push {
     const woken = new Map<string, Wake>();
     for (const { holding } of left) {
       const { table, rowId } = holding.place;
-      const key = `${table}\u0000${rowId}`;
-      woken.set(key, { table, rowId });
+      woken.set(`${table}\u0000${rowId}`, { table, rowId });
     }
-    const wake = await this.source.wake([...woken.values()]);
-    const rows = left.map(({ row }) => {
-      if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
-      return { ...row, wake };
-    });
     let through: number | undefined;
     for (const { holding, last } of logged)
       if (held.has(holding.place.field)) through = Math.max(through ?? last, last);
-    if (folded.marked && rows.length === 0) return landed;
     await this.source
       .log(
-        folded.marked
-          ? { writer, rows: Paged.encode(rows), forget: [], marked: true }
-          : {
-              writer,
-              rows: Paged.encode(rows),
-              forget: Paged.encode(this.call.forget),
-              ...(deployed === undefined ? {} : { deployed }),
-              ...(through === undefined ? {} : { held: through }),
-              ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
-              verdicts,
-            },
+        {
+          writer,
+          rows: left.map(({ row }) => row),
+          forget: this.call.forget,
+          ...(deployed === undefined ? {} : { deployed }),
+          ...(through === undefined ? {} : { held: through }),
+        },
+        verdicts,
       )
       .catch(async (error: unknown) => {
         throw (await this.source.refuse(error)) ?? error;
       });
-    return landed;
+    return { landed, woken: [...woken.values()], entered: folded.entered };
   }
 
   /** The log's row of `holding`'s `logged` records. */
@@ -1606,22 +1150,13 @@ export class Push {
     };
   }
 
-  /** `holding` as {@link Folds.hold} folds it, its own records `row`'s. */
-  #holds(holding: Held, row: Omit<Line, "wake">) {
-    const { place, kind, seat } = holding;
+  /** `holding` as the push's hold folds it, its own records `row`'s. */
+  #holds(holding: Held, row: Omit<Line, "wake">): Holding {
+    const { place, kind } = holding;
     const { records, seed, pair, principal } = row;
     return {
       place,
       kind,
-      ...(seat === undefined
-        ? {}
-        : {
-            seat: {
-              base: holding.checked.value,
-              digest: seat.digest,
-              ...(seat.row === undefined ? {} : { row: seat.row }),
-            },
-          }),
       own: {
         writer: this.call.writer,
         records,
@@ -1639,46 +1174,6 @@ export class Push {
       ...(holding.wrote ? {} : { leaves: holding.physical ?? holding.row }),
       logged: Log.bytes(this.call.writer, row),
     };
-  }
-
-  /** {@link Hold}, {@link Deferred}: the trial of the hold of `rows`, the rows of a run's records
-   * prepared and not yet run that the call tries: every held field of each row with the call's
-   * records of it and the run's own as authored, each field keeping, at `k`, those of the run's
-   * first `k + 1` records, for the run to try with the records it commits; none where no field of
-   * them stands. A row the call's records insert is bare and holds nothing ({@link Born}). */
-  async trial(
-    records: readonly Pushed[],
-    rows: ReadonlySet<string>,
-    identity?: string,
-  ): Promise<Omit<FunctionArgs<EmbeddedComponent["chunks"]["tried"]>, "room"> | undefined> {
-    const run = new Map(records.map((record, at) => [record.counter, { record, at }] as const));
-    const fields = [];
-    for (const holding of this.#fields.values()) {
-      const { place } = holding;
-      if (!rows.has(`${place.table}\u0000${place.rowId}`) || this.#born(place)) continue;
-      const kept = Array.from({ length: records.length }, () => 0);
-      const own = holding.pending.flatMap(({ record: pushed, counter, ops }) => {
-        const ran = run.get(pushed);
-        if (ran === undefined) return [];
-        for (let k = ran.at; k < kept.length; k += 1) kept[k] = (kept[k] ?? 0) + 1;
-        return [{ record: pushed, counter, ops }];
-      });
-      const logged = [...holding.logged, ...own];
-      if (logged.length === 0) continue;
-      fields.push({
-        ...this.#holds(holding, this.#line(holding, logged, identity)),
-        cuts: kept.map((count) => holding.logged.length + count),
-      });
-    }
-    return fields.length === 0 ? undefined : await this.source.trial(fields);
-  }
-
-  /** {@link Hold}: what the trial `args` found, every field held or not, and what it would
-   * refuse of the call's own records. */
-  async tried(
-    args: Omit<FunctionArgs<EmbeddedComponent["chunks"]["tried"]>, "room">,
-  ): Promise<{ held: boolean; refused?: Refused }> {
-    return await this.source.try(args);
   }
 
   /** What each record's receipt keeps of the call: its held verdicts, and each field the call

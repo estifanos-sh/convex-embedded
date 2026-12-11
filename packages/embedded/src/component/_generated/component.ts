@@ -557,58 +557,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<boolean>,
         Name
       >;
-      view: FunctionReference<
-        "query",
-        "internal",
-        {
-          fields: Array<
-            Array<{
-              digest: string;
-              field: string;
-              kind: any;
-              ops: Array<ArrayBuffer>;
-              rowId: string;
-              unstarted?: boolean;
-            }>
-          >;
-          whole: boolean;
-          writer: string;
-        },
-        {
-          snaps: Array<
-            Array<{
-              admissions: Array<any>;
-              asked: Array<string>;
-              behind?: true;
-              bodies: Array<any>;
-              counters?: Array<any>;
-              heads: Array<any>;
-              kept?: true;
-              maps: Array<any>;
-              markers: Array<any>;
-              names: Array<any>;
-              rows: Array<any>;
-              snapshot: bigint;
-            }>
-          >;
-          stamp: string;
-          writer: {
-            admissions: Array<any>;
-            asked: Array<string>;
-            behind?: true;
-            bodies: Array<any>;
-            counters?: Array<any>;
-            heads: Array<any>;
-            kept?: true;
-            maps: Array<any>;
-            markers: Array<any>;
-            names: Array<any>;
-            rows: Array<any>;
-            snapshot: bigint;
-          };
-        },
-        Name
-      >;
     };
     contracts: {
       denied: FunctionReference<
@@ -1117,6 +1065,72 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             sealed?: true;
             writer: string;
           };
+          heads?: {
+            after: { bytesWritten: number; documentsWritten: number };
+            born: Array<{ rowId: string; table: string }>;
+            forget: Array<string>;
+            identity?: string;
+            places: Array<{
+              field: string;
+              kind: any;
+              name: string;
+              row: {
+                bytes: number;
+                digest: string;
+                entries?: any;
+                entry?: { counter: number; nonce: string };
+                framed: {
+                  absent?: true;
+                  base: number;
+                  row: string;
+                  stored: number;
+                };
+                gone?: true;
+                present: boolean;
+                rest: number;
+                room?: string;
+                value: any;
+              };
+              rowId: string;
+              table: string;
+            }>;
+            records: Array<{
+              argued?: true;
+              counter: number;
+              held: Array<{
+                argument?: string;
+                counter: number;
+                declared?: string;
+                edit?: ArrayBuffer;
+                emptied?: true;
+                field: string;
+                left:
+                  | { kind: "removed" }
+                  | { kind: "unwritten"; lifted?: true }
+                  | {
+                      digest: string;
+                      kind: "wrote";
+                      names?: true;
+                      restored?: true;
+                      spelled?: string;
+                      value?: any;
+                    };
+                name: string;
+                pair: {
+                  control?: { counter: number; nonce: string };
+                  row?: { counter: number; nonce: string };
+                  seed?: string;
+                };
+                rowId: string;
+                rows: Array<{ address: Array<string>; row: ArrayBuffer }>;
+                table: string;
+              }>;
+              wrote: Array<{ rowId: string; table: string }>;
+            }>;
+            spelled: Array<{ id: string; lineage: string }>;
+            whole: boolean;
+            writer: string;
+          };
           records: Array<{
             acked: number;
             admits?: Array<{ principal: string; row: string; table: string }>;
@@ -1334,6 +1348,77 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
         },
         {
+          heads?: {
+            entered: Array<{
+              kind: any;
+              name: string;
+              present: boolean;
+              rowId: string;
+              table: string;
+              value?: any;
+              version: { counter: number; nonce: string };
+            }>;
+            landed: Array<{
+              chunks:
+                | {
+                    kind: "unstarted";
+                    own?: number;
+                    row: {
+                      digest: string;
+                      version?: { counter: number; nonce: string };
+                    };
+                  }
+                | {
+                    chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+                    control: { counter: number; nonce: string };
+                    directory?: ArrayBuffer;
+                    kind: "started";
+                    maps: Array<ArrayBuffer>;
+                    members?: Array<{
+                      index?: number;
+                      next?: {
+                        from: number;
+                        index?: number;
+                        ready?: number;
+                        status: null | { counter: number; through?: number };
+                        writer: string;
+                      };
+                      ready?: number;
+                      sealed?: true;
+                      status: null | { counter: number; through?: number };
+                      writer: string;
+                    }>;
+                    nested: Array<{
+                      address: Array<string>;
+                      directory?: ArrayBuffer;
+                      router: ArrayBuffer;
+                    }>;
+                    own?: number;
+                    raw?: any;
+                    router: ArrayBuffer;
+                    row: {
+                      digest: string;
+                      version?: { counter: number; nonce: string };
+                    };
+                    seed: string;
+                    seeded?: { counter: number; nonce: string };
+                    status: null | { counter: number; through?: number };
+                  };
+              field: string;
+            }>;
+            records: Array<{
+              counter: number;
+              held: Array<{
+                code?: string;
+                correction?: ArrayBuffer;
+                rows?: Array<
+                  Array<{ address: Array<string>; row: ArrayBuffer }>
+                >;
+                verdict: "applied" | "reminted" | "replaced" | "refused";
+              }>;
+            }>;
+            woken: Array<{ rowId: string; table: string }>;
+          };
           records: Array<{
             admission: null | {
               _id: string;

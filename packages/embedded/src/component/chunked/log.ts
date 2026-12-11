@@ -36,7 +36,8 @@ export interface Entry {
     /** Its key in its transaction: the counter of the call's first record it holds plus one, beside
      * a hosted row a record of the call logged ({@link Cursor}). */
     readonly seq: number;
-    readonly wake: string;
+    /** The settle its call scheduled, where it scheduled one before it logged the row. */
+    readonly wake?: string;
     readonly pair?: Pair;
     readonly seed?: string;
     /** The writer's `S` once the row's records applied, which the log keeps beside it. */
@@ -139,7 +140,7 @@ export class Log {
       seq,
       writer,
       records: row.records,
-      wake: row.wake,
+      ...(row.wake === undefined ? {} : { wake: row.wake }),
       ...(row.pair === undefined ? {} : { pair: row.pair }),
       ...(row.seed === undefined ? {} : { seed: row.seed }),
       ...(row.principal === undefined ? {} : { principal: row.principal }),

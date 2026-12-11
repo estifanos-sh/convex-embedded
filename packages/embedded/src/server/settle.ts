@@ -183,7 +183,7 @@ export class Settle {
       schema: new Serialized(analysis),
       contexts,
     });
-    this.folds = new Folds(installation);
+    this.folds = new Folds();
     this.rows = this.folds.rows;
     this.remint = internalMutationGeneric({
       get args() {

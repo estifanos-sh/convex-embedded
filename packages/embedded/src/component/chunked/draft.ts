@@ -1,4 +1,4 @@
-import { CommitTsPlaceholder } from "convex/values";
+import { CommitTsPlaceholder, type Value } from "convex/values";
 
 import { IndexKey } from "../../server/key";
 import { DocumentSize } from "../../lib/size";
@@ -22,9 +22,36 @@ interface Written {
   readonly doc: Record<string, unknown> | null;
 }
 
+/** A document a draft wrote, as its transaction writes it: inserted whole under the id the draft
+ * gave it, patched by the fields it set and those it removed, or deleted. */
+export type Drafted =
+  | { readonly kind: "insert"; readonly table: Chunked; readonly id: string; readonly doc: Value }
+  | {
+      readonly kind: "patch";
+      readonly table: Chunked;
+      readonly id: string;
+      readonly set: Value;
+      readonly unset: string[];
+    }
+  | { readonly kind: "delete"; readonly table: Chunked; readonly id: string };
+
+/** A record a draft's fold flipped ({@link Store.flip}). */
+export interface Flip {
+  readonly writer: string;
+  readonly counter: number;
+  readonly code: string;
+}
+
+type Change =
+  | { kind: "insert"; table: Chunked }
+  | { kind: "patch"; table: Chunked; set: Record<string, unknown>; unset: Set<string> }
+  | { kind: "delete"; table: Chunked };
+
 /** {@link Hold} */
 export class Draft extends ConvexReads implements Store {
   readonly #written = new Map<string, Written>();
+  readonly #changes = new Map<string, Change>();
+  readonly #flips: Flip[] = [];
   readonly #commit = new CommitTsPlaceholder();
   #minted = 0;
   #documents = 0;
@@ -46,30 +73,121 @@ export class Draft extends ConvexReads implements Store {
     return ConvexStore.nonce();
   }
 
-  flip(): Promise<void> {
+  flip(writer: string, counter: number, code: string): Promise<void> {
+    this.#flips.push({ writer, counter, code });
     return Promise.resolve();
+  }
+
+  /** Every record the draft's folds flipped, in order. */
+  get flips(): readonly Flip[] {
+    return this.#flips;
+  }
+
+  /** Every document the draft wrote, in the order it first wrote each: a document it inserted
+   * and deleted is none. */
+  get writes(): Drafted[] {
+    const out: Drafted[] = [];
+    for (const [id, change] of this.#changes) {
+      const doc = this.#written.get(id)?.doc;
+      switch (change.kind) {
+        case "insert": {
+          if (doc === null || doc === undefined) break;
+          const { _id: _, _creationTime: __, ...fields } = doc;
+          out.push({ kind: "insert", table: change.table, id, doc: Draft.#value(fields) });
+          break;
+        }
+        case "patch":
+          out.push({
+            kind: "patch",
+            table: change.table,
+            id,
+            set: Draft.#value(change.set),
+            unset: [...change.unset],
+          });
+          break;
+        case "delete":
+          out.push({ kind: "delete", table: change.table, id });
+          break;
+      }
+    }
+    return out;
   }
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {
     const id = `draft${this.#minted++}`;
     if (!Draft.#id(table, id)) throw new EmbeddedInvariantError("chunked: a draft id refused");
     this.#put(table, id, { ...value, _id: id, _creationTime: 0 });
+    this.#changes.set(id, { kind: "insert", table });
     return Promise.resolve(id);
   }
 
   async patch<T extends Chunked>(table: T, id: Id<T>, value: Patch<T>): Promise<void> {
     const held = await this.#get(table, id);
     const doc: Record<string, unknown> = { ...held };
-    for (const [key, field] of Object.entries(value))
+    const change = this.#changes.get(id) ?? {
+      kind: "patch" as const,
+      table,
+      set: {},
+      unset: new Set<string>(),
+    };
+    for (const [key, field] of Object.entries(value)) {
       if (field === undefined) delete doc[key];
       else doc[key] = field;
+      if (change.kind !== "patch") continue;
+      if (field === undefined) {
+        delete change.set[key];
+        change.unset.add(key);
+      } else {
+        change.set[key] = field;
+        change.unset.delete(key);
+      }
+    }
+    this.#changes.set(id, change);
     this.#put(table, id, doc);
   }
 
   delete<T extends Chunked>(table: T, id: Id<T>): Promise<void> {
     this.#written.set(id, { table, doc: null });
     this.#documents += 1;
+    if (this.#changes.get(id)?.kind === "insert") this.#changes.delete(id);
+    else this.#changes.set(id, { kind: "delete", table });
     return Promise.resolve();
+  }
+
+  /** A document's fields as a Convex value: every field a draft writes is one, its type from the
+   * table's schema. */
+  static #value(this: void, fields: Record<string, unknown>): Value {
+    const out: Record<string, Value> = {};
+    for (const [key, field] of Object.entries(fields)) {
+      const value = Draft.#decode(field);
+      if (value !== undefined) out[key] = value;
+    }
+    return out;
+  }
+
+  static #decode(this: void, field: unknown): Value | undefined {
+    if (field === null || typeof field === "string" || typeof field === "number") return field;
+    if (typeof field === "boolean" || typeof field === "bigint") return field;
+    if (field instanceof ArrayBuffer) return field;
+    if (Array.isArray(field)) {
+      const items: Value[] = [];
+      for (const item of field) {
+        const value = Draft.#decode(item);
+        if (value === undefined)
+          throw new EmbeddedInvariantError("chunked: a draft wrote no value");
+        items.push(value);
+      }
+      return items;
+    }
+    if (typeof field === "object") {
+      const out: Record<string, Value> = {};
+      for (const [key, item] of Object.entries(field)) {
+        const value = Draft.#decode(item);
+        if (value !== undefined) out[key] = value;
+      }
+      return out;
+    }
+    return undefined;
   }
 
   #put(table: Chunked, id: string, doc: Record<string, unknown>): void {

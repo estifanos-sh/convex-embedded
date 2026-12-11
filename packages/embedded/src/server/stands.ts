@@ -1,13 +1,21 @@
 import type { Value } from "convex/values";
 import type { GenericDataModel, GenericDatabaseWriter, GenericDocument } from "convex/server";
 
-import type { Stood } from "./batch";
 import { memberKey } from "./capture";
 import { Value as Values } from "../client/value";
 import { fieldValue } from "../schema/field";
 import { root } from "../schema/disclosure";
 import type { Prepared } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+
+/** A held field a record does not name, as its run reads it. */
+interface Stood {
+  readonly table: string;
+  readonly rowId: string;
+  readonly name: string;
+  readonly read?: Value;
+  readonly named?: true;
+}
 
 interface Entry {
   readonly read: Value;
