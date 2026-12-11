@@ -2160,7 +2160,19 @@ const ios = (env: Env = process.env): void => {
   });
   mkdirSync(dirname(destination), { recursive: true });
   run("xcodebuild", ["-create-xcframework", ...libraries, "-output", destination], { env });
+  placeSources(join(SWIFT, "Sources/ConvexMobile"), join(NATIVE, "apple/ConvexMobile"));
   verifyApple();
+};
+
+/**
+ * The native library's sources, which React Native's module compiles beside its own
+ * (docs/spec/runtime/native.yaml, Platform), placed as files: CocoaPods lists a pod's files
+ * without descending into a linked directory, and Android lint fails resolving a class whose
+ * source it reached through one.
+ */
+const placeSources = (source: string, destination: string): void => {
+  rmSync(destination, { recursive: true, force: true });
+  cpSync(source, destination, { recursive: true });
 };
 
 const SWIFT = join(ROOT, "packages/swift");
@@ -2289,6 +2301,7 @@ const android = (env: Env = process.env): void => {
   // The module's row builder (`android/CMakeLists.txt`) compiles against the library's header.
   mkdirSync(join(NATIVE, "android/include"), { recursive: true });
   copyFileSync(HEADER, join(NATIVE, "android/include/convex_embedded_host.h"));
+  placeSources(join(ROOT, "packages/kotlin/src/main/kotlin"), join(NATIVE, "android/library"));
   verifyAndroid(env);
 };
 

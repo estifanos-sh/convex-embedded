@@ -24,9 +24,10 @@ Pod::Spec.new do |s|
 
   s.frameworks = "CoreFoundation", "Network", "Security", "UIKit"
   s.libraries = "iconv"
-  # `ios/ConvexMobile` links the Swift library's sources (`packages/swift/Sources/ConvexMobile`),
-  # whose `Platform` performs each store's effects as it does the library's own stores'.
-  s.source_files = "ios/**/*.{h,m,mm,swift}", "cpp/**/*.{h,hpp,cpp}"
+  # `node tools/build.ts mobile ios` places the Swift library's sources
+  # (`packages/swift/Sources/ConvexMobile`) beside the XCFramework, whose `Platform` performs each
+  # store's effects as it does the library's own stores'.
+  s.source_files = "ios/**/*.{h,m,mm,swift}", "native/apple/ConvexMobile/**/*.swift", "cpp/**/*.{h,hpp,cpp}"
   # C++ and Objective-C++ headers, kept out of the module Swift imports.
   s.private_header_files = "cpp/**/*.{h,hpp}", "ios/**/*.h"
   # Convex's ICU data (`node tools/build.ts icu`), which the core places from the application

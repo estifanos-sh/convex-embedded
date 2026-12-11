@@ -23,6 +23,8 @@
     "native/android/x86/libconvex_embedded_host.so",
     "native/android/x86_64/libconvex_embedded_host.so",
     "native/android/include/convex_embedded_host.h",
+    "native/android/library",
+    "native/apple/ConvexMobile",
     "native/apple/ConvexEmbedded.xcframework/Info.plist",
     "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/convex_embedded_host.h",
     "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/module.modulemap",

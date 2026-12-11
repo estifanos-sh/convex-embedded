@@ -39,9 +39,10 @@ android {
   sourceSets {
     main {
       jniLibs.srcDirs = ["../native/android"]
-      // `src/main/library` links the Android library's sources (`packages/kotlin`), whose
-      // `Platform` performs each store's effects as it does the library's own stores'.
-      java.srcDirs += ["src/main/library"]
+      // `node tools/build.ts mobile android` places the Android library's sources
+      // (`packages/kotlin`) beside its libraries, whose `Platform` performs each store's effects as
+      // it does the library's own stores'.
+      java.srcDirs += ["../native/android/library"]
       // `node tools/build.ts icu` writes the ICU data, which the core places from the APK's
       // assets, compressed or not, into the app's files once.
       assets.srcDirs = ["../icu"]
