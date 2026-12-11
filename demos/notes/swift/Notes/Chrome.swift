@@ -371,9 +371,11 @@ struct PersonMark: View {
   }
 }
 
-/// The relative time a row shows, as a person reads it.
+/// The relative time a row shows, as a person reads it: under a minute ago is "now", as on every
+/// client, never "20 seconds ago".
 func relative(_ ms: Double) -> String {
-  Date(timeIntervalSince1970: ms / 1000).formatted(.relative(presentation: .named))
+  let at = Date(timeIntervalSince1970: ms / 1000)
+  return (at.timeIntervalSinceNow > -60 ? .now : at).formatted(.relative(presentation: .named))
 }
 
 /// When something happened, to end a sentence: "today at 18:20", "Monday", "3 March".

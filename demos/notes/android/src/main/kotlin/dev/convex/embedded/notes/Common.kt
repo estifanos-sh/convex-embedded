@@ -1,6 +1,7 @@
 package dev.convex.embedded.notes
 
 import android.content.Context
+import android.icu.text.RelativeDateTimeFormatter
 import android.text.format.DateUtils
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
@@ -382,9 +383,17 @@ fun scan(context: Context, read: (String) -> Unit, told: (Notice?) -> Unit) {
         .addOnFailureListener { failed() }
 }
 
-/** When [at] was, as a person says it: "Just now", "5 minutes ago", "Yesterday". */
-fun relative(at: Double): String =
-    DateUtils.getRelativeTimeSpanString(at.toLong(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+/**
+ * When [at] was, as a person says it: "now" under a minute, as on every client (DateUtils alone
+ * says "0 minutes ago"), then "5 minutes ago", "Yesterday".
+ */
+fun relative(at: Double): String {
+    val now = System.currentTimeMillis()
+    if (now - at < DateUtils.MINUTE_IN_MILLIS) {
+        return RelativeDateTimeFormatter.getInstance().format(RelativeDateTimeFormatter.Direction.PLAIN, RelativeDateTimeFormatter.AbsoluteUnit.NOW)
+    }
+    return DateUtils.getRelativeTimeSpanString(at.toLong(), now, DateUtils.MINUTE_IN_MILLIS).toString()
+}
 
 /** A page's icon, when it has one: its emoji at [size]. */
 @Composable
