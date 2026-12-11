@@ -7,13 +7,9 @@ import {
   type Transfer,
 } from "../storage/transfer";
 import type { TransferSurface } from "../storage/types";
+import type { Uploaded } from "../../../../docs/spec/runtime/browser.yaml";
 
-/**
- * The browser's transfer. An upload posts a Blob built of one Blob a chunk (`gather`), where a
- * streamed request body needs half-duplex HTTP/2 that Chromium alone serves
- * (https://developer.chrome.com/docs/capabilities/web-apis/fetch-streaming-requests). A download
- * streams `response.body` into its stage.
- */
+/** {@link Uploaded} */
 export class BrowserTransfer implements Transfer {
   async upload(
     store: TransferSurface,

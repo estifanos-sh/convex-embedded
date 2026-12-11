@@ -9,14 +9,9 @@ import {
 import type { LockManagerLike } from "./coordinator/protocol";
 import { Coordinator, type Channels } from "./coordinator/runtime";
 import type { Failover, Leader, Leave } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Generations } from "../../../../docs/spec/runtime/browser.yaml";
 
-/**
- * A following page's coordinator, run in the page over a channel of its own: a page that does not
- * hold storage starts no worker ({@link Leader}), and its frames cross the channel as they would
- * cross a worker's, in order and cloned. Its locks and channels are its page's, so the page's
- * death ends them ({@link Leave}). It opens no store; the page that comes to hold storage lets go
- * of it and starts its worker ({@link Failover}).
- */
+/** {@link Leader} {@link Leave} {@link Failover} */
 export class Inline implements EmbeddedWorker {
   private readonly channel = new MessageChannel();
   private state: { kind: "unopened" } | { kind: "opened"; coordinator: Coordinator } = {
@@ -69,10 +64,7 @@ export class Inline implements EmbeddedWorker {
     if (type !== "error") this.channel.port2.removeEventListener(type, callback);
   }
 
-  /**
-   * A departing page's coordinator leaves in this task, for a page frozen right after it posts
-   * never runs the channel's delivery and its lock would stay held ({@link Leave}).
-   */
+  /** {@link Leave} {@link Generations} */
   postMessage(message: WorkerRequest): void {
     if (message.op === "depart" && this.state.kind === "opened")
       this.state.coordinator.handle(message);
@@ -89,7 +81,7 @@ export class Inline implements EmbeddedWorker {
     else this.channel.port1.close();
   }
 
-  /** A following page opens no store and deletes none. */
+  /** {@link Leader} */
   private static refuse(this: void): Promise<never> {
     return Promise.reject(
       new EmbeddedInvariantError("A following page's coordinator opens and deletes no store."),

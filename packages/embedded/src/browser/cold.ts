@@ -3,18 +3,7 @@ import type { Opfs } from "./opfs";
 import type { Program } from "./program";
 import type { Cold as Rule } from "../../../../docs/spec/runtime/code.yaml";
 
-/**
- * The engine's capability modules: the functions on a capability's paths (sealing, peers, merge,
- * search, Temporal, WebCrypto, files, forms), which `tools/build.ts wasm` moves each into a module
- * of its own that shares the engine's memory, table and globals. The engine calls each through its
- * slot in the table the cold section names, which a small placeholder module the engine carries
- * fills first: every placeholder calls back here once with its module's index, which reads that
- * module from its place in the placed file, compiles and instantiates it, so its element segment
- * writes its functions into their slots, and then calls its slot again. Every later call reaches
- * its slot directly, and none leaves WebAssembly. A module calls the engine's functions through
- * slots of the same table, which the engine's own element segment fills, so it imports only the
- * engine's memory, tables and globals, and the engine exports no function for it ({@link Rule}).
- */
+/** {@link Rule} */
 export class Cold {
   private readonly instances: (WebAssembly.Instance | undefined)[] = [];
   private engine: WebAssembly.Exports | undefined;
@@ -24,7 +13,7 @@ export class Cold {
     private readonly opfs: Pick<Opfs, "bytes">,
   ) {}
 
-  /** The instantiated engine's exports, whose memory, tables and globals are all a capability module imports, its slots filled with placeholders. */
+  /** {@link Rule} */
   attach(engine: WebAssembly.Exports): void {
     this.engine = engine;
     const { placeholders, table } = this.program.cold;

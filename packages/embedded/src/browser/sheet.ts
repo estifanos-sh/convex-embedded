@@ -2,11 +2,7 @@ import { EmbeddedUnsupportedError } from "../lib/error";
 import type { Trace } from "../client/trace";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 
-/**
- * The page's share of an invite link ({@link Invited}): the platform's share sheet where the
- * browser has one, else the clipboard, else `EMBEDDED_UNSUPPORTED` in the client's `keys.share`
- * span. The link is a secret, as the codes are: no span names it.
- */
+/** {@link Invited} */
 export class Sheet {
   constructor(private readonly trace: Trace) {}
 
@@ -20,7 +16,7 @@ export class Sheet {
         await navigator.share({ url: link });
         return;
       } catch (error) {
-        // The person dismissed the sheet: the share was presented.
+        // docs/spec/sync/keys.yaml, Invited
         if (error instanceof DOMException && error.name === "AbortError") return;
       }
     }

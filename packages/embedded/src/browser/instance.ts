@@ -1,8 +1,10 @@
 import { EmbeddedError, EmbeddedInvariantError, StoreEndedError, errorMessage } from "../lib/error";
 import { reply } from "../storage/call";
 import { Writer } from "../lib/writer";
+import type { Instantiated, Roomed } from "../../../../docs/spec/runtime/browser.yaml";
+import type { Room } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** A function the module exports: every argument and result is an `i32`. */
+/** {@link Instantiated} */
 type Export = (...args: number[]) => number;
 
 interface Exports {
@@ -27,34 +29,26 @@ interface Exports {
   binding_release: Export;
 }
 
-/**
- * The browser module instantiated on this worker, reached through its own exports, every one
- * answered before it returns. A request is written into a block the module allocates and takes, or
- * a core's inputs into the block its room keeps (`WasmRoom`), which the exchange borrows; a reply
- * is left in the buffers it was built in, copied out once and released.
- */
+/** {@link Instantiated} {@link Roomed} */
 export class WasmInstance {
   readonly exports: Exports;
-  /**
-   * Trapped once a call into it threw: a Rust panic aborts there, as a trap, and leaves its
-   * memory however the panic found it, so nothing enters the module again.
-   */
+  /** {@link Instantiated} */
   private state: { kind: "live" } | { kind: "trapped"; fault: string } = { kind: "live" };
-  /** Who is told once the module breaks: the supervisor that abandons its store. */
+  /** {@link Instantiated} */
   private broken: ((error: Error) => void) | undefined;
-  /** A view of linear memory, replaced once the memory grows past it. */
+  /** {@link Instantiated} */
   private heap: Uint8Array<ArrayBuffer> = new Uint8Array(0);
 
   private constructor(
     bind: (owner: WasmInstance) => Exports,
     readonly memory: WebAssembly.Memory,
-    /** What the module last wrote to stderr: a panic's message, when one aborted it. */
+    /** {@link Instantiated} */
     private readonly stderr: () => string,
   ) {
     this.exports = bind(this);
   }
 
-  /** The instance's exports, or the first one the artifact lacks. */
+  /** {@link Instantiated} */
   static decode(
     instance: WebAssembly.Instance,
     memory: WebAssembly.Memory,
@@ -96,10 +90,7 @@ export class WasmInstance {
     return new WasmInstance(exports, memory, stderr);
   }
 
-  /**
-   * One call into the module. The call that finds it broken is the module's invariant failing;
-   * every later one is answered here as ended, never entering it, until its owner reopens.
-   */
+  /** {@link Instantiated} */
   private invoke(found: Function, args: number[]): number {
     if (this.state.kind === "trapped") throw this.ended(this.state.fault);
     try {
@@ -113,7 +104,7 @@ export class WasmInstance {
     }
   }
 
-  /** Breaks the module for good: one of its calls trapped. Its supervisor is told once. */
+  /** {@link Instantiated} */
   private end(message: string): string {
     if (this.state.kind === "trapped") return this.state.fault;
     const stderr = this.stderr();
@@ -123,7 +114,7 @@ export class WasmInstance {
     return fault;
   }
 
-  /** Tells `broken` once the module breaks; a module already broken tells it at once. */
+  /** {@link Instantiated} */
   watch(broken: (error: Error) => void): void {
     this.broken = broken;
     if (this.state.kind === "trapped")
@@ -134,10 +125,7 @@ export class WasmInstance {
     return new StoreEndedError(`the browser store module trapped: ${fault}`);
   }
 
-  /**
-   * A block in linear memory holding `bytes` and then `tail`, handed to the call that takes it.
-   * Every byte of the block is written here: the module hands it out uninitialized.
-   */
+  /** {@link Instantiated} */
   put(bytes: Uint8Array, tail?: Uint8Array): number {
     const length = bytes.length + (tail?.length ?? 0);
     const block = this.exports.binding_alloc(length);
@@ -147,10 +135,7 @@ export class WasmInstance {
     return block;
   }
 
-  /**
-   * The reply whose table is at `block`, its runs copied out into one buffer, once, and released;
-   * `undefined` for none (`crates/node/src/web/memory.rs`).
-   */
+  /** {@link Instantiated} {@link Room} */
   take(block: number): Uint8Array | undefined {
     if (block === 0) return undefined;
     const runs = this.word(block + 4);
@@ -166,22 +151,18 @@ export class WasmInstance {
     return reply;
   }
 
-  /** The four-byte little-endian number at `at`. */
   private word(at: number): number {
     const heap = this.view(at + 4);
     return (heap[at] | (heap[at + 1] << 8) | (heap[at + 2] << 16) | (heap[at + 3] << 24)) >>> 0;
   }
 
-  /**
-   * Linear memory through `end`. Reading `memory.buffer` costs a call into the engine each time,
-   * so the view is kept until the memory grows past it, which detaches the old buffer to length 0.
-   */
+  /** {@link Instantiated} */
   view(end: number): Uint8Array<ArrayBuffer> {
     if (end > this.heap.length) this.heap = new Uint8Array(this.memory.buffer);
     return this.heap;
   }
 
-  /** The reply a call left at `block`. */
+  /** {@link Instantiated} */
   reply(block: number): Uint8Array {
     return (
       this.take(block) ??

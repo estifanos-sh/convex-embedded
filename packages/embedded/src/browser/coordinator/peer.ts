@@ -1,11 +1,8 @@
 import { CURRENT_BROWSER_COORDINATION_CONTRACT_ID } from "./contract";
 import type { BroadcastChannelLike, Frame, Message } from "./protocol";
+import type { Knocked } from "../../../../../docs/spec/runtime/browser.yaml";
 
-/**
- * One named channel to the other workers of the scope. A peer listens only when it is given a
- * listener: a worker listens on the control channel and its pair, a leader on the door and each
- * follower's pair too, and a handle that only posts is closed in the task that opened it.
- */
+/** {@link Knocked} */
 export class Peer {
   private state: "open" | "closed" = "open";
   private readonly listener: ((event: { data: Frame }) => void) | undefined;

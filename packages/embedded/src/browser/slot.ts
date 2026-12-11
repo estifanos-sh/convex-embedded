@@ -1,5 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import type { Slot } from "../storage/slot";
+import type { Wrapped } from "../../../../docs/spec/runtime/browser.yaml";
+import type { Foreign } from "../../../../docs/spec/storage/cipher.md";
 import type { Slot as Rule } from "../../../../docs/spec/sync/keys.yaml";
 
 interface Request<T> {
@@ -47,27 +49,16 @@ interface Directory {
 declare const indexedDB: { open(name: string, version: number): OpenRequest } | undefined;
 declare const navigator: { storage: { getDirectory(): Promise<Directory> } };
 
-/** The database each store's wrapping key is kept in, under the store's path. */
+/** {@link Wrapped} */
 const DATABASE = "convex-embedded-slots";
 const KEYS = "keys";
 const NONCE = 12;
-/** A whole slot: the nonce, the sealed 32-byte seed and its 16-byte tag. */
+/** {@link Wrapped} */
 const WHOLE = NONCE + 32 + 16;
 
-/**
- * The browser's secret slot ({@link Rule}): each slot an OPFS file beside the store, its seed
- * sealed with AES-GCM under a non-extractable key the store keeps in IndexedDB, the slot's name
- * its additional data. The key is non-extractable to JavaScript alone: on a stolen laptop the
- * slot is as safe as the disk's encryption, no more. A slot is written whole apart from its file
- * and moved into place, so it is absent or whole, and the copy a crash left apart is removed by
- * the slot's next read, fill or empty: one of any other length is a read that fails,
- * refused `EMBEDDED_STORAGE` as a read OPFS or IndexedDB fails is, its bytes left as they lie. A slot
- * sealed under a key the store no longer holds (IndexedDB cleared, OPFS kept) holds nothing any key
- * here opens, so it reads empty and is filled again. A slot that holds a seed this store can read
- * is never written again.
- */
+/** {@link Wrapped} {@link Rule} */
 export class BrowserSlot implements Slot {
-  /** `store` is the store's path, which its wrapping key and its slots' files are named by. */
+  /** {@link Wrapped} */
   constructor(private readonly store: string) {}
 
   async read(name: string): Promise<Uint8Array | undefined> {
@@ -139,12 +130,12 @@ export class BrowserSlot implements Slot {
     for (const name of names) await this.remove(name);
   }
 
-  /** Removes the copy of the slot `name` a crash left apart, beside its file. */
+  /** {@link Wrapped} */
   private async unfill(name: string): Promise<void> {
     await this.remove(`${this.path(name)}.filling`);
   }
 
-  /** Removes the file `path`, an absent one removed already. */
+  /** {@link Wrapped} */
   private async remove(path: string): Promise<void> {
     const root = await navigator.storage.getDirectory();
     try {
@@ -155,7 +146,7 @@ export class BrowserSlot implements Slot {
     }
   }
 
-  /** The slot file's bytes, none when it does not exist. */
+  /** {@link Wrapped} */
   private async file(name: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
     const root = await navigator.storage.getDirectory();
     let handle: Handle;
@@ -178,11 +169,7 @@ export class BrowserSlot implements Slot {
     }
   }
 
-  /**
-   * The store's wrapping key, `fresh` when this call made it: none when it has none and `create`
-   * is false. A key two openers generated at once is the first one added; the other reads it
-   * back, not fresh.
-   */
+  /** {@link Wrapped} */
   private async key(create: boolean): Promise<{ key: CryptoKey; fresh: boolean } | undefined> {
     const database = await open().catch((error: unknown) => {
       throw unavailable(error);
@@ -228,10 +215,7 @@ function unavailable(error: unknown): EmbeddedError {
     : new EmbeddedError("EMBEDDED_STORAGE", "the slot could not be read", { cause: error });
 }
 
-/**
- * The seed `sealed` holds under `key`, none when its tag does not hold: a slot another key sealed,
- * as a store another key sealed is foreign (storage/cipher.md, Foreign).
- */
+/** {@link Wrapped} {@link Foreign} */
 async function opened(
   sealed: Uint8Array<ArrayBuffer>,
   name: string,

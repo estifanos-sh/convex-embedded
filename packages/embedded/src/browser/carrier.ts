@@ -12,6 +12,8 @@ import type {
 import { workerName } from "./coordinator/protocol";
 import type { Stage, Staged } from "./stage";
 import type { Carried, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Leased } from "../../../../docs/spec/runtime/browser.yaml";
+import type { Stamped } from "../../../../docs/spec/storage/stage.yaml";
 
 interface Link extends PortLink {
   readonly worker: EmbeddedWorker;
@@ -20,12 +22,12 @@ interface Link extends PortLink {
 }
 
 export interface CarrierInit {
-  /** The ended client whose frames these are. */
+  /** {@link Carried} */
   readonly client: string;
   readonly frames: readonly Staged[];
-  /** Every frame of the client the stage held when its lock was granted, whose receipts stay. */
+  /** {@link Carried} */
   readonly staged: readonly string[];
-  /** The token source to run them as, none for signed out; absent, the store's own identity. */
+  /** {@link Carried} {@link Stamped} */
   readonly install?: { source: AuthSource | undefined };
   readonly identity: RuntimeIdentity;
   readonly remote?: RemoteInit;
@@ -37,13 +39,7 @@ export interface CarrierInit {
   };
 }
 
-/**
- * An ended client's next worker, which a page holding the client's lock opens to carry its frames
- * ({@link Carried}): it attaches as that client at a generation above any its page took, so the
- * client's older workers hand the core nothing more ({@link Superseded}), with its frames as its held
- * list, each sent, for the core to judge under the client's receipt. Each decided answer removes
- * its frame; once none waits, it names the frames still staged, whose receipts stay, and ends.
- */
+/** {@link Carried} {@link Superseded} */
 export class Carrier extends PortRunner<Link> {
   static readonly GENERATION = Number.MAX_SAFE_INTEGER;
 
@@ -56,7 +52,7 @@ export class Carrier extends PortRunner<Link> {
     return undefined;
   }
 
-  /** Each frame's answer by its mutation id; the worker ends once all settled or `leaving` aborts. */
+  /** {@link Carried} */
   carry(leaving: AbortSignal): Map<string, Promise<unknown>> {
     const { install, frames } = this.init;
     if (install !== undefined) this.identity.set(install.source).catch(() => undefined);
@@ -122,7 +118,7 @@ export class Carrier extends PortRunner<Link> {
     return Promise.reject(new EmbeddedClosedError());
   }
 
-  /** Ends the worker; a frame no answer decided stays staged. */
+  /** {@link Carried} */
   close(): Promise<void> {
     const { state } = this;
     if (state.kind === "fenced") return state.done;
@@ -133,7 +129,7 @@ export class Carrier extends PortRunner<Link> {
       this.abandon(new EmbeddedClosedError());
       return Promise.resolve();
     }
-    // The link stays current until the worker's answer, which `receive` takes only from it.
+    // docs/spec/runtime/tabs.yaml, Carried
     const done = Promise.withResolvers<void>();
     this.state = { kind: "fenced", link, forgone: false, done: done.promise };
     this.request(link, { op: "close" })
@@ -146,7 +142,7 @@ export class Carrier extends PortRunner<Link> {
     return done.promise;
   }
 
-  /** {@link Carried}: names what the stage still holds of the client, whose receipts stay. */
+  /** {@link Carried} */
   private finish(): Promise<void> {
     const link = this.link;
     if (link !== undefined && this.ended(link) === undefined) {
@@ -168,7 +164,7 @@ export class Carrier extends PortRunner<Link> {
     return [...this.init.staged];
   }
 
-  /** The worker's own lock, granted at its death, which a killed worker tells nothing else by. */
+  /** {@link Leased} */
   protected override leased(link: Link): void {
     void this.init.locks
       .request(

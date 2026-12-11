@@ -1,4 +1,5 @@
-/** The members of `navigator.serviceWorker` the shell reaches. */
+import type { Registered } from "../../../../docs/spec/runtime/browser.yaml";
+/** {@link Registered} */
 interface Container {
   getRegistrations(): Promise<ReadonlyArray<Registration>>;
   register(url: string, options: { updateViaCache: "none" }): Promise<unknown>;
@@ -14,12 +15,7 @@ interface Registration {
 declare const navigator: { serviceWorker?: Container } | undefined;
 declare const document: { baseURI: string } | undefined;
 
-/**
- * The app shell's service worker as the build named it: registered on every load, so the browser
- * checks it for a new build each time, and never served from the HTTP cache. Where the build
- * names none (a dev server), a worker an earlier build left on this origin is unregistered so it
- * never answers the dev server's modules.
- */
+/** {@link Registered} */
 export class Shell {
   static readonly FILE = "convex-embedded-sw.js";
 

@@ -3,15 +3,11 @@ import type { Opfs } from "./opfs";
 import type { Program } from "./program";
 import type { Wasi } from "./wasi";
 import type { Untouched } from "../../../../docs/spec/runtime/intl.yaml";
+import type { Paged } from "../../../../docs/spec/runtime/browser.yaml";
 
 const NOSYS = 52;
 
-/**
- * ICU4C as the module of its own `tools/build.ts wasm` builds: it imports
- * the engine's memory and `convex_icu_read` from it, and the engine imports the ICU4C C API it exports, so
- * the module is read from its placed file, compiled and instantiated by the first call into it, and
- * no sooner, over pages the memory held for it from its creation ({@link Untouched}).
- */
+/** {@link Paged} {@link Untouched} */
 export class Icu {
   private instance: WebAssembly.Instance | undefined;
   private engine: WebAssembly.Exports | undefined;
@@ -23,7 +19,7 @@ export class Icu {
     private readonly wasi: Wasi,
   ) {}
 
-  /** What the engine imports as the `icu` module: each function forwards to the module's export. */
+  /** {@link Paged} */
   imports(engine: WebAssembly.Module): Record<string, (...args: never[]) => unknown> {
     const imports: Record<string, (...args: never[]) => unknown> = {};
     for (const { module, name, kind } of WebAssembly.Module.imports(engine)) {
@@ -33,7 +29,7 @@ export class Icu {
     return imports;
   }
 
-  /** The engine's exports, which hold `convex_icu_read`, once it is instantiated. */
+  /** {@link Paged} */
   attach(engine: WebAssembly.Exports): void {
     this.engine = engine;
   }

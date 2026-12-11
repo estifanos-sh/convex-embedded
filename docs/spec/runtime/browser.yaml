@@ -1,0 +1,300 @@
+# Browser: how a page and its dedicated worker run a store in a browser, on the WASM module over
+# OPFS, and coordinate the tabs of one origin.
+
+Realms:
+  rule: >-
+    A browser client's page realm holds the client's API and lifecycle and its dedicated worker
+    holds the store, its handlers and replication, over the bundle the adapter compiled in
+    (runtime/tabs.yaml, Leader). Its options are Convex's client options: one the device cannot
+    honour is absent from the type, and passed anyway is refused `EMBEDDED_UNSUPPORTED`.
+  from: [runtime/tabs.Leader, runtime/client.Surface, principles.Convex, principles.Typed]
+
+Entered:
+  rule: >-
+    The store's worker entry is opened by its page's `init` frame, every later frame reaching the
+    coordinator it opened, once per realm, since a dev server that serves the entry under a worker
+    query evaluates it twice through a shared chunk. Its store's open starts everything it needs at
+    once: the runtime and application chunks, the module (the page's, or one compiled there), and
+    the store's files; and it sets `__convexAllowFunctionsInBrowser` on its global, without which
+    Convex runs no function in a browser realm. The leader's code is imported only on promotion,
+    so a following coordinator never loads it.
+  from: [runtime/tabs.Failover, principles.Cost, principles.Convex]
+
+Coordinated:
+  rule: >-
+    One worker's coordinator is a pipe named across its scope by its page's runner id: it seeks
+    its scope's leader, attaches to a term and follows it, holding its requests once that term's
+    leader said a reset ends it, or is promoted, its store opening under a new term until the
+    promotion settles (a reset's first awaiting the old leader's close), and then leads behind the
+    door; a close fences it, every close awaiting the one outcome, and it ends closed with what the
+    leader's close failed with. It keeps what its page asked and has not settled, each marked sent
+    once a term was handed it, every watch its page holds, the token source its page set last,
+    whether its page's provider held the replication session when a leader last named the holder,
+    the spans its page observes, and the newest term whose leader let go of it, and hands a term it
+    attaches to the token source, then the watches, then the requests, each once and in that order;
+    the leader's core judges them (runtime/tabs.yaml, Judge). It acknowledges a receipt only for a
+    frame it answers itself; the leader's runner reads the rest from the frame it runs.
+  from: [runtime/tabs.Judge, runtime/tabs.Receipt, runtime/tabs.Suspended, principles.Explicit]
+
+Knocked:
+  rule: >-
+    A peer handle on a scope's channel listens only when given a listener: a worker on the control
+    channel and its pair, a leader on the door and each follower's pair too. A worker posts at the
+    door on a handle it closes in the same task, so the attach reaches the leader alone and no
+    later frame is handed to it; it attaches once a term, since a second handle on its pair would
+    hand the leader every request twice and closing the first would drop those in flight. Every
+    frame carries its build's coordination id, which pins the layout, so a frame without it fails
+    the scope closed (runtime/tabs.yaml, Build).
+  from: [runtime/tabs.Channels, runtime/tabs.Build]
+
+Sought:
+  rule: >-
+    A worker holds its own lock before it seeks, asks for its scope's leader once on the control
+    channel and then waits, with no beacon: a leader answers on the worker's pair or announces its
+    term on the control channel the worker already hears. A worker attaches to an announced term
+    unless it follows that term or a newer one; a term below a fence it heard is a deposed leader's
+    late frame and drops, and every fence it hears is a floor for the fence it may write. Its
+    attach is sent once, for its leader holds its state before it opens the door, and it leaves a
+    term only when that leader's lock or a newer term says so, however long the answer takes.
+  from: [runtime/tabs.Term, runtime/tabs.Failover, Knocked, principles.Events]
+
+Leased:
+  rule: >-
+    Each worker holds its own lock from its `leased` frame until it dies, and its followers and
+    its page watch that lock, since a killed worker answers nothing and its death is told by the
+    lock alone; a named worker's lock that is free answers at once for a stranger and at its death
+    for a peer. The worker that opened its scope's store holds the scope's store lock until it
+    ends, and a worker acquires the store's files only once that lock is granted, since a page's
+    storage-owner lock drops as it unloads, before the browser ended its worker and closed its
+    access handles. A lock a coordinator queues outlives it unless aborted, so its every request is
+    aborted with it.
+  from: [runtime/tabs.Leave, storage/opfs.Depart, principles.Events]
+
+Promoted:
+  rule: >-
+    A promoted worker opens its store while its own lock is granted, announcing its term only once
+    it holds the lock its followers watch. A store that lost its fences (a reset one, or one in
+    memory that went with its leader) counts from zero again, and the new fence rises above every
+    term the worker heard. The local modules finish loading behind the fence's write and the page
+    is answered only once they have, so a module that fails to load fails the open; a close that
+    fenced the promotion first ends it.
+  from: [Leased, Sought, runtime/tabs.Term, runtime/tabs.Failover]
+
+Erased:
+  rule: >-
+    A reset's leader deletes the store and opens it again under a new term (storage/opfs.md,
+    Reset): followers hold their requests from its `erase` frame until they attach to that term, a
+    reset asked meanwhile joins it, and the leader's close releases the only OPFS handles any
+    worker of the scope holds. A close that fences the wipe awaits the old leader's close and the
+    deletion.
+  from: [storage/opfs.Reset, runtime/tabs.Judge, Coordinated]
+
+Departed:
+  rule: >-
+    A departing leader closes every store file's handle in the depart's own task and then ends as
+    a close does, its store lock released once its teardown ran, a promotion under way closing its
+    files in that teardown (storage/opfs.md, Depart); a page that leaves before the frame is
+    handled ends its worker unclosed, and the next owner may meet `StoreHeldError`. A teardown
+    first settles a promotion under way, a reset's wipe included, closing what it opened and the
+    old leader it replaces, so no worker ends with the store's files open. The leader's close
+    fences the store's deferred sync and runs its shutdown checkpoint, and its failure answers the
+    close after the rest of the worker is torn down; a page that asked to close ends the worker
+    once it has the answer, since the lease it watches must not drop before. A page that lets go of
+    its coordinator leaves its term as a close does, its own lock going once that is told, or at
+    once after a close it answered.
+  from: [storage/opfs.Depart, storage/opfs.Written, runtime/tabs.Leave, Leased]
+
+Generations:
+  rule: >-
+    A page's runner crosses every method as `invoke(path, args)` over worker generations, each one
+    its claim on the storage-owner lock, the coordinator that claim opened and its init: an owner's
+    coordinator runs in the dedicated worker that holds the store and a follower's in the page
+    (runtime/tabs.yaml, Leader), a follower keeping its claim queued until the grant moves its
+    calls to an owner's generation (runtime/tabs.yaml, Failover). A frame posted before the claim
+    answered waits for its coordinator's port; the worker learns its runtime from the init, which
+    every later frame, its close included, follows. The page reads its storage id only at `open`,
+    so a client that never opens touches no origin storage, and a generation that failed is
+    replaced by the next `open`. A frozen page awaits nothing: its worker is told to depart rather
+    than terminated, so it closes the store's files before its store lock goes, and a resume
+    reattaches the retained watches. A close is idempotent, and ends the current generation's
+    watches and worker, awaiting the worker's close answer, which follows the store's shutdown
+    checkpoint, or its end (`error`, `messageerror`, a terminal frame, or its lock released by its
+    death), and rejecting with the failure either names. A page that turns hidden tells its worker
+    (sync/auth/claims.yaml, Shown). The worker is spelled `new Worker(new URL(...))` so the
+    application's bundler sees it.
+  from: [runtime/tabs.Page, runtime/tabs.Failover, runtime/tabs.Leave, storage/opfs.Depart]
+
+Online:
+  rule: >-
+    On each `online` and `offline` event, and after every resume, the page forwards to its worker's
+    remote what `navigator.onLine` reads, never the event's name, since Chromium fires `online` at a
+    document it is navigating away from while its emulated network stays down.
+  from: [sync/driver.DownAtStart, principles.Events]
+
+Compiled:
+  rule: >-
+    The engine's module carries its pages of memory, the ICU module's place and the capability
+    modules' place as custom sections `tools/build.ts` writes into it, so an application's bundler
+    never inlines a module as a `data:` URL a page's `connect-src` would refuse. The ICU section is a
+    SHA-256 digest, the placed file's size and the pages its memory import asks for; the cold
+    section a digest and the placed file's size, the slots' table's export name as a length byte
+    and its text, then each module's size and name the same way in the file's order, and the
+    placeholder module. A page compiles the module once it first holds storage, off its worker's
+    thread, as the worker's script loads, and hands it over in the init, `undefined` once the
+    compile failed, since no browser hands a module to another tab and a follower never uses one;
+    a worker handed none compiles its own. A module is compiled from its streaming response, so
+    Chromium keeps the compiled module beside the response (the shell's precache or the HTTP cache)
+    and starts from it next time.
+  from: [runtime/code.Cold, runtime/intl.Untouched, principles.Cost]
+
+Paged:
+  rule: >-
+    The ICU module's pages are in the linear memory from its creation, past the engine's initial
+    pages, since the engine's allocator grows the memory from its first allocation into whatever
+    pages lie past its own: a build whose ICU module asks for no page past them is refused
+    `EMBEDDED_RUNTIME` rather than instantiated over the engine's heap. The ICU module imports the
+    engine's memory and its `convex_icu_read`, the engine imports the ICU4C C API the module
+    exports, and the first call into it reads it from its placed file, compiles and instantiates it
+    (runtime/intl.yaml, Untouched).
+  from: [runtime/intl.Untouched, runtime/code.Cold]
+
+Instantiated:
+  rule: >-
+    The WASM module is instantiated on its worker's one thread and reached through its own
+    exports, every argument and result an `i32`, each answered before it returns. A block the
+    module allocates for a request is written whole by the host, since the module hands it out
+    uninitialized; a reply is left in the buffers it was built in, its runs copied out into one
+    buffer once and released (runtime/calls.yaml, Room). A view of linear memory is kept until the
+    memory grows past it, since reading `memory.buffer` costs a call into the engine. A call that
+    traps (a Rust panic aborts as a trap) leaves memory however the panic found it, so the module
+    is broken for good: its supervisor is told once, with what it last wrote to stderr, one added
+    later at once, and every later call is answered as ended without entering it until its owner
+    reopens (runtime/port.yaml, Ended).
+  from: [runtime/port.Ended, runtime/calls.Room, storage/end.Trap, principles.Cost]
+
+Roomed:
+  rule: >-
+    A core's inputs are written in place into one block of the module's linear memory, kept across
+    turns, so a frame is copied once, as it is encoded, and the core reads it where it lies; a turn
+    written anywhere else is an invariant. Linear memory is never given back to the browser, so the
+    block grows by half again in place where the allocator can extend it, never holding an old and
+    a new block at once, within 1.5 times the largest turn written to it; `close` frees it.
+  from: [runtime/port.Turned, principles.Cost]
+
+Sandboxed:
+  rule: >-
+    The module links against WASI preview 1 as a process with no files, no environment and no
+    preopened directories, its storage reaching OPFS through its own `env` imports; standard output
+    and error are line-buffered to the console, and `poll_oneoff` is refused, for nothing in the
+    module sleeps. Random bytes are drawn into a fresh buffer in chunks of at most 65536, the most
+    `getRandomValues` fills a call, and copied in, since a view of shared memory is refused.
+  from: [principles.Events]
+
+Files:
+  rule: >-
+    The worker opens the store's files in OPFS before it instantiates the module: the engine's
+    pool, then the outbox's files, as the core names them, each acquired at once, as an exclusive
+    readwrite sync access handle where the browser offers the mode, and numbered in that order once
+    every one is held, or none held; the module addresses each by its number through exactly the
+    `env` imports `crates/storage/src/opfs.rs` declares, a failed call answering -1. Once the root
+    has answered, a file's refusal is a predecessor's hold (WebKit stops an ended worker's lock
+    manager and its handles in no fixed order, each handle closing through the page's main thread,
+    and nothing announces the last) or a transient fault, refused `StoreHeldError`, any other
+    refusal `EMBEDDED_STORAGE`, never a DOMException; only the root's own refusal means no OPFS
+    (storage/opfs.md, Unsupported). The page asks the browser to persist the origin's storage, and
+    the answer gates nothing.
+  from: [storage/opfs.Held, storage/opfs.Unsupported, storage/opfs.Depart, principles.Typed]
+
+Installed:
+  rule: >-
+    A worker places a store's pack files under one origin lock, whose grant is the event the
+    placement waits for, so no worker prunes what another places: it writes the store's list of
+    its files beside it first, streams each file not yet whole into `<digest-name>.part` while the
+    core verifies each chunk as it is written, never read back, and renames it to its digest name
+    once whole and verified, removing one that is not what its name says; the sections come first
+    and the manifest after them (runtime/pack/place.yaml, Placed). A file under its digest name is
+    whole, since only that rename gives it the name, and a crash leaves only a `.part` file. It
+    then removes every placed file no store's list names, a file another worker holds staying. A
+    file is fetched with `cache: "no-store"`, since OPFS keeps it and a cache that cannot hold a
+    body of unannounced length fails the fetch itself; a rename uses the two-argument `move`, the
+    only form WebKit implements. A placed file is read whole or in one range in one call.
+  from: [runtime/pack/place.Placed, principles.Events, principles.Cost]
+
+Wrapped:
+  rule: >-
+    A browser's secret slot (sync/keys.yaml, Slot) is an OPFS file beside its store, its seed sealed
+    with AES-GCM under a non-extractable key the store keeps in IndexedDB under the store's path,
+    the slot's name its additional data: non-extractable to JavaScript alone, so on a stolen device
+    the slot is as safe as the disk's encryption. A slot is the nonce, the sealed 32-byte seed and
+    its 16-byte tag, written whole apart from its file and moved into place, so it is absent or
+    whole; the copy a crash left apart is removed by the slot's next read, fill or empty, and a
+    slot of any other length is refused `EMBEDDED_STORAGE` as a failed OPFS or IndexedDB read is,
+    its bytes left. A slot sealed under a key the store no longer holds opens under none, as a
+    store another key sealed is foreign (storage/cipher.md, Foreign), so it reads empty and is
+    filled again; one that holds a seed this store reads is never written again. Two openers that
+    generate a key at once keep the first one added.
+  from: [sync/keys.Slot, runtime/port.Slotted, storage/cipher.Foreign]
+
+Relayed:
+  rule: >-
+    A browser's peer endpoint, one a store of its worker's module under the device key its slot
+    holds, is relayed only: the relay's frames ride one WebSocket of the worker's, one binary
+    message a frame, links are dialed by key through it (sync/peers.yaml, Dialed), a dial's
+    addresses are never read, and its book holds none, for a browser has no local network to
+    browse. Every wait ends on an event (the socket's open, message and close, the network's hint,
+    the page becoming visible, a dial), and the module names the one instant it wakes at: QUIC's
+    deadline, or the end of Convex's reconnect wait for the relay's socket. Up dials a relay socket
+    that is down and down lets it go; a page becoming visible dials one that is down. A socket the
+    browser refuses to open (a blocked port, an insecure URL under a secure page) is closed at
+    once, so the module never waits on its open. The host hands the module its queued orders in
+    one exchange and performs what it answers, a listener's orders going in the next exchange of
+    the same task; bytes a stream's flow control does not take wait in the module, `writable`
+    following once taken. A refusal ends a link with its `EMBEDDED_PEER_REFUSED` reason as its
+    close code (sync/peers.yaml, Gated).
+  from: [sync/peers.Dialed, sync/peers.Gated, runtime/port.Linked, principles.Events]
+
+Socket:
+  rule: >-
+    The worker's replication socket is the browser's `WebSocket`, which takes no request headers,
+    so the Convex-Client header stays unsent, and cannot stop reading, so each frame is handed over
+    as it arrives. A socket let go of while still connecting fails its connection at once, since a
+    browser opens one connection to a host at a time (RFC 6455, section 4.1, item 2) and a
+    handshake left to hang would hold every later dial of the deployment behind it.
+  from: [runtime/port.Sockets, principles.Events]
+
+Uploaded:
+  rule: >-
+    A browser's upload posts a Blob built of one Blob a chunk, since a streamed request body needs
+    half-duplex HTTP/2, which Chromium alone serves; a download streams `response.body` into its
+    stage.
+  from: [runtime/port.Chunked]
+  source:
+    - name: Chrome fetch streaming requests
+      what: a streamed request body requires half-duplex and HTTP/2, in Chromium only
+      url: https://developer.chrome.com/docs/capabilities/web-apis/fetch-streaming-requests
+
+Registered:
+  rule: >-
+    A page registers the app shell's service worker the build named on every load with
+    `updateViaCache: "none"`, so the browser checks it for a new build each time and never serves
+    it from the HTTP cache; where the build names none (a dev server), it unregisters one an
+    earlier build left on the origin (runtime/shell.yaml, Dev).
+  from: [runtime/shell.Update, runtime/shell.Dev]
+
+Label:
+  rule: >-
+    A browser labels its device (sync/keys.yaml, Labeled) by its brand and platform from the
+    user-agent client hints where the browser gives them, passing over the brand Chromium names
+    itself beside its real one, and as a bare "Browser" where it gives none.
+  from: [sync/keys.Labeled]
+
+Opened:
+  rule: >-
+    A worker's runtime opens its store instance in OPFS on the WASM module, which instantiates while
+    the bundle loads; the store opens once the bundle's pack and the engine's own files are placed,
+    so the first cold call finds its module (runtime/code.yaml, Cold). Each open phase marks its
+    milestone on the `runtime.open` span and the page's local connection state, a degraded
+    acquisition its kind. A browsing context without OPFS is refused `EMBEDDED_UNSUPPORTED`
+    naming the check it failed (storage/opfs.md, Unsupported), and one without localStorage runs
+    no client, for its stage holds nothing (storage/stage.yaml, Staged).
+  from: [runtime/code.Cold, storage/opfs.Unsupported, storage/stage.Staged, Installed]

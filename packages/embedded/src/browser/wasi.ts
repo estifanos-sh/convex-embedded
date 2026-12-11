@@ -1,20 +1,16 @@
 import { EmbeddedError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
+import type { Sandboxed } from "../../../../docs/spec/runtime/browser.yaml";
 
 const SUCCESS = 0;
 const BADF = 8;
 const INVAL = 28;
 const NOTCAPABLE = 76;
 const CHARACTER_DEVICE = 2;
-// `getRandomValues` fills at most this many bytes a call.
+// docs/spec/runtime/browser.yaml, Sandboxed
 const RANDOM_CHUNK = 65_536;
 
-/**
- * The WASI preview 1 imports the browser module links against, for a process with no files, no
- * environment and no preopened directories: its storage reaches OPFS through its own imports.
- * Standard output and error are line-buffered to `line`. Nothing in the module sleeps: its waits
- * end on events, so `poll_oneoff` is refused.
- */
+/** {@link Sandboxed} */
 export class Wasi {
   private readonly pending = new Map<number, string>();
   private readonly decoder = new TextDecoder();
@@ -44,7 +40,7 @@ export class Wasi {
     return {
       random_get: (ptr: number, len: number) => {
         for (let at = 0; at < len; at += RANDOM_CHUNK) {
-          // A view of shared memory is refused, so each chunk is drawn apart and copied in.
+          // docs/spec/runtime/browser.yaml, Sandboxed
           const chunk = crypto.getRandomValues(new Uint8Array(Math.min(RANDOM_CHUNK, len - at)));
           new Uint8Array(this.memory.buffer).set(chunk, ptr + at);
         }

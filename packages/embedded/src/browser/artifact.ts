@@ -10,6 +10,7 @@ import { Program } from "./program";
 import { Wasi } from "./wasi";
 import { Writer } from "../lib/writer";
 import { reply } from "../storage/call";
+import type { Instantiated } from "../../../../docs/spec/runtime/browser.yaml";
 
 export interface WasmOpenOptions {
   debug?: OpfsDebug;
@@ -20,7 +21,7 @@ export interface WasmOpenOptions {
 const MAX_MEMORY_PAGES = Program.MAX_MEMORY_PAGES;
 const STDERR_LINES = 8;
 
-/** The packaged WASM store instantiated in this worker, on its one thread, called through its own exports. */
+/** {@link Instantiated} */
 export class WasmArtifact {
   constructor(
     readonly artifact: Artifact,
@@ -42,10 +43,7 @@ export class WasmArtifact {
       pages: initialPages,
       icu: { pages: icuPages },
     } = program;
-    // The ICU module's pages are in the memory from the start (`tools/build.ts`, `icu`): the
-    // engine's allocator grows the memory from its first allocation on, into whatever pages lie
-    // past its own. ICU's data starts at the engine's last initial page, so a module that asks
-    // for no page past them would be instantiated over the engine's heap.
+    // docs/spec/runtime/browser.yaml, Paged
     if (icuPages <= initialPages) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",

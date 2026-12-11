@@ -10,8 +10,9 @@ import type { WasmInstance } from "./instance";
 import { BrowserSlot } from "./slot";
 import { Verifier } from "./verifier";
 import { STORE_FILES } from "../lib/files";
-import type { Reset } from "../../../../docs/spec/storage/opfs.md";
+import type { Depart, Held, Reset } from "../../../../docs/spec/storage/opfs.md";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
+import type { Files, Installed, Leased, Opened } from "../../../../docs/spec/runtime/browser.yaml";
 
 interface SyncAccessHandle {
   close(): void;
@@ -44,72 +45,54 @@ declare const navigator:
       locks: { request<T>(name: string, work: () => Promise<T>): Promise<T> };
     };
 
-/** The files an installed pack names, one name a line, beside the store that installed it. */
+/** {@link Installed} */
 const PACK_SUFFIX = ".pack";
 
-/**
- * The files the store keeps beside its storage path, as the core names them ({@link STORE_FILES}),
- * which the worker opens before it instantiates the module: the engine's pool, then the outbox's
- * files.
- */
+/** {@link Files} */
 const DATABASE_SUFFIXES = [
   "",
   ...Array.from({ length: STORE_FILES.pool - 1 }, (_, at) => `-${at + 1}`),
   ...STORE_FILES.outbox.map((suffix) => `-${suffix}`),
 ] as const;
 
-/** A pack file streams into `<digest-name>.part`, which is renamed to its digest name once verified. */
+/** {@link Installed} */
 const PART_SUFFIX = ".part";
 const MANIFEST_SUFFIX = ".manifest";
 const PLACED_FILE = /\.(?:sec|manifest)(?:\.part)?$/;
-/** Held while a pack's files are listed, placed and pruned, so no worker prunes what another is placing. */
+/** {@link Installed} */
 const PLACING = "convex-embedded:pack";
 
-/** A pack file to place: its digest name, its length, and where its bytes are served from. */
+/** {@link Installed} */
 export interface Placement {
   readonly file: string;
   readonly size: number;
   readonly source: URL;
 }
 
-/** A worker open phase as the artifact and store instance report them; `degraded` carries its kind. */
+/** {@link Opened} */
 export type OpfsDebug = (phase: string, attributes?: Attributes) => void;
 export type OpfsRoot = () => Promise<DirectoryHandle>;
 
-/** The refusals of a file another context holds, which no other mode of asking avoids. */
+/** {@link Files} */
 const HELD_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
   "InvalidStateError",
   "NoModificationAllowedError",
   "UnknownError",
 ]);
 
-/**
- * The origin-private file system as this package reaches it. The page asks it to persist and to
- * delete a database's files; the worker opens the same root and keeps every opened file's
- * exclusive sync access handle here under the numeric handle the WASM imports address it by.
- * A file is acquired once the scope's store lock is granted (`storeName`), but WebKit stops an
- * ended worker's lock manager and its access handles in no fixed order (`ScriptExecutionContext::
- * stopActiveDOMObjects` walks a `WeakHashSet`), each handle closing by a round trip through the
- * page's main thread, so the lock can be granted while some of the predecessor's handles are still
- * open, and nothing announces when the last closes: a leaving page has its worker `depart`, which
- * closes them before its lock goes. Once the root has answered, a file's failure is that
- * contention, left by a worker that ended without departing, or a transient fault (WebKit's
- * `UnknownError` names "an unknown transient reason"), refused as `StoreHeldError`, never a
- * context without OPFS, which only the root's refusal is: a context without OPFS does not open a
- * store.
- */
+/** {@link Files} {@link Leased} {@link Depart} {@link Held} */
 export class Opfs {
   private nextHandle = 0;
   private readonly byHandle = new Map<number, SyncAccessHandle>();
   private readonly byPath = new Map<string, { handle: number; sync: SyncAccessHandle }>();
 
   constructor(
-    /** Where a degraded acquisition is reported; the runtime that takes this root sets it. */
+    /** {@link Opened} */
     public debug?: OpfsDebug,
     private readonly root: OpfsRoot = navigatorRoot,
   ) {}
 
-  /** Asks the browser to keep this origin's storage; the answer gates nothing. */
+  /** {@link Files} */
   persist(): void {
     if (typeof navigator === "undefined" || typeof navigator.storage?.persist !== "function")
       return;
@@ -129,10 +112,7 @@ export class Opfs {
     await new BrowserSlot(path).clear();
   }
 
-  /**
-   * Opens every file the artifact's store keeps beside `path`, or holds none of them. The files
-   * are acquired at once and numbered in `DATABASE_SUFFIXES` order once every one is held.
-   */
+  /** {@link Files} */
   async database(path: string): Promise<void> {
     const paths = DATABASE_SUFFIXES.map((suffix) => `${path}${suffix}`).filter(
       (at) => !this.byPath.has(at),
@@ -154,13 +134,7 @@ export class Opfs {
     }
   }
 
-  /**
-   * Installs the pack files `placements` for the store at `path`, the sections at once and the
-   * manifest after them: the store's list of them is written first, so no other worker prunes a
-   * file while it is being placed; each file not yet whole is streamed into OPFS, verified by the
-   * core of `instance` as its bytes arrive; and the files no store's list names are removed. Held
-   * under one lock, whose grant is the event the placement waits for.
-   */
+  /** {@link Installed} */
   async install(
     path: string,
     placements: readonly Placement[],
@@ -202,11 +176,7 @@ export class Opfs {
     }
   }
 
-  /**
-   * Holds a read-only handle on the placed file under its digest name, which the core opens it
-   * by. A file under that name is whole and verified: it only ever gets that name by the rename
-   * that follows its verification.
-   */
+  /** {@link Installed} */
   private async place(
     root: DirectoryHandle,
     placement: Placement,
@@ -219,12 +189,7 @@ export class Opfs {
     this.hold(file, await handle.createSyncAccessHandle({ mode: "read-only" }));
   }
 
-  /**
-   * Streams the file into a temporary name while the core verifies each chunk it writes (its
-   * name's stem is the digest either way), and only once its bytes are whole and the digest's
-   * renames it to its digest name; a file that is not what its name says is removed, and a crash
-   * leaves only a temporary file, which the next prune removes.
-   */
+  /** {@link Installed} */
   private async stream(
     root: DirectoryHandle,
     { file, size, source }: Placement,
@@ -257,11 +222,11 @@ export class Opfs {
       throw error;
     }
     closeQuietly(writer);
-    // WebKit implements only the two-argument form, and throws `Not enough arguments` on `move(name)`.
+    // docs/spec/runtime/browser.yaml, Installed
     await handle.move(root, file);
   }
 
-  /** Removes every placed file no store's list names; a file another worker holds stays. */
+  /** {@link Installed} */
   private async prune(root: DirectoryHandle): Promise<void> {
     const names: string[] = [];
     for await (const name of root.keys()) names.push(name);
@@ -290,10 +255,7 @@ export class Opfs {
     this.byHandle.clear();
   }
 
-  /**
-   * The `env` imports the WASM store reaches this root through, exactly those
-   * `crates/storage/src/opfs.rs` declares; a failed call answers -1.
-   */
+  /** {@link Files} */
   imports(memory: { buffer: ArrayBufferLike }): Record<string, unknown> {
     const path = (ptr: number, len: number) => getString(memory, ptr, len);
     const bytes = (ptr: number, len: number) => getBytes(memory, ptr, len);
@@ -319,10 +281,7 @@ export class Opfs {
     };
   }
 
-  /**
-   * The `size` bytes of the placed file `path` from `at`, the whole file when `size` is absent,
-   * read in one call; a file not placed is an invariant.
-   */
+  /** {@link Installed} */
   bytes(path: string, at = 0, size?: number): Uint8Array<ArrayBuffer> {
     const sync = this.byPath.get(path)?.sync;
     if (sync === undefined) throw new EmbeddedInvariantError(`the file ${path} is not placed`);
@@ -408,7 +367,7 @@ async function fileHandle(root: DirectoryHandle, path: string): Promise<FileHand
   return file;
 }
 
-/** A readwrite handle where the browser offers the mode, else the browser's default. */
+/** {@link Files} */
 async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
   try {
     return await file.createSyncAccessHandle({ mode: "readwrite" });
@@ -418,19 +377,14 @@ async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
   }
 }
 
-/**
- * Streams what `source` answers into `writer` from its start, handing `verifier` each chunk as it
- * is written; answers how many bytes it wrote.
- */
+/** {@link Installed} */
 async function download(
   writer: SyncAccessHandle,
   source: URL,
   verifier: Verifier,
 ): Promise<number> {
   try {
-    // OPFS keeps the placed file under its digest, so an HTTP cache copy is never read again; and
-    // a cache that cannot hold a body of unannounced length fails the fetch itself
-    // (ERR_CACHE_WRITE_FAILURE, as Chromium's in-memory cache does for a chunked ICU section).
+    // docs/spec/runtime/browser.yaml, Installed
     const response = await fetch(source, { cache: "no-store" });
     if (!response.ok || response.body === null) {
       throw new EmbeddedError("EMBEDDED_STORAGE", `${source.href} could not be downloaded.`);
@@ -450,10 +404,7 @@ async function download(
   }
 }
 
-/**
- * A failure of the store's files as the client reports it: a file an ended worker still holds is
- * `StoreHeldError`, any other refusal of the file system `EMBEDDED_STORAGE`, never a DOMException.
- */
+/** {@link Files} {@link Held} */
 function refusal(error: unknown): EmbeddedError {
   if (error instanceof EmbeddedError) return error;
   if (HELD_ACCESS_HANDLE.has(errorName(error))) return new StoreHeldError({ cause: error });

@@ -8,29 +8,25 @@ import type { WasmInstance } from "./instance";
 import type { EndpointCounts, NativeEndpoint } from "../storage/peer";
 import type { Dialed, Gated, Observed, Room } from "../../../../docs/spec/sync/peers.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
+import type { Relayed } from "../../../../docs/spec/runtime/browser.yaml";
 
-/** What the endpoint reported, in order. */
+/** {@link Relayed} */
 export type Heard =
-  /** A link's handshake completed and the peer's key is proven. */
+  /** {@link Relayed} */
   | { kind: "opened"; link: number; key: Uint8Array; dialed: boolean }
-  /** Bytes of one of a link's streams, 0 the principal one, in order, a view of the exchange's
-   * answer. */
+  /** {@link Relayed} */
   | { kind: "received"; link: number; channel: number; bytes: Uint8Array }
-  /** One of a link's streams took every byte it was handed: it takes its next bytes. */
+  /** {@link Relayed} */
   | { kind: "writable"; link: number; channel: number }
-  /** A room's stream on a link ({@link Room}): one `channel` asked (`opened`), none where the link
-   * took no more, or one the peer opened. */
+  /** {@link Relayed} {@link Room} */
   | { kind: "channeled"; link: number; channel: number | undefined; opened: boolean }
-  /**
-   * A link ended; `ended` is the endpoint's name for why (`endpoint::Ended`), a refusal's being
-   * its `EMBEDDED_PEER_REFUSED` reason.
-   */
+  /** {@link Relayed} {@link Gated} */
   | { kind: "ended"; link: number; ended: string }
-  /** A dial's link, or none when the key cannot be dialed. */
+  /** {@link Relayed} {@link Dialed} */
   | { kind: "dialed"; key: Uint8Array; link: number | undefined }
-  /** The relay's handshake completed on its socket. */
+  /** {@link Relayed} */
   | { kind: "relayed" }
-  /** The relay's socket failed; `down` is the endpoint's name for why (`endpoint::Down`). */
+  /** {@link Relayed} */
   | { kind: "down"; down: string };
 
 type EndpointState =
@@ -42,14 +38,7 @@ type EndpointState =
     }
   | { kind: "closed" };
 
-/**
- * The browser module's endpoint on this worker, relayed only: its relay's frames ride a WebSocket
- * of the worker's, one binary message a frame, and links are dialed by key through it
- * ({@link Dialed}), so a dial's addresses are never read and there is no local network to browse.
- * Every wait ends on an event: the socket's open, message and close, the network coming up or
- * going down, the page becoming visible, a dial. The module names the one instant it wakes at:
- * QUIC's deadline, or the end of Convex's reconnect wait for the relay's socket.
- */
+/** {@link Relayed} {@link Dialed} */
 export class Endpoint implements NativeEndpoint {
   state: EndpointState = {
     kind: "open",
@@ -67,12 +56,7 @@ export class Endpoint implements NativeEndpoint {
     private readonly heard: (heard: Heard) => void,
   ) {}
 
-  /**
-   * Opens an endpoint under the device key `store`'s secret slot holds ({@link Slot}), once its
-   * host's `device` names it, speaking the runtime of wire contract `contract` and schema `schema`
-   * ({@link Gated}), reachable through `relay` and admitted there by its `token`, and dials the
-   * relay while the worker's network is up, told each time it comes up or goes down.
-   */
+  /** {@link Relayed} {@link Slot} {@link Gated} */
   static open(
     store: WasmAddon,
     runtime: { contract: string; schema: string },
@@ -111,18 +95,14 @@ export class Endpoint implements NativeEndpoint {
     return endpoint;
   }
 
-  /** Dials `key` through the relay; its `dialed` names the link. */
+  /** {@link Relayed} {@link Dialed} */
   dial(key: Uint8Array): void {
     this.orders.byte(0);
     this.orders.raw(key);
     this.exchange();
   }
 
-  /**
-   * Writes `bytes` to `link`'s stream `channel` behind any still waiting for it; what its flow
-   * control does not take waits in the module, and `writable` follows once the stream took all of
-   * it.
-   */
+  /** {@link Relayed} */
   send(link: number, channel: number, bytes: Uint8Array): void {
     this.orders.byte(1);
     this.orders.u32(link);
@@ -131,24 +111,21 @@ export class Endpoint implements NativeEndpoint {
     this.exchange();
   }
 
-  /** Opens a room's stream on `link` ({@link Room}); its `channeled` names it. */
+  /** {@link Relayed} {@link Room} */
   channel(link: number): void {
     this.orders.byte(9);
     this.orders.u32(link);
     this.exchange();
   }
 
-  /** Ends `link`, whose `ended` follows. */
+  /** {@link Relayed} */
   closeLink(link: number): void {
     this.orders.byte(2);
     this.orders.u32(link);
     this.exchange();
   }
 
-  /**
-   * Ends `link` with the `EMBEDDED_PEER_REFUSED` reason `reason` as its close code
-   * ({@link Gated}); a reason the module does not name ends it plainly.
-   */
+  /** {@link Relayed} {@link Gated} */
   refuse(link: number, reason: string): void {
     this.orders.byte(8);
     this.orders.u32(link);
@@ -156,23 +133,23 @@ export class Endpoint implements NativeEndpoint {
     this.exchange();
   }
 
-  /** A browser has no local network to browse: its book holds no address ({@link Dialed}). */
+  /** {@link Relayed} {@link Dialed} */
   browse(): void {}
 
-  /** The device's network hint: up dials a relay socket that is down, down lets it go. */
+  /** {@link Relayed} */
   network(online: boolean): void {
     this.orders.byte(6);
     this.orders.bool(online);
     this.exchange();
   }
 
-  /** The page became visible: a relay socket that is down is dialed now. */
+  /** {@link Relayed} */
   visible(): void {
     this.orders.byte(7);
     this.exchange();
   }
 
-  /** What the module's endpoint counted, read only when a `peers` report moved ({@link Observed}). */
+  /** {@link Relayed} {@link Observed} */
   counts(): EndpointCounts {
     return reply(
       this.instance.reply(this.instance.exports.endpoint_counts(this.handle)),
@@ -192,7 +169,7 @@ export class Endpoint implements NativeEndpoint {
     );
   }
 
-  /** Ends the endpoint, every link with it, and lets go of its socket. */
+  /** {@link Relayed} */
   close(): void {
     const { state } = this;
     if (state.kind === "closed") return;
@@ -203,10 +180,7 @@ export class Endpoint implements NativeEndpoint {
     this.instance.reply(this.instance.exports.endpoint_close(this.handle));
   }
 
-  /**
-   * Hands the module the orders queued and performs what it answers. A listener's orders queue
-   * behind the answer it hears and go in the next exchange of the same task.
-   */
+  /** {@link Relayed} */
   private exchange(): void {
     if (this.exchanging) return;
     this.exchanging = true;
@@ -297,12 +271,7 @@ export class Endpoint implements NativeEndpoint {
     }
   }
 
-  /**
-   * The relay's WebSocket `id` at `url` under the subprotocol the module names, each of whose
-   * events reaches the module at once, naming `id` ({@link Dialed}). A socket the
-   * browser refuses to open (a blocked port, an insecure URL under a secure page) is closed at
-   * once, so the module never waits on its open.
-   */
+  /** {@link Relayed} {@link Dialed} */
   private connect(id: number, url: string, protocol: string): WebSocket | undefined {
     let socket: WebSocket;
     try {

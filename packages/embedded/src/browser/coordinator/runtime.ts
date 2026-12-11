@@ -33,6 +33,17 @@ import {
   type Message,
 } from "./protocol";
 import type { Failover, Leave, Receipt } from "../../../../../docs/spec/runtime/tabs.yaml";
+import type {
+  Compiled,
+  Coordinated,
+  Departed,
+  Entered,
+  Erased,
+  Knocked,
+  Leased,
+  Promoted,
+  Sought,
+} from "../../../../../docs/spec/runtime/browser.yaml";
 
 export interface WorkerGlobalLike {
   close?: () => void;
@@ -50,13 +61,7 @@ export type OpenRuntime = (
   program: Promise<ProgramImage | undefined>,
 ) => Promise<Worker>;
 
-/**
- * Where the worker is: seeking its scope's leader; attaching to a term, then following it, holding
- * its requests (`reset`) once that term's leader said a reset ends it; promoted, its store opening
- * under a new term until `promotion` settles, which for a reset's wipe (`erase`) first awaits the
- * old leader's close; leading, behind the door it listens on; fenced by a close, which every close
- * request awaits until `done` settles; or closed, with what the leader's close failed with.
- */
+/** {@link Coordinated} */
 type State =
   | { kind: "unled" }
   | { kind: "asked"; term: Term; reset: boolean }
@@ -71,61 +76,51 @@ type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 declare const self: WorkerGlobalLike | undefined;
 declare const navigator: { locks?: LockManagerLike } | undefined;
 
-/**
- * One worker's coordination: it seeks the leader of its storage scope, follows it or is promoted
- * to it, and carries every page request to whichever runtime owns the store. The page's runner
- * id names the worker across the scope, since one worker serves one runner. A worker is a pipe:
- * it keeps what its page asked and has not settled, carries it to each term it attaches to, and
- * the leader's core judges every carried request (`crates/kernel/src/scope.rs`).
- */
+/** {@link Coordinated} */
 export class Coordinator {
   state: State = { kind: "unled" };
   private readonly identity: RuntimeIdentity;
   private readonly scope: string;
   private readonly workerId: string;
   private readonly runner: RunnerState;
-  /** The page's requests not settled yet, `sent` once a term was handed them. */
+  /** {@link Coordinated} */
   private readonly pending = new Map<number, Held>();
-  /** Every watch the page holds open, which each next term is handed. */
+  /** {@link Coordinated} */
   private readonly watches = new Map<number, WatchOpen>();
-  /** The token source the page set last, which each next term is handed. */
+  /** {@link Coordinated} */
   private install: Held | undefined;
-  /** The page's provider held the replication session when a leader last named its holder. */
+  /** {@link Coordinated} */
   private held = false;
-  /** The page's init until it is answered, either way. */
+  /** {@link Coordinated} */
   private reply: PromiseWithResolvers<void> | undefined = Promise.withResolvers<void>();
   private readonly lease = Promise.withResolvers<void>();
-  /** The module the owner page compiled, once its `program` frame arrives. */
+  /** {@link Compiled} */
   private readonly program = Promise.withResolvers<ProgramImage | undefined>();
-  /** Whether the page compiles the module and posts it after its init. */
+  /** {@link Compiled} */
   private readonly compiling: boolean;
-  /** Settles once this worker holds its own lock, which its followers watch for its death. */
+  /** {@link Leased} */
   private leased: Promise<void> | undefined;
-  /** Settles once this worker holds its scope's store lock, which it keeps until it ends. */
+  /** {@link Leased} */
   private stored: Promise<void> | undefined;
-  /** The newest fence this worker heard, which a fence it writes rises above. */
+  /** {@link Sought} */
   private floor: string | undefined;
   private control: Peer | undefined;
-  /** This worker's pair with its leader. */
+  /** {@link Knocked} */
   private inbox: Peer | undefined;
-  /** Every lock request this coordinator queues: a request outlives the coordinator unless aborted. */
+  /** {@link Leased} */
   private readonly queued = new AbortController();
-  /** The newest term whose leader let go of this worker ({@link Leave}). */
+  /** {@link Coordinated} */
   private released: Term | undefined;
   private parting: { term: Term; done: PromiseWithResolvers<void> } | undefined;
 
-  /**
-   * The store's worker entry, which a page starts only once it holds storage ({@link Failover}):
-   * the page's `init` frame opens the coordinator, every later one reaches it.
-   */
+  /** {@link Entered} */
   static open(
     bundle: BundleIdentity,
     runtime: OpenRuntime,
     remove: (path: string) => Promise<void>,
   ): void {
     const global: WorkerGlobalLike = typeof self === "undefined" ? {} : self;
-    // A shared chunk imports back into the worker entry, so a dev server that serves the entry
-    // under a worker query evaluates it twice; the handler that opened first keeps the realm.
+    // docs/spec/runtime/browser.yaml, Entered
     if (global.onmessage) return;
     const entry = new Entry((init) => {
       assertRuntimeCapabilities();
@@ -142,10 +137,7 @@ export class Coordinator {
     global.onmessage = ({ data: request }) => entry.receive(request, global);
   }
 
-  /**
-   * One frame of a page to the coordinator its `init` opened, answering the coordinator that
-   * serves the page from now: a follower page's own runs in the page, a store's in its worker.
-   */
+  /** {@link Entered} */
   static receive(
     coordinator: Coordinator | undefined,
     request: WorkerRequest,
@@ -193,7 +185,7 @@ export class Coordinator {
     private readonly locks: LockManagerLike,
     private readonly channels: Channels,
     private readonly runtime: OpenRuntime,
-    /** Deletes the scope's store once no worker holds it: its OPFS files in a browser. */
+    /** {@link Erased} */
     private readonly remove: (path: string) => Promise<void>,
   ) {
     if (!init.identity)
@@ -226,7 +218,7 @@ export class Coordinator {
     }
   }
 
-  /** Resolves once the page's init is answered, either way. */
+  /** {@link Coordinated} */
   async start(): Promise<void> {
     const answered = this.reply?.promise;
     try {
@@ -271,8 +263,7 @@ export class Coordinator {
       this.wipes(request.id);
       return;
     }
-    // A follower's page asks the leader it follows; the runner this worker leads with must
-    // remember the answer, since a promotion attaches it to a leader that never heard it.
+    // docs/spec/runtime/browser.yaml, Coordinated
     if (request.op === "observe") this.runner.observed = request.spans;
     if (request.op === "visibility") this.runner.hidden = !request.visible;
     if (request.op === "watch.open") this.watches.set(request.watchId, request);
@@ -301,11 +292,7 @@ export class Coordinator {
     );
   }
 
-  /**
-   * Deletes the store and opens it again under a new term. Followers hold their requests from
-   * the `erase` frame until they attach to that term, and a reset asked meanwhile joins this
-   * one. Closing the leader releases its OPFS handles, the only ones any worker of the scope holds.
-   */
+  /** {@link Erased} */
   private erase(): Promise<void> {
     const { state } = this;
     if ((state.kind === "promoted" || state.kind === "leader") && state.erase)
@@ -328,7 +315,7 @@ export class Coordinator {
     return promotion;
   }
 
-  /** {@link Leave}: a close that fences the wipe awaits the old leader's close and the deletion. */
+  /** {@link Erased} */
   private async wipe(leader: Leader): Promise<void> {
     try {
       await leader.close().catch((error: unknown) => {
@@ -342,23 +329,13 @@ export class Coordinator {
     }
   }
 
-  /**
-   * The page is leaving. A leader closes every store file's handle in this task, then ends as a
-   * close does, its store lock released once its teardown has run; a promotion under way closes
-   * its files in that teardown. WebKit can grant a lock of a worker it ends before that worker's
-   * handles have closed (`Opfs`), so the next owner is granted the store only after its files
-   * closed. A page that leaves before this frame is handled ends the worker unclosed, and the next
-   * owner may meet `StoreHeldError`.
-   */
+  /** {@link Departed} */
   private depart(): void {
     if (this.state.kind === "leader") this.state.leader.runtime.drop();
     void this.shutdown();
   }
 
-  /**
-   * The page let go of this coordinator as a worker's end does: it leaves its term as a close
-   * does, and its own lock goes once that is told, or at once after a close it answered.
-   */
+  /** {@link Departed} */
   stop(): void {
     void this.shutdown().finally(() => {
       this.lease.resolve();
@@ -379,7 +356,7 @@ export class Coordinator {
     this.post(response);
   }
 
-  /** What the page is answered in `response`: the requests it settles, and who holds the session. */
+  /** {@link Coordinated} */
   private note(response: WorkerResponse): void {
     if (response.op === "frames") for (const frame of response.frames) this.note(frame);
     if (response.op === "result") this.pending.delete(response.id);
@@ -387,10 +364,7 @@ export class Coordinator {
       this.held = response.runner === this.workerId;
   }
 
-  /**
-   * {@link Receipt}: what a frame this worker answers itself acknowledges; the leader's runner
-   * reads the rest from the frame it runs.
-   */
+  /** {@link Coordinated} {@link Receipt} */
   private acknowledge(mutationIds: string[] | undefined): void {
     if (mutationIds === undefined) return;
     if (this.state.kind === "leader") this.state.leader.acknowledge(this.workerId, mutationIds);
@@ -426,11 +400,7 @@ export class Coordinator {
     });
   }
 
-  /**
-   * What a term this worker attaches to is handed: the token source the page set, every watch it
-   * holds open and every request it has not settled, each once and in that order. From then on
-   * each counts as sent.
-   */
+  /** {@link Coordinated} */
   private carry(): Held[] {
     const carried: Held[] = [];
     const install = this.install;
@@ -462,7 +432,7 @@ export class Coordinator {
     this.watches.clear();
   }
 
-  /** Whether a frame under `term` is of the term this worker follows or attaches to. */
+  /** {@link Sought} */
   private current(term: Term): boolean {
     return (
       (this.state.kind === "follower" || this.state.kind === "asked") &&
@@ -470,7 +440,7 @@ export class Coordinator {
     );
   }
 
-  /** Whether a frame under `term` reaches this worker's leader, of its own term. */
+  /** {@link Sought} */
   private leading(term: Term): Leader | undefined {
     return this.state.kind === "leader" && sameTerm(term, this.state.leader.term)
       ? this.state.leader
@@ -555,7 +525,7 @@ export class Coordinator {
     );
   };
 
-  /** A term this worker heard: its fence is a floor, and a leader's core judges it. */
+  /** {@link Sought} */
   private heard(term: Term): void {
     if (this.floor === undefined || compareFence(term.fence, this.floor) > 0) {
       this.floor = term.fence;
@@ -564,11 +534,7 @@ export class Coordinator {
     if (this.state.kind === "leader") this.state.leader.heard(term);
   }
 
-  /**
-   * A term's leader announced it: a worker attaches to it unless it follows that term or a newer
-   * one, for a newer fence ends every term below it. One below a fence this worker heard is a
-   * late frame of a deposed leader, and is dropped.
-   */
+  /** {@link Sought} */
   private lead(term: Term): void {
     if (term.leaderId === this.workerId) return;
     const stale = this.floor !== undefined && compareFence(term.fence, this.floor) < 0;
@@ -582,10 +548,7 @@ export class Coordinator {
       reset = state.reset && term.leaderId === state.term.leaderId;
     }
     this.state = { kind: "asked", term, reset };
-    // The attach is sent once: a leader holds its state before it opens the door and announces
-    // its term, and this worker's pair was open before it heard the term, so the attach reaches
-    // the leader and the answer reaches this worker. The term is left only when its leader's
-    // lock or a newer term says so, however long the answer takes.
+    // docs/spec/runtime/browser.yaml, Sought
     this.watch(term.leaderId, () => {
       if (this.state.kind !== "asked" && this.state.kind !== "follower") return;
       if (this.state.term.leaderId !== term.leaderId) return;
@@ -611,8 +574,7 @@ export class Coordinator {
   private attach(message: Extract<Message, { op: "attach" }>): void {
     const leader = this.leading(message.term);
     if (message.workerId === this.workerId || leader === undefined) return;
-    // A worker attaches once a term: a second handle on its pair would hand the leader every
-    // request twice, and closing the first would drop those in flight.
+    // docs/spec/runtime/browser.yaml, Knocked
     if (leader.runners.has(message.workerId)) return;
     const peer = this.listen(this.pair(message.workerId));
     let runner: RunnerState;
@@ -646,25 +608,20 @@ export class Coordinator {
       });
   }
 
-  /**
-   * Asks for the scope's leader once on the control channel and then waits: a worker holds its
-   * lock before it seeks, and a leader announces its term on the control channel this worker
-   * already hears, so the leader's answer on this worker's pair or its `lead` reaches it without
-   * a beacon. A leader of another build hears the same seek and fails the scope closed.
-   */
+  /** {@link Sought} */
   private seek(): void {
     if (this.state.kind !== "unled") return;
     this.control?.send({ op: "seek", workerId: this.workerId });
   }
 
-  /** Posts at the door on a handle closed at once, so no later frame is handed to it. */
+  /** {@link Knocked} */
   private knock(message: Message): void {
     const door = this.peer(channelName(this.scope, "door"));
     door.send(message);
     door.close();
   }
 
-  /** Back to seeking from an attach or a followed term. */
+  /** {@link Sought} */
   private leave(): void {
     if (this.state.kind === "asked" || this.state.kind === "follower") {
       this.state = { kind: "unled" };
@@ -676,16 +633,15 @@ export class Coordinator {
     if (state.kind === "promoted" || state.kind === "leader") return state.promotion;
     if (state.kind === "fenced" || state.kind === "closed")
       return Promise.reject(new EmbeddedClosedError());
-    // `becomeLeader` reads the state only after its first await, by which this is the state.
+    // docs/spec/runtime/browser.yaml, Promoted
     const promotion = this.becomeLeader();
     this.state = { kind: "promoted", promotion, erase: false };
     return promotion;
   }
 
-  /** Opens the store under a new term and leads it, unless a close fenced the promotion first. */
+  /** {@link Promoted} */
   private async becomeLeader(): Promise<void> {
-    // The store opens while this worker's own lock is granted; only the announcement below waits
-    // for the lock its followers watch.
+    // docs/spec/runtime/browser.yaml, Promoted
     const [lease, opened] = await Promise.allSettled([
       this.leased,
       this.store().then(() =>
@@ -704,19 +660,17 @@ export class Coordinator {
     const runtime = opened.value;
     let leader: Leader | undefined;
     try {
-      // A store that lost its fences (a reset one, or one in memory that went with its leader)
-      // counts from zero again; every term this worker heard is a floor the new one rises above.
+      // docs/spec/runtime/browser.yaml, Promoted
       const fence = canonicalFence(
         await runtime.store.scope.fence.write(this.floor, this.workerId),
       );
       if (fence === undefined) {
         throw new EmbeddedInvariantError("Browser storage returned a non-canonical leader fence.");
       }
-      // The local modules finish loading behind the fence's write; the page is answered
-      // only once they have, so a module that fails to load still fails the open.
+      // docs/spec/runtime/browser.yaml, Promoted
       await runtime.runner.local.ready;
       const term: Term = { fence, leaderId: this.workerId };
-      // Imported here, so a following page's coordinator never loads the leader's code.
+      // docs/spec/runtime/browser.yaml, Entered
       const { Leader } = await import("../../worker/leader");
       const current = new Leader(
         runtime,
@@ -786,7 +740,7 @@ export class Coordinator {
     void this.shutdown();
   }
 
-  /** The page's close: every one, first or later, is answered with the one close's outcome. */
+  /** {@link Departed} */
   private close(id: number): void {
     void this.shutdown();
     const { state } = this;
@@ -799,16 +753,13 @@ export class Coordinator {
     if (state.kind === "fenced") return state.done;
     if (state.kind === "closed") return Promise.resolve();
     const requests: number[] = [];
-    // `teardown` reads the state only after its first await, by which this fence is the state.
+    // docs/spec/runtime/browser.yaml, Departed
     const done = this.teardown(state, requests);
     this.state = { kind: "fenced", done, requests };
     return done;
   }
 
-  /**
-   * {@link Leave}: a promotion under way, a reset's wipe included, settles first, closing what it
-   * opened and the old leader it replaces, so the worker never ends with the store's files open.
-   */
+  /** {@link Departed} */
   private async teardown(
     state: Exclude<State, { kind: "fenced" | "closed" }>,
     requests: number[],
@@ -817,8 +768,7 @@ export class Coordinator {
     if (state.kind === "promoted" || state.kind === "leader")
       await state.promotion.catch(() => undefined);
     if (state.kind === "leader") state.door.close();
-    // The leader's close fences the store's deferred sync and runs its shutdown checkpoint; its
-    // failure is what the close request answers, after the rest of the worker is torn down.
+    // docs/spec/runtime/browser.yaml, Departed
     const error =
       state.kind === "leader"
         ? await state.leader.close().then(
@@ -832,8 +782,7 @@ export class Coordinator {
     this.queued.abort();
     this.inbox?.close();
     this.state = { kind: "closed", error };
-    // A page that asked to close ends this worker once it has the answer: the lease it watches
-    // for this worker's death must not drop before the answer reaches it.
+    // docs/spec/runtime/browser.yaml, Departed
     if (requests.length > 0) {
       for (const id of requests) this.result(id, error);
       return;
@@ -888,7 +837,7 @@ export class Coordinator {
     return new Peer(this.channels.open(name), { foreign: this.foreign, message: this.message });
   }
 
-  /** Runs `held` once the named worker's lock is free: at once for a stranger, at its death for a peer. */
+  /** {@link Leased} */
   private hold(workerId: string, held: () => unknown): Promise<void> {
     const acquired = Promise.withResolvers<void>();
     void this.locks
@@ -913,7 +862,7 @@ export class Coordinator {
     return this.stored;
   }
 
-  /** Watches the named worker's lock, so its death reaches `gone`. */
+  /** {@link Leased} */
   private watch(workerId: string, gone: () => void): void {
     void this.hold(workerId, gone).catch(() => undefined);
   }
@@ -974,7 +923,7 @@ function indeterminateMutation(): Error {
   );
 }
 
-/** {@link Failover}: the store worker's entry, opened by its page's `init` frame. */
+/** {@link Entered} {@link Failover} */
 class Entry {
   private state: { kind: "unopened" } | { kind: "opened"; coordinator: Coordinator } = {
     kind: "unopened",

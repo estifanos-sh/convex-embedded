@@ -20,41 +20,49 @@ import type { InitRequest, RemoteInit, WorkerResponse } from "../worker/protocol
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
 import { Signal } from "../lib/signal";
 import type { DownAtStart } from "../../../../docs/spec/sync/driver.yaml";
-import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
 import type { Cold } from "../../../../docs/spec/runtime/code.yaml";
+import type {
+  Compiled,
+  Entered,
+  Files,
+  Installed,
+  Label,
+  Opened,
+} from "../../../../docs/spec/runtime/browser.yaml";
+import type { Unsupported } from "../../../../docs/spec/storage/opfs.md";
 import { record, text } from "../lib/record";
 
-/** Where the runtime's store lives, what it runs on, and the page it reports to. */
+/** {@link Opened} */
 export interface WorkerStorage {
   page?: WorkerPage;
-  /** The deployment the page replicates with, dialed early only while its hint is up ({@link DownAtStart}). */
+  /** {@link DownAtStart} */
   remote?: RemoteInit;
   storagePath: string;
-  /** The artifact's module, which the worker started compiling before this runtime loaded. */
+  /** {@link Compiled} */
   program: Promise<Program>;
-  /** The store's files, which the worker started acquiring before this runtime loaded. */
+  /** {@link Files} */
   cell: WorkerCell;
 }
 
-/** A store's OPFS root and the acquisition of its files. */
+/** {@link Files} */
 export interface WorkerCell {
   readonly opfs: Opfs;
   readonly acquired: Promise<void>;
 }
 
-/** The bundle a browser's worker runs, with the device pack's files it places before it installs. */
+/** {@link Installed} */
 interface BrowserBundle extends WorkerBundle {
   readonly pack: readonly Placement[];
 }
 
-/** What the worker entry starts loading before this runtime's chunk is evaluated. */
+/** {@link Entered} */
 export interface WorkerPreload {
   readonly embedded: Promise<typeof import("virtual:convex-embedded")>;
   readonly program: Promise<Program>;
   readonly cell: WorkerCell;
 }
 
-/** The `runtime.open` milestone each instance phase marks; `degraded` marks itself. */
+/** {@link Opened} */
 const OPEN_EVENT_BY_PHASE: Record<string, string> = {
   degraded: "degraded",
   "worker:opfs:cell:start": "opfs-cell",
@@ -65,18 +73,9 @@ const OPEN_EVENT_BY_PHASE: Record<string, string> = {
 
 const STARTING: ConnectionFrame = { local: { status: "unopened" } };
 
-/**
- * The browser's worker runtime: the store instance in OPFS on the WASM module, and its candidate
- * setup, each milestone reported on the `runtime.open` span and the page's local connection
- * state. A browsing context without OPFS is refused `EMBEDDED_UNSUPPORTED`, naming the check it
- * failed: the store is durable or it does not open.
- */
+/** {@link Opened} {@link Unsupported} */
 export class BrowserWorker {
-  /**
-   * The worker the page's init request asks for, over the bundle the adapter compiled in. The
-   * module instantiates while the bundle loads; the store opens once the bundle's pack and the
-   * engine's own files are placed, so the first cold call finds its module ({@link Cold}).
-   */
+  /** {@link Opened} {@link Cold} */
   static init(
     request: InitRequest,
     post: (message: WorkerResponse) => void,
@@ -239,11 +238,7 @@ export class BrowserWorker {
   }
 }
 
-/**
- * The browser's label of this device ({@link Labeled}): its brand and platform from the user-agent
- * client hints where the browser gives them, the brand Chromium names itself beside its real one
- * passed over, and a bare "Browser" where it gives none.
- */
+/** {@link Label} */
 function browserLabel(): string {
   const hints: unknown = Reflect.get(navigator, "userAgentData");
   const platform = record(hints)?.platform;

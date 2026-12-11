@@ -2,12 +2,9 @@ import { EmbeddedInvariantError } from "../lib/error";
 import { reply } from "../storage/call";
 import type { WasmInstance } from "./instance";
 import type { Placed } from "../../../../docs/spec/runtime/pack/place.yaml";
+import type { Installed } from "../../../../docs/spec/runtime/browser.yaml";
 
-/**
- * The core's verification of one pack file the worker is placing ({@link Placed}):
- * each chunk is handed over as it is written, so the file is hashed once, as it streams in, and
- * never read back. The core's slot is freed by `finish`, or by `abandon` when the placing fails.
- */
+/** {@link Installed} {@link Placed} */
 export class Verifier {
   private state: { kind: "open"; handle: number } | { kind: "finished" };
 
@@ -29,14 +26,14 @@ export class Verifier {
       throw new EmbeddedInvariantError("a placed file's verification has ended");
   }
 
-  /** Ends the verification; throws unless the bytes handed over are the ones the name spells. */
+  /** {@link Installed} */
   finish(): void {
     const handle = this.open;
     this.state = { kind: "finished" };
     reply(this.instance.reply(this.instance.exports.pack_verifier_finish(handle)), () => undefined);
   }
 
-  /** Ends a verification whose file was not placed, its answer unread. */
+  /** {@link Installed} */
   abandon(): void {
     if (this.state.kind === "finished") return;
     const { handle } = this.state;

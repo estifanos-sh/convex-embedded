@@ -1,4 +1,5 @@
-/** The slice of the WebAssembly JavaScript API the browser module is loaded through. */
+import type { Instantiated } from "../../../../docs/spec/runtime/browser.yaml";
+/** {@link Instantiated} */
 declare namespace WebAssembly {
   interface Module {
     readonly __wasmModule: unique symbol;

@@ -3,12 +3,9 @@ import type { NativeEndpoint, NativeEndpoints } from "../storage/peer";
 import { WasmAddon } from "./addon";
 import { Endpoint } from "./endpoint";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Relayed } from "../../../../docs/spec/runtime/browser.yaml";
 
-/**
- * The browser module's endpoints, each opened over a store of this worker's module under the
- * device key its slot holds and relayed only ({@link Dialed}): what a session links through in a
- * browser.
- */
+/** {@link Relayed} {@link Dialed} */
 export class Endpoints implements NativeEndpoints {
   open(
     store: unknown,

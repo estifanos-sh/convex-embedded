@@ -38,7 +38,7 @@ import { Carrier } from "./carrier";
 import { Inline } from "./inline";
 import { Stage, type Left, type Stamp } from "./stage";
 import type { AuthSource } from "../storage/types";
-import type { Again, Written } from "../../../../docs/spec/storage/opfs.md";
+import type { Again, Reset } from "../../../../docs/spec/storage/opfs.md";
 import type {
   Carried,
   Failover,
@@ -47,10 +47,21 @@ import type {
   Receipt,
   Stranded,
   Suspended,
+  Tokens,
 } from "../../../../docs/spec/runtime/tabs.yaml";
-import type { Stamped } from "../../../../docs/spec/storage/stage.yaml";
-import type { Edges } from "../../../../docs/spec/storage/durability.md";
+import type { Staged, Stamped } from "../../../../docs/spec/storage/stage.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
+import type { Edges } from "../../../../docs/spec/storage/durability.md";
+import type {
+  Compiled,
+  Departed,
+  Erased,
+  Generations,
+  Leased,
+  Online,
+  Promoted,
+  Sought,
+} from "../../../../docs/spec/runtime/browser.yaml";
 
 export interface WorkerRunnerInit {
   bundle: BundleIdentity;
@@ -58,7 +69,7 @@ export interface WorkerRunnerInit {
   remote?: ConvexEmbeddedRemoteOptions;
 }
 
-/** The Web Locks manager as the page requests its storage-owner lock: at once, or queued. */
+/** {@link Generations} */
 export interface PageLockManager {
   request<T>(
     name: string,
@@ -92,25 +103,18 @@ export interface BrowserGlobal {
   removeEventListener?: (type: BrowserEvent, callback: () => void, options: Capture) => void;
 }
 
-/**
- * One generation: the page's claim on its storage-owner lock, the coordinator it opened once the
- * claim answered, and the init it answered. `claim` answers whether the page owned storage when it
- * first asked: an owner's coordinator runs in the dedicated worker that holds the store, a
- * follower's in the page ({@link Leader}); a follower keeps `queued` requesting the lock, and the
- * grant moves its calls to an owner's generation ({@link Failover}), which holds the lock until
- * `released`. `posted` settles once the init is on its way.
- */
+/** {@link Generations} {@link Leader} {@link Failover} */
 interface Link extends PortLink {
   owner: boolean;
-  /** The worker was told the page is leaving, and ends itself once its store's files closed. */
+  /** {@link Departed} */
   departed: boolean;
   readonly claim: PromiseWithResolvers<boolean>;
   readonly posted: PromiseWithResolvers<void>;
   readonly queued: AbortController;
   readonly released: PromiseWithResolvers<void>;
-  /** The worker's own lock, which it holds from its `leased` frame until it dies. */
+  /** {@link Leased} */
   readonly lock: string;
-  /** The coordinator's port: none until the claim answered, which frames before it never reach. */
+  /** {@link Generations} */
   port: Pick<EmbeddedWorker, "close" | "postMessage" | "terminate">;
   stop: () => void;
 }
@@ -119,34 +123,19 @@ declare const Worker:
   | undefined
   | (new (url: URL, options: { name?: string; type: "module" }) => EmbeddedWorker);
 
-/**
- * The page's runner over its worker generations: every method crosses as `invoke(path, args)`
- * under its own path. A generation is opened as storage owner or follower on the page's lock and
- * told when the lock arrives; it is terminated on page freeze and handoff and replaced on resume,
- * with the retained watches reattached. The worker's auth requests are answered from `auth`, and
- * on each `online` and `offline` event what `navigator.onLine` reads is forwarded to the worker's
- * remote: the state, not the event's name, since Chromium fires `online` at a document it is
- * navigating away from while its emulated network stays down, which the worker would dial on. A
- * generation whose store files an ended worker still held wakes its client as {@link Again} says.
- * A page that turns hidden fences the store ({@link Edges}) and tells its worker, so a visible
- * page's provider holds the replication session; it stays attached and its queries run
- * ({@link Shown}).
- */
+/** {@link Generations} {@link Again} {@link Shown} {@link Edges} */
 export class WorkerRunner extends PortRunner<Link> {
   readonly woken = new Signal<void>(undefined);
   private runtime: RuntimeIdentity | undefined;
   private networkOnline: boolean | undefined;
-  /** Every runner id this page's workers took: a session's page is named by one of them. */
+  /** {@link Generations} */
   private readonly mine = new Set<string>();
-  /** The runner whose page's provider holds the session of the term this page last heard from. */
+  /** {@link Generations} {@link Tokens} */
   private owner: string | undefined;
   private readonly listeners = new Map<BrowserEvent, () => void>();
-  /** The newest fence this page's coordinators heard, which its store's next worker rises above. */
+  /** {@link Sought} {@link Promoted} */
   private floor: string | undefined;
-  /**
-   * The artifact, compiled once this page first holds storage: a follower's page never uses one,
-   * and no browser can hand a module to another tab. Resolves `undefined` once a compile failed.
-   */
+  /** {@link Compiled} */
   private compiled: Promise<WebAssembly.Module | undefined> | undefined;
   private readonly global: BrowserGlobal = globalThis;
   /** {@link Receipt}; {@link Stranded} */
@@ -155,10 +144,7 @@ export class WorkerRunner extends PortRunner<Link> {
     | { kind: "asked"; lock: Promise<void> }
     | { kind: "held"; lock: Promise<void> }
     | { kind: "lapsed" } = { kind: "unasked" };
-  /**
-   * The frames of calls made before the client's lock was granted or their epoch stamped, by
-   * mutation id, staged in the task that ends the wait ({@link Stamped}).
-   */
+  /** {@link Staged} {@link Stamped} */
   private readonly waiting = new Map<string, () => void>();
   private readonly leaving = new AbortController();
   private readonly left = Promise.withResolvers<void>();
@@ -170,11 +156,11 @@ export class WorkerRunner extends PortRunner<Link> {
   private stance:
     | { kind: "unstamped"; epoch: number }
     | { kind: "stamped"; epoch: number; stamp: Stamp } = { kind: "unstamped", epoch: 0 };
-  /** The partition key the store's own identity stood in when the page last read it. */
+  /** {@link Stamped} */
   private store: string | undefined;
-  /** Settles once the page read where the store's identity stands since its worker attached. */
+  /** {@link Stamped} */
   private known: Promise<void> = Promise.resolve();
-  /** The ended clients this page carries, or waits on the lock of to carry. */
+  /** {@link Carried} */
   private readonly carrying = new Set<string>();
 
   constructor(private readonly init: WorkerRunnerInit) {
@@ -210,11 +196,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.init.functions.hosted(name);
   }
 
-  /**
-   * {@link Stranded}: written in the call's task once the page holds its client's lock and its
-   * epoch is stamped, so no page can take a live page's frames and none is staged unstamped; a
-   * call made before is staged, under the epoch then stamped, in the task that ends the wait.
-   */
+  /** {@link Stranded} {@link Staged} {@link Stamped} */
   protected override stage(
     mutationId: string,
     path: string,
@@ -243,7 +225,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.staging?.remove(mutationId);
   }
 
-  /** Stages every waiting frame once the client's lock is held and its epoch stamped. */
+  /** {@link Staged} */
   private unwait(): void {
     if (!this.unwaited) return;
     const waiting = [...this.waiting.values()];
@@ -251,7 +233,7 @@ export class WorkerRunner extends PortRunner<Link> {
     for (const write of waiting) write();
   }
 
-  /** {@link Receipt}: every frame the page's client left staged keeps its receipt too. */
+  /** {@link Receipt} */
   protected override awaited(): string[] {
     const awaited = new Set(super.awaited());
     for (const { mutationId } of this.scan().get(this.client)?.frames ?? [])
@@ -273,10 +255,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.stance.kind === "stamped" ? this.stance.stamp : undefined;
   }
 
-  /**
-   * {@link Stamped}: a token naming another subject than the epoch's begins another epoch; one that
-   * is not a JWT naming an issuer and subject runs signed out, as the deployment refuses it.
-   */
+  /** {@link Stamped} */
   protected override tokened(token: string | null): void {
     const stamp = (token === null ? undefined : Stage.bearer(token)) ?? { out: true as const };
     const { stance } = this;
@@ -294,7 +273,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.unwait();
   }
 
-  /** Each other client the stage holds frames of is carried once its page ends ({@link Carried}). */
+  /** {@link Carried} */
   protected override attached(): void {
     this.known = this.identity
       .read()
@@ -312,7 +291,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.take(client, true);
   }
 
-  /** One pass over the stage; a key it cannot decode is reported and removed. */
+  /** {@link Staged} */
   private scan(): Map<string, Left> {
     const stage = this.staging;
     if (stage === undefined) return new Map();
@@ -328,11 +307,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return clients;
   }
 
-  /**
-   * {@link Carried}: takes `client`'s lock, granted once its page ended, and in the grant reads its
-   * frames and carries each group a stamp this page can run as; with none left, its receipts go.
-   * `orphans` are this page's own calls of a client it left, each settled by its frame's answer.
-   */
+  /** {@link Carried} */
   private take(
     client: string,
     told = false,
@@ -403,11 +378,7 @@ export class WorkerRunner extends PortRunner<Link> {
     if (left === undefined || left.frames.length === 0) stage.unstamp(client);
   }
 
-  /**
-   * {@link Stamped}: the epochs of `left` this page can run as, in order, and the source each
-   * runs under: signed out always, a token's subject only as this page's own, the store's
-   * identity only while it stands where it stood. A frame of an epoch no stamp names stays.
-   */
+  /** {@link Stamped} */
   private runnable(left: Left): Map<number, { source: AuthSource | undefined } | undefined> {
     const runnable = new Map<number, { source: AuthSource | undefined } | undefined>();
     const epochs = [...new Set(left.frames.map(({ epoch }) => epoch))].sort((a, b) => a - b);
@@ -437,11 +408,7 @@ export class WorkerRunner extends PortRunner<Link> {
         };
   }
 
-  /**
-   * {@link Carried}: a page whose client lock the browser let go of while it lived (WebKit's
-   * back-forward cache) takes another client before its next worker; whoever holds the old one's
-   * lock, this page first, carries its frames, and each of its calls settles by its frame's answer.
-   */
+  /** {@link Carried} */
   private relapse(): void {
     if (this.grant.kind !== "lapsed") return;
     this.grant = { kind: "unasked" };
@@ -452,11 +419,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.take(old, true, orphans);
   }
 
-  /**
-   * Opens the first generation, resolving once its init is answered. The storage id
-   * is read only here, so a client that never opens touches no origin storage; a generation that
-   * failed is replaced by the next `open`.
-   */
+  /** {@link Generations} */
   async open(): Promise<void> {
     this.ensureOpen();
     if (this.runtime === undefined) {
@@ -481,11 +444,7 @@ export class WorkerRunner extends PortRunner<Link> {
     await this.opened(link);
   }
 
-  /**
-   * Deletes the store. A live worker asks its scope's leader, which closes the store, deletes it
-   * and reopens it while every tab's worker waits for the new term. Without one (the open failed)
-   * the page deletes the files itself, and the next `open` starts fresh.
-   */
+  /** {@link Erased} {@link Reset} */
   async reset(): Promise<void> {
     await this.prune();
     const link = this.live;
@@ -494,10 +453,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.erase(this.nextId);
   }
 
-  /**
-   * The frames of every client whose page ended go with the store; a live page's are its live
-   * calls, which the reset's next term carries.
-   */
+  /** {@link Carried} {@link Reset} */
   private async prune(): Promise<void> {
     const { runtime, staging } = this;
     const locks = this.global.navigator?.locks;
@@ -554,10 +510,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.hearing = [];
   }
 
-  /**
-   * Tells the worker's remote the device's network hint, now and after every resume.
-   * See {@link Written}.
-   */
+  /** {@link Online} */
   private async network(online: boolean): Promise<void> {
     this.networkOnline = online;
     const link = this.live;
@@ -570,7 +523,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.global.document?.visibilityState === "hidden";
   }
 
-  /** {@link Shown}: each worker's init says whether the page is hidden, and this every change. */
+  /** {@link Shown} */
   private async show(): Promise<void> {
     const link = this.live;
     if (!link) return;
@@ -584,9 +537,7 @@ export class WorkerRunner extends PortRunner<Link> {
     const forgone = state.kind !== "unopened" && state.forgone;
     for (const watch of this.watches.values())
       if (watch.state !== "stopped") watch.state = "unopened";
-    // A frozen page's tasks may never run again, so nothing is awaited here: the worker is told to
-    // leave rather than terminated, so it fences and closes the store's files before its store
-    // lock goes (`depart`).
+    // docs/spec/runtime/browser.yaml, Generations; docs/spec/storage/opfs.md, Depart
     const link = this.link;
     if (link !== undefined) {
       link.departed = true;
@@ -611,7 +562,7 @@ export class WorkerRunner extends PortRunner<Link> {
     }
   }
 
-  /** Idempotent: every call answers what the one close did. */
+  /** {@link Generations} */
   close(): Promise<void> {
     const { state } = this;
     if (state.kind === "fenced") return state.done;
@@ -643,18 +594,13 @@ export class WorkerRunner extends PortRunner<Link> {
     return done.promise;
   }
 
-  /**
-   * Ends the current generation: its watches, and the worker that holds the store. It waits for
-   * the worker's close answer, which comes once the leader's store has run its shutdown
-   * checkpoint, or for the worker's end (its `error` or `messageerror`, a terminal frame, or its
-   * lock released by its death), and rejects with the failure either one names.
-   */
+  /** {@link Generations} */
   private async end(): Promise<void> {
     for (const watch of this.watches.values()) watch.state = "stopped";
     this.watches.clear();
     const link = this.link;
     if (!link) return;
-    // The worker learns its runtime from the init frame, which the close must follow.
+    // docs/spec/runtime/browser.yaml, Generations
     const posted = await link.posted.promise.then(
       () => true,
       () => false,
@@ -669,7 +615,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.let(link, new EmbeddedClosedError());
   }
 
-  /** Opens a generation, as the storage owner when the page already holds the lock. */
+  /** {@link Generations} */
   private spawn(owner = false): Link {
     this.unhear();
     const { runtime: identity } = this;
@@ -731,7 +677,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return link;
   }
 
-  /** Hands `link` its coordinator's port, whose frames reach the page while it is current. */
+  /** {@link Generations} */
   private connect(link: Link, port: EmbeddedWorker): void {
     const onMessage = (event: { data: WorkerResponse }) => {
       if (this.link === link) this.receive(link, event.data);
@@ -755,10 +701,7 @@ export class WorkerRunner extends PortRunner<Link> {
     port.start?.();
   }
 
-  /**
-   * The page's lock on its client, granted before its first worker opens and held until it closes,
-   * so a leader that attends it finds the page holding it ({@link Receipt}).
-   */
+  /** {@link Receipt} */
   private hold(identity: RuntimeIdentity): Promise<void> {
     if (this.grant.kind === "lapsed") this.relapse();
     if (this.grant.kind === "asked" || this.grant.kind === "held") return this.grant.lock;
@@ -798,11 +741,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return lock;
   }
 
-  /**
-   * The page's claim on its storage-owner lock. The first answer opens the worker as owner or
-   * follower; a follower keeps a request queued and holds the lock once it arrives, until the
-   * generation is disposed.
-   */
+  /** {@link Generations} {@link Leader} */
   private claim(link: Link, identity: RuntimeIdentity): void {
     const locks = this.global.navigator?.locks;
     if (!locks) {
@@ -845,10 +784,7 @@ export class WorkerRunner extends PortRunner<Link> {
       });
   }
 
-  /**
-   * The artifact this page compiles once it holds storage, off its worker's thread, to hand the
-   * module over; `undefined` when the compile failed.
-   */
+  /** {@link Compiled} */
   private program(): Promise<WebAssembly.Module | undefined> {
     this.compiled ??= Program.compile().catch(() => undefined);
     return this.compiled;
@@ -859,7 +795,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return { capture: type === "freeze" || type === "resume" };
   }
 
-  // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
+  // docs/spec/runtime/browser.yaml, Generations
   private worker(): EmbeddedWorker {
     if (typeof Worker === "undefined") {
       throw new EmbeddedError(
@@ -873,7 +809,7 @@ export class WorkerRunner extends PortRunner<Link> {
     });
   }
 
-  /** A following coordinator in this page, over the locks and channels the page itself holds. */
+  /** {@link Leader} */
   private inline(): Inline {
     return new Inline(
       this.init.bundle,
@@ -882,7 +818,7 @@ export class WorkerRunner extends PortRunner<Link> {
     );
   }
 
-  /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */
+  /** {@link Compiled} */
   private hand(link: Link, module: WebAssembly.Module | undefined): void {
     if (this.ended(link) !== undefined) return;
     link.port.postMessage({
@@ -892,11 +828,7 @@ export class WorkerRunner extends PortRunner<Link> {
     });
   }
 
-  /**
-   * {@link Failover}: the page came to hold storage, so its follower generation ends and the
-   * worker that holds the store starts, taking every call, watch and token source the follower
-   * held; the returned generation holds the lock from now. One that already owns it keeps it.
-   */
+  /** {@link Failover} */
   private async own(link: Link): Promise<Link> {
     await link.posted.promise;
     if (link.owner || this.live !== link) return link;
@@ -924,10 +856,7 @@ export class WorkerRunner extends PortRunner<Link> {
     if (this.floor === undefined || compareFence(fence, this.floor) > 0) this.floor = fence;
   }
 
-  /**
-   * Watches the worker's own lock, which it holds from its `leased` frame until it dies: a worker
-   * the browser kills answers nothing, so its death reaches the page only through that lock.
-   */
+  /** {@link Leased} */
   protected override leased(link: Link): void {
     void this.global.navigator?.locks
       ?.request(link.lock, { signal: link.queued.signal }, () => {

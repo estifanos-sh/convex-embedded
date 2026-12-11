@@ -7,6 +7,7 @@ import { Coordinator } from "./coordinator/runtime";
 import { Opfs } from "./opfs";
 import { Program } from "./program";
 import type { Reset } from "../../../../docs/spec/storage/opfs.md";
+import type { Entered } from "../../../../docs/spec/runtime/browser.yaml";
 
 const bundle = BundleIdentity.decode(embeddedIdentity);
 if (bundle === undefined) {
@@ -14,11 +15,7 @@ if (bundle === undefined) {
 }
 Coordinator.open(bundle, open, erase);
 
-/**
- * The storage runtime over the bundled application. Everything it needs starts at once: the
- * runtime and application chunks, the module (the page's, or one compiled here), and the store's
- * files.
- */
+/** {@link Entered} */
 async function open(
   request: InitRequest,
   post: (response: WorkerResponse) => void,
@@ -31,7 +28,7 @@ async function open(
   const opfs = new Opfs();
   const acquired = opfs.database(request.storagePath);
   acquired.catch(() => undefined);
-  // Convex refuses to run functions on a page unless this flag is set on its window.
+  // docs/spec/runtime/browser.yaml, Entered
   Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
   const embedded = import("virtual:convex-embedded");
   embedded.catch(() => undefined);

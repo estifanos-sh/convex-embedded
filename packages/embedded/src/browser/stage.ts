@@ -2,32 +2,33 @@ import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/v
 
 import { EmbeddedError, EmbeddedInadmissibleError } from "../lib/error";
 import { record } from "../lib/record";
-import type { Quota, Staged as StagedRule } from "../../../../docs/spec/storage/stage.yaml";
+import type {
+  Frozen,
+  Quota,
+  Staged as StagedRule,
+  Stamped,
+} from "../../../../docs/spec/storage/stage.yaml";
+import type { Opened } from "../../../../docs/spec/runtime/browser.yaml";
 
-/**
- * Whom a frame's call runs as, written before any frame of its epoch: the issuer and subject of the
- * token its page handed (unverified, as the core reads a token to start offline), signed out once
- * the page cleared its source or for a token that is no such JWT, or the store's own identity, by
- * its partition key, before it set any.
- */
+/** {@link Stamped} */
 export type Stamp = { out: true } | { iss: string; sub: string } | { store: string };
 
-/** One unanswered mutation of a page's client as the stage holds it. */
+/** {@link StagedRule} */
 export interface Staged {
   readonly mutationId: string;
   readonly path: string;
   readonly args: Record<string, unknown>;
-  /** The page's count of `identity.set` calls before it, which names the frame's stamp. */
+  /** {@link Stamped} */
   readonly epoch: number;
 }
 
-/** What one client's page left: its frames in call order, and its stamps by epoch. */
+/** {@link Stamped} */
 export interface Left {
   readonly frames: Staged[];
   readonly stamps: Map<number, Stamp>;
 }
 
-/** What one scan of the stage read: each client's frames, and the keys it could not decode. */
+/** {@link StagedRule} */
 export interface Scan {
   readonly clients: Map<string, Left>;
   readonly damaged: string[];
@@ -43,13 +44,7 @@ interface Area {
 
 declare const localStorage: Area | undefined;
 
-/**
- * Every unanswered mutation of each page's client of one store, one frame a call in the origin's
- * localStorage, written in the call's own task and removed once its call is decided, so the
- * browser's storage process holds it from its call whatever ends the page ({@link StagedRule}).
- * Its keys carry their format's version: a later build reads each version, and an earlier one
- * passes over a key it does not know.
- */
+/** {@link StagedRule} {@link Frozen} */
 export class Stage {
   static readonly VERSION = 1;
 
@@ -58,7 +53,7 @@ export class Stage {
     private readonly prefix: string,
   ) {}
 
-  /** The stage of the store `scope` names; a context without localStorage runs no client. */
+  /** {@link StagedRule} {@link Opened} */
   static open(scope: string): Stage {
     let area: Area | undefined;
     try {
@@ -72,7 +67,7 @@ export class Stage {
     return new Stage(area, `${scope}:stage:${Stage.VERSION}:`);
   }
 
-  /** Writes `staged`, or refuses it whole when the origin's quota cannot hold it. */
+  /** {@link Quota} */
   write(staged: Staged): void {
     const frame = {
       path: staged.path,
@@ -86,18 +81,18 @@ export class Stage {
     this.area.removeItem(this.prefix + mutationId);
   }
 
-  /** Names whom `client`'s calls of `epoch` run as. */
+  /** {@link Stamped} */
   stamp(client: string, epoch: number, stamp: Stamp): void {
     this.set(`identity:${client}:${epoch}`, JSON.stringify(stamp));
   }
 
-  /** Removes `client`'s stamps once none of its frames is left. */
+  /** {@link Stamped} */
   unstamp(client: string): void {
     const prefix = `${this.prefix}identity:${client}:`;
     for (const key of this.keys()) if (key.startsWith(prefix)) this.area.removeItem(key);
   }
 
-  /** One pass over the origin's keys: every client's frames and stamps. */
+  /** {@link StagedRule} */
   scan(): Scan {
     const clients = new Map<string, Left>();
     const damaged: string[] = [];
@@ -135,15 +130,12 @@ export class Stage {
     return { clients, damaged };
   }
 
-  /** Removes a key `scan` could not decode, once reported. */
+  /** {@link StagedRule} */
   drop(key: string): void {
     if (key.startsWith(this.prefix)) this.area.removeItem(key);
   }
 
-  /**
-   * The issuer and subject a token names, unverified: a JWT's payload as the core reads it to
-   * start offline, never to enter a partition.
-   */
+  /** {@link Stamped} */
   static bearer(token: string): Stamp | undefined {
     const payload = token.split(".")[1];
     if (payload === undefined) return undefined;
@@ -159,7 +151,7 @@ export class Stage {
       : undefined;
   }
 
-  /** Whether `a` and `b` name one identity. */
+  /** {@link Stamped} */
   static same(a: Stamp, b: Stamp): boolean {
     if ("out" in a) return "out" in b;
     if ("store" in a) return "store" in b && a.store === b.store;

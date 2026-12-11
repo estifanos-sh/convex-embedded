@@ -3,14 +3,15 @@ import { reply } from "../storage/call";
 import { Writer } from "../lib/writer";
 import type { WasmInstance } from "./instance";
 import { WasmRoom } from "./room";
+import type { Instantiated } from "../../../../docs/spec/runtime/browser.yaml";
 
-/** One core the browser module has open, under the handle it answered. */
+/** {@link Instantiated} */
 export class WasmAddon implements CoreAddon {
   readonly room: WasmRoom;
 
   private constructor(
     readonly instance: WasmInstance,
-    /** The handle the module names this core by. */
+    /** {@link Instantiated} */
     readonly handle: number,
   ) {
     this.room = new WasmRoom(instance);
