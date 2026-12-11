@@ -1,5 +1,4 @@
-// `Blob`, `File` and `FormData` as Convex's runtime defines them: parts, sizes, types, slices,
-// reading, streams, layout and errors.
+// docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const read = async (blob: Blob): Promise<number[]> => [...new Uint8Array(await blob.arrayBuffer())];
@@ -163,7 +162,7 @@ export const files = query(() =>
       const file = new File([], 7 as unknown as string);
       return [file.name, typeof file.lastModified];
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- docs/spec/runtime/engine.yaml, Gate
     () => (new (File as any)() as File).name,
     async () => new File(["one", "two"], "f").slice(2, 4).text(),
     () => (new File(["x"], "f") as unknown as { inspect(): string }).inspect(),

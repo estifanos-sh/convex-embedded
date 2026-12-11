@@ -1,5 +1,4 @@
-//! `performance`'s clock for the shim's `Performance`: `now()` and `timeOrigin`, the run's as
-//! [`crate::Now`] gives them.
+//! docs/spec/runtime/engine.yaml, Clock
 
 use crate::native::{Call, Entry, Fault, entry};
 use crate::sys::JSValue;

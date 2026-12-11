@@ -12,11 +12,7 @@ use crate::sys::{self, JSContext, JSModuleDef, JSValue};
 use crate::{Engine, ScriptError};
 use value::Value;
 
-/// Compiles an application's ES modules into a pack: each module once, with its file name and
-/// line table kept: `import()` resolves against the calling function's file name and an error's
-/// stack names its lines. An application module keeps its source text, so
-/// `Function.prototype.toString` answers a function's source, as V8 answers it; a shim module
-/// (`shim/…`) keeps none, so a global the shim defines prints as V8's own do, `[native code]`.
+/// docs/spec/runtime/engine.yaml, Compiled
 pub struct Compiler;
 
 struct Graph<'a> {
@@ -25,8 +21,7 @@ struct Graph<'a> {
     compiled: Vec<Option<*mut JSModuleDef>>,
 }
 
-/// A pack whose sections the compiler holds in memory beside the ICU data file it links, read
-/// by an engine the compiler opens to record what the modules register.
+/// docs/spec/runtime/engine.yaml, Registered
 struct Staged {
     manifest: Vec<u8>,
     sections: Vec<(String, Vec<u8>)>,
@@ -59,11 +54,7 @@ impl Place for Staged {
 }
 
 impl Compiler {
-    /// The `app` and `shim` sections of `sources`, each a module's name and its text, entered at
-    /// `entry`, the application's further `items` beside its modules. The modules are evaluated
-    /// once here, over the ICU data file `icu`, and what they register is the `app` section's
-    /// `functions`, which a device reads instead of asking its engine, as Convex's deployment
-    /// records a module's functions when it is pushed rather than at each call.
+    /// docs/spec/runtime/engine.yaml, Registered
     pub fn sections(
         entry: &str,
         sources: &[(String, String)],
@@ -80,7 +71,7 @@ impl Compiler {
         modules::encode(entry, modules, items, Some(functions))
     }
 
-    /// Refuses the pack whose `functions` declare a validator a deployment refuses to analyze.
+    /// docs/spec/runtime/engine.yaml, Registered
     fn validators(functions: &[u8]) -> Result<(), ScriptError> {
         let Ok(Value::Array(described)) = Value::decode(functions) else {
             return Err(ScriptError::pack(
@@ -98,8 +89,7 @@ impl Compiler {
         Ok(())
     }
 
-    /// What the pack of the `app` and `shim` sections `staged` registers once its modules have
-    /// evaluated, at a fixed clock and seed.
+    /// docs/spec/runtime/engine.yaml, Registered
     fn functions(staged: [(&'static str, Vec<u8>); 2], icu: &Path) -> Result<Vec<u8>, ScriptError> {
         let failed = |error: ::pack::Error| ScriptError::load(error.to_string());
         let mut sections = Vec::with_capacity(staged.len());
@@ -134,12 +124,7 @@ impl Compiler {
         Engine::open(pack, now, [0; 16])?.functions()
     }
 
-    /// Each of `sources` compiled: its name and its bytecode, the shim's modules first, each written
-    /// against one atom table, which follows them as the item [`modules::ATOMS`], indexed by text.
-    /// A device installs the table before any other atom, reserving each atom's index and interning
-    /// one the first time it is named, so every atom a module names is the runtime's own and a
-    /// function's bytecode, line table, call sites and source are used where the pack holds them;
-    /// the shim's atoms come first, so its section is the same in every pack.
+    /// docs/spec/runtime/engine.yaml, Compiled
     pub fn compile(sources: &[(String, String)]) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
         let mut at = HashMap::with_capacity(sources.len());
         for (index, (name, _)) in sources.iter().enumerate() {
@@ -150,9 +135,7 @@ impl Compiler {
             at,
             compiled: vec![None; sources.len()],
         };
-        // SAFETY: the runtime and context are made, used and freed here; the loader's opaque is
-        // `held`, which outlives the runtime; every module value is released once its definition,
-        // which the context keeps until it is freed, is taken.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             let rt = sys::JS_NewRuntime();
             if rt.is_null() {
@@ -175,9 +158,9 @@ impl Compiler {
             if held.compiled[index].is_some() || held.at[name.as_str()] != index {
                 continue;
             }
-            // SAFETY: as in `pack`.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             if unsafe { module(ctx, held, name) }.is_null() {
-                // SAFETY: the context holds the exception the compile threw.
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 return Err(ScriptError::load(unsafe { message(ctx) }));
             }
         }
@@ -187,8 +170,7 @@ impl Compiler {
         };
         let mut order: Vec<usize> = (0..held.sources.len()).collect();
         order.sort_by_key(|at| !shim(&held.sources[*at].0));
-        // SAFETY: the context is live and holds every module compiled above; each buffer the
-        // writer answers is copied and freed once, and the writer is freed.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             let writer = sys::JS_NewPackWriter(ctx);
             if writer.is_null() {
@@ -235,22 +217,22 @@ impl Compiler {
         }
     }
 
-    /// The QuickJS-ng this crate vendors, as it names itself.
+    /// docs/spec/runtime/engine.yaml, Patched
     #[must_use]
     pub fn version() -> &'static str {
-        // SAFETY: QuickJS answers a static NUL-terminated string.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { CStr::from_ptr(sys::JS_GetVersion()) }
             .to_str()
             .unwrap_or_default()
     }
 }
 
-/// Compiles the module `name` from the sources, once.
+/// docs/spec/runtime/engine.yaml, Compiled
 unsafe fn module(ctx: *mut JSContext, held: &mut Graph<'_>, name: &str) -> *mut JSModuleDef {
     let Some(&index) = held.at.get(name) else {
         let message = format!("an import names {name}, which is no module of the pack");
         if let Ok(message) = CString::new(message) {
-            // SAFETY: the context is live; the format names the one NUL-terminated argument.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_ThrowReferenceError(ctx, c"%s".as_ptr(), message.as_ptr()) };
         }
         return ptr::null_mut();
@@ -263,8 +245,7 @@ unsafe fn module(ctx: *mut JSContext, held: &mut Graph<'_>, name: &str) -> *mut 
         return ptr::null_mut();
     };
     let flags = sys::JS_EVAL_TYPE_MODULE | sys::JS_EVAL_FLAG_COMPILE_ONLY;
-    // SAFETY: `text` is NUL-terminated and `len` bytes long; the module value is released once its
-    // definition is taken.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe {
         let value = sys::JS_Eval(ctx, text.as_ptr(), source.len(), file.as_ptr(), flags);
         if value.is_exception() {
@@ -277,28 +258,27 @@ unsafe fn module(ctx: *mut JSContext, held: &mut Graph<'_>, name: &str) -> *mut 
     }
 }
 
-/// The loader while compiling: QuickJS resolves a module's imports as it compiles it.
+/// docs/spec/runtime/engine.yaml, Compiled
 unsafe extern "C" fn compile(
     ctx: *mut JSContext,
     name: *const c_char,
     opaque: *mut c_void,
 ) -> *mut JSModuleDef {
-    // SAFETY: the opaque is the compiler's `Graph`, live while it compiles; QuickJS passes a
-    // NUL-terminated name.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let (held, name) = unsafe { (&mut *opaque.cast::<Graph<'_>>(), CStr::from_ptr(name)) };
     let Ok(name) = name.to_str() else {
         return ptr::null_mut();
     };
-    // SAFETY: as above.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { module(ctx, held, name) }
 }
 
-/// The pending exception's message.
+/// docs/spec/runtime/engine.yaml, Failures
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 unsafe fn message(ctx: *mut JSContext) -> String {
-    // SAFETY: the context is live; the exception and its text are freed here.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe {
         let thrown = sys::JS_GetException(ctx);
         let mut len = 0;

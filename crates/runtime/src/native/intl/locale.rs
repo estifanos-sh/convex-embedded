@@ -1,4 +1,4 @@
-//! Language tags, available locales, and what ICU lists for a locale.
+//! docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 
 use icu::locale::{Keywords, Values};
 
@@ -6,7 +6,7 @@ use super::{array, fault, first};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-/// `canonical(tag)`: the canonical form of a structurally valid tag, or `""` where V8 throws.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn canonical(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
     let answer = call
@@ -19,7 +19,7 @@ pub(super) fn canonical(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(first(call, &answer))
 }
 
-/// `available(service, tag)`: the longest prefix of `tag` the service resolves to, or `""`.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn available(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let service = call.text(0)?;
     let tag = call.text(1)?;
@@ -33,8 +33,7 @@ pub(super) fn available(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.string(found))
 }
 
-/// `valid(key, value, base)`: whether ICU accepts `value` for the Unicode extension `key` of
-/// the locale `base`.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn valid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let key = call.text(0)?;
     let value = call.text(1)?;
@@ -49,12 +48,12 @@ pub(super) fn valid(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(Call::boolean_value(valid))
 }
 
-/// `maximize(tag)`.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn maximize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     likely(call, false)
 }
 
-/// `minimize(tag)`.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn minimize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     likely(call, true)
 }
@@ -71,12 +70,12 @@ fn likely(call: &mut Call<'_>, minimize: bool) -> Result<JSValue, Fault> {
     Ok(first(call, &answer))
 }
 
-/// `calendars(tag)`: the calendars commonly used where a locale is.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn calendars(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     keywords(call, Keywords::Calendars)
 }
 
-/// `collations(tag)`: the collation types a locale lists.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn collations(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     keywords(call, Keywords::Collations)
 }
@@ -93,7 +92,7 @@ fn keywords(call: &mut Call<'_>, kind: Keywords) -> Result<JSValue, Fault> {
     Ok(array(call, &[], found.strings()))
 }
 
-/// `numbering(tag)`: the numbering system a locale writes numbers in.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn numbering(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
     let found = call
@@ -106,7 +105,7 @@ pub(super) fn numbering(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(first(call, &found))
 }
 
-/// `zones(region)`: a region's canonical time zones, sorted.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn zones(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let region = call.text(0)?;
     let found = call
@@ -119,7 +118,7 @@ pub(super) fn zones(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(array(call, &[], found.strings()))
 }
 
-/// `direction(tag)`: `"rtl"` or `"ltr"`.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn direction(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
     let rtl = call
@@ -132,7 +131,7 @@ pub(super) fn direction(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.string(if rtl { "rtl" } else { "ltr" }))
 }
 
-/// `week(tag)`: the first day of a locale's week, then its weekend's days.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn week(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
     let days = call
@@ -149,7 +148,7 @@ pub(super) fn week(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.array(&values))
 }
 
-/// `values(key)`: `Intl.supportedValuesOf(key)`, or `null` for a key it refuses.
+/// docs/spec/runtime/icu.yaml, Locales; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn values(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let key = call.text(0)?;
     let kind = match key.str() {

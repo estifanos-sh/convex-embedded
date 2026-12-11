@@ -1,12 +1,4 @@
-//! The runtime: QuickJS-ng, the one engine that runs an application's handlers, and its pack
-//! compiler (the `pack` binary, behind `compile`).
-//!
-//! QuickJS-ng (fetched and patched by `tools/sources.ts`) runs them inside the core on every
-//! host: an application's modules as the [`APP`] section of a pack and the shim's as its [`SHIM`]
-//! section, bytecode loaded once into a warm [`Engine`], and the engine half of the two-phase
-//! handler port ([`Port`]).
-//!
-//! Architecture: `docs/content/architecture/crates/runtime.md`.
+//! docs/spec/runtime/handlers.yaml, Engine; docs/spec/runtime/engine.yaml, Patched, Compiled, Warm, Port
 
 mod budget;
 #[cfg(feature = "compile")]

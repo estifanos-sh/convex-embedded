@@ -1,4 +1,4 @@
-// `Intl.DurationFormat` and `Temporal.Duration.prototype.toLocaleString`, as Convex's V8 answers them.
+// docs/spec/runtime/intl.yaml, Data; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const LOCALES = [

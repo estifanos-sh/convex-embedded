@@ -1,7 +1,4 @@
-//! `URL`, `URLSearchParams` and content types for the shim, parsed as Convex's runtime parses them
-//! (its ops `url/getUrlInfo`, `url/updateUrlInfo`, `url/getUrlSearchParamPairs`,
-//! `url/stringifyUrlSearchParams` and `headers/getMimeType`), by the same `url` and `mime` crates:
-//! a URL's parts are the URL Standard's getters and setters, `url::quirks`.
+//! docs/spec/runtime/engine.yaml, Urls
 
 use std::ffi::CStr;
 use std::future::Future;
@@ -23,10 +20,10 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"multipart", 2, multipart),
 ];
 
-/// The most bytes a multipart body may hold, Convex's `MULTIPART_BODY_LIMIT`.
+/// docs/spec/runtime/engine.yaml, Urls
 const MULTIPART_LIMIT: u64 = 20 << 20;
 
-/// `parse(url, base)`: the parts of `url` against `base` (`null` for none).
+/// docs/spec/runtime/engine.yaml, Urls
 fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let url = call.text(0)?;
     let base = if call.arg(1).is_string() {
@@ -44,8 +41,7 @@ fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     }
 }
 
-/// `update(href, part, value)`: `href` with `part` set to `value` by the URL Standard's setters
-/// (`url::quirks`), which leave the URL as it was for a value they refuse.
+/// docs/spec/runtime/engine.yaml, Urls
 fn update(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let original = call.text(0)?;
     let part = call.text(1)?;
@@ -76,7 +72,7 @@ fn update(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     parts(call, &url)
 }
 
-/// `pairs(query)`: the name and value pairs of an `application/x-www-form-urlencoded` string.
+/// docs/spec/runtime/engine.yaml, Urls
 fn pairs(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let query = call.text(0)?;
     let items: Vec<JSValue> = form_urlencoded::parse(query.str().as_bytes())
@@ -85,7 +81,7 @@ fn pairs(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.array(&items))
 }
 
-/// `serialize(pairs)`: `pairs` as an `application/x-www-form-urlencoded` string.
+/// docs/spec/runtime/engine.yaml, Urls
 fn serialize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let pairs = pairs_of(call, call.arg(0))?;
     let text = form_urlencoded::Serializer::new(String::new())
@@ -94,7 +90,7 @@ fn serialize(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.string(&text))
 }
 
-/// `mime(contentType)`: `{ essence, boundary }`, or `null` for a content type that does not parse.
+/// docs/spec/runtime/engine.yaml, Urls
 fn mime(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let text = call.text(0)?;
     let Ok(parsed) = mime::Mime::from_str(text.str()) else {
@@ -113,7 +109,7 @@ fn mime(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(out)
 }
 
-/// One entry of a multipart form: its name, and its text or its file.
+/// docs/spec/runtime/engine.yaml, Urls
 struct FormPart {
     name: String,
     text: Option<String>,
@@ -126,9 +122,7 @@ struct FormFile {
     data: multer::bytes::Bytes,
 }
 
-/// `multipart(contentType, bytes)`: the entries of a `multipart/form-data` body, parsed by
-/// `multer` as Convex's `form/parseMultiPart` parses one (`isolate/src/environment/action/
-/// stream.rs`, `run_parse_multi_part`), with its errors' texts.
+/// docs/spec/runtime/engine.yaml, Urls
 fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let content_type = call.text(0)?;
     let content_type = content_type.str();
@@ -142,7 +136,7 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let constraints = multer::Constraints::new()
         .size_limit(multer::SizeLimit::new().whole_stream(MULTIPART_LIMIT));
     let mut form = multer::Multipart::with_constraints(stream, boundary, constraints);
-    // The body is all in memory, so every future here is ready when polled: no runtime is needed.
+    // docs/spec/runtime/engine.yaml, Urls
     let mut parts = pin!(async {
         let mut parts = Vec::new();
         while let Some(field) = form
@@ -224,7 +218,7 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.array(&items))
 }
 
-/// A `multer` error as Convex's `map_multer_error` reports it: a malformed form names itself.
+/// docs/spec/runtime/engine.yaml, Urls
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -245,7 +239,7 @@ fn multipart_fault(error: &multer::Error) -> Fault {
     }
 }
 
-/// The parts of `url` as the URL Standard's getters answer them (`url::quirks`).
+/// docs/spec/runtime/engine.yaml, Urls
 fn parts(call: &Call<'_>, url: &Url) -> Result<JSValue, Fault> {
     let out = call.object();
     if out.is_exception() {
@@ -271,37 +265,37 @@ fn parts(call: &Call<'_>, url: &Url) -> Result<JSValue, Fault> {
     Ok(out)
 }
 
-/// The pairs an array of `[name, value]` arrays holds, each element as its string.
+/// docs/spec/runtime/engine.yaml, Urls
 fn pairs_of(call: &Call<'_>, array: JSValue) -> Result<Vec<(String, String)>, Fault> {
     let ctx = call.ctx;
-    // SAFETY: `array` is a live value of the context.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     if !unsafe { sys::JS_IsArray(array) } {
         return Err(not_array(array));
     }
     let mut len = 0i64;
-    // SAFETY: `array` is a live value of the context.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     if unsafe { sys::JS_GetLength(ctx, array, &raw mut len) } < 0 {
         return Err(Fault::Thrown);
     }
     let count = u32::try_from(len).map_err(|_| Fault::range("too many pairs"))?;
     let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
     for at in 0..count {
-        // SAFETY: `array` is live; the element answered is owned here and freed below.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let pair = unsafe { sys::JS_GetPropertyUint32(ctx, array, at) };
         if pair.is_exception() {
             return Err(Fault::Thrown);
         }
         let item = |index: u32| {
-            // SAFETY: `pair` is live until it is freed below; the element is owned here.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let value = unsafe { sys::JS_GetPropertyUint32(ctx, pair, index) };
             let text = Text::of(ctx, value).str().to_owned();
-            // SAFETY: `value` is owned here and freed once.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, value) };
             text
         };
         let name = item(0);
         let value = item(1);
-        // SAFETY: `pair` is owned here and freed once.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, pair) };
         out.push((name, value));
     }
@@ -315,7 +309,7 @@ fn invalid(url: &str) -> Fault {
     Fault::Type(format!("Invalid URL: '{url}'"))
 }
 
-/// The error Convex's op argument decoder (`serde_v8`) answers for pairs that are not an array.
+/// docs/spec/runtime/engine.yaml, Urls
 #[cold]
 #[optimize(size)]
 #[inline(never)]

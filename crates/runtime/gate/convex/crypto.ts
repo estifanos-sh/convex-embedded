@@ -1,6 +1,4 @@
-// `crypto`, `Crypto`, `SubtleCrypto` and `CryptoKey` as Convex's runtime shapes them
-// (`udf-runtime/src/00_crypto.ts`), `getRandomValues` and `randomUUID`, `digest`, and how
-// `crypto.subtle` refuses what it does not implement.
+// docs/spec/runtime/engine.yaml, Entropy; docs/spec/runtime/engine.yaml, Crypto; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric, queryGeneric } from "convex/server";
 
 import { answer, caught, each, mutation, query } from "./lib.ts";

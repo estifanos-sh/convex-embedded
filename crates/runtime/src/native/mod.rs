@@ -1,12 +1,4 @@
-//! The engine's own functions for the application's shim (`packages/embedded/src/runtime`): what
-//! Convex's runtime computes natively for its globals (text encodings, Web Crypto, `Intl`, URL
-//! parsing), computed here in Rust. Each is `__native.<module>.<name>`, which
-//! the shim takes and deletes from the global object before an application's module runs, so no
-//! application reaches one.
-//!
-//! A native is a plain Rust function over a [`Call`]: it reads its arguments through the call's
-//! decoders and answers a value it made, or a [`Fault`] the call throws as the JavaScript error
-//! Convex's runtime throws for the same input.
+//! docs/spec/runtime/engine.yaml, Natives
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
@@ -18,25 +10,25 @@ use crate::engine::{Abort, State, state};
 use crate::sys::{self, JSContext, JSValue};
 use crate::walk::Encoder;
 
-/// What a native answers when it fails: the error the shim's caller sees.
+/// docs/spec/runtime/engine.yaml, Natives
 #[derive(Debug)]
 pub(crate) enum Fault {
     Type(String),
     Range(String),
     Syntax(String),
     Error(String),
-    /// A `DOMException` of the name (`"NotSupportedError"`, `"DataError"`, `"OperationError"`...).
+    /// docs/spec/runtime/engine.yaml, Natives
     Dom(&'static str, String),
-    /// An exception QuickJS already holds (an allocation failure, a getter that threw).
+    /// docs/spec/runtime/engine.yaml, Natives
     Thrown,
-    /// What ends the run past every catch, as `run.fail` ends it.
+    /// docs/spec/runtime/engine.yaml, Natives, Ended
     Failed(Abort),
-    /// The run's budget spent: it ends past every catch, as the interrupt ends it.
+    /// docs/spec/runtime/engine.yaml, Natives, Ended
     Exceeded,
 }
 
 impl Fault {
-    /// A failure of the device itself under its lexicon code, which ends the run past every catch.
+    /// docs/spec/runtime/engine.yaml, Natives, Ended
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -76,8 +68,7 @@ impl Fault {
             CString::new(message).unwrap_or_else(|_| CString::from(c"an error with a NUL byte"))
         };
         let format = c"%s".as_ptr();
-        // SAFETY: the context is live; each message is a NUL-terminated string the format names
-        // once, which QuickJS copies into the error it throws.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             match self {
                 Self::Type(message) => sys::JS_ThrowTypeError(ctx, format, text(message).as_ptr()),
@@ -102,10 +93,10 @@ impl Fault {
     }
 }
 
-/// A native function.
+/// docs/spec/runtime/engine.yaml, Natives
 pub(crate) type Native = fn(&mut Call<'_>) -> Result<JSValue, Fault>;
 
-/// A native's name under its module, its `length`, and its body.
+/// docs/spec/runtime/engine.yaml, Natives
 pub(crate) struct Entry {
     pub(crate) name: &'static CStr,
     pub(crate) length: c_int,
@@ -120,7 +111,7 @@ pub(crate) const fn entry(name: &'static CStr, length: c_int, native: Native) ->
     }
 }
 
-/// The natives of one module, `__native.<name>`.
+/// docs/spec/runtime/engine.yaml, Natives
 pub(crate) struct Module {
     pub(crate) name: &'static CStr,
     pub(crate) entries: &'static [Entry],
@@ -137,7 +128,7 @@ mod shim;
 mod text;
 mod url;
 
-/// Every module the engine installs.
+/// docs/spec/runtime/engine.yaml, Natives
 const MODULES: &[Module] = &[
     Module {
         name: c"clock",
@@ -181,7 +172,7 @@ const MODULES: &[Module] = &[
     },
 ];
 
-/// What the natives keep for the engine's life, one field a module.
+/// docs/spec/runtime/engine.yaml, Natives
 pub(crate) struct Natives {
     pub(crate) text: text::State,
     pub(crate) intl: Icu,
@@ -190,8 +181,7 @@ pub(crate) struct Natives {
 }
 
 impl Natives {
-    /// The natives' state, `Intl`'s reading ICU's data from `entries` and the shim's chunks
-    /// read from `chunks`.
+    /// docs/spec/runtime/engine.yaml, Natives; docs/spec/runtime/intl.yaml, Untouched
     pub(crate) fn open(entries: Box<dyn ::pack::Pack>, chunks: Box<dyn ::pack::Pack>) -> Self {
         Self {
             text: text::State::default(),
@@ -202,25 +192,24 @@ impl Natives {
     }
 }
 
-/// One call of a native: its context, its receiver and its arguments, borrowed from QuickJS for
-/// the call.
+/// docs/spec/runtime/engine.yaml, Natives
 pub(crate) struct Call<'a> {
     pub(crate) ctx: *mut JSContext,
     args: &'a [JSValue],
 }
 
 impl<'a> Call<'a> {
-    /// The engine's state, which a native reads the run's kind and draws randomness from.
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn state(&mut self) -> &mut State {
         state(self.ctx)
     }
 
-    /// The argument at `at`, borrowed for the call; `undefined` past the last.
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn arg(&self, at: usize) -> JSValue {
         self.args.get(at).copied().unwrap_or(JSValue::UNDEFINED)
     }
 
-    /// The string argument at `at`, as UTF-8 (a lone surrogate becomes U+FFFD).
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn text(&self, at: usize) -> Result<Text, Fault> {
         let value = self.arg(at);
         if !value.is_string() {
@@ -235,7 +224,7 @@ impl<'a> Call<'a> {
 
     pub(crate) fn number(&self, at: usize) -> Result<f64, Fault> {
         let mut out = 0.0;
-        // SAFETY: the argument is a live value of the context.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_ToFloat64(self.ctx, &raw mut out, self.arg(at)) } < 0 {
             return Err(Fault::Thrown);
         }
@@ -243,18 +232,16 @@ impl<'a> Call<'a> {
     }
 
     pub(crate) fn boolean(&self, at: usize) -> bool {
-        // SAFETY: the argument is a live value of the context.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_ToBool(self.ctx, self.arg(at)) > 0 }
     }
 
-    /// The bytes an `ArrayBuffer` or a typed array argument holds, borrowed for the call: a
-    /// native runs no JavaScript while it reads them, so nothing detaches or resizes them.
+    /// docs/spec/runtime/engine.yaml, Natives, Freed
     pub(crate) fn bytes(&self, at: usize) -> Result<&'a [u8], Fault> {
         let value = self.arg(at);
         let ctx = self.ctx;
         let mut len = 0;
-        // SAFETY: `value` is a live value of the context; the buffers QuickJS answers hold `len`
-        // bytes at the pointer for as long as no JavaScript runs, which a native call does not.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             if sys::JS_IsArrayBuffer(value) {
                 let data = sys::JS_GetArrayBuffer(ctx, &raw mut len, value);
@@ -285,9 +272,7 @@ impl<'a> Call<'a> {
         }
     }
 
-    /// The argument at `at` as a Convex value: a plain object or array of strings, numbers,
-    /// booleans, `null`, bigints and `ArrayBuffer`s, `undefined` fields left out. An options
-    /// object reaches a native this way.
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn value(&self, at: usize) -> Result<Value, Fault> {
         let held = state(self.ctx);
         let realm = held.realm(self.ctx);
@@ -299,19 +284,19 @@ impl<'a> Call<'a> {
     }
 
     pub(crate) fn string(&self, text: &str) -> JSValue {
-        // SAFETY: `text` is live UTF-8 of `len` bytes, which QuickJS copies.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_NewStringLen(self.ctx, text.as_ptr().cast(), text.len()) }
     }
 
-    /// A new `ArrayBuffer` holding a copy of `bytes`.
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn buffer(&self, bytes: &[u8]) -> JSValue {
-        // SAFETY: `bytes` is a live slice, which QuickJS copies.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_NewArrayBufferCopy(self.ctx, bytes.as_ptr(), bytes.len()) }
     }
 
-    /// A new `Uint8Array` over a copy of `bytes`.
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn uint8(&self, bytes: &[u8]) -> JSValue {
-        // SAFETY: `bytes` is a live slice, which QuickJS copies.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_NewUint8ArrayCopy(self.ctx, bytes.as_ptr(), bytes.len()) }
     }
 
@@ -319,19 +304,18 @@ impl<'a> Call<'a> {
         if value { JSValue::TRUE } else { JSValue::FALSE }
     }
 
-    /// A new array of `items`, which it takes.
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn array(&self, items: &[JSValue]) -> JSValue {
         let Ok(count) = c_int::try_from(items.len()) else {
             return JSValue::EXCEPTION;
         };
-        // SAFETY: `items` are `count` values the caller hands over, which `JS_NewArrayFrom`
-        // takes whether it succeeds or not.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_NewArrayFrom(self.ctx, count, items.as_ptr()) }
     }
 
-    /// Sets `object[name]` to `value`, which it takes.
+    /// docs/spec/runtime/engine.yaml, Natives
     pub(crate) fn set(&self, object: JSValue, name: &CStr, value: JSValue) {
-        // SAFETY: `object` is a live object of the context; the define takes `value`.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             sys::JS_DefinePropertyValueStr(
                 self.ctx,
@@ -344,22 +328,22 @@ impl<'a> Call<'a> {
     }
 
     pub(crate) fn object(&self) -> JSValue {
-        // SAFETY: the context is live.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_NewObject(self.ctx) }
     }
 }
 
 /// # Safety
-/// `data` points at `len` live bytes, or is null with `len` zero.
+/// docs/spec/runtime/engine.yaml, Freed
 unsafe fn slice<'a>(data: *const u8, len: usize) -> &'a [u8] {
     if data.is_null() {
         return &[];
     }
-    // SAFETY: as the caller states.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { std::slice::from_raw_parts(data, len) }
 }
 
-/// A JavaScript value's text as a C string QuickJS lends, freed on drop.
+/// docs/spec/runtime/engine.yaml, Natives, Freed
 pub(crate) struct Text {
     ctx: *mut JSContext,
     ptr: *const c_char,
@@ -372,11 +356,11 @@ impl Text {
         let ptr = if value.is_undefined() {
             ptr::null()
         } else {
-            // SAFETY: `value` is a live value of the context; the string is freed on drop.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_ToCStringLen2(ctx, &raw mut len, value, false) }
         };
         if ptr.is_null() && !value.is_undefined() {
-            // SAFETY: a failed conversion leaves its exception pending, which is dropped here.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
         }
         Self { ctx, ptr, len }
@@ -394,7 +378,7 @@ impl Text {
         if self.ptr.is_null() {
             return "";
         }
-        // SAFETY: QuickJS lent `len` bytes of UTF-8 at `ptr`, live until this is dropped.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let bytes = unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) };
         std::str::from_utf8(bytes).unwrap_or_default()
     }
@@ -403,28 +387,25 @@ impl Text {
 impl Drop for Text {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            // SAFETY: `ptr` is the C string `JS_ToCStringLen2` lent, freed once.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeCString(self.ctx, self.ptr) };
         }
     }
 }
 
-/// Defines `__native` on the global object: one object a module, one function a native.
+/// docs/spec/runtime/engine.yaml, Natives
 pub(crate) fn install(ctx: *mut JSContext, global: JSValue) {
-    // SAFETY: the context and `global` are live; each object and function made here is handed to
-    // a define, which takes it.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe {
         let natives = sys::JS_NewObject(ctx);
         for (at, module) in MODULES.iter().enumerate() {
             let object = sys::JS_NewObject(ctx);
             for (index, entry) in module.entries.iter().enumerate() {
-                // QuickJS keeps a function's magic as an `int16_t`: a module's place in the high
-                // byte and the native's in the low one stay within it.
+                // docs/spec/runtime/engine.yaml, Natives
                 let magic = c_int::try_from((at << 8) | index).unwrap_or(c_int::MAX);
                 let function = sys::JS_NewCFunction2(
                     ctx,
-                    // SAFETY: QuickJS calls a function made with `JS_CFUNC_GENERIC_MAGIC` through
-                    // its `generic_magic` signature, which `dispatch` has.
+                    // SAFETY: docs/spec/runtime/engine.yaml, Natives
                     std::mem::transmute::<sys::JSCFunctionMagic, sys::JSCFunction>(dispatch),
                     entry.name.as_ptr(),
                     entry.length,
@@ -475,7 +456,7 @@ unsafe extern "C" fn dispatch(
     let args = if values.is_null() || count == 0 {
         &[][..]
     } else {
-        // SAFETY: QuickJS passes `count` live arguments at `values` for the call.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { std::slice::from_raw_parts(values.cast_const(), count) }
     };
     let mut call = Call { ctx, args };

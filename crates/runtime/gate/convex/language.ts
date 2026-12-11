@@ -1,4 +1,4 @@
-// The language as application bundles use it, answered as Convex's V8 answers it.
+// docs/spec/runtime/engine.yaml, Gate
 import { query } from "./lib.ts";
 
 class Counter {

@@ -1,5 +1,4 @@
-// The gate application's tables: what its database rows write and read, with the indexes their
-// queries name.
+// docs/spec/runtime/engine.yaml, Gate
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 

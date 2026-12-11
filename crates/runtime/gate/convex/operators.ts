@@ -1,5 +1,4 @@
-// Equality, relational comparison, lexical assignment and Array slicing over the values whose
-// fast paths the engine inlines, answered as Convex's V8 answers them.
+// docs/spec/runtime/engine.yaml, Gate
 import { query } from "./lib.ts";
 
 const operands: unknown[] = [
@@ -57,7 +56,7 @@ export const lexicalAssignment = query(() => {
     try {
       switch (step) {
         case 0:
-          // @ts-expect-error: the assignment runs inside the declaration's dead zone on purpose
+          // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
           answers.push((late = 1) + 1);
         case 1:
           let late = 2;

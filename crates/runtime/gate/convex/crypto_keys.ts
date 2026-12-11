@@ -1,14 +1,13 @@
-// Keys the crypto rows import, export, sign and derive with: generated once by Node's Web Crypto,
-// so neither runtime under test made them.
+// docs/spec/runtime/engine.yaml, Gate
 
-/** The bytes a hex string spells. */
+// docs/spec/runtime/engine.yaml, Gate
 export const bytes = (hex: string): Uint8Array<ArrayBuffer> => {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
   return out;
 };
 
-/** `buffer`'s bytes as hex, how the rows compare what an operation answered. */
+// docs/spec/runtime/engine.yaml, Gate
 export const hex = (buffer: ArrayBuffer | ArrayBufferView): string =>
   Array.from(
     ArrayBuffer.isView(buffer)

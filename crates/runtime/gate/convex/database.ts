@@ -1,6 +1,4 @@
-// `ctx.db` as Convex defines it: writes, reads, queries, their order, ranges, filters, pages,
-// and the errors each gives a wrong call. Each mutation starts from an empty table; ids and
-// creation times differ between the runtimes, so rows answer what they determine.
+// docs/spec/runtime/engine.yaml, Gate
 import { makeFunctionReference, mutationGeneric, queryGeneric } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import type { GenericMutationCtx, GenericDataModel } from "convex/server";
@@ -87,7 +85,7 @@ export const queries = mutationGeneric({
       ),
       ns(
         await q()
-          // @ts-expect-error -- the row calls what Convex's types refuse, for the error Convex throws
+          // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
           .withIndex("by_tag_n", (r) => r.eq("tag", "x").gte("n", 3))
           .collect(),
       ),
@@ -159,7 +157,7 @@ export const iteration = mutationGeneric({
       if (seen.length === 2) break;
     }
     const query = ctx.db.query("items").withIndex("by_n");
-    // @ts-expect-error -- the row calls what Convex's types refuse, for the error Convex throws
+    // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
     const first = await query.next();
     return answer([seen, first.done, (first.value as { n: number } | undefined)?.n]);
   },
@@ -272,7 +270,7 @@ export const misuse = mutationGeneric({
           q.order("asc");
           return q.order("desc");
         },
-        // @ts-expect-error -- the row calls what Convex's types refuse, for the error Convex throws
+        // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
         () => ctx.db.query("items").withIndex("by_n").order("asc").order("desc"),
         () => ctx.db.query("items").take(-1),
         () => ctx.db.query("items").take(1.5),
@@ -284,10 +282,10 @@ export const misuse = mutationGeneric({
         () => ctx.db.normalizeId("items", "not an id"),
         () => ctx.db.normalizeId("items", id!) === id,
         () => ctx.db.normalizeId("_storage", "x"),
-        // @ts-expect-error -- the row calls what Convex's types refuse, for the error Convex throws
+        // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
         () => ctx.db.system.normalizeId("items", "x"),
         () => ctx.db.query("_storage"),
-        // @ts-expect-error -- the row calls what Convex's types refuse, for the error Convex throws
+        // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
         () => query.withIndex("by_n").withIndex as unknown,
         () =>
           ctx.db.query("items").withIndex("by_n", (r) => {
@@ -299,7 +297,7 @@ export const misuse = mutationGeneric({
           ctx.db
             .query("items")
             .withSearchIndex("search_text", (s) => s.search("text", "x"))
-            // @ts-expect-error -- the row calls what Convex's types refuse, for the error Convex throws
+            // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
             .order("asc"),
       ]),
     );
@@ -330,15 +328,11 @@ export const nested = mutationGeneric({
   },
 });
 
-/**
- * What a nested call threw, as its caller's catch reads it: Convex prefixes the text with
- * `Uncaught ` and its name and follows it with the callee's stack, which the gate strips from a
- * function's own failure too.
- */
+// docs/spec/runtime/engine.yaml, Gate
 const reported = (error: unknown): string =>
   (caught(error).split("\n")[0] ?? "").replace(/^threw (\w+): Uncaught \1: /, "threw $1: ");
 
-/** A nested mutation that writes, then throws: its caller's catch sees its writes undone. */
+// docs/spec/runtime/engine.yaml, Gate
 export const nestedThrow = mutationGeneric({
   args: { plain: v.optional(v.boolean()) },
   handler: async (ctx, { plain }) => {
@@ -370,10 +364,10 @@ export const nestedCaught = mutationGeneric({
   },
 });
 
-/** Bytes of each large row, nine of which fit Convex's 16 MiB a transaction writes. */
+// docs/spec/runtime/engine.yaml, Gate
 const LARGE = 1_000_000;
 
-/** Inserts `count` large rows: the nested half of `nestedBound`. */
+// docs/spec/runtime/engine.yaml, Gate
 export const nestedLarge = mutationGeneric({
   args: { count: v.optional(v.number()) },
   handler: async (ctx, { count = 0 }) => {
@@ -383,7 +377,7 @@ export const nestedLarge = mutationGeneric({
   },
 });
 
-/** A nested call's writes count toward its caller's transaction limits: neither half crosses one. */
+// docs/spec/runtime/limits/transactions.yaml, Transaction
 export const nestedBound = mutationGeneric({
   args: {},
   handler: async (ctx) => {
@@ -396,7 +390,7 @@ export const nestedBound = mutationGeneric({
         count: 9,
       });
     } catch (error) {
-      // The rows this call keeps are deleted unread, so the rows after it start from no row.
+      // docs/spec/runtime/engine.yaml, Gate
       for (const id of ids) await ctx.db.delete(id);
       return answer(reported(error));
     }

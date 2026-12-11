@@ -1,17 +1,13 @@
-//! The continuation data `AsyncLocalStorage` reads and writes: the context's slot that a promise
-//! job captures when it is made and runs under, as V8's continuation-preserved embedder data,
-//! which Convex's runtime builds `AsyncLocalStorage` on (`udf-runtime/src/04_async_hooks.ts`).
-//! The slot is `undefined` or `[stores, generator]` (docs/spec/mutations/nested.yaml, Random).
+//! docs/spec/runtime/engine.yaml, Continued
 
 use crate::native::{Call, Entry, Fault, entry};
 use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"get", 0, get), entry(c"set", 1, set)];
 
-/// The slot's part `at`, a new reference: `undefined` when the slot holds none.
+/// docs/spec/runtime/engine.yaml, Continued
 pub(crate) fn part(ctx: *mut JSContext, at: u32) -> JSValue {
-    // SAFETY: the context is live; the slot's value is a new reference, freed here, and its part
-    // a new reference the caller owns.
+    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
     unsafe {
         let slot = sys::JS_GetContinuationData(ctx);
         let part = if sys::JS_IsArray(slot) {
@@ -24,10 +20,9 @@ pub(crate) fn part(ctx: *mut JSContext, at: u32) -> JSValue {
     }
 }
 
-/// Holds `stores` and `generator`, both borrowed, for the code on the stack and every job it makes.
+/// docs/spec/runtime/engine.yaml, Continued
 pub(crate) fn hold(ctx: *mut JSContext, stores: JSValue, generator: JSValue) {
-    // SAFETY: the context is live; the array takes the two new references, and the slot its own
-    // reference to the array, which is freed here.
+    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
     unsafe {
         if stores.is_undefined() && generator.is_undefined() {
             sys::JS_SetContinuationData(ctx, JSValue::UNDEFINED);
@@ -58,7 +53,7 @@ fn get(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 fn set(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let generator = part(call.ctx, 1);
     hold(call.ctx, call.arg(0), generator);
-    // SAFETY: `generator` is the new reference `part` answered.
+    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
     unsafe { sys::JS_FreeValue(call.ctx, generator) };
     Ok(JSValue::UNDEFINED)
 }

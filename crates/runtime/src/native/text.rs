@@ -1,10 +1,4 @@
-//! Text encodings for the shim's `TextEncoder`, `TextDecoder`, `atob` and `btoa`, computed as
-//! Convex's runtime computes them (`crates/isolate/src/ops/text.rs` in convex-backend): UTF-8 out
-//! of a string whose lone surrogates became U+FFFD, every WHATWG encoding in through
-//! `encoding_rs`, and base64 through the release Convex decodes with.
-//!
-//! A streaming decode keeps its `encoding_rs` decoder in an object of the engine's own class,
-//! which owns it: the decoder is dropped when the shim's `TextDecoder` lets the object go.
+//! docs/spec/runtime/engine.yaml, Texts, Held
 
 use std::ffi::c_void;
 use std::ptr;
@@ -14,7 +8,7 @@ use encoding_rs::{CoderResult, Decoder, DecoderResult, Encoding};
 use crate::native::{Call, Entry, Fault, entry};
 use crate::sys::{self, JSClassDef, JSClassID, JSRuntime, JSValue};
 
-/// What a decode answers for input it cannot decode, Convex's `TypeError` texts.
+/// docs/spec/runtime/engine.yaml, Texts
 const MALFORMED: &str = "The encoded data is not valid";
 const TOO_LARGE: &str = "Value too large to decode";
 
@@ -29,27 +23,25 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"btoa", 1, btoa),
 ];
 
-/// The class of the objects that hold a streaming decoder, registered with the engine's runtime
-/// on the first streaming decode.
+/// docs/spec/runtime/engine.yaml, Held
 #[derive(Default)]
 pub(crate) struct State {
     class: JSClassID,
 }
 
-/// What a streaming decode keeps between its calls.
+/// docs/spec/runtime/engine.yaml, Held
 struct Stream {
     decoder: Decoder,
     fatal: bool,
 }
 
-/// `encode(text)`: a `Uint8Array` of the text's UTF-8.
+/// docs/spec/runtime/engine.yaml, Texts
 fn encode(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let text = string(call, 0)?;
     Ok(call.uint8(text.as_bytes()))
 }
 
-/// `into(text, space)`: `{ bytes, read, written }`, the longest prefix of whole characters whose
-/// UTF-8 fits `space` bytes, the UTF-16 units it reads and the bytes it writes.
+/// docs/spec/runtime/engine.yaml, Texts
 fn into(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let input = string(call, 0)?;
     #[expect(
@@ -82,8 +74,7 @@ fn into(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(out)
 }
 
-/// `label(label)`: the encoding's name, lowercased, or `null` for a label no encoding (but the
-/// replacement one) answers to.
+/// docs/spec/runtime/engine.yaml, Texts
 fn label(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let text = string(call, 0)?;
     Ok(match Encoding::for_label_no_replacement(text.as_bytes()) {
@@ -92,8 +83,7 @@ fn label(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     })
 }
 
-/// `decode(bytes, encoding, fatal, ignoreBOM)`: the whole of `bytes` decoded; a `TypeError` where
-/// a fatal decode meets malformed input.
+/// docs/spec/runtime/engine.yaml, Texts
 fn decode(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let bytes = call.bytes(0)?;
     let label = string(call, 1)?;
@@ -104,7 +94,7 @@ fn decode(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.string(&text))
 }
 
-/// `decoder(encoding, fatal, ignoreBOM)`: an object holding a streaming decoder.
+/// docs/spec/runtime/engine.yaml, Texts, Held
 fn decoder(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let label = string(call, 0)?;
     let Some(decoder) = fresh(&label, call.boolean(2)) else {
@@ -112,39 +102,37 @@ fn decoder(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     };
     let fatal = call.boolean(1);
     let class = class(call)?;
-    // SAFETY: the context is live and the class is registered with its runtime.
+    // SAFETY: docs/spec/runtime/engine.yaml, Held
     let object = unsafe { sys::JS_NewObjectClass(call.ctx, class) };
     if object.is_exception() {
         return Err(Fault::Thrown);
     }
     let held = Box::into_raw(Box::new(Stream { decoder, fatal }));
-    // SAFETY: `object` is a new object of the class, whose finalizer takes `held` back.
+    // SAFETY: docs/spec/runtime/engine.yaml, Held
     unsafe { sys::JS_SetOpaque(object, held.cast::<c_void>()) };
     Ok(object)
 }
 
-/// `stream(bytes, decoder, stream)`: `bytes` decoded through the held decoder, the rest it keeps
-/// for the next call while `stream`; a `TypeError` where a fatal decode meets malformed input.
+/// docs/spec/runtime/engine.yaml, Texts
 fn stream(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let bytes = call.bytes(0)?;
     let class = class(call)?;
-    // SAFETY: `arg(1)` is a live value; QuickJS answers the opaque only for an object of the class.
+    // SAFETY: docs/spec/runtime/engine.yaml, Held
     let held = unsafe { sys::JS_GetOpaque(call.arg(1), class) };
     if held.is_null() {
         return Err(Fault::kind("not a TextDecoder resource"));
     }
-    // SAFETY: the opaque is the `Stream` `decoder` boxed, alive while its object is, which the call
-    // holds as an argument; no JavaScript runs while it is borrowed.
+    // SAFETY: docs/spec/runtime/engine.yaml, Held
     let held = unsafe { &mut *held.cast::<Stream>() };
     let last = !call.boolean(2);
     let text = run(&mut held.decoder, held.fatal, bytes, last)?;
     Ok(call.string(&text))
 }
 
-/// `atob(text)`: `{ decoded }`, the bytes as a Latin-1 string, or `{ error }`.
+/// docs/spec/runtime/engine.yaml, Texts
 fn atob(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let mut encoded = string(call, 0)?;
-    // https://infra.spec.whatwg.org/#forgiving-base64, as Convex's `op_atob` forgives it.
+    // docs/spec/runtime/engine.yaml, Texts
     encoded.retain(|c| !c.is_ascii_whitespace());
     let config = base64_13::STANDARD_NO_PAD.decode_allow_trailing_bits(true);
     let out = call.object();
@@ -161,7 +149,7 @@ fn atob(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(out)
 }
 
-/// `btoa(text)`: `{ encoded }`, or `{ error }` for a character past Latin-1.
+/// docs/spec/runtime/engine.yaml, Texts
 fn btoa(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let text = string(call, 0)?;
     let out = call.object();
@@ -194,7 +182,7 @@ fn fresh(label: &str, ignore_bom: bool) -> Option<Decoder> {
     })
 }
 
-/// `bytes` through `decoder`.
+/// docs/spec/runtime/engine.yaml, Texts
 fn run(decoder: &mut Decoder, fatal: bool, bytes: &[u8], last: bool) -> Result<String, Fault> {
     let Some(length) = decoder.max_utf8_buffer_length(bytes.len()) else {
         return Err(Fault::kind(TOO_LARGE));
@@ -218,20 +206,19 @@ fn run(decoder: &mut Decoder, fatal: bool, bytes: &[u8], last: bool) -> Result<S
     String::from_utf8(output).map_err(|_| Fault::kind(MALFORMED))
 }
 
-/// The string argument at `at` as Convex's ops read one: UTF-8, each lone surrogate U+FFFD.
-/// QuickJS writes a lone surrogate as its three-byte WTF-8 form, which this replaces.
+/// docs/spec/runtime/engine.yaml, Texts, Natives
 fn string(call: &Call<'_>, at: usize) -> Result<String, Fault> {
     let value = call.arg(at);
     if !value.is_string() {
         return Err(Fault::kind("a native takes a string argument"));
     }
     let mut len = 0;
-    // SAFETY: `value` is a live string of the context; the C string is freed below, once.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let held = unsafe { sys::JS_ToCStringLen2(call.ctx, &raw mut len, value, false) };
     if held.is_null() {
         return Err(Fault::Thrown);
     }
-    // SAFETY: QuickJS lent `len` bytes at `held`, live until it is freed.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let bytes = unsafe { std::slice::from_raw_parts(held.cast::<u8>(), len) };
     let mut out = String::with_capacity(len);
     let mut rest = bytes;
@@ -255,7 +242,7 @@ fn string(call: &Call<'_>, at: usize) -> Result<String, Fault> {
             }
         }
     }
-    // SAFETY: `held` is the C string `JS_ToCStringLen2` lent, freed once.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { sys::JS_FreeCString(call.ctx, held) };
     Ok(out)
 }
@@ -269,7 +256,7 @@ fn invalid(label: &str) -> Fault {
     ))
 }
 
-/// The class of a streaming decoder's object, registered once for the engine.
+/// docs/spec/runtime/engine.yaml, Held
 fn class(call: &mut Call<'_>) -> Result<JSClassID, Fault> {
     let ctx = call.ctx;
     let state = &mut call.state().natives.text;
@@ -284,7 +271,7 @@ fn class(call: &mut Call<'_>) -> Result<JSClassID, Fault> {
         exotic: ptr::null(),
     };
     let mut class = 0;
-    // SAFETY: the context is live; QuickJS copies the definition's fields into its runtime.
+    // SAFETY: docs/spec/runtime/engine.yaml, Held
     let registered = unsafe {
         let runtime = sys::JS_GetRuntime(ctx);
         sys::JS_NewClassID(runtime, &raw mut class);
@@ -306,8 +293,7 @@ fn unregistered() -> Fault {
 
 unsafe extern "C" fn finalize(_: *mut JSRuntime, value: JSValue) {
     let mut class = 0;
-    // SAFETY: QuickJS finalizes an object of the class once, its opaque the `Stream` `decoder`
-    // boxed, or null if it was never set.
+    // SAFETY: docs/spec/runtime/engine.yaml, Held
     unsafe {
         let held = sys::JS_GetAnyOpaque(value, &raw mut class);
         if !held.is_null() {

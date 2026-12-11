@@ -1,4 +1,4 @@
-// `Temporal` at its limits, answered as Convex's V8 answers it.
+// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const T = (globalThis as unknown as { Temporal: Record<string, any> }).Temporal;

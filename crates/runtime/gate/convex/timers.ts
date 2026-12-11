@@ -1,7 +1,4 @@
-// `setTimeout`, `setInterval`, `clearTimeout` and `clearInterval` as Convex's runtime defines them
-// (`udf-runtime/src/02_timers.ts`): an action's timers wake in deadline order with their
-// arguments, ids are numbers never reused, a cleared timer never runs, and a query or mutation
-// that starts one fails.
+// docs/spec/runtime/handlers.yaml, Action; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric, mutationGeneric, queryGeneric } from "convex/server";
 
 import { answer, caught, query } from "./lib.ts";
@@ -11,7 +8,7 @@ const sleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-/** A promise that settles once `count` calls of its `done` have been made. */
+// docs/spec/runtime/engine.yaml, Gate
 const counted = (count: number) => {
   let done = (): void => {};
   let calls = 0;

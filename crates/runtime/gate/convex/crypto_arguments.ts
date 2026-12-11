@@ -1,7 +1,4 @@
-// How `crypto.subtle` reads its arguments in Convex's runtime: its ops take them through
-// serde_v8 (`crates/isolate/src/ops/subtle_crypto`), so a value of the wrong type fails with
-// serde_v8's words, an algorithm name is matched without case, and a key's checks run in the
-// order the op reads its arguments.
+// docs/spec/runtime/engine.yaml, Crypto; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const data = new Uint8Array([1, 2, 3, 4]);

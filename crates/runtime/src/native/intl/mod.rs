@@ -1,7 +1,4 @@
-//! `Intl` for the shim (`globals/intl.ts`): ICU4C over Convex's ICU data (`crates/icu`), adapted
-//! to JavaScript. The shim implements ECMA-402's option processing and object model as V8 does
-//! (`src/objects/js-*.cc` in V8 14.9) and hands each native plain, resolved values; a formatter
-//! is an index its service answers once per locale and options and takes back on each use.
+//! docs/spec/runtime/intl.yaml, Data; docs/spec/runtime/icu.yaml, Kept; docs/spec/runtime/engine.yaml, Natives
 
 mod collator;
 mod date;
@@ -62,7 +59,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"temporalIso", 1, temporal::iso),
 ];
 
-/// A small whole number the shim chose: a style, a unit, a granularity or a kind.
+/// docs/spec/runtime/engine.yaml, Natives
 fn small(call: &Call<'_>, at: usize) -> Result<i32, Fault> {
     let number = call.number(at)?;
     #[expect(
@@ -72,7 +69,7 @@ fn small(call: &Call<'_>, at: usize) -> Result<i32, Fault> {
     Ok(number as i32)
 }
 
-/// A formatter's index the shim had from its service.
+/// docs/spec/runtime/icu.yaml, Kept; docs/spec/runtime/engine.yaml, Natives
 fn index(call: &Call<'_>, at: usize) -> Result<u32, Fault> {
     let number = call.number(at)?;
     #[expect(
@@ -83,8 +80,7 @@ fn index(call: &Call<'_>, at: usize) -> Result<u32, Fault> {
     Ok(number as u32)
 }
 
-/// What a call into ICU that failed throws: V8's error where ICU fails, and the end of the run
-/// where the device's pack failed to answer ICU's data.
+/// docs/spec/runtime/icu.yaml, Called; docs/spec/runtime/intl.yaml, Absent
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -95,41 +91,41 @@ fn fault(error: Error) -> Fault {
     }
 }
 
-/// `head`, then the strings of an answer, as a JavaScript array.
+/// docs/spec/runtime/engine.yaml, Natives
 fn array(call: &Call<'_>, head: &[JSValue], strings: Strings<'_>) -> JSValue {
     let mut items = head.to_vec();
     items.extend(strings.map(|text| call.string(text)));
     call.array(&items)
 }
 
-/// The first string of an answer.
+/// docs/spec/runtime/engine.yaml, Natives
 fn first(call: &Call<'_>, answer: &Bytes) -> JSValue {
     call.string(answer.strings().next().unwrap_or_default())
 }
 
-/// The strings of the array argument at `at`.
+/// docs/spec/runtime/engine.yaml, Natives
 fn string_array(call: &Call<'_>, at: usize) -> Result<Vec<Text>, Fault> {
     let ctx = call.ctx;
     let array = call.arg(at);
-    // SAFETY: `array` is a live value of the context.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     if !unsafe { sys::JS_IsArray(array) } {
         return Err(Fault::kind("a native takes an array of strings"));
     }
     let mut len = 0i64;
-    // SAFETY: `array` is a live value of the context.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     if unsafe { sys::JS_GetLength(ctx, array, &raw mut len) } < 0 {
         return Err(Fault::Thrown);
     }
     let count = u32::try_from(len).map_err(|_| Fault::range("too many strings"))?;
     let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or_default());
     for item in 0..count {
-        // SAFETY: `array` is live; the element answered is owned here and freed below.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let value = unsafe { sys::JS_GetPropertyUint32(ctx, array, item) };
         if value.is_exception() {
             return Err(Fault::Thrown);
         }
         out.push(Text::of(ctx, value));
-        // SAFETY: `value` is owned here and freed once.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, value) };
     }
     Ok(out)

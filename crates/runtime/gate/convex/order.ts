@@ -1,5 +1,4 @@
-// Microtask and job order, as Convex's V8 runs them, and a database read's place in it: Convex
-// settles a run's async syscalls in one batch after the microtasks queued before them drain.
+// docs/spec/runtime/engine.yaml, Batched; docs/spec/runtime/engine.yaml, Gate
 import { queryGeneric } from "convex/server";
 
 import { answer, query, ticks } from "./lib.ts";
@@ -151,7 +150,7 @@ export const thenableAndPlain = query(() =>
   }),
 );
 
-/** A read settles after every microtask queued before it, in one batch with its siblings. */
+// docs/spec/runtime/engine.yaml, Batched
 export const readAfterMicrotasks = queryGeneric({
   args: {},
   handler: async (ctx) => {

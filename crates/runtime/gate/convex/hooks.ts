@@ -1,6 +1,4 @@
-// `AsyncLocalStorage` and `AsyncResource` as Convex's runtime defines them
-// (`udf-runtime/src/04_async_hooks.ts`), over the continuation data a promise job keeps: a store
-// survives awaits and timers, nests, is disabled and snapshotted, and never leaks between runs.
+// docs/spec/runtime/engine.yaml, Continued; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric, queryGeneric } from "convex/server";
 import * as hooks from "node:async_hooks";
 
@@ -8,7 +6,7 @@ import { answer, each, query } from "./lib.ts";
 
 type Callback = (...args: any[]) => any;
 
-/** The classes as an application's untyped code meets them (Convex's own test declares them so). */
+// docs/spec/runtime/engine.yaml, Gate
 interface Storage<T> {
   run<R>(store: T, callback: (...args: any[]) => R, ...args: any[]): R;
   exit<R>(callback: (...args: any[]) => R, ...args: any[]): R;
@@ -40,8 +38,7 @@ const AsyncResource = hooks.AsyncResource as unknown as {
   bind<F extends Callback>(fn: F, type?: string, thisArg?: any): F;
 };
 
-// Made at its first use: the gate reads the rows by importing this module in Node, whose global
-// object has no `AsyncLocalStorage`.
+// docs/spec/runtime/engine.yaml, Gate
 let shared: Storage<string> | undefined;
 const leaking = (): Storage<string> => (shared ??= new AsyncLocalStorage<string>());
 

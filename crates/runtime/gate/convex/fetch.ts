@@ -1,5 +1,4 @@
-// `Headers`, `Request`, `Response` and `fetch` as Convex's runtime defines them: header lists,
-// bodies, cloning, form data, redirects, errors, and `fetch`'s refusal outside actions.
+// docs/spec/runtime/engine.yaml, Gate
 import { action, each, mutation, query } from "./lib.ts";
 
 const pairs = (headers: Headers): string[][] => [...headers].map(([name, value]) => [name, value]);
@@ -471,8 +470,7 @@ export const fetchRefusedInMutation = mutation(() =>
   each([() => fetch("https://example.com/m", { method: "POST" })]),
 );
 
-// The local backend reaches the network, so these fetch a stable public page; its volatile
-// headers (dates, caches) are left out of the answers.
+// docs/spec/runtime/engine.yaml, Gate
 export const fetchNetwork = action(() =>
   each([
     async () => {

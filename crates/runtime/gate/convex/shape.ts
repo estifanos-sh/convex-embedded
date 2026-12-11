@@ -1,6 +1,4 @@
-// The shape of every global Convex's udf-runtime defines, read generically: each own property's
-// kind and attributes, the name and length of each function, how a class is constructed and called,
-// and what each prototype member does on a receiver that is not an instance.
+// docs/spec/runtime/engine.yaml, Gate
 import { portable, query } from "./lib.ts";
 
 const LANGUAGE = new Set([
@@ -76,7 +74,7 @@ const LANGUAGE = new Set([
   "Math",
 ]);
 
-/** Classes whose misuse on a foreign receiver V8 words by the private names of Convex's bundle. */
+// docs/spec/runtime/engine.yaml, Gate
 const NO_RECEIVERS = new Set(["Headers", "DOMException"]);
 
 const kind = (descriptor: PropertyDescriptor): string => {

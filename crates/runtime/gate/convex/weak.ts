@@ -1,6 +1,4 @@
-// `WeakRef` and `FinalizationRegistry` as Convex's runtime defines them
-// (`udf-runtime/src/00_weakref.ts`): a strong reference, and a registry whose cleanup never runs,
-// with the spec's argument checks and Convex's texts.
+// docs/spec/runtime/engine.yaml, Intrinsics; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric } from "convex/server";
 
 import { answer, each, query } from "./lib.ts";

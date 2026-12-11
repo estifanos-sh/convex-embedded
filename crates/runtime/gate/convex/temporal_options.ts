@@ -1,10 +1,9 @@
-// The order `Temporal` reads its arguments and options in, observed through proxies, and the
-// errors it throws for each kind of bad option, answered as Convex's V8 answers them.
+// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const T = (globalThis as unknown as { Temporal: Record<string, any> }).Temporal;
 
-/** What `run` reads of the objects `watch` makes, in order. */
+// docs/spec/runtime/engine.yaml, Gate
 const reads = (run: (watch: (name: string, target: object) => any) => unknown): unknown => {
   const log: string[] = [];
   const watch = (name: string, target: object) =>

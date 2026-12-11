@@ -1,6 +1,4 @@
-// `performance` and the User Timing classes as Convex's runtime defines them
-// (`udf-runtime/src/27_performance.ts`): the illegal constructors, marks and measures, their
-// lookups and clearing, the refusals' texts, and `performance` as an `EventTarget`.
+// docs/spec/runtime/engine.yaml, Clock; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric } from "convex/server";
 
 import { answer, each, query } from "./lib.ts";

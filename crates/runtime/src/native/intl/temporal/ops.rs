@@ -1,5 +1,4 @@
-//! The `Temporal` operations on a value: its getters, and its methods as V8 calls them on
-//! `temporal_capi`.
+//! docs/spec/runtime/globals.yaml, Temporal
 
 use core::cmp::Ordering;
 
@@ -32,7 +31,7 @@ fn optional<T: Into<f64>>(value: Option<T>) -> JSValue {
     value.map_or(JSValue::UNDEFINED, num)
 }
 
-/// The fields the date-bearing values share, by name.
+/// docs/spec/runtime/globals.yaml, Temporal
 macro_rules! calendar_field {
     ($call:expr, $value:expr, $field:expr) => {
         match $field {
@@ -89,7 +88,7 @@ fn unknown() -> Fault {
     Fault::kind("no such Temporal field")
 }
 
-/// A value's field.
+/// docs/spec/runtime/globals.yaml, Temporal
 pub(crate) fn field(call: &mut Call<'_>, value: &Held, field: &str) -> Result<JSValue, Fault> {
     Ok(match value {
         Held::Instant(instant) => match field {
@@ -209,7 +208,7 @@ fn time_zone(record: &Record<'_>, ctx: *mut JSContext) -> Result<TimeZone, Fault
         .ok_or_else(|| range("Must specify time zone."))
 }
 
-/// `temporalCall(op, value, other, relativeTo, record)`: the operation `op` on the value.
+/// docs/spec/runtime/globals.yaml, Temporal
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per operation of each Temporal class"
@@ -690,9 +689,7 @@ pub(crate) fn call(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     wrap(call, out)
 }
 
-/// `temporalIso(value)`: the value's ISO fields, `[year, month, day, hour, minute, second,
-/// millisecond, microsecond, nanosecond]`, and for an instant or a zoned value its epoch
-/// milliseconds, for `Intl.DateTimeFormat`.
+/// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/intl.yaml, Data
 pub(crate) fn iso(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let value = held(call, 0)?;
     let (date, time, epoch) = match value {
@@ -750,7 +747,7 @@ pub(crate) fn iso(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.array(&values))
 }
 
-/// The ISO date an IXDTF string with its calendar always shown begins with.
+/// docs/spec/runtime/globals.yaml, Temporal
 fn iso_date(text: &str) -> Result<PlainDate, Fault> {
     let date = text.split('[').next().unwrap_or_default();
     PlainDate::from_utf8(date.as_bytes()).map_err(fault)

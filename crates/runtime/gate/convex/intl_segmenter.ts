@@ -1,4 +1,4 @@
-// `Intl.Segmenter`, as Convex's V8 answers it with its ICU data.
+// docs/spec/runtime/intl.yaml, Data; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const TEXTS = [

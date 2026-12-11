@@ -1,6 +1,4 @@
-// The engine bench's functions (`bench:page` is the gate's smoke query, `bench/gate/src/gate.rs`): the engines spike's micro
-// operations and the bench's notes and cards handlers (`packages/embedded/bench/linear/convex`),
-// a keystroke, a list append and a page of cards, as plain Convex functions.
+// docs/spec/runtime/engine.yaml, Gate
 import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 

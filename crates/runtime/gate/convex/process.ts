@@ -1,5 +1,4 @@
-// `process` as Convex's runtime defines it (`udf-runtime/src/setup.ts` `setupMisc`): an object
-// whose one key is `env`, a proxy that reads each variable when it is asked for.
+// docs/spec/runtime/globals.yaml, Environment; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 export const shape = query(() => {

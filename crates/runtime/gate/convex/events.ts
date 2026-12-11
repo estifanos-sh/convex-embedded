@@ -1,5 +1,4 @@
-// `Event`, `EventTarget`, `AbortController`, `AbortSignal` and `DOMException` as Convex's runtime
-// defines them: construction, dispatch, listener options, the global object as a target, abort.
+// docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const names = (object: object): string[] => Object.getOwnPropertyNames(object);
@@ -40,7 +39,7 @@ export const eventShape = query(() =>
       } as unknown as EventInit);
       return [event.bubbles, event.cancelable, event.composed];
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- docs/spec/runtime/engine.yaml, Gate
     () => new (Event as any)().type,
     () => new Event(null as unknown as string).type,
     () => new Event("a", { type: "b" } as EventInit).type,
@@ -209,11 +208,11 @@ export const targetDispatch = query(() =>
 
 export const targetErrors = query(() =>
   each([
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- docs/spec/runtime/engine.yaml, Gate
     () => (new EventTarget() as any).addEventListener("x"),
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- docs/spec/runtime/engine.yaml, Gate
     () => (new EventTarget() as any).removeEventListener(),
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- docs/spec/runtime/engine.yaml, Gate
     () => (new EventTarget() as any).dispatchEvent(),
     () => {
       const target = new EventTarget();

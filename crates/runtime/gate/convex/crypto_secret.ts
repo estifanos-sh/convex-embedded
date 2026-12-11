@@ -1,5 +1,4 @@
-// Web Crypto's secret-key algorithms in Convex's runtime: HMAC, AES-CBC, AES-CTR, AES-GCM,
-// PBKDF2 and HKDF, their keys' import and export, and the refusals each makes.
+// docs/spec/runtime/engine.yaml, Crypto; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric } from "convex/server";
 
 import { bytes, hex } from "./crypto_keys.ts";

@@ -1,4 +1,4 @@
-//! Digests, HMAC, AES-CBC, AES-CTR, AES-GCM, PBKDF2 and HKDF.
+//! docs/spec/runtime/engine.yaml, Crypto
 
 use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use ghash::GHash;
@@ -65,7 +65,7 @@ pub(super) fn hmac_verify(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(Call::boolean_value(valid))
 }
 
-/// AES of the key's length.
+/// docs/spec/runtime/engine.yaml, Crypto
 enum Aes {
     Aes128(aes::Aes128),
     Aes192(aes::Aes192),
@@ -108,7 +108,7 @@ fn block(bytes: &[u8]) -> [u8; BLOCK] {
     out
 }
 
-/// AES-CBC with PKCS #7 padding; a ciphertext whose padding does not check is refused.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn cbc(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let encrypt = call.boolean(0);
     let (secret, iv, data) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
@@ -155,8 +155,7 @@ pub(super) fn cbc(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.buffer(&out))
 }
 
-/// AES-CTR as Web Crypto defines it: only the counter block's low `length` bits count, wrapping
-/// within them while the rest of the block stays.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn ctr(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let (secret, counter) = (call.bytes(0)?, call.bytes(1)?);
     let length = size(call, 2)?.min(128);
@@ -179,7 +178,7 @@ pub(super) fn ctr(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.buffer(&out))
 }
 
-/// AES-GCM (NIST SP 800-38D) of any IV length and a tag of `tag` bytes.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn gcm(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let encrypt = call.boolean(0);
     let (secret, iv, additional) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
@@ -244,7 +243,7 @@ pub(super) fn gcm(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     }
 }
 
-/// GHASH's final block: the bit lengths of the additional data and the ciphertext.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn lengths(additional: usize, ciphertext: usize) -> [u8; BLOCK] {
     let bits = |bytes: usize| {
         u64::try_from(bytes)

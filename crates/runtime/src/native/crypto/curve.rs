@@ -1,5 +1,4 @@
-//! ECDSA and ECDH on P-256, P-384 and P-521. A private key crosses to the shim as its scalar of
-//! the curve's size and its uncompressed point, a public key as the point.
+//! docs/spec/runtime/engine.yaml, Crypto
 
 use der::asn1::ObjectIdentifier;
 use der::{Decode, Encode};
@@ -20,10 +19,10 @@ use super::{Entropy, Hash, base64url, failed, member, optional, record, texts};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-/// `id-ecPublicKey` (1.2.840.10045.2.1)'s arcs.
+/// docs/spec/runtime/engine.yaml, Crypto
 const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 
-/// A curve Web Crypto names, with its OID's arcs and its coordinates' size.
+/// docs/spec/runtime/engine.yaml, Crypto
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Named {
     P256,
@@ -64,7 +63,7 @@ impl Named {
     }
 }
 
-/// Runs `$body` with `$curve` the curve type of `$named`.
+/// docs/spec/runtime/engine.yaml, Crypto
 macro_rules! by_curve {
     ($named:expr, $curve:ident => $body:expr) => {
         match $named {
@@ -84,7 +83,7 @@ macro_rules! by_curve {
     };
 }
 
-/// A point's uncompressed SEC1 encoding, from any SEC1 encoding of a point on `C`.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn uncompressed<C>(bytes: &[u8]) -> Option<Vec<u8>>
 where
     C: CurveArithmetic,
@@ -95,7 +94,7 @@ where
     Some(key.to_sec1_point(false).as_bytes().to_vec())
 }
 
-/// The scalar `d` (exactly the curve's size) and its public point.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn scalar<C>(d: &[u8]) -> Option<(NonZeroScalar<C>, Vec<u8>)>
 where
     C: CurveArithmetic,
@@ -119,7 +118,7 @@ fn public_of(named: Named, d: &[u8]) -> Option<Vec<u8>> {
     by_curve!(named, C => scalar::<C>(d).map(|(_, point)| point))
 }
 
-/// `bytes`, an unsigned big-endian integer, at exactly `size` bytes.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn sized(bytes: &[u8], size: usize) -> Option<Vec<u8>> {
     let skip = bytes.iter().take_while(|&&byte| byte == 0).count();
     let digits = &bytes[skip..];
@@ -260,7 +259,7 @@ pub(super) fn members(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(texts(call, &fields))
 }
 
-/// An ECDSA signature, `r` then `s`, of `digest` by `d` with a nonce from `rng`.
+/// docs/spec/runtime/engine.yaml, Crypto, Entropy
 fn signed<C>(d: &[u8], digest: &[u8], entropy: &Entropy) -> Option<Vec<u8>>
 where
     C: CurveArithmetic + EcdsaCurve,
@@ -346,7 +345,7 @@ where
 }
 
 impl Entropy {
-    /// A uniformly random nonzero scalar of `C`.
+    /// docs/spec/runtime/engine.yaml, Crypto, Entropy
     fn scalar<C: CurveArithmetic>(&self) -> Option<NonZeroScalar<C>> {
         NonZeroScalar::<C>::try_generate_from_rng(&mut self.rng().0).ok()
     }

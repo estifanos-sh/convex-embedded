@@ -1,4 +1,4 @@
-//! `Intl.NumberFormat` and `Intl.PluralRules`.
+//! docs/spec/runtime/icu.yaml, Numbered; docs/spec/runtime/engine.yaml, Natives
 
 use icu::Strings;
 use icu::number::Value;
@@ -7,7 +7,7 @@ use super::{array, fault, first, index};
 use crate::native::{Call, Fault, Text};
 use crate::sys::JSValue;
 
-/// A number argument: a `Number`, or the exact decimal string the shim made of anything else.
+/// docs/spec/runtime/icu.yaml, Numbered; docs/spec/runtime/engine.yaml, Natives
 enum Number {
     Double(f64),
     Decimal(Text),
@@ -35,8 +35,7 @@ impl Number {
     }
 }
 
-/// `number(locale, spec)`: the index of a formatter for the resolved `locale` with the options of
-/// `spec`, and its numbering system.
+/// docs/spec/runtime/icu.yaml, Numbered; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn number(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let locale = call.text(0)?;
     let spec = call.text(1)?;
@@ -55,7 +54,7 @@ pub(super) fn number(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     ))
 }
 
-/// `format(formatter, value)`: the parts, flat as `[type, value, …]`.
+/// docs/spec/runtime/icu.yaml, Numbered; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
     let value = Number::read(call, 1)?;
@@ -69,7 +68,7 @@ pub(super) fn format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(array(call, &[], answer.strings()))
 }
 
-/// `range(formatter, start, end)`: the parts, flat as `[type, value, source, …]`.
+/// docs/spec/runtime/icu.yaml, Numbered; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn range(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
     let start = Number::read(call, 1)?;
@@ -84,7 +83,7 @@ pub(super) fn range(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(array(call, &[], answer.strings()))
 }
 
-/// `currencyDigits(code)`: the fraction digits ISO 4217 gives a currency.
+/// docs/spec/runtime/icu.yaml, Numbered; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn currency_digits(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let code = call.text(0)?.str().to_ascii_uppercase();
     let digits = call
@@ -97,7 +96,7 @@ pub(super) fn currency_digits(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(JSValue::number(f64::from(digits)))
 }
 
-/// `plurals(locale, ordinal, spec)`: the index of the rules, then their categories.
+/// docs/spec/runtime/icu.yaml, Plural; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn plurals(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let locale = call.text(0)?;
     let ordinal = call.boolean(1);
@@ -117,7 +116,7 @@ pub(super) fn plurals(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     ))
 }
 
-/// `select(rules, value)`.
+/// docs/spec/runtime/icu.yaml, Plural; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn select(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
     let value = call.number(1)?;
@@ -131,7 +130,7 @@ pub(super) fn select(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(first(call, &answer))
 }
 
-/// `selectRange(rules, start, end)`.
+/// docs/spec/runtime/icu.yaml, Plural; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn select_range(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
     let start = call.number(1)?;

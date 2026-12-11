@@ -1,6 +1,4 @@
-//! RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP. A private key crosses to the shim as its PKCS #1
-//! `RSAPrivateKey`, a public one as its modulus and exponent, which Convex (OpenSSL) takes
-//! without checking either.
+//! docs/spec/runtime/engine.yaml, Crypto
 
 use der::asn1::UintRef;
 use der::{Decode, Encode};
@@ -15,9 +13,9 @@ use super::{Entropy, Hash, base64url, failed, member, optional, record, size, te
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-/// `rsaEncryption` (1.2.840.113549.1.1.1)'s arcs.
+/// docs/spec/runtime/engine.yaml, Crypto
 const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
-/// Runs `$body` with `$digest` the digest type of `$hash`.
+/// docs/spec/runtime/engine.yaml, Crypto
 macro_rules! by_hash {
     ($hash:expr, $digest:ident => $body:expr) => {
         match $hash {
@@ -41,7 +39,7 @@ macro_rules! by_hash {
     };
 }
 
-/// An unsigned big-endian integer without its leading zeros, as OpenSSL's `BigNum::to_vec`.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn trimmed(bytes: &[u8]) -> &[u8] {
     let skip = bytes.iter().take_while(|&&byte| byte == 0).count();
     &bytes[skip..]
@@ -59,7 +57,7 @@ fn verifier(n: &[u8], e: &[u8]) -> Option<PublicKey> {
     PublicKey::new_with_size_limits(number(n), number(e), PublicKey::MIN_SIZE..=16384).ok()
 }
 
-/// A private key's answer: its PKCS #1 document, modulus and exponent.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn answer(call: &Call<'_>, key: &PrivateKey) -> Result<JSValue, Fault> {
     let der = key
         .to_pkcs1_der()
@@ -130,8 +128,7 @@ fn inconsistent() -> Fault {
     failed("DataError", "inconsistent RSA private key")
 }
 
-/// A private key from a JWK's `n`, `e`, `d` and, unless they are all `null`, `p`, `q`, `dp`,
-/// `dq` and `qi`, which must agree with the rest.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let mut members = Vec::with_capacity(8);
     for at in 0..8 {
@@ -171,7 +168,7 @@ pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     answer(call, &key)
 }
 
-/// A public key from a JWK's `n` and `e`, taken as they are.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn public(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let n = member(call, 0)?.ok_or_else(parameters)?;
     let e = member(call, 1)?.ok_or_else(parameters)?;
@@ -302,8 +299,7 @@ pub(super) fn generate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let given = trimmed(call.bytes(1)?);
     let entropy = Entropy::open(call)?;
     let refused = || failed("OperationError", "failed to generate RSA key");
-    // No prime is coprime with an even exponent's `p - 1`: OpenSSL refuses one, where the search
-    // for primes would never end.
+    // docs/spec/runtime/engine.yaml, Crypto
     let odd = given.last().is_some_and(|&last| last & 1 == 1);
     if !odd || given == [1] {
         return Err(refused());

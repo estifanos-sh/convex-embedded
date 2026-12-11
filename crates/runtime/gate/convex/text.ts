@@ -1,5 +1,4 @@
-// `TextEncoder`, `TextDecoder`, their streams, `atob` and `btoa`: encodings, labels, streaming,
-// coercion, errors and the classes' shapes.
+// docs/spec/runtime/engine.yaml, Texts; docs/spec/runtime/engine.yaml, Gate
 import { action, each, query } from "./lib.ts";
 
 const bytes = (view: Uint8Array): number[] => Array.from(view);
@@ -262,8 +261,7 @@ export const fatalStreaming = query(() => {
   ]);
 });
 
-// The streams' own fields print with their bundles' names (minified in Convex's), so the rows
-// compare what precedes them.
+// docs/spec/runtime/engine.yaml, Gate
 export const streamInspect = query(() =>
   [new TextEncoderStream(), new TextDecoderStream("latin1", { ignoreBOM: true })].map((stream) => {
     const inspect: unknown = Reflect.get(stream, "inspect");

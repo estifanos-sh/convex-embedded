@@ -1,6 +1,4 @@
-// `structuredClone` as Convex's runtime computes it (`udf-runtime/src/02_structured_clone.ts`, over
-// V8's serializer in `crates/isolate/src/ops/structured_clone.rs`): which values clone and how,
-// identity and cycles kept, and the errors for what cannot be cloned.
+// docs/spec/runtime/globals.yaml, Clone; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const kind = (value: unknown): string => Object.prototype.toString.call(value);
@@ -77,7 +75,7 @@ export const objects = query(() => {
 });
 
 export const arrays = query(() => {
-  // eslint-disable-next-line no-sparse-arrays
+  // eslint-disable-next-line no-sparse-arrays -- docs/spec/runtime/engine.yaml, Gate
   const holey = [1, , 3];
   const extra = Object.assign([1, 2], { named: "x" });
   const sparse: unknown[] = [];

@@ -1,6 +1,4 @@
-//! An application's modules, evaluated when a call first reaches one of their functions: Convex
-//! loads only the called function's module (docs/spec/runtime/modules.yaml, Lazy), so opening a pack
-//! costs the shim alone and a device holds the state of the modules its calls reached.
+//! docs/spec/runtime/modules.yaml, Lazy
 
 use super::{Call, Entry, Fault, Text, entry};
 use crate::engine::{self, Abort, Failed, state};
@@ -8,17 +6,13 @@ use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"evaluate", 1, evaluate)];
 
-/// The code of a module or chunk the pack lacks: a packaging bug.
+/// docs/spec/runtime/pack/manifest.yaml, Absent
 pub(super) const MISSING: &str = "EMBEDDED_INVARIANT";
 
-/// Convex's text for a module whose evaluation is still pending once its top level has run
-/// (`crates/isolate/src/execution_scope.rs`, `instantiate_and_eval_module`).
+/// docs/spec/runtime/modules.yaml, Await
 const AWAITS: &str = "Top-level awaits in source files are unsupported";
 
-/// `evaluate(name)`: the namespace of the pack's module `name`, evaluated on the first call with
-/// its static imports in Convex's import phase ([`engine::State::import`]); a module whose top
-/// level throws throws it at every call, and one whose top level awaits is refused with Convex's
-/// text, as Convex refuses it.
+/// docs/spec/runtime/modules.yaml, Lazy, Import, Failed, Await
 fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let ctx = call.ctx;
     let name = call.text(0)?;
@@ -27,7 +21,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         Some(Failed::Exceeded) => return Err(Fault::Exceeded),
         Some(Failed::Ended(ending)) => return Err(Fault::Failed(ending.clone())),
         Some(Failed::Rejected(reason)) => {
-            // SAFETY: the state holds `reason`; the context takes the reference thrown.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_Throw(ctx, sys::JS_DupValue(ctx, *reason)) };
             return Err(Fault::Thrown);
         }
@@ -36,9 +30,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let definition = engine::module(ctx, name.str()).ok_or(Fault::Thrown)?;
     let module = JSValue::module(definition.as_ptr());
     let caller = state(ctx).import(ctx);
-    // SAFETY: `definition` is a module the context holds; the reference the evaluation takes is
-    // a new one, so the context's own stays. The promise an evaluation answers is marked handled
-    // before the import's own rejections are read, so it is never taken for one of them.
+    // SAFETY: docs/spec/runtime/engine.yaml, Unhandled, Freed
     let (linked, evaluated) = unsafe {
         if sys::JS_ResolveModule(ctx, module) < 0 {
             (Err(unlinked(ctx)), JSValue::EXCEPTION)
@@ -50,10 +42,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             (Ok(()), evaluated)
         }
     };
-    // QuickJS can neither evaluate an errored module again nor forget one, and an import runs at
-    // the import clock and seed on a budget of its own, so evaluating it again would end the same
-    // way: the module keeps how its import ended, typed as it ended, for every later call, as
-    // Convex's evaluation for each request ends it again.
+    // docs/spec/runtime/modules.yaml, Failed
     let (ended, rejected) = match state(ctx).resume(ctx, caller) {
         Some(Failed::Exceeded) => (Some((Failed::Exceeded, Fault::Exceeded)), None),
         Some(Failed::Ended(ending)) => {
@@ -71,8 +60,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         free(ctx, rejected);
         return Err(Fault::Thrown);
     }
-    // SAFETY: `evaluated` is the promise of the module's evaluation, owned here and freed once;
-    // its result, a reference of its own, is thrown or freed once.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let settled = unsafe {
         let settled = sys::JS_PromiseState(ctx, evaluated);
         let result = sys::JS_PromiseResult(ctx, evaluated);
@@ -97,14 +85,14 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         return Err(fault);
     }
     if let Some(reason) = rejected {
-        // SAFETY: the state keeps `reason`; the context takes a reference of its own.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_Throw(ctx, sys::JS_DupValue(ctx, reason)) };
         state(ctx)
             .failed
             .insert(name.str().into(), Failed::Rejected(reason));
         return Err(Fault::Thrown);
     }
-    // SAFETY: `definition` is a module the context holds, evaluated.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let namespace = unsafe { sys::JS_GetModuleNamespace(ctx, definition.as_ptr()) };
     if namespace.is_exception() {
         return Err(Fault::Thrown);
@@ -112,9 +100,7 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(namespace)
 }
 
-/// Refuses every module evaluation, an application module's or a shim chunk's, once a module graph
-/// failed to link: QuickJS leaves a graph whose resolution failed marked resolved with an import
-/// missing, and finds its modules by name for any later import, so no module may link after it.
+/// docs/spec/runtime/pack/manifest.yaml, Absent
 pub(super) fn linkable(ctx: *mut JSContext) -> Result<(), Fault> {
     match &state(ctx).unlinked {
         Some(ending) => Err(Fault::Failed(ending.clone())),
@@ -122,11 +108,9 @@ pub(super) fn linkable(ctx: *mut JSContext) -> Result<(), Fault> {
     }
 }
 
-/// The refusal of a module graph whose `JS_ResolveModule` failed, a pack lacking a module it
-/// names (docs/spec/runtime/pack/manifest.yaml, Absent), kept for every later evaluation
-/// ([`linkable`]).
+/// docs/spec/runtime/pack/manifest.yaml, Absent
 pub(super) fn unlinked(ctx: *mut JSContext) -> Fault {
-    // SAFETY: the context holds the resolution's exception, taken here and freed once read.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     let message = unsafe {
         let thrown = sys::JS_GetException(ctx);
         let message = Text::of(ctx, thrown).str().to_owned();
@@ -141,10 +125,10 @@ pub(super) fn unlinked(ctx: *mut JSContext) -> Fault {
     Fault::Failed(ending)
 }
 
-/// Frees the rejection left by an import that failed otherwise.
+/// docs/spec/runtime/modules.yaml, Failed
 fn free(ctx: *mut JSContext, rejected: Option<JSValue>) {
     if let Some(reason) = rejected {
-        // SAFETY: `reason` is owned here.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, reason) };
     }
 }

@@ -1,6 +1,4 @@
-//! Convex values between the value encoding (`crates/value`) and QuickJS: [`Builder`] builds a
-//! JavaScript value from a value's bytes, [`Encoder`] writes a JavaScript value's bytes. Neither
-//! builds a `value::Value` between them.
+//! docs/spec/runtime/engine.yaml, Built, Encoded
 
 use std::ffi::c_int;
 
@@ -8,15 +6,14 @@ use value::{Limits, Minted, Reader, Refusal, Tag, Writer};
 
 use crate::sys::{self, JSAtom, JSContext, JSValue};
 
-/// A JavaScript value as Convex values are typed, and how one that is not refuses.
+/// docs/spec/runtime/engine.yaml, Encoded
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unencodable {
-    /// A value of a type Convex does not store: a function, a symbol, `undefined` in an array, a
-    /// class instance, a `BigInt` past 64 bits.
+    /// docs/spec/runtime/engine.yaml, Encoded
     Kind(&'static str),
-    /// Nested deeper than Convex admits.
+    /// docs/spec/runtime/engine.yaml, Encoded
     Depth,
-    /// QuickJS threw while it was read (a getter, a proxy).
+    /// docs/spec/runtime/engine.yaml, Encoded
     Thrown,
 }
 
@@ -30,9 +27,7 @@ impl Unencodable {
     }
 }
 
-/// The shape the last object built at one depth took, and its field names: the next object of
-/// those names at that depth takes the shape whole, so none of its fields is looked up or added.
-/// A template holding no shape holds nothing; its buffers wait for the next build's.
+/// docs/spec/runtime/engine.yaml, Built
 struct Template {
     names: Vec<u8>,
     ends: Vec<usize>,
@@ -48,7 +43,7 @@ impl Template {
         }
     }
 
-    /// Whether it holds a shape whose names are `names`, each a span of `bytes`.
+    /// docs/spec/runtime/engine.yaml, Built
     fn holds(&self, bytes: &[u8], names: &[(usize, usize)]) -> bool {
         !self.shape.is_null()
             && self.ends.len() == names.len()
@@ -59,10 +54,7 @@ impl Template {
     }
 }
 
-/// The buffers a build keeps between values: one stack of the values every open array or object
-/// holds, innermost last, which `JS_NewArrayFrom` and `JS_NewObjectFromShapeRef` take whole, one
-/// of the spans of the names every open object read, and the templates of the build under way,
-/// by depth.
+/// docs/spec/runtime/engine.yaml, Built
 #[derive(Default)]
 pub(crate) struct Builder {
     values: Vec<JSValue>,
@@ -72,7 +64,7 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
-    /// The JavaScript value `bytes` encode. On a refusal every value built so far is freed.
+    /// docs/spec/runtime/engine.yaml, Built
     pub(crate) fn build(
         &mut self,
         ctx: *mut JSContext,
@@ -86,14 +78,14 @@ impl Builder {
         self.names = names;
         for template in &mut self.templates {
             if !template.shape.is_null() {
-                // SAFETY: the shape reference this build's template held, freed once.
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_FreeShapeRef(ctx, template.shape) };
                 template.shape = std::ptr::null_mut();
             }
         }
         let built = built?;
         if let Err(refusal) = input.finish() {
-            // SAFETY: `built` is a value this build created and owns.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, built) };
             return Err(refusal);
         }
@@ -115,7 +107,7 @@ impl Builder {
             Tag::FALSE => JSValue::FALSE,
             Tag::TRUE => JSValue::TRUE,
             Tag::FLOAT64 => JSValue::number(input.f64()?),
-            // SAFETY: `ctx` is the engine's live context; the result is checked below.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             Tag::INT64 => unsafe { sys::JS_NewBigInt64(ctx, input.i64()?) },
             Tag::STRING => string(ctx, input.text()?),
             Tag::ID => {
@@ -126,11 +118,11 @@ impl Builder {
             }
             Tag::BYTES => {
                 let bytes = input.slice()?;
-                // SAFETY: `bytes` is a live slice of `len` bytes, which QuickJS copies.
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_NewArrayBufferCopy(ctx, bytes.as_ptr(), bytes.len()) }
             }
             Tag::COMMIT_TS if placeholder.is_object() => {
-                // SAFETY: the placeholder is an object the engine holds a reference to.
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_DupValue(ctx, placeholder) }
             }
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
@@ -171,17 +163,13 @@ impl Builder {
             self.unwind(ctx, base);
             return Err(input.refusal_at(at, "an array QuickJS can hold"));
         };
-        // SAFETY: the values from `base` are `count` values this build owns, which
-        // `JS_NewArrayFrom` takes ownership of whether it succeeds or not.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let array = unsafe { sys::JS_NewArrayFrom(ctx, count, self.values[base..].as_ptr()) };
         self.values.truncate(base);
         Ok(array)
     }
 
-    /// An object: its fields' values built first, then the object, from the template of its
-    /// depth when that holds its names, else with each field defined on it, as `JSON.parse`
-    /// does: a define adds an own property where a set would reach a setter on
-    /// `Object.prototype` (`__proto__`). The object then makes its depth's template.
+    /// docs/spec/runtime/engine.yaml, Built
     fn object(
         &mut self,
         ctx: *mut JSContext,
@@ -222,8 +210,7 @@ impl Builder {
             .get(depth)
             .filter(|template| template.holds(bytes, fields));
         let object = if let Some(template) = template {
-            // SAFETY: the template's shape holds one property per value from `base`, which
-            // `JS_NewObjectFromShapeRef` takes whether it succeeds or not.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe {
                 sys::JS_NewObjectFromShapeRef(ctx, template.shape, self.values[base..].as_mut_ptr())
             }
@@ -238,8 +225,7 @@ impl Builder {
         Ok(object)
     }
 
-    /// A new object with each of `names`, spans of `bytes`, defined on it holding its value from
-    /// `base`, which it takes; its shape then makes the template of `depth`.
+    /// docs/spec/runtime/engine.yaml, Built
     fn define(
         &mut self,
         ctx: *mut JSContext,
@@ -248,12 +234,12 @@ impl Builder {
         names: &[(usize, usize)],
         depth: usize,
     ) -> JSValue {
-        // SAFETY: `ctx` is the engine's live context; the result is checked below.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let object = unsafe { sys::JS_NewObject(ctx) };
         let mut values = self.values.drain(base..);
         if object.is_exception() {
             for value in values {
-                // SAFETY: each is a value this build created and still owns.
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_FreeValue(ctx, value) };
             }
             return object;
@@ -261,9 +247,7 @@ impl Builder {
         let mut defined = true;
         for (&(start, end), value) in names.iter().zip(values.by_ref()) {
             let name = &bytes[start..end];
-            // SAFETY: `name` is live UTF-8 text of `len` bytes, which QuickJS interns; `object`
-            // is a live object this build created, and the define takes `value` whether it
-            // succeeds or not; the atom is freed once.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe {
                 let key = sys::JS_NewAtomLen(ctx, name.as_ptr().cast(), name.len());
                 if key == 0 {
@@ -286,18 +270,18 @@ impl Builder {
             }
         }
         for value in values {
-            // SAFETY: each is a value this build created and still owns.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, value) };
         }
         if !defined {
-            // SAFETY: the object this build created, with the fields defined on it so far.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, object) };
             return JSValue::EXCEPTION;
         }
         let Ok(count) = c_int::try_from(names.len()) else {
             return object;
         };
-        // SAFETY: `object` is a live object; the reference answered is the template's to free.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let shape = unsafe { sys::JS_GetShapeRef(ctx, object, count) };
         if shape.is_null() {
             return object;
@@ -307,7 +291,7 @@ impl Builder {
         }
         let template = &mut self.templates[depth];
         if !template.shape.is_null() {
-            // SAFETY: the shape reference the replaced template held, freed once.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeShapeRef(ctx, template.shape) };
         }
         template.shape = shape;
@@ -320,27 +304,24 @@ impl Builder {
         object
     }
 
-    /// Frees what a refused array had built above its base.
+    /// docs/spec/runtime/engine.yaml, Built
     #[cold]
     #[optimize(size)]
     #[inline(never)]
     fn unwind(&mut self, ctx: *mut JSContext, values: usize) {
         for value in self.values.drain(values..) {
-            // SAFETY: each is a value this build created and still owns.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, value) };
         }
     }
 }
 
 fn string(ctx: *mut JSContext, text: &str) -> JSValue {
-    // SAFETY: `text` is live UTF-8 of `len` bytes, which QuickJS copies.
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
     unsafe { sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len()) }
 }
 
-/// An object's own enumerable string-keyed properties as an encode writes them: their names'
-/// UTF-8, in ascending order, each with its atom, and the table of atoms
-/// `JS_GetOwnPropertyNames` answered, which keeps them live. With the object's shape held, it is
-/// the layout of every object of that shape, which an encode then reads without asking again.
+/// docs/spec/runtime/engine.yaml, Encoded
 struct Layout {
     shape: *mut sys::JSShape,
     table: *mut sys::JSPropertyEnum,
@@ -349,13 +330,12 @@ struct Layout {
     keys: Vec<(usize, usize, JSAtom)>,
 }
 
-/// A freed layout's buffers, emptied, for the next layout to fill.
+/// docs/spec/runtime/engine.yaml, Encoded
 type Spare = (Vec<u8>, Vec<(usize, usize, JSAtom)>);
 
 impl Layout {
     fn free(self, ctx: *mut JSContext, spare: &mut Vec<Spare>) {
-        // SAFETY: the table `JS_GetOwnPropertyNames` answered, with its atoms, and the shape
-        // reference `JS_GetShapeRef` answered, each freed once.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
             sys::JS_FreePropertyEnum(ctx, self.table, self.count);
             if !self.shape.is_null() {
@@ -369,8 +349,7 @@ impl Layout {
     }
 }
 
-/// Writes JavaScript values as the value encoding, into one buffer it keeps between values, with
-/// the layout of the last object it wrote at each depth, and the buffers of the layouts it freed.
+/// docs/spec/runtime/engine.yaml, Encoded
 #[derive(Default)]
 pub(crate) struct Encoder {
     pub(crate) out: Vec<u8>,
@@ -378,8 +357,7 @@ pub(crate) struct Encoder {
     spare: Vec<Spare>,
 }
 
-/// What an encode reads beside the value: the context and the two objects a value is compared
-/// with.
+/// docs/spec/runtime/engine.yaml, Encoded
 #[derive(Clone, Copy)]
 pub(crate) struct Realm {
     pub(crate) ctx: *mut JSContext,
@@ -388,8 +366,7 @@ pub(crate) struct Realm {
 }
 
 impl Encoder {
-    /// Clears the buffer and writes `value` into it; `undefined` alone is written as `null`, as
-    /// Convex answers a handler that returns nothing.
+    /// docs/spec/runtime/engine.yaml, Encoded
     pub(crate) fn encode(&mut self, realm: Realm, value: JSValue) -> Result<(), Unencodable> {
         self.out.clear();
         if value.is_undefined() {
@@ -436,11 +413,11 @@ impl Encoder {
 
     fn bigint(&mut self, ctx: *mut JSContext, value: JSValue) -> Result<(), Unencodable> {
         let mut int = 0;
-        // SAFETY: `value` is a live bigint of the context.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_ToBigInt64(ctx, &raw mut int, value) } < 0 {
             return Err(Unencodable::Thrown);
         }
-        // SAFETY: as above; the round trip is the 64-bit range check `JS_ToBigInt64` skips.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let exact = unsafe {
             let back = sys::JS_NewBigInt64(ctx, int);
             let same = sys::JS_IsStrictEqual(ctx, back, value);
@@ -459,12 +436,12 @@ impl Encoder {
 
     fn string(&mut self, ctx: *mut JSContext, value: JSValue) -> Result<(), Unencodable> {
         let mut len = 0;
-        // SAFETY: `value` is a live string of the context; the C string is freed below.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let text = unsafe { sys::JS_ToCStringLen2(ctx, &raw mut len, value, false) };
         if text.is_null() {
             return Err(Unencodable::Thrown);
         }
-        // SAFETY: QuickJS answered `len` bytes of UTF-8 at `text`, live until freed.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
         let id = std::str::from_utf8(bytes).ok().and_then(Minted::decode);
         if let Some(id) = id {
@@ -475,7 +452,7 @@ impl Encoder {
             self.out.push(Tag::STRING);
             self.text(bytes);
         }
-        // SAFETY: `text` came from `JS_ToCStringLen2` and is freed once.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeCString(ctx, text) };
         Ok(())
     }
@@ -494,33 +471,33 @@ impl Encoder {
             self.out.push(Tag::COMMIT_TS);
             return Ok(());
         }
-        // SAFETY: `value` is a live object of the context.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_IsArray(value) } {
             return self.array(realm, value, depth);
         }
-        // SAFETY: as above.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_IsArrayBuffer(value) } {
             let mut size = 0;
-            // SAFETY: as above; the bytes stay live while nothing runs.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let bytes = unsafe { sys::JS_GetArrayBuffer(ctx, &raw mut size, value) };
             if bytes.is_null() {
                 return Err(Unencodable::Kind(
                     "a detached ArrayBuffer is not a Convex value",
                 ));
             }
-            // SAFETY: QuickJS answered `size` bytes at `bytes`.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let bytes = unsafe { std::slice::from_raw_parts(bytes, size) };
             self.out.push(Tag::BYTES);
             self.text(bytes);
             return Ok(());
         }
-        // SAFETY: as above.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let prototype = unsafe { sys::JS_GetPrototype(ctx, value) };
         let plain =
             prototype.tag() == sys::JS_TAG_NULL || prototype.ptr() == realm.object_prototype.ptr();
-        // SAFETY: `JS_GetPrototype` answered a new reference.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_FreeValue(ctx, prototype) };
-        // SAFETY: as above.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if !plain || unsafe { sys::JS_IsFunction(ctx, value) } {
             return Err(Unencodable::Kind(
                 "only plain objects, arrays and ArrayBuffers are Convex values",
@@ -531,7 +508,7 @@ impl Encoder {
 
     fn array(&mut self, realm: Realm, value: JSValue, depth: usize) -> Result<(), Unencodable> {
         let mut len = 0;
-        // SAFETY: `value` is a live array of the context.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_GetLength(realm.ctx, value, &raw mut len) } < 0 {
             return Err(Unencodable::Thrown);
         }
@@ -539,24 +516,22 @@ impl Encoder {
         self.out.push(Tag::ARRAY);
         Writer::varint(&mut self.out, u64::from(len));
         for index in 0..len {
-            // SAFETY: as above; the item is freed below.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let item = unsafe { sys::JS_GetPropertyUint32(realm.ctx, value, index) };
             if item.is_exception() {
                 return Err(Unencodable::Thrown);
             }
             let written = self.value(realm, item, depth + 1);
-            // SAFETY: `item` is the reference `JS_GetPropertyUint32` answered.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(realm.ctx, item) };
             written?;
         }
         Ok(())
     }
 
-    /// An object's own enumerable string-keyed fields, `undefined` ones left out, in ascending
-    /// UTF-8 order of their names: the layout of its depth's last object when it has that one's
-    /// shape, else its own, which its depth keeps when its shape holds only data properties.
+    /// docs/spec/runtime/engine.yaml, Encoded
     fn fields(&mut self, realm: Realm, value: JSValue, depth: usize) -> Result<(), Unencodable> {
-        // SAFETY: `value` is a live object of the context.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let shape = unsafe { sys::JS_GetShapeId(value) };
         let held = self.layouts.get_mut(depth).and_then(Option::take);
         let layout = match held {
@@ -583,19 +558,18 @@ impl Encoder {
         written
     }
 
-    /// The layout of `value`'s own enumerable string-keyed properties, with its shape when the
-    /// shape holds those alone, each a data property, written into the buffers `spare`.
+    /// docs/spec/runtime/engine.yaml, Encoded
     fn layout(ctx: *mut JSContext, value: JSValue, spare: Spare) -> Result<Layout, Unencodable> {
         let mut table = std::ptr::null_mut();
         let mut count = 0;
         let flags = sys::JS_GPN_STRING_MASK | sys::JS_GPN_ENUM_ONLY;
-        // SAFETY: `value` is a live object; the table is the layout's to free.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_GetOwnPropertyNames(ctx, &raw mut table, &raw mut count, value, flags) }
             < 0
         {
             return Err(Unencodable::Thrown);
         }
-        // SAFETY: QuickJS answered `count` entries at `table`, live until freed.
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let entries = unsafe { std::slice::from_raw_parts(table, count as usize) };
         let (names, mut keys) = spare;
         keys.reserve(entries.len());
@@ -608,17 +582,17 @@ impl Encoder {
         };
         for entry in entries {
             let mut len = 0;
-            // SAFETY: the atom is one of the table's; its C string is freed below.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let text = unsafe { sys::JS_AtomToCStringLen(ctx, &raw mut len, entry.atom) };
             if text.is_null() {
                 continue;
             }
             let start = layout.names.len();
-            // SAFETY: `JS_AtomToCStringLen` answered `len` bytes of UTF-8 at `text`.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             layout
                 .names
                 .extend_from_slice(unsafe { std::slice::from_raw_parts(text.cast(), len) });
-            // SAFETY: `text` came from `JS_AtomToCStringLen` and is freed once.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeCString(ctx, text) };
             layout.keys.push((start, layout.names.len(), entry.atom));
         }
@@ -627,7 +601,7 @@ impl Encoder {
             .keys
             .sort_unstable_by(|a, b| names[a.0..a.1].cmp(&names[b.0..b.1]));
         if let Ok(count) = c_int::try_from(count) {
-            // SAFETY: `value` is a live object; the reference answered is the layout's to free.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             layout.shape = unsafe { sys::JS_GetShapeRef(ctx, value, count) };
         }
         Ok(layout)
@@ -647,7 +621,7 @@ impl Encoder {
         Writer::varint(&mut self.out, total);
         let mut kept = 0u64;
         for &(start, end, atom) in &layout.keys {
-            // SAFETY: `value` is a live object and `atom` one of its property names.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let field = unsafe { sys::JS_GetProperty(ctx, value, atom) };
             if field.is_exception() {
                 return Err(Unencodable::Thrown);
@@ -660,7 +634,7 @@ impl Encoder {
             Writer::varint(&mut self.out, name.len() as u64);
             self.out.extend_from_slice(name);
             let written = self.value(realm, field, depth + 1);
-            // SAFETY: `field` is the reference `JS_GetProperty` answered.
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, field) };
             if let Err(error) = written {
                 self.out.truncate(name_at);
@@ -675,8 +649,7 @@ impl Encoder {
     }
 }
 
-/// Rewrites the field count at `at` from `old` to `new`, which an `undefined` field left out
-/// lowered; the varint can only shrink.
+/// docs/spec/runtime/engine.yaml, Encoded
 #[cold]
 #[optimize(size)]
 #[inline(never)]

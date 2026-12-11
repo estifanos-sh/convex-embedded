@@ -1,6 +1,4 @@
-//! `crypto.getRandomValues` and `crypto.randomUUID`, drawn from the run's seeded generator as
-//! `Math.random` is: Convex draws them from its per-run seeded generator, so a query's answer
-//! stays a function of its inputs.
+//! docs/spec/runtime/engine.yaml, Entropy; docs/spec/runtime/globals.yaml, Drawn
 
 use crate::engine::draw;
 use crate::native::{Call, Entry, Fault, context, entry};
@@ -13,10 +11,10 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"leave", 1, leave),
 ];
 
-/// The most bytes one call may draw, Convex's (`op_crypto_get_random_values`).
+/// docs/spec/runtime/engine.yaml, Entropy
 const MOST: usize = 65_536;
 
-/// `bytes(n)`: an `ArrayBuffer` of `n` drawn bytes.
+/// docs/spec/runtime/engine.yaml, Entropy
 fn bytes(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let count = call.number(0)?;
     if !(0.0..=f64::from(u32::MAX)).contains(&count) {
@@ -38,7 +36,7 @@ fn bytes(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.buffer(&out))
 }
 
-/// `uuid()`: a version 4 UUID of drawn bytes, as `crypto.randomUUID()` spells it.
+/// docs/spec/runtime/engine.yaml, Entropy
 #[expect(
     clippy::unnecessary_wraps,
     reason = "a native has the table's signature, which answers a fault"
@@ -65,8 +63,7 @@ fn enter(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let ctx = call.ctx;
     let generator = call.buffer(&seed.to_le_bytes());
     let stores = context::part(ctx, 0);
-    // SAFETY: the context is live; the caller's slot is a new reference the call answers, and the
-    // generator and stores new references freed once the slot holds its own.
+    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
     unsafe {
         let caller = sys::JS_GetContinuationData(ctx);
         context::hold(ctx, stores, generator);
@@ -81,12 +78,12 @@ fn enter(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     reason = "a native has the table's signature, which answers a fault"
 )]
 fn leave(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    // SAFETY: the context is live; the slot takes its own reference to the argument.
+    // SAFETY: docs/spec/runtime/engine.yaml, Continued, Freed
     unsafe { sys::JS_SetContinuationData(call.ctx, call.arg(0)) };
     Ok(JSValue::UNDEFINED)
 }
 
-/// The call's first argument as a generator state.
+/// docs/spec/runtime/engine.yaml, Entropy
 fn state(call: &Call<'_>) -> Result<u32, Fault> {
     let state = call.number(0)?;
     if !(0.0..=f64::from(u32::MAX)).contains(&state) || state.fract() != 0.0 {

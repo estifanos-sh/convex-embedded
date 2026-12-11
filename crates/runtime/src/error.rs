@@ -1,14 +1,13 @@
 use std::fmt;
 
-/// Every failure of the engine itself, each with its lexicon code (docs/spec/errors/codes.yaml). What
-/// an application's handler throws is not one: it settles its run as [`crate::Outcome::Threw`].
+/// docs/spec/runtime/engine.yaml, Failures
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScriptError {
-    /// Bytes that are not a pack this engine reads: another format, or another `runtime` contract.
+    /// docs/spec/runtime/engine.yaml, Failures
     Pack(String),
-    /// The application's modules threw while they loaded, or named a module the pack lacks.
+    /// docs/spec/runtime/engine.yaml, Failures
     Load(String),
-    /// QuickJS could not allocate, or the bytes the port answered are not a value's encoding.
+    /// docs/spec/runtime/engine.yaml, Failures
     Engine(String),
 }
 

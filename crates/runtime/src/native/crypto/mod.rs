@@ -1,12 +1,4 @@
-//! `crypto.subtle`'s arithmetic for the shim's `SubtleCrypto` (`globals/crypto/`): what Convex's
-//! ops compute with aws-lc (`isolate/src/ops/subtle_crypto`), computed with the `RustCrypto` crates.
-//! The shim reads every argument, checks every key and usage, and hands these natives plain
-//! bytes, numbers and strings; a native fails only where Convex's computation fails, with its
-//! `DOMException` and text.
-//!
-//! Cryptographic randomness (key generation, RSA-PSS salts, RSA-OAEP padding, ECDSA nonces) is
-//! the system's, drawn only by an action's run: a query's or a mutation's is refused, as Convex
-//! refuses its `crypto_rng`.
+//! docs/spec/runtime/engine.yaml, Crypto, Entropy
 
 use std::ffi::CStr;
 
@@ -64,7 +56,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"xDerive", 2, edwards::derive),
 ];
 
-/// A hash Web Crypto names.
+/// docs/spec/runtime/engine.yaml, Crypto
 #[derive(Clone, Copy)]
 enum Hash {
     Sha1,
@@ -85,12 +77,11 @@ impl Hash {
     }
 }
 
-/// The text of the error Convex throws for cryptographic randomness outside an action
-/// (`environment/udf/mod.rs` `not_allowed_in_udf`).
+/// docs/spec/runtime/engine.yaml, Entropy
 const RANDOMNESS: &str = "Can't use cryptographic randomness in queries and mutations. Please \
      consider using an action. See https://docs.convex.dev/functions/actions for more details.";
 
-/// Refuses cryptographic randomness unless the run is an action's.
+/// docs/spec/runtime/engine.yaml, Entropy
 fn allowed(call: &mut Call<'_>) -> Result<(), Fault> {
     if call.state().segment.kind == Kind::Action {
         Ok(())
@@ -120,7 +111,7 @@ fn unavailable() -> Fault {
     Fault::Error("the system's entropy is unavailable".to_owned())
 }
 
-/// The system's entropy, which only an action's run draws.
+/// docs/spec/runtime/engine.yaml, Entropy
 struct Entropy {
     system: getrandom04::SysRng,
 }
@@ -139,8 +130,7 @@ impl Entropy {
         rand_core::TryRng::try_fill_bytes(&mut self.system, out).map_err(|_| unavailable())
     }
 
-    /// The generator key generation and padding draw from: the system's, which
-    /// [`Entropy::open`] found working.
+    /// docs/spec/runtime/engine.yaml, Entropy
     fn rng(&self) -> rand_core::UnwrapErr<getrandom04::SysRng> {
         rand_core::UnwrapErr(self.system)
     }
@@ -159,7 +149,7 @@ fn random(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.uint8(&out))
 }
 
-/// Base64url as Convex decodes a JWK member: `URL_SAFE_NO_PAD` forgiving trailing bits.
+/// docs/spec/runtime/engine.yaml, Crypto
 const JWK: base64_13::Config = base64_13::URL_SAFE_NO_PAD.decode_allow_trailing_bits(true);
 
 fn decode(call: &mut Call<'_>) -> Result<JSValue, Fault> {
@@ -179,7 +169,7 @@ fn base64url(bytes: &[u8]) -> String {
     base64_13::encode_config(bytes, base64_13::URL_SAFE_NO_PAD)
 }
 
-/// The bytes of a JWK member's base64url text: `None` for `null` or text that does not decode.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn member(call: &Call<'_>, at: usize) -> Result<Option<Vec<u8>>, Fault> {
     if call.arg(at).tag() == sys::JS_TAG_NULL {
         return Ok(None);
@@ -188,7 +178,7 @@ fn member(call: &Call<'_>, at: usize) -> Result<Option<Vec<u8>>, Fault> {
     Ok(base64_13::decode_config(text.str(), JWK).ok())
 }
 
-/// The bytes at `at`, or `None` for `null`.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn optional<'a>(call: &Call<'a>, at: usize) -> Result<Option<&'a [u8]>, Fault> {
     if call.arg(at).tag() == sys::JS_TAG_NULL {
         Ok(None)
@@ -197,7 +187,7 @@ fn optional<'a>(call: &Call<'a>, at: usize) -> Result<Option<&'a [u8]>, Fault> {
     }
 }
 
-/// A non-negative integer argument, saturated to `usize`.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn size(call: &Call<'_>, at: usize) -> Result<usize, Fault> {
     let value = call.number(at)?;
     #[expect(
@@ -208,7 +198,7 @@ fn size(call: &Call<'_>, at: usize) -> Result<usize, Fault> {
     Ok(value as usize)
 }
 
-/// An object of `fields`, each a `Uint8Array` or `null`.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn record(call: &Call<'_>, fields: &[(&CStr, Option<&[u8]>)]) -> JSValue {
     let object = call.object();
     for (name, bytes) in fields {
@@ -218,7 +208,7 @@ fn record(call: &Call<'_>, fields: &[(&CStr, Option<&[u8]>)]) -> JSValue {
     object
 }
 
-/// An object of string `fields`.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn texts(call: &Call<'_>, fields: &[(&CStr, String)]) -> JSValue {
     let object = call.object();
     for (name, text) in fields {

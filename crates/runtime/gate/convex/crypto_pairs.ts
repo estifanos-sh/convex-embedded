@@ -1,6 +1,4 @@
-// Web Crypto's key pairs in Convex's runtime: RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP, ECDSA and ECDH
-// on P-256, P-384 and P-521, Ed25519 and X25519; their import and export in every format, what a
-// query may compute with them (no fresh randomness), and what an action computes.
+// docs/spec/runtime/engine.yaml, Crypto; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric } from "convex/server";
 
 import { bytes, hex, keys } from "./crypto_keys.ts";

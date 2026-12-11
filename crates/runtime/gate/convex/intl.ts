@@ -1,4 +1,4 @@
-// `Intl`'s locales and collation, answered as Convex's V8 answers them with its ICU data.
+// docs/spec/runtime/intl.yaml, Data; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const I = Intl as unknown as Record<string, any>;

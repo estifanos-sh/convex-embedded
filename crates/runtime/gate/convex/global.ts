@@ -1,9 +1,7 @@
-// The global object's own shape as Convex's runtime leaves it, and its errors' stacks: the
-// `[object Window]` tag, the globals QuickJS defines that V8 lacks, `Error.prepareStackTrace`,
-// `Error.stackTraceLimit`, and the lines a stack prints (`udf-runtime/src/errors.ts`).
+// docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
-/** A stack's lines with each location replaced, so bundle positions never decide a row. */
+// docs/spec/runtime/engine.yaml, Gate
 const shape = (stack: string | undefined): string[] =>
   (stack ?? "")
     .split("\n")

@@ -1,5 +1,4 @@
-//! QuickJS's allocator hooks over the region its runtime's opaque names
-//! (docs/spec/storage/arenas.md, Regions).
+//! docs/spec/storage/arenas.md, Regions
 
 use std::alloc::Layout;
 use std::ffi::c_void;
@@ -11,7 +10,7 @@ pub(crate) unsafe extern "C" fn malloc(opaque: *mut c_void, size: usize) -> *mut
     let Ok(layout) = Layout::from_size_align(size.max(1), 16) else {
         return ptr::null_mut();
     };
-    // SAFETY: the runtime's opaque is the engine's region, which outlives the runtime.
+    // SAFETY: docs/spec/storage/arenas.md, Regions
     let region = unsafe { &*opaque.cast::<Region>() };
     region.alloc(layout).cast()
 }
@@ -24,7 +23,7 @@ pub(crate) unsafe extern "C" fn calloc(
     let Some(total) = count.checked_mul(size) else {
         return ptr::null_mut();
     };
-    // SAFETY: `malloc` answers `total` writable bytes or null.
+    // SAFETY: docs/spec/storage/arenas.md, Regions
     unsafe {
         let block = malloc(opaque, total);
         if !block.is_null() {
@@ -36,7 +35,7 @@ pub(crate) unsafe extern "C" fn calloc(
 
 pub(crate) unsafe extern "C" fn free(_opaque: *mut c_void, block: *mut c_void) {
     if !block.is_null() {
-        // SAFETY: QuickJS frees only blocks the region lent it, once.
+        // SAFETY: docs/spec/storage/arenas.md, Regions
         unsafe { Region::free(block.cast()) };
     }
 }
@@ -47,19 +46,19 @@ pub(crate) unsafe extern "C" fn realloc(
     size: usize,
 ) -> *mut c_void {
     if block.is_null() {
-        // SAFETY: a null block is a fresh allocation.
+        // SAFETY: docs/spec/storage/arenas.md, Regions
         return unsafe { malloc(opaque, size) };
     }
     if size == 0 {
-        // SAFETY: as in `free`.
+        // SAFETY: docs/spec/storage/arenas.md, Regions
         unsafe { free(opaque, block) };
         return ptr::null_mut();
     }
-    // SAFETY: `block` was lent by the region and is live.
+    // SAFETY: docs/spec/storage/arenas.md, Regions
     if unsafe { Region::fits(block.cast(), size, 16) } {
         return block;
     }
-    // SAFETY: as above; the new block holds `size` bytes and the old one is freed once copied.
+    // SAFETY: docs/spec/storage/arenas.md, Regions
     unsafe {
         let held = Region::usable(block.cast());
         let moved = malloc(opaque, size);
@@ -75,6 +74,6 @@ pub(crate) unsafe extern "C" fn usable(block: *const c_void) -> usize {
     if block.is_null() {
         return 0;
     }
-    // SAFETY: QuickJS asks only of blocks the region lent it.
+    // SAFETY: docs/spec/storage/arenas.md, Regions
     unsafe { Region::usable(block.cast()) }
 }

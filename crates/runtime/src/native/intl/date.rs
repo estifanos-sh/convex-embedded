@@ -1,4 +1,4 @@
-//! `Intl.DateTimeFormat`.
+//! docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 
 use icu::Strings;
 
@@ -6,8 +6,7 @@ use super::{array, fault, first, index};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-/// `timeZone(name)`: the time zone's id as `resolvedOptions` answers it, or `""` for one V8
-/// refuses.
+/// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn zone(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let name = call.text(0)?;
     let answer = call
@@ -20,7 +19,7 @@ pub(super) fn zone(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(first(call, &answer))
 }
 
-/// `timeSeparator(tag)`: the separator a locale's duration clock fields are joined with.
+/// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn time_separator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
     let answer = call
@@ -33,7 +32,7 @@ pub(super) fn time_separator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(first(call, &answer))
 }
 
-/// `cycle(tag)`: the hour cycle of a locale's times.
+/// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn cycle(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
     let answer = call
@@ -46,10 +45,7 @@ pub(super) fn cycle(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(first(call, &answer))
 }
 
-/// `dateFormat(tag, spec)`: the index of a formatter for the locale `tag` and the options of
-/// `spec` (`skeleton`, or `date` and `time` styles; `cycle`, `zone`; `plain=1` to match a
-/// skeleton as `DateFormat::createInstanceForSkeleton` does), then its pattern, calendar and
-/// numbering system, and the skeleton of its pattern.
+/// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn date_format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = call.text(0)?;
     let spec = call.text(1)?;
@@ -68,7 +64,7 @@ pub(super) fn date_format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     ))
 }
 
-/// `formatDate(formatter, ms)`: the parts of the instant, flat as `[type, value, …]`.
+/// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
     let ms = call.number(1)?;
@@ -82,7 +78,7 @@ pub(super) fn format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(array(call, &[], answer.strings()))
 }
 
-/// `formatDateRange(formatter, x, y)`: the parts of the range, flat as `[type, value, source, …]`.
+/// docs/spec/runtime/icu.yaml, Dated; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn range(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
     let x = call.number(1)?;

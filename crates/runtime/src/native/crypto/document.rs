@@ -1,5 +1,4 @@
-//! The key documents the natives write, encoded as OpenSSL encodes them: the key documents
-//! Convex's exports answer are byte for byte these.
+//! docs/spec/runtime/engine.yaml, Crypto
 
 use der::asn1::{AnyRef, BitStringRef, ObjectIdentifier, OctetStringRef};
 use der::{Encode, Tag};
@@ -9,7 +8,7 @@ use spki::{AlgorithmIdentifierRef, SubjectPublicKeyInfo};
 use super::failed;
 use crate::native::Fault;
 
-/// How a document's `AlgorithmIdentifier` carries its parameters.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) enum Parameters<'a> {
     None,
     Null,
@@ -36,7 +35,7 @@ fn algorithm<'a>(
     })
 }
 
-/// A `PrivateKeyInfo` holding `key` as its private key's octets.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn private(
     arcs: &[u8],
     parameters: &Parameters<'_>,
@@ -50,7 +49,7 @@ pub(super) fn private(
     .map_err(refused)
 }
 
-/// A `SubjectPublicKeyInfo` holding `key` as its bits.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn public(
     arcs: &[u8],
     parameters: &Parameters<'_>,
@@ -64,7 +63,7 @@ pub(super) fn public(
     .map_err(refused)
 }
 
-/// The DER of `OCTET STRING key`.
+/// docs/spec/runtime/engine.yaml, Crypto
 pub(super) fn octets(key: &[u8]) -> Result<Vec<u8>, Fault> {
     OctetStringRef::new(key)
         .and_then(|key| key.to_der())

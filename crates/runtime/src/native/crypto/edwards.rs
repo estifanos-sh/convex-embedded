@@ -1,5 +1,4 @@
-//! Ed25519 and X25519. A private key crosses to the shim as its 32 secret bytes, a public key as
-//! its 32 bytes.
+//! docs/spec/runtime/engine.yaml, Crypto
 
 use der::Decode;
 use der::asn1::OctetStringRef;
@@ -25,7 +24,7 @@ impl Curve {
         }
     }
 
-    /// `id-Ed25519` (1.3.101.112) and `id-X25519` (1.3.101.110)'s arcs.
+    /// docs/spec/runtime/engine.yaml, Crypto
     fn arcs(self) -> &'static [u8] {
         match self {
             Self::Ed25519 => &[0x2b, 0x65, 0x70],
@@ -55,8 +54,7 @@ fn exact(bytes: &[u8]) -> Option<[u8; 32]> {
     <[u8; 32]>::try_from(bytes).ok()
 }
 
-/// The secret bytes of a `PrivateKeyInfo` (version 1, or version 2 whose public key agrees), with
-/// Convex's words for each refusal: aws-lc's one for Ed25519, `x25519.rs`'s for X25519.
+/// docs/spec/runtime/engine.yaml, Crypto
 fn secret(curve: Curve, document: &[u8]) -> Result<[u8; 32], Fault> {
     let refused = |message: &str| match curve {
         Curve::Ed25519 => failed("DataError", "Invalid Ed25519 private key"),

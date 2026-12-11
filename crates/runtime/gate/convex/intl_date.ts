@@ -1,5 +1,4 @@
-// `Intl.DateTimeFormat` and the `Date` methods that format through it, as Convex's V8 answers
-// them with its ICU data and `TZ=UTC`.
+// docs/spec/runtime/intl.yaml, Data; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const LOCALES = [
@@ -30,11 +29,11 @@ const MORE = [
   "es-ES",
 ];
 
-/** 2024-03-09T14:05:09.123Z, a Saturday. */
+// docs/spec/runtime/engine.yaml, Gate
 const T = Date.UTC(2024, 2, 9, 14, 5, 9, 123);
-/** 2023-12-31T23:59:59.999Z, the last moment of a year. */
+// docs/spec/runtime/engine.yaml, Gate
 const EDGE = Date.UTC(2023, 11, 31, 23, 59, 59, 999);
-/** 2024-07-01T00:00:00.000Z, at midnight in summer. */
+// docs/spec/runtime/engine.yaml, Gate
 const SUMMER = Date.UTC(2024, 6, 1, 0, 0, 0, 0);
 
 const format = (

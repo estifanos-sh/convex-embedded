@@ -1,6 +1,4 @@
-//! The records the shim hands the `Temporal` natives: its options, read as V8 reads them, and its
-//! property bags' fields, already converted (`PrepareCalendarFields` in V8), regulated here as
-//! V8's `DateRecord::Regulate` and `TimeRecord::Regulate` do.
+//! docs/spec/runtime/globals.yaml, Temporal
 
 use std::str::FromStr;
 
@@ -19,7 +17,7 @@ use super::{fault, provider};
 use crate::native::Fault;
 use crate::sys::JSContext;
 
-/// A record's fields.
+/// docs/spec/runtime/globals.yaml, Temporal
 pub(crate) struct Record<'a>(pub(crate) Option<&'a Object>);
 
 impl<'a> Record<'a> {
@@ -49,7 +47,7 @@ impl<'a> Record<'a> {
         }
     }
 
-    /// The `calendar` field, an identifier the shim resolved; ISO 8601 without one.
+    /// docs/spec/runtime/globals.yaml, Temporal
     pub(crate) fn calendar(&self) -> Result<Calendar, Fault> {
         match self.text("calendar") {
             Some(id) => calendar_of(id).ok_or_else(|| range("Invalid calendar string")),
@@ -123,8 +121,7 @@ impl<'a> Record<'a> {
         Ok(options)
     }
 
-    /// `toString`'s rounding: `fractionalSecondDigits` (a digit count, or absent for auto),
-    /// `smallestUnit` and `roundingMode`.
+    /// docs/spec/runtime/globals.yaml, Temporal
     pub(crate) fn to_string_options(&self) -> ToStringRoundingOptions {
         let precision = match self.number("fractionalSecondDigits") {
             #[expect(
@@ -154,8 +151,7 @@ impl<'a> Record<'a> {
         self.parsed("timeZoneName").unwrap_or_default()
     }
 
-    /// The date fields, regulated by `overflow` as V8's `DateRecord::Regulate` does: clamped
-    /// into their types' ranges when constraining, refused out of them when rejecting.
+    /// docs/spec/runtime/globals.yaml, Temporal
     pub(crate) fn date(&self, overflow: Overflow) -> Result<CalendarFields, Fault> {
         let constrain = overflow == Overflow::Constrain;
         let month_code = self
@@ -195,7 +191,7 @@ impl<'a> Record<'a> {
         })
     }
 
-    /// The time fields, regulated as V8's `TimeRecord::Regulate` does.
+    /// docs/spec/runtime/globals.yaml, Temporal
     pub(crate) fn time(&self, overflow: Overflow) -> Result<PartialTime, Fault> {
         let fields = [
             self.number("hour"),
@@ -238,8 +234,7 @@ impl<'a> Record<'a> {
     }
 }
 
-/// The calendar an identifier names, as V8's `CanonicalizeCalendar` and `temporal_capi` resolve
-/// it (`islamic-rgsa` and `islamic` are ICU4C's but not Temporal's).
+/// docs/spec/runtime/globals.yaml, Temporal
 pub(crate) fn calendar_of(id: &str) -> Option<Calendar> {
     Calendar::try_from_utf8(id.as_bytes())
         .ok()
@@ -258,7 +253,7 @@ fn clamp(value: f64, min: f64, max: f64) -> u16 {
     out
 }
 
-/// An `i32` field: clamped into range when constraining, refused out of it when rejecting.
+/// docs/spec/runtime/globals.yaml, Temporal
 fn int32(value: f64, constrain: bool) -> Result<i32, Fault> {
     let (min, max) = (f64::from(i32::MIN), f64::from(i32::MAX));
     if !constrain && !(min..=max).contains(&value) {
@@ -272,8 +267,7 @@ fn int32(value: f64, constrain: bool) -> Result<i32, Fault> {
     Ok(out)
 }
 
-/// A month or day: clamped into an `i8`'s range when constraining (as V8 does), refused outside
-/// a `u8`'s when rejecting.
+/// docs/spec/runtime/globals.yaml, Temporal
 fn small(value: f64, constrain: bool) -> Result<u8, Fault> {
     let (min, max) = if constrain {
         (0.0, 127.0)
@@ -292,7 +286,7 @@ fn small(value: f64, constrain: bool) -> Result<u8, Fault> {
     Ok(out)
 }
 
-/// A `RangeError` V8 words itself, "Temporal error: <text>".
+/// docs/spec/runtime/globals.yaml, Temporal
 #[cold]
 #[optimize(size)]
 #[inline(never)]

@@ -1,4 +1,4 @@
-// `Temporal`, answered as Convex's V8 answers it (`temporal_rs` behind V8's object model).
+// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const T = (globalThis as unknown as { Temporal: Record<string, any> }).Temporal;

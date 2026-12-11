@@ -1,0 +1,331 @@
+# Engine: QuickJS-ng as the device's JavaScript engine (`crates/runtime`), its pack compiler, the
+# handler port the core drives it through, and the natives the shim's globals compute with.
+
+Patched:
+  rule: >-
+    The engine is the QuickJS-ng 0.17.0 amalgamation `tools/sources.ts` fetches and patches, in
+    order: `convex-embedded.patch` (V8's error texts and callee names, UTC, code generation and
+    dynamic import refused, the interrupt counter, continuation data, the await path, resolving
+    functions' shape, the shape handles values are built and encoded through, each size class
+    keeping its last emptied arena, an embedder's lazy property, and a pack's modules written
+    against one atom table and read in place, each body at its first call), Bellard's
+    `set_loc_check` and `slice`/`splice` ports, `specialise.patch` (the pack compiler's
+    temporal-dead-zone elision and superinstructions, Math's number functions called in place, a
+    cached global read), `prototype-marks.patch` (`Object.prototype` and `Array.prototype` marked
+    prototypes, so an index added to either leaves the array fast paths), `json.patch`
+    (`JSON.stringify` writing into its output, `JSON.parse` building an object from its
+    predecessor's shape, Schubfach's shortest digits), `interpreter.patch` (cold opcodes, throws and
+    collector phases out of line) and `lazy-atoms.patch` (a pack's atom interned when first
+    named). The C is compiled at the profile's level but never for size
+    (docs/engineering/size.yaml, Interpreter), and without the `compile` feature without its
+    parser, so a shipped engine only reads the bytecode the pack compiler wrote.
+  from: [runtime/handlers.Engine, runtime/modules.Bodies]
+  source:
+    - name: QuickJS-ng 0.17.0
+      what: the engine's amalgamation
+      url: https://github.com/quickjs-ng/quickjs/releases/tag/v0.17.0
+
+Declared:
+  rule: >-
+    The engine declares by hand the part of `quickjs.h` it calls: `JSValue` is the 16-byte struct
+    of a payload and a 64-bit tag on every target, the build turning NaN-boxing off, and each of the
+    header's `static inline` helpers is a method of it. A payload is read only as the member its tag
+    says QuickJS wrote (`int32` for an integer, a boolean or a short bigint, `float64` for a float,
+    `ptr` for a reference-counted kind), and a number is made as QuickJS normalizes one: an
+    integral value within 32 bits that is not -0 as an integer, any other as a float. A class the
+    engine registers sets a name and a finalizer alone, and `JSMemoryUsage` is declared field for
+    field for the bench's memory floor.
+  from: [Patched]
+
+Compiled:
+  rule: >-
+    The pack compiler compiles each module once, keeping its file name and line table, so
+    `import()` resolves against the calling function's file and a stack names its lines; an
+    application module keeps its source text, so `Function.prototype.toString` answers it as V8
+    does, and a shim module (`shim/…`) keeps none, so a global the shim defines prints
+    `[native code]` as V8's own do. Every module is written against one atom table, the shim's atoms
+    first so its section is the same in every pack, stored as the `app` section's `atoms` item
+    (runtime/modules.yaml, Bodies).
+  from: [runtime/modules.Bodies, principles.Convex]
+
+Registered:
+  rule: >-
+    The compiler opens an engine over the sections it holds in memory and the ICU data file, at a
+    fixed clock and seed, evaluates the modules once and records what `__script.describe` answers
+    (each function's path, kind, visibility, placement and validators) as the `app` section's
+    `functions`, which a device reads instead of asking its engine, as Convex records a module's
+    functions at push. A validator is read as a deployment reads it, by `serde_json` at its default
+    nesting bound and no other (`parse_args_validator`), so a pack holds every validator Convex
+    deploys and refuses, in its words, every one it refuses.
+  from: [Compiled, principles.Convex, runtime/handlers.Touched]
+  source:
+    - name: convex-backend analyze.rs
+      what: how a deployment reads a registration's validators
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/analyze.rs
+
+Written:
+  rule: >-
+    The `pack` binary writes an installed pack into its output directory: the `app` section (the
+    modules, the encoded store schema as `schema`, the registered `functions`), the `shim` section,
+    each `<digest>.sec`, and the manifest naming them with the `icu` section, the module graph's
+    and schema's hashes. The ICU section is never written there: every host takes it from the
+    package. A section already placed whose bytes hash to its digest is kept, each file is written
+    to a sibling renamed over it, the manifest last, so a reader sees the old pack or the new one
+    whole, and every other file is deleted after. A signing key is the 32-byte Ed25519 seed read
+    from a named file, never an argument, so the secret is in no process list.
+  from: [Registered, runtime/pack/place.Placed, runtime/pack/signature.Signed]
+
+Sections:
+  rule: >-
+    An application's modules are the pack's `app` section, `app/<module>` each module's bytecode
+    beside `app/entry` (the entry module's name), `app/functions` and `app/atoms`; the shim's are
+    the `shim` section, the module `shim/<item>` its entry `shim/<item>`. The engine a manifest
+    names is this crate's `runtime` contract, from which the bytecode's format and the port's
+    surface derive (runtime/pack/manifest.yaml, Engine); an engine opens a pack only with Convex's
+    ICU data and an entry module, and makes nothing to verify it.
+  from: [runtime/pack/manifest.Engine, runtime/pack/manifest.Absent]
+
+Warm:
+  rule: >-
+    An engine is one QuickJS runtime and one context, warm for its life: the open evaluates the
+    pack's entry module at the open clock and seed, which defines `__script` (its `run`, called with
+    a function's name and arguments; `describe`; `invalid`; and `commitTs`, the object a pending
+    commit timestamp is built as), takes those members and deletes `__script` from the global
+    object, so no application module reaches it. A module is read from the pack at its first import
+    or call, by name, and is that same module after; `Intl` reads the same pack's `icu` section an
+    item at its first use. A function's name is interned once for the engine's life.
+  from: [runtime/handlers.Owned, runtime/modules.Lazy, runtime/intl.Untouched]
+
+Port:
+  rule: >-
+    The core drives the engine through the handler port: `run` starts a handler under a run id,
+    and while it runs the shim calls `__port.read`, `write`, `sync` and `effect`, each with an
+    operation's number the core and the shim agree on and its argument's value encoding. A read
+    answers at once from the run's version, a write stages, `sync` answers the value itself as
+    Convex's synchronous syscalls do, and an effect is a promise the core settles later through
+    `complete`, with its answer or an `Error` carrying the refusal's message, `name`, lexicon
+    `code`, `refusal` and a `ConvexError`'s `data`; `finish` takes each run's outcome. An answered
+    row is set on its value as `row`, as the store read it, never encoded again. The port is
+    reachable only while one of the engine's calls is on the stack and only by a run within its
+    budget.
+  from: [runtime/handlers.Owned, runtime/calls.Exchange]
+
+Batched:
+  rule: >-
+    A read's or a write's promise settles only once every job queued before it has run, the
+    deferred answers settled in the order the run asked for them, as Convex settles a run's async
+    syscalls in one batch after the microtasks queued before them drain.
+  from: [Port, principles.Convex]
+
+Clock:
+  rule: >-
+    A run reads only the clock and seed the core hands it; the engine reads no clock of its own.
+    `Date.now()`, `Date()` and an argument-less `new Date()` read the run's wall clock, and `Date`
+    constructs QuickJS's own whatever `new.target` is (runtime/globals.yaml, Drawn);
+    `performance.now()` stays at a query's start and advances a mutation's and an action's by the
+    interrupt polls it has spent, at the budget's rate (Polled), as Convex's advance with the time
+    its JavaScript runs; `performance.timeOrigin` is the wall clock when the pack loaded. `Math.random`
+    and `Date` are assigned enumerable, as Convex's `setup.ts` leaves them.
+  from: [runtime/globals.Drawn, principles.Deterministic, principles.Convex]
+
+Entropy:
+  rule: >-
+    `crypto.getRandomValues` and `crypto.randomUUID` draw from the run's seeded generator as
+    `Math.random` does, at most 65,536 bytes a call as Convex's `op_crypto_get_random_values`, so a
+    query's answer stays a function of its inputs. Cryptographic randomness (key generation,
+    RSA-PSS salts, RSA-OAEP padding, ECDSA nonces) is the system's, drawn only by an action's run; a
+    query's or a mutation's is refused with Convex's `not_allowed_in_udf` text.
+  from: [runtime/globals.Drawn, mutations/nested.Random, principles.Convex]
+
+Polled:
+  rule: >-
+    A bounded run's work is counted in QuickJS's interrupt polls (one each function call, backward
+    jump, builtin loop iteration and block of regular-expression steps), its handler called once
+    per 10,000; past 10^9 polls, one second of V8's work, the handler interrupts it and every poll
+    after, so every job still queued is interrupted at its first poll. The rate was taken once over
+    six handler-shaped workloads timed by a mutation's `performance.now()` in Convex's V8 (Apple
+    M5) and counted in QuickJS-ng, which ranged from 15.6 million polls a V8 second (JSON) to 939
+    million (recursive calls): the highest, rounded up, so no handler Convex finishes is refused
+    and a runaway ends after at most that much work.
+  from: [runtime/limits/transactions.Execution, runtime/limits/local.Unbound, principles.Events]
+
+Ended:
+  rule: >-
+    A run ends past every catch when its budget is spent, with Convex's text `Function execution
+    timed out (maximum duration: 1s)`, when the shim raises Convex's uncatchable developer error
+    (`fail(message)`, its text the failure's whole message), or when the device itself fails under
+    its lexicon code; an earlier ending is never replaced by a later one, and the run reaches the
+    port no more.
+  from: [Polled, runtime/limits/transactions.Execution, principles.Typed]
+
+Settled:
+  rule: >-
+    `run` runs a handler until it settles or awaits an effect, draining every job it queued; a run
+    that settles is handed to `finish`, and one awaiting is held until a `complete` settles it. A
+    held run's promise files itself ready by a reaction when it settles, so a settle examines only
+    the runs that changed and the run just driven, each run's awaited effects kept by run, never
+    scanned; a held run whose promise awaits no effect fails `Returned promise will never resolve`,
+    Convex's text. A run starts with no continuation data, as each Convex function starts with an
+    empty async context. The scale gate counts the effect entries a lookup examines and the held
+    runs a settle examines.
+  from: [Port, principles.Cost, principles.Events]
+
+Unhandled:
+  rule: >-
+    A promise rejected with no handler is kept, with the run whose JavaScript rejected it, until a
+    handler is added; the first such reason a run still holds when it settles fails that run, its
+    others are dropped, and another run's stay with it. One rejected by a module's top level fails
+    that module's import (runtime/modules.yaml, Failed). A promise the engine reads itself (a run's
+    own, a module's evaluation) is marked handled first, so it is never taken for one.
+  from: [Settled, runtime/modules.Failed, principles.Convex]
+
+Returned:
+  rule: >-
+    What a handler returns is encoded as it settles: a getter the encode reads (a collaborative
+    field built on first read) runs then, and what it throws is the run's failure, as Convex's
+    serialization of the result throws it; `undefined` alone is written as `null`, as Convex answers
+    a handler that returns nothing; a value that is no Convex value fails with the shim's
+    `__script.invalid` text, Convex's `convexToJson` wording, else the encoder's own. A thrown value
+    reaches the core as its `name`, `message` and `stack` strings, its `data` when it is a
+    `ConvexError`, and the `code` and `refusal` of a port refusal it let through; a thrown object
+    that is no `Error` prints as V8 prints it, `#<Name>` of its constructor.
+  from: [Encoded, principles.Convex]
+
+Intrinsics:
+  rule: >-
+    A context holds every intrinsic `JS_NewContext` adds but `performance`, the native `WeakRef`
+    and `FinalizationRegistry` (the shim installs Convex's, which never let go of their targets) and
+    eval (runtime/globals.yaml, Eval), and adds `DOMException`.
+  from: [runtime/globals.Eval, principles.Convex]
+
+Continued:
+  rule: >-
+    `AsyncLocalStorage` reads and writes the context's continuation slot, which a promise job
+    captures when it is made and runs under, as V8's continuation-preserved embedder data Convex's
+    `04_async_hooks.ts` builds on; the slot is `undefined` or `[stores, generator]`, so a nested
+    call's generator follows its continuations (mutations/nested.yaml, Random).
+  from: [mutations/nested.Random, principles.Convex]
+
+Entered:
+  rule: >-
+    An engine is reached through `&mut` alone and may move between threads: QuickJS keeps no
+    thread-local state, and each entry records the stack it runs on (`JS_UpdateStackTop`). Its
+    state is the context's opaque pointer from before any JavaScript runs until it drops, and a host
+    function runs only while the engine's call is on the stack, reaching the state and the port
+    bound for that call through it alone; the port's binding is cleared when the call returns.
+  from: [principles.Explicit]
+
+Freed:
+  rule: >-
+    Every value an engine call holds is a reference it owns, freed once, or handed to a call that
+    takes it whether it succeeds or not (a define, `JS_NewArrayFrom`, `JS_NewObjectFromShapeRef`,
+    `JS_EvalFunction`); a string QuickJS lends is freed once read. Bytes QuickJS lends (an
+    `ArrayBuffer`'s, a typed array's, a C string's) are read only while no JavaScript runs. A
+    module's bytes are the pack's lease, read once however often the module is read and kept until
+    after the runtime, their last reader, is freed; the state's values are freed before the context
+    and the runtime that made them, and the state and pack reclaimed last
+    (storage/arenas.md, Regions).
+  from: [Entered, runtime/modules.Bodies, storage/arenas.Regions]
+
+Built:
+  rule: >-
+    A value's encoding becomes a JavaScript value with no `value::Value` between them: an array is
+    made whole from the values built for it, and an object takes the shape the last object of the
+    same field names at its depth took, so none of its fields is looked up or added; otherwise each
+    field is defined on it, as `JSON.parse` does, a define adding an own property where a set would
+    reach `Object.prototype`'s `__proto__` setter, and its shape becomes its depth's template. A
+    refusal frees everything built so far.
+  from: [runtime/value.Encoded, principles.Cost]
+
+Encoded:
+  rule: >-
+    A JavaScript value is written as the value encoding straight into one kept buffer: an object's
+    own enumerable string-keyed fields, `undefined` ones left out, in ascending UTF-8 order of their
+    names, the layout read once a shape when that shape holds only data properties. A function, a
+    symbol, `undefined` in an array, a class instance or a `BigInt` past 64 bits is refused as a
+    kind Convex does not store, a value nested deeper than Convex admits as too deep, and a getter
+    or proxy that throws as thrown. An encode a getter runs may call the port, which encodes into a
+    buffer of its own.
+  from: [runtime/value.Encoded, runtime/limits/documents.Document]
+
+Natives:
+  rule: >-
+    What Convex's runtime computes natively for its globals (text encodings, Web Crypto, `Intl`,
+    `Temporal`, URL parsing, the run's kind, the clock, chunks) the engine computes in Rust as
+    `__native.<module>.<name>`, which the shim takes and deletes from the global object before an
+    application module runs. The shim reads and checks every argument and hands a native plain,
+    resolved values; a native reads them through its call's decoders (a string as UTF-8, a lone
+    surrogate U+FFFD; an options object as a Convex value) and answers a value it made, or fails
+    only where Convex's computation fails, with the error Convex throws for that input: a
+    `DOMException` of its name, an exception QuickJS holds, or the run's ending (Ended). A native's
+    place is its function's magic, its module's index in the high byte and its own in the low.
+  from: [runtime/handlers.Engine, principles.Convex]
+
+Held:
+  rule: >-
+    A Rust value a shim object keeps across calls (a streaming `TextDecoder`'s decoder, a `Temporal`
+    object's `temporal_rs` value) is owned by an engine object of a class registered once for the
+    engine, as V8 keeps one in a `Managed` slot, and dropped by its finalizer when the object is
+    collected.
+  from: [Natives, Freed]
+
+Texts:
+  rule: >-
+    Text natives compute as Convex's `ops/text.rs`: UTF-8 out of a string whose lone surrogates
+    became U+FFFD, every WHATWG encoding in through `encoding_rs` with a fatal decode's `TypeError`
+    texts, and base64 through the release Convex decodes with, `atob` forgiving as
+    `op_atob` forgives (infra's forgiving-base64).
+  from: [Natives, principles.Convex]
+
+Urls:
+  rule: >-
+    `URL`, `URLSearchParams` and content types parse with the `url` and `mime` crates Convex's ops
+    use, a URL's parts being the URL Standard's getters and setters (`url::quirks`), which leave a
+    URL as it was for a value they refuse; a `multipart/form-data` body is parsed by `multer`, held
+    to Convex's 20 MiB `MULTIPART_BODY_LIMIT`, with `map_multer_error`'s texts, wholly in memory so
+    no async runtime is needed; pairs that are not an array fail with `serde_v8`'s text.
+  from: [Natives, principles.Convex]
+
+Crypto:
+  rule: >-
+    `crypto.subtle`'s arithmetic is what Convex's ops compute with aws-lc, computed with the
+    RustCrypto crates. Keys cross to the shim as plain bytes (an EC private key its scalar of the
+    curve's size and uncompressed point, a public one the point; Ed25519 and X25519 their 32 bytes;
+    RSA's private key its PKCS #1 `RSAPrivateKey`, a public one its modulus and exponent, taken
+    unchecked as OpenSSL takes them), the key documents written byte for byte as OpenSSL writes
+    them, a JWK member read as base64url forgiving trailing bits, and each refusal worded as aws-lc
+    or Convex words it (an even RSA exponent refused, as OpenSSL refuses it).
+  from: [Natives, Entropy, principles.Convex]
+
+Chunks:
+  rule: >-
+    A shim module the shim does not import is a chunk, evaluated when its first value is read: a
+    global it defines is a writable, configurable, non-enumerable data property QuickJS computes on
+    its first read, as it computes its own builtins, so no application tells the difference, and
+    opening an engine costs no chunk (Convex's runtime imports `web-streams-polyfill` and
+    `object-inspect` at startup). A chunk awaits nothing, and its namespace is kept for the
+    engine's life.
+  from: [Natives, principles.Cost, runtime/modules.Lazy]
+
+Failures:
+  rule: >-
+    A failure of the engine itself carries its lexicon code: bytes that are not a pack it reads, or
+    application modules that threw while they loaded or named a module the pack lacks,
+    `EMBEDDED_DEFINITION`; an allocation QuickJS could not make or port bytes that are not a value's
+    encoding, `EMBEDDED_INVARIANT`. What a handler throws is none of these: it settles its run.
+  from: [errors/codes.Definition, errors/codes.Invariant, principles.Typed]
+
+Gate:
+  rule: >-
+    The compatibility gate's application (`crates/runtime/gate/convex`) is plain Convex functions,
+    each row answering its value or failure as JSON, which Convex's runtime on a local backend and
+    the device must give alike (`packages/embedded/bench/compat/gate.ts`): the globals Convex's
+    `udf-runtime` defines, their shapes and errors, `ctx.db`, timers, job order, determinism and
+    the language. A row answers only what its inputs determine: each database row starts from an
+    empty table and answers no id or creation time, its keys are fixed bytes neither runtime under
+    test generated, and what no device can match is removed before the answers compare (minified
+    identifiers, V8's and QuickJS's own wording of a class called without `new` or a value with no
+    iterator, stack locations, volatile network headers). A row calls what Convex's types refuse
+    where it probes the error Convex throws, and a module the gate also imports in Node makes a
+    runtime-only global at its first use.
+  from: [principles.Convex, principles.Typed]

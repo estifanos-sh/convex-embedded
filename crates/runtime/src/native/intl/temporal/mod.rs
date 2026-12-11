@@ -1,9 +1,4 @@
-//! `Temporal` for the shim (`globals/temporal.ts`), computed with `temporal_rs` 0.2.6, the release
-//! Convex's V8 links through `temporal_capi`, over ICU4C's `zoneinfo64` time zone data as V8
-//! reads it. The shim implements V8's object model and argument reading
-//! (`src/objects/js-temporal-objects.cc`); each native computes what V8 asks `temporal_capi`
-//! for, and a `temporal_rs` error reaches the application as V8 words it,
-//! `"Temporal error: <message>"`.
+//! docs/spec/runtime/globals.yaml, Temporal
 
 mod held;
 mod ops;
@@ -31,15 +26,13 @@ use crate::sys::{JSClassID, JSContext, JSValue};
 
 pub(crate) use self::ops::{call, iso};
 
-/// What the `Temporal` natives keep for the engine's life: the class of the objects that own a
-/// `temporal_rs` value.
+/// docs/spec/runtime/engine.yaml, Held
 #[derive(Default)]
 pub(crate) struct State {
     pub(super) class: JSClassID,
 }
 
-/// The time zone provider, which reads `zoneinfo64.res` through the pack at the first call that
-/// needs it.
+/// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/intl.yaml, Untouched
 pub(crate) fn provider<'a>(ctx: *mut JSContext) -> Result<&'a Provider, Fault> {
     state(ctx)
         .natives
@@ -49,7 +42,7 @@ pub(crate) fn provider<'a>(ctx: *mut JSContext) -> Result<&'a Provider, Fault> {
         .map_err(super::fault)
 }
 
-/// A `temporal_rs` error as V8's `ExtractRustResult` throws it.
+/// docs/spec/runtime/globals.yaml, Temporal
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -69,8 +62,7 @@ fn ns(text: &str) -> Result<i128, Fault> {
         .map_err(|_| range("Nanoseconds out of range."))
 }
 
-/// `temporalMake(kind, record)`: a value built from fields the shim converted: a constructor's
-/// arguments, or a property bag's fields with its options.
+/// docs/spec/runtime/globals.yaml, Temporal
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per kind of value a record builds"
@@ -344,9 +336,7 @@ fn short(value: f64) -> u16 {
     value as u16
 }
 
-/// `temporalParse(kind, text, options)`: `text` parsed as the kind. A date kind or
-/// `ZonedDateTime` with `null` options only parses (V8 reads its options between parsing and
-/// building), answering `undefined`; `TimeZone`, `Offset` and `Calendar` answer the identifier.
+/// docs/spec/runtime/globals.yaml, Temporal
 pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let kind = call.text(0)?;
     let source = call.text(1)?;
@@ -450,7 +440,7 @@ pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     wrap(call, held)
 }
 
-/// `temporalGet(value, field)`: one of the value's fields as V8's getters answer it.
+/// docs/spec/runtime/globals.yaml, Temporal
 pub(crate) fn get(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let field = call.text(1)?;
     let value = held(call, 0)?;

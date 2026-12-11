@@ -1,6 +1,4 @@
-// `URL` and `URLSearchParams` as Convex's runtime defines them (`udf-runtime/src/00_url.ts`,
-// parsed by the `url` crate): parsing, setters, the two classes' interplay, coercion, shape and
-// errors.
+// docs/spec/runtime/engine.yaml, Urls; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const parts = (url: URL) => ({

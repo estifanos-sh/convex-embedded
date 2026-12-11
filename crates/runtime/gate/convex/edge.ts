@@ -1,5 +1,4 @@
-// Timers a query or mutation refuses, and what ends the function (several unhandled rejections
-// are left out: Convex reports whichever its hash map yields first).
+// docs/spec/runtime/handlers.yaml, Action; docs/spec/runtime/engine.yaml, Gate
 import { queryGeneric } from "convex/server";
 
 import { answer } from "./lib.ts";

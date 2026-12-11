@@ -1,6 +1,4 @@
-// Errors as Convex's V8 shapes them: names, messages, stacks, and the TypeError texts V8 prints
-// for a property of null or undefined and a call of a non-function (its CallPrinter's rendering
-// of the callee). Each callee is a parameter's, so no bundler folds it into another shape.
+// docs/spec/runtime/engine.yaml, Returned; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 type Loose = Record<string, any>;
@@ -34,7 +32,7 @@ export const callOfNonFunction = query(() =>
     (o: Loose = { a: { b: {} } }) => o.a.b.c(),
     (o: Loose = { 0: 1 }) => o[0](),
     (o: Loose = {}, k = "key") => o[k](),
-    // @ts-expect-error -- the row calls what is not a function, for V8's text
+    // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
     (f: Loose = () => 1) => f()(),
     (o: Loose = { a: () => ({}) }) => o.a().c(),
     (o: Loose = {}) => o["f"](),
@@ -56,7 +54,7 @@ export const referenceErrors = query(() =>
   each([
     () => Reflect.get(globalThis, "nowhere").x,
     () => {
-      // @ts-expect-error a free name no scope declares, which the row probes
+      // @ts-expect-error -- docs/spec/runtime/engine.yaml, Gate
       return undeclaredName;
     },
     () => {
@@ -94,7 +92,7 @@ export const aggregateError = query(async () => {
   }
 });
 
-/** Convex's stacks name each frame's function and its location, with no header line. */
+// docs/spec/runtime/engine.yaml, Gate
 export const stackShape = query(() => {
   function named() {
     return new Error("x").stack ?? "";

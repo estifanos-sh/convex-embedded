@@ -1,5 +1,4 @@
-// Every method and accessor of the web classes Convex's runtime defines, called on a fresh
-// instance with a matrix of arguments: what it answers, or the text of what it throws.
+// docs/spec/runtime/engine.yaml, Gate
 import { portable, query } from "./lib.ts";
 
 type Factory = () => unknown;
@@ -85,7 +84,7 @@ const members = (prototype: object): Array<[string, PropertyDescriptor]> =>
 const statics = (constructor: object): Array<[string, PropertyDescriptor]> =>
   members(constructor).filter(([name]) => !["length", "name", "prototype"].includes(name));
 
-/** Each member of `constructor`'s prototype, called on a fresh instance with each argument list. */
+// docs/spec/runtime/engine.yaml, Gate
 const matrix = async (
   label: string,
   constructor: { prototype: object },

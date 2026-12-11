@@ -1,6 +1,4 @@
-//! The part of QuickJS-ng's C API (`quickjs.h`) the engine calls, declared by hand: the
-//! header's struct `JSValue` (a payload and a 64-bit tag, on every target: `build.rs` turns NaN-boxing off) and the functions
-//! it exports. The header's `static inline` helpers are the `JSValue` methods below.
+//! docs/spec/runtime/engine.yaml, Declared
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -69,8 +67,7 @@ impl JSValue {
         }
     }
 
-    /// A number as QuickJS normalizes one: an integral value that fits 32 bits (and is not -0)
-    /// as an integer, every other as a float.
+    /// docs/spec/runtime/engine.yaml, Declared
     #[expect(
         clippy::cast_possible_truncation,
         clippy::float_cmp,
@@ -118,20 +115,17 @@ impl JSValue {
     }
 
     pub(crate) fn int32(self) -> i32 {
-        // SAFETY: read only for a value tagged as an integer, a boolean or a short bigint, each of
-        // which QuickJS writes as `int32`; any 32-bit pattern is a valid `i32`.
+        // SAFETY: docs/spec/runtime/engine.yaml, Declared
         unsafe { self.u.int32 }
     }
 
     pub(crate) fn float64(self) -> f64 {
-        // SAFETY: read only for a value tagged as a float, which QuickJS writes as `float64`; any
-        // 64-bit pattern is a valid `f64`.
+        // SAFETY: docs/spec/runtime/engine.yaml, Declared
         unsafe { self.u.float64 }
     }
 
     pub(crate) fn ptr(self) -> *mut c_void {
-        // SAFETY: read only for a value tagged as a reference-counted kind (module, object), which
-        // QuickJS writes as `ptr`.
+        // SAFETY: docs/spec/runtime/engine.yaml, Declared
         unsafe { self.u.ptr }
     }
 }
@@ -175,9 +169,7 @@ pub(crate) type JSModuleNormalize =
 pub(crate) type JSClassID = u32;
 pub(crate) type JSClassFinalizer = unsafe extern "C" fn(*mut JSRuntime, JSValue);
 
-/// `JSClassDef`: a class's name and finalizer; the engine's classes set no other hook.
-/// What a lazy property's first read calls (`JS_DefineLazyProperty`, the patch's): `init`, handed
-/// the object, the property and this `JSLazy`, answers the property's value.
+/// docs/spec/runtime/engine.yaml, Declared, Chunks
 #[repr(C)]
 pub(crate) struct JSLazy {
     pub(crate) init: unsafe extern "C" fn(
@@ -211,8 +203,7 @@ unsafe extern "C" {
     pub(crate) fn JS_GetAnyOpaque(obj: JSValue, class_id: *mut JSClassID) -> *mut c_void;
 }
 
-/// `JSMemoryUsage`: what `JS_ComputeMemoryUsage` counts of a runtime, field for field, which the
-/// bench's memory floor reads.
+/// docs/spec/runtime/engine.yaml, Declared
 #[cfg(feature = "counters")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -489,7 +480,7 @@ unsafe extern "C" {
     pub(crate) fn JS_SetPackRefusal(rt: *mut JSRuntime, refused: Option<JSPackRefusal>);
 }
 
-/// QuickJS's writer of a pack's modules against one atom table.
+/// docs/spec/runtime/engine.yaml, Compiled
 #[cfg(feature = "compile")]
 #[repr(C)]
 pub(crate) struct JSPackWriter {

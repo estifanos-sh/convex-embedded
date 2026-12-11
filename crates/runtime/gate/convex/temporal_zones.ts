@@ -1,4 +1,4 @@
-// `Temporal`'s time zones, answered as Convex's V8 answers them over ICU's zoneinfo64.
+// docs/spec/runtime/globals.yaml, Temporal; docs/spec/runtime/intl.yaml, Data; docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const T = (globalThis as unknown as { Temporal: Record<string, any> }).Temporal;

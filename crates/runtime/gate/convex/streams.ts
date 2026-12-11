@@ -1,5 +1,4 @@
-// The Web Streams classes as Convex's runtime defines them (`web-streams-polyfill` 3.3): the
-// globals, reading, writing, transforming, teeing, piping, byte streams, queuing strategies.
+// docs/spec/runtime/engine.yaml, Gate
 import { each, query } from "./lib.ts";
 
 const CLASSES = [

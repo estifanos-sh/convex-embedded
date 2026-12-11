@@ -1,7 +1,4 @@
-// What a run reads of time and chance, as Convex fixes it: `Date.now()` frozen through a query or
-// mutation at its start, `Math.random()` and `crypto.getRandomValues()` drawn from a seed per run,
-// module state evaluated once and kept, `performance.now()` fixed in a query and advancing with a
-// mutation's work, and `performance.timeOrigin` the time the module loaded.
+// docs/spec/runtime/globals.yaml, Drawn; docs/spec/runtime/engine.yaml, Clock; docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric, mutationGeneric, queryGeneric } from "convex/server";
 
 import { answer } from "./lib.ts";

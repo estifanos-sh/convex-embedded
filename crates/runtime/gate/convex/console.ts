@@ -1,6 +1,4 @@
-// `console` as Convex's runtime defines it (`udf-runtime/src/02_console.ts`): its shape, each
-// argument formatted by `object-inspect`, the level of each method's line, the timers' lines, the
-// trace's, and the length a line is cut to.
+// docs/spec/runtime/engine.yaml, Gate
 import { actionGeneric, queryGeneric } from "convex/server";
 
 import { answer, each, query } from "./lib.ts";
@@ -77,7 +75,7 @@ export const objects = queryGeneric({
       2: "x",
       c: { d: { e: { f: { g: { h: 1 } } } } },
     });
-    // eslint-disable-next-line no-sparse-arrays
+    // eslint-disable-next-line no-sparse-arrays -- docs/spec/runtime/engine.yaml, Gate
     console.log([1, , 3], [, , ,], Object.assign([1, 2], { extra: true }));
     console.log(Object.create(null), Object.assign(Object.create(null), { a: 1 }));
     console.log(
@@ -210,7 +208,7 @@ export const manyLinesInAction = actionGeneric({
   },
 });
 
-/** A console method called with any arguments, as an application's untyped code calls it. */
+// docs/spec/runtime/engine.yaml, Gate
 const call = (name: string, ...args: unknown[]): unknown =>
   Reflect.apply(Reflect.get(console, name), console, args);
 

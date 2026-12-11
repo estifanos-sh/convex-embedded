@@ -3,22 +3,7 @@
     reason = "a command-line tool reports its failures"
 )]
 
-//! The pack compiler: `pack <out> <entry> <dir> <icu> <graph> <schema> <store> [<key>]` compiles
-//! every `.js` module under `dir`, named by its path relative to `dir` and entered at `entry`, into
-//! the installed pack in the directory `out`: the `app` section (the application's modules, as its
-//! item `schema` the encoded store schema the file `store` holds, and as its item `functions` what
-//! the modules register once evaluated), the `shim` section (every module under `shim/`), each
-//! `<digest>.sec`, and the `manifest` naming them and the `icu` section (the data file `icu`) with
-//! the module graph and schema hashes `graph` and `schema`. ICU's section is never written to
-//! `out`: it is the package's own file, which every host takes from the package, so no
-//! application's tree holds a copy. When the file `key` is
-//! named, it holds the 32-byte seed of the developer's Ed25519 signing key, and the manifest is
-//! signed with it; a file, never an argument, so the secret is in no process list.
-//!
-//! A section already placed whose bytes hash to its digest is kept and the manifest is written
-//! last, through one rename, so a reader of `out` sees the old pack or the new one whole; every
-//! other section file, and any half-written file, is deleted after it. `out` is a build output:
-//! anything there that is not a directory is removed before the directory is made.
+//! docs/spec/runtime/engine.yaml, Written
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -52,7 +37,7 @@ fn failed(path: &Path, error: &std::io::Error) -> String {
     format!("{}: {error}", path.display())
 }
 
-/// `bytes` written to `path` through a sibling renamed over it.
+/// docs/spec/runtime/engine.yaml, Written
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let written = path.with_extension("part");
     std::fs::write(&written, bytes)
@@ -60,7 +45,7 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| failed(path, &error))
 }
 
-/// The section `name`, its file placed in `out` unless it is there already.
+/// docs/spec/runtime/engine.yaml, Written
 fn place(out: &Path, name: &str, bytes: &[u8]) -> Result<Section, String> {
     let size = u64::try_from(bytes.len()).map_err(|_| format!("section {name} is too long"))?;
     let section = Section::new(name, Digest::of(bytes), size)

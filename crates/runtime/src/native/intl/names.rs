@@ -1,4 +1,4 @@
-//! `Intl.DisplayNames`.
+//! docs/spec/runtime/icu.yaml, Named; docs/spec/runtime/engine.yaml, Natives
 
 use icu::names::Kind;
 
@@ -6,7 +6,7 @@ use super::{fault, index, small};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
-/// `names(locale, spec)`: the index of the names in the resolved locale with the options of `spec`.
+/// docs/spec/runtime/icu.yaml, Named; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn names(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let locale = call.text(0)?;
     let spec = call.text(1)?;
@@ -20,7 +20,7 @@ pub(super) fn names(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(JSValue::number(f64::from(at)))
 }
 
-/// `nameOf(names, type, code, style, substitute)`: the name of a canonical code, or `null`.
+/// docs/spec/runtime/icu.yaml, Named; docs/spec/runtime/engine.yaml, Natives
 pub(super) fn of(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
     let kind = match small(call, 1)? {
