@@ -187,6 +187,11 @@ export class PublishCost {
     lines.push(
       `gate ${JSON.stringify({ item: "S1", gate: "publish splices (TS)", unit: "elements moved landing rows / 100 splices", n, m: 10 * n, at: spliced.moved, atM: splicedM.moved, ratio: splicedM.moved / spliced.moved, bound: `<= 2 (rows + put): ${spliced.bound}, ${splicedM.bound}`, pass: spliced.moved <= spliced.bound && splicedM.moved <= splicedM.bound })}`,
     );
+    const keys = 100;
+    const [keyed, keyedM] = [PatchCost.keyed(keys), PatchCost.keyed(10 * keys)];
+    lines.push(
+      `gate ${JSON.stringify({ item: "S1", gate: "publish keys (TS)", unit: "entries touched landing new keys on one object", n: keys, m: 10 * keys, at: keyed, atM: keyedM, bound: "<= 20x", pass: keyedM <= 20 * Math.max(keyed, 1) })}`,
+    );
     const differ = PatchCost.landed(n);
     const differM = PatchCost.landed(10 * n);
     lines.push(

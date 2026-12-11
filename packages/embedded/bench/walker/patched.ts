@@ -6,7 +6,10 @@
  *   `rows / 100` scattered splices on an answer of `rows` rows, addressed as the core's `rows`
  *   (`crates/kernel/src/edits.rs`) addresses them, each in the positions the ones before it leave,
  *   at `rows` and `10 rows`: at most twice the rows and what the splices put.
- * - `landed`: random splice, set and text edits on random answers, interleaved in any order,
+ * - `keyed`: the entries the array methods, iterators and `Object.entries`, `keys` and
+ *   `fromEntries` touch while one `Patch.apply` adds `keys` new keys to one object, ascending as
+ *   the core sends them ({@link Ordered}), at `keys` and `10 keys`: linear in the keys.
+ * - `landed`: random splice, set, new key and text edits on random answers, interleaved in any order,
  *   landed by `Patch.apply` and by a from-scratch apply of each edit in turn: the same values, every
  *   container no edit reaches kept by reference, every one an edit reaches new, the answer handed
  *   in left as it was.
@@ -15,7 +18,8 @@
  *   values as a from-scratch apply, and neither the answer first handed in nor any patch changed.
  */
 import { Patch, type WatchEdit } from "../../src/client/patch";
-import type { Shared } from "../../../../docs/spec/queries/watches.yaml";
+import { Value } from "../../src/client/value";
+import type { Ordered, Shared } from "../../../../docs/spec/queries/watches.yaml";
 
 type Node = unknown;
 
@@ -39,6 +43,37 @@ export class PatchCost {
     });
     const moved = PatchCost.moved(() => Patch.apply(value, { edits }));
     return { moved, bound: 2 * (rows + put) };
+  }
+
+  /** Entries touched landing `keys` new keys on one object, in one patch. */
+  static keyed(keys: number): number {
+    const width = String(keys).length;
+    const edits = Array.from({ length: keys }, (_, at): WatchEdit => ({
+      path: [`k${String(at).padStart(width, "0")}`],
+      value: at,
+    }));
+    const { entries, keys: named, fromEntries } = Object;
+    let touched = 0;
+    Object.entries = (value: object) => {
+      const out = entries(value);
+      touched += out.length;
+      return out;
+    };
+    Object.keys = (value: object) => {
+      const out = named(value);
+      touched += out.length;
+      return out;
+    };
+    Object.fromEntries = (items: Iterable<readonly [PropertyKey, unknown]>) => {
+      const out = fromEntries(items);
+      touched += named(out).length;
+      return out;
+    };
+    try {
+      return touched + PatchCost.moved(() => Patch.apply({}, { edits }));
+    } finally {
+      Object.assign(Object, { entries, keys: named, fromEntries });
+    }
   }
 
   /** Cases of random edits whose landing differs from a from-scratch apply of each in turn. */
@@ -122,7 +157,10 @@ export class PatchCost {
     const held: unknown = current[Number(row)];
     const tags: unknown = Reflect.get(Object(held), "tags");
     const title: unknown = Reflect.get(Object(held), "title");
-    if (pick === 2) return { path: [row, "title"], value: `v${this.draw(1_000)}` };
+    if (pick === 2)
+      return this.draw(2) === 0
+        ? { path: [row, "title"], value: `v${this.draw(1_000)}` }
+        : { path: [row, `k${this.draw(1_000)}`], value: this.draw(1_000) };
     if (pick === 3 && typeof title === "string") {
       const at = this.draw(title.length + 1);
       return { path: [row, "title"], at, cut: this.draw(title.length - at + 1), insert: "x" };
@@ -160,11 +198,21 @@ export class PatchCost {
     const key = String(edit.path[depth]);
     const copy: object = Array.isArray(node) ? [...node] : { ...Object(node) };
     if (depth === edit.path.length - 1 && !("insert" in edit)) {
-      if ("value" in edit) Reflect.set(copy, key, edit.value);
+      if (!("value" in edit)) return copy;
+      if (Array.isArray(copy) || Object.hasOwn(copy, key)) Reflect.set(copy, key, edit.value);
+      else return PatchCost.ordered(copy, key, edit.value);
       return copy;
     }
     Reflect.set(copy, key, PatchCost.scratch(Reflect.get(copy, key), edit, depth + 1));
     return copy;
+  }
+
+  /** `fields` with `key` placed among its keys from scratch ({@link Ordered}). */
+  private static ordered(fields: object, key: string, value: unknown): object {
+    const held = Object.entries(fields);
+    const at = held.findIndex(([name]) => Value.compare(key, name) < 0);
+    held.splice(at === -1 ? held.length : at, 0, [key, value]);
+    return Object.fromEntries(held);
   }
 
   /**

@@ -24,6 +24,8 @@ interface Cursor {
 /** {@link Patched} {@link Shared} */
 export class Patch {
   private readonly cursors = new Map<unknown[], Cursor>();
+  /** {@link Ordered} */
+  private readonly added = new Map<object, string[]>();
 
   private constructor(private readonly fresh: WeakSet<object>) {}
 
@@ -33,6 +35,7 @@ export class Patch {
     let root = value;
     for (const edit of patch.edits) root = landing.edit(root, edit, 0);
     for (const [built, cursor] of landing.cursors) landing.reach(built, cursor, Infinity);
+    for (const [fields, keys] of landing.added) Patch.ordered(fields, keys);
     return root;
   }
 
@@ -49,9 +52,14 @@ export class Patch {
     if (key === undefined || copy === undefined) throw Patch.broken();
     if (depth === edit.path.length - 1 && !("insert" in edit)) {
       if ("remove" in edit) Reflect.deleteProperty(copy, key);
-      else if (Array.isArray(copy) || typeof key === "number" || Object.hasOwn(copy, key))
+      else {
+        if (!Array.isArray(copy) && typeof key === "string" && !Object.hasOwn(copy, key)) {
+          const keys = this.added.get(copy);
+          if (keys === undefined) this.added.set(copy, [key]);
+          else keys.push(key);
+        }
         Reflect.set(copy, key, edit.value);
-      else return this.placed(copy, key, edit.value);
+      }
       return copy;
     }
     Reflect.set(copy, key, this.edit(Reflect.get(copy, key), edit, depth + 1));
@@ -96,15 +104,29 @@ export class Patch {
   }
 
   /** {@link Patched} {@link Ordered} */
-  private placed(fields: object, key: string, value: unknown): object {
-    const held = Object.entries(fields);
-    const at = held.findIndex(
-      ([name]) => Patch.index(name) === undefined && Value.compare(key, name) < 0,
+  private static ordered(fields: object, added: readonly string[]): void {
+    const came = [...new Set(added)]
+      .filter((key) => Object.hasOwn(fields, key) && Patch.index(key) === undefined)
+      .sort((left, right) => Value.compare(left, right));
+    const first = came[0];
+    if (first === undefined) return;
+    const placed = new Set(came);
+    const held = Object.keys(fields).filter(
+      (name) => Patch.index(name) === undefined && !placed.has(name),
     );
-    held.splice(at === -1 ? held.length : at, 0, [key, value]);
-    const placed = Object.fromEntries(held);
-    this.fresh.add(placed);
-    return placed;
+    let at = held.findIndex((name) => Value.compare(first, name) < 0);
+    if (at === -1) at = held.length;
+    const order: string[] = [];
+    for (const key of came) {
+      while (at < held.length && Value.compare(key, held[at]) >= 0) order.push(held[at++]);
+      order.push(key);
+    }
+    order.push(...held.slice(at));
+    for (const name of order) {
+      const value: unknown = Reflect.get(fields, name);
+      Reflect.deleteProperty(fields, name);
+      Reflect.set(fields, name, value);
+    }
   }
 
   /** {@link Patched} */
