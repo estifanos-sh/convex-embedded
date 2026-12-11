@@ -515,8 +515,9 @@ fn reads(n: u32) -> Result<[Read; 5], Error> {
 /// The read gates at `n` and `10n`: what a cold open, a point read and a scan of sixteen cost,
 /// cold and warm, each flat, but for the bytes a cold open fetches. Those are each segment's
 /// footer and its table, which the open keeps resident (docs/spec/storage/segments.md,
-/// Partitions): they grow with the depth at rest and the partitions, as every read routes by
-/// them, so the open is held to fetching nothing past them.
+/// Partitions): they grow with the depth at rest and the partitions, and every read routes and
+/// every commit paces by them, so deferring them moves their bytes and saves none; the open is
+/// held to fetching nothing past them (docs/spec/principles.yaml, Usage).
 fn read(n: u32) -> Result<bool, Error> {
     const NAMES: [&str; 5] = [
         "cold open",

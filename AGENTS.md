@@ -127,6 +127,12 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
     or a typestate; a derived value is derived, never stored beside its source. A state changes
     only on its owner's thread, queue or actor. An invalid combination that can be written down is
     a bug whether or not any path reaches it.
+11. **Usage decides a trade-off** (`docs/spec/principles.yaml`, Usage). Where the principles above
+    leave a choice between costs, the design follows how the product actually uses the system: the
+    calls Convex, the core, the store and the engine make of one another, in the order they make
+    them. A cost moved onto a step every real use takes next is no saving (an open's segment tables
+    deferred to the first read or commit, which loads them all), and a gate that counts it there
+    is held to the real cost instead of passed by moving it.
 
 ## Lanes
 

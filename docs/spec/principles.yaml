@@ -1,4 +1,4 @@
-# Principles: the ten every design question is decided by, in order (AGENTS.md, Principles); every
+# Principles: the eleven every design question is decided by, in order (AGENTS.md, Principles); every
 # spec rule follows from them, from other rules, or is an axiom (`from: []`).
 
 Convex:
@@ -73,3 +73,11 @@ Explicit:
     stored beside its source. A state changes only on its owner's thread, queue or actor, and an
     invalid combination that can be written down is a bug whether or not any path reaches it.
   from: [OnePath, Events, Cost]
+
+Usage:
+  rule: >-
+    Where the principles above leave a choice between costs, the design follows how the product
+    actually uses the system: the calls Convex, the core, the store and the engine make of one
+    another, in the order they make them. A cost moved onto a step every real use takes next is no
+    saving, and a gate that counts it there is held to the real cost, never passed by moving it.
+  from: [Cost, Typed]
