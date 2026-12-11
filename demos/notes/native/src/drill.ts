@@ -145,7 +145,17 @@ export class Drill {
     if (verb === "made") {
       const [kind, title = ""] = id.split("|");
       // A write before the store has loaded the account's held state is refused, as Swift's waits.
-      await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
+      const held = await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
+      // A relaunch with the same steps makes no second space of the name, as Swift's skips it.
+      const names = await Promise.all(
+        held.page.map(async (each) => {
+          const listed = spaceName(each);
+          if (listed !== undefined || each.space.home === undefined) return listed;
+          const home = await this.client.query(api.pages.get, { id: each.space.home });
+          return home === null ? undefined : (home.page.sealed ?? home.page.title);
+        }),
+      );
+      if (names.includes(title)) return;
       const sealed = kind === "private";
       const made = await this.client.mutation(api.spaces.create, {
         kind: sealed ? "private" : "shared",
