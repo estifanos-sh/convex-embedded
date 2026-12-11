@@ -512,7 +512,6 @@ export class Positions {
   }
 
   /** {@link Replaced} */
-  /** The nodes from `from` through `to` in order, as runs of handles. */
   range(from: number, to: number, work: Work, each: (run: Run) => void): void {
     if ((this.before(from, work)[0] ?? 0) > (this.before(to, work)[0] ?? 0)) return;
     let place = this.#at(from, work);

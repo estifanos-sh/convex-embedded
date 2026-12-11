@@ -1,5 +1,3 @@
-//! A record's lift and landing, and the field's render.
-
 use super::super::list::List;
 use super::super::row::{Form, Frontier, Op};
 use super::super::rows::{NONE, Scope, Seen};
@@ -125,8 +123,6 @@ impl Fold {
         self.rows.frontier()
     }
 
-    /// Drops each structure in turn, `each` naming it once it is gone, so a caller reading its
-    /// allocator between calls sees what each one held.
     #[cfg(feature = "counters")]
     pub fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
         drop(std::mem::take(&mut self.held));
@@ -220,7 +216,7 @@ impl Fold {
         Ok(value)
     }
 
-    /// docs/spec/runtime/limits/fields.yaml, Depth, unbounded, for a harness to measure.
+    /// docs/spec/runtime/limits/fields.yaml, Depth
     #[cfg(feature = "counters")]
     pub fn rendered(&mut self, frontier: Option<&Frontier>) -> Result<Value, Error> {
         self.render(frontier, usize::MAX)

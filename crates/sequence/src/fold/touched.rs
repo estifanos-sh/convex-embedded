@@ -4,9 +4,6 @@ use rustc_hash::FxHashMap;
 
 type Span = (u32, u32);
 
-/// The nodes each row inserted or struck in one text, as runs: a row's first run in place, and
-/// only a row with a second run holds a vector of the rest. Keyed by row, not indexed by it: a
-/// list holds a text an item, and each would size a row-indexed vector to the whole fold.
 #[derive(Default)]
 pub(super) struct Touched {
     first: FxHashMap<u32, Span>,
@@ -37,13 +34,11 @@ impl Touched {
         }
     }
 
-    /// A row's runs in the order it made them.
     pub(super) fn spans(&self, row: u32) -> Option<(Span, Vec<Span>)> {
         let first = self.first.get(&row)?;
         Some((*first, self.more.get(&row).cloned().unwrap_or_default()))
     }
 
-    /// A row's runs, without copying them.
     pub(super) fn runs(&self, row: u32) -> impl Iterator<Item = Span> + '_ {
         self.first
             .get(&row)
@@ -57,7 +52,6 @@ impl Touched {
         self.more.remove(&row);
     }
 
-    /// The runs of every row `taken` names, those rows dropped.
     pub(super) fn take(&mut self, taken: &dyn Fn(u32) -> bool) -> Vec<Span> {
         let mut out = Vec::new();
         self.first.retain(|row, span| {

@@ -1,5 +1,3 @@
-//! What a held record waits on, and the wakes that answer it.
-
 use super::super::row::{Frontier, Op, Row};
 use super::super::rows::{Dot, NOBODY, NONE, PENDING, Seen};
 use crate::error::Error;
@@ -38,7 +36,7 @@ impl Fold {
         self.work.waited += self.waiting(dot, answered, into);
     }
 
-    /// docs/spec/fields/merge.yaml, Withheld: a knower naming a row still out stays held out.
+    /// docs/spec/fields/merge.yaml, Withheld
     pub(super) fn waiting(
         &self,
         (slot, counter): Dot,
@@ -131,8 +129,7 @@ impl Fold {
         self.rejoin_refusing(jobs, false)
     }
 
-    /// docs/spec/fields/merge.yaml, Unheld: `refusing`, a row left out naming what is gone is spent
-    /// rather than holding out what stands behind it.
+    /// docs/spec/fields/merge.yaml, Unheld
     pub(super) fn rejoin_refusing(
         &mut self,
         jobs: &mut BTreeSet<Stood>,
@@ -205,8 +202,7 @@ impl Fold {
         self.names(Some(&row.writer), &row.frontier)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the first counter of `bound`, or of another writer in
-    /// `row`'s frontier, neither folded nor spent.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     #[must_use]
     pub fn lacks(&self, row: &Row, bound: &Frontier) -> Option<(Writer, u64)> {
         self.unnamed(None, bound)
@@ -361,8 +357,7 @@ impl Fold {
         (self.rows.knows(frontier, at), Some(lens))
     }
 
-    /// docs/spec/fields/merge.yaml, Positioned: `writer`'s lens at `frontier`, none where the
-    /// frontier names every row held.
+    /// docs/spec/fields/merge.yaml, Positioned
     pub(super) fn focus(&mut self, frontier: Option<&Frontier>, writer: &Writer) -> Option<usize> {
         let frontier = frontier?;
         if self.rows.names_all(frontier, NONE) {

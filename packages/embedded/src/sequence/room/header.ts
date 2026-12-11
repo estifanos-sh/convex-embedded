@@ -1,26 +1,16 @@
-/**
- * What a room frame's header states of its order (docs/spec/sync/peers.yaml, Ranked, Checked): its
- * author and turn, its anchor and the audience log's chain digest there, its era, its body's
- * digest, its principal record (its writer and counter), the room chain before it (Forked), the
- * membership deletes it carries by digest, and its references; `digest` is the signed header's
- * own. `crates/sequence/src/room.rs`
- * is the same rule in Rust.
- */
+/** {@link Ranked} {@link Checked} */
 import { Reader } from "../../lib/reader";
 import { Writer } from "../../lib/writer";
 import { type Author, type Era, Rank } from "./rank";
 import { Reference } from "./reference";
+import type { Ranked, Checked } from "../../../../../docs/spec/sync/peers.yaml";
 
-/** An honest end names no frame of its own era at or past this depth (`honest_bounded`). */
 export const BOUND = 1n << 62n;
 
-/** The greatest depth a 64-bit reference carries; a depth saturates here as the Rust port's does. */
 const MAXIMUM = (1n << 64n) - 1n;
 
-/** The references a header may carry, `prev` and `top`. */
 const REFERENCES = 2;
 
-/** A writer's bytes (`id.ts`, `WRITER`). */
 const WRITER = 17;
 
 export class Header {
@@ -39,7 +29,6 @@ export class Header {
     readonly digest: Uint8Array,
   ) {}
 
-  /** The header `encode` wrote, under the signed header's `digest`. */
   static decode(this: void, bytes: Uint8Array, digest: Uint8Array): Header {
     const input = new Reader(bytes);
     const word = (): number => new DataView(input.take(4).slice().buffer).getUint32(0, true);
@@ -71,8 +60,6 @@ export class Header {
     );
   }
 
-  /** One past the greatest depth its references carry in its own era, one of an earlier era
-   * counting 0 (`depth_frame_only`). */
   get depth(): bigint {
     let deepest = 0n;
     for (const reference of this.references)
@@ -81,9 +68,6 @@ export class Header {
     return deepest < MAXIMUM ? deepest + 1n : MAXIMUM;
   }
 
-  /** A header that refutes itself: a depth past the bound, more than two references, a reference to
-   * its own author other than the previous turn's, or one of a later era than its own
-   * (`malformed_convicts`). */
   get malformed(): boolean {
     return (
       BOUND < this.depth ||
@@ -100,7 +84,6 @@ export class Header {
     return new Rank(this.era, this.depth, this.author, this.turn, op);
   }
 
-  /** The header's order fields and principal record as they travel and are signed. */
   encode(): Uint8Array {
     const fixed = new Uint8Array(88 + WRITER + 8 + 32);
     const view = new DataView(fixed.buffer);

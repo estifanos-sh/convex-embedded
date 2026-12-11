@@ -17,7 +17,6 @@ interface Scoped {
 export class Marks {
   readonly #scopes: Scoped[] = [];
 
-  /** The marks `encode` wrote. */
   static decode(this: void, input: Reader): Marks {
     const word = (): number => new DataView(input.take(4).slice().buffer).getUint32(0, true);
     const marks = new Marks();

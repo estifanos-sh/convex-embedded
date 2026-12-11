@@ -18,8 +18,6 @@ pub(super) struct Entry {
 #[derive(Default)]
 pub(super) struct Register(Vec<Entry>);
 
-/// Room for one more, doubling from one: a `Vec`'s own first growth opens four slots, and most
-/// registers never hold a second.
 pub(super) fn grow<T>(held: &mut Vec<T>) {
     if held.len() == held.capacity() {
         held.reserve_exact(held.len().max(1));

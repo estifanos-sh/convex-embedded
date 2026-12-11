@@ -118,7 +118,6 @@ export class Rows {
   readonly #sown = new Map<number, readonly [number, boolean]>();
   readonly #minted: { writer: number; counter: number } = { writer: NONE, counter: 0 };
   readonly #counters: number[][] = [];
-  /** Beside each writer's counters, the row each names, or `NONE` for one only the floor names. */
   readonly #held: number[][] = [];
   readonly #spent = new Map<string, readonly [Writer, number]>();
   readonly #answered = new Map<string, number>();
@@ -170,7 +169,6 @@ export class Rows {
     return row;
   }
 
-  /** The dot holds until the next call, so a caller reads it before minting again. */
   minted(row: number, node: number): Dot {
     const meta = this.meta(row);
     const sown = this.#sown.get(row);
@@ -374,7 +372,6 @@ export class Rows {
     return at === bt ? 0 : at < bt ? -1 : 1;
   }
 
-  /** The rows held that `seen` does not name, its own row excepted. */
   unknown(seen: Seen): number[] {
     const { through, own } = seen;
     if (through === undefined) return [];

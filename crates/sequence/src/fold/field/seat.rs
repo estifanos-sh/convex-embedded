@@ -1,5 +1,3 @@
-//! Seating, carrying and reseating the records a field holds.
-
 use super::super::row::{Form, Frontier, Op, Row, Side};
 use super::super::rows::{Dot, Scope};
 use crate::error::Error;

@@ -232,7 +232,6 @@ export class Members {
     if (register.empty) this.keys.delete(key);
   }
 
-  /** The members' keys in their byte order: lowercase hex sorts as its bytes do. */
   get sorted(): readonly (readonly [string, Register])[] {
     return [...this.keys].sort(([a], [b]) => compare(a, b));
   }
@@ -324,8 +323,7 @@ export class Count {
     return false;
   }
 
-  /** {@link Positioned}: the total less the entries of the rows `seen` excludes, each found by
-   * its span, so a view costs the rows its frontier excludes and never every row that wrote it. */
+  /** {@link Positioned} */
   value(rows: Rows, seen: Seen, work: Work): number {
     let sum = this.#total;
     for (const row of rows.unknown(seen)) {

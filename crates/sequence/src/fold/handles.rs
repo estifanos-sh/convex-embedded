@@ -1,8 +1,6 @@
 pub(super) const SHIFT: u32 = 8;
 pub(super) const BLOCK: usize = 1 << SHIFT;
 
-/// The row each handle belongs to, in blocks of `BLOCK` handles: only the last block ever
-/// reallocates, so placing one handle copies at most one block however many handles are held.
 #[derive(Default)]
 pub(super) struct Handles(Vec<Vec<u32>>);
 
@@ -25,7 +23,6 @@ impl Handles {
         self.0[node as usize >> SHIFT][node as usize & (BLOCK - 1)] = row;
     }
 
-    /// Handles `start..end` to `row`, the ones past `len` appended.
     pub(super) fn fill(&mut self, start: usize, end: usize, row: u32) {
         let mut len = self.len();
         while len < end {

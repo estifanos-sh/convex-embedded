@@ -258,12 +258,12 @@ export class List {
     return out;
   }
 
-  /** {@link Seed}: whether `item` was retracted when this list was encoded, its fields gone. */
+  /** {@link Seed} */
   stripped(item: Id): boolean {
     return this.items.get(item.key)?.[1].retracts.includes(FLOOR) === true;
   }
 
-  /** {@link Seed}: whether a seed keeps `item` by its id alone. */
+  /** {@link Seed} */
   retired(item: Id): boolean {
     return (this.items.get(item.key)?.[1].retracts.length ?? 0) > 0;
   }
@@ -935,7 +935,7 @@ export class List {
     }
   }
 
-  /** {@link Positioned}: the places lens `lens` holds apart from the fold, none without one. */
+  /** {@link Positioned} */
   places(lens: number | undefined): Overlay {
     return (lens === undefined ? undefined : this.#stances[lens]?.places) ?? NO_OVERLAY;
   }
@@ -1110,7 +1110,7 @@ export class List {
     return [id(at), id(next), side];
   }
 
-  /** Only the items a row covered since the last purge touched can change. {@link Purged} */
+  /** {@link Purged} */
   purge(rows: Rows, covered: Covered, work: Work): void {
     const touched = new Set<string>();
     for (const [row, items] of this.#touched)

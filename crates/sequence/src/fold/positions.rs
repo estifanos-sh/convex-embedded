@@ -24,7 +24,6 @@ pub struct Placed {
     pub side: Side,
 }
 
-/// Handles `first..first + len`, ids counting up by one, each the right child of the one before.
 #[derive(Clone, Copy)]
 struct Chain {
     writer: u32,
@@ -959,8 +958,6 @@ impl Positions {
         (left, right, side)
     }
 
-    /// The nodes from `from` through `to` in order, as runs of handles `(first, len, shown)`.
-    ///
     /// docs/spec/fields/merge.yaml, Replaced
     pub(super) fn range(
         &self,

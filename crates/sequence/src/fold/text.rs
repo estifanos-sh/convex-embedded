@@ -26,11 +26,8 @@ pub(super) type Holds<'a> = dyn Fn(u32, u32) -> Option<(&'a Frontier, &'a Form)>
 
 type Span = (u32, u32, bool);
 
-/// A mark made since a purge last met it: its row's writer and counter, then its dot, so a purge
-/// reads each writer's covered marks as a prefix.
 type Fresh = (u32, u64, u32, u32);
 
-/// One key's kept covered marks: each run one of them holds, by its end, with its start.
 type Envelope = BTreeMap<u32, (u32, Cover)>;
 
 /// docs/spec/fields/merge.yaml, Replaced
@@ -345,7 +342,6 @@ impl Text {
         Ok((out, shown))
     }
 
-    /// The live nodes as runs of handles, each with its first's ordinal among them.
     fn lives(&self) -> Vec<(u64, u32, u32)> {
         let mut out: Vec<(u64, u32, u32)> = Vec::new();
         let mut ordinal = 0;
@@ -362,7 +358,6 @@ impl Text {
         out
     }
 
-    /// The live nodes at ordinals `start..stop` added to `nodes`, or false past the last.
     fn ordinals(
         lives: &[(u64, u32, u32)],
         (mut start, stop): (u64, u64),
@@ -954,7 +949,6 @@ impl Text {
         self.pos.find(id).map(|node| self.minted(rows, node))
     }
 
-    /// Whether `uninsert` takes the run whole: every child of its nodes is `row`'s, taken first.
     pub(super) fn bare(&self, first: &Id, len: u32, row: u32) -> bool {
         (0..len).all(|offset| {
             self.pos
@@ -995,11 +989,6 @@ impl Text {
         spans
     }
 
-    /// The nodes of `spans` visible at `seen`: a shown node unless a row `seen` does not name
-    /// minted it, a hidden one read node by node. A seeded run's nodes stay linked and its own, and
-    /// its counters lie at or below the seed's floor, below any row folded since, so its unseen
-    /// nodes are found by arithmetic on its counters.
-    ///
     /// docs/spec/fields/conflicts.yaml, Marks
     fn seen_by(&self, rows: &Rows, seen: &Seen, spans: &[Span], work: &mut Work) -> Runs {
         let mut hidden = Runs::default();
@@ -1057,9 +1046,6 @@ impl Text {
         out
     }
 
-    /// The nodes of a seeded run `first..first + len` whose counters pass `known`, its writer's
-    /// counter in a frontier (`None`: unnamed): a run's counters are one, or rise or fall by one a
-    /// node.
     fn unseen(rows: &Rows, row: u32, (first, len): (u32, u32), known: Option<u64>) -> (u32, u32) {
         let end = first + len;
         let Some(known) = known else {
@@ -1354,9 +1340,6 @@ impl Text {
     }
 
     /// docs/spec/fields/merge.yaml, Purged
-    ///
-    /// Only what a row covered since the last purge wrote can change: the nodes its touched set
-    /// holds, and the keys of the marks made since.
     pub(super) fn purge(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
         for (first, len) in self.touched.take(covered) {
             for node in first..first + len {
@@ -1371,11 +1354,6 @@ impl Text {
         self.trim(rows, covered, work);
     }
 
-    /// Each covered mark keeps only the nodes where no later covered mark of its key lies over
-    /// it: a newly covered mark is laid into its key's envelope, meeting only the kept runs it
-    /// overlaps. Each writer's covered marks are a prefix of its marks in `fresh`, so a purge reads
-    /// the marks it covers and one more a writer.
-    ///
     /// docs/spec/fields/merge.yaml, Purged
     fn trim(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
         let mut taken: Vec<Fresh> = Vec::new();
@@ -1411,8 +1389,6 @@ impl Text {
         }
     }
 
-    /// A newly covered mark laid into its key's envelope: over each kept run it overlaps, the later
-    /// of the two keeps the nodes they share.
     fn lay(&mut self, rows: &Rows, dot: Cover, work: &mut Work) {
         let Self { marks, trimmed, .. } = self;
         let Some(mark) = marks.get(&dot) else {

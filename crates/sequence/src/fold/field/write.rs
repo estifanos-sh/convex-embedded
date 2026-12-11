@@ -1,5 +1,3 @@
-//! A record's write, settlement and replacement in the fold.
-
 use super::super::row::{Frontier, Op, Row};
 use super::super::rows::{Dot, NONE, PENDING, Seen};
 use super::super::view::View;
@@ -25,8 +23,7 @@ impl Fold {
         self.diffed((frontier, None), dot, (mint, 0), written)
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: `write` at `frontier`, of a field whose document
-    /// shows `shown` there, the base its keyed values and unchanged containers are read off.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub fn write_shown(
         &mut self,
         (frontier, shown): (&Frontier, &Value),
@@ -37,8 +34,7 @@ impl Fold {
         self.diffed((Some(frontier), Some(shown)), dot, (mint, 0), written)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: `write` of a value its row rendered on the local fold,
-    /// whose `minted` ids from `mint` are the ones this row mints.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub fn rewrite(
         &mut self,
         frontier: Option<&Frontier>,
@@ -50,9 +46,7 @@ impl Fold {
         self.diffed((frontier, None), dot, (mint, minted), written)
     }
 
-    /// docs/spec/fields/merge.yaml, Positioned: the diff reads the view through the writer's lens,
-    /// moved to `frontier` first, so a write costs what its frontier moved by and never the rows
-    /// the frontier excludes.
+    /// docs/spec/fields/merge.yaml, Positioned
     fn diffed(
         &mut self,
         (frontier, shown): (Option<&Frontier>, Option<&Value>),
@@ -187,8 +181,7 @@ impl Fold {
         self.swap(writer, counter, row, false)
     }
 
-    /// docs/spec/fields/merge.yaml, Unheld: the deployment refuses its held row, and with it each
-    /// row the refusal leaves out naming what is gone.
+    /// docs/spec/fields/merge.yaml, Unheld
     pub fn refuse(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
         if !self.pending(writer, counter) {
             return Err(Error::mismatch("a row replaced that is not pending"));

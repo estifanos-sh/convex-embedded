@@ -1,23 +1,16 @@
-//! A room's order (docs/spec/sync/peers.yaml, Ranked, Checked): the room author, the era, the
-//! 60-byte reference, a frame's header and the rank its header alone derives, the scope an order is
-//! kept in, the marks a fold unit keeps a room author of a scope, and the standing reset of one
-//! cell's placed writes over its landed floor.
-//! `packages/embedded/src/sequence/room.ts` is the same rule in TypeScript.
+//! docs/spec/sync/peers.yaml, Ranked, Checked
 
 use value::{Domain, Hasher, Reader, Refusal, Writer};
 
-/// docs/spec/sync/peers.yaml, Ranked: an honest end names no frame of its own era at or past this
-/// depth, so honest depth never passes it (`honest_bounded`).
+/// docs/spec/sync/peers.yaml, Ranked
 pub const BOUND: u64 = 1 << 62;
 
-/// docs/spec/sync/peers.yaml, Ranked: the references a header may carry, `prev` and `top`.
+/// docs/spec/sync/peers.yaml, Ranked
 pub const REFERENCES: usize = 2;
 
-/// A reference's encoded bytes: author 8, turn 4, digest 32, era 8, depth 8.
 pub const REFERENCE: usize = 60;
 
-/// A room author: the account's place in the audience log and the device's in its account log,
-/// both from 1; `(0, 0)` is the synthesized source's (docs/spec/sync/peers.yaml, Room, Ranked).
+/// docs/spec/sync/peers.yaml, Room, Ranked
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Author {
     pub account: u32,
@@ -25,22 +18,19 @@ pub struct Author {
 }
 
 impl Author {
-    /// The reserved author of a write no room frame made.
     pub const SYNTHESIZED: Self = Self {
         account: 0,
         device: 0,
     };
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: `(successions, removals)`, compared in that order, so a frame
-/// anchored past a succession stands above every frame before it.
+/// docs/spec/sync/peers.yaml, Ranked
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Era {
     pub successions: u32,
     pub removals: u32,
 }
 
-/// A frame as another names it: the named header's own author, turn, digest, era and depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Reference {
     pub author: Author,
@@ -78,7 +68,6 @@ impl Reference {
         })
     }
 
-    /// The rank of this reference's write `op`, as a landed cell's source states it.
     #[must_use]
     pub const fn rank(&self, op: u32) -> Rank {
         Rank {
@@ -91,7 +80,7 @@ impl Reference {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: `(era, depth, room author, room turn, op index)`.
+/// docs/spec/sync/peers.yaml, Ranked
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rank {
     pub era: Era,
@@ -101,11 +90,7 @@ pub struct Rank {
     pub op: u32,
 }
 
-/// What a room frame's header states of its order (docs/spec/sync/peers.yaml, Ranked): its author
-/// and turn, its anchor and the audience log's chain digest there, its era, its body's digest,
-/// its principal record (its writer, as its replica derives it, and its counter), the chain of its
-/// author's frames before it (Forked), the membership deletes it carries by digest, and its
-/// references. `digest` is the signed header's own, which its namers copy.
+/// docs/spec/sync/peers.yaml, Ranked
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub author: Author,
@@ -123,8 +108,6 @@ pub struct Header {
 }
 
 impl Header {
-    /// One past the greatest depth its references carry in its own era, one of an earlier era
-    /// counting 0 (`depth_frame_only`).
     #[must_use]
     pub fn depth(&self) -> u64 {
         self.references
@@ -136,8 +119,7 @@ impl Header {
             .saturating_add(1)
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: the chain through this frame, `sync/room-chain` over the
-    /// chain before it and its digest, which its author's next frame states.
+    /// docs/spec/sync/peers.yaml, Forked
     #[must_use]
     pub fn chained(&self) -> [u8; 32] {
         let mut hasher = Hasher::new(Domain::ROOM_CHAIN);
@@ -167,9 +149,7 @@ impl Header {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Checked: a header that refutes itself, a depth past the bound,
-    /// more than two references, a reference to its own author other than the previous turn's, or
-    /// one of a later era than its own (`malformed_convicts`).
+    /// docs/spec/sync/peers.yaml, Checked
     #[must_use]
     pub fn malformed(&self) -> bool {
         BOUND < self.depth()
@@ -181,8 +161,6 @@ impl Header {
             })
     }
 
-    /// The header's order fields and its principal record as they travel and are signed; the
-    /// record id and its parts go beside them in the frame.
     pub fn encode(&self, out: &mut Writer) {
         out.raw(&self.author.account.to_le_bytes());
         out.raw(&self.author.device.to_le_bytes());
@@ -205,7 +183,6 @@ impl Header {
         }
     }
 
-    /// The header `encode` wrote, under the signed header's `digest`.
     pub fn decode(bytes: &[u8], digest: [u8; 32]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
         let word = |input: &mut Reader<'_>| input.array::<4>().map(u32::from_le_bytes);
@@ -372,13 +349,7 @@ impl Marks {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: a cell's standing reset, of its placed resets given from the
-/// greatest rank down: the first whose record the record floor does not absorb. The record floor
-/// absorbs every placed reset ranked below its cell's landed source, so no reset at or below the
-/// floor stands; the sums ranked above the standing reset add over it, and where none stands every
-/// sum adds over the landed content, for under Convex's order a sum commits after everything the
-/// answer holds. So the sorted fold of the cell's placed writes is the standing reset and the sums
-/// above it, whatever order they were placed in.
+/// docs/spec/sync/peers.yaml, Ranked
 pub fn stand(
     mut resets: &mut dyn Iterator<Item = Rank>,
     absorbed: &mut dyn FnMut(&Rank) -> bool,

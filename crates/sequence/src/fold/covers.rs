@@ -7,8 +7,6 @@ struct Segment {
     covers: Vec<Cover>,
 }
 
-/// The held ranges over each node, as segments of handles sharing one ascending list: a range
-/// over one insert's text costs a segment, not a list a node.
 #[derive(Default)]
 pub(super) struct Covers(BTreeMap<u32, Segment>);
 
@@ -65,7 +63,6 @@ impl Covers {
         self.0.range(first..end).map(|(at, _)| *at).collect()
     }
 
-    /// The covers over `first..first + len` replaced by `covers`.
     pub(super) fn set(&mut self, (first, len): (u32, u32), covers: Vec<Cover>) {
         let end = first + len;
         self.split(first);
@@ -88,7 +85,6 @@ impl Covers {
             .map_or_else(Vec::new, |segment| segment.covers)
     }
 
-    /// `cover` added over `first..first + len`.
     pub(super) fn add(&mut self, (first, len): (u32, u32), cover: Cover) {
         let end = first + len;
         self.split(first);
@@ -124,7 +120,6 @@ impl Covers {
         self.mend(first, end);
     }
 
-    /// `cover` taken off `first..first + len`.
     pub(super) fn remove(&mut self, (first, len): (u32, u32), cover: Cover) {
         let end = first + len;
         self.split(first);

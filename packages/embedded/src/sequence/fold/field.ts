@@ -100,7 +100,6 @@ const BEHIND = "a counter at or below its writer's last";
 
 const BENEATH = "a frontier or stamp below its snapshot's floor";
 
-/** 32-bit FNV-1a: only ever compared with a sum this fold took, never written. */
 const sum = (ops: readonly Op[]): number => {
   let hash = 0x811c9dc5;
   for (const byte of Ops.bytes(ops)) hash = Math.imul(hash ^ byte, 0x01000193);
@@ -128,7 +127,6 @@ const step = (a: Step, b: Step): number => {
   return "key" in b ? 1 : Id.compare(a.item, b.item);
 };
 
-/** Paths in the order Rust's derived `Ord` gives `Vec<Step>`. */
 const order = (a: Path, b: Path): number => {
   for (let at = 0; at < Math.min(a.length, b.length); at++) {
     const [left, right] = [a[at], b[at]];
@@ -223,7 +221,7 @@ export class Fold {
   #order = 0;
   readonly work = new Work();
 
-  /** {@link Depth}: the level of a value at a document's top key, under its object at level 1. */
+  /** {@link Depth} */
   static readonly TOP = 2;
 
   constructor(
@@ -311,12 +309,12 @@ export class Fold {
     this.#admit(row, { kind: "hold" });
   }
 
-  /** {@link Replaced}: holds `row` as `reader` held it before it reopened, out of the fold while what it names is gone, until that returns or its answer arrives. */
+  /** {@link Replaced} */
   restore(row: Row, reader: Writer): void {
     this.#admit(row, { kind: "restore", reader });
   }
 
-  /** {@link Replaced}: folds each row `restore` held out, in the order it was held, once every row it stands on is restored. */
+  /** {@link Replaced} */
   refold(): void {
     const out = [...this.#held.values()]
       .filter((held) => held.at === undefined)
@@ -545,7 +543,6 @@ export class Fold {
     this.#rows.answer(frontier);
   }
 
-  /** {@link Unheld}: `refusing`, a row left out naming what is gone is spent rather than holding out what stands behind it. */
   #rejoin(jobs: Jobs, refusing = false): void {
     const failed: unknown[] = [];
     for (let job = jobs.pop(); job !== undefined; job = jobs.pop()) {
@@ -714,8 +711,7 @@ export class Fold {
     return [this.#rows.knows(frontier, at), lens];
   }
 
-  /** {@link Positioned}: `writer`'s lens at `frontier`, none where the frontier names every row
-   * held. */
+  /** {@link Positioned} */
   #focus(frontier: Frontier | undefined, writer: Writer): number | undefined {
     if (frontier === undefined || this.#rows.namesAll(frontier, NONE)) return undefined;
     return this.#moved(frontier, this.#rows.slot(writer));
@@ -774,9 +770,7 @@ export class Fold {
     }
   }
 
-  /** {@link DiffLaw}, {@link Positioned}: the diff reads the view through the writer's lens,
-   * moved to `frontier` first, so a write costs what its frontier moved by and never the rows the
-   * frontier excludes. */
+  /** {@link DiffLaw} {@link Positioned} */
   write(
     frontier: Frontier | undefined,
     dot: readonly [Writer, number],
@@ -851,7 +845,6 @@ export class Fold {
     this.#swap(writer, counter, row, false);
   }
 
-  /** {@link Unheld}: the deployment refuses its held row, and with it each row the refusal leaves out naming what is gone. */
   refuse(writer: Writer, counter: number): void {
     if (!this.pending(writer, counter)) return mismatch("a row replaced that is not pending");
     this.#rows.spend(writer, counter);
@@ -1774,7 +1767,6 @@ export class Fold {
       return node === undefined ? missing() : text.id(node);
     };
     const minted = (length: number): Id => {
-      // A sum past 2^53 rounds, so the bound is checked by a difference that is exact.
       if (length > Number.MAX_SAFE_INTEGER + 1 - mint.clock) exhausted();
       const first = new Id(minter, mint.clock);
       mint.clock += length;
@@ -2056,8 +2048,6 @@ export class Fold {
     }
   }
 
-  /** A list's items at a view into `out`, a tree's in pre-order, each node but a root naming its
-   * `parent`. The walk keeps its own stack, so a tree's height is no depth of the call stack. */
   #items(
     seen: Seen,
     [list, each]: readonly [List, Kind],

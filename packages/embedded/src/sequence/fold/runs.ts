@@ -1,11 +1,6 @@
-/**
- * A set of handles as runs `[first, length]`, ascending, apart and never touching: a mark or a
- * range over one insert's text holds one run however long the text.
- */
 export class Runs {
   readonly #runs: [number, number][] = [];
 
-  /** The index of the first run starting past `node`. */
   #past(node: number): number {
     let [low, high] = [0, this.#runs.length];
     while (low < high) {
@@ -46,7 +41,6 @@ export class Runs {
     this.#runs.splice(low, past - low, [from, Math.max(end, stop[0] + stop[1]) - from]);
   }
 
-  /** The nodes `first..first + length` taken out. */
   cut(first: number, length: number): void {
     const end = first + length;
     let low = 0;
@@ -66,7 +60,6 @@ export class Runs {
     this.#runs.splice(low, past - low, ...pieces);
   }
 
-  /** The runs that end past `node`, ascending. */
   *after(node: number): Generator<readonly [number, number]> {
     let [low, high] = [0, this.#runs.length];
     while (low < high) {

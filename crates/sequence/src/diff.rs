@@ -1,25 +1,4 @@
-//! The write law (docs/spec/fields/kinds.yaml, Diff): the edits a written value authors against its
-//! base, per kind, for the device's record and the deployment's compile alike, so model A compares
-//! bytes.
-//!
-//! - text: the common prefix and suffix trimmed, the window between one delete and one insert;
-//! - rich text: the text's edits, then per key the runs whose written mark differs from what the
-//!   base renders after them (an inserted scalar renders none), assigned or retracted over the
-//!   scalars they cover;
-//! - list and tree: per list, the items outside the longest run the base already orders (LIS)
-//!   move, an item without `_id` is placed, a node under a new parent moves there, and an `_id`
-//!   the value drops is retracted (a tree node with its subtree), after every move; then each
-//!   item's fields as a map;
-//! - a list of plain values: each value is its own identity, the k-th written occurrence of a
-//!   value the k-th the base holds (by Convex's index key), then the list law over them;
-//! - map: each plain key assigned or unset, each nested key by its kind;
-//! - set: the members dropped, then the members added, by Convex's index key;
-//! - count: the difference, an integer; cell: the value, and a nested cell's key the value drops
-//!   clears it.
-//!
-//! A written value that would render past a Convex document's bounds is refused `limitExceeded`
-//! (`Fits`); `recordCommands` bounds a device's record, not a diff. `packages/embedded/src/
-//! sequence/diff.ts` is the same law, step for step.
+//! docs/spec/fields/kinds.yaml, Diff
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -39,9 +18,6 @@ use crate::op::{Change, Edit, Step};
 use crate::schema::Kind;
 use crate::values::Values;
 
-/// A text's base against its written value: their lengths in scalars, the scalars they share at
-/// either end, and the written window between, as byte offsets into the written text. Read off the base's chunks and the written text as they
-/// stand, so the write law copies neither, and the written text is walked once.
 struct Trim {
     old: usize,
     new: usize,
@@ -52,8 +28,6 @@ struct Trim {
 }
 
 impl Trim {
-    /// The base is its length in scalars and its chunks from the first (`ahead`) and from the
-    /// last (`behind`), so the prefix and the suffix are each read from their own end.
     fn of(
         (old, ahead, behind): (
             usize,
@@ -104,8 +78,6 @@ impl Trim {
         Self::of((old, ahead.flat_map(str::chars), behind), written)
     }
 
-    /// The window between the shared ends: one delete of the base's scalars there, then one
-    /// insert of the written ones, at the prefix's rank.
     fn changes(&self, written: &str) -> Vec<Change> {
         let rank = u32::try_from(self.prefix).unwrap_or(u32::MAX);
         let removed = self.old - self.prefix - self.suffix;
@@ -126,11 +98,8 @@ impl Trim {
     }
 }
 
-/// A mark run the write law emits: its scalars `from..to`, its key and its written value.
 type Marked<'v> = (usize, usize, &'v str, Option<Value>);
 
-/// One mark key's values over a text, as disjoint stretches by their start: each `[from, to)`
-/// with its value, a later paint over an earlier one.
 #[derive(Default)]
 struct Paint(BTreeMap<usize, (usize, Value)>);
 
@@ -178,34 +147,19 @@ pub trait Prose {
     fn pieces(&self, from: u64, to: u64, each: &mut dyn FnMut(Id, u32));
 }
 
-/// What the write law reads of the base a write stands on, a container at a time by its path:
-/// a field's own containers, or the old engine's projection (`State`). An absent container reads
-/// as its kind's empty value.
 pub trait Base {
     fn kind(&self) -> &Kind;
-    /// Whether it holds every container its value renders (`Field::whole`).
     fn whole(&self) -> bool {
         true
     }
-    /// A text: its chunks, its marks as they render and the ids of its visible scalars, read
-    /// where the write touches them; none when the base holds no text there.
     fn text(&self, path: &[Step]) -> Option<&dyn Prose>;
     fn count(&self, path: &[Step]) -> f64;
-    /// A cell's value, once one is assigned.
     fn cell(&self, path: &[Step]) -> Option<&Value>;
-    /// A set's member leaves in key order, each named by the member's Convex index key.
     fn set(&self, path: &[Step]) -> Result<Vec<Leaf>, Error>;
-    /// A map's plain keys.
     fn map(&self, path: &[Step]) -> Cow<'_, Object>;
-    /// The items a list holds under `parent` (`None`: the list, or a tree's root), in order.
     fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id));
-    /// The values a plain-value list renders, in the order `list` gives its items.
     fn values(&self, path: &[Step], each: &mut dyn FnMut(Value));
-    /// Whether the container at `path` renders `written`, told without building anything:
-    /// `false` whenever it cannot tell cheaply, since then the law runs and finds the answer.
     fn same(&self, path: &[Step], written: &Value) -> bool;
-    /// Whether item `item` of the list at `path` renders `written` but its `_id` and `children`,
-    /// told as `same` is.
     fn same_item(&self, path: &[Step], item: &Id, written: &Value) -> bool;
     /// docs/spec/fields/kinds.yaml, Unwritten
     fn unreached(&self, _: &[Step]) -> bool {
@@ -229,7 +183,6 @@ pub struct Diff<'a> {
     pub edits: Vec<Edit>,
 }
 
-/// A count of present slots below each slot, for the ranks a list's moves are emitted at.
 struct Fenwick(Vec<i32>);
 
 impl Fenwick {
@@ -245,7 +198,6 @@ impl Fenwick {
         }
     }
 
-    /// Present slots before `at`.
     fn before(&self, at: usize) -> u32 {
         let mut sum = 0;
         let mut at = at;
@@ -257,29 +209,17 @@ impl Fenwick {
     }
 }
 
-/// No item: the root of a list or tree among the base's items, or no node among the written.
 const NONE: u32 = u32::MAX;
 
-/// The base's lists of one list or tree laid out for the moves into and out of them, one per
-/// list a move or retraction touches: per gap between the items that stay in order, the written
-/// items that land there, then the base's items there that leave or move. A slot is kept by item
-/// and by written node, so every list shares one table of each.
 #[derive(Default)]
 struct Layouts {
-    /// Each laid-out list's present slots, by its parent.
     by: FxHashMap<u32, Fenwick>,
-    /// Each base item's slot in the list of its parent (`Shape::parent`).
     old: Vec<u32>,
-    /// Each written node's slot in the list it lands in.
     new: Vec<u32>,
-    /// The items each list keeps in order, marked under their parent.
     anchor: Vec<bool>,
-    /// Scratch by item: a position or slot in the list being laid out.
     at: Vec<u32>,
 }
 
-/// The longest strictly increasing run of `keys`, as indices into it (patience sorting, the
-/// earliest tail kept on ties).
 fn lis(keys: &[u32]) -> Vec<u32> {
     let mut tails: Vec<u32> = Vec::with_capacity(keys.len());
     let mut before: Vec<u32> = vec![NONE; keys.len()];
@@ -303,8 +243,6 @@ fn lis(keys: &[u32]) -> Vec<u32> {
     out
 }
 
-/// The written value's shape a list's layout reads, by item and by written node: each node's
-/// children, the node each kept item is, and each reached item's parent.
 struct Shape<'s> {
     written: &'s Children,
     kept: &'s [u32],
@@ -313,14 +251,11 @@ struct Shape<'s> {
 }
 
 impl Shape<'_> {
-    /// Whether the base's render reaches `item` under `parent`.
     fn under(&self, item: u32, parent: u32) -> bool {
         self.reached[item as usize] && self.parent[item as usize] == parent
     }
 }
 
-/// Each id of `Lists::ids` by its index, an open-addressed table of those indices: four bytes a
-/// slot at most half full, where a map would hold every id again.
 #[derive(Default)]
 struct Index(Vec<u32>);
 
@@ -331,7 +266,6 @@ impl Index {
         usize::try_from(std::hash::Hasher::finish(&hasher)).unwrap_or(0) & mask
     }
 
-    /// Room for `count` ids without growing.
     fn size(&mut self, count: usize) {
         self.0 = vec![NONE; (2 * count + 2).next_power_of_two()];
     }
@@ -351,7 +285,6 @@ impl Index {
         }
     }
 
-    /// The index of `id`, pushed onto `ids` when it holds none.
     fn intern(&mut self, ids: &mut Vec<Id>, id: Id) -> u32 {
         if self.0.len() < 2 * (ids.len() + 1) {
             self.size(ids.len() + 1);
@@ -381,22 +314,16 @@ impl Index {
     }
 }
 
-/// The base's lists of one list or tree, read once: each item named by its index in `ids`, and
-/// every list a reached parent holds laid end to end as those indices, with where each parent's
-/// lies.
 #[derive(Default)]
 struct Lists {
     ids: Vec<Id>,
     index: Index,
     items: Vec<u32>,
-    /// Where each item's own list lies in `items`, once read: a tree's alone, since a list's
-    /// items hold none.
     at: Vec<Option<(u32, u32)>>,
     root: Option<(u32, u32)>,
 }
 
 impl Lists {
-    /// `hint`: about how many items the base holds, the written value's count.
     fn read(base: &dyn Base, path: &[Step], tree: bool, hint: usize) -> Self {
         let mut lists = Self::default();
         lists.ids.reserve(hint);
@@ -456,17 +383,13 @@ impl Lists {
         })
     }
 
-    /// The id item `item` is, none for the root.
     fn id(&self, item: u32) -> Option<Id> {
         self.ids.get(item as usize).copied()
     }
 }
 
-/// Each written node's children, by its index (the root's under `NONE`), laid end to end in
-/// pre-order.
 struct Children {
     indices: Vec<u32>,
-    /// Where each parent's children start: the root's at 0, node `i`'s at `i + 1`.
     starts: Vec<u32>,
 }
 
@@ -479,8 +402,6 @@ impl Children {
         }
     }
 
-    /// Each parent's count summed into where its children end, then the nodes placed last to
-    /// first, each moving its parent's end back, so every parent's entry ends at its start.
     fn of(nodes: &[Node<'_>]) -> Self {
         let mut starts = vec![0u32; nodes.len() + 2];
         for node in nodes {
@@ -504,16 +425,12 @@ impl Children {
     }
 }
 
-/// A written node: the base item it names (`NONE` for one it places), its parent among the
-/// written nodes (`NONE` for the root), and its value.
 struct Node<'v> {
     id: u32,
     parent: u32,
     value: &'v Value,
 }
 
-/// An item's plain fields: its value but `_id`, a tree node's `parent` and the keys its kind
-/// declares nested.
 fn plain(item: Option<&Kind>, tree: bool, value: &Value) -> Value {
     let Value::Object(fields) = value else {
         return Value::Object(Object::new());
@@ -532,7 +449,7 @@ fn plain(item: Option<&Kind>, tree: bool, value: &Value) -> Value {
 }
 
 impl<'a> Diff<'a> {
-    /// The edits `written` authors against `base`'s root, minting `writer`'s clock from `clock`.
+    /// docs/spec/fields/kinds.yaml, Diff
     pub fn edits(
         base: &'a dyn Base,
         written: &Value,
@@ -542,8 +459,7 @@ impl<'a> Diff<'a> {
         Self::named(base, written, writer, clock, clock..clock)
     }
 
-    /// `edits` of a value that already names the ids `own` of `writer`'s, which it places again:
-    /// docs/spec/fields/log.yaml, Unlanded.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub fn named(
         base: &'a dyn Base,
         written: &Value,
@@ -582,8 +498,7 @@ impl<'a> Diff<'a> {
         Ok(diff.edits)
     }
 
-    /// A text field's write against its base, read as its chunks: the changes at its root, or
-    /// `limitExceeded` for a text past the document bound (`Fits`).
+    /// docs/spec/fields/kinds.yaml, Diff
     pub fn text_changes<'t>(
         base: (
             usize,
@@ -597,10 +512,7 @@ impl<'a> Diff<'a> {
         Ok(trim.changes(written))
     }
 
-    /// Per key in byte order, each maximal run of the written text whose written mark differs
-    /// from what renders there after `trim`'s window (the base's mark on a kept scalar, none on
-    /// an inserted one): `(from, to, key, value)`, computed over the marks' stretches so it
-    /// costs the marks a logarithm each, never the text.
+    /// docs/spec/fields/kinds.yaml, Diff
     fn marked<'v>(
         trim: &Trim,
         held: &'v [crate::marks::Rendered],
@@ -681,7 +593,6 @@ impl<'a> Diff<'a> {
         self.edits.push(edit);
     }
 
-    /// `fresh`: the container of an item this record places, which the base lacks.
     fn container(&mut self, path: &[Step], written: &Value, fresh: bool) -> Result<(), Error> {
         let base = self.base;
         let Some(kind) = Kind::at(base.kind(), path) else {
@@ -705,7 +616,6 @@ impl<'a> Diff<'a> {
                 self.count(path, held, written)?;
             }
             Kind::Cell => {
-                // A nested cell renders absent until assigned; a field's own renders null.
                 let held = match (fresh, base.cell(path)) {
                     (false, Some(value)) => Some(value),
                     _ if path.is_empty() => Some(&Value::Null),
@@ -819,7 +729,6 @@ impl<'a> Diff<'a> {
         );
     }
 
-    /// `fresh`: the map of an item this record places, whose plain fields its placement carries.
     fn map(
         &mut self,
         path: &[Step],
@@ -919,7 +828,6 @@ impl<'a> Diff<'a> {
         Ok(())
     }
 
-    /// The base text's window against `written`: read off its chunks, or an empty base's.
     fn trim(text: Option<&dyn Prose>, written: &str) -> Trim {
         match text {
             Some(text) => Trim::of((text.scalars(), text.ahead(), text.behind()), written),
@@ -949,8 +857,6 @@ impl<'a> Diff<'a> {
         let inserted = trim.new - trim.prefix - trim.suffix;
         let writer = self.writer;
         for (from, to, key, value) in Self::marked(&trim, &held, written)? {
-            // The scalars it covers, as the text renders after the window: the base's kept on
-            // either side of it, read off the order, and the ones it inserts, minted from `first`.
             let mut covers = Covers::default();
             let rank = |at: usize| u64::try_from(at).unwrap_or(u64::MAX);
             if from < trim.prefix
@@ -994,9 +900,6 @@ impl<'a> Diff<'a> {
         Ok(())
     }
 
-    /// The written nodes in pre-order, each with its parent among them and the base item it
-    /// names: an `_id` the base's render reaches, or for a list of plain values the base item its
-    /// value's occurrence matches.
     fn nodes<'v>(
         &self,
         (path, kind): (&[Step], &Kind),
@@ -1012,8 +915,6 @@ impl<'a> Diff<'a> {
             let mut held: FxHashMap<Vec<u8>, VecDeque<u32>> = FxHashMap::default();
             let listed = lists.of(NONE);
             let mut base = listed.iter();
-            // The values written where the base holds them, from the front, name the base's items
-            // there: every value's occurrence past them is the one counted from the start.
             let mut front = 0;
             let mut trimming = true;
             let (mut left, mut right) = (Vec::new(), Vec::new());
@@ -1095,8 +996,6 @@ impl<'a> Diff<'a> {
         } else {
             Lists::read(self.base, path, tree, Values::items(written).len())
         };
-        // The base's items as the application read them: those its render reaches, each under
-        // the parent it is first reached under.
         let count = lists.ids.len();
         let mut reach: Vec<(u32, u32)> = Vec::with_capacity(count);
         let mut reached = vec![false; count];
@@ -1146,7 +1045,6 @@ impl<'a> Diff<'a> {
         let mut placed_under: FxHashMap<u32, u32> = FxHashMap::default();
         let writer = self.writer;
         let missing = || Error::mismatch("a list without a layout");
-        // Parents in pre-order: the root, then each written node.
         for parent in std::iter::once(NONE).chain(0..u32::try_from(nodes.len()).unwrap_or(NONE)) {
             let children = written.of_parent(parent);
             if children.is_empty() {
@@ -1157,7 +1055,6 @@ impl<'a> Diff<'a> {
             } else {
                 Some(nodes[parent as usize].id).filter(|id| *id != NONE)
             };
-            // A list the value leaves as the base holds it moves, places and retracts nothing.
             if let Some(under) = existing {
                 let held = lists.of(under);
                 if held.len() == children.len()
@@ -1175,7 +1072,6 @@ impl<'a> Diff<'a> {
                 let node = &nodes[index as usize];
                 match (existing, node.id) {
                     (Some(under), NONE) => {
-                        // Fresh items in a row: one placement.
                         layouts.lay(&lists, under, &nodes, &shape);
                         let slots = layouts.by.get_mut(&under).ok_or_else(missing)?;
                         let rank = slots.before(layouts.new[index as usize] as usize);
@@ -1283,7 +1179,6 @@ impl<'a> Diff<'a> {
                 at += 1;
             }
         }
-        // Retractions, after every move: each dropped node whose parent stays.
         for (parent, id) in &reach {
             if kept[*id as usize] != NONE || (*parent != NONE && kept[*parent as usize] == NONE) {
                 continue;
@@ -1302,8 +1197,6 @@ impl<'a> Diff<'a> {
                 },
             );
         }
-        // Each item's fields, in pre-order; a plain value has none, and an item the value leaves
-        // as the base renders it changes none.
         if kind.plain() {
             return Ok(());
         }
@@ -1322,9 +1215,7 @@ impl<'a> Diff<'a> {
 }
 
 impl Layouts {
-    /// Lays out the list `parent` holds in the base, once: per gap between the items it keeps in
-    /// order (the longest run the value keeps, `lis`), the written items there, the base's items
-    /// there, then the gap's anchor.
+    /// docs/spec/fields/kinds.yaml, Diff
     fn lay(&mut self, lists: &Lists, parent: u32, nodes: &[Node<'_>], shape: &Shape<'_>) {
         if self.by.contains_key(&parent) {
             return;
@@ -1342,9 +1233,6 @@ impl Layouts {
             Some(shape.kept[parent as usize]).filter(|index| *index != NONE)
         };
         let written: &[u32] = index.map_or(&[], |index| shape.written.of_parent(index));
-        // The items the value keeps where the base holds them, counted from either end, extend
-        // every increasing run of the items between, and `lis` over the whole list picks them
-        // with its pick over the items between, so only those are ranked.
         let held = |at: &u32, item: &u32| {
             let id = nodes[*at as usize].id;
             id == *item && shape.under(id, parent)
@@ -1385,8 +1273,6 @@ impl Layouts {
             anchor,
             ..
         } = self;
-        // An anchor of this list: one the value keeps in order under it, which only this list
-        // marks.
         let anchored = |item: u32| anchor[item as usize] && shape.under(item, parent);
         let mut slots = Fenwick::new(old.len() + written.len());
         let mut slot = 0u32;
@@ -1422,8 +1308,6 @@ impl Layouts {
     }
 }
 
-/// A mark's character offset: a nonnegative integral number.
-/// A rich text value's marks.
 fn marks(value: &Value) -> &[Value] {
     Values::get(value, "marks").map_or(&[][..], Values::items)
 }
@@ -1446,8 +1330,6 @@ fn index(value: Option<&Value>) -> Result<usize, Error> {
     }
 }
 
-/// Scalars as runs of consecutive ids: each run's first id and its length.
-/// Scalars as runs of consecutive ids, each joined onto the run before it when it continues it.
 #[derive(Default)]
 struct Covers(Vec<(Id, u32)>);
 

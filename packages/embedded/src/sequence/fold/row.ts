@@ -173,7 +173,7 @@ export class Ops {
     for (let offset = 0; offset <= run[1].clock - run[0].clock; offset++) each(run[0].add(offset));
   }
 
-  /** The first and last ids `op` mints: {@link Counter}. */
+  /** {@link Counter} */
   static run(op: Op): readonly [Id, Id] | undefined {
     const form = op.form;
     const first =
@@ -460,13 +460,12 @@ export class Row {
     });
   }
 
-  /** This row spelled against `base`, its writer's last logged row: {@link Named}. */
+  /** {@link Named} */
   spell(base: Row | undefined): Uint8Array {
     return Row.spelled(this.lead(base), this.encode());
   }
 
-  /** {@link Row.spell}'s bytes before its ops, which its whole encoding ends with alike
-   * ({@link Spelled}). */
+  /** {@link Spelled} */
   lead(base: Row | undefined): Uint8Array {
     const stands =
       base !== undefined && base.counter > 0 && base.counter < this.counter ? base : undefined;
@@ -494,8 +493,6 @@ export class Row {
     });
   }
 
-  /** The named spelling whose {@link Row.lead} is `lead` of the row `whole` encodes: both name the
-   * frontier's writers first in writer order, so the ops' bytes past them are one. */
   static spelled(this: void, lead: Uint8Array, whole: Uint8Array): Uint8Array {
     const reader = new Reader(whole);
     const ids = new Writers();
@@ -514,9 +511,7 @@ export class Row {
     return out;
   }
 
-  /** A row {@link Row.spell} spelled, read against `base`, its writer's last logged row: undefined
-   * where it stands on another row than `base` ({@link Named}). `crates/sequence/src/fold/row.rs`
-   * `named` reads the same bytes. */
+  /** {@link Named} */
   static named(this: void, bytes: Uint8Array, base: Row | undefined): Row | undefined {
     const reader = new Reader(bytes);
     const writer = new Writer(reader.take(WRITER).slice());

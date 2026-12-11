@@ -134,7 +134,6 @@ pub struct Fold {
     named: BTreeSet<(Id, u32, u64, u32, bool)>,
     knowers: BTreeSet<(u32, u64, u32, u64)>,
     out: BTreeSet<Dot>,
-    /// The rows in the fold a row out of it can hold out: never an authored one.
     liable: BTreeSet<Dot>,
     reach: Reach,
     lenses: Vec<Lens>,
@@ -151,7 +150,6 @@ struct Render<'a> {
     bound: usize,
 }
 
-/// What a held row's op at an index holds, beside the frontier the row was written against.
 fn holding<'a: 'r, 'r>(
     rows: &'a Rows,
     held: &'a BTreeMap<Dot, Held>,
@@ -168,8 +166,7 @@ fn ordinal(at: usize) -> u32 {
 }
 
 impl Fold {
-    /// docs/spec/runtime/limits/fields.yaml, Depth: the level of a value at a document's top key,
-    /// under its object at level 1.
+    /// docs/spec/runtime/limits/fields.yaml, Depth
     pub const TOP: usize = 2;
 
     #[must_use]
@@ -196,7 +193,6 @@ impl Fold {
         self.spell(|text, (rows, holds), out, ids| text.encode(rows, holds, out, ids))
     }
 
-    /// Round 3's seed (live text and value marks alone), the merge race's control arm.
     #[cfg(feature = "counters")]
     pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
         self.spell(|text, (rows, holds), out, ids| {
@@ -327,14 +323,12 @@ impl Fold {
         self.admit(row, Admit::Hold)
     }
 
-    /// docs/spec/fields/merge.yaml, Replaced: holds `row` as `reader` held it before it reopened,
-    /// out of the fold while what it names is gone, until that returns or its answer arrives.
+    /// docs/spec/fields/merge.yaml, Replaced
     pub fn restore(&mut self, row: &Row, reader: &Writer) -> Result<(), Error> {
         self.admit(row, Admit::Restore(reader))
     }
 
-    /// docs/spec/fields/merge.yaml, Replaced: folds each row `restore` held out, in the order it
-    /// was held, once every row it stands on is restored.
+    /// docs/spec/fields/merge.yaml, Replaced
     pub fn refold(&mut self) -> Result<(), Error> {
         let mut out: Vec<(u64, Dot)> = self
             .held
@@ -471,8 +465,6 @@ impl Render<'_> {
                 .is_some_and(|empty| Values::same(value, &empty))
     }
 
-    /// A list's items at a view into `out`, a tree's in pre-order, each node but a root naming its
-    /// `parent`. The walk keeps its own stack, so a tree's height is no depth of the call stack.
     fn items(
         &mut self,
         list: &List,

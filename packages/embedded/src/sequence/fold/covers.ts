@@ -8,7 +8,6 @@ interface Segment {
 
 const compareCover = (a: Cover, b: Cover): number => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]);
 
-/** Where `dot` stands in `covers`, ascending, and whether it is there. */
 export const seat = (covers: readonly Cover[], dot: Cover): readonly [number, boolean] => {
   let [low, high] = [0, covers.length];
   while (low < high) {
@@ -24,14 +23,9 @@ export const seat = (covers: readonly Cover[], dot: Cover): readonly [number, bo
 const same = (a: readonly Cover[], b: readonly Cover[]): boolean =>
   a.length === b.length && a.every((cover, at) => compareCover(cover, b[at] ?? [-1, -1]) === 0);
 
-/**
- * The held ranges over each node, as segments of handles sharing one ascending list: a range over
- * one insert's text costs a segment, not a list a node.
- */
 export class Covers {
   readonly #segments: Segment[] = [];
 
-  /** The index of the first segment ending past `node`. */
   #past(node: number): number {
     let [low, high] = [0, this.#segments.length];
     while (low < high) {
@@ -65,7 +59,6 @@ export class Covers {
     this.#segments.splice(index + 1, 0, tail);
   }
 
-  /** The indices of the segments starting in `first..end`, its ends split. */
   #within(first: number, end: number): readonly [number, number] {
     this.#split(first);
     this.#split(end);
@@ -101,7 +94,6 @@ export class Covers {
     for (const at of seams) this.#join(at);
   }
 
-  /** The covers over `first..first + length` replaced by `covers`. */
   set([first, length]: readonly [number, number], covers: Cover[]): void {
     const [low, high] = this.#within(first, first + length);
     if (covers.length === 0) this.#segments.splice(low, high - low);
@@ -115,7 +107,6 @@ export class Covers {
     return high > low ? (this.#segments.splice(low, 1)[0]?.covers ?? []) : [];
   }
 
-  /** `cover` added over `first..first + length`. */
   add([first, length]: readonly [number, number], cover: Cover): void {
     const end = first + length;
     let [index] = this.#within(first, end);
@@ -136,7 +127,6 @@ export class Covers {
     this.#mend(first, end);
   }
 
-  /** `cover` taken off `first..first + length`. */
   remove([first, length]: readonly [number, number], cover: Cover): void {
     const end = first + length;
     const [low, high] = this.#within(first, end);

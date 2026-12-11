@@ -63,8 +63,6 @@ pub(super) type Dot = (u32, u64);
 
 pub(super) const NOBODY: Dot = (NONE, 0);
 
-/// A writer's counters the fold holds, ascending, each with its row, or `NONE` for a counter only
-/// the floor names: one sorted vector a writer, where a writer's rows arrive in counter order.
 #[derive(Default)]
 struct Counters(Vec<(u64, u32)>);
 
@@ -99,7 +97,6 @@ impl Counters {
         self.0.last().map(|(counter, _)| *counter)
     }
 
-    /// The counters above `low` and through `high`, each with its row.
     fn range(&self, low: u64, high: u64) -> &[(u64, u32)] {
         let from = self.0.partition_point(|(counter, _)| *counter <= low);
         let to = self.0.partition_point(|(counter, _)| *counter <= high);
@@ -468,15 +465,12 @@ impl Rows {
         }
     }
 
-    /// The rows held that `seen` does not name, its own row excepted.
     pub(super) fn unknown(&self, seen: &Seen) -> Vec<u32> {
         let mut out = Vec::new();
         self.excluded(seen, &mut |row| out.push(row));
         out
     }
 
-    /// Each row held that `seen` does not name, its own row excepted, found past each writer's
-    /// counter in `seen`: what `seen` excludes, never a row it names.
     pub(super) fn excluded(&self, seen: &Seen, visit: &mut dyn FnMut(u32)) {
         let Some(through) = &seen.through else {
             return;
@@ -543,7 +537,6 @@ impl Seen {
         self.through.is_none()
     }
 
-    /// The counter `seen` names through for each writer slot, or `None` for every row.
     pub(super) fn through(&self) -> Option<&[u64]> {
         self.through.as_deref()
     }

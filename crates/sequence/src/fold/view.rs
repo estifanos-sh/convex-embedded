@@ -62,15 +62,10 @@ impl Prose for Shown<'_> {
         Ok(marks)
     }
 
-    /// A fold's mark names its first and last scalars, never covers.
     fn pieces(&self, _: u64, _: u64, _: &mut dyn FnMut(Id, u32)) {}
 }
 
-/// docs/spec/fields/merge.yaml, Filter, Positioned: the fold at a frontier, read through its
-/// writer's lens where the frontier excludes rows, so a list's places are the lens's and no read
-/// walks the rows it excludes. Where the document's value at that frontier is given
-/// (docs/spec/fields/log.yaml, Unrendered), a keyed value is read off it and a container it
-/// shows as written is the same, so the backlog a keyed container holds is never walked.
+/// docs/spec/fields/merge.yaml, Filter, Positioned; docs/spec/fields/log.yaml, Unrendered
 pub(super) struct View<'a> {
     kind: &'a Kind,
     rows: &'a Rows,
@@ -116,8 +111,6 @@ impl<'a> View<'a> {
         Container::renders(self.containers, (self.rows, self.seen), path, kind, work)
     }
 
-    /// The document's value at `path`, none where it shows none or no document value is given.
-    /// A list's items are found by their `_id`, each list indexed once.
     fn plain(&self, path: &[Step]) -> Option<&'a Value> {
         let mut at = self.shown?;
         for (depth, step) in path.iter().enumerate() {
@@ -245,8 +238,6 @@ impl Base for View<'_> {
             );
             return Cow::Owned(plain);
         }
-        // A declared key's register holds only its presence, which the document renders as
-        // the nested value: that one is read off the fold, every plain key off the document.
         let kind = Kind::at(self.kind, path);
         let declared = |key: &str| kind.is_some_and(|kind| kind.field(key).is_some());
         let node = path

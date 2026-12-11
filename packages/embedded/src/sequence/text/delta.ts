@@ -1,13 +1,7 @@
-/**
- * A text change as retained, inserted and deleted runs of scalars, composable: the deployment's
- * copy of a field's text is a base and composed deltas in levels (the component's copy), so a push
- * writes its change and a handler's read of the whole value reads a bounded number of documents.
- */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Change } from "../op";
 
-/** A text field's change at its root: an insertion or a deletion. */
 export type Text = Extract<Change, { readonly kind: "insert" | "delete" }>;
 
 export type Step =
@@ -18,7 +12,6 @@ export type Step =
 const HIGH = 0xd800;
 const LOW = 0xdc00;
 
-/** The UTF-16 index `n` scalars past `from` in `text`. */
 export function advance(text: string, from: number, n: number): number {
   let at = from;
   for (let left = n; left > 0 && at < text.length; left--) {
@@ -28,7 +21,6 @@ export function advance(text: string, from: number, n: number): number {
   return at;
 }
 
-/** The scalars in `text` between UTF-16 indexes `from` and `to`. */
 export function scalars(text: string, from = 0, to = text.length): number {
   let count = to - from;
   for (let at = from + 1; at < to; at++) {
@@ -39,7 +31,6 @@ export function scalars(text: string, from = 0, to = text.length): number {
   return count;
 }
 
-/** The steps of a delta, read a piece at a time. */
 class Cursor {
   #at = 0;
   #offset = 0;
@@ -50,7 +41,6 @@ class Cursor {
     return this.steps[this.#at];
   }
 
-  /** At most `n` scalars of the current step. */
   take(n: number): Step {
     const step = this.steps[this.#at];
     if (step === undefined) return { kind: "retain", n: 0 };
@@ -72,7 +62,6 @@ class Cursor {
 export class Delta {
   readonly steps: Step[] = [];
 
-  /** A canonical or authored change at its rank, as a delta. */
   static of(change: Text): Delta {
     const delta = new Delta();
     delta.push({ kind: "retain", n: change.rank });
@@ -81,7 +70,6 @@ export class Delta {
     return delta;
   }
 
-  /** Append `step`, merging it into the last and keeping an insertion before a deletion. */
   push(step: Step): void {
     if (step.n === 0) return;
     const last = this.steps.at(-1);
@@ -107,7 +95,6 @@ export class Delta {
       this.steps[this.steps.length - 1] = { kind: last.kind, n: last.n + step.n };
   }
 
-  /** This delta, then `after`. */
   compose(after: Delta): Delta {
     const out = new Delta();
     const mine = new Cursor(this.steps);

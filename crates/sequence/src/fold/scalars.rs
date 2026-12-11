@@ -1,8 +1,5 @@
 use super::handles::{BLOCK, SHIFT};
 
-/// Each handle's scalar as UTF-8, in blocks of `BLOCK` handles: a handle is found by walking at
-/// most its block, and a write moves at most one block's bytes, however many handles are held. A
-/// handle past the last written reads as `'\0'`.
 #[derive(Default)]
 pub(super) struct Scalars {
     blocks: Vec<String>,
@@ -24,7 +21,6 @@ impl Scalars {
         }
     }
 
-    /// Appends `scalar` as the next handle, a new block sized for the handles up to `room`.
     fn push(&mut self, scalar: char, room: usize) {
         if self.len.is_multiple_of(BLOCK) {
             let held = (room.max(self.len + 1) - self.len).min(BLOCK);
@@ -36,8 +32,6 @@ impl Scalars {
         }
     }
 
-    /// Handle `node`'s scalar set to `scalar`, the handles before it filled with `'\0'` and new
-    /// blocks sized for the handles up to `room`.
     pub(super) fn set(&mut self, node: u32, scalar: char, room: usize) {
         let node = node as usize;
         while self.len < node {
@@ -53,7 +47,6 @@ impl Scalars {
         block.replace_range(from..to, scalar.encode_utf8(&mut [0; 4]));
     }
 
-    /// Handles `start..` set to the scalars of `text`, in order.
     pub(super) fn write(&mut self, start: u32, text: &str) {
         let room = start as usize + text.chars().count();
         for (node, scalar) in (start..).zip(text.chars()) {
@@ -69,8 +62,6 @@ impl Scalars {
     }
 }
 
-/// A reader of handles' scalars that keeps its place: the handle after or before the last one
-/// read costs one scalar, any other a walk of its block.
 pub(super) struct Read<'a> {
     scalars: &'a Scalars,
     next: Option<(usize, usize)>,

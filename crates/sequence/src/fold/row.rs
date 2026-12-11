@@ -218,7 +218,7 @@ impl Op {
         }
     }
 
-    /// The first and last ids this op mints: docs/spec/fields/ids.yaml, Counter.
+    /// docs/spec/fields/ids.yaml, Counter
     #[must_use]
     pub fn run(&self) -> Option<(Id, Id)> {
         let (first, len) = match &self.form {
@@ -518,7 +518,6 @@ impl Op {
         Ok(Self { path, form })
     }
 
-    /// The ops' encoding summed as it is written, never held.
     pub(super) fn sum(ops: &[Self]) -> u64 {
         let mut out = Bytes::summing();
         let mut ids = Writers::default();
@@ -542,8 +541,7 @@ impl Op {
     }
 }
 
-/// docs/spec/fields/merge.yaml, Named: a writer's last logged row as a reader holds it, the
-/// row its writer's next logged row is spelled against.
+/// docs/spec/fields/merge.yaml, Named
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Base {
     pub counter: u64,
@@ -551,8 +549,7 @@ pub struct Base {
     pub frontier: Frontier,
 }
 
-/// docs/spec/fields/merge.yaml, Named: each writer's last logged row a reader holds, in writer
-/// order.
+/// docs/spec/fields/merge.yaml, Named
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Bases(Vec<(Writer, Base)>);
 
@@ -577,8 +574,6 @@ impl Bases {
             .map(|at| &self.0[at].1)
     }
 
-    /// Holds `row` as its writer's last logged row, unless one past it is held.
-    /// `row` moved in as its writer's base where its counter rises.
     fn moved(&mut self, row: Row) -> Moved {
         let base = Base {
             counter: row.counter,
@@ -597,7 +592,6 @@ impl Bases {
         }
     }
 
-    /// `writer`'s base put back as `moved` replaced it.
     fn restore(&mut self, writer: &Writer, replaced: Option<Base>) {
         let at = self.0.binary_search_by(|(held, _)| held.cmp(writer));
         match (at, replaced) {
@@ -632,7 +626,7 @@ impl Bases {
         }
     }
 
-    /// `row` spelled against its writer's last logged row: docs/spec/fields/merge.yaml, Named.
+    /// docs/spec/fields/merge.yaml, Named
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn spell(&self, row: &Row) -> Vec<u8> {
@@ -681,8 +675,7 @@ impl Bases {
         out.finish()
     }
 
-    /// `row` logged as the deployment logs it (docs/spec/fields/log.yaml, Spelled): closed over its
-    /// writer's last logged row and spelled against it, which it then stands for.
+    /// docs/spec/fields/log.yaml, Spelled
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn log(&mut self, row: &Row) -> Vec<u8> {
@@ -701,8 +694,7 @@ impl Bases {
         bytes
     }
 
-    /// A named row read against its writer's last logged row, or `None` where this reader holds
-    /// another row of that writer than the one it stands on: docs/spec/fields/merge.yaml, Named.
+    /// docs/spec/fields/merge.yaml, Named
     #[cfg(feature = "counters")]
     pub fn read(&self, bytes: &[u8]) -> Result<Option<Row>, Refusal> {
         named(bytes, &|writer| self.get(writer).map(Base::held))
@@ -710,7 +702,7 @@ impl Bases {
 }
 
 impl Base {
-    /// docs/spec/fields/merge.yaml, Named: the base as its reader keeps it.
+    /// docs/spec/fields/merge.yaml, Named
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::with_capacity(3 * 10 + self.frontier.0.len() * (WRITER + 10));
@@ -756,7 +748,6 @@ impl Base {
     }
 }
 
-/// The row a named row stands on, as a reader holds it: a base, or a row read before it.
 #[derive(Clone, Copy)]
 struct Held<'a> {
     counter: u64,
@@ -764,47 +755,32 @@ struct Held<'a> {
     frontier: &'a Frontier,
 }
 
-/// What moving a row into the bases did.
 enum Moved {
-    /// Its writer's base stood at its counter or past it.
     Kept,
-    /// It replaced this base.
     Replaced(Base),
-    /// Its writer had none.
     Added,
 }
 
-/// docs/spec/fields/merge.yaml, Named: one feed page's rows read against the bases they stand
-/// on, each later row of a writer against the row before it. Its reader loads the base of each
-/// writer the page names before its first row of that writer, so a page costs the bases of the
-/// writers it names, never the field's every writer. Each row's frontier moves into the bases
-/// once the next row is read, the one it replaces kept to put back, so a page of one row keeps
-/// nothing; `through` answers only the bases the page's first rows moved.
+/// docs/spec/fields/merge.yaml, Named
 #[derive(Default)]
 pub struct Pager {
     bases: Bases,
-    /// The writers loaded with no base, in writer order.
     absent: Vec<Writer>,
     last: Option<Row>,
-    /// Rows read, `last` among them.
     read: usize,
-    /// Each moved row's index, writer and the base it replaced, in the order they moved.
     moved: Vec<(usize, Writer, Option<Base>)>,
 }
 
 impl Pager {
-    /// The writer of a named row, whose base its reader loads before reading it.
     pub fn writer(bytes: &[u8]) -> Result<Writer, Refusal> {
         Ok(Writer(Reader::new(bytes).array::<WRITER>()?))
     }
 
-    /// Whether `writer`'s base is loaded, or loaded as absent.
     #[must_use]
     pub fn holds(&self, writer: &Writer) -> bool {
         self.bases.get(writer).is_some() || self.absent.binary_search(writer).is_ok()
     }
 
-    /// `writer`'s base as its reader keeps it, `None` where it keeps none.
     pub fn load(&mut self, writer: Writer, base: Option<Base>) {
         match base {
             Some(base) => self.bases.restore(&writer, Some(base)),
@@ -816,8 +792,6 @@ impl Pager {
         }
     }
 
-    /// The page's next row, or `None` where this reader holds another row of its writer than
-    /// the one it stands on.
     pub fn read(&mut self, bytes: &[u8]) -> Result<Option<&Row>, Refusal> {
         if let Some(row) = self.last.take() {
             let (index, writer) = (self.read - 1, row.writer);
@@ -835,7 +809,6 @@ impl Pager {
         Ok(Some(self.last.insert(row)))
     }
 
-    /// The bases the page's first `through` rows moved, each writer's last of them.
     #[must_use]
     pub fn through(mut self, through: usize) -> Bases {
         let mut last = None;
@@ -865,8 +838,7 @@ impl Pager {
     }
 }
 
-/// A named row read against `base`, its writer's row it stands on: docs/spec/fields/merge.yaml,
-/// Named.
+/// docs/spec/fields/merge.yaml, Named
 fn named<'a>(
     bytes: &[u8],
     base: &dyn Fn(&Writer) -> Option<Held<'a>>,

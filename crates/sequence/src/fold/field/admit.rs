@@ -1,5 +1,3 @@
-//! Admitting a record into the field's fold, and its enrolment and leaving.
-
 use super::super::list::List;
 use super::super::row::{Form, Frontier, Op, Row};
 use super::super::rows::Dot;
@@ -84,7 +82,6 @@ impl Fold {
         self.rejoin(&mut jobs)
     }
 
-    /// An inner refusal is an op the field does not hold, the row undone; an outer, a broken fold.
     pub(super) fn fold(
         &mut self,
         writer: Writer,
@@ -118,8 +115,6 @@ impl Fold {
         Ok(Ok(at))
     }
 
-    /// A settling row's marks take their values out of its ops as the ops leave the held rows,
-    /// the row's alone by then: a mark a record authors never copies its value.
     pub(super) fn keep(&mut self, at: u32, ops: &mut Arc<[Op]>) -> Result<(), Error> {
         let ops =
             Arc::get_mut(ops).ok_or_else(|| Error::mismatch("a settled row's ops held twice"))?;

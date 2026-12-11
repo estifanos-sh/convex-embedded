@@ -14,8 +14,6 @@ export function decodeScope(input: Reader): Scope {
     : { kind: "audience", audience: input.str() };
 }
 
-/** The scope a room's name names (`crates/remote/src/link/room/mod.rs`, `named`): an account
- * scope's is its root in hex, an audience's its row id, which is never 64 hex digits. */
 export function decodeNamed(room: string): Scope {
   const root = /^[0-9a-f]{64}$/.test(room) ? Hex.decode(room) : undefined;
   return root === undefined ? { kind: "audience", audience: room } : { kind: "account", root };

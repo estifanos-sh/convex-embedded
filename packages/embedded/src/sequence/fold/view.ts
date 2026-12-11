@@ -15,7 +15,6 @@ import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 class Shown implements Prose {
   readonly rich: { render(): readonly Rendered[] };
-  /** A fold's mark names its first and last scalars, never covers. */
   readonly order = { pieces: (): (readonly [Id, number])[] => [] };
 
   constructor(
@@ -30,9 +29,7 @@ class Shown implements Prose {
   }
 }
 
-/** {@link Filter}, {@link Positioned}: the fold at a frontier, read through its writer's lens
- * where the frontier excludes rows, so a list's places are the lens's and no read walks the rows
- * it excludes. */
+/** {@link Filter} {@link Positioned} */
 export class View implements Base {
   readonly #rows: Rows;
   readonly #seen: Seen;

@@ -12,11 +12,6 @@ struct Set {
     rows: u32,
 }
 
-/// The texts and lists each row reached, in path order. A row names one of the distinct path
-/// sets by its slot, so the rows of one text share a single set; a set no row names is freed.
-/// A row's first path interns its set at once; a row gaining another is open, its set its own,
-/// until `seal` interns it once: a record reaching `k` containers costs O(k log k), never a copy
-/// and hash of its set per op.
 #[derive(Default)]
 pub(super) struct Reach {
     of: Vec<u32>,

@@ -1,10 +1,8 @@
-/**
- * A frame as another names it (docs/spec/sync/peers.yaml, Ranked): the named header's own author,
- * turn, digest, era and depth, 60 bytes. `crates/sequence/src/room.rs` is the same rule in Rust.
- */
+/** {@link Ranked} */
 import type { Reader } from "../../lib/reader";
 import type { Writer } from "../../lib/writer";
 import { type Author, type Era, Rank } from "./rank";
+import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 
 export class Reference {
   constructor(
@@ -15,7 +13,6 @@ export class Reference {
     readonly depth: bigint,
   ) {}
 
-  /** The reference `encode` wrote. */
   static decode(this: void, input: Reader): Reference {
     const word = (): number => new DataView(input.take(4).slice().buffer).getUint32(0, true);
     const author = { account: word(), device: word() };
@@ -26,7 +23,6 @@ export class Reference {
     return new Reference(author, turn, digest, era, depth);
   }
 
-  /** The rank of this reference's write `op`, as a landed cell's source states it. */
   rank(op: number): Rank {
     return new Rank(this.era, this.depth, this.author, this.turn, op);
   }

@@ -1,5 +1,3 @@
-//! A put and its undoing, and the walk over the field's slots.
-
 use super::super::Work;
 use super::super::keyed::{Count, Map, Register, Set};
 use super::super::list::List;
@@ -611,7 +609,6 @@ impl Fold {
         out.finish()
     }
 
-    /// The marks the fold's texts hold.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn marks(&self) -> usize {

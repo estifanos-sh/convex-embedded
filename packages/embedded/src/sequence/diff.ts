@@ -1,12 +1,4 @@
-/**
- * The write law ({@link DiffLaw}): the edits a written value authors against its base, per
- * kind, for the device's record and the deployment's compile alike, so model A compares bytes.
- * A list of plain values is its own identity: the k-th written occurrence of a value is the k-th
- * the base holds (by Convex's index key), then the list law runs over them. A written value that
- * would render past a Convex document's bounds is refused `limitExceeded` (`Fits`);
- * `recordCommands` bounds a device's record, not a diff. `crates/sequence/src/diff.rs` is the same
- * law, step for step.
- */
+/** {@link DiffLaw} */
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
@@ -29,35 +21,16 @@ export interface Prose {
   readonly order: { pieces(from: number, to: number): Iterable<readonly [Id, number]> };
 }
 
-/**
- * What the write law reads of the base a write stands on, a container at a time by its path: a
- * field's own containers (`fold/view.ts`). An absent container reads as its kind's empty value.
- * `crates/sequence/src/diff.rs` `Base` is the same.
- */
 export interface Base {
   readonly kind: Kind;
-  /**
-   * A text: its content, its marks as they render and the ids of its visible scalars, read where
-   * the write touches them; none when the base holds no text there.
-   */
   text(path: Path): Prose | undefined;
   count(path: Path): number;
-  /** A cell's value, once one is assigned. */
   cell(path: Path): Value | undefined;
-  /** A set's members as its leaves hold them, in order of their keys (their Convex index keys). */
   set(path: Path): readonly Leaf[];
-  /** A map's plain keys. */
   map(path: Path): ReadonlyMap<string, Value>;
-  /** Visit the items a list holds under `parent` (none: the list, or a tree's root), in order. */
   each(path: Path, parent: Id | undefined, visit: (item: Id) => void): void;
-  /** Visit the values a plain-value list renders, in the order `each` gives its items. */
   values(path: Path, visit: (value: Value) => void): void;
-  /**
-   * Whether the container at `path` renders `written`, told without building anything: false
-   * whenever it cannot tell cheaply, since then the law runs and finds the answer.
-   */
   same(path: Path, written: Value): boolean;
-  /** Whether item `item` of the list at `path` renders `written` but its `_id` and `children`. */
   sameItem(path: Path, item: Id, written: Value): boolean;
   /** {@link Unwritten} */
   unreached?(path: Path): boolean;
@@ -67,7 +40,6 @@ export interface Base {
   removed?(): boolean;
 }
 
-/** A count of present slots below each slot. */
 class Fenwick {
   readonly #tree: Int32Array;
 
@@ -80,7 +52,6 @@ class Fenwick {
       this.#tree[index] = (this.#tree[index] ?? 0) + delta;
   }
 
-  /** Present slots before `at`. */
   before(at: number): number {
     let sum = 0;
     for (let index = at; index > 0; index -= index & -index) sum += this.#tree[index] ?? 0;
@@ -88,10 +59,8 @@ class Fenwick {
   }
 }
 
-/** No item: the root of a list or tree among the base's items, or no node among the written. */
 const NONE = -1;
 
-/** The longest strictly increasing run of `keys`, as indices (the earliest tail kept on ties). */
 export function lis(keys: readonly number[]): number[] {
   const tails: number[] = [];
   const before = new Int32Array(keys.length).fill(NONE);
@@ -112,18 +81,11 @@ export function lis(keys: readonly number[]): number[] {
   return out.reverse();
 }
 
-/**
- * The base's lists of one list or tree, read once: each item named by its index in `ids`, and
- * every list a reached parent holds laid end to end as those indices, with where each parent's
- * lies.
- */
 class Lists {
   readonly ids: Id[] = [];
   readonly #index = new Map<string, number>();
   readonly #items: number[] = [];
-  /** The items, once read. */
   #flat = new Int32Array(0);
-  /** Where each item's own list lies in the items, once read: its start and end. */
   readonly #at: (readonly [number, number] | undefined)[] = [];
   #root: readonly [number, number] | undefined;
 
@@ -164,7 +126,6 @@ class Lists {
     return this.#flat.subarray(span?.[0] ?? 0, span?.[1] ?? 0);
   }
 
-  /** The id item `item` is, none for the root. */
   id(item: number): Id | undefined {
     return item === NONE ? undefined : this.ids[item];
   }
@@ -174,23 +135,14 @@ class Lists {
   }
 }
 
-/**
- * A written node: the base item it names (`NONE` for one it places), its parent among the written
- * nodes (`NONE` for the root), and its value.
- */
 interface Node {
   readonly id: number;
   readonly parent: number;
   readonly value: Value;
 }
 
-/**
- * Each written node's children, by its index (the root's under `NONE`), laid end to end in
- * pre-order.
- */
 class Children {
   readonly #indices: Int32Array;
-  /** Where each parent's children start: the root's at 0, node `i`'s at `i + 1`. */
   readonly #starts: Int32Array;
 
   constructor(nodes: readonly Node[]) {
@@ -216,10 +168,6 @@ class Children {
   }
 }
 
-/**
- * The written value's shape a list's layout reads, by item and by written node: each node's
- * children, the node each kept item is, and each reached item's parent.
- */
 interface Shape {
   readonly written: Children;
   readonly kept: Int32Array;
@@ -227,26 +175,14 @@ interface Shape {
   readonly reached: Uint8Array;
 }
 
-/** Whether the base's render reaches `item` under `parent`. */
 const under = (shape: Shape, item: number, parent: number): boolean =>
   shape.reached[item] === 1 && shape.parent[item] === parent;
 
-/**
- * The base's lists of one list or tree laid out for the moves into and out of them, one per list a
- * move or retraction touches: per gap between the items that stay in order, the written items that
- * land there, then the base's items there that leave or move. A slot is kept by item and by
- * written node, so every list shares one table of each.
- */
 class Layouts {
-  /** Each laid-out list's present slots, by its parent. */
   readonly by = new Map<number, Fenwick>();
-  /** Each base item's slot in the list of its parent (`Shape.parent`). */
   readonly old: Int32Array;
-  /** Each written node's slot in the list it lands in. */
   readonly fresh: Int32Array;
-  /** The items each list keeps in order, marked under their parent. */
   readonly #anchor: Uint8Array;
-  /** Scratch by item: its position in the list being laid out. */
   readonly #at: Int32Array;
 
   constructor(
@@ -265,7 +201,6 @@ class Layouts {
     return this.#anchor[item] === 1;
   }
 
-  /** The slots of the list `parent` holds, laid out once. */
   slots(parent: number): Fenwick {
     this.lay(parent);
     const slots = this.by.get(parent);
@@ -273,11 +208,7 @@ class Layouts {
     return slots;
   }
 
-  /**
-   * Lay out the list `parent` holds in the base, once: per gap between the items it keeps in order
-   * (the longest run the value keeps, `lis`), the written items there, the base's items there,
-   * then the gap's anchor.
-   */
+  /** {@link DiffLaw} */
   lay(parent: number): void {
     if (this.by.has(parent)) return;
     const { lists, nodes, shape } = this;
@@ -285,9 +216,6 @@ class Layouts {
     const index = parent === NONE ? NONE : (shape.kept[parent] ?? NONE);
     const written: Int32Array =
       parent !== NONE && index === NONE ? new Int32Array(0) : shape.written.of(index);
-    // The items the value keeps where the base holds them, counted from either end, extend every
-    // increasing run of the items between, and `lis` over the whole list picks them with its pick
-    // over the items between, so only those are ranked.
     const held = (at: number, item: number): boolean => {
       const id = nodes[at]?.id ?? NONE;
       return id === item && under(shape, id, parent);
@@ -311,7 +239,6 @@ class Layouts {
     }
     const keys = staying.map((at) => this.#at[nodes[at]?.id ?? 0] ?? 0);
     for (const at of lis(keys)) this.#anchor[nodes[staying[at] ?? 0]?.id ?? 0] = 1;
-    // An anchor of this list: one the value keeps in order under it, which only this list marks.
     const anchored = (item: number): boolean =>
       this.#anchor[item] === 1 && under(shape, item, parent);
     const slots = new Fenwick(old.length + written.length);
@@ -343,15 +270,11 @@ class Layouts {
   }
 }
 
-/** Whether `key` names a plain field of an item of `item`: not `_id`, a tree node's `parent` or a
- * nested key. */
 const plainKey = (item: Kind | undefined, key: string, tree: boolean): boolean =>
   key !== "_id" &&
   !(tree && key === "parent") &&
   (item === undefined || Schema.field(item, key) === undefined);
 
-/** An item's plain fields: its value but `_id`, a tree node's `parent` and the keys its kind
- * declares nested. */
 function plain(item: Kind | undefined, tree: boolean, value: Value): Value {
   const fields = Values.object(value);
   const out: { [key: string]: Value } = {};
@@ -363,7 +286,6 @@ function plain(item: Kind | undefined, tree: boolean, value: Value): Value {
 const HIGH = 0xd800;
 const LOW = 0xdc00;
 
-/** Scalars as runs of consecutive ids, each joined onto the run before it when it continues it. */
 class Covers {
   readonly runs: [Id, number][] = [];
 
@@ -375,7 +297,6 @@ class Covers {
   }
 }
 
-/** The code point ending at UTF-16 offset `end` of `text`, and its width in units. */
 function before(text: string, end: number): readonly [number, number] {
   const low = text.charCodeAt(end - 1);
   if (low >= LOW && low <= 0xdfff && end >= 2) {
@@ -385,7 +306,6 @@ function before(text: string, end: number): readonly [number, number] {
   return [low, 1];
 }
 
-/** The scalars `text` holds in `from..to`, a span that splits no surrogate pair. */
 function count(text: string, from: number, to: number): number {
   let out = 0;
   for (let at = from; at < to; at++) {
@@ -402,12 +322,6 @@ function count(text: string, from: number, to: number): number {
 const leading = (unit: number): boolean => unit >= HIGH && unit < LOW;
 const trailing = (unit: number): boolean => unit >= LOW && unit <= 0xdfff;
 
-/**
- * A text's base against its written value: their lengths in scalars, the scalars they share at
- * either end, and the written window between, as UTF-16 offsets into the written text. Read off
- * the two strings as they stand, so the write law copies neither, each shared end read once and
- * only the windows counted. `diff.rs` `Trim` is the same.
- */
 class Trim {
   private constructor(
     readonly old: number,
@@ -452,7 +366,6 @@ class Trim {
     );
   }
 
-  /** The window between the shared ends: one delete, then one insert, at the prefix's rank. */
   changes(written: string): Change[] {
     const changes: Change[] = [];
     const removed = this.old - this.prefix - this.suffix;
@@ -463,12 +376,6 @@ class Trim {
   }
 }
 
-/**
- * A text's base against its written value by UTF-16 units, as the deployment's compile reads them:
- * the units they share at either end, stepped back off a split surrogate pair; the scalars before
- * the window, in the base's window, in the written window and after it. Each shared end is read
- * once, and only the windows counted.
- */
 class Hunk {
   private constructor(
     readonly prefix: number,
@@ -541,7 +448,6 @@ class Hunk {
     );
   }
 
-  /** One delete of the base's window, then one insert of the written one, at the prefix's rank. */
   changes(written: string): Text[] {
     const changes: Text[] = [];
     if (this.removed > 0) changes.push({ kind: "delete", rank: this.rank, len: this.removed });
@@ -555,13 +461,10 @@ class Hunk {
   }
 }
 
-/** A stretch of one mark key's value: `[from, to)` and its value. */
 type Stretch = readonly [number, number, Value];
 
-/** A rendered mark: `[from, to, key, value]`. */
 export type Rendered = readonly [number, number, string, Value];
 
-/** The value `stretches` (disjoint, by `from`) hold at each of a run of rising positions. */
 class Painted {
   #at = 0;
 
@@ -575,10 +478,6 @@ class Painted {
   }
 }
 
-/**
- * One key's written marks, a later one over an earlier where they overlap, as disjoint stretches by
- * `from`: a sweep over their ends, the latest mark open at each holding it.
- */
 function painted(marks: readonly (readonly [number, number, Value, number])[]): Stretch[] {
   const ends: (readonly [number, number])[] = [];
   for (const [from, to, , order] of marks)
@@ -639,7 +538,6 @@ function painted(marks: readonly (readonly [number, number, Value, number])[]): 
   return out;
 }
 
-/** A mark's character offset: a nonnegative integral number. */
 function index(value: Value | undefined): number {
   if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 2 ** 32)
     return value;
@@ -657,7 +555,7 @@ export class Diff {
     private clock: number,
   ) {}
 
-  /** The edits `written` authors against `base`'s root, minting `writer`'s clock from `clock`. */
+  /** {@link DiffLaw} */
   static edits(base: Base, written: Value, writer: Writer, clock: number): Edit[] {
     Fits.check(base.kind, written);
     const diff = new Diff(base, writer, clock);
@@ -678,23 +576,13 @@ export class Diff {
     return diff.edits;
   }
 
-  /**
-   * A text field's write against its base: the changes at its root, or `limitExceeded` for a text
-   * past the document bound (`Fits`). It compares UTF-16 units and steps back off a split surrogate
-   * pair, so it allocates only the window.
-   */
+  /** {@link DiffLaw} */
   static textChanges(base: string, written: string): Text[] {
     Fits.text(written);
     return Hunk.of(base, written).changes(written);
   }
 
-  /**
-   * A rich text's write against its base ({@link DiffLaw}): the text's hunk,
-   * then per key in key order each maximal run of the written text's scalars whose written mark
-   * differs from what renders there after the hunk (the base's marks on the scalars it keeps, none
-   * on those it inserts): a mark of the written value, absent where it retracts. `base` is the
-   * held `{ text, marks }` as it renders, each mark `{ from, to, key, value }` over its scalars.
-   */
+  /** {@link DiffLaw} */
   static richChanges(base: Value | undefined, value: Value | undefined): Change[] {
     const written = value ?? { marks: [], text: "" };
     Fits.check({ kind: "rich" }, written);
@@ -725,13 +613,7 @@ export class Diff {
     return changes;
   }
 
-  /**
-   * Per key in key order, each maximal run of the written text whose written mark differs from
-   * what renders there after the window `old, fresh, prefix, suffix` (the base's mark on a kept
-   * scalar, none on an inserted one): `[from, to, key, value]`, computed over the marks'
-   * stretches so it costs the marks a logarithm each, never the text. `diff.rs` `marked` is the
-   * same.
-   */
+  /** {@link DiffLaw} */
   static #marked(
     [old, fresh, prefix, suffix]: readonly [number, number, number, number],
     held: readonly Rendered[],
@@ -796,7 +678,6 @@ export class Diff {
     return out;
   }
 
-  /** The text `changes`' deletes take from `base`, in order, each against the state before it. */
   static removed(base: string, changes: readonly Text[]): string {
     let text = base;
     let removed = "";
@@ -817,7 +698,6 @@ export class Diff {
     this.edits.push(edit);
   }
 
-  /** `fresh`: the container of an item this record places, which the base lacks. */
   #container(path: Path, written: Value, fresh: boolean): void {
     const base = this.base;
     const kind = Schema.at(base.kind, path);
@@ -840,7 +720,6 @@ export class Diff {
         this.#count(path, fresh ? 0 : base.count(path), written);
         return;
       case "cell": {
-        // A nested cell renders absent until assigned; a field's own renders null.
         const held = fresh ? undefined : base.cell(path);
         const shown = held === undefined && path.length === 0 ? null : held;
         if (shown === undefined || !Values.equal(shown, written))
@@ -873,7 +752,6 @@ export class Diff {
     if (delta !== 0) this.#push(path, { kind: "count", delta });
   }
 
-  /** The held leaves' keys merge-walked against the written members': only a removed one decodes. */
   #set(path: Path, held: readonly Leaf[], written: Value): void {
     if (!Array.isArray(written))
       throw new EmbeddedInvalidArgumentError("a set's value is an array");
@@ -908,7 +786,6 @@ export class Diff {
     }
   }
 
-  /** `fresh`: the map of an item this record places, whose plain fields its placement carries. */
   #map(path: Path, kind: Kind & { readonly kind: "map" }, written: Value, fresh: boolean): void {
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a map's value is an object");
@@ -995,11 +872,6 @@ export class Diff {
     }
   }
 
-  /**
-   * The written nodes in pre-order, each with its parent among them and the base item it names:
-   * an `_id` the base's render reaches, or for a list of plain values the base item its value's
-   * occurrence matches.
-   */
   #nodes(path: Path, kind: Kind, lists: Lists, written: Value, reached: Uint8Array): Node[] {
     if (!Array.isArray(written))
       throw new EmbeddedInvalidArgumentError("a list's value is an array");
@@ -1008,8 +880,6 @@ export class Diff {
       const held = new Map<string, number[]>();
       const base = lists.of(NONE);
       let at = 0;
-      // The values written where the base holds them, from the front, name the base's items
-      // there: every value's occurrence past them is the one counted from the start.
       let front = 0;
       let trimming = true;
       this.base.values(path, (value) => {
@@ -1028,7 +898,6 @@ export class Diff {
         if (queue === undefined) held.set(key, [item]);
         else queue.push(item);
       });
-      // Each queue reversed once, so taking its next occurrence is a pop.
       for (const queue of held.values()) queue.reverse();
       written.forEach((value, at) => {
         const id = at < front ? (base[at] ?? NONE) : (held.get(Key.text(value))?.pop() ?? NONE);
@@ -1058,8 +927,6 @@ export class Diff {
     const tree = kind.kind === "tree";
     const item = Schema.item(kind);
     const lists = fresh ? new Lists() : Lists.read(this.base, path, tree);
-    // The base's items as the application read them: those its render reaches, each under the
-    // parent it is first reached under.
     const count = lists.ids.length;
     const reach: (readonly [number, number])[] = [];
     const reached = new Uint8Array(count);
@@ -1103,13 +970,11 @@ export class Diff {
       if (found === undefined) throw new EmbeddedInvariantError("sequence: a node past the list");
       return found;
     };
-    // Parents in pre-order: the root, then each written node.
     for (let parent = NONE; parent < nodes.length; parent++) {
       const written = children.of(parent);
       if (written.length === 0) continue;
       const existing =
         parent === NONE ? NONE : node(parent).id === NONE ? undefined : node(parent).id;
-      // A list the value leaves as the base holds it moves, places and retracts nothing.
       if (existing !== undefined) {
         const held = lists.of(existing);
         if (
@@ -1123,7 +988,6 @@ export class Diff {
         const index = written[at] ?? 0;
         const id = node(index).id;
         if (id === NONE) {
-          // Fresh items in a row: one placement.
           const values: Value[] = [];
           if (existing !== undefined) {
             const slots = layouts.slots(existing);
@@ -1194,7 +1058,6 @@ export class Diff {
         at++;
       }
     }
-    // Retractions, after every move: each dropped node whose parent stays.
     for (const [parent, id] of reach) {
       if (kept[id] !== NONE || (parent !== NONE && kept[parent] === NONE)) continue;
       const slots = layouts.slots(parent);
@@ -1205,8 +1068,6 @@ export class Diff {
       if (retracted === undefined) throw new EmbeddedInvariantError("sequence: a node no id names");
       this.#push(path, { kind: "retract", parent: lists.id(parent), rank, id: retracted });
     }
-    // Each item's fields, in pre-order; a plain value has none, and an item the value leaves as the
-    // base renders it changes none.
     if (Schema.plain(kind)) return;
     nodes.forEach((held, index) => {
       const known = lists.id(held.id);

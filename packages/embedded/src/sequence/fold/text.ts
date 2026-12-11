@@ -44,13 +44,8 @@ const stands = (frontier: Frontier, [by, index]: Cover, [row, at]: Cover, rows: 
 
 const dotted = ([row, index]: Cover): string => `${row}:${index}`;
 
-/**
- * A mark made since a purge last met it: its row's writer and counter, then its dot, so a purge
- * reads each writer's covered marks as a prefix.
- */
 type Fresh = readonly [number, number, number, number];
 
-/** One run a key's kept covered mark holds: its end, its start and the mark's dot. */
 type Kept = readonly [number, number, number, number];
 
 const fourfold = (a: Fresh | undefined, b: Fresh | undefined): number =>
@@ -319,7 +314,6 @@ export class Text {
     this.#sown.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
   }
 
-  /** The live nodes as runs of handles, each with its first's ordinal among them. */
   #lives(): (readonly [number, number, number])[] {
     const out: [number, number, number][] = [];
     let ordinal = 0;
@@ -333,7 +327,6 @@ export class Text {
     return out;
   }
 
-  /** The live nodes at ordinals `start..stop` added to `nodes`, or false past the last. */
   static #ordinals(
     lives: readonly (readonly [number, number, number])[],
     from: number,
@@ -686,12 +679,7 @@ export class Text {
     return spans;
   }
 
-  /**
-   * The nodes of `spans` visible at `seen`: a shown node unless a row `seen` does not name minted
-   * it, a hidden one read node by node. A seeded run's nodes stay linked and its own, and its
-   * counters lie at or below the seed's floor, below any row folded since, so its unseen nodes are
-   * found by arithmetic on its counters. {@link Marks}
-   */
+  /** {@link Marks} */
   #seenBy(rows: Rows, seen: Seen, spans: readonly Run[], work: Work): Runs {
     const hidden = new Runs();
     const through = seen.through;
@@ -745,11 +733,6 @@ export class Text {
     return out;
   }
 
-  /**
-   * The nodes of a seeded run `first..first + len` whose counters pass `known`, its writer's
-   * counter in a frontier (`undefined`: unnamed): a run's counters are one, or rise or fall by one
-   * a node.
-   */
   static #unseen(
     rows: Rows,
     row: number,
@@ -905,10 +888,7 @@ export class Text {
     };
   }
 
-  /**
-   * Only what a row covered since the last purge wrote can change: the nodes its touched set holds,
-   * and the keys of the marks made since. {@link Purged}
-   */
+  /** {@link Purged} */
   purge(rows: Rows, covered: Covered, work: Work): void {
     for (const [first, length] of this.#touched.take(covered))
       for (let node = first; node < first + length; node++) {
@@ -924,12 +904,7 @@ export class Text {
     this.#trim(rows, covered, work);
   }
 
-  /**
-   * Each covered mark keeps only the nodes where no later covered mark of its key lies over it: a
-   * newly covered mark is laid into its key's envelope, meeting only the kept runs it overlaps.
-   * Each writer's covered marks are a prefix of its marks in `fresh`, so a purge reads the marks it
-   * covers and one more a writer. {@link Purged}
-   */
+  /** {@link Purged} */
   #trim(rows: Rows, covered: Covered, work: Work): void {
     const taken: Fresh[] = [];
     let next = this.#fresh.first?.[0];
@@ -964,10 +939,6 @@ export class Text {
     }
   }
 
-  /**
-   * A newly covered mark laid into its key's envelope: over each kept run it overlaps, the later of
-   * the two keeps the nodes they share.
-   */
   #lay(rows: Rows, dot: Cover, work: Work): void {
     const mark = this.#marks.get(dotted(dot));
     if (mark === undefined) return;

@@ -8,11 +8,7 @@ import type { Work } from "./work";
 import type { Keyed, Marks } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Filter } from "../../../../../docs/spec/fields/merge.yaml";
 
-/**
- * One mark op's key, value and the nodes it marks, held once however many it covers.
- *
- * {@link Marks}
- */
+/** {@link Marks} */
 export interface Mark {
   readonly dot: Cover;
   readonly key: string;
@@ -30,11 +26,7 @@ const lexical = (a: readonly number[], b: readonly number[]): number => {
   return 0;
 };
 
-/**
- * The marks over each node a walk of a text meets, per key in register order ({@link Keyed}), and
- * the keys whose marks changed since it last asked: a walk costs the runs its marks hold and the
- * nodes it meets, never a node times its marks.
- */
+/** {@link Keyed} */
 export class Over {
   readonly #marks: Mark[];
   readonly #keys = new Map<string, number[]>();
@@ -47,7 +39,6 @@ export class Over {
     this.#marks = [...marks];
   }
 
-  /** Walks `spans`, a text's runs of handles in order, calling `visit` at each node until it answers false. */
   walk(spans: readonly Run[], visit: (over: Over, node: number, shown: boolean) => boolean): void {
     const pieces = this.#pieces(spans);
     for (const [at, span] of spans.entries()) {
@@ -69,7 +60,6 @@ export class Over {
     }
   }
 
-  /** Each span's marks as `[from, to, mark]` offsets into it, one sweep of the spans and the marks' runs in handle order. */
   #pieces(spans: readonly Run[]): Piece[][] {
     const runs: Piece[] = [];
     for (const [at, mark] of this.#marks.entries())
@@ -128,21 +118,19 @@ export class Over {
     this.#dirty.push(mark.key);
   }
 
-  /** The keys whose marks changed since the last call, each once. */
   changed(): string[] {
     const out = [...new Set(this.#dirty)];
     this.#dirty = [];
     return out;
   }
 
-  /** The canonically latest mark over the node under `key`. */
   top(key: string): Mark | undefined {
     const list = this.#keys.get(key);
     const at = list?.at(-1);
     return at === undefined ? undefined : this.#marks[at];
   }
 
-  /** The latest mark over the node under `key` that `seen` names. {@link Filter} */
+  /** {@link Filter} */
   best(key: string, seen: Seen, work: Work): Mark | undefined {
     const list = this.#keys.get(key) ?? [];
     for (let at = list.length - 1; at >= 0; at--) {
@@ -154,7 +142,6 @@ export class Over {
     return undefined;
   }
 
-  /** Every mark over the node. */
   get all(): Mark[] {
     const out: Mark[] = [];
     for (const list of this.#keys.values())

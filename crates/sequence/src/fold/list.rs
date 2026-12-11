@@ -179,14 +179,14 @@ impl List {
         parents
     }
 
-    /// docs/spec/fields/merge.yaml, Seed: `item` was retracted when this list was encoded.
+    /// docs/spec/fields/merge.yaml, Seed
     pub(super) fn stripped(&self, item: &Id) -> bool {
         self.items
             .get(item)
             .is_some_and(|held| held.retracts.contains(&FLOOR))
     }
 
-    /// docs/spec/fields/merge.yaml, Seed: a seed keeps `item` by its id alone.
+    /// docs/spec/fields/merge.yaml, Seed
     pub(super) fn retired(&self, item: &Id) -> bool {
         self.items
             .get(item)
@@ -1280,7 +1280,7 @@ impl List {
         }
     }
 
-    /// docs/spec/fields/merge.yaml, Positioned: the places lens `lens` holds apart from the fold.
+    /// docs/spec/fields/merge.yaml, Positioned
     pub(super) fn places(&self, lens: usize) -> Option<&Overlay> {
         self.stances.get(lens).map(|stance| &stance.places)
     }
@@ -1498,8 +1498,6 @@ impl List {
     }
 
     /// docs/spec/fields/merge.yaml, Purged
-    ///
-    /// Only the items a row covered since the last purge touched can change.
     pub(super) fn purge(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
         let mut touched = Vec::new();
         self.touched.retain(|row, items| {
