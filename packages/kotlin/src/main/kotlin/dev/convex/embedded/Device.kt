@@ -16,6 +16,7 @@ import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreEffect
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
+import dev.convex.embedded.wire.KeysReport
 import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
 import dev.convex.embedded.wire.Status
@@ -172,8 +173,9 @@ internal class Device private constructor(
    * while a reader observes it (docs/spec/sync/peers.yaml, Observed).
    */
   val rooms = MutableStateFlow<List<PeerRoom>?>(null)
-  /** How many readers observe the rooms. */
-  private var observers = 0
+  /** docs/spec/sync/peers.yaml, Observed */
+  val keys = MutableStateFlow<KeysReport?>(null)
+  private val observers = IntArray(Report.entries.size)
   /**
    * Where replication stands, each time the core reports it moved; one set on the core's thread
    * hears the last report first, so none made before it is lost.
@@ -213,13 +215,20 @@ internal class Device private constructor(
    * One reader of the rooms begins, or ends, observing them, from any thread: the core is told,
    * on the host's thread, when they gain their first reader and lose their last.
    */
-  fun report(on: Boolean) {
+  fun report(report: Report, on: Boolean) {
     scope.launch {
-      val was = observers > 0
-      observers = maxOf(0, observers + if (on) 1 else -1)
-      if (was != observers > 0) give(CoreInput.Observe(observers > 0, false, spans != null))
+      val was = observed(Report.Peers) to observed(Report.Keys)
+      observers[report.ordinal] = maxOf(0, observers[report.ordinal] + if (on) 1 else -1)
+      if (was != (observed(Report.Peers) to observed(Report.Keys))) {
+        give(CoreInput.Observe(observed(Report.Peers), observed(Report.Keys), spans != null))
+      }
     }
   }
+
+  private fun observed(report: Report): Boolean = observers[report.ordinal] > 0
+
+  /** docs/spec/sync/peers.yaml, Observed */
+  enum class Report { Peers, Keys }
 
   /**
    * On the host's thread: queues `input` for the core's next turn; the number the core gave a call
@@ -417,7 +426,7 @@ internal class Device private constructor(
       is CoreEffect.Channel -> Unit
       is CoreEffect.Unlink -> Unit
       is CoreEffect.Peers -> rooms.value = effect.report.rooms.map(::PeerRoom)
-      is CoreEffect.Keys -> Unit
+      is CoreEffect.Keys -> keys.value = effect.report
       is CoreEffect.Shared ->
         shared.value =
           if (effect.open) SessionState.Open(effect.links.toInt(), PeerRefusal.decode(effect.refused)) else SessionState.Closed

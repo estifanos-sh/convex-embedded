@@ -48,6 +48,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  *   then presses Enter there and types `text`, a key a frame, as the field's input hands each over;
  * - `dump` logs each shared space's pages, each as its title and its blocks' text in order;
  * - `peers` logs the session's links and each room member's turns and the user carrying them;
+ * - `keys` logs this device's keys as the core reports them: its state and each keyring it holds;
  * - `request` logs the text a locked device asks one of its account's devices to scan;
  *   `unlock:<text>` gives a text to `keys.unlock`, as a scan of it does;
  * - `newspace:<title>` makes a shared space of that title on this device and opens it;
@@ -161,6 +162,13 @@ object Drill {
                     "${room.audience}: " + room.members.joinToString(", ") { "${it.user} ${it.held}/${it.heard} via ${it.via ?: "none"}" }
                 }
                 Log.i(TAG, "drill peers session ${app.session} rooms $rooms")
+            }
+            "keys" -> {
+                val report = workspace.client.keysFlow.first()
+                val rings = report.keyrings.joinToString(" | ") {
+                    "${it.table ?: "account"} ${it.principal} length ${it.length} generations ${it.generations} members ${it.members} split ${it.split}"
+                }
+                Log.i(TAG, "drill keys ${report.state} devices ${report.devices.size} waiting ${report.waiting} withheld ${report.withheld} pending ${report.pending} forged ${report.forged} rings $rings")
             }
             "made" -> made(workspace, rest)
             "page" -> page(workspace, rest)

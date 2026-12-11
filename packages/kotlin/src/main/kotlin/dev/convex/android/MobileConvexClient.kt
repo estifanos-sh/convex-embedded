@@ -12,6 +12,7 @@ import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
+import dev.convex.embedded.wire.KeysReport
 import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.WireException
 import dev.convex.embedded.wire.WireFailure
@@ -268,11 +269,26 @@ class MobileConvexClient(
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }
-        device.report(true)
+        device.report(Device.Report.Peers, true)
         try {
             emitAll(device.rooms.filterNotNull())
         } finally {
-            device.report(false)
+            device.report(Device.Report.Peers, false)
+        }
+    }
+
+    /** docs/spec/sync/peers.yaml, Observed */
+    internal fun keys(): Flow<KeysReport> = flow {
+        val device = try {
+            hosted { it }
+        } catch (error: StoreFailure) {
+            throw internal(error.failure)
+        }
+        device.report(Device.Report.Keys, true)
+        try {
+            emitAll(device.keys.filterNotNull())
+        } finally {
+            device.report(Device.Report.Keys, false)
         }
     }
 

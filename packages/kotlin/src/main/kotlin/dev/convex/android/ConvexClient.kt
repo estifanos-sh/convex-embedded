@@ -202,6 +202,12 @@ open class ConvexClient(
         if (client is MobileConvexClient) emitAll(client.peers())
     }
 
+    /** docs/spec/sync/peers.yaml, Observed */
+    val keysFlow: Flow<dev.convex.embedded.wire.KeysReport> = flow {
+        val client = ffiClient
+        if (client is MobileConvexClient) emitAll(client.keys())
+    }
+
     /**
      * Subscribes to the query with the given [name] and converts data from the subscription into a
      * [Flow] of [Result]s containing [T].
