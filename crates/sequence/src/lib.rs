@@ -1,14 +1,3 @@
-//! The collaborative fields' engine, apart from the store: the chunk core every plain kind runs
-//! on (`chunk`: a container's router of chunks, each an incarnation's live chars in key order
-//! with their marks, and the fold that applies records' ops in commit order), the order-free fold
-//! rich texts and lists or trees of objects run on (`fold`), model A's write law for every
-//! collaborative kind over Convex values (`diff`), ids and keys, the
-//! codec the fold's rows spell their ids in (`codec`), and a room's order (`room`).
-//! `packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment;
-//! `packages/embedded/bench/run.ts --race merge` holds the two together line for line.
-//!
-//! Architecture: `docs/content/architecture/crates/sequence.md`.
-
 pub mod chunk;
 pub mod codec;
 mod diff;
@@ -39,17 +28,12 @@ pub use schema::Kind;
 pub use tree::Tree;
 pub use values::Values;
 
-/// The two hooks the bench installs to count the work inside a named phase of the engine: entering
-/// it and leaving it, as `storage::PHASES` has them.
 #[cfg(feature = "counters")]
 pub static PHASES: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
 
-/// A phase's hooks: what enters it and what leaves it.
 #[cfg(feature = "counters")]
 pub type Hooks = (fn(&'static str), fn());
 
-/// A named phase of the engine's work, entered when built and left when dropped, for the bench
-/// alone.
 #[cfg(feature = "counters")]
 #[must_use]
 pub struct Phase;

@@ -1,9 +1,4 @@
-/**
- * Convex values as a field holds them where they are plain: read without a cast, compared by their
- * one encoding (`lib/writer.ts`, `crates/value`'s `Value::encode`), and digested as the visible
- * digest names a value (`val(v) = H(value, encode(v))`). `crates/sequence/src/values.rs` is the
- * same.
- */
+/** {@link Compared} */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
 import { Hasher } from "../lib/digest";
@@ -21,10 +16,6 @@ export class Values {
     return encoder.encode(text);
   }
 
-  /**
-   * Text in UTF-8 byte order, which is code point order, as Rust orders `str`. UTF-16 code units
-   * order the same except where a surrogate meets a unit from U+E000 up.
-   */
   static compare(this: void, left: string, right: string): number {
     const length = Math.min(left.length, right.length);
     for (let index = 0; index < length; index++) {
@@ -41,7 +32,6 @@ export class Values {
     return left.length - right.length;
   }
 
-  /** Byte strings as Rust orders `[u8]`: `a`'s first `end` bytes against `b`. */
   static bytes(a: Uint8Array, b: Uint8Array, end = a.length): number {
     const length = Math.min(end, b.length);
     for (let at = 0; at < length; at++) {
@@ -51,7 +41,6 @@ export class Values {
     return end - b.length;
   }
 
-  /** An object's present fields in UTF-8 order of their names, as a Convex object holds them. */
   static entries(fields: Fields): (readonly [string, Value])[] {
     const out: (readonly [string, Value])[] = [];
     for (const [key, value] of Object.entries(fields))
@@ -72,7 +61,6 @@ export class Values {
     return value;
   }
 
-  /** Whether `value` holds a commit timestamp placeholder anywhere. */
   static pending(value: Value): boolean {
     if (!Array.isArray(value) && Values.object(value) === undefined)
       return value instanceof CommitTsPlaceholder;
@@ -112,7 +100,6 @@ export class Values {
     return value;
   }
 
-  /** One level for each array or object on the deepest path, as Convex counts it. */
   static nesting(value: Value): number {
     let deepest = 0;
     const stack: [Value, number][] = [[value, 0]];
@@ -137,10 +124,8 @@ export class Values {
 
   /** {@link Compared} */
   static #same(a: Value, b: Value): boolean {
-    // A string, a boolean, null or an int64 is equal exactly when its one encoding is.
     if (typeof a === "string" || typeof a === "boolean" || typeof a === "bigint" || a === null)
       return a === b;
-    // A number's encoding is its float64 bits: zero's sign counts, and only a NaN needs its bits.
     if (typeof a === "number" && !Number.isNaN(a)) return Object.is(a, b);
     if (Array.isArray(a)) {
       if (!Array.isArray(b) || a.length !== b.length) return false;
@@ -164,12 +149,10 @@ export class Values {
     return present === 0;
   }
 
-  /** `val(v) = H(value, encode(v))`. */
   static digest(value: Value): Uint8Array {
     return Values.hash(Values.encode(value));
   }
 
-  /** `val(v)` of a value already encoded. */
   static hash(encoded: Uint8Array): Uint8Array {
     return new Hasher(Domain.VISIBLE_VALUE).fixed(encoded).finish();
   }

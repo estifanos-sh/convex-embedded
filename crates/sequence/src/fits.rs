@@ -1,35 +1,19 @@
-//! Whether a field's written value fits a Convex document's bounds as it will render
-//! (docs/spec/runtime/limits/fields.yaml, Fits): its size at most `documentBytes` as Convex measures
-//! a document (`Value::size`), each object at most `objectFields` fields and each array at most
-//! `arrayItems` items, refused in Convex's words. A list item or tree node the write places renders
-//! with the `_id` it mints, which counts where the written value leaves it out, and a node naming
-//! its parent by its index in the write renders that parent's `_id`. The counts are walked without
-//! recursion and refused at the first crossed; the size is the whole value's, as Convex refuses it.
-//! `packages/embedded/src/sequence/fits.ts` measures the same.
+//! docs/spec/runtime/limits/fields.yaml, Fits
 
 use value::{Large, Limits, Value};
 
 use crate::error::Error;
 use crate::schema::Kind;
 
-/// The most characters of an item id (`ItemId::text`): a minter, `n`, a u32 index or place of ten
-/// digits, a dot and a signed counter within 2^53 − 1 (a sign and 16 digits). The writer's index and the counter
-/// are fixed at commit, after this walk, so the bound stands for the text
-/// (docs/spec/runtime/limits/fields.yaml, Fits).
+/// docs/spec/runtime/limits/fields.yaml, Fits
 const ITEM_ID: usize = 30;
 
-/// What a minted `_id` adds to an item's object: `"_id"`, its separator, and the id's text between
-/// a marker and a terminator.
 const ID: usize = 3 + 1 + 2 + ITEM_ID;
 
-/// What a node's `parent` renders beyond the index the write names it by: the parent's `_id` in
-/// place of a number.
 const PARENT: usize = 2 + ITEM_ID - 9;
 
 pub struct Fits;
 
-/// What is left to measure: a value and the kind its schema declares for it, when it declares
-/// one; or an array's items not yet visited, `left` of them from its start, each under `kind`.
 enum Visit<'v, 'k> {
     Value(&'v Value, Option<&'k Kind>),
     Items {
@@ -41,7 +25,6 @@ enum Visit<'v, 'k> {
 }
 
 impl Fits {
-    /// Refuses `written` past a bound, `limitExceeded`, naming the bound.
     pub fn check(kind: &Kind, written: &Value) -> Result<(), Error> {
         let mut rendered = 0usize;
         let mut stack: Vec<Visit<'_, '_>> = Vec::new();
@@ -111,7 +94,6 @@ impl Fits {
         Self::sized(written.size() + rendered)
     }
 
-    /// Refuses a plain text past the document bound, as [`Self::check`] refuses it.
     pub fn text(text: &str) -> Result<(), Error> {
         Self::sized(2 + text.len())
     }

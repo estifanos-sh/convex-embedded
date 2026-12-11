@@ -1,6 +1,4 @@
-//! A leaf of a view: its key, its weight and its bytes in the digest's grammar, and what it
-//! renders beside them; and a set member's leaf (`Set`), as the old fold's view and the write law
-//! read a set.
+//! docs/spec/fields/conflicts.yaml, Keyed
 
 use std::sync::Arc;
 
@@ -10,11 +8,6 @@ use crate::error::Error;
 use crate::key::Key;
 use crate::values::Values;
 
-/// A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
-/// bytes in the grammar, and what it renders that its bytes hold only as a digest (a mark's
-/// value, an item's slot), kept beside them and never hashed. All of it is one run of a buffer,
-/// the bytes, the key where the bytes do not hold it, and the data, so a member held in the key,
-/// the bytes and the data exists once.
 #[derive(Clone, Debug)]
 pub struct Leaf {
     buf: Arc<[u8]>,
@@ -23,15 +16,12 @@ pub struct Leaf {
     key_at: u32,
     key_len: u32,
     bytes_len: u32,
-    /// Where the data starts, `NO_DATA` for none; it ends at `end`.
     data_at: u32,
     end: u32,
 }
 
 const NO_DATA: u32 = u32::MAX;
 
-/// Where a grammar puts a leaf's key within its bytes: at their start (a directory entry), after
-/// their tag (a map key's), after a tag and a length (a set member's).
 const KEY_AT: [usize; 3] = [1, 5, 0];
 
 fn narrow(len: usize) -> u32 {
@@ -49,8 +39,6 @@ const fn short(at: usize) -> value::Refusal {
     }
 }
 
-/// What a leaf renders beside its bytes, written straight into its buffer: `head`, then a value's
-/// encoding, so a value is encoded once, where its leaf keeps it.
 #[derive(Clone, Copy)]
 pub struct Data<'a> {
     pub head: &'a [u8],
@@ -97,8 +85,6 @@ impl<'a> Data<'a> {
 }
 
 impl Leaf {
-    /// A leaf of `head`, a key of `len` bytes `fill` writes, `tail` and `data`, in one buffer; its
-    /// bytes are all of them but the data, or, unshared, `head` alone.
     fn built(
         head: &[u8],
         len: usize,
@@ -136,7 +122,6 @@ impl Leaf {
         })
     }
 
-    /// A leaf whose bytes are `head`, a key of `len` bytes `fill` writes, `tail`.
     pub fn filled(
         head: &[u8],
         len: usize,
@@ -147,7 +132,6 @@ impl Leaf {
         Self::built(head, len, fill, tail, true, 1, data)
     }
 
-    /// A leaf of `key`, `bytes` and `data`, the key shared with the bytes where they hold it.
     pub fn new(
         key: &[u8],
         bytes: &[u8],
@@ -193,11 +177,8 @@ impl PartialEq for Leaf {
 
 impl Eq for Leaf {}
 
-/// The first byte of a claimed slot's leaf data, then `u64(claim)` and its value's encoding, none
-/// for a slot the fold unset or removed. No value's encoding starts with it.
 const CLAIMED: u8 = 0xC0;
 
-/// A leaf's claim and its value's encoding, none for a slot its claim unset.
 fn claimed(data: &[u8]) -> (u64, Option<&[u8]>) {
     match data.split_first() {
         Some((&CLAIMED, rest)) => match rest.split_first_chunk::<8>() {
@@ -211,8 +192,6 @@ fn claimed(data: &[u8]) -> (u64, Option<&[u8]>) {
     }
 }
 
-/// A slot's claim as its data spells it before its value: `CLAIMED ‖ u64(claim)` for a fold's,
-/// nothing for an entry's.
 struct Claim([u8; 9], usize);
 
 impl Claim {
@@ -222,7 +201,6 @@ impl Claim {
         Self(head, if claim == 0 { 0 } else { head.len() })
     }
 
-    /// The data of a slot holding `value` (none once unset), under this claim.
     fn data<'a>(&'a self, value: Option<&'a Value>) -> Option<Data<'a>> {
         (value.is_some() || self.1 > 0).then(|| Data {
             head: &self.0[..self.1],
@@ -231,12 +209,9 @@ impl Claim {
     }
 }
 
-/// A set's member leaves: the leaf a member stands as, keyed by the member's index key
-/// (`0x06 ‖ lp(memberKey) ‖ val(member)`), and the member a live leaf holds.
 pub struct Set;
 
 impl Set {
-    /// The member a live leaf holds.
     pub fn decode(leaf: &Leaf) -> Result<Value, Error> {
         match leaf.data().map(claimed) {
             Some((_, Some(member))) => Ok(Value::decode(member)?),
@@ -244,7 +219,6 @@ impl Set {
         }
     }
 
-    /// The leaf member `value` stands as, its key written into the leaf where it is searched by.
     pub(crate) fn added(value: &Value, claim: u64) -> Result<Leaf, value::Refusal> {
         let len = Key::len(value);
         let [a, b, c, d] = u32::try_from(len).unwrap_or(u32::MAX).to_be_bytes();

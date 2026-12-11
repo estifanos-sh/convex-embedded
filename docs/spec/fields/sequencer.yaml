@@ -1,4 +1,6 @@
-# Sequencer: per-field owners that fold each field's log into its state and its row.
+# Sequencer: per-field owners that fold each field's log into its state and its row, with the one
+# engine, `crates/sequence` and `packages/embedded/src/sequence`, that both ends fold and write
+# records with: its two ports change together and write the same bytes.
 
 Window:
   rule: >-
@@ -51,3 +53,13 @@ Lag:
       fields/log.Owed,
       sync/push.Settles,
     ]
+
+Spelled:
+  rule: >-
+    A message spells each id against the writers it has named, `u64(slot) [writer] i64(clock)`: the
+    writer's slot among those the message named before it, one past them for a new writer spelled
+    whole there, and the clock less the last the message spelled of that writer (0 for a new one).
+    Every message starts its own table, so each reads alone and keeps every id its author assigned;
+    a slot past the writers named plus one, or a clock outside 0 to 2^53 − 1, is refused as bytes
+    that are no message.
+  from: [fields/ids.Counter, principles.Typed]

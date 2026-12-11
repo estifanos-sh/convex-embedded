@@ -1,15 +1,9 @@
-/**
- * A sorted set its clones share: its keys in sorted buckets of at most `2 * BUCKET`, the buckets in
- * a `Dir`, so a clone costs a count and a write copies one bucket and the path to it.
- * `crates/sequence/src/shared.rs` `Sorted` is the same.
- */
 import { Dir } from "./dir";
 
 const BUCKET = 64;
 
 interface Bucket<K> {
   readonly keys: K[];
-  /** The set that may change it in place. */
   readonly owner: object;
 }
 
@@ -17,10 +11,8 @@ export class Sorted<K> {
   #buckets = new Dir<Bucket<K>>();
   #owner: object = {};
 
-  /** Every index `compare` is handed lies in a bucket: `undefined` reaches it only as a key. */
   constructor(private readonly compare: (a: K | undefined, b: K | undefined) => number) {}
 
-  /** The bucket that holds, or would hold, `key`. */
   #bucket(key: K): number {
     return Math.max(
       0,
@@ -28,7 +20,6 @@ export class Sorted<K> {
     );
   }
 
-  /** Where `key` stands, or would, in `keys`. */
   #find(keys: readonly K[], key: K): number {
     let low = 0;
     let high = keys.length;
@@ -44,7 +35,6 @@ export class Sorted<K> {
     return slot < keys.length && this.compare(keys[slot], key) === 0;
   }
 
-  /** Bucket `at` to change: copied first when a clone may still read it. */
   #own(at: number): K[] {
     const bucket = this.#buckets.at(at);
     if (bucket.owner === this.#owner) return bucket.keys;
@@ -83,7 +73,6 @@ export class Sorted<K> {
     else this.#own(at).splice(slot, 1);
   }
 
-  /** The keys at or after `key`, in order. */
   *from(key: K): Generator<K> {
     let at = this.#bucket(key);
     let held = this.#buckets.peek(at);
@@ -100,14 +89,12 @@ export class Sorted<K> {
     return this.#buckets.peek(0)?.keys[0];
   }
 
-  /** Every key, in order. */
   values(): K[] {
     const out: K[] = [];
     for (const bucket of this.#buckets.values()) out.push(...bucket.keys);
     return out;
   }
 
-  /** The same set, its buckets shared until either changes them. */
   clone(): Sorted<K> {
     const out = new Sorted(this.compare);
     out.#buckets = this.#buckets.clone();

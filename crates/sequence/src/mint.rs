@@ -1,6 +1,4 @@
-//! The one mint walk: a record mints from its clock in one walk, its
-//! fields in record order, each field's edits in order, and in each edit its inserted scalars,
-//! placed items and move placements in order. The `k`-th minted id is `writer ‖ (clock + k)`.
+//! docs/spec/fields/merge.yaml, Resolved
 
 use crate::id::{Id, Writer};
 
@@ -16,7 +14,6 @@ impl Mint {
         Self { writer, clock }
     }
 
-    /// The first of `count` ids, the walk moved past them.
     pub fn take(&mut self, count: u32) -> Id {
         let first = Id {
             writer: self.writer,
@@ -28,9 +25,7 @@ impl Mint {
 }
 
 impl Mint {
-    /// The write law's changes (`Diff`) name the items their own places mint in a walk that
-    /// skips moves; a record mints in this one walk, a key for every move too. Each id the
-    /// changes mint is renumbered to it, wherever they name it.
+    /// docs/spec/fields/merge.yaml, Resolved
     pub fn renumber(changes: &mut [crate::op::Edit], writer: Writer, clock: u64) {
         use crate::op::{Change, Step};
         let mut ids: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();

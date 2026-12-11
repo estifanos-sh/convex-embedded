@@ -1,7 +1,4 @@
-//! Identities (docs/spec/fields/ids.yaml): a writer is a namespace byte and a 16-byte author id, and
-//! an id (a scalar, a list item or tree node, a record) is its writer and a u64 of that writer's:
-//! its clock, or its counter. An application reads a list item's or tree node's id as `_id`, the 25
-//! bytes in base64url without padding. `packages/embedded/src/sequence/id.ts` is the same.
+//! docs/spec/fields/ids.yaml, Writer, Owner, Counter
 
 use value::{Domain, Hasher};
 
@@ -11,30 +8,24 @@ pub const ID: usize = 25;
 const REPLICA: u8 = 0x03;
 /// docs/spec/fields/ids.yaml, Writer
 const DEPLOYMENT: u8 = 0x02;
-/// The most a counter, clock or seq reaches: the deployment holds them as JavaScript numbers,
-/// exact through 2^53 − 1, so the wire carries none past it and both ports refuse one.
+/// docs/spec/runtime/limits/fields.yaml, Counter
 pub const SAFE: u64 = (1 << 53) - 1;
 
 const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-/// `_id`'s length: 25 bytes in base64url without padding.
 const TEXT: usize = 34;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Writer(pub [u8; WRITER]);
 
 impl Writer {
-    /// Its tie: the first 8 bytes of its digest, big-endian, which a key's place breaks a
-    /// position's tie by (docs/spec/sync/peers.yaml, Indexed). The deployment's writer's is 0.
+    /// docs/spec/fields/ids.yaml, Named
     #[must_use]
     pub const fn tie(&self) -> u64 {
         let [_, bytes @ .., _, _, _, _, _, _, _, _] = self.0;
         u64::from_be_bytes(bytes)
     }
 
-    /// The writer an outside write's adoption into field `field` mints under, from counter 0, at
-    /// the control's version `(counter, nonce)` and the row value's 16 B digest `digest` in hex:
-    /// `0x02 ‖ H(author, lp("adopt") ‖ lp(field) ‖ lp(counter) ‖ lp(nonce) ‖ lp(digest))[..16]`,
-    /// as the deployment's `Authors.adopt` derives it (docs/spec/fields/ids.yaml, Deployed).
+    /// docs/spec/fields/ids.yaml, Deployed
     #[must_use]
     pub fn adopt(field: &str, (counter, nonce): (u64, &str), digest: &str) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
@@ -51,8 +42,7 @@ impl Writer {
         Self(bytes)
     }
 
-    /// A replica's writer: `0x03 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
-    /// store authors before it learns which one it replicates with.
+    /// docs/spec/fields/ids.yaml, Owner
     #[must_use]
     pub fn replica(replica: &str) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
@@ -64,8 +54,7 @@ impl Writer {
         Self(bytes)
     }
 
-    /// The deployment's writer, under which Head entries are named and its own rows mint
-    /// (docs/spec/fields/ids.yaml, Deployed).
+    /// docs/spec/fields/ids.yaml, Writer
     #[must_use]
     pub const fn deployment() -> Self {
         let mut bytes = [0u8; WRITER];
@@ -73,9 +62,7 @@ impl Writer {
         Self(bytes)
     }
 
-    /// The writer a Head of `writer`'s record `counter` mints under, from clock 0:
-    /// `0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))[..16]`. Its ids are fixed when
-    /// the push compiles it, before the sequencer places it.
+    /// docs/spec/fields/merge.yaml, Head
     #[must_use]
     pub fn head(writer: Self, counter: u64) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
@@ -90,9 +77,7 @@ impl Writer {
         Self(bytes)
     }
 
-    /// The writer a tree move's placement `key` is put back under when the cycle law reverts it,
-    /// at clock 0: `0x02 ‖ H(author, lp("revert") ‖ lp(key))[..16]`. A placement is reverted at
-    /// most once, so the key it puts back is fresh.
+    /// docs/spec/fields/conflicts.yaml, Cycle
     #[must_use]
     pub fn revert(key: &Id) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
@@ -105,10 +90,7 @@ impl Writer {
     }
 }
 
-/// `writer ‖ u64be(clock)`: an element named by its writer's clock, which the writer's replica
-/// advances by one for each scalar or item it mints, across its records and fields
-/// (docs/spec/fields/ids.yaml, Counter), so a typed run is id-consecutive; or a record named by its
-/// writer's counter.
+/// docs/spec/fields/ids.yaml, Counter
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Id {
     pub writer: Writer,
@@ -134,7 +116,6 @@ impl Id {
         })
     }
 
-    /// `_id`: the 25 bytes in base64url without padding.
     #[must_use]
     pub fn text(&self) -> String {
         let bytes = self.bytes();
@@ -155,7 +136,6 @@ impl Id {
         out
     }
 
-    /// The id an application's `_id` spells, in its one spelling.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if text.len() != TEXT {
@@ -196,7 +176,6 @@ impl Id {
         }
     }
 
-    /// The id `by` clock ticks past this one.
     #[must_use]
     pub fn add(&self, by: u32) -> Self {
         Self {
@@ -205,7 +184,6 @@ impl Id {
         }
     }
 
-    /// Whether `next` is the id right after this one in its writer's clock.
     #[must_use]
     pub fn precedes(&self, next: &Self) -> bool {
         self.writer == next.writer && self.clock + 1 == next.clock

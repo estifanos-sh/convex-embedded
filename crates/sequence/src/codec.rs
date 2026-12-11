@@ -1,29 +1,13 @@
-//! The pieces every kind's record and op forms are written with, in the one strict codec
-//! (`crates/value`'s `Writer` and `Reader`).
-
 use crate::chunk::Chosen;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::id::{Id, SAFE, WRITER, Writer};
 
-/// The writers one message names (a record's field, an entry, a step, a text's lists), which its
-/// ids are spelled against, each against the ones before it: `u64(slot) [writer] i64(clock)`, its writer's slot among the writers
-/// the message named before it, one past them naming a new writer spelled whole there, and its
-/// clock less the last the message spelled of that writer (0 for a new one). A writer alone is its
-/// slot. Every message starts its own, so each reads alone, with no table outside it, and keeps
-/// every id its author assigned: only the spelling is shorter.
-/// `packages/embedded/src/sequence/codec.ts` writes the same bytes.
-///
-/// A message's first two writers, most often its author and the one writer its edit stands next
-/// to, are held in place, so such a message allocates nothing to spell or read its ids.
+/// docs/spec/fields/sequencer.yaml, Spelled
 pub struct Writers {
-    /// Slots 0 and 1: each writer and the last clock spelled or read of it.
     held: [(Writer, u64); HELD],
-    /// How many of `held` are named.
     holds: usize,
-    /// Writing: each later writer's slot and the last clock spelled of it.
     named: Chosen<Writer, (u64, u64)>,
-    /// Reading: each later slot's writer and the last clock read of it, from slot 2.
     read: Vec<(Writer, u64)>,
 }
 
@@ -40,14 +24,11 @@ impl Default for Writers {
     }
 }
 
-/// `value - base`, both at most 2^53 − 1.
 const fn delta(value: u64, base: u64) -> i64 {
     value.cast_signed().wrapping_sub(base.cast_signed())
 }
 
 impl Writers {
-    /// `writer`'s slot, its 17 bytes after it the first time the message names it; answers the
-    /// last clock spelled of it, to spell the next against.
     fn name(&mut self, out: &mut Bytes, writer: &Writer) -> &mut u64 {
         let holds = self.holds;
         if let Some(at) = self.held[..holds].iter().position(|held| held.0 == *writer) {
@@ -74,7 +55,6 @@ impl Writers {
         self.name(out, writer);
     }
 
-    /// Gives `writer` the next slot unspelled, for a message whose every reader holds it already.
     pub fn spelled(&mut self, writer: &Writer) {
         if self.holds < HELD {
             self.held[self.holds] = (*writer, 0);
@@ -85,7 +65,6 @@ impl Writers {
         }
     }
 
-    /// Gives `writer` the next slot read, as `spelled` gave it the next slot written.
     pub fn held(&mut self, writer: &Writer) {
         if self.holds < HELD {
             self.held[self.holds] = (*writer, 0);
@@ -105,7 +84,6 @@ impl Writers {
         out.option(id, &mut |out, id| self.id(out, id));
     }
 
-    /// The slot read next with its writer, refused past the writers named so far plus one.
     fn slot<'a>(&'a mut self, reader: &mut Reader<'_>) -> Result<&'a mut (Writer, u64), Refusal> {
         let at = reader.at();
         let slot = usize::try_from(reader.u64()?).unwrap_or(usize::MAX);

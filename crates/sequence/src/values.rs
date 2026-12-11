@@ -1,7 +1,4 @@
-//! Convex values as a field holds them where they are plain: read by shape, compared by their one
-//! encoding (`Value::encode`, which spells every NaN one way and keeps `-0` apart from `0`), and
-//! digested as the visible digest names a value (`val(v) = H(value, encode(v))`).
-//! `packages/embedded/src/sequence/values.ts` is the same.
+//! docs/spec/fields/cost.yaml, Compared
 
 use value::{Domain, Hasher, Object, Value};
 
@@ -37,7 +34,6 @@ impl Values {
         }
     }
 
-    /// Whether `value` holds a commit timestamp placeholder anywhere.
     #[must_use]
     pub fn pending(value: &Value) -> bool {
         let mut stack = match value {
@@ -56,7 +52,6 @@ impl Values {
         false
     }
 
-    /// Whether two values are one value as Convex holds them: equal encodings, compared in place.
     #[must_use]
     pub fn same(left: &Value, right: &Value) -> bool {
         match (left, right) {
@@ -83,7 +78,6 @@ impl Values {
         }
     }
 
-    /// `val(v) = H(value, encode(v))`, the encoding fed to the hash as it is written.
     #[must_use]
     pub fn digest(value: &Value) -> [u8; 32] {
         let mut hasher = Hasher::new(Domain::VISIBLE_VALUE);

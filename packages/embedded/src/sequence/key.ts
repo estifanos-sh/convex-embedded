@@ -1,14 +1,9 @@
-/**
- * A value's key as Convex orders it in an index (convex-backend `crates/value/src/sorting.rs`
- * `write_sort_key`, at 306d92ae7c6dd52069ada3cf191f3688895a34a9): bytes that compare as Convex
- * compares the values and are equal exactly when the values are. A set keys its members by it, a
- * plain-value list tells its values apart by it, and both render in its order.
- * `crates/sequence/src/key.rs` writes the same bytes.
- */
+/** {@link Diff} */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
 import { put } from "../lib/reader";
 import { Values } from "./values";
+import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 
 const NULL = 0x03;
 const ZERO = 0x08;
@@ -41,22 +36,17 @@ export class Key {
     return bytes.slice(0, at);
   }
 
-  /** Whether `left` and `right` are one value: their keys' bytes are equal. */
   static same(left: Value, right: Value): boolean {
     const [a, b] = [Key.of(left), Key.of(right)];
     return a.length === b.length && a.every((byte, at) => byte === b[at]);
   }
 
-  /** The value `key` spells, or `undefined` where no value's key is `key`: the bytes it reads are the ones
-   * {@link Key.of} spells, an int64 in its fewest bytes. A commit timestamp's
-   * key is a null's, so it decodes as null. */
   static decode(this: void, key: Uint8Array): Value | undefined {
     const read = { bytes: key, at: 0 };
     const value = Key.#read(read);
     return value !== undefined && read.at === key.length ? value : undefined;
   }
 
-  /** The key as text, for a map's lookups: its bytes in lowercase hex. */
   static text(this: void, value: Value): string {
     const { bytes, at: end } = Key.#written(value);
     const out = new Uint8Array(2 * end);
@@ -117,7 +107,6 @@ export class Key {
     Key.#push(out, OBJECT);
     for (const [key, field] of Values.entries(value)) {
       Key.#escaped(Values.utf8(key), out);
-      // An empty field name is told apart from the object's end.
       if (key === "") Key.#push(out, ESCAPE);
       Key.#write(field, out);
     }
@@ -196,7 +185,6 @@ export class Key {
       : undefined;
   }
 
-  /** How many steps from zero's tag the fewest bytes of a nonzero int64 put its tag. */
   static #steps(integer: bigint): number {
     const fits = (bits: bigint): boolean =>
       integer >= -(1n << (bits - 1n)) && integer < 1n << (bits - 1n);
@@ -211,7 +199,6 @@ export class Key {
     }
   }
 
-  /** The bytes up to their terminator, each escaped terminator one zero byte. */
   static #unescaped(from: In): Uint8Array<ArrayBuffer> | undefined {
     const out: number[] = [];
     for (;;) {
@@ -242,7 +229,6 @@ export class Key {
     out.at += 1;
   }
 
-  /** An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's. */
   static #integer(integer: bigint, out: Out): void {
     if (integer === 0n) {
       Key.#push(out, ZERO);
@@ -256,7 +242,6 @@ export class Key {
       Key.#push(out, Number((bits >> BigInt(8 * at)) & 0xffn));
   }
 
-  /** `bytes` with every terminator escaped, then a terminator. */
   static #escaped(bytes: Uint8Array, out: Out): void {
     Key.#room(out, 2 * bytes.length + 1);
     for (const byte of bytes) {

@@ -1,8 +1,4 @@
-//! A value's key as Convex orders it in an index (convex-backend `crates/value/src/sorting.rs`
-//! `write_sort_key`, at 306d92ae7c6dd52069ada3cf191f3688895a34a9): bytes that compare as Convex
-//! compares the values and are equal exactly when the values are. A set keys its members by it, a
-//! plain-value list tells its values apart by it, and both render in its order.
-//! `packages/embedded/src/sequence/key.ts` writes the same bytes.
+//! docs/spec/fields/kinds.yaml, Diff
 
 use value::{Object, Value};
 
@@ -20,7 +16,6 @@ const ESCAPE: u8 = 0xff;
 
 pub struct Key;
 
-/// A fixed buffer a key is written into, front to back.
 struct Cursor<'a> {
     out: &'a mut [u8],
     at: usize,
@@ -48,14 +43,10 @@ impl Key {
         out
     }
 
-    /// `value`'s key written into `out`, which holds [`Self::len`] bytes.
     pub fn fill(value: &Value, out: &mut [u8]) {
         Self::cursor(value, &mut Cursor { out, at: 0 });
     }
 
-    /// The value `key` spells, none where no value's key is `key`: the bytes it reads are the ones
-    /// [`Self::write`] spells, an int64 in its fewest bytes. A commit timestamp's key is a null's,
-    /// so it decodes as a null.
     #[must_use]
     pub fn decode(key: &[u8]) -> Option<Value> {
         let mut at = 0;
@@ -63,7 +54,6 @@ impl Key {
         (at == key.len()).then_some(value)
     }
 
-    /// `value`'s key appended to `out`.
     pub fn write(value: &Value, out: &mut Vec<u8>) {
         let at = out.len();
         out.resize(at + Self::len(value), 0);
@@ -72,7 +62,6 @@ impl Key {
         }
     }
 
-    /// The byte length of `value`'s key, so a key is allocated once at its size.
     #[must_use]
     pub fn len(value: &Value) -> usize {
         match value {
@@ -146,7 +135,6 @@ impl Key {
                 out.push(OBJECT);
                 for (key, value) in fields {
                     Self::escaped(key.as_bytes(), out);
-                    // An empty field name is told apart from the object's end.
                     if key.is_empty() {
                         out.push(ESCAPE);
                     }
@@ -157,7 +145,6 @@ impl Key {
         }
     }
 
-    /// How many steps from zero's tag the fewest bytes of a nonzero int64 put its tag.
     fn steps(value: i64) -> u8 {
         match value {
             -128..=127 => 1,
@@ -167,7 +154,6 @@ impl Key {
         }
     }
 
-    /// An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's.
     fn integer(value: i64, out: &mut Cursor<'_>) {
         if value == 0 {
             out.push(ZERO);
@@ -183,7 +169,6 @@ impl Key {
         out.extend_from_slice(&value.to_be_bytes()[8 - width..]);
     }
 
-    /// `bytes` with every terminator escaped, then a terminator.
     fn escaped(bytes: &[u8], out: &mut Cursor<'_>) {
         for (at, part) in bytes.split(|&byte| byte == TERMINATOR).enumerate() {
             if at > 0 {
@@ -247,7 +232,6 @@ impl Key {
         })
     }
 
-    /// The int64 whose tag is `tag`, its bytes following at `at`.
     fn integer_at(key: &[u8], at: &mut usize, tag: u8) -> Option<i64> {
         let steps = tag.abs_diff(ZERO);
         if !(1..=4).contains(&steps) || tag == FLOAT {
@@ -264,7 +248,6 @@ impl Key {
         (value != 0 && Self::steps(value) == steps && (value < 0) == (tag < ZERO)).then_some(value)
     }
 
-    /// The bytes up to their terminator, each escaped terminator one zero byte.
     fn unescaped(key: &[u8], at: &mut usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         loop {

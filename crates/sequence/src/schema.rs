@@ -1,26 +1,19 @@
-//! What a field declares: its root kind and, inside a map (a `doc`, a list item, a tree node), the
-//! keys that hold nested kinds. Every other key of a map is plain, and a list whose items are
-//! plain values (`e.list(v.id(...))`) holds `Kind::Value` items, each its own identity.
-//! `packages/embedded/src/sequence/schema.ts` is the same.
+//! docs/spec/fields/kinds.yaml, Composed
 
 use value::{Object, Value};
 
 use crate::op::Step;
 
-/// A kind and its role tag in the digest.
 #[derive(Clone, Debug)]
 pub enum Kind {
     Text,
     Rich,
-    /// Items: maps of the fields their schema declares, or plain values.
     List(Box<Kind>),
-    /// Nodes, each a map, ordered under their parent.
     Tree(Box<Kind>),
     Map(Vec<(String, Kind)>),
     Set,
     Count,
     Cell,
-    /// A plain value: a plain-value list's item, a slot `0x00 ‖ val(v)` in its list's leaf.
     Value,
 }
 
@@ -28,7 +21,6 @@ pub enum Kind {
 static PRESENCE: Kind = Kind::Cell;
 
 impl Kind {
-    /// The lists and trees the kind declares, those its items declare among them.
     #[must_use]
     pub fn containers(&self) -> usize {
         match self {
@@ -38,8 +30,6 @@ impl Kind {
         }
     }
 
-    /// Whether a declared key of this kind is held as keyed entries alone: a count, a set, a cell,
-    /// or a map of those.
     #[must_use]
     pub fn entries(&self) -> bool {
         match self {
@@ -82,7 +72,6 @@ impl Kind {
         }
     }
 
-    /// The kind a nested key of this map declares.
     #[must_use]
     pub fn field(&self, key: &str) -> Option<&Self> {
         match self {
@@ -94,7 +83,6 @@ impl Kind {
         }
     }
 
-    /// An item's or node's kind.
     #[must_use]
     pub fn item(&self) -> Option<&Self> {
         match self {
@@ -103,13 +91,11 @@ impl Kind {
         }
     }
 
-    /// Whether this is a list of plain values, each its own identity.
     #[must_use]
     pub const fn plain(&self) -> bool {
         matches!(self, Self::List(item) if matches!(**item, Self::Value))
     }
 
-    /// The kind at `path` under this one.
     #[must_use]
     pub fn at<'a>(&'a self, path: &[Step]) -> Option<&'a Self> {
         if Step::present(path) {

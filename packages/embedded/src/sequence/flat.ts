@@ -1,21 +1,13 @@
-/**
- * A tree's written value: one array of nodes, each naming its parent by the `_id` of another node
- * of the write or by that node's index in it, a root naming none ({@link Diff}: `tree`). Both
- * engines place a parent before its children and siblings in the write's order, so the nodes are
- * taken in pre-order. `crates/sequence/src/flat.rs` is the same.
- */
+/** {@link Diff} */
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Values } from "./values";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 
-/** A written node and its parent's place in the pre-order, none for a root. */
 export type Placed = readonly [node: Value, parent: number | undefined];
 
 export class Flat {
-  /** `written`'s nodes in pre-order: refused when a node's `parent` names no node of the write,
-   * names the node itself, or is on a cycle. */
   static decode(written: readonly Value[]): Placed[] {
     const named = new Map<string, number>();
     written.forEach((node, at) => {

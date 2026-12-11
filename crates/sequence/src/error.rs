@@ -2,17 +2,12 @@ use std::fmt;
 
 use value::Refusal;
 
-/// What the engine refuses, each as the lexicon names it: bytes that are not a message, a write
-/// the API does not accept (`EMBEDDED_INVALID_ARGUMENT`), a write past a declared bound
-/// (`EMBEDDED_INADMISSIBLE` `limitExceeded`), a state that does not hold what an op, a page
-/// or a root names, which a snapshot repairs, and a log that does not hold a row a fold names.
 #[derive(Debug)]
 pub enum Error {
     Decode(Refusal),
     Invalid(String),
     Limit(String),
     Mismatch(String),
-    /// The log holds no row a fold's frontier names.
     Absent(String),
 }
 

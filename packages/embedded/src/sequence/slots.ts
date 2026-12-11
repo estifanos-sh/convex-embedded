@@ -1,8 +1,3 @@
-/**
- * A table its clones share: its slots in chunks, each copied before a version that shares it writes
- * it, the chunks in a `Dir`, so a clone costs a count and a write copies one chunk and the path to
- * it. `crates/sequence/src/shared.rs` `Slots` is the same.
- */
 import { EmbeddedInvariantError } from "../lib/error";
 import { Dir } from "./dir";
 
@@ -10,7 +5,6 @@ const CHUNK = 64;
 
 interface Chunk<T> {
   readonly items: T[];
-  /** The table that may change it in place. */
   readonly owner: object;
 }
 
@@ -28,7 +22,6 @@ export class Slots<T> {
     return this.#chunks.at(Math.floor(at / CHUNK)).items[at % CHUNK] as T;
   }
 
-  /** Slot `at`, or none past the table. */
   peek(at: number): T | undefined {
     return at < this.#length
       ? this.#chunks.peek(Math.floor(at / CHUNK))?.items[at % CHUNK]
@@ -48,7 +41,6 @@ export class Slots<T> {
     this.#own(Math.floor(at / CHUNK))[at % CHUNK] = value;
   }
 
-  /** Append `value`; answers its index. */
   push(value: T): number {
     const at = this.#length;
     if (at % CHUNK === 0) this.#chunks.push({ items: [value], owner: this.#owner });
@@ -57,7 +49,6 @@ export class Slots<T> {
     return at;
   }
 
-  /** The same table, its chunks shared until either changes them. */
   clone(): Slots<T> {
     const out = new Slots<T>();
     out.#chunks = this.#chunks.clone();

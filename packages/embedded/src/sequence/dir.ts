@@ -1,25 +1,15 @@
-/**
- * A sequence its clones share (`Slots`' chunks, `Starts`' buckets): its elements in a tree of at
- * most `FAN` children a node, each child with the elements under it. A clone costs a count; a
- * write copies the nodes on the path to what it changes while another clone may still hold them,
- * so it costs a logarithm of the sequence, never the sequence. A node a removal leaves thin is
- * kept. `crates/sequence/src/dir.rs` `Dir` is the same.
- */
 import { EmbeddedInvariantError } from "../lib/error";
 
-/** Children a node holds at most before it splits. */
 const FAN = 64;
 
 interface Leaf<C> {
   readonly kind: "leaf";
   readonly items: C[];
-  /** The sequence that may change it in place. */
   readonly owner: object;
 }
 
 interface Branch<C> {
   readonly kind: "branch";
-  /** The elements under each child. */
   readonly counts: number[];
   readonly children: Node<C>[];
   readonly owner: object;
@@ -27,7 +17,6 @@ interface Branch<C> {
 
 type Node<C> = Leaf<C> | Branch<C>;
 
-/** The child of `branch` holding element `index`, and the element's index under it. */
 function child<C>(branch: Branch<C>, index: number): [number, number] {
   let at = 0;
   let under = index;
@@ -51,7 +40,6 @@ export class Dir<C> {
     return this.#length;
   }
 
-  /** Element `index`, or none past the end. */
   peek(index: number): C | undefined {
     if (index < 0 || index >= this.#length) return undefined;
     let node = this.#root;
@@ -70,7 +58,6 @@ export class Dir<C> {
     return this.peek(index) as C;
   }
 
-  /** `node`, copied first unless this sequence alone may hold it. */
   #own(node: Node<C>): Node<C> {
     if (node.owner === this.#owner) return node;
     return node.kind === "leaf"
@@ -103,7 +90,6 @@ export class Dir<C> {
     this.insert(this.#length, value);
   }
 
-  /** Insert `value` before element `index`, or at the end past it. */
   insert(index: number, value: C): void {
     const at = Math.min(index, this.#length);
     this.#length += 1;
@@ -118,7 +104,6 @@ export class Dir<C> {
       };
   }
 
-  /** Insert `value` at `index` under `node`, which this sequence owns; the right half it split off. */
   #put(node: Node<C>, index: number, value: C): [number, Node<C>] | undefined {
     if (node.kind === "leaf") {
       node.items.splice(index, 0, value);
@@ -152,7 +137,6 @@ export class Dir<C> {
     ];
   }
 
-  /** Remove element `index`. */
   remove(index: number): void {
     if (index < 0 || index >= this.#length)
       throw new EmbeddedInvariantError("sequence: an element past the directory");
@@ -180,7 +164,6 @@ export class Dir<C> {
     }
   }
 
-  /** The number of leading elements `holds` accepts, of a sequence it accepts a prefix of. */
   partition(holds: (value: C) => boolean): number {
     let node = this.#root;
     let before = 0;
@@ -206,14 +189,12 @@ export class Dir<C> {
     return before + low;
   }
 
-  /** A node's first element: every node a tree keeps holds one. */
   static #first<C>(this: void, node: Node<C>): C {
     let held = node;
     while (held.kind === "branch") held = held.children[0] as Node<C>;
     return held.items[0] as C;
   }
 
-  /** Every element, in order. */
   *values(): Generator<C, void, undefined> {
     const stack: Node<C>[] = [this.#root];
     for (;;) {
@@ -226,7 +207,6 @@ export class Dir<C> {
     }
   }
 
-  /** The same sequence, its nodes shared until either changes them. */
   clone(): Dir<C> {
     const out = new Dir<C>();
     out.#root = this.#root;

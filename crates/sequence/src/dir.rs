@@ -1,19 +1,10 @@
-//! A sequence its clones share (`Slots`' chunks, `Sorted`'s chunks): its elements in a tree of
-//! at most `FAN` children a node, each node behind its own count and each child with the elements
-//! it holds. A clone costs one count; a write copies the nodes on the path to what it changes while
-//! another clone still holds them (`Arc::make_mut`), so it costs a logarithm of the sequence, never
-//! the sequence. A node a removal leaves thin is kept: the tree is never taller than the most it
-//! ever held needs. An empty one holds no node, so a sequence never written costs nothing.
-
 use std::sync::Arc;
 
-/// Children a node holds at most before it splits.
 const FAN: usize = 64;
 
 #[derive(Clone, Debug)]
 enum Node<C> {
     Leaf(Vec<C>),
-    /// Each child with the elements under it.
     Branch(Vec<(usize, Arc<Node<C>>)>),
 }
 
@@ -34,8 +25,6 @@ impl<C: Clone> Dir<C> {
         self.len
     }
 
-    /// The heap the directory holds beside what its elements own: its nodes, the elements in
-    /// them and the pointers that name the nodes a branch holds.
     #[cfg(feature = "counters")]
     pub(crate) fn heap(&self) -> usize {
         if self.root.is_none() {
@@ -56,12 +45,10 @@ impl<C: Clone> Dir<C> {
         self.len == 0
     }
 
-    /// Element `index`, or none past the end.
     pub(crate) fn get(&self, index: usize) -> Option<&C> {
         (index < self.len).then(|| self.at(index))
     }
 
-    /// Element `index`; past the end it panics, as a slice's index does.
     pub(crate) fn at(&self, mut index: usize) -> &C {
         let Some(mut node) = self.root.as_deref() else {
             return &[][index];
@@ -81,7 +68,6 @@ impl<C: Clone> Dir<C> {
         }
     }
 
-    /// Element `index` to change, the path to it copied first where a clone still holds it.
     pub(crate) fn at_mut(&mut self, index: usize) -> &mut C {
         Self::slot(Arc::make_mut(self.root.get_or_insert_default()), index)
     }
@@ -104,7 +90,6 @@ impl<C: Clone> Dir<C> {
         self.insert(self.len, value);
     }
 
-    /// Insert `value` before element `index`, or at the end past it.
     pub(crate) fn insert(&mut self, index: usize, value: C) {
         let index = index.min(self.len);
         self.len += 1;
@@ -115,8 +100,6 @@ impl<C: Clone> Dir<C> {
         }
     }
 
-    /// Insert `value` at `index` under `node`; the right half it split off when it overflowed,
-    /// with the elements under it.
     fn put(node: &mut Node<C>, mut index: usize, value: C) -> Option<(usize, Arc<Node<C>>)> {
         match node {
             Node::Leaf(items) => {
@@ -149,7 +132,6 @@ impl<C: Clone> Dir<C> {
         }
     }
 
-    /// Remove element `index`; none past the end.
     pub(crate) fn remove(&mut self, index: usize) -> Option<C> {
         if index >= self.len {
             return None;
@@ -188,7 +170,6 @@ impl<C: Clone> Dir<C> {
         }
     }
 
-    /// The number of leading elements `holds` accepts, of a sequence it accepts a prefix of.
     pub(crate) fn partition_point(&self, holds: &dyn Fn(&C) -> bool) -> usize {
         let Some(mut node) = self.root.as_deref() else {
             return 0;
@@ -212,7 +193,6 @@ impl<C: Clone> Dir<C> {
         }
     }
 
-    /// A node's first element: every node a tree keeps holds one.
     fn first(mut node: &Node<C>) -> &C {
         loop {
             match node {
@@ -222,7 +202,6 @@ impl<C: Clone> Dir<C> {
         }
     }
 
-    /// Every element, in order.
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &C> + '_ {
         let mut leaves = Vec::new();
         if let Some(root) = &self.root {

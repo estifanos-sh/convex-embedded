@@ -1,15 +1,10 @@
-//! A tree's written value: one array of nodes, each naming its parent by the `_id` of another node
-//! of the write or by that node's index in it, a root naming none (docs/spec/fields/kinds.yaml,
-//! Diff: `tree`). Both engines place a parent before its children and siblings in the write's
-//! order, so the nodes are taken in pre-order.
+//! docs/spec/fields/kinds.yaml, Diff
 
 use rustc_hash::FxHashMap;
 use value::Value;
 
 use crate::error::Error;
 
-/// `written`'s nodes in pre-order, each with its parent's place in the result: refused when a
-/// node's `parent` names no node of the write, names the node itself, or is on a cycle.
 pub fn preorder(written: &[Value]) -> Result<Vec<(&Value, Option<usize>)>, Error> {
     let mut named: FxHashMap<&str, usize> = FxHashMap::default();
     named.reserve(written.len());
@@ -84,9 +79,6 @@ fn unnamed() -> Error {
     Error::invalid("a tree node's parent names no node of the write")
 }
 
-/// The places of `parents` grouped by the slot each names, slots `0..slots`, each group in place
-/// order, as one array of places and the start of each slot's group in it: allocated three times
-/// however many slots hold places, not once a slot.
 pub(crate) fn grouped(parents: &[usize], slots: usize) -> (Vec<usize>, Vec<usize>) {
     let mut starts = vec![0usize; slots + 1];
     for slot in parents {
@@ -113,7 +105,6 @@ pub(crate) fn grouped(parents: &[usize], slots: usize) -> (Vec<usize>, Vec<usize
     (places, starts)
 }
 
-/// Slot `slot`'s places as [`grouped`] holds them.
 pub(crate) fn group<'a>(places: &'a [usize], starts: &[usize], slot: usize) -> &'a [usize] {
     let from = starts.get(slot).copied().unwrap_or(0);
     let to = starts.get(slot + 1).copied().unwrap_or(from);

@@ -1,31 +1,16 @@
-/**
- * The pieces every kind's record and op forms are written with, in the one strict codec
- * (`lib/writer.ts` and `lib/reader.ts`, `crates/value`'s `Writer` and `Reader`).
- * `crates/sequence/src/codec.rs` is the same.
- */
 import type { Value } from "convex/values";
 
 import type { Reader } from "../lib/reader";
 import type { Writer as Bytes } from "../lib/writer";
 import { ID, Id, WRITER, Writer } from "./id";
+import type { Spelled } from "../../../../docs/spec/fields/sequencer.yaml";
 
-/**
- * The writers one message names (a record's field, an entry, a step, a text's lists), which its ids
- * are spelled against, each against the ones before it: `u64(slot) [writer] i64(clock)`, its writer's slot among the writers the
- * message named before it, one past them naming a new writer spelled whole there, and its clock
- * less the last the message spelled of that writer (0 for a new one). A writer alone is its slot.
- * Every message starts its own, so each reads alone and keeps every id its author assigned.
- * `crates/sequence/src/codec.rs` `Writers` writes the same bytes.
- */
+/** {@link Spelled} */
 export class Writers {
-  /** Writing: each writer's slot by its hex. */
   readonly #slots = new Map<string, number>();
-  /** Reading: each slot's writer. */
   readonly #writers: Writer[] = [];
-  /** Each slot's last clock spelled or read. */
   readonly #last: number[] = [];
 
-  /** `writer`'s slot, its 17 bytes after it the first time the message names it. */
   #name(out: Bytes, writer: Writer): number {
     const held = this.#slots.get(writer.hex);
     if (held !== undefined) {
@@ -44,14 +29,12 @@ export class Writers {
     this.#name(out, writer);
   }
 
-  /** Gives `writer` the next slot unspelled, for a message whose every reader holds it already. */
   spelled(writer: Writer): void {
     if (this.#slots.has(writer.hex)) return;
     this.#slots.set(writer.hex, this.#last.length);
     this.#last.push(0);
   }
 
-  /** Gives `writer` the next slot read, as {@link Writers.spelled} gave it the next slot written. */
   held(writer: Writer): void {
     this.#writers.push(writer);
     this.#last.push(0);
@@ -67,7 +50,6 @@ export class Writers {
     Codec.option(out, id, (held) => this.id(out, held));
   }
 
-  /** The slot read next, refused past the writers named so far plus one. */
   #slot(reader: Reader): number {
     const slot = reader.u32();
     if (slot === this.#writers.length) {
@@ -95,7 +77,6 @@ export class Writers {
 }
 
 export class Codec {
-  /** An id as a key spells it: `writer ‖ u64be(clock)`, which orders and compares as the id. */
   static id(this: void, out: Bytes, id: Id): void {
     out.raw(id.writer.bytes);
     out.u64be(id.clock);
@@ -129,19 +110,16 @@ export class Codec {
     return Codec.#present(reader) ? reader.value() : undefined;
   }
 
-  /** A u64 the engine holds as a number. */
   static number(this: void, reader: Reader, what: string): number {
     const value = reader.u64();
     return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : reader.refuse(what);
   }
 
-  /** A u32. */
   static u32(this: void, reader: Reader, what: string): number {
     const value = Codec.number(reader, what);
     return value <= 0xffff_ffff ? value : reader.refuse(what);
   }
 
-  /** `opt(x)`: `0x00`, or `0x01` then what `write` writes of it. */
   static option<T>(this: void, out: Bytes, value: T | undefined, write: (held: T) => void): void {
     if (value === undefined) out.byte(0);
     else {

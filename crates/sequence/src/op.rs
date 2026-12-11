@@ -1,8 +1,4 @@
-//! What the write law authors, for every kind, in the one strict codec (`crates/value`'s
-//! `Writer` and `Reader`): a record's edits, each a change at a container's path, positional
-//! against the state the edits before it left. A path names a nested container for its life: a
-//! map key, or a list item or tree node.
-//! `packages/embedded/src/sequence/op.ts` writes the same bytes.
+//! docs/spec/fields/ids.yaml, Expected
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
@@ -17,9 +13,6 @@ pub enum Step {
 
 pub type Path = Vec<Step>;
 
-/// One change a record authors, against the state the changes before it left. Inserted scalars
-/// and placed items mint the writer's clock from the record's `clock`, in order. A move, a
-/// retraction and a mark name the ids they expect, as the device saw them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Insert {
@@ -30,9 +23,7 @@ pub enum Change {
         rank: u32,
         len: u32,
     },
-    /// Marks scalars `from..to` with `value` under `key` (`None` retracts): exactly the scalars
-    /// its author saw there, named as runs of consecutive ids, and no scalar inserted among them
-    /// since.
+    /// docs/spec/fields/conflicts.yaml, Marks
     Mark {
         from: u32,
         to: u32,
@@ -40,20 +31,16 @@ pub enum Change {
         value: Option<Value>,
         covers: Vec<(Id, u32)>,
     },
-    /// Fresh items at `rank` under `parent` (`None`: a list, or the root): a list item's or
-    /// tree node's plain fields, or a plain-value list's values.
     Place {
         parent: Option<Id>,
         rank: u32,
         values: Vec<Value>,
     },
-    /// The item at `rank` under `parent` (a tree node with its subtree).
     Retract {
         parent: Option<Id>,
         rank: u32,
         id: Id,
     },
-    /// The item at `at` under `from` to `rank` under `to`, counted once it has left.
     Move {
         from: Option<Id>,
         at: u32,
@@ -74,14 +61,13 @@ pub enum Change {
     Remove {
         value: Value,
     },
-    /// A count's difference: the written value less the base, an integer.
+    /// docs/spec/fields/conflicts.yaml, Exact
     Count {
         delta: i64,
     },
     Cell {
         value: Value,
     },
-    /// A nested cell's assignment retracted: its key renders absent again.
     Clear,
 }
 
@@ -94,10 +80,9 @@ pub struct Edit {
 const CHANGES: u64 = 13;
 
 impl Step {
-    /// Convex refuses a field name opening `$`, so this key is no field's.
     const PRESENCE: &'static str = "$presence";
 
-    /// The register of a field's presence: docs/spec/fields/log.yaml, Removed.
+    /// docs/spec/fields/log.yaml, Removed
     #[must_use]
     pub fn presence() -> Path {
         vec![Self::Key(Self::PRESENCE.to_owned())]
@@ -108,8 +93,6 @@ impl Step {
         matches!(path, [Self::Key(key)] if key == Self::PRESENCE)
     }
 
-    /// `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count, its items
-    /// among the message's ids.
     pub fn write(path: &[Self], out: &mut Bytes, ids: &mut Writers) {
         out.count(path.len());
         for step in path {
@@ -138,7 +121,6 @@ impl Step {
         Ok(path)
     }
 
-    /// `path` and then `step`.
     #[must_use]
     pub fn child(path: &[Self], step: Self) -> Path {
         let mut out = Vec::with_capacity(path.len() + 1);
@@ -157,7 +139,6 @@ fn read_value(reader: &mut Reader<'_>) -> Result<Option<Value>, Refusal> {
 }
 
 impl Edit {
-    /// The scalars and items the edit mints.
     #[must_use]
     pub fn minted(&self) -> u64 {
         match &self.change {
@@ -342,7 +323,6 @@ impl Edit {
         Ok(Self { path, change })
     }
 
-    /// `count edit*`, one message's ids.
     pub fn write_all(edits: &[Self], out: &mut Bytes) {
         let mut ids = Writers::default();
         out.count(edits.len());
@@ -361,8 +341,6 @@ impl Edit {
         Ok(edits)
     }
 
-    /// The edits' bytes alone: what the deployment's compile must reproduce (model A), and what a
-    /// record's claim names its field's ops by.
     #[must_use]
     pub fn bytes(edits: &[Self]) -> Vec<u8> {
         let mut out = Bytes::new();

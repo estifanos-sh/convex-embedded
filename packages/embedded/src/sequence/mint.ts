@@ -1,9 +1,4 @@
-/**
- * The one mint walk ({@link Resolved}): a record mints from its clock in one walk, its fields in
- * record order, each field's edits in order, and in each edit its inserted scalars, placed items
- * and move placements in order. The `k`-th minted id is `writer ‖ (clock + k)`.
- * `crates/sequence/src/mint.rs` is the same.
- */
+/** {@link Resolved} */
 import { Id, type Writer } from "./id";
 import type { Edit } from "./op";
 import type { Resolved } from "../../../../docs/spec/fields/merge.yaml";
@@ -14,18 +9,13 @@ export class Mint {
     public clock: number,
   ) {}
 
-  /** The first of `count` ids, the walk moved past them. */
   take(count: number): Id {
     const first = new Id(this.writer, this.clock);
     this.clock += count;
     return first;
   }
 
-  /**
-   * The write law's changes (`Diff`) name the items their own places mint in a walk that skips
-   * moves; a record mints in this one walk, a key for every move too. Each id the changes mint is
-   * renumbered to it, wherever they name it.
-   */
+  /** {@link Resolved} */
   static renumber(this: void, changes: readonly Edit[], writer: Writer, clock: number): Edit[] {
     const ids = new Map<string, Id>();
     let old = clock;

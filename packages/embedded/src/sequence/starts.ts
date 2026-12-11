@@ -1,9 +1,3 @@
-/**
- * Each span's first id, ascending, with the leaf holding it: buckets of at most `BUCKET` keys, so
- * an insertion moves one bucket's keys, and a lookup is a search over the buckets' first keys and
- * then one bucket's. A clone shares the buckets, in a `Dir`, and either copies a bucket and the
- * path to it before it changes it. `crates/sequence/src/shared.rs` `Sorted` is the same.
- */
 import { Dir } from "./dir";
 
 const BUCKET = 128;
@@ -11,11 +5,9 @@ const BUCKET = 128;
 interface Bucket {
   readonly keys: number[];
   readonly leaves: number[];
-  /** The index that may change it in place. */
   readonly owner: object;
 }
 
-/** The first index in `sorted` whose value is above `value`. */
 function above(sorted: readonly number[], value: number): number {
   let low = 0;
   let high = sorted.length;
@@ -31,7 +23,6 @@ export class Starts {
   #buckets = new Dir<Bucket>();
   #owner: object = {};
 
-  /** Bucket `at` to change: copied first when a clone may still read it. */
   #own(at: number): Bucket {
     const bucket = this.#buckets.at(at);
     if (bucket.owner === this.#owner) return bucket;
@@ -40,12 +31,10 @@ export class Starts {
     return own;
   }
 
-  /** The bucket that holds, or would hold, `key`. */
   #bucket(key: number): number {
     return Math.max(0, this.#buckets.partition((bucket) => (bucket.keys[0] as number) <= key) - 1);
   }
 
-  /** Record that the span starting at `key` is in `leaf`. */
   set(key: number, leaf: number): void {
     const at = this.#bucket(key);
     const held = this.#buckets.peek(at);
@@ -70,7 +59,6 @@ export class Starts {
     }
   }
 
-  /** File every key in `from..=last` under `leaf`, and `from` itself. */
   refile(from: number, last: number, leaf: number): void {
     for (let at = this.#bucket(from); at < this.#buckets.length; at++) {
       const held = this.#buckets.at(at);
@@ -86,7 +74,6 @@ export class Starts {
     this.set(from, leaf);
   }
 
-  /** Forget every key in `from..=last`. */
   unfile(from: number, last: number): void {
     let at = this.#bucket(from);
     while (at < this.#buckets.length) {
@@ -109,7 +96,6 @@ export class Starts {
     }
   }
 
-  /** The same index, its buckets shared until either changes them. */
   clone(): Starts {
     const out = new Starts();
     out.#buckets = this.#buckets.clone();
@@ -117,7 +103,6 @@ export class Starts {
     return out;
   }
 
-  /** The last key at or before `key`. */
   below(key: number): number | undefined {
     const bucket = this.#buckets.peek(this.#bucket(key));
     if (bucket === undefined) return undefined;
@@ -125,19 +110,16 @@ export class Starts {
     return slot === 0 ? undefined : bucket.keys[slot - 1];
   }
 
-  /** Whether it holds no key. */
   get empty(): boolean {
     return this.#buckets.length === 0;
   }
 
-  /** Every key, in order. */
   keys(): number[] {
     const out: number[] = [];
     for (const bucket of this.#buckets.values()) out.push(...bucket.keys);
     return out;
   }
 
-  /** The leaf of the last span starting at or before `key`. */
   floor(key: number): number | undefined {
     const bucket = this.#buckets.peek(this.#bucket(key));
     if (bucket === undefined) return undefined;

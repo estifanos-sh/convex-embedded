@@ -1,14 +1,9 @@
-/**
- * What a field declares: its root kind and, inside a map (a `doc`, a list item, a tree node), the
- * keys that hold nested kinds. Every other key of a map is plain, and a list whose items are plain
- * values (`e.list(v.id(...))`) holds `value` items, each its own identity.
- * `crates/sequence/src/schema.rs` is the same.
- */
+/** {@link Composed} */
 import type { Value } from "convex/values";
 
 import type { Path, Step } from "./op";
 import { Values } from "./values";
-import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Unwritten, Composed } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 
@@ -21,7 +16,6 @@ export type Kind =
   | { readonly kind: "set" }
   | { readonly kind: "count" }
   | { readonly kind: "cell" }
-  /** A plain value: a plain-value list's item, a slot `0x00 ‖ val(v)` in its list's leaf. */
   | { readonly kind: "value" };
 
 const TAGS = {
@@ -36,11 +30,10 @@ const TAGS = {
   value: 0x00,
 } as const;
 
-/** Convex refuses a field name opening `$`, so this key is no field's. */
 const PRESENCE = "$presence";
 
 export class Schema {
-  /** The register of a field's presence: {@link Removed}. */
+  /** {@link Removed} */
   static readonly presence: Path = [{ key: PRESENCE }];
 
   static present(path: Path): boolean {
@@ -48,12 +41,10 @@ export class Schema {
     return path.length === 1 && step !== undefined && "key" in step && step.key === PRESENCE;
   }
 
-  /** The kind's role tag in the visible digest. */
   static tag(kind: Kind): number {
     return TAGS[kind.kind];
   }
 
-  /** The kind a nested key of this map declares. */
   /** {@link Unwritten} */
   static empty(kind: Kind): Value | undefined {
     switch (kind.kind) {
@@ -79,7 +70,6 @@ export class Schema {
     return kind.kind === "map" ? kind.fields.find(([name]) => name === key)?.[1] : undefined;
   }
 
-  /** The lists and trees `kind` declares, those its items declare among them. */
   static containers(kind: Kind): number {
     if (kind.kind === "list" || kind.kind === "tree") return 1 + Schema.containers(kind.item);
     if (kind.kind === "map")
@@ -87,9 +77,7 @@ export class Schema {
     return 0;
   }
 
-  /** {@link Assigned}: whether `value` holds a list item or tree node without an `_id`, at any
-   * depth, which its commit names. `crates/storage/src/fields/names.rs` (`Names::unnamed`) is the
-   * same. */
+  /** {@link Assigned} */
   static unnamed(kind: Kind, value: Value | undefined): boolean {
     switch (kind.kind) {
       case "map": {
@@ -113,17 +101,14 @@ export class Schema {
     }
   }
 
-  /** An item's or node's kind. */
   static item(kind: Kind): Kind | undefined {
     return kind.kind === "list" || kind.kind === "tree" ? kind.item : undefined;
   }
 
-  /** Whether `kind` is a list of plain values, each its own identity. */
   static plain(kind: Kind | undefined): boolean {
     return kind?.kind === "list" && kind.item.kind === "value";
   }
 
-  /** The kind at `path` under `kind`. */
   static at(kind: Kind, path: readonly Step[]): Kind | undefined {
     if (Schema.present(path)) return { kind: "cell" };
     let at: Kind | undefined = kind;

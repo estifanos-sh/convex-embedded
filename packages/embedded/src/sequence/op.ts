@@ -1,24 +1,16 @@
-/**
- * The write law's edits, for every kind, in the one strict codec (`lib/writer.ts`,
- * `lib/reader.ts`): each a change at a container's path, positional against the state the edits
- * before it left. A path names a nested container for its life: a map key, or a list item or tree
- * node. `crates/sequence/src/op.rs` writes the same bytes.
- */
+/** {@link Expected} */
 import type { Value } from "convex/values";
 
 import { Reader } from "../lib/reader";
 import { Writer as Bytes } from "../lib/writer";
 import type { Id } from "./id";
 import { Writers } from "./codec";
+import type { Marks } from "../../../../docs/spec/fields/conflicts.yaml";
+import type { Expected } from "../../../../docs/spec/fields/ids.yaml";
 
 export type Step = { readonly key: string } | { readonly item: Id };
 export type Path = readonly Step[];
 
-/**
- * One change a record authors, against the state the changes before it left. Inserted scalars
- * and placed items mint the writer's clock from the record's `clock`, in order. A move, a
- * retraction and a mark name the ids they expect, as the device saw them.
- */
 export type Change =
   | { readonly kind: "insert"; readonly rank: number; readonly text: string }
   | { readonly kind: "delete"; readonly rank: number; readonly len: number }
@@ -28,7 +20,7 @@ export type Change =
       readonly to: number;
       readonly key: string;
       readonly value: Value | undefined;
-      /** Exactly the scalars its author marked, as runs of consecutive ids. */
+      /** {@link Marks} */
       readonly covers: readonly (readonly [Id, number])[];
     }
   | {
@@ -55,10 +47,9 @@ export type Change =
   | { readonly kind: "unset"; readonly key: string }
   | { readonly kind: "add"; readonly value: Value }
   | { readonly kind: "remove"; readonly value: Value }
-  /** A count's difference: the written value less the base, an integer. */
+  // docs/spec/fields/conflicts.yaml, Exact
   | { readonly kind: "count"; readonly delta: number }
   | { readonly kind: "cell"; readonly value: Value }
-  /** A nested cell's assignment retracted: its key renders absent again. */
   | { readonly kind: "clear" };
 
 export interface Edit {
@@ -70,10 +61,6 @@ function readValue(reader: Reader): Value | undefined {
   return reader.bool() ? reader.value() : undefined;
 }
 
-/**
- * `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count, its items among the
- * message's ids.
- */
 export function writePath(out: Bytes, path: Path, ids: Writers): void {
   out.count(path.length);
   for (const step of path) {
@@ -99,7 +86,6 @@ export function child(path: Path, step: Step): Path {
   return [...path, step];
 }
 
-/** The scalars and items an edit mints. */
 export function minted(edit: Edit): number {
   const change = edit.change;
   if (change.kind === "insert") return Array.from(change.text).length;
