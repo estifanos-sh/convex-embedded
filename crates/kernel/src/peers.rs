@@ -333,6 +333,7 @@ impl Peers {
     }
 
     /// Run at the end of every open turn: whether the listing moved, for the next turn's driver.
+    /// docs/spec/sync/peers.yaml, Released
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,
@@ -340,7 +341,7 @@ impl Peers {
         slot: &Slot,
         runtime: Option<(&str, &str)>,
         outbox: &mut Outbox,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(bool, Vec<(String, String)>), StorageError> {
         let moved = self.list(slot);
         let derived = std::mem::take(&mut self.stale) || self.opened;
         if derived {
@@ -348,7 +349,7 @@ impl Peers {
             self.rooms.rehome(store)?;
         }
         self.stand(store, slot, runtime, outbox)?;
-        self.seat(store, slot, outbox)?;
+        let unseated = self.seat(store, slot, outbox)?;
         self.browse(store, derived, outbox)?;
         let endpoint = match &self.endpoint {
             Endpoint::Open { relay } => Reach::Open(relay.as_deref()),
@@ -378,7 +379,7 @@ impl Peers {
                 refused: told.refused.map(str::to_owned),
             });
         }
-        Ok(moved)
+        Ok((moved, unseated))
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Clear: the store is about to let go of the partition:
@@ -398,7 +399,7 @@ impl Peers {
         store: &Arc<EmbeddedStore>,
         slot: &Slot,
         outbox: &Outbox,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         let held = slot
             .listed()
             .map(|(_, key, _)| *key)
@@ -406,24 +407,26 @@ impl Peers {
         let open = self.shared != Shared::Closed;
         let at = held.map(|(key, _)| (key, outbox.sealer.moves(), open));
         if self.seated == at {
-            return Ok(());
+            return Ok(Vec::new());
         }
         // docs/spec/sync/peers.yaml, Room: a stand that failed part way is stood again at the
         // next turn, so no room it took out of the held set is lost until the keys move.
         let Some((key, secret)) = held else {
-            self.rooms
+            let moved = self
+                .rooms
                 .stand(store, Vec::new(), &[0; 32], &[0; 32], None)?;
             self.seated = at;
-            return Ok(());
+            return Ok(moved);
         };
         let mut seated = outbox.sealer.seated(store, &key);
         if open && let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
             seated.push(*account);
         }
-        self.rooms
+        let moved = self
+            .rooms
             .stand(store, seated, &key, &secret, slot.marker(store))?;
         self.seated = at;
-        Ok(())
+        Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Observed: the session, the endpoint and each device of the

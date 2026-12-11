@@ -16,12 +16,12 @@ impl Rooms {
         &mut self,
         event: &storage::room::Event<'_, '_>,
         (mutation, written): (&str, storage::Writes),
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         if !self.framing() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let Some((push, written)) = event.push(mutation, written)? else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let replica = event.writer(push.commit_seq)?;
         self.projected(event, (&push, &written), replica)
@@ -34,10 +34,10 @@ impl Rooms {
         event: &storage::room::Event<'_, '_>,
         (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         self.reported = None;
         let Some(seed) = &self.seed else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let mut pushed = Vec::new();
         let principal = Principal::replica(&replica, push.counter);
@@ -108,10 +108,12 @@ impl Rooms {
                 Some(frame.header.digest)
             },
         )?;
+        let mut moved = Vec::new();
         for (held, room, rank) in &ranked {
-            self.ranked.extend(event.ranked(held, room, *rank)?);
+            moved.extend(event.ranked(held, room, *rank)?);
         }
-        event.framed(&push.mutation_id, pushed)
+        event.framed(&push.mutation_id, pushed)?;
+        Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
@@ -182,7 +184,7 @@ impl Rooms {
         store: &EmbeddedStore,
         online: bool,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let mut moved = std::mem::take(&mut self.ranked);
+        let mut moved = Vec::new();
         if self.held.is_empty() {
             return Ok(moved);
         }

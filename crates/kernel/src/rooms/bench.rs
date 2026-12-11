@@ -165,7 +165,9 @@ impl Bench {
             tables,
             rule,
         };
-        self.rooms.stand(store, vec![seated], key, secret, None)
+        self.rooms
+            .stand(store, vec![seated], key, secret, None)
+            .map(drop)
     }
 
     /// docs/spec/sync/peers.yaml, Scope
@@ -225,7 +227,7 @@ impl Bench {
         &mut self,
         store: &Arc<EmbeddedStore>,
         (key, secret): (&[u8; 32], &[u8; 32]),
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         self.rooms.stand(store, Vec::new(), key, secret, None)
     }
 
@@ -259,6 +261,7 @@ impl Bench {
         store
             .rooms()
             .event(|event| rooms.projected(event, (push, written), replica))
+            .map(drop)
     }
 
     /// The commit of `push` rolled back after its rooms' events lent their orders to it, as a

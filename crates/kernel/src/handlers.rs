@@ -1516,6 +1516,7 @@ impl Handlers {
         let systems = system_rows(&effects);
         let commit_ts = pending(&value);
         let (store, rooms) = (cx.store, &mut *cx.rooms);
+        let mut ranked = Vec::new();
         let finished = store.run().projected(
             RunFinish::Returned {
                 result: recorded.then(|| value.clone()),
@@ -1523,7 +1524,10 @@ impl Handlers {
                 effects,
                 changes: true,
             },
-            &mut |event, mutation, written| rooms.committed(event, (mutation, written)),
+            &mut |event, mutation, written| {
+                ranked.extend(rooms.committed(event, (mutation, written))?);
+                Ok(())
+            },
         );
         let finished = match finished {
             Ok(finished) => finished,
@@ -1543,7 +1547,10 @@ impl Handlers {
             }
             _ => bytes,
         };
-        let change = watch_change(finished.changes, finished.changed_tables, systems);
+        let mut change = watch_change(finished.changes, finished.changed_tables, systems);
+        if let Err(error) = reranked(store, &mut change, ranked) {
+            return Ran::failed(typed(error));
+        }
         Ran {
             done: Done::Returned(bytes),
             reads: None,
@@ -1597,6 +1604,31 @@ fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
 
 /// What a commit changed, as the watches hear it (docs/spec/queries/watches.yaml, Rerun): the
 /// rows of the system tables its effects wrote, `systems`, by id.
+/// docs/spec/sync/peers.yaml, Ranked
+fn reranked(
+    store: &storage::EmbeddedStore,
+    change: &mut WatchChange,
+    ranked: Vec<(String, String)>,
+) -> Result<(), storage::StorageError> {
+    for (table, id) in ranked {
+        let doc = store.doc().image(&table, &id)?;
+        match change
+            .rows
+            .iter_mut()
+            .find(|row| row.table == table && row.id == id)
+        {
+            Some(row) => row.doc = doc,
+            None => change.rows.push(WatchedDoc {
+                table,
+                id,
+                doc,
+                fields: None,
+            }),
+        }
+    }
+    Ok(())
+}
+
 fn watch_change(
     rows: Vec<storage::RunChange>,
     tables: Vec<String>,

@@ -235,9 +235,6 @@ pub(crate) struct Rooms {
     /// the first render of a process finds the lane down since its last, so every row a crash
     /// left so shows its frames again once the device is offline.
     offline: bool,
-    /// The rows an own record's room rank moved since the last render, which the watches reading
-    /// them run again over (docs/spec/sync/peers.yaml, Ranked).
-    ranked: Vec<(String, String)>,
     /// docs/spec/sync/peers.yaml, Released, Ranked: the room records the renders placed in held
     /// fields and those they saw leave since the driver last took them.
     pending: Vec<storage::PlacedHeld>,
@@ -269,7 +266,7 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn owes(&self) -> bool {
-        !self.ranked.is_empty() || self.held.values().any(|room| room.stream.owes())
+        self.held.values().any(|room| room.stream.owes())
     }
 
     /// The rooms the keys seat this device `key` in now: each opened with the frames the store
@@ -285,7 +282,7 @@ impl Rooms {
         key: &[u8; 32],
         secret: &[u8; 32],
         marker: Option<String>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, String)>, StorageError> {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.marker.name(marker);
@@ -335,8 +332,9 @@ impl Rooms {
             room.stream.order(|order, _| order.answer(seat.read));
             kept.insert(seat.scope, room);
         }
+        let mut moved = Vec::new();
         for mut room in std::mem::replace(&mut self.held, kept).into_values() {
-            self.unseat(store, &mut room)?;
+            moved.extend(self.unseat(store, &mut room)?);
         }
         self.ask(key);
         self.moved = true;
@@ -351,7 +349,7 @@ impl Rooms {
             self.uncarry(handle);
         }
         self.unpark();
-        Ok(())
+        Ok(moved)
     }
 
     /// The stream of the room `seat` opens at the device `key`, whose seed is `secret`: what the
@@ -394,7 +392,11 @@ impl Rooms {
     /// writes (a switched row's render, the room's writes held by no row) and the store lets go of
     /// all it kept of the room but this device's own last header, so a later seat resumes its
     /// chain.
-    fn unseat(&mut self, store: &EmbeddedStore, room: &mut Room) -> Result<(), StorageError> {
+    fn unseat(
+        &mut self,
+        store: &EmbeddedStore,
+        room: &mut Room,
+    ) -> Result<Vec<(String, String)>, StorageError> {
         Self::release(
             store,
             &mut room.stream,
@@ -403,7 +405,7 @@ impl Rooms {
             &mut self.unsent,
         )?;
         if self.seed.is_none() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let held = &mut self.held;
         store.rooms().event(|event| {
@@ -424,8 +426,7 @@ impl Rooms {
         let (rows, rendered) = room.stream.rendered();
         self.pending.extend(rendered.placed);
         self.left.extend(rendered.left);
-        self.ranked.extend(rows);
-        Ok(())
+        Ok(rows)
     }
 
     /// docs/spec/storage/durability.md, Marker, Savepoint: the failure of an event of `stream`
@@ -499,7 +500,6 @@ impl Rooms {
         self.held.clear();
         self.asks.clear();
         unasked(&mut self.wanted, &|_| false);
-        self.ranked.clear();
         self.pending.clear();
         self.left.clear();
         self.told = None;
