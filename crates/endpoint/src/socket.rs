@@ -16,7 +16,7 @@ use bytes::BytesMut;
 
 use super::{Addr, Backoff, Carrier, Down, Endpoint, Link};
 
-/// The WebSocket subprotocol a relay answers its clients under (iroh-relay 1.6.0 `http.rs`,
+/// The WebSocket subprotocol a relay answers its clients under (iroh-relay 1.7.0 `http.rs`,
 /// `ProtocolVersion::V3`): the only one offered, so a relay that would bind the handshake to no URL
 /// refuses the socket rather than hear a signature it could replay to another relay.
 pub const PROTOCOL: &str = "iroh-relay-v3";

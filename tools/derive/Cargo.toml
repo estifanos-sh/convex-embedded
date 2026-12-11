@@ -13,6 +13,7 @@ publish.workspace = true
 runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
 
 [dependencies]
+endpoint = { workspace = true }
 pack = { workspace = true, optional = true }
 remote = { workspace = true }
 runtime = { workspace = true, optional = true }

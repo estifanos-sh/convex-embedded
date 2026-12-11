@@ -1,4 +1,4 @@
-//! iroh-relay's client protocol, sans-IO (iroh-relay 1.6.0 `protos/{common,relay,handshake}.rs`,
+//! iroh-relay's client protocol, sans-IO (iroh-relay 1.7.0 `protos/{common,relay,handshake}.rs`,
 //! `http.rs`; MIT OR Apache-2.0), byte-compatible with a stock `iroh-relay` server: an HTTP/1.1
 //! upgrade to a WebSocket at `relay` under the relay URL's path naming `iroh-relay-v3`, the
 //! challenge handshake bound to that URL, then one binary WebSocket message a relay frame, a QUIC
@@ -32,12 +32,12 @@ const FROM_RELAY_BATCH: u8 = 7;
 const PING: u8 = 9;
 const PONG: u8 = 10;
 
-/// iroh-relay 1.6.0 `protos/handshake.rs`, `DOMAIN_SEP_CHALLENGE_V3`: the domain the challenge and
+/// iroh-relay 1.7.0 `protos/handshake.rs`, `DOMAIN_SEP_CHALLENGE_V3`: the domain the challenge and
 /// the dialed relay's URL are signed under.
 const SIGNED: &str = "iroh-relay handshake v3 challenge signature";
 
 /// The largest WebSocket message a stock client takes from a relay: a frame type and at most
-/// `MAX_PACKET_SIZE` bytes after it (iroh-relay 1.6.0 `protos/relay.rs`, 64 KiB).
+/// `MAX_PACKET_SIZE` bytes after it (iroh-relay 1.7.0 `protos/relay.rs`, 64 KiB).
 const LARGEST: usize = 1 + 64 * 1024;
 
 /// That message on the wire: a relay's frames are unmasked, so its header is at most two bytes
@@ -364,7 +364,7 @@ impl Relay {
                     };
                 };
                 let head = std::str::from_utf8(&inbound[..end]).map_err(|_| Down::Upgrade)?;
-                // iroh-relay 1.6.0 answers 426 to a client offering none of its versions.
+                // iroh-relay 1.7.0 answers 426 to a client offering none of its versions.
                 if head.starts_with("HTTP/1.1 426") {
                     return Err(Down::Version);
                 }

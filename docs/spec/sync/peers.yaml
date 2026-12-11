@@ -343,7 +343,7 @@ Dialed:
     answers ends after three probe timeouts, QUIC's own path validation (RFC 9000 8.2.4), and a
     path that validated keeps no idle deadline, so an address nothing answers costs a few
     datagrams and never a probe for the life of the link. A QUIC connection
-    opens a path only once its handshake completes (noq-proto 1.6.0, `open_path`), so one dial cannot
+    opens a path only once its handshake completes (noq-proto 1.7.0, `open_path`), so one dial cannot
     try every address at once, and a dial at an address nothing answers, an emulator's view of its
     host behind its NAT among them, would wait on a handshake no event ends (principles.Events): the
     relay answers wherever both ends reach it, so such an address costs a path that never opens and
@@ -377,10 +377,10 @@ Dialed:
     - name: RFC 7250, Raw Public Keys in TLS
       what: the peer's key itself is what the handshake authenticates, so an address carries no trust
       url: https://www.rfc-editor.org/rfc/rfc7250
-    - name: iroh-relay 1.6.0, ClientRequest::auth_token and ClientBuilder::auth_token
+    - name: iroh-relay 1.7.0, ClientRequest::auth_token and ClientBuilder::auth_token
       what: a relay's token as a Bearer header, or as the `token` query parameter a Wasm client sends
-      url: https://docs.rs/iroh-relay/1.6.0/iroh_relay/server/struct.ClientRequest.html#method.auth_token
-    - name: iroh-relay 1.6.0, relay protocol v3
+      url: https://docs.rs/iroh-relay/1.7.0/iroh_relay/server/struct.ClientRequest.html#method.auth_token
+    - name: iroh-relay 1.7.0, relay protocol v3
       what: the relay's challenge signed with the relay URL the client dialed, so no relay can replay it to another
       url: https://github.com/n0-computer/iroh/commit/d8673c65d4a6abe35d4e441662851adc057b6345
 
@@ -388,7 +388,7 @@ Admitted:
   rule: >-
     A relay its operator runs for the deployment admits an endpoint only while the deployment's
     directory lists its key under some principal (Members): any principal's, so the members of a
-    room between different people pass too. The relay is ours, built on the iroh-relay 1.6.0
+    room between different people pass too. The relay is ours, built on the iroh-relay 1.7.0
     library and configured by one URL, the deployment's: its `AccessControl::on_connect` subscribes,
     through the Convex Rust client, to the component's public query `listed(key)`, one read of the
     directory's index on key, so an answer costs one logarithmic read whatever the directory holds,
@@ -430,9 +430,9 @@ Admitted:
       principles.OnePath,
     ]
   source:
-    - name: iroh-relay 1.6.0, `AccessControl` and `clients().disconnect`
+    - name: iroh-relay 1.7.0, `AccessControl` and `clients().disconnect`
       what: a relay server library whose access hook admits a connection and whose clients can be disconnected by key
-      url: https://github.com/n0-computer/iroh/blob/v1.6.0/iroh-relay/src/server/http_server.rs
+      url: https://github.com/n0-computer/iroh/blob/v1.7.0/iroh-relay/src/server/http_server.rs
     - name: Convex Rust client
       what: a query subscription whose every new value arrives as an event
       url: https://docs.rs/convex/latest/convex/struct.ConvexClient.html
@@ -751,10 +751,14 @@ Gated:
     `ce/<contract>/<schema>`, its wire contract digest and schema hash, then `ce/<contract>`, and
     the acceptor takes the first it holds too. A peer on another wire contract shares no offer, so
     TLS refuses the handshake with `no_application_protocol` before any stream opens or any byte
-    of `hello` is sent; one on another schema negotiates `ce/<contract>`, and the acceptor closes it
-    as its handshake completes, the dialer once its handshake is confirmed, before either link
-    opens. Every refusal of a link is `EMBEDDED_PEER_REFUSED` with its reason
-    (`contract` from that alert, `identity` from any other alert of the handshake, and `contract`,
+    of `hello` is sent; one whose TLS shares no key exchange group with ours, the hybrid
+    X25519MLKEM768 alone (sync/contracts.yaml, Linked), is on another wire contract too, and TLS
+    refuses it with `handshake_failure` before the offers are compared. Either alert reaches the
+    dialer at once, its first flight's answer, however many packets its `ClientHello` spans, so no
+    refusal waits on a timer. One on another schema negotiates `ce/<contract>`, and the acceptor
+    closes it as its handshake completes, the dialer once its handshake is confirmed, before either
+    link opens. Every refusal of a link is `EMBEDDED_PEER_REFUSED` with its reason
+    (`contract` from either alert, `identity` from any other alert of the handshake, and `contract`,
     `schema`, `identity` and `limit` each on its own QUIC application close code, so the far end
     reads the reason from the close alone), both ends staying offline with their records. A dialer's link
     ends with the reason; an acceptor surfaces no link it refused before the link opened, so a dial
@@ -768,10 +772,15 @@ Gated:
       Dialed,
       errors/codes.PeerRefused,
       sync/contracts.Admit,
+      sync/contracts.Linked,
       sync/keys.Slot,
+      principles.Events,
       principles.NoLoss,
     ]
   source:
+    - name: RFC 10024, X25519MLKEM768 for TLS 1.3
+      what: the hybrid post-quantum key exchange, the one group a link's TLS offers
+      url: https://www.rfc-editor.org/info/rfc10024
     - name: QUIC
       what: a version and parameters agreed in the handshake, refused by type when they differ
       url: https://www.rfc-editor.org/rfc/rfc9000

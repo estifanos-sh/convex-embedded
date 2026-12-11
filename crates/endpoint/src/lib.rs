@@ -1,5 +1,5 @@
 //! An iroh-wire-compatible endpoint with no IO, no clock and no thread (`iroh-vendor.md`): noq-proto,
-//! iroh 1.6.0's QUIC with multipath and n0's NAT traversal, under iroh's TLS and transport
+//! iroh 1.7.0's QUIC with multipath and n0's NAT traversal, under iroh's TLS and transport
 //! settings, with the relay as one more QUIC path behind a mapped address. The owner of its
 //! sockets (the native loop's `host::endpoint::Net`, or the browser worker) feeds it datagrams,
 //! relay bytes and the time, performs the transmits it hands back, and waits for its one deadline:
@@ -51,17 +51,18 @@ pub use backoff::Backoff;
 pub use owed::Owed;
 pub use relay::{MESSAGE, Outbound};
 pub use socket::{Dial, Held, PROTOCOL, Socket, Told};
+pub use tls::GROUPS;
 pub use unsent::Unsent;
 
 use peer::{Connected, Effect, Side, State};
 use relay::{Received, Relay};
 use tls::Tls;
 
-/// iroh 1.6.0 `socket.rs`, `MAX_MULTIPATH_PATHS` and `MAX_QNT_ADDRESSES`.
+/// iroh 1.7.0 `socket.rs`, `MAX_MULTIPATH_PATHS` and `MAX_QNT_ADDRESSES`.
 const PATHS: u32 = 8;
 const CANDIDATES: u8 = 32;
 
-/// The relay's QUIC address discovery port (iroh-relay 1.6.0 `defaults.rs`).
+/// The relay's QUIC address discovery port (iroh-relay 1.7.0 `defaults.rs`).
 #[cfg(feature = "stream")]
 const QAD_PORT: u16 = 7842;
 
@@ -69,7 +70,7 @@ const QAD_PORT: u16 = 7842;
 const RESET: &str = "convex-embedded endpoint 2026-12-10 stateless reset";
 const CIDS: &str = "convex-embedded endpoint 2026-12-10 connection ids";
 
-/// iroh-relay 1.6.0 `quic.rs`, `QUIC_ADDR_DISC_CLOSE_CODE` and its reason.
+/// iroh-relay 1.7.0 `quic.rs`, `QUIC_ADDR_DISC_CLOSE_CODE` and its reason.
 const QAD_CLOSE: u32 = 1;
 const QAD_REASON: &[u8] = b"finished";
 
@@ -133,7 +134,7 @@ pub struct Url {
     pub port: u16,
     pub secure: bool,
     /// The path the relay is served under, which ends in `/`: its WebSocket is `relay` beneath it
-    /// (iroh-relay 1.6.0 `RelayUrl`, `RELAY_RELATIVE_PATH`).
+    /// (iroh-relay 1.7.0 `RelayUrl`, `RELAY_RELATIVE_PATH`).
     pub path: String,
 }
 
@@ -174,7 +175,7 @@ impl Url {
         })
     }
 
-    /// The URL a relay's handshake signs (iroh-relay 1.6.0 `RelayUrl::signature_canonical`):
+    /// The URL a relay's handshake signs (iroh-relay 1.7.0 `RelayUrl::signature_canonical`):
     /// `http` or `https`, the host in lowercase without its trailing dot, the port only where it
     /// is not the scheme's, and the path; so every spelling of one relay signs alike.
     fn canonical(&self) -> String {
@@ -230,7 +231,7 @@ impl Protocol {
 // docs/spec/errors/codes.yaml, PeerRefused
 /// Why a link was refused: the reasons of `EMBEDDED_PEER_REFUSED`, each its own QUIC application
 /// close code, so the far end reads the reason from the close alone. Another contract is refused
-/// by TLS itself, its `no_application_protocol` alert.
+/// by TLS itself, its `no_application_protocol` or `handshake_failure` alert.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
     Contract,
@@ -279,7 +280,8 @@ impl Refusal {
     }
 }
 
-/// TLS's `no_application_protocol` alert as QUIC's `CRYPTO_ERROR` carries it (RFC 9001 4.8).
+/// TLS's `handshake_failure` and `no_application_protocol` as QUIC's `CRYPTO_ERROR` (RFC 9001 4.8).
+const HANDSHAKE_FAILURE: u64 = 0x100 + 40;
 const NO_APPLICATION_PROTOCOL: u64 = 0x100 + 120;
 
 /// What an endpoint is opened with, beside its seed.
@@ -405,7 +407,7 @@ impl Ended {
     }
 
     /// A handshake refusal is QUIC's `CRYPTO_ERROR`, a TLS alert (RFC 9000 20.1), raised here or
-    /// sent by the peer: no common protocol is another contract, and any other alert `identity`,
+    /// sent by the peer: no protocol or group in common is another contract, any other `identity`,
     /// the wrong key, no certificate or a handshake TLS could not complete. An application close
     /// with a reason's code is that refusal; any other transport error is a loss.
     fn reason(reason: &ConnectionError) -> Self {
@@ -422,7 +424,7 @@ impl Ended {
             ConnectionError::ConnectionClosed(close) => (u64::from(close.error_code), Self::Closed),
         };
         match code {
-            NO_APPLICATION_PROTOCOL => Self::Refused(Refusal::Contract),
+            HANDSHAKE_FAILURE | NO_APPLICATION_PROTOCOL => Self::Refused(Refusal::Contract),
             0x100..0x200 => Self::Refused(Refusal::Identity),
             _ => otherwise,
         }
@@ -521,7 +523,7 @@ pub struct Endpoint {
     pub counts: Counts,
 }
 
-/// `fd15:70a:510b:1::/64`, iroh's relay-mapped subnet (iroh 1.6.0 `mapped_addrs.rs`), port 12345:
+/// `fd15:70a:510b:1::/64`, iroh's relay-mapped subnet (iroh 1.7.0 `mapped_addrs.rs`), port 12345:
 /// local names noq-proto addresses a relayed peer by, never on the wire.
 fn relay_mapped(index: u32) -> SocketAddr {
     let [a, b, c, d] = index.to_be_bytes();
@@ -613,7 +615,7 @@ fn transport() -> TransportConfig {
     config
 }
 
-/// The address discovery client's transport (iroh-relay 1.6.0 `quic.rs`), without its keep-alive:
+/// The address discovery client's transport (iroh-relay 1.7.0 `quic.rs`), without its keep-alive:
 /// the connection lives until its first observation, and takes no stream and no datagram.
 #[cfg(feature = "stream")]
 fn qad_transport() -> TransportConfig {
@@ -666,7 +668,7 @@ impl Endpoint {
         endpoint.cid_generator(Arc::new(move || {
             Box::new(noq_proto::HashedConnectionIdGenerator::from_key(cids))
         }));
-        // iroh 1.6.0 `socket.rs`: a stock peer drops packets whose fixed bit is clear.
+        // iroh 1.7.0 `socket.rs`: a stock peer drops packets whose fixed bit is clear.
         endpoint.grease_quic_bit(false);
         let [full, _] = offers;
         Some(Self {
@@ -721,7 +723,7 @@ impl Endpoint {
     }
 
     /// The relay's WebSocket a host opens itself ([`Carrier::Socket`]): `relay` under its URL's
-    /// path, and the relay's token as the `token` query parameter, which iroh-relay 1.6.0 reads
+    /// path, and the relay's token as the `token` query parameter, which iroh-relay 1.7.0 reads
     /// where a browser cannot send an `Authorization` header (`ClientRequest::auth_token`, and its
     /// own Wasm client's `ClientBuilder::auth_token`).
     #[must_use]

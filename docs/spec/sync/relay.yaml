@@ -3,11 +3,12 @@
 
 Served:
   rule: >-
-    `convex-embedded-relay <deployment> <bind> <url>...` is the iroh-relay 1.6.0 server with one
+    `convex-embedded-relay <deployment> <bind> <url>...` is the iroh-relay 1.7.0 server with one
     access control (Listed). It serves plain HTTP on `bind`, behind the operator's TLS proxy, and
     offers relay protocol v3 alone over the URLs devices dial it by; it answers the
-    deployment through one Convex Rust client opened before the server spawns.
-  from: [sync/peers.Admitted, sync/peers.Advertised]
+    deployment through one Convex Rust client opened before the server spawns. The proxy must offer
+    the hybrid X25519MLKEM768, the one key exchange a device offers (sync/contracts.yaml, Linked).
+  from: [sync/peers.Admitted, sync/peers.Advertised, sync/contracts.Linked]
 
 Apart:
   rule: >-

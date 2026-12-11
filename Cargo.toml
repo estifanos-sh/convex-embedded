@@ -179,9 +179,10 @@ multer = "3.1.0"
 napi = "3"
 napi-build = "2"
 napi-derive = "3"
-# iroh 1.6.0's QUIC, pinned to the release iroh pins: its multipath, NAT traversal and address
-# discovery frames are the wire the endpoint keeps byte-identical.
-noq-proto = { version = "=1.6.0", default-features = false, features = ["rustls-ring"] }
+# iroh 1.7.0's QUIC, pinned to the release iroh pins: its multipath, NAT traversal and address
+# discovery frames are the wire the endpoint keeps byte-identical, and `ring-ml-kem` its hybrid
+# X25519MLKEM768 key exchange over ring.
+noq-proto = { version = "=1.7.0", default-features = false, features = ["ring-ml-kem"] }
 ring = { version = "0.17", default-features = false }
 rustc-hash = "2"
 rustls = { version = "0.23.46", default-features = false, features = ["std", "ring"] }
@@ -256,8 +257,12 @@ zeroize = { version = "1.9", default-features = false }
 
 # Stock iroh and its relay, the endpoint gate's other side (`bench/peer` alone);
 # no shipped crate links them, or tokio (`deny.toml`, the `engines` task).
-iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
-iroh-relay = { version = "=1.6.0", default-features = false, features = ["server", "test-utils"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = [
+  "server",
+  "test-utils",
+  "tls-ring-ml-kem",
+] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
 [profile.release]

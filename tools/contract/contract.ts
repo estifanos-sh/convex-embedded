@@ -296,7 +296,10 @@ export class Contract {
       for (const record of Object.keys(RECORDS)) declared[record] = data[record];
     }
     const derived: Record<string, unknown> = { contract: name, declared, compiled: mask(compiled) };
-    if (name === "wire") derived.frames = this.surfaces.frames;
+    if (name === "wire") {
+      derived.frames = this.surfaces.frames;
+      derived.linked = this.surfaces.linked;
+    }
     if (name === "runtime") {
       derived.bytecode = this.surfaces.bytecode;
       derived.patches = this.surfaces.patches;

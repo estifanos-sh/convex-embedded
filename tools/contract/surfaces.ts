@@ -7,7 +7,9 @@
 // signed pack manifest's bytes, are digested into the `runtime` identity, since QuickJS reads
 // bytecode unchecked and the manifest is how a device trusts it. The QuickJS-ng patches, each
 // path with its bytes' digest in applied order, are digested in as well, since a patch can change
-// the interpreter's behaviour without changing the fixed program's bytecode.
+// the interpreter's behaviour without changing the fixed program's bytecode. A peer link's bytes
+// are written by QUIC and TLS releases of others, so the `wire` identity digests their locked
+// releases too, and the key exchange groups the endpoint offers, as `derive groups` prints them.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -37,6 +39,10 @@ const SEQUENCE_WIRE = new Set([
 // The remote crate's request and answer shapes, and the bounds it enforces on them, and the link
 // machine's messages, every byte after `hello` (docs/spec/sync/peers.yaml, Frozen).
 const REMOTE_WIRE = new Set(["push", "pull", "upload", "link"]);
+// The releases that write a link's packets and handshake under the endpoint, QUIC, TLS and the
+// hybrid key share, each digested by its locked version and checksum: a bump of one changes bytes
+// on the wire no signature of ours shows (docs/spec/sync/contracts.yaml, Linked).
+const LINKED = ["ml-kem", "noq-proto", "rustls"];
 /**
  * The crates whose API is each boundary; whether private items count (the host crate, its ABIs
  * included, is the bridge itself); and, for a crate only part of whose API crosses, the root items that do.
@@ -124,6 +130,7 @@ export interface Surfaces {
   frames: string;
   bytecode: string;
   patches: [path: string, sha256: string][];
+  linked: { groups: string; crates: [name: string, version: string, checksum: string][] };
 }
 
 export const bin = (root: string, name: string): string =>
@@ -167,7 +174,30 @@ export const surfaces = (root: string, target: string): Surfaces => {
     frames,
     bytecode,
     patches,
+    linked: { groups: derive("groups"), crates: linked(root) },
   };
+};
+
+/** Each of {@link LINKED} as `Cargo.lock` resolves it; generation fails unless it resolves once. */
+const linked = (root: string): [string, string, string][] => {
+  const packages = readFileSync(join(root, "Cargo.lock"), "utf8")
+    .split("[[package]]")
+    .map((block) => {
+      const field = (key: string): string | undefined =>
+        new RegExp(`^${key} = "([^"]*)"$`, "m").exec(block)?.[1];
+      return [field("name"), field("version"), field("checksum")];
+    });
+  return LINKED.map((name) => {
+    const found = packages.filter(([each]) => each === name);
+    const [only] = found;
+    const [, version, checksum] = only ?? [];
+    if (found.length !== 1 || version === undefined || checksum === undefined) {
+      throw new Error(
+        `Cargo.lock resolves ${name} ${found.length} times, not once from a registry`,
+      );
+    }
+    return [name, version, checksum];
+  });
 };
 
 const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {

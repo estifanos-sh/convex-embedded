@@ -55,7 +55,16 @@ pub(crate) fn unhex(text: &str) -> Vec<u8> {
 /// A stock endpoint: through `relay` when given, with IP transports when `ip`, trusting `root` for
 /// a TLS relay.
 async fn bind(relay: Option<&str>, root: Option<&[u8]>, ip: bool) -> Endpoint {
-    let mut builder = Endpoint::builder(presets::Minimal)
+    built(Endpoint::builder(presets::Minimal), relay, root, ip).await
+}
+
+async fn built(
+    builder: iroh::endpoint::Builder,
+    relay: Option<&str>,
+    root: Option<&[u8]>,
+    ip: bool,
+) -> Endpoint {
+    let mut builder = builder
         .secret_key(SecretKey::generate())
         .alpns(vec![ALPN.to_vec()])
         .clear_ip_transports();
@@ -367,6 +376,8 @@ pub(crate) struct Stock {
     pub(crate) older: String,
     pub(crate) plain: [u8; 32],
     pub(crate) secure: [u8; 32],
+    /// A stock endpoint whose TLS offers X25519 alone, on 127.0.0.1 at `classical.1`.
+    pub(crate) classical: ([u8; 32], u16),
 }
 
 /// The stock side of the gate on a thread of its own: the [`Relays`] and an echoing stock endpoint
@@ -379,10 +390,23 @@ pub(crate) fn serve(
         let relays = Relays::spawn(None).await;
         let plain = bind(Some(&relays.http), None, false).await;
         let secure = bind(Some(&relays.https), Some(&relays.certificate), false).await;
+        let classical = built(
+            Endpoint::builder(presets::Minimal).crypto_provider(std::sync::Arc::new(
+                rustls::crypto::CryptoProvider {
+                    kx_groups: vec![rustls::crypto::ring::kx_group::X25519],
+                    ..rustls::crypto::ring::default_provider()
+                },
+            )),
+            None,
+            None,
+            true,
+        )
+        .await;
         plain.online().await;
         secure.online().await;
         echo(&plain);
         echo(&secure);
+        echo(&classical);
         ready
             .send(Stock {
                 http: relays.http.clone(),
@@ -392,11 +416,16 @@ pub(crate) fn serve(
                 older: relays.older.clone(),
                 plain: *plain.id().as_bytes(),
                 secure: *secure.id().as_bytes(),
+                classical: (
+                    *classical.id().as_bytes(),
+                    classical.bound_sockets()[0].port(),
+                ),
             })
             .ok();
         end.await.ok();
         plain.close().await;
         secure.close().await;
+        classical.close().await;
         relays.shutdown().await;
     });
 }

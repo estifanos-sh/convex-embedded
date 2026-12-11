@@ -12,6 +12,8 @@
 //! - `answered`: each row's print as a pushing device names it from its image,
 //!   over the fixture `tools/contract/answered.json` (`tools/contract/fixtures.ts` names it as
 //!   the deployment does from the row its run left, `packages/embedded/src/server/digests.ts`);
+//! - `groups`: the TLS code point of each key exchange group a peer link offers
+//!   (`endpoint::GROUPS`), one a line, which the wire identity digests;
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
 //!   signed manifest's bytes (`bytecode.rs`, the `runtime` feature).
 
@@ -137,6 +139,13 @@ fn answered(path: Option<&String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// docs/spec/sync/contracts.yaml, Linked
+fn groups() {
+    for group in endpoint::GROUPS {
+        println!("{:04x}", u16::from(group.name()));
+    }
+}
+
 fn records() -> ExitCode {
     match storage::Samples::encode() {
         Ok(text) if std::io::stdout().lock().write_all(text.as_bytes()).is_ok() => {
@@ -158,6 +167,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("records") => records(),
+        Some("groups") => {
+            groups();
+            ExitCode::SUCCESS
+        }
         Some("digests") => {
             digests();
             ExitCode::SUCCESS
@@ -167,7 +180,9 @@ fn main() -> ExitCode {
         #[cfg(feature = "runtime")]
         Some("bytecode") => bytecode::run(),
         _ => {
-            eprintln!("usage: derive frames | records | digests | rows | answered | bytecode");
+            eprintln!(
+                "usage: derive frames | records | digests | rows | answered | groups | bytecode"
+            );
             ExitCode::FAILURE
         }
     }

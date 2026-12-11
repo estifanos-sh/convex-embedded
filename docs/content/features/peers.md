@@ -110,8 +110,13 @@ URL is refused `EMBEDDED_DEFINITION`.
 ## Running a relay
 
 A relay forwards encrypted QUIC packets between two devices that have no direct path, and it
-cannot read them. Any [`iroh-relay`](https://github.com/n0-computer/iroh/tree/v1.6.0/iroh-relay)
-1.6.0 server can do it, since devices speak its relay protocol v3.
+cannot read them. Any [`iroh-relay`](https://github.com/n0-computer/iroh/tree/v1.7.0/iroh-relay)
+1.7.0 server can do it, since devices speak its relay protocol v3.
+
+Every TLS handshake a device makes, to another device or to a relay, uses the post-quantum hybrid
+key exchange X25519MLKEM768 and nothing else, so a relay's TLS must offer it. iroh-relay 1.7.0 and
+n0's relays do. A device built against another iroh release, or another app version whose peer
+protocol differs, is refused with `EMBEDDED_PEER_REFUSED` reason `contract` on both sides at once.
 
 ### For development: n0's public relays
 
@@ -127,7 +132,7 @@ n0 advises against using them for production or for sensitive data.
 
 ### For production: our relay, admitted by your deployment
 
-Run `convex-embedded-relay`, one per region. It is the `iroh-relay` 1.6.0 server with one change:
+Run `convex-embedded-relay`, one per region. It is the `iroh-relay` 1.7.0 server with one change:
 it lets a device connect only while your deployment's directory lists that device's key, and it
 drops the connection as soon as the directory stops listing it. Devices hold no relay token, and
 browsers need none either.
@@ -150,7 +155,9 @@ browsers need none either.
    ```
 
    It serves plain HTTP; put it behind a proxy that terminates TLS for those URLs (Caddy, a load
-   balancer, or your platform's edge). Open TCP to the proxy; the relay needs no UDP port.
+   balancer, or your platform's edge) and offers the X25519MLKEM768 key exchange, which Caddy and
+   Cloudflare do by default. Devices offer no other, so a proxy without it refuses every device.
+   Open TCP to the proxy; the relay needs no UDP port.
 
 3. List your relays in `CONVEX_EMBEDDED_RELAYS`:
 

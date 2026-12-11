@@ -8,10 +8,15 @@
 //!   `version`; a book holding an address nothing answers at beside the relay links, one holding
 //!   the peer's own address links and moves to a direct path, and two endpoints with no relay link
 //!   at the address alone, each link sending nothing once idle, the unanswering address's path
-//!   ended (docs/spec/sync/peers.yaml, Dialed). One row each, `pass` or `FAIL`;
+//!   ended (docs/spec/sync/peers.yaml, Dialed); two endpoints passing datagrams in memory count a
+//!   handshake's flights, datagrams and bytes, and those of a dial to another contract, which
+//!   ends `contract` on the acceptor's answer with no timer wake (`handshake.rs`); and a stock
+//!   endpoint whose TLS offers X25519 alone is refused `contract` (docs/spec/sync/peers.yaml,
+//!   Gated). One row each, `pass` or `FAIL`;
 //! - `probe <url>`: two endpoints of ours link through the relay at `url` and echo a frame, the
 //!   one run that reaches past this machine (n0's public relays: `https://euc1-1.relay.n0.iroh.link`).
 
+mod handshake;
 mod probe;
 mod stock;
 
@@ -140,6 +145,12 @@ fn gate() -> ExitCode {
             }),
         ),
         report("nearby with no relay", probe::nearby()),
+        report("handshake counted", handshake::linked()),
+        report("another contract counted", handshake::refused()),
+        report(
+            "stock endpoint offering X25519 alone",
+            probe::unshared(stock.classical.0, stock.classical.1),
+        ),
         report(
             "relay offering no v3",
             probe::refused(&Relay {

@@ -1,6 +1,6 @@
 [package]
 name = "relay"
-description = "The relay an operator runs for a deployment: iroh-relay 1.6.0 admitting a connection while the deployment's directory lists its key"
+description = "The relay an operator runs for a deployment: iroh-relay 1.7.0 admitting a connection while the deployment's directory lists its key"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.102"
@@ -20,8 +20,8 @@ path = "src/main.rs"
 [dependencies]
 convex = { version = "0.11", default-features = false, features = ["rustls-tls-native-roots"] }
 futures-util = { version = "0.3", default-features = false }
-iroh-base = { version = "=1.6.0", default-features = false, features = ["key", "relay"] }
-iroh-relay = { version = "=1.6.0", default-features = false, features = ["server"] }
+iroh-base = { version = "=1.7.0", default-features = false, features = ["key", "relay"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
 
 # The patched iroh-relay is a path dependency, whose own warnings cargo reports, so the builds pass

@@ -80,9 +80,9 @@ export const SOURCES: Source[] = [
     // closes the gap between a connection's admission and its registration
     // (docs/spec/sync/peers.yaml, Admitted); `tools/build.ts relay` patches it in.
     name: "iroh-relay",
-    version: "1.6.0",
-    url: "https://static.crates.io/crates/iroh-relay/iroh-relay-1.6.0.crate",
-    sha256: "4fe759bdaf2395995b4ae7411c8a6cd2e80cf52da9bb346cccc743228593d0f6",
+    version: "1.7.0",
+    url: "https://static.crates.io/crates/iroh-relay/iroh-relay-1.7.0.crate",
+    sha256: "36c6094088fb626a7019c419a4fff6ee53d99aeab06146d3df173ec2c5e962aa",
     strip: 1,
     patches: ["crates/relay/iroh-relay.patch"],
   },

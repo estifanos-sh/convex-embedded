@@ -36,7 +36,7 @@ modules; the Node addon and the browser module are `node`.
 
 `crates/relay` is no device crate: it is the relay an operator runs for a deployment
 ([Running a relay](/features/peers#running-a-relay)), a server on tokio, the Convex Rust client and
-iroh-relay 1.6.0 with one patch (`crates/relay/iroh-relay.patch`). It is its own Cargo workspace, so
+iroh-relay 1.7.0 with one patch (`crates/relay/iroh-relay.patch`). It is its own Cargo workspace, so
 no device library links any of them, and it builds only through `node tools/build.ts relay`.
 
 ## What is never shipped

@@ -386,6 +386,43 @@ pub(crate) fn direct(relay: &Relay<'_>) -> Result<String, String> {
     dialed(Some(relay), &|at| vec![at], None)
 }
 
+/// One endpoint of ours, with no relay, dials the stock endpoint `key` at 127.0.0.1:`port`, whose
+/// TLS shares no key exchange group with ours: the link ends `contract` (docs/spec/sync/peers.yaml,
+/// Gated).
+pub(crate) fn unshared(key: [u8; 32], port: u16) -> Result<String, String> {
+    let mut probe = Probe::open(None, 1)?;
+    let begun = Instant::now();
+    let first = probe.sides.first_mut().ok_or("no endpoint")?;
+    first
+        .net
+        .dial(
+            probe.poll.registry(),
+            begun,
+            &Addr {
+                key: Key(key),
+                direct: vec![SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)],
+                relay: false,
+            },
+        )
+        .ok_or("the dial began no link")?;
+    if !probe.until(&|sides| {
+        sides
+            .first()
+            .is_some_and(|side| side.ended.is_some() || !side.opened.is_empty())
+    }) {
+        return Err("the link neither opened nor ended".to_owned());
+    }
+    let first = probe.sides.first().ok_or("no endpoint")?;
+    match first.ended {
+        Some("contract") => Ok(format!(
+            "ended contract in {} ms",
+            begun.elapsed().as_millis()
+        )),
+        Some(ended) => Err(format!("ended {ended}, not contract")),
+        None => Err("the link opened".to_owned()),
+    }
+}
+
 /// No relay on either side: the book's address alone.
 pub(crate) fn nearby() -> Result<String, String> {
     dialed(None, &|at| vec![at], None)
