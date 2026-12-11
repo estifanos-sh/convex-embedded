@@ -29,8 +29,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             stock::target(rest);
             ExitCode::SUCCESS
         }
-        Some((what, _)) if what == "relay" => {
-            stock::relays();
+        Some((what, rest)) if what == "relay" => {
+            stock::relays(rest);
             ExitCode::SUCCESS
         }
         Some((what, _)) if what == "gate" => gate(),
@@ -43,7 +43,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             report(&format!("probe {url}"), probe::linked(&relay, None))
         }
         _ => {
-            eprintln!("usage: bench endpoint peer | target | relay | gate | probe <url>");
+            eprintln!(
+                "usage: bench endpoint peer | target | relay [<port> <url>] | gate | probe <url>"
+            );
             ExitCode::FAILURE
         }
     }

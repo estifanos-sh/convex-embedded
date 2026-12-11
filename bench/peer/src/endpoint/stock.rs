@@ -255,7 +255,11 @@ struct Relays {
 
 /// A listener on 127.0.0.1 at a port the system picks, and the URL a client dials it at.
 fn listener(scheme: &str, host: &str) -> (std::net::TcpListener, String) {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    listener_at(scheme, host, 0)
+}
+
+fn listener_at(scheme: &str, host: &str, port: u16) -> (std::net::TcpListener, String) {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("listener");
     let port = listener.local_addr().expect("listener address").port();
     (listener, format!("{scheme}://{host}:{port}"))
 }
@@ -265,11 +269,16 @@ fn urls(url: &str) -> iroh_relay::server::RelayUrls {
 }
 
 impl Relays {
-    async fn spawn() -> Self {
+    /// `public`: the port the plain relay binds and the URL its clients dial it at from elsewhere,
+    /// such as a portal in front of it.
+    async fn spawn(public: Option<(u16, &str)>) -> Self {
         use iroh_relay::server::{
             CertConfig, QuicConfig, RelayConfig, Server, ServerConfig, TlsConfig,
         };
-        let (bound, http) = listener("http", "127.0.0.1");
+        let (bound, http) = match public {
+            Some((port, url)) => (listener_at("http", "127.0.0.1", port).0, url.to_owned()),
+            None => listener("http", "127.0.0.1"),
+        };
         let mut relay = RelayConfig::from_http_listener(bound).expect("plain relay");
         relay.relay_urls = Some(urls(&http));
         let mut config = ServerConfig::default();
@@ -329,9 +338,13 @@ impl Relays {
 
 /// `bench-peer endpoint relay`: the stock [`Relays`]. Prints `ready <http url> <https url>
 /// <certificate> <gated url>`; ends on `end`.
-pub(crate) fn relays() {
+pub(crate) fn relays(args: &[String]) {
+    let public = match args {
+        [port, url] => Some((port.parse().expect("port"), url.as_str())),
+        _ => None,
+    };
     runtime().block_on(async move {
-        let relays = Relays::spawn().await;
+        let relays = Relays::spawn(public).await;
         println!(
             "ready {} {} {} {}",
             relays.http,
@@ -363,7 +376,7 @@ pub(crate) fn serve(
     end: tokio::sync::oneshot::Receiver<()>,
 ) {
     runtime().block_on(async move {
-        let relays = Relays::spawn().await;
+        let relays = Relays::spawn(None).await;
         let plain = bind(Some(&relays.http), None, false).await;
         let secure = bind(Some(&relays.https), Some(&relays.certificate), false).await;
         plain.online().await;
