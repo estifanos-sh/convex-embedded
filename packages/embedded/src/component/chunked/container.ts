@@ -278,9 +278,31 @@ export class Container {
   /** {@link Named} */
   seeded(number: Inc, part: Payload): Uint8Array | undefined {
     const text = part === "chunk" ? this.#named?.get(number) : undefined;
-    if (text === undefined) return undefined;
-    const segs = text.length === 0 ? [] : [Seg.of([{ kind: "inc", inc: number }], 0, text)];
-    return new Chunk(number, new Text(segs)).encode();
+    if (text !== undefined) {
+      const segs = text.length === 0 ? [] : [Seg.of([{ kind: "inc", inc: number }], 0, text)];
+      return new Chunk(number, new Text(segs)).encode();
+    }
+    if (this.content === "text" && this.#named === undefined) return undefined;
+    if (!this.#first(number, part)) return undefined;
+    if (part === "chunk")
+      return listed(this.content)
+        ? Chunk.list(number, new Text(), []).encode()
+        : new Chunk(number, new Text()).encode();
+    if (part === "ids") return new Ids(number, []).encode();
+    return this.content === "marks" ? new MarkValues(number).encode() : new Slots(number).encode();
+  }
+
+  /** {@link Named} */
+  #first(number: Inc, part: Payload): boolean {
+    const shelves =
+      part === "chunk"
+        ? this.router.entries.map((entry) => ({ number: entry.inc, version: entry.version }))
+        : part === "ids"
+          ? this.index.shelves
+          : this.content === "marks"
+            ? this.valued.shelves
+            : this.directory.shelves;
+    return shelves.some((shelf) => shelf.number === number && shelf.version === 0);
   }
 
   /** A document read past the reader's own reads. */

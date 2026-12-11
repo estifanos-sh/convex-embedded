@@ -299,13 +299,12 @@ export class Folder {
   ): Promise<{ control: Fields<"chunkHeads">; field: Field }> {
     const first = Field.first(asked, asked.kind, value, seed);
     const control = { ...first.control, ...bodies.state(first.state.encode(), undefined) };
-    await this.#lay(first, asked.field, bodies);
+    await this.#lay(first, asked.field);
     return { control, field: Field.seeded(this.store, first, asked.kind, value) };
   }
 
   /** {@link Named} */
-  async #lay(first: First, field: string, bodies: Bodies): Promise<void> {
-    for (const body of first.bodies) bodies.write(body.inc, body.chunk);
+  async #lay(first: First, field: string): Promise<void> {
     for (const { inc, map } of first.maps)
       await this.store.insert("chunkMaps", {
         field,
@@ -389,7 +388,7 @@ export class Folder {
     const first = stored === null ? undefined : field.first;
     if (stored !== null && first !== undefined) {
       await this.#replace(asked.field, stored);
-      await this.#lay(first, asked.field, bodies);
+      await this.#lay(first, asked.field);
     }
     const chain = field.chain;
     for (const adoption of chain)

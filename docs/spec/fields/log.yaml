@@ -498,8 +498,13 @@ Named:
     changes, so no fold writes more than the row and what changed. A reader the row was not handed,
     the push's check on its stale snapshot, stops at the first such chunk its ops reach, and the
     push's replay of its reads, handed the row, takes it there. The slices hold only while the row
-    holds the value the field's state renders.
-  from: [Parted, principles.Cost, principles.OnePath]
+    holds the value the field's state renders. Every other document a first state holds, any
+    kind's, is a pure function of its kind: its containers holding nothing (fields/merge.yaml,
+    Born), so no first fold writes it either, and a reader takes a document its router, index or
+    directory names at version 0 that the field does not store as that empty document, never read
+    from the store; the row's value is adopted into them by the fold that starts the field, which
+    writes only the documents the adoption changed.
+  from: [Parted, fields/merge.Born, principles.Cost, principles.OnePath]
 
 Reseeded:
   rule: >-

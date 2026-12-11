@@ -158,7 +158,7 @@
   {
     "side": "deployment",
     "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkBodies",
-    "seed": 15,
+    "seed": 61,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   },
