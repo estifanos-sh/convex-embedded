@@ -248,8 +248,9 @@ export class Mutation {
         });
       else if (typeof hosted === "object") {
         const { folded } = hosted;
-        if (folded.kind !== "folded" || !folded.shown) continue;
+        if (folded.kind !== "folded" || !folded.entered) continue;
         if (
+          folded.shown &&
           folded.value !== undefined &&
           (value !== undefined ||
             shows(await capture.known(table, rowId), field, kind, folded.value))

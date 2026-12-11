@@ -540,6 +540,7 @@ export class System {
     const keys = rows.flatMap((doc) => Lines.keys(doc)).sort(Logs.order);
     let at = row;
     let shown: Answer | undefined;
+    let last: Answer | undefined;
     let records = 0;
     let flipped = 0;
     let answer: Answer = { kind: "idle" };
@@ -560,15 +561,20 @@ export class System {
       if (answer.kind !== "folded") continue;
       records += answer.records;
       flipped += answer.flipped;
-      if (!answer.shown) continue;
-      at = { value: answer.value, entry: answer.version };
-      shown = answer;
+      last = answer;
+      at = {
+        value: answer.shown ? answer.value : at.value,
+        entry: answer.entered ? answer.version : at.entry,
+      };
+      if (answer.shown) shown = answer;
     }
     // Each key's fold commits its own row in the settle (`server/settle.ts`), so the value the
-    // last shown fold left is the row's, whatever a later key's fold showed.
-    if (shown?.kind !== "folded") return answer;
+    // last shown fold left is the row's, and the entry the last fold's, whatever a later key's fold
+    // showed (docs/spec/fields/merge.yaml, Versioned).
+    if (last?.kind !== "folded") return answer;
     return {
-      ...shown,
+      ...last,
+      ...(shown?.kind === "folded" ? { value: shown.value, shown: true } : {}),
       records,
       flipped,
       more: answer.kind === "folded" && answer.more,
@@ -1293,15 +1299,25 @@ export class System {
       Reflect.get(Object(folded), "shown") === true;
     const value: unknown = Reflect.get(Object(folded), "value");
     const entry = entryOf(
-      { embedded: { [PLACE.name]: Reflect.get(Object(folded), "version") } },
+      {
+        embedded: {
+          [PLACE.name]:
+            Reflect.get(Object(folded), "entered") === true
+              ? Reflect.get(Object(folded), "version")
+              : undefined,
+        },
+      },
       PLACE.name,
     );
     this.#commit(
       row !== undefined
         ? before
-        : shown && entry !== undefined
-          ? { value: value === undefined ? before.value : Registry.value(value), entry }
-          : { ...before, value: next },
+        : entry === undefined
+          ? { ...before, value: next }
+          : {
+              value: !shown ? next : value === undefined ? before.value : Registry.value(value),
+              entry,
+            },
       row === undefined && this.#settled[this.#settled.length - 1] === true,
     );
     if (shown && entry !== undefined) {
@@ -1385,8 +1401,11 @@ export class System {
       );
       const done = beside === undefined && (answer.kind === "idle" || !answer.more || folds >= 64);
       const row =
-        answer.kind === "folded" && answer.shown
-          ? { value: answer.value, entry: answer.version }
+        answer.kind === "folded"
+          ? {
+              value: answer.shown ? answer.value : before.value,
+              entry: answer.entered ? answer.version : before.entry,
+            }
           : before;
       this.#commit(row, done);
       if (done) break;

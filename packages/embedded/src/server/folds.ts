@@ -608,9 +608,16 @@ export class Folds {
       if (answered?.held !== true)
         throw hostedError("EMBEDDED_INVARIANT", "a standing held field its push did not hold");
       out.held.add(place.field);
-      if (folded?.kind === "folded" && folded.shown)
-        Folds.#shown(patchOf(place.table, id), place, { present, kind }, each.entries, folded);
-      else if (restore !== undefined) patchOf(place.table, id)[place.name] = restore;
+      if (folded?.kind === "folded" && folded.entered)
+        Folds.#shown(
+          patchOf(place.table, id),
+          place,
+          { present, kind },
+          each.entries,
+          folded.shown ? folded : { version: folded.version },
+        );
+      if ((folded?.kind !== "folded" || !folded.shown) && restore !== undefined)
+        patchOf(place.table, id)[place.name] = restore;
     }
     for (const [id, { table, patch }] of patches) await ctx.db.patch(table, id, patch);
     return out;

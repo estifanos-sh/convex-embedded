@@ -608,8 +608,8 @@ export class Settle {
     });
   }
 
-  /** {@link Versioned}: what the row shows of its held fields' folds, each value that moved and its
-   * version entry, for the row's one patch. */
+  /** {@link Versioned}: what the row shows of its held fields' folds, each value that moved and
+   * every fold's version entry, for the row's one patch. */
   static #shown(
     this: void,
     row: GenericDocument,
@@ -620,9 +620,9 @@ export class Settle {
     const versions: Record<string, Value> = {};
     for (const { name, shown, version, value } of held) {
       const kind = fields.find((each) => each.name === name)?.kind;
-      if (!shown || version === undefined || kind === undefined) continue;
+      if (version === undefined || kind === undefined) continue;
       const moved = value ?? null;
-      if (shows(row, name, kind, moved)) patch[name] = moved;
+      if (shown && shows(row, name, kind, moved)) patch[name] = moved;
       versions[name] = { counter: version.counter, nonce: version.nonce };
     }
     if (Object.keys(versions).length === 0) return patch;

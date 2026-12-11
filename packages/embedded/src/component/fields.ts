@@ -1809,7 +1809,7 @@ const holding = async (
         field,
         name,
         shown: folded.shown,
-        version: folded.version,
+        ...(folded.entered ? { version: folded.version } : {}),
         ...(folded.shown ? { value: folded.value } : {}),
       }
     : { field, name, shown: false };

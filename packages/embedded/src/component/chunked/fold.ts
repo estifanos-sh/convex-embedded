@@ -135,8 +135,12 @@ export type Answer =
       readonly kind: "folded";
       readonly value: Value;
       readonly version: Version;
-      /** Whether the row takes `value` and `version`: its value moved, or its entry did. */
+      /** Whether the row takes `value`: its value moved, or its entry did; it takes `version`
+       * from every fold (docs/spec/fields/merge.yaml, Versioned). */
       readonly shown: boolean;
+      /** Whether the row takes `version`: every fold but a start that leaves its value as it stands
+       * (docs/spec/fields/merge.yaml, Versioned, Assigned). */
+      readonly entered: boolean;
       readonly records: number;
       readonly flipped: number;
       readonly more: boolean;
@@ -522,6 +526,7 @@ export class Folder {
     const digested = field.digest(value);
     const named = !outside && digested === laid;
     const shown = outside || (digested !== handed && !named);
+    const entered = shown || stored !== null;
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
     const state = bodies.state(placed.encode(), control.parts);
@@ -538,7 +543,7 @@ export class Folder {
       : control.kept;
     const patch = {
       version,
-      ...(shown ? { row: version } : {}),
+      ...(entered ? { row: version } : {}),
       digest: named ? handed : digested,
       state: state.state,
       parts: state.parts,
@@ -563,7 +568,16 @@ export class Folder {
     if (stored !== null) await this.store.patch("chunkHeads", id, patch);
     await bodies.flush();
     this.#wrote = { control: { ...control, ...patch, _id: id }, handed };
-    return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
+    return {
+      kind: "folded",
+      value,
+      version,
+      shown,
+      entered,
+      records: applied,
+      flipped: this.#flips,
+      more,
+    };
   }
 
   /** {@link Hold} */

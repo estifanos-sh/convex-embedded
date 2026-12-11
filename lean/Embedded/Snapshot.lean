@@ -984,13 +984,13 @@ theorem plain_at_once (e : Nat → Nat) (t i : Nat) (arrived : e (i + 1) ≤ t) 
 **The entry** (`docs/spec/fields/merge.yaml, Versioned`; `docs/spec/fields/log.yaml, Adopted`).
 A held field's control carries `version` (its chunk state), `row` (the version it last wrote into
 the application row) and `digest` (the value that state renders). A fold moves `version` whenever
-the chunk state moved, and the row's value and entry only when one of them moved; a plain write
+the chunk state moved, and the row's entry with it, its value only where it moved; a plain write
 moves the row's value alone. `Entered`: the row's entry is the control's `row` and the row's value
 digests to the control's `digest`. Every commit keeps it (`fold_entered`, `plain_entered`), so a
 reader judging an outside write by digest adopts exactly when a plain write moved the row since the
-last fold that showed it (`adopts_iff`). A fold that shows nothing may move `version` past the
-entry (`unshown_passes`); a reader judging by version would adopt there, where nothing was written
-(`version_judge_adopts`). Lane wrowhold's red (history seeds 10, 27, 185) was the oracle's stand-in
+last fold (`adopts_iff`). Every fold writes the row's entry (`fold_writes_entry`), so two folds of
+one field both write its row and conflict there, as two plain patches of one row do
+(`docs/spec/fields/merge.yaml, Versioned`). Lane wrowhold's red (history seeds 10, 27, 185) was the oracle's stand-in
 reading no row at the versions its key-by-key folds committed (`bench/oracle/system.ts`), not this.
 
 **The closed cursor** (`docs/spec/fields/log.yaml, Cursor`). A cursor `(T, K)` whose `K` passes
@@ -1012,14 +1012,11 @@ def Entered (e : Entry) : Prop := e.row = e.entry ∧ e.digest = e.value
 
 instance (e : Entry) : Decidable (Entered e) := by unfold Entered; infer_instance
 
-/-- A fold: the chunk state moved, rendering `next`; the row takes the value and the version when
-`next` is not what it holds, or its entry is not the control's `row`. -/
+/-- A fold: the chunk state moved, rendering `next`; the row takes the version, and the value
+where it moved. -/
 def Entry.fold (e : Entry) (next : Nat) : Entry :=
   let v := e.version + 1
-  if next ≠ e.value ∨ e.entry ≠ e.row then
-    { version := v, row := v, digest := next, entry := v, value := next }
-  else
-    { e with version := v, digest := next }
+  { version := v, row := v, digest := next, entry := v, value := next }
 
 /-- A plain write: the row's value alone. -/
 def Entry.plain (e : Entry) (value : Nat) : Entry := { e with value := value }
@@ -1028,8 +1025,7 @@ def Entry.plain (e : Entry) (value : Nat) : Entry := { e with value := value }
 def Entry.adopts (e : Entry) : Bool := e.value != e.digest
 
 theorem fold_entered (e : Entry) (next : Nat) : Entered (e.fold next) := by
-  unfold Entry.fold Entered
-  split <;> simp_all
+  simp [Entry.fold, Entered]
 
 theorem plain_entered (e : Entry) (h : Entered e) (value : Nat) (same : value = e.value) :
     Entered (e.plain value) := by
@@ -1039,17 +1035,11 @@ theorem adopts_iff (e : Entry) (h : Entered e) (value : Nat) :
     (e.plain value).adopts = true ↔ value ≠ e.value := by
   unfold Entry.plain Entry.adopts; obtain ⟨_, hd⟩ := h; simp [hd]
 
-/-- A fold that shows nothing passes the entry: `version` 2, the row's entry 1. -/
-theorem unshown_passes :
-    let e : Entry := { version := 1, row := 1, digest := 7, entry := 1, value := 7 }
-    (e.fold 7).version = 2 ∧ (e.fold 7).entry = 1 ∧ Entered (e.fold 7) ∧ (e.fold 7).adopts = false := by
-  decide
-
-/-- Judged by version against the entry, the same state adopts though nothing wrote the row. -/
-theorem version_judge_adopts :
-    let e : Entry := { version := 1, row := 1, digest := 7, entry := 1, value := 7 }
-    (e.fold 7).version ≠ (e.fold 7).entry := by
-  decide
+/-- Every fold writes the row's entry, one that leaves the row's value as it stands too: the
+entry, never past the control's version, moves to the fold's. -/
+theorem fold_writes_entry (e : Entry) (next : Nat) (h : e.entry ≤ e.version) :
+    (e.fold next).entry = (e.fold next).version ∧ (e.fold next).entry ≠ e.entry := by
+  refine ⟨rfl, ?_⟩; show e.version + 1 ≠ e.entry; omega
 
 /-- Past a closed cursor `(T, K)`, `K` past every place of `T`, are exactly the lines after `T`. -/
 theorem closed_after (log : List Line) (T K : Nat) (closed : ∀ l ∈ log, l.ts = T → l.place ≤ K) :

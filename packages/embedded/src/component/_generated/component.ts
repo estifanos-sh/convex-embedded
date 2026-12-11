@@ -105,6 +105,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         | { kind: "idle" }
         | {
+            entered: boolean;
             flipped: number;
             kind: "folded";
             more: boolean;
@@ -292,6 +293,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             folded:
               | { kind: "idle" }
               | {
+                  entered: boolean;
                   flipped: number;
                   kind: "folded";
                   more: boolean;
@@ -328,6 +330,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             folded:
               | { kind: "idle" }
               | {
+                  entered: boolean;
                   flipped: number;
                   kind: "folded";
                   more: boolean;

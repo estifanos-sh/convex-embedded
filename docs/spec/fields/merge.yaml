@@ -463,19 +463,21 @@ Verdicts:
 Versioned:
   rule: >-
     A held field's version is the control's fold counter and the fold's own randomness, compared for
-    equality only. Every fold that changes the chunk state issues a fresh one into the control; the
-    application row's entry takes it only from a fold that moves the row's value or finds the entry
-    other than the one the control last wrote there (an outside write: a restore, a forged or an
-    erased entry), and the control keeps that entry as its row version. A fold that leaves the
-    row's value as it stands writes nothing to the row, so no push that read the row conflicts with
-    it and no page answers it again. A holding push writes the row with the fold (fields/log.yaml,
-    Hold), and its settle finds nothing to patch. A call is refused as a restored pair against
-    the row version the control keeps, never against the control's own. So after every commit the
-    row's entry is the control's row version and the row's value is what the control's state
-    renders, or, for a first state whose row holds items without `_id`s, what it renders less the
-    `_id`s it derives (Assigned); a reader judges an outside write by the value against the control's digest and lays
-    the field again from the row (fields/log.yaml, Reseeded), never by the entry against the
-    control's version, which a fold that leaves the row's value moves past the entry. A re-seed
+    equality only. Every fold that changes the chunk state issues a fresh one into the control and
+    writes it as the application row's entry, which the control keeps as its row version, but the
+    start of an unstarted field that leaves its value as it stands, which writes nothing to the row
+    as a record that writes nothing writes nothing in plain Convex (Assigned); the row
+    takes the fold's value only where it moved, or where the entry was other than the one the
+    control last wrote there (an outside write: a restore, a forged or an erased entry). So two
+    folds of one field both write its row and conflict there, as two plain patches of one row do,
+    and a component document two folds write is never written by one the row does not order (owner
+    ruling 12-11). A holding push writes the row with the fold (fields/log.yaml, Hold), and its
+    settle finds nothing to patch. A call is refused as a restored pair against the row version the
+    control keeps. So after every commit the row's entry is the control's row version and the row's
+    value is what the control's state renders, or, for a first state whose row holds items without
+    `_id`s, what it renders less the `_id`s it derives (Assigned); a reader judges an outside write
+    by the value against the control's digest and lays the field again from the row
+    (fields/log.yaml, Reseeded), never by the entry, which a first state leaves unwritten. A re-seed
     issues counter plus one under a nonce every reader derives alike, and the control names it as
     `seeded`, which a chunk answer carries so a device realigns its head on every answer naming
     another (fields/log.yaml, Rekeyed).
