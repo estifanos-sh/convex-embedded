@@ -34,14 +34,12 @@ import {
   encodeAnswer,
   Envelopes,
   type Failed,
-  mutationTransportValidator,
   type Ran,
   ranValidator,
   type RecordAnswer,
   type Replayed,
   type RunRequest,
   runValidator,
-  transportedValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
 import { Judged, LETTER } from "../component/sequenced/judged";
@@ -209,6 +207,9 @@ export class Call {
   /** {@link Cut}: the record whose run wrote through the hosted path a held field an earlier record
    * of the call logged, which the call ends before ({@link Overtaken}). */
   #overtaken: number | undefined;
+  /** {@link Carried}: a run of the call carried held fields to its `fields.push`, whose `S` no
+   * later run's stale read holds (docs/spec/runtime/meta.yaml, Stale), so no record runs after. */
+  #folded = false;
   /** {@link RunsLaw}: the most records the call hands its next run. */
   #reach = Number.POSITIVE_INFINITY;
   #formed = 0;
@@ -439,7 +440,7 @@ export class Call {
         Meter.plus(this.#folding(pushed), this.#held(pushed)),
       ),
     );
-    const { args, reads: _reads, unfolded: _unfolded, held: unbound, ...rest } = pushed;
+    const { args } = pushed;
     lineages.clear();
     const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
     const looked = Meter.record(lineages.asked(ids, pushed.inserts));
@@ -465,13 +466,11 @@ export class Call {
     await lineages.find(ids, pushed.inserts);
     const authored = await lineages.bind(recordOf(args) ?? {});
     const fields = await lineages.bindFields(pushed.fields);
-    const held = unbound === undefined ? undefined : await lineages.bindFields(unbound);
     const limits = await this.#meter.residual(
       Meter.plus(reserve, Meter.times(Meter.written(this.#terms(pushed).read), -1)),
     );
     const failed = this.#carried.get(at);
     const plan = this.#plan;
-    let shared = false;
     try {
       assertReplicated(installation.manifest, pushed.functionName, "mutation");
       if (Object.hasOwn(authored, Transport.FIELD))
@@ -480,82 +479,26 @@ export class Call {
           `Embedded mutation argument ${Transport.FIELD} is reserved.`,
         );
       if (failed !== undefined) throw new ConvexError({ [Transport.RUN]: failed });
-      shared = true;
-      if (plan.stale(at, at)) plan.prepared.delete(at);
-      if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through ?? -1);
-      if (plan.prepared.has(at) && plan.prepared.has(at + 1) && at + 1 < this.#bound)
-        return await this.#shared(at, pushed, {
-          fields,
-          rows,
-          authored,
-          limits,
-          reserve,
-          began,
-          room,
-        });
-      shared = false;
-      plan.prepared.delete(at);
-      const refs = new Set([
-        ...Call.#refs(fields),
-        ...this.#owned([...fields, ...(pushed.held ?? [])]),
-      ]);
-      const argued = this.#argued.get(pushed.counter);
-      const alone = this.#marks.now();
-      const reference = Transport.reference<"mutation">(pushed.functionName);
-      const thrown = await this.ctx.runMutation(
-        reference,
-        {
-          ...authored,
-          [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
-            replay: {
-              ...this.#marked,
-              replicaId: request.replicaId,
-              replicaRoot: request.replicaRoot,
-              ...(this.#identity === undefined ? {} : { identity: this.#identity }),
-              contractId: this.contractId,
-              epoch: request.epoch,
-              acked: request.acked,
-              ...(request.from === undefined ? {} : { from: request.from }),
-              seq: pushed.counter + 1,
-              pushed: { ...rest, fields, ...(held === undefined ? {} : { held }) },
-              written: this.#wrote([...fields, ...(pushed.held ?? [])]),
-              ...this.#logs,
-              tails: [...refs].flatMap((field) => {
-                const tail = this.#tails.get(field);
-                return tail === undefined ? [] : [{ field, tail: tail.wire }];
-              }),
-              woken: [...refs].flatMap((field) => {
-                const job = this.#woken.get(field);
-                return job === undefined ? [] : [{ field, job }];
-              }),
-              named: lineages.given([authored, fields, rest]),
-              numbers: lineages.numbers,
-              unmetered: this.#unmetered,
-              ...(at === 0 ? {} : { room }),
-              ...this.#carry,
-              ...(argued === undefined ? {} : { argued: [...argued] }),
-              ...(this.#admission === undefined ? {} : { admission: this.#admission }),
-              ...this.#shown(pushed),
-            },
-          }),
-        },
-        { transactionLimits: limits },
-      );
-      const replayed = Call.#replayed(thrown);
-      this.#marks.add("alone", alone);
-      this.#counted(began, replayed, pushed);
-      Transport.why("record", at, "alone");
-      await this.#settled(pushed, replayed);
-      return replayed.folded === true ? "end" : 0;
     } catch (error) {
-      return await this.#failed(error, at, pushed, shared, failed, fields);
+      return await this.#failed(error, at, pushed, false, failed, fields);
     }
+    if (this.#folded) return "end";
+    if (plan.stale(at, at)) plan.prepared.delete(at);
+    if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through ?? -1);
+    return await this.#shared(at, pushed, {
+      fields,
+      rows,
+      authored,
+      limits,
+      reserve,
+      began,
+      room,
+    });
   }
 
-  /** A shared run of the prepared records from `at`: how many past `at` it answered, or the
-   * call's end once its push carried held fields, whose `S` no later run's stale read holds
-   * (docs/spec/runtime/meta.yaml, Stale). */
-  async #shared(at: number, pushed: Entry, first: Bound): Promise<number | "end"> {
+  /** The call's run of its records from `at`, each joining while it may ({@link Plan.joins}):
+   * how many past `at` it answered. */
+  async #shared(at: number, pushed: Entry, first: Bound): Promise<number | "cut" | "end"> {
     const { ctx, request } = this;
     const plan = this.#plan;
     const lineages = this.#lineages;
@@ -565,8 +508,9 @@ export class Call {
     const behind = new Set<string>();
     for (let next = at; next < Math.min(this.#bound, at + this.#reach); next += 1) {
       const record = request.records[next];
-      const seen = plan.prepared.get(next)?.seen;
-      if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
+      if (record === undefined || (next > at && !plan.joins(next, at, this.#through ?? -1))) break;
+      if (next > at && (this.#rejects.has(record.counter) || this.#carried.has(next))) break;
+      const seen = next > at && plan.stale(next, at) ? undefined : plan.prepared.get(next)?.seen;
       const fields = next === at ? first.fields : await lineages.bindFields(record.fields);
       const { args: given, reads: _reads, unfolded: _unfolded, held: unbound, ...other } = record;
       const bound = unbound === undefined ? undefined : await lineages.bindFields(unbound);
@@ -585,7 +529,7 @@ export class Call {
           Meter.record([]),
         ),
         rows,
-        seen: [...seen],
+        ...(seen === undefined ? {} : { seen: [...seen] }),
         ...this.#shown(record),
         ...(argued === undefined ? {} : { argued: [...argued] }),
       };
@@ -697,14 +641,19 @@ export class Call {
     run.chain = carrying();
     this.#formed += 1;
     const running = this.#marks.now();
-    const done: Ran = Crossed.decode(
-      ranValidator(),
-      await ctx.runMutation(
-        reference,
-        { [Transport.FIELD]: Crossed.encode(runValidator(), run) },
-        { transactionLimits: first.limits },
-      ),
-    );
+    let done: Ran;
+    try {
+      done = Crossed.decode(
+        ranValidator(),
+        await ctx.runMutation(
+          reference,
+          { [Transport.FIELD]: Crossed.encode(runValidator(), run) },
+          { transactionLimits: first.limits },
+        ),
+      );
+    } catch (error) {
+      return await this.#failed(error, at, pushed, records.length > 1, undefined, first.fields);
+    }
     this.#marks.add("run", running);
     this.#marks.merge(done.spent, "run");
     this.#reach =
@@ -757,7 +706,8 @@ export class Call {
     for (let index = at; index < at + done.answers.length; index += 1) plan.prepared.delete(index);
     if (done.refused !== undefined) plan.prepared.clear();
     if (done.refused !== undefined) this.#carried.set(at + done.refused.at, done.refused);
-    return done.answers.some(({ folded }) => folded === true) ? "end" : done.answers.length - 1;
+    if (done.answers.some(({ folded }) => folded === true)) this.#folded = true;
+    return done.answers.length - 1;
   }
 
   /** A record's run that threw: taken again past a carried failure, or refused, or the end. */
@@ -892,17 +842,6 @@ export class Call {
     this.#missed.set(at, rows);
     Transport.why("missed", at, missed.rows.length);
     return -1;
-  }
-
-  /** {@link Needed}: every held field of `rows`, whose tails and jobs the call's records before a
-   * record replayed alone left it is handed, named or not ({@link Tail}): its own rows' and its
-   * read rows', never every field the call's records wrote unnamed. */
-  #owned(rows: readonly { table: string; rowId: string }[]): Set<string> {
-    const out = new Set<string>();
-    for (const { table, rowId } of rows)
-      for (const field of this.installation.kinds.get(table)?.keys() ?? [])
-        out.add(Lineage.ref(table, rowId, field));
-    return out;
   }
 
   /** {@link Hold}: `pushed`, the call's first, whose rows' hold the trial did not hold and which
@@ -1249,12 +1188,6 @@ export class Call {
     this.#taking.push({ inserts: pushed.inserts, taken: effects?.inserts ?? "" });
   }
 
-  #counted(began: number, replayed: Replayed, pushed: Entry): void {
-    this.#opened.count += replayed.contexts;
-    this.#costliest = Math.max(this.#costliest, this.#opened.count - began);
-    this.#learned(replayed, pushed);
-  }
-
   /** {@link Born} */
   async #birth(): Promise<void> {
     const { fields } = this.installation.component;
@@ -1508,18 +1441,6 @@ export class Call {
   /** {@link Partitioned} */
   static #unbound(this: void): RecordAnswer {
     return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1, rows: [] };
-  }
-
-  /** A record's answer as its replicated mutation returned it. */
-  static #replayed(this: void, crossed: unknown): Replayed {
-    const answered = recordOf(Crossed.decode(transportedValidator(), crossed));
-    if (typeof answered?.outcome !== "string" || !Array.isArray(answered.rows))
-      throw hostedError(
-        "EMBEDDED_INVARIANT",
-        "An Embedded mutation transport answered a replay with no record answer.",
-      );
-    // The transport's own return, which this deployment's own code built as its type states.
-    return answered as Replayed;
   }
 
   /** `Held::carry` names each writer once, and a writer is a replica's. */

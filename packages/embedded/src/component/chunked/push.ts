@@ -41,7 +41,7 @@ import type { Bare, HeldVerdicts, Refused } from "../sequenced/answers";
 import { compare } from "../../lib/compare";
 import type { HeldAnswer, HeldCall, HeldField, Pushed as Sent, Wrote } from "../../server/batch";
 import type { Landed } from "../../server/batch";
-import { type Wake, valueOf } from "../../server/settles";
+import type { Wake } from "../../server/settles";
 import { HeldKind } from "../../server/held";
 import { Transport } from "../../server/transport";
 import { record as recordOf } from "../../lib/record";
@@ -363,10 +363,10 @@ export class Push {
     for (const place of this.places) {
       const kind = this.source.kind(place.table, place.name);
       if (kind === undefined || !this.#born(place)) continue;
-      const value = valueOf(null, place.name, kind);
+      const { value, digest } = this.source.stored(place.field);
       viewed.set(place.field, {
         value,
-        digest: digest(value),
+        digest,
         snap: Snapshot.join(Snapshot.born(place.field, this.call.writer, now), checked.writer),
         bytes: 0,
         current: true,

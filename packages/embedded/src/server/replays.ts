@@ -400,11 +400,16 @@ export class Replays {
     );
     const held = carry ?? Replays.#carry(ctx, this.mutation.installation, replay);
     const minting = new Set(Inserts.minted(pushed.inserts));
+    const minters = new Map([...taken].map(([id, localId]) => [localId, id] as const));
     await held?.read(
-      [...pushed.fields, ...(pushed.held ?? [])].filter(({ rowId }) => !minting.has(rowId)),
+      [...pushed.fields, ...(pushed.held ?? [])].flatMap(({ table, rowId }) =>
+        minting.has(rowId) ? [] : [{ table, rowId: minters.get(rowId) ?? rowId }],
+      ),
     );
-    for (const { table, rowId, name } of pushed.held ?? [])
-      if (held?.born({ table, rowId }) === true) run.capture.bear(table, rowId, name);
+    for (const { table, rowId, name } of pushed.held ?? []) {
+      const row = { table, rowId: minters.get(rowId) ?? rowId };
+      if (held?.born(row) === true) run.capture.bear(table, row.rowId, name);
+    }
     for (const { table, rowId, name, value } of held?.left ?? [])
       run.capture.head(table, rowId, name, value);
     const handed = this.handed(
@@ -452,7 +457,7 @@ export class Replays {
           localId === undefined ? [] : [[`${owner}\u0000${localId}`, id] as const],
         ),
       );
-      return hosted.get(`${table}\u0000${rowId}`) ?? rowId;
+      return hosted.get(`${table}\u0000${rowId}`) ?? minters.get(rowId) ?? rowId;
     };
     const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
@@ -625,15 +630,15 @@ export class Replays {
         deleted ? [{ table, rowId: id }] : [],
       ),
     );
+    held?.bear(inserts.taken.map(({ table, id }) => ({ table, rowId: id })));
     if (held !== undefined && (pushed.held ?? []).length > 0) {
-      held.bear(inserts.taken.map(({ table, id }) => ({ table, rowId: id })));
       const lefts = [];
       for (const entry of pushed.held ?? []) {
         const { name, emptied, argument } = entry;
         const table = entry.table;
         const rowId = names(table, entry.rowId);
         const declared =
-          argument === undefined || !Object.hasOwn(handed, argument)
+          argument === undefined || !Object.hasOwn(handed, argument) || held.born({ table, rowId })
             ? undefined
             : Replays.#declared(capture, { table, rowId, name }, handed[argument]);
         const value = (await capture.ledger.left(table, rowId, name))?.value;

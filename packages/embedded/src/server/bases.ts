@@ -59,7 +59,8 @@ export type Walked = Seen & { readonly again?: Cut[] };
 /** {@link Runs} */
 export interface Prepared {
   readonly rows: readonly { table: string; rowId: string; row: GenericDocument | null }[];
-  readonly seen: readonly { field: string; view: Walked }[];
+  /** None where the call walked no view for the record, which then views itself. */
+  readonly seen?: readonly { field: string; view: Walked }[];
   readonly behind: boolean;
   /** {@link Walk} */
   readonly from?: readonly { field: string; value?: Value | undefined }[];
@@ -352,7 +353,7 @@ export class Bases {
 
   /** {@link Snapshot}, {@link Room}: every row the record names and has not written, in one read. */
   async #snap(): Promise<ReadonlyMap<string, GenericDocument | null>> {
-    if (this.prepared !== undefined)
+    if (this.prepared?.seen !== undefined)
       return new Map(this.prepared.rows.map(({ table, rowId, row }) => [key(table, rowId), row]));
     const rows = [
       ...this.rows,

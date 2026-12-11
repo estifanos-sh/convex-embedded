@@ -517,7 +517,9 @@ export type Postponed = Infer<ReturnType<typeof deferredValidator>>;
 const preparedValidator = () =>
   v.object({
     rows: v.array(v.object({ table: v.string(), rowId: v.string(), row: v.any() })),
-    seen: v.array(v.object({ field: v.string(), view: v.any() })),
+    /** {@link Walk}: the record's walked views; none where the call walked none for it, which
+     * its run views itself. */
+    seen: v.optional(v.array(v.object({ field: v.string(), view: v.any() }))),
     behind: v.boolean(),
     defers: v.boolean(),
     from: v.optional(v.array(v.object({ field: v.string(), value: v.optional(v.any()) }))),

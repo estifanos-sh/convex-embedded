@@ -40,6 +40,8 @@ import { Mutation } from "./mutation";
 import { Overtaken } from "./overtaken";
 import { type LogEntry, type Logs, Replays } from "./replays";
 import { Transport } from "./transport";
+import { Push } from "../component/chunked/push";
+import { Unpushed } from "../component/chunked/unpushed";
 import type {
   Runs as RunsLaw,
   Transport as ReplayTransport,
@@ -307,7 +309,9 @@ export class Runs {
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
             }),
             run: {
-              seen: Runs.#taken(record.seen, rendered, unshown),
+              ...(record.seen === undefined
+                ? {}
+                : { seen: Runs.#taken(record.seen, rendered, unshown) }),
               rows: [
                 ...new Set(
                   [...own, ...holds].flatMap((held) => (held === undefined ? [] : [held])),
@@ -391,12 +395,17 @@ export class Runs {
             break;
           }
         }
-        if (Runs.#replaced(replayed) && at + 1 < records.length) {
+        if (
+          Runs.#replaced(replayed) &&
+          records.slice(at + 1).some(({ seen }) => seen !== undefined)
+        ) {
           ended = { at: at + 1, why: "replaced" };
           break;
         }
       } catch (error) {
         if (Overtaken.decode(error) !== undefined) throw Overtaken.encode(at);
+        if (Unpushed.decode(error) !== undefined || Push.rekeyed(error) || Push.unread(error))
+          throw error;
         const limit = await Runs.limit(meter, error);
         const refusal = await Runs.refusal(this.ctx, error, limit);
         const after = Runs.#writes(await meter.metrics());
@@ -470,7 +479,7 @@ export class Runs {
     later: readonly RunRequest["records"][number][],
     refs: readonly string[],
   ): boolean {
-    return later.some(({ seen }) =>
+    return later.some(({ seen = [] }) =>
       seen.some(({ field, view }) => refs.includes(field) && view.chained !== true),
     );
   }
@@ -481,10 +490,10 @@ export class Runs {
    * no row on the field is refused, whose ops no render shows; otherwise the record views. */
   static #taken(
     this: void,
-    seen: RunRequest["records"][number]["seen"],
+    seen: NonNullable<RunRequest["records"][number]["seen"]>,
     rendered: ReadonlySet<string>,
     unshown: ReadonlySet<string>,
-  ): RunRequest["records"][number]["seen"] {
+  ): NonNullable<RunRequest["records"][number]["seen"]> {
     return seen.map(({ field, view }) => {
       if (view.again === undefined) return { field, view };
       const { again, ...rest } = view;

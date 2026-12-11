@@ -184,7 +184,7 @@ class Model {
     let taken = Math.min(this.short, run.records.length);
     let why: Why = this.why;
     this.counts.runs += 1;
-    for (const { seq, seen } of run.records)
+    for (const { seq, seen = [] } of run.records)
       if (this.#first.get(seq) !== true && seen.some(({ view }) => "rendered" in view))
         this.counts.over += 1;
     const read = new Map(run.rows.map((held) => [`${held.table}\u0000${held.rowId}`, held]));
@@ -206,7 +206,7 @@ class Model {
         continue;
       }
       if (this.layout !== "listed")
-        for (const { field } of record.seen)
+        for (const { field } of record.seen ?? [])
           if (chain.left(field) !== this.typed(at) + char(at)) this.counts.differ += 1;
       const rendering =
         (this.layout === "listed" && at % 40 === 19) ||
@@ -231,10 +231,10 @@ class Model {
       const later = run.records.slice(k + 1, taken);
       if (
         rendering &&
-        later.some(({ seen }) =>
+        later.some(({ seen = [] }) =>
           seen.some(
             ({ field, view }) =>
-              record.seen.some((own) => own.field === field) && view.chained !== true,
+              (record.seen ?? []).some((own) => own.field === field) && view.chained !== true,
           ),
         )
       ) {

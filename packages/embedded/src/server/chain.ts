@@ -34,7 +34,7 @@ export class Chain {
     const rows = new Map(
       own.map((viewed) => [Lineage.ref(viewed.table, viewed.rowId, viewed.field), viewed]),
     );
-    return record.seen.flatMap(({ field, view }) => {
+    return (record.seen ?? []).flatMap(({ field, view }) => {
       const seen: Seen = view;
       if (seen.chained !== true) return [];
       if (!this.#left.has(field)) {
@@ -52,7 +52,7 @@ export class Chain {
 
   /** What `record` left on each chained field, read from the bases `bases` answered it. */
   step(record: Entry, bases: readonly { field: string; value: Value | undefined }[]): void {
-    for (const { field, view } of record.seen) {
+    for (const { field, view } of record.seen ?? []) {
       const seen: Seen = view;
       if (seen.chained !== true) continue;
       const held = bases.find((entry) => entry.field === field)?.value;

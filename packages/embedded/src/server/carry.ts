@@ -12,7 +12,7 @@ import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import { Folds } from "./folds";
 import { entryOf, Settles, valueOf } from "./settles";
-import type { Hold, Snapshot, Woken } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Hold, Snapshot, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -56,11 +56,13 @@ export class Carry {
     return this.#records.length > 0 || this.#forget.length > 0;
   }
 
-  /** {@link Snapshot}: `rows` read before the record naming them runs, each once a run. */
+  /** {@link Snapshot}, {@link Born}: `rows` read before the record naming them runs, each once a
+   * run, a row a record of the call inserted once it holds what the insert stored. */
   async read(rows: readonly { table: string; rowId: string }[]): Promise<void> {
     for (const row of rows) {
       const key = Carry.#key(row);
-      if (this.#rows.has(key) || this.#born.has(key)) continue;
+      const read = this.#rows.get(key);
+      if (read !== undefined && (read !== null || !this.#born.has(key))) continue;
       const id = this.ctx.db.normalizeId(row.table, row.rowId);
       this.#rows.set(key, id === null ? null : await this.ctx.db.get(row.table, id));
     }
@@ -126,8 +128,9 @@ export class Carry {
   }
 
   /** {@link Versioned}: each fold the push answered written into its row, its value where shown,
-   * and each settle it leaves woken: a row read before the run holds the version entries it read,
-   * for no handler writes them, so only a row the call inserted is read again. */
+   * every other held field the run left back as its row held it before the run, and each settle
+   * it leaves woken: a row read before the run holds the version entries it read, for no handler
+   * writes them, so only a row the call inserted is read again. */
   async enter({ entered, woken }: Pick<HeadsAnswer, "entered" | "woken">): Promise<void> {
     const patches = new Map<
       string,
@@ -143,8 +146,18 @@ export class Carry {
       const held = patches.get(key) ?? { table, rowId, patch: {}, versions: {} };
       patches.set(key, held);
       held.versions[name] = version;
-      if (value !== undefined && (present || !Values.equal(value, Schema.empty(kind) ?? null)))
+      const shown = present || this.#left.has(`${key}\u0000${name}`);
+      if (value !== undefined && (shown || !Values.equal(value, Schema.empty(kind) ?? null)))
         held.patch[name] = value;
+    }
+    for (const [at, { table, rowId, name }] of this.#left) {
+      const key = Carry.#key({ table, rowId });
+      const before = this.#rows.get(key);
+      if (this.#born.has(key) || before === undefined || before === null) continue;
+      const held = patches.get(key) ?? { table, rowId, patch: {}, versions: {} };
+      patches.set(key, held);
+      if (!Object.hasOwn(held.patch, name)) held.patch[name] = before[name];
+      this.#left.delete(at);
     }
     for (const [key, { table, rowId, patch, versions }] of patches) {
       if (this.#gone.has(key)) continue;
@@ -157,7 +170,10 @@ export class Carry {
             ? await this.ctx.db.get(table, id)
             : read;
       if (id === null || row === null) continue;
-      const embedded = decodeValue({ ...recordOf(row.embedded), ...versions });
+      const embedded =
+        Object.keys(versions).length === 0
+          ? undefined
+          : decodeValue({ ...recordOf(row.embedded), ...versions });
       await this.ctx.db.patch(table, id, {
         ...patch,
         ...(embedded === undefined ? {} : { embedded }),
@@ -173,7 +189,8 @@ export class Carry {
     const key = Carry.#key({ table, rowId });
     const row = this.#born.has(key) ? null : (this.#rows.get(key) ?? null);
     const held = HeldKind.decode(kind);
-    const value = held === undefined ? null : valueOf(row, name, held);
+    const value =
+      held === undefined ? null : valueOf(row ?? this.#rows.get(key) ?? null, name, held);
     const entry = entryOf(row, name);
     const at = framed.get(`${key}\u0000${name}`) ?? { base: 0, stored: 0 };
     const present = row?.[name] !== undefined;

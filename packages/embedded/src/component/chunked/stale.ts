@@ -8,7 +8,7 @@ import { Receipts } from "../sequenced/receipts";
 import { Log } from "./log";
 import { ConvexStore, type Chunked, type Fields } from "./store";
 import type { Version } from "./version";
-import type { Ask, Checked, Entered, Holds, Kept, Logging, Row, Source } from "./source";
+import type { Ask, Checked, Entered, Holds, Kept, Logging, Row, Source, Stored } from "./source";
 import { Unpushed } from "./unpushed";
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
@@ -85,6 +85,11 @@ export class Stale implements Source {
         return { value, digest, ...(entry === undefined ? {} : { entry }), bytes, snap };
       }),
     };
+  }
+
+  stored(field: string): Stored {
+    const { value, digest, entry, bytes } = this.#row(field);
+    return { value, digest, ...(entry === undefined ? {} : { entry }), bytes };
   }
 
   async bodies(

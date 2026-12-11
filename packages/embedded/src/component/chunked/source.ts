@@ -8,7 +8,7 @@ import type { Snap } from "./snapshot";
 import type { Owned } from "./fold";
 import type { Version } from "./version";
 import type { Kind } from "../../sequence/schema";
-import type { Behind, Hold, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
+import type { Behind, Born, Hold, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 
@@ -108,6 +108,8 @@ export interface Source {
   /** {@link Behind}: `S` of every field `asking` names, on one stale snapshot, beside each row as
    * the push's run read it. */
   check(asking: Ask): Promise<Checked>;
+  /** {@link Born}: a field's row as the run read it before the first record naming it ran. */
+  stored(field: string): Stored;
   /** {@link Behind} */
   bodies(field: string, incs: number[], version: Version): Promise<Doc<"chunkBodies">[] | null>;
   /** {@link Patch} */

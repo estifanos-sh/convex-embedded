@@ -71,6 +71,27 @@ export class Plan {
     });
   }
 
+  /** {@link RunsLaw}: whether record `at` joins the run its call begins at `from`: a record of
+   * the run's module that no refusal ends, naming no id but those the call knows or the run's
+   * records before it insert. */
+  joins(at: number, from: number, through: number): boolean {
+    const { request } = this;
+    const pushed = request.records[at];
+    if (pushed === undefined) return false;
+    if (
+      Transport.module(pushed.functionName) !==
+      Transport.module(request.records[from]?.functionName ?? "")
+    )
+      return false;
+    const inserted = new Set(
+      request.records.slice(from, at).flatMap(({ inserts }) => Inserts.minted(inserts)),
+    );
+    return (
+      Plan.#unrun(pushed, through, this.lineages, this.installation.manifest, inserted) ===
+      undefined
+    );
+  }
+
   async prepare(from: number, room: number, through: number): Promise<void> {
     const { request, lineages } = this;
     const module = Transport.module(request.records[from]?.functionName ?? "");
