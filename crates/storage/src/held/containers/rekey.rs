@@ -220,6 +220,7 @@ impl Rekey {
         seed: &Containers,
         theirs: &Theirs<'_>,
         records: &[(&Draft, u32, (Author, Tie))],
+        kept: &[(&Draft, u32)],
         snakes: &mut Snakes,
     ) -> Result<Self, StorageError> {
         let head = |address: &[String]| {
@@ -270,7 +271,7 @@ impl Rekey {
             #[cfg(feature = "counters")]
             let _minting = crate::Phase::enter("rekey: minted");
             lane.router = now.router.clone();
-            lane.minted(address, &ours.router, records)?;
+            lane.minted(address, &ours.router, records, kept)?;
             lanes.push(lane);
         }
         Ok(Self {
@@ -518,19 +519,24 @@ impl Lane {
         }
     }
 
-    /// The keys `records` minted in the container at `address`, in the seed's key order through
-    /// `router`, each with the seed cells before it.
+    /// The keys `records` and `kept` minted at `address`, in the seed's key order through
+    /// `router`, each with the seed cells before it (docs/spec/sync/reclaim.yaml, Wait).
     fn minted(
         &mut self,
         address: &[String],
         router: &Router,
         records: &[(&Draft, u32, (Author, Tie))],
+        kept: &[(&Draft, u32)],
     ) -> Result<(), StorageError> {
-        let mut keys: Vec<(Run, i64, Hung)> = Vec::new();
-        for (edited, own) in records
+        let mut keys: Vec<(Run, i64, Hung, bool)> = Vec::new();
+        for (edited, own, sent) in records
             .iter()
-            .flat_map(|(record, own, _)| record.edits.iter().map(move |edited| (edited, *own)))
-            .filter(|(edited, _)| edited.address == address)
+            .map(|(record, own, _)| (*record, *own, false))
+            .chain(kept.iter().map(|(record, own)| (*record, *own, true)))
+            .flat_map(|(record, own, sent)| {
+                record.edits.iter().map(move |edited| (edited, own, sent))
+            })
+            .filter(|(edited, _, _)| edited.address == address)
         {
             for op in &edited.ops {
                 let parent = self.siblings.as_ref().map_or(Hung::List, |siblings| {
@@ -542,7 +548,10 @@ impl Lane {
                 for span in placements(op) {
                     let run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
                     for k in 0..span.len {
-                        keys.push((Run::clone(&run), span.off + count(k), parent));
+                        let off = span.off + count(k);
+                        if !(sent && self.seed.cell(&run, off).is_some()) {
+                            keys.push((Run::clone(&run), off, parent, sent));
+                        }
                     }
                 }
             }
@@ -551,7 +560,7 @@ impl Lane {
             return Ok(());
         }
         let mut failed = false;
-        keys.sort_by(|(a, x, _), (b, y, _)| {
+        keys.sort_by(|(a, x, _, _), (b, y, _, _)| {
             router
                 .cmp(&Key::char(a, *x), &Key::char(b, *y))
                 .unwrap_or_else(|_| {
@@ -559,24 +568,28 @@ impl Lane {
                     Ordering::Equal
                 })
         });
-        keys.dedup_by(|(a, x, _), (b, y, _)| **a == **b && x == y);
+        keys.dedup_by(|(a, x, _, _), (b, y, _, _)| **a == **b && x == y);
         if failed {
             return Err(lost("a minted key"));
         }
         self.own = Vec::with_capacity(keys.len());
         let mut floor = 0;
-        for (run, off, parent) in keys {
+        for (run, off, parent, sent) in keys {
             let gap = self.gap(router, &run, off, floor)?;
             floor = gap;
-            self.by
-                .entry(Run::clone(&run))
-                .or_default()
-                .push((off, self.own.len()));
-            self.own.push(Own {
-                gap,
-                image: None,
-                parent,
-            });
+            let at = self.own.len();
+            self.by.entry(Run::clone(&run)).or_default().push((off, at));
+            let image =
+                (sent && self.log.cell(&run, off).is_some()).then(|| (Run::clone(&run), off));
+            if image.is_some() {
+                self.done.insert(at);
+                if let Some(siblings) = &mut self.siblings
+                    && parent != Hung::List
+                {
+                    siblings.done.entry(parent).or_default().insert(at);
+                }
+            }
+            self.own.push(Own { gap, image, parent });
         }
         for offs in self.by.values_mut() {
             offs.sort_unstable_by_key(|(off, _)| *off);

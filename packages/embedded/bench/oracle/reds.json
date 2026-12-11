@@ -217,12 +217,5 @@
     "seed": 98,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "device",
-    "class": "read | d2's view after its push | order: _ was written before _, shown after",
-    "seed": 279,
-    "owner": "wtwin279 / held re-key",
-    "cause": "docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/reclaim.yaml, Wait: a field's first landing re-keys its unsent records against a seed that is its head alone (crates/storage/src/held/containers/rekey.rs, Lane::items, Lane::minted), so an own record minted on the seed and not yet landed (Wait: it goes as it stands, keyed on no answer) is no seed cell; a later record keyed after it takes gap 0 and is minted again ahead of it. Here: a restore makes #1 answered taken, the rotation re-mints it under the fresh writer and a push sends it while the held-back chunk answer waits, a cut takes the landing back and the store opens under another fresh writer, t3 is written after t2, and #1's answer, the first landing, re-keys t3 (seed 0 cells, log 2) ahead of t2. Stays red through the product take-over (Field::retaken). No write is lost (Principle 5 holds); Principle 4 is broken"
   }
 ]

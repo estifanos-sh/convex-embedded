@@ -247,6 +247,15 @@ impl Containers {
             .map_or_else(|| held(counter), Retired::holds)
     }
 
+    /// docs/spec/sync/reclaim.yaml, Wait
+    fn kept(&self, held: &dyn Fn(i64) -> u32) -> Vec<(&Draft, u32)> {
+        self.records
+            .values()
+            .filter(|record| record.stage.phase() != Phase::Local)
+            .map(|record| (record, self.holding(record.counter, held)))
+            .collect()
+    }
+
     /// [`Containers::reseed`]; `bare`, the index the view holds this writer's items under and
     /// the one a bare hold named them under, which the log's ids spell; `held`, by a record's
     /// counter, the index the head holds its writer's cells under, which its keys name by its
@@ -282,6 +291,7 @@ impl Containers {
                 Ok((record, held, self.author_of(*counter)))
             })
             .collect::<Result<Vec<(&Draft, u32, (Author, Tie))>, StorageError>>()?;
+        let kept = self.kept(held);
         let mut snakes = Snakes::default();
         let theirs = Theirs {
             heads: &heads,
@@ -290,7 +300,7 @@ impl Containers {
         };
         #[cfg(feature = "counters")]
         let mapping = crate::Phase::enter("reseed: map");
-        let rekey = Rekey::new(self, &theirs, &records, &mut snakes);
+        let rekey = Rekey::new(self, &theirs, &records, &kept, &mut snakes);
         #[cfg(feature = "counters")]
         drop(mapping);
         let Snakes { counted, .. } = snakes;
