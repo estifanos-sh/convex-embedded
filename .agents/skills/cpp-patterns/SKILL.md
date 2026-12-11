@@ -59,7 +59,7 @@ the way out and `std::unique_ptr<T>` taken back at the one place that frees it
 (`settled` in `android/src/main/cpp/ConvexEmbeddedAndroidPlatform.cpp`, `answered`, `opened`): each callback context is freed
 exactly once, by the callback that receives it. A buffer the library hands over (`CemBuffer`) is freed
 by `cem_buffer_free` through an owner (`Reply`, `Buffer`), never by hand on each path. The one leak by
-design is `~NativeConvexEmbedded`, which comment explains.
+design is `~NativeConvexEmbedded` (`docs/spec/runtime/native.yaml`, Leaked).
 
 A buffer borrowed from the runtime (`ArrayBuffer::data`) or lent by the library (`CemSlice`) is not
 kept past the call that borrowed it.
@@ -80,10 +80,11 @@ once, when the platform reports the end.
 
 ## 5. Comments
 
-CLAUDE.md governs: no narration, no comment that restates the next line or explains a change. A
-comment names a constraint, an invariant or a reason (`Frames move as the stack grows, so a frame never
-points into another`). The `///` and `/** */` lines in these files say what a function answers or what
-the caller must hold, in the file's own style (`///` in `packages/platforms/react-native/cpp`); match the density of the neighbouring code.
+A comment in this code is a citation of the spec rule the code keeps, in the file's `///` style
+(`/// docs/spec/runtime/native.yaml, Owned`); `docs/spec/runtime/native.yaml` states the module's
+constraints, invariants and reasons, and `tools/citations.ts` holds each area's prose to 0. A
+behaviour no rule states gets a rule in the same change, never a prose comment. A namespace's
+closing `// namespace x` is a marker, not prose.
 
 ## 6. Naming and shape of the existing C++
 

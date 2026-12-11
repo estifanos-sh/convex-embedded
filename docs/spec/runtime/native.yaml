@@ -1,0 +1,140 @@
+# Native: the React Native module, a C++ TurboModule over the host library, and the platform each
+# of iOS and Android gives it.
+
+Module:
+  rule: >-
+    The module is a pure C++ TurboModule (`specs/NativeConvexEmbedded.ts`) over the host library's C
+    ABI: the core and QuickJS run on the library's serial thread, each method posts its work there
+    or to the platform, and each promise settles through the JavaScript call invoker. Autolinking's
+    generated provider constructs it; Android's platform is the one the application's
+    `ConvexEmbeddedPackage` attached.
+  from: [principles.Events]
+
+Platform:
+  rule: >-
+    The platform hands the effects a store's core asks of the device (its socket, transfers,
+    fetches, secret slots, DNS-SD and the device's reachability) whole to its native library's
+    `Platform` (`ConvexMobile`'s, the Kotlin library's), as that library's own stores do, from the
+    store's open until its release. The module keeps only what React Native alone has: the key read
+    before the open, files in the store's cache directory and React Native's blob module.
+  from: [Module]
+
+Once:
+  rule: >-
+    Every completion the platform hands back (`Done`, `Answer`) is called exactly once, from
+    whichever thread or queue finished the work.
+  from: [Platform, principles.Events]
+
+Boundary:
+  rule: >-
+    No exception crosses a boundary, a function the library, Swift or JSI calls: a library callback
+    is `noexcept`, keeps what its body raised and has it rethrown once control is back in C++, and a
+    block Swift calls whose exception escapes ends the process there.
+  from: [Module, principles.Typed]
+
+Owned:
+  rule: >-
+    A context the module hands the C ABI is freed exactly once, by the callback that receives it,
+    and a buffer the library hands over by its owner as that goes; a reply's bytes back an
+    `ArrayBuffer` and are freed once the runtime collects it.
+  from: [Module, principles.Cost]
+
+Confined:
+  rule: >-
+    The pending promises and each store's listener are made, touched and destroyed on the
+    JavaScript thread alone; the table of open stores, into which opens settle from the library's
+    thread, is locked.
+  from: [Module, principles.Explicit]
+
+Named:
+  rule: >-
+    JavaScript names a store by a 32-bit number the module maps to the library's 64-bit handle,
+    which a JavaScript number cannot hold whole; a number that names no open store names none.
+  from: [Module]
+
+Checked:
+  rule: >-
+    A JavaScript number naming a store, an operation, a size or an offset is refused unless it is a
+    whole number its integer type holds, and a `Uint8Array` unless its offset and length lie inside
+    its buffer.
+  from: [Module, principles.Typed]
+
+Leaked:
+  rule: >-
+    As the module goes the runtime may already be gone, and React Native gives a C++ module no
+    earlier hook, so the module closes the stores JavaScript left open and leaks its pending
+    promises' functions and stores' listeners, never destroying them; a completion arriving later
+    finds nothing to settle.
+  from: [Confined]
+
+Turn:
+  rule: >-
+    A store's turn hands its effects lent for the call: the platform's native library starts the
+    ones it performs, in order, and JavaScript is handed every other, in order. Effects that do not
+    read as a turn's end the store, and a listener that cannot take a failure's whole text is told
+    its prefix alone.
+  from: [Platform, storage/end.Turn]
+
+Failure:
+  rule: >-
+    A failure crosses the module as text: an open's refusal is the typed failure record
+    (`{code, message}`) JavaScript decodes, `EMBEDDED_STORAGE` for a slot the Keychain refused and
+    `EMBEDDED_INVALID_ARGUMENT` for an access group the entitlements do not grant
+    (`keychainAccessGroup`), a blob read whose bytes the platform's heap cannot hold answers its
+    refusal's text, and a call that fails in the module answers the library's `EMBEDDED_RUNTIME`
+    reply.
+  from: [Module, principles.Typed, storage/cipher.Key]
+
+Closed:
+  rule: >-
+    A store's close lets its downloads, sockets and files go before the library closes it, and
+    keeps what the platform answered as it let go, iOS's background time, until the library closed
+    it; a turn of a store already closing performs nothing.
+  from: [Platform, storage/owner.Suspended]
+
+Cleared:
+  rule: >-
+    A reset clears every slot a host files beside the store, its key's and each principal's, and
+    where slots live apart from it (the Keychain, in its access group) its key's; an absent slot is
+    clear. A deleted store's key slot goes only once the store is gone, so a refused delete leaves
+    both.
+  from: [storage/cipher.Key, sync/keys.Slot]
+
+Rows:
+  rule: >-
+    A value the library walks (`crates/binding/src/values.rs`) is built straight into the runtime:
+    each field name made once a walk, each string once from the value's own UTF-8, an own
+    `__proto__` field defined as `Value.put` writes it, never assigned; the walk's open arrays and
+    objects are held by index, since its stack moves as it grows.
+  from: [principles.Cost, principles.Convex]
+
+Spots:
+  rule: >-
+    A walk answers `[value, spots]`: each string it placed that begins `http` and holds its marker
+    is a spot (`Spot` in `lib/reader.ts`), three items, its holder (none for the value itself), its
+    index or name, and its text.
+  from: [Rows]
+
+Codec:
+  rule: >-
+    The module writes the core's binding encoding (`crates/value/src/reader.rs` reads it): minimal
+    LEB128 varints, zigzag signed numbers, little-endian floats, a byte a flag and counted bytes,
+    into room kept for a platform's own input, so a seed is written without the buffer moving and
+    leaving a copy of it behind.
+  from: [sync/keys.Slot]
+
+Origin:
+  rule: >-
+    The build places the pack files JavaScript does not carry, Convex's ICU data (`icu.dat`), in the
+    application's bundle resources on iOS and its package assets on Android
+    (`ConvexEmbeddedNative.podspec`, `android/build.gradle`), and the platform reads them there,
+    valid while it lives.
+  from: [runtime/pack/place.Placed]
+
+Memory:
+  rule: >-
+    The module declares the diagnostics' three calls, which codegen binds in every build; on iOS
+    the memory they read is `task_info(TASK_VM_INFO)`'s `phys_footprint` and
+    `ledger_phys_footprint_peak`, what the system's memory limit acts on, or nothing when that call
+    fails.
+  from: [Module]

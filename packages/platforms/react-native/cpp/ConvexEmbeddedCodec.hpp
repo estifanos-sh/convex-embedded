@@ -10,12 +10,10 @@
 
 namespace convex_embedded {
 
-/// Writes the core's binding encoding (`crates/value/src/reader.rs` reads it): minimal LEB128
-/// varints, zigzag signed numbers, little-endian floats, one byte per flag, and counted bytes.
+/// docs/spec/runtime/native.yaml, Codec
 class Writer {
  public:
-  /// Room for an input a platform gives on its own, so the one that carries a seed is written
-  /// without the buffer moving and leaving a copy of it behind.
+  /// docs/spec/runtime/native.yaml, Codec
   Writer() { out_.reserve(64); }
 
   void u64(uint64_t value) {

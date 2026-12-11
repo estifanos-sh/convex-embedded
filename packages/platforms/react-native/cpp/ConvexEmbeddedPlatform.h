@@ -11,10 +11,10 @@
 
 namespace convex_embedded {
 
-/// Ends an operation: empty on success, else the failure's text.
+/// docs/spec/runtime/native.yaml, Once
 using Done = std::function<void(std::string error)>;
 
-/// Ends an operation that answers a `T`; `error` is empty on success.
+/// docs/spec/runtime/native.yaml, Once
 template <typename T>
 using Answer = std::function<void(std::string error, T value)>;
 
@@ -22,13 +22,11 @@ struct Blob {
   bool present = false;
   std::string id;
   double size = 0;
-  /// The refusal's text, where the platform's heap cannot hold the file's bytes.
+  /// docs/spec/runtime/native.yaml, Failure
   std::string refused;
 };
 
-/// Where the application's build put the pack files JavaScript does not carry (Convex's ICU data):
-/// a directory, or on Android with `assets` an `AAssetManager *`, a directory of the package's
-/// assets, valid while the platform lives.
+/// docs/spec/runtime/native.yaml, Origin
 struct Origin {
   std::string dir;
   void *assets = nullptr;
@@ -42,42 +40,26 @@ struct Memory {
 };
 #endif
 
-/**
- * What the platform does for the module. The effects a store's core asks of the device (its
- * socket, transfers, fetches, secret slots and DNS-SD) the platform hands whole to its native
- * library's performer (`ConvexMobile`'s and the Kotlin library's `Platform`), as the library's own
- * stores do, which reaches the store by its handle and answers through the library. What only React
- * Native has stays here: the key read before the open, files in the store's cache directory and
- * React Native's blob module. Every `Done` and `Answer` is called exactly once, from whichever
- * thread finished.
- */
+/// docs/spec/runtime/native.yaml, Platform, Once
 class Platform {
  public:
   virtual ~Platform() = default;
 
-  /// The platform's own, the one the application links.
   static std::shared_ptr<Platform> open();
 
-  /// The path `path` names for the database, its directory made; throws `std::runtime_error`.
+  /// docs/spec/runtime/native.yaml, Boundary
   virtual std::string resolve(const std::string &path) = 0;
-  /// Where the build put the pack files JavaScript does not carry; throws `std::runtime_error`.
+  /// docs/spec/runtime/native.yaml, Origin, Boundary
   virtual Origin origin() = 0;
-  /// The 32-byte key of the store at `store`, read from its slot, or drawn and filled there, before
-  /// the library reads any byte of the store (docs/spec/storage/cipher.md, Key), in the Keychain
-  /// access group `group` on iOS where one is given; a refusal's text is the typed failure record
-  /// the open rejects with. The caller wipes the key it is answered.
+  /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/native.yaml, Failure
   virtual void key(const std::string &store, const std::optional<std::string> &group,
                    Answer<std::vector<uint8_t>> done) = 0;
-  /// The store `handle` was opened at `store`: its files directory is made, and the native
-  /// library's performer starts, following the device's network.
+  /// docs/spec/runtime/native.yaml, Platform
   virtual void opened(uint64_t handle, const std::string &store,
                       const std::optional<std::string> &group) = 0;
-  /// The effects of a turn of the store `handle` the platform performs (`CemPerformer::perform`),
-  /// lent for the call, which the native library's performer starts; throws where they do not read
-  /// as a turn's.
+  /// docs/spec/runtime/native.yaml, Turn
   virtual void perform(uint64_t handle, const uint8_t *effects, size_t length) = 0;
-  /// The store `handle` closes: its downloads, sockets and files go, before the library closes it.
-  /// The close keeps what this answers until the library closed the store: iOS's background time.
+  /// docs/spec/runtime/native.yaml, Closed
   virtual std::shared_ptr<void> closing(uint64_t handle) = 0;
 
   virtual void exportFile(uint64_t handle, const std::string &key, uint32_t op, uint64_t size,
@@ -89,9 +71,7 @@ class Platform {
   virtual void exportBlob(uint64_t handle, const std::string &key, uint32_t op, uint64_t size,
                           Answer<Blob> done) = 0;
 
-  /// Removes the slots a reset of the store at `store` clears, before `done`: every slot a host
-  /// files beside the store, its key's and each principal's, and where slots live apart from it
-  /// (the Keychain, in `group`) its key's, `name`; an absent slot is cleared.
+  /// docs/spec/runtime/native.yaml, Cleared
   virtual void slotClear(const std::string &store, const std::string &name,
                          const std::optional<std::string> &group, Done done) = 0;
 

@@ -36,9 +36,9 @@
     "packages/embedded/src/storage": 596,
     "packages/embedded/src/worker": 325,
     "packages/kotlin": 961,
-    "packages/platforms/react-native/android": 75,
-    "packages/platforms/react-native/cpp": 130,
-    "packages/platforms/react-native/ios": 90,
+    "packages/platforms/react-native/android": 73,
+    "packages/platforms/react-native/cpp": 0,
+    "packages/platforms/react-native/ios": 88,
     "packages/swift": 792
   },
   "dead": [

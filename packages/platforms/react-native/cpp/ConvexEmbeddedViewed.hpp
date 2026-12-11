@@ -9,8 +9,7 @@
 
 namespace convex_embedded {
 
-/// The bytes a `Uint8Array` views, where its buffer holds them; throws where its offset and length
-/// do not lie inside that buffer.
+/// docs/spec/runtime/native.yaml, Checked
 inline std::pair<uint8_t *, size_t> viewed(facebook::jsi::Runtime &runtime,
                                            const facebook::jsi::Object &view) {
   facebook::jsi::ArrayBuffer buffer =

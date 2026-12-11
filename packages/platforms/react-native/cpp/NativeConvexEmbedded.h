@@ -14,21 +14,16 @@ struct Unsettled;
 struct Stores;
 struct Listeners;
 
-/// The pure C++ TurboModule (`specs/NativeConvexEmbedded.ts`) over the host library's C ABI. The
-/// core and QuickJS run on the library's serial thread; each method here posts to it or to the
-/// platform and settles its promise through the JavaScript call invoker. Each store's performer
-/// hands its IO to the platform's native library on that thread and its application's effects to
-/// JavaScript.
+/// docs/spec/runtime/native.yaml, Module, Platform
 class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbedded> {
  public:
   NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker,
                        std::shared_ptr<convex_embedded::Platform> platform);
 #ifdef __ANDROID__
-  /// The constructor autolinking's generated provider calls; Android's platform is the one the
-  /// application's `ConvexEmbeddedPackage` attached.
+  /// docs/spec/runtime/native.yaml, Module
   explicit NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker);
 #endif
-  /// Closes the stores JavaScript left open and releases the pending promises' functions.
+  /// docs/spec/runtime/native.yaml, Leaked
   ~NativeConvexEmbedded() override;
 
   void admit(jsi::Runtime &rt, std::string bridge, std::string wire, std::string storage);

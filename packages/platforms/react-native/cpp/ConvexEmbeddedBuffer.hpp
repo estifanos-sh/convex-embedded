@@ -9,8 +9,7 @@
 
 namespace convex_embedded {
 
-/// A `CemBuffer` the library handed over, freed once when this goes. `out()` is where a call that
-/// reports a failure or answers in a buffer writes it.
+/// docs/spec/runtime/native.yaml, Owned
 class Buffer {
  public:
   Buffer() = default;

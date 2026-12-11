@@ -26,8 +26,7 @@
 
 namespace facebook::react {
 
-/// One promise's two ends, kept until it settles. They are touched, and freed, only inside the
-/// call invoker's task on the JavaScript thread.
+/// docs/spec/runtime/native.yaml, Confined
 struct Unsettled;
 
 struct Settler {
@@ -37,21 +36,19 @@ struct Settler {
   std::optional<jsi::Function> reject;
 };
 
-/// The promises still waiting on native work. Only the JavaScript thread touches it.
+/// docs/spec/runtime/native.yaml, Confined
 struct Unsettled {
   std::set<std::shared_ptr<Settler>> states;
 };
 
-/// The stores this module opened and JavaScript has not closed, by the number JavaScript names
-/// each by: a library handle is a 64-bit number, which a JavaScript number cannot hold whole. Opens
-/// settle from the library's thread, so it is locked; `ended` is set once the module is gone.
+/// docs/spec/runtime/native.yaml, Named, Confined
 struct Stores {
   std::mutex mutex;
   std::map<uint32_t, uint64_t> open;
   uint32_t named = 0;
   bool ended = false;
 
-  /// The library handle of the store JavaScript names `id`, or 0 for none.
+  /// docs/spec/runtime/native.yaml, Named
   uint64_t find(uint32_t id) {
     std::lock_guard<std::mutex> guard(mutex);
     auto found = open.find(id);
@@ -59,14 +56,12 @@ struct Stores {
   }
 };
 
-/// What JavaScript performs for one store: each turn's application effects. Made, called and
-/// destroyed on the JavaScript thread alone.
+/// docs/spec/runtime/native.yaml, Confined
 struct Listener {
   jsi::Function effects;
 };
 
-/// The listeners of the stores whose performers the library still holds. Only the JavaScript
-/// thread touches it.
+/// docs/spec/runtime/native.yaml, Confined
 struct Listeners {
   std::set<std::shared_ptr<Listener>> held;
 };
@@ -75,8 +70,7 @@ namespace {
 
 using convex_embedded::Platform;
 
-/// A reply the library answered, the bytes of the `ArrayBuffer` JavaScript reads it from, freed by
-/// the library once the runtime collects that buffer.
+/// docs/spec/runtime/native.yaml, Owned
 class Reply final : public jsi::MutableBuffer {
  public:
   explicit Reply(CemBuffer buffer) : buffer_(buffer) {}
@@ -90,12 +84,12 @@ class Reply final : public jsi::MutableBuffer {
   CemBuffer buffer_;
 };
 
-/// One promise's two ends, settled from whichever thread finished the work.
+/// docs/spec/runtime/native.yaml, Once
 class Settle {
  public:
   using Fill = std::function<jsi::Value(jsi::Runtime &)>;
 
-  /// A new promise, handed its `Settle` through `start` before it is returned.
+  /// docs/spec/runtime/native.yaml, Module
   static jsi::Value promise(jsi::Runtime &rt, const std::shared_ptr<CallInvoker> &invoker,
                             const std::shared_ptr<Unsettled> &pending,
                             const std::function<void(Settle)> &start) {
@@ -153,7 +147,7 @@ class Settle {
     });
   }
 
-  /// Ends the promise with `error` when it is not empty, else with `fill`'s value.
+  /// docs/spec/runtime/native.yaml, Failure
   void end(const std::string &error, Fill fill) const {
     if (error.empty()) {
       resolve(std::move(fill));
@@ -190,7 +184,7 @@ class Failed final : public jsi::MutableBuffer {
   std::vector<uint8_t> bytes_;
 };
 
-/// The frame of the library's `Reply::failed` for an `EMBEDDED_RUNTIME` failure.
+/// docs/spec/runtime/native.yaml, Failure
 std::vector<uint8_t> failedReply(const std::string &message) {
   convex_embedded::Writer out;
   out.u64(1);
@@ -204,8 +198,7 @@ std::vector<uint8_t> failedReply(const std::string &message) {
   return out.finish();
 }
 
-/// docs/spec/storage/end.md, Turn. A listener that cannot take even this has no other way to be told.
-/// The message is composed here, inside the guard, so a failed allocation cannot leave the caller.
+/// docs/spec/storage/end.md, Turn; docs/spec/runtime/native.yaml, Turn
 void refuse(jsi::Runtime &rt, Listener &listener, const char *prefix, const char *cause) noexcept {
   try {
     listener.effects.call(rt, jsi::ArrayBuffer(rt, std::make_shared<Failed>(
@@ -214,8 +207,7 @@ void refuse(jsi::Runtime &rt, Listener &listener, const char *prefix, const char
   }
 }
 
-/// `message` as the typed failure record (`{"code", "message"}`) a store's open rejects with, which
-/// JavaScript decodes as an `EMBEDDED_STORAGE` error (docs/spec/storage/cipher.md, Key).
+/// docs/spec/storage/cipher.md, Key; docs/spec/runtime/native.yaml, Failure
 std::string storageFailure(const std::string &message) {
   std::string record = R"({"code":"EMBEDDED_STORAGE","message":")";
   for (unsigned char at : message) {
@@ -235,26 +227,23 @@ std::string storageFailure(const std::string &message) {
   return record;
 }
 
-/// Zeroes a seed's bytes where they lie, through a volatile write the compiler cannot drop as a
-/// store nothing reads (docs/spec/sync/keys.yaml, Slot).
+/// docs/spec/sync/keys.yaml, Slot
 void wipe(std::vector<uint8_t> &bytes) noexcept {
   volatile uint8_t *at = bytes.data();
   for (size_t index = 0; index < bytes.size(); ++index) at[index] = 0;
 }
 
-/// One store's performer, the context of its `CemPerformer`, whose functions the library calls on
-/// the store's thread: the platform's native library performs the store's IO, each completion
-/// handed back through the library, and JavaScript its application's effects.
+/// docs/spec/runtime/native.yaml, Platform, Turn
 struct StorePerformer {
   std::shared_ptr<CallInvoker> invoker;
   std::shared_ptr<Platform> platform;
   std::shared_ptr<Listeners> listeners;
-  /// Reset by `release`, the library's last call, on the store's thread like every other.
+  /// docs/spec/runtime/native.yaml, Owned
   std::shared_ptr<Listener> listener;
-  /// Set by the open's answer, which the library calls on the store's thread before any turn.
+  /// docs/spec/runtime/native.yaml, Turn
   uint64_t handle = 0;
 
-  /// Tells the listener `prefix` and `cause`; when `cause` cannot be copied, `prefix` alone.
+  /// docs/spec/runtime/native.yaml, Turn
   void fail(const char *prefix, const char *cause) noexcept {
     std::shared_ptr<Listener> held = listener;
     if (!held) return;
@@ -271,13 +260,12 @@ struct StorePerformer {
   }
 };
 
-/// The performer a `CemPerformer`'s context holds, kept alive by every completion in flight.
+/// docs/spec/runtime/native.yaml, Owned
 std::shared_ptr<StorePerformer> performing(void *context) {
   return *static_cast<std::shared_ptr<StorePerformer> *>(context);
 }
 
-/// Hands the native library the turn's effects the platform performs, which starts each in
-/// order. A reply that does not read as one ends the store.
+/// docs/spec/runtime/native.yaml, Turn
 void perform(void *context, CemSlice effects) noexcept {
   std::shared_ptr<StorePerformer> self = performing(context);
   try {
@@ -287,7 +275,7 @@ void perform(void *context, CemSlice effects) noexcept {
   }
 }
 
-/// Hands JavaScript the turn's reply, every effect the platform does not perform, in order.
+/// docs/spec/runtime/native.yaml, Turn
 void deliver(void *context, CemBuffer buffer) noexcept {
   auto reply = std::make_shared<Reply>(buffer);
   std::shared_ptr<StorePerformer> self = performing(context);
@@ -303,7 +291,7 @@ void deliver(void *context, CemBuffer buffer) noexcept {
   });
 }
 
-/// The store closed: its listener is let go of on the JavaScript thread, where it was made.
+/// docs/spec/runtime/native.yaml, Confined, Owned
 void release(void *context) noexcept {
   std::unique_ptr<std::shared_ptr<StorePerformer>> owned(
       static_cast<std::shared_ptr<StorePerformer> *>(context));
@@ -315,7 +303,7 @@ void release(void *context) noexcept {
   });
 }
 
-/// A store the library opened, answered from its own thread.
+/// docs/spec/runtime/native.yaml, Module
 struct Opener {
   Settle settle;
   std::shared_ptr<Platform> platform;
@@ -327,8 +315,7 @@ struct Opener {
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
 
-/// What a close keeps until the library closed its store: what the platform answered as it let the
-/// store go, or the platform's refusal.
+/// docs/spec/runtime/native.yaml, Closed
 struct Withdrawn {
   std::shared_ptr<void> held;
   std::string failed;
@@ -380,7 +367,7 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
   opening->settle.resolve([id](jsi::Runtime &) { return jsi::Value(static_cast<double>(id)); });
 }
 
-/// A store the library deleted, whose key's slot is cleared after it.
+/// docs/spec/runtime/native.yaml, Cleared
 struct Remover {
   Settle settle;
   std::shared_ptr<Platform> platform;
@@ -389,8 +376,7 @@ struct Remover {
   std::optional<std::string> group;
 };
 
-/// The slot goes only once the store it keyed is gone, so a refused delete leaves both
-/// (docs/spec/storage/cipher.md, Key).
+/// docs/spec/storage/cipher.md, Key; docs/spec/runtime/native.yaml, Cleared
 void removed(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Remover> removing(static_cast<Remover *>(context));
   std::string error = Buffer(buffer).text();
@@ -408,11 +394,10 @@ void removed(void *context, CemBuffer buffer) noexcept {
   }
 }
 
-/// Where the package ships Convex's ICU data in the application's assets or bundle
-/// (`android/build.gradle`, `ConvexEmbeddedNative.podspec`).
+/// docs/spec/runtime/native.yaml, Origin
 constexpr const char *kIcuData = "icu.dat";
 
-/// A placing of a device pack, which answers the root of the pack it placed.
+/// docs/spec/runtime/native.yaml, Origin
 struct Placer {
   Settle settle;
   std::string root;
@@ -425,7 +410,7 @@ void placed(void *context, const CemPlacement *, CemBuffer buffer) noexcept {
   });
 }
 
-/// A close the library ended, after the platform's own part of it.
+/// docs/spec/runtime/native.yaml, Closed
 struct Closer {
   Settle settle;
   Withdrawn withdrawn;
@@ -437,14 +422,13 @@ void closed(void *context, CemBuffer buffer) noexcept {
   closing->settle.end(error.empty() ? closing->withdrawn.failed : error);
 }
 
-/// The context a library callback is handed back and frees, as the `void *` the C ABI carries.
+/// docs/spec/runtime/native.yaml, Owned
 template <typename T>
 void *handOver(T context) {
   return std::make_unique<T>(std::move(context)).release();
 }
 
-/// A JavaScript number naming a store, an operation, a size or an offset, as the integer `T`;
-/// throws where it is not a whole number `T` holds, which a cast would make undefined.
+/// docs/spec/runtime/native.yaml, Checked
 template <typename T>
 T whole(double value) {
   if (!(value >= 0 && value < std::ldexp(1.0, std::numeric_limits<T>::digits)) ||
@@ -454,7 +438,7 @@ T whole(double value) {
   return static_cast<T>(value);
 }
 
-/// docs/spec/storage/cipher.md, Key: `cem_open_path` reads this many bytes of the key.
+/// docs/spec/storage/cipher.md, Key
 constexpr size_t kKeyLength = 32;
 
 }  // namespace
@@ -467,10 +451,7 @@ NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoke
       stores_(std::make_shared<Stores>()),
       listeners_(std::make_shared<Listeners>()) {}
 
-// The runtime is going, and may be gone: a `jsi::Function` destroyed after it, or on another thread,
-// is undefined behaviour, and React Native gives a C++ module no earlier hook (`invalidate` is
-// Objective-C and Java only). The pending promises' functions and the stores' listeners are
-// therefore leaked, never destroyed, so a native completion arriving later finds nothing to settle.
+// docs/spec/runtime/native.yaml, Leaked
 NativeConvexEmbedded::~NativeConvexEmbedded() {
   for (const auto &listener : listeners_->held) new std::shared_ptr<Listener>(listener);
   listeners_->held.clear();
@@ -526,13 +507,12 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     };
     auto opening = std::make_shared<Opener>(
         Opener{settle, platform_, stores_, performing, resolved, keychainAccessGroup});
-    // `record` is a typed failure record: the platform's refused read is one already.
+    // docs/spec/runtime/native.yaml, Failure
     auto refuse = [settle, context = table.context](const std::string &record) {
       release(context);
       settle.reject(record);
     };
-    // The store's key is read from its slot, or drawn and filled there, before the library reads
-    // any byte of the store (docs/spec/storage/cipher.md, Key).
+    // docs/spec/storage/cipher.md, Key
     try {
       platform_->key(resolved, keychainAccessGroup,
                      [resolved, selectorKey, defaultIdentityKey, table, opening, refuse](
@@ -703,7 +683,7 @@ void NativeConvexEmbedded::hold(jsi::Runtime &) { cem_gate(true); }
 
 void NativeConvexEmbedded::resume(jsi::Runtime &) { cem_gate(false); }
 #else
-// The spec declares the diagnostics' three calls, which codegen binds in every build.
+// docs/spec/runtime/native.yaml, Memory
 jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
   throw jsi::JSError(rt, "The diagnostics are not compiled into this build.");
 }

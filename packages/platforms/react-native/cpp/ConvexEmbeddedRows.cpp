@@ -32,12 +32,10 @@ class Bytes final : public jsi::MutableBuffer {
   std::vector<uint8_t> bytes_;
 };
 
-/// The value a walk (`crates/binding/src/values.rs`) builds, a value at a time, straight into the
-/// runtime: each name made once a walk, and every string made once from the value's own UTF-8.
+/// docs/spec/runtime/native.yaml, Rows
 class Builder {
  public:
-  /// A builder of one value, which stands as the only item of a root array while it is built;
-  /// each string that begins `http` and holds `marker` is a spot (`Spot` in `lib/reader.ts`).
+  /// docs/spec/runtime/native.yaml, Spots
   Builder(jsi::Runtime &runtime, const jsi::Value &commitTs, std::string marker)
       : runtime_(runtime), commitTs_(commitTs), marker_(std::move(marker)) {
     array(1);
@@ -101,13 +99,12 @@ class Builder {
     };
   }
 
-  /// Rethrows what a callback raised, which cannot unwind through the library that called it.
+  /// docs/spec/runtime/native.yaml, Boundary
   void rethrow() const {
     if (failure_) std::rethrow_exception(failure_);
   }
 
-  /// `[value, spots]`: the value walked, and each of its spots as three items, the array or
-  /// object that holds it (undefined for the value itself), its index or name, and its text.
+  /// docs/spec/runtime/native.yaml, Spots
   jsi::Value value() {
     jsi::Value root = frames_.front().array->getValueAtIndex(runtime_, 0);
     jsi::Array spots(runtime_, spots_.size());
@@ -121,8 +118,7 @@ class Builder {
   }
 
  private:
-  /// An open array or object; an object's next value takes the walk's name `key`. Frames move as
-  /// the stack grows, so a frame never points into another.
+  /// docs/spec/runtime/native.yaml, Rows
   struct Frame {
     std::optional<jsi::Object> object;
     std::optional<jsi::Array> array;
@@ -150,7 +146,7 @@ class Builder {
     return names_.size() - 1;
   }
 
-  /// The index of the name spelled `text`, made the first time the walk meets it.
+  /// docs/spec/runtime/native.yaml, Rows
   size_t named(std::string_view text) {
     auto found = named_.find(text);
     return found == named_.end() ? name(text) : found->second;
@@ -190,7 +186,7 @@ class Builder {
     place(std::move(made));
   }
 
-  /// Records where the string `text` is about to be placed, as `Reader` places a spot.
+  /// docs/spec/runtime/native.yaml, Spots
   void spot(const jsi::String &text) {
     Frame &top = frames_.back();
     if (frames_.size() == 1) {
@@ -217,7 +213,7 @@ class Builder {
     }
   }
 
-  /// An own `__proto__` field, as `Value.put` writes one: an assignment would set the prototype.
+  /// docs/spec/runtime/native.yaml, Rows
   void define(const jsi::Object &object, jsi::Value value) {
     jsi::Object descriptor(runtime_);
     descriptor.setProperty(runtime_, "value", std::move(value));
@@ -238,7 +234,7 @@ class Builder {
   std::vector<jsi::Value> spots_;
   std::vector<jsi::PropNameID> names_;
   std::vector<bool> protos_;
-  /// Each name's index by its spelling, which borrows the walk's input: it outlives the builder.
+  /// docs/spec/runtime/native.yaml, Rows
   std::unordered_map<std::string_view, size_t> named_;
   std::vector<Frame> frames_;
   std::exception_ptr failure_;
