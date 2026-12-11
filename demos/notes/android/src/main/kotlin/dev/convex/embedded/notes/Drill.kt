@@ -233,6 +233,8 @@ object Drill {
         held.getOrPut("$name $args") { workspace.client.subscribe<T>(name, args).stateIn(workspace.scope, SharingStarted.Eagerly, null) }
             .mapNotNull { it?.getOrNull() as? T }
 
+    private fun letters(row: BlockRow): Int = row.content.text.count { it in 'a'..'z' }
+
     /** A space of [kind] (`shared` or `private`) named [name]. */
     private suspend fun made(workspace: Workspace, spec: String) {
         val (kind, name) = spec.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return
@@ -275,7 +277,7 @@ object Drill {
         workspace.scope.launch {
             var shown = -1
             hold<PageResult<BlockRow>>(workspace, "pages:blocks", mapOf("id" to other, "paginationOpts" to HELD))
-                .mapNotNull { blocks -> blocks.page.firstOrNull()?.content?.text?.count { it in 'a'..'z' } }
+                .mapNotNull { blocks -> blocks.page.firstOrNull()?.let(::letters) }
                 .collect { letters ->
                     if (seen.isCompleted) {
                         if (letters != shown) Log.i(TAG, "drill shows $letters")
@@ -293,7 +295,16 @@ object Drill {
             workspace.client.peersFlow
                 .map { report -> report.flatMap { room -> room.members.map { "${it.held}/${it.heard}" } }.joinToString(" ") }
                 .distinctUntilChanged()
-                .collect { Log.i(TAG, "drill held $it") }
+                .collect { line ->
+                    // docs/spec/queries/watches.yaml, Transition
+                    val args = mapOf("id" to other, "paginationOpts" to HELD)
+                    val watch = (held["pages:blocks $args"]?.value?.getOrNull() as? PageResult<*>)?.page?.firstOrNull() as? BlockRow
+                    Log.i(TAG, "drill held $line watch ${watch?.let(::letters) ?: "none"}")
+                    workspace.scope.launch {
+                        val fresh = workspace.client.subscribe<PageResult<BlockRow>>("pages:blocks", args).first().getOrNull()
+                        Log.i(TAG, "drill store ${fresh?.page?.firstOrNull()?.let(::letters) ?: "none"} at $line")
+                    }
+                }
         }
         var text = block.content.text
         for (at in 0 until count) {

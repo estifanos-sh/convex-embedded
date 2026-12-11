@@ -268,9 +268,17 @@ export class Drill {
     const [own, other] = await Promise.all([this.#titled(mine), this.#titled(theirs)]);
     const block = await this.#first(own.page);
     await this.#first(other.page);
+    const args = { id: other.page, paginationOpts: HELD };
+    const counted = (blocks: FunctionReturnType<typeof api.pages.blocks> | undefined) =>
+      blocks === undefined
+        ? "none"
+        : String((blocks.page[0]?.content.text.match(/[a-z]/g) ?? []).length);
+    let watched: {
+      getCurrentValue: () => FunctionReturnType<typeof api.pages.blocks> | undefined;
+    } = { getCurrentValue: () => undefined };
     const seen = new Promise<void>((resolve) => {
       const shown = { letters: -1, done: false };
-      this.#hold(api.pages.blocks, { id: other.page, paginationOpts: HELD }, (blocks) => {
+      watched = this.#hold(api.pages.blocks, args, (blocks) => {
         const letters = (blocks.page[0]?.content.text.match(/[a-z]/g) ?? []).length;
         if (shown.done) {
           if (letters !== shown.letters) device.log(`drill shows ${letters}`);
@@ -294,7 +302,12 @@ export class Drill {
         .join(" ");
       if (line === reached) return;
       reached = line;
-      device.log(`drill held ${line}`);
+      // docs/spec/queries/watches.yaml, Transition
+      device.log(`drill held ${line} watch ${counted(watched.getCurrentValue())}`);
+      void this.client.query(api.pages.blocks, args).then(
+        (blocks) => device.log(`drill store ${counted(blocks)} at ${line}`),
+        () => undefined,
+      );
     });
     let text = block.content.text;
     for (let at = 0; at < count; at++) {
@@ -356,8 +369,10 @@ export class Drill {
     query: Query,
     args: FunctionArgs<Query>,
     heard: (result: FunctionReturnType<Query>) => void,
-  ): void {
-    this.#held.push(this.client.onUpdate(query, args, heard, () => undefined));
+  ): { getCurrentValue: () => FunctionReturnType<Query> | undefined } {
+    const handle = this.client.onUpdate(query, args, heard, () => undefined);
+    this.#held.push(handle);
+    return handle;
   }
 
   /** What `accept` makes of the query's first result it does not answer `undefined` for. */
