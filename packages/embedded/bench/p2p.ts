@@ -429,10 +429,16 @@ const within = <T>(what: string, waiting: Promise<T>): Promise<T> => {
   ]).finally(() => clearTimeout(timer));
 };
 
-const done = (host: Host, step: string, since: number) =>
+/** The step's `done` line, or a throw at once when the host logs that it could not sign in. */
+const done = (host: Host, step: string, since: number): Promise<Line> =>
   within(
     `${host.name}: ${step}`,
-    host.lines.next((line) => line.message === `drill ${step} done`, since),
+    Promise.race([
+      host.lines.next((line) => line.message === `drill ${step} done`, since),
+      host.lines
+        .next((line) => line.message.startsWith("drill signin "), 0)
+        .then((line) => Promise.reject(new Error(`${host.name}: ${line.message}`))),
+    ]),
   );
 
 /** Per write `i` of `from`, the milliseconds until `to` first showed `i` letters of it. */
@@ -598,7 +604,13 @@ try {
       result.path = relayBytes < 2 * writes * 64 ? "direct" : "relay";
       cut(false);
       const restored = Date.now();
-      await Promise.all([done(a, "idle", marks.a), done(b, "idle", marks.b)]);
+      // The idle after the exchange, never the one before the cut: counted from the exchange's end.
+      const exchanged = (host: Host, step: string) =>
+        host.lines.all.findIndex((line) => line.message === `drill ${step} done`) + 1;
+      await Promise.all([
+        done(a, "idle", exchanged(a, exchange(mine.a, mine.b))),
+        done(b, "idle", exchanged(b, exchange(mine.b, mine.a))),
+      ]);
       // Both idle: each one's writes landed, so a read of either answers all of both.
       // Counted from the last `idle done` of the exchange's tail, which the step above awaited.
       const settled = { a: a.lines.all.length, b: b.lines.all.length };

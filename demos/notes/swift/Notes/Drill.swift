@@ -40,6 +40,7 @@ enum Drill {
     let arguments = ProcessInfo.processInfo.arguments
     if let at = arguments.firstIndex(of: "-name"), at + 1 < arguments.count, app.workspace == nil {
       await app.signIn(arguments[at + 1])
+      if let failure = app.signInFailure { log.error("drill signin \(failure, privacy: .public)") }
     }
     guard let at = arguments.firstIndex(of: "-drill"), at + 1 < arguments.count, let workspace = app.workspace
     else { return }
