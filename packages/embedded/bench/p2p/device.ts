@@ -241,6 +241,15 @@ class Device {
             resolve();
           });
         });
+        // docs/spec/sync/peers.yaml, Keyrings
+        await new Promise<void>((resolve) => {
+          if ((this.client.peers()?.length ?? 0) > 0) return resolve();
+          const stop = this.client.subscribeToPeers((rooms) => {
+            if ((rooms?.length ?? 0) === 0) return;
+            stop();
+            resolve();
+          });
+        });
         break;
       case "offline":
       case "idle":

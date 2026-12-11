@@ -26,7 +26,7 @@ import SwiftUI
 /// logs the text a locked device asks one of its account's devices to scan, and `-drill unlock:<text>`
 /// gives a text to `keys.unlock`, as a scan of it does;
 /// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does;
-/// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device, `-drill offline` until the socket
+/// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device and the logs seat this one in a room, `-drill offline` until the socket
 /// to the deployment is lost, `-drill idle` until it is open with no write unsettled; `-drill exchange:<mine>|<theirs>|<n>|<ms>`
 /// shows the page `theirs`, appends `n` letters to the first block of the page `mine`, one write each
 /// `ms` apart, logging `drill wrote <i>`, logs `drill saw <length>` each time the first block of
@@ -60,6 +60,8 @@ enum Drill {
       await peers(app, workspace)
     } else if step == "linked" {
       await until { if case .open(let links, _) = app.session { links > 0 } else { false } }
+      // docs/spec/sync/peers.yaml, Keyrings
+      for await report in workspace.client.watchPeers().values where !report.isEmpty { break }
     } else if step == "unlocked" {
       await until { workspace.keys.value?.kind == .unlocked }
     } else if step == "offline" {
@@ -430,6 +432,18 @@ enum Drill {
         if seen >= n { return }
       }
     }
+    // Where a write stands on this device when it shows late: how far each room member's turns
+    // reached the store (`held`), beside what the watch above shows (docs/spec/sync/peers.yaml, Observed).
+    let rooms = Task { @MainActor in
+      var last = ""
+      for await report in client.watchPeers().values {
+        let line = report.flatMap { $0.members.map { "\($0.held)/\($0.heard)" } }.joined(separator: " ")
+        guard line != last else { continue }
+        last = line
+        log.notice("drill held \(line, privacy: .public)")
+      }
+    }
+    defer { rooms.cancel() }
     let letters = Array("abcdefghijklmnopqrstuvwxyz")
     for at in 0..<n {
       let next = shown + String(letters[at % letters.count])

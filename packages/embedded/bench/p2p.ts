@@ -590,7 +590,13 @@ try {
       const linkedAt = Date.now();
       await Promise.all([done(a, "linked", marks.a), done(b, "linked", marks.b)]);
       result.linkMs = Date.now() - linkedAt;
+      // The relay's traffic with both linked and nothing written, over the exchange's length: its
+      // keepalives and the endpoints' own probes, which the exchange's count also holds.
+      const idle = await relay.carried();
+      await new Promise((resolve) => setTimeout(resolve, writes * gap));
       const before = await relay.carried();
+      const baseline = before - idle;
+      result.baselineBytes = baseline;
       cut(true);
       const cutAt = Date.now();
       const steps = { a: exchange(mine.a, mine.b), b: exchange(mine.b, mine.a) };
@@ -605,10 +611,12 @@ try {
       );
       if (stalled.length > 0) result.stalled = stalled;
       result.exchangeMs = Date.now() - cutAt;
-      // A relayed write is at least one datagram of the writer's frame each way it crosses.
+      // A relayed write is at least one datagram of the writer's frame each way it crosses, so
+      // the writes relayed carry at least that much past the idle window's rate.
       const relayBytes = (await relay.carried()) - before;
       result.relayBytes = relayBytes;
-      result.path = relayBytes < 2 * writes * 64 ? "direct" : "relay";
+      const excess = relayBytes - baseline * ((Date.now() - cutAt) / (writes * gap));
+      result.path = excess < 2 * writes * 64 ? "direct" : "relay";
       cut(false);
       const restored = Date.now();
       await Promise.all([done(a, steps.a, marks.a), done(b, steps.b, marks.b)]);
@@ -657,6 +665,15 @@ try {
       result.error = error instanceof Error ? error.message : String(error);
       result.tail = tails(a, b);
     } finally {
+      if (result.pass !== true) {
+        const logs = join(TARGET, "logs");
+        mkdirSync(logs, { recursive: true });
+        for (const host of [a, b]) {
+          const file = join(logs, `${String(process.pid)}-${String(at)}-${host.name}.log`);
+          writeFileSync(file, host.lines.all.map((l) => `${String(l.at)} ${l.message}`).join("\n"));
+        }
+        result.logs = join(logs, `${String(process.pid)}-${String(at)}-*.log`);
+      }
       await Promise.all([a.close(), b.close()]);
     }
     const line = JSON.stringify(result);
