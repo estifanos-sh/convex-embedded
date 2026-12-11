@@ -178,6 +178,11 @@ export class Installation {
     return this.derived.placements.audiences;
   }
 
+  /** {@link Projected} */
+  get audienced(): ReadonlySet<string> {
+    return this.derived.audienced;
+  }
+
   /** {@link Projected}: whether `table`'s rows are in rooms: a table naming an audience, or an
    * audience table, whose rows are their own rooms. */
   roomed(table: string): boolean {

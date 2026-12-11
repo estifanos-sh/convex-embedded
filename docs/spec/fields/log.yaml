@@ -2019,8 +2019,8 @@ Unshown:
 
 Collected:
   rule: >-
-    Deleting a row with collaborative fields, through a replicated function, enters it in the
-    component passes the function's run starts for every row it drops, in one call that takes the
+    Deleting a row with collaborative fields, or a row of an audience table (sync/keys.yaml, Gone),
+    through a replicated function, enters it in the component passes the function's run starts for every row it drops, in one call that takes the
     rows as bytes (Convex bounds an array, not bytes) and inserts and schedules a pass for each
     `documentBytes` less a component row (or `arrayItems` rows) of them, reading nothing, so a
     delete costs the run what the application's own delete does and the share of a pass's insert

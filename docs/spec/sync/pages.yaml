@@ -448,7 +448,8 @@ Release:
   rule: >-
     A row stays while a held query lists it or a device write to it is pending, and leaves only by a
     release, never because a page dropped it. A page's withheld member holds no row (Unreturned) and
-    leaves with its page.
+    leaves with its page, and a page whose run is refused holds none, as its query lists none while
+    it fails (Subscribed): each row it held stays only while another held query lists it.
   from: [Held, principles.Deterministic]
   checked: [online]
 

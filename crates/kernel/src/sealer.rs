@@ -1024,8 +1024,8 @@ impl Sealer {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings
-    fn audience(&self, table: &str) -> bool {
+    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/keys.yaml, Gone
+    pub(crate) fn audience(&self, table: &str) -> bool {
         self.readers.values().any(|readers| readers.table == table)
             || self
                 .fields

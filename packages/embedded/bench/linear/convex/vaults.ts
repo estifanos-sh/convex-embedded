@@ -1,5 +1,5 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { paginationOptsValidator } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/vaults";
@@ -42,6 +42,38 @@ export const remove = replicated.mutation({
       .collect();
     if (!rows.some((row) => row.user === caller)) throw new ConvexError({ code: "NOT_A_MEMBER" });
     for (const row of rows) if (row.user === user) await ctx.db.delete(row._id);
+  },
+});
+
+/**
+ * Deletes `vault`, which only a member may, as the notes demo's `spaces:remove` deletes a space:
+ * its membership rows and the vault row in this call, its rows by the `sweep` it schedules.
+ */
+export const drop = replicated.mutation({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    const caller = await getAuthUserId(ctx);
+    const rows = await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", vault))
+      .collect();
+    if (!rows.some((row) => row.user === caller)) throw new ConvexError({ code: "NOT_A_MEMBER" });
+    for (const row of rows) await ctx.db.delete(row._id);
+    await ctx.db.delete("vaults", vault);
+    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">("vaults:sweep"), { vault });
+    return null;
+  },
+});
+
+/** The rows of a dropped `vault`. */
+export const sweep = replicated.internalMutation({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    for await (const row of ctx.db
+      .query("secrets")
+      .withIndex("by_vault", (q) => q.eq("vault", vault)))
+      await ctx.db.delete(row._id);
+    return null;
   },
 });
 
@@ -122,6 +154,24 @@ export const list = replicated.query({
       .query("secrets")
       .withIndex("by_vault", (q) => q.eq("vault", vault))
       .collect(),
+});
+
+/** Every row of `vault` in `n` order, to a member alone, as the notes demo's `pages` queries
+ * check their caller's membership: a deleted vault's read fails. */
+export const mine = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    const caller = await getAuthUserId(ctx);
+    const member = await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", vault).eq("user", caller ?? ""))
+      .unique();
+    if (member === null) throw new ConvexError({ code: "NOT_A_MEMBER" });
+    return await ctx.db
+      .query("secrets")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect();
+  },
 });
 
 /** The rows of `vault` in `n` order, a page at a time. */

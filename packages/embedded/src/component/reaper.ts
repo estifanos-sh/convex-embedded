@@ -2,8 +2,10 @@ import type { TableNamesInDataModel } from "convex/server";
 
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
+import { Meter } from "./meter";
+import type { Work } from "./pass";
 import type { DataModel, Doc, Id, MutationCtx } from "./server";
-import type { Retained, Staged } from "../../../../docs/spec/sync/keys.yaml";
+import type { Gone, Retained, Staged } from "../../../../docs/spec/sync/keys.yaml";
 
 // By name rather than through `internal`, as `pass.ts` starts its steps.
 const REAP = Reference.encode<typeof internal.keyrings.reap>("keyrings:reap");
@@ -18,7 +20,7 @@ type Table = TableNamesInDataModel<DataModel>;
  * each step deletes at most `STEP` rows of what they left, a superseded generation's wraps but
  * those whose recipient its `Key` filed, a reaped or tainted staging's wraps, the staged
  * `Remove`s of every run of a staging its `Key` did not take, and of a live one's earlier runs, or every row of a root another's
- * first `Key` outran, and starts the next step until none is left. A keyed generation's filed
+ * first `Key` outran ({@link Gone}), and starts the next step until none is left. A keyed generation's filed
  * wraps are kept, for a device verifying the log from its root. Steps of one keyring started
  * twice delete what the first left, nothing twice.
  */
@@ -28,6 +30,29 @@ export class Reaper {
   /** Starts a step of `keyring`'s pass. */
   async start(keyring: Id<"keyrings">): Promise<void> {
     await this.ctx.scheduler.runAfter(0, REAP, { keyring });
+  }
+
+  /** {@link Gone} */
+  async gone(table: string, row: string): Promise<void> {
+    for await (const head of this.ctx.db
+      .query("keyrings")
+      .withIndex("by_table_and_row_and_status", (q) => q.eq("table", table).eq("row", row))) {
+      if (head.status.kind !== "reaped")
+        await this.ctx.db.patch("keyrings", head._id, { status: { kind: "reaped" } });
+      await this.start(head._id);
+    }
+  }
+
+  /** {@link Gone} */
+  async pass(work: Work): Promise<Work> {
+    if (work.pass !== "collect") return work;
+    const meter = new Meter(this.ctx);
+    for (let at = work.gone ?? 0; at < work.rows.length; at += 1) {
+      if (await meter.spent()) return { ...work, gone: at };
+      const row = work.rows[at];
+      if (row !== undefined) await this.gone(row.table, row.rowId);
+    }
+    return { ...work, gone: work.rows.length };
   }
 
   /** One step: deletes at most `STEP` rows, then starts the next while any is left. */
@@ -137,7 +162,7 @@ export class Reaper {
     return left - 1;
   }
 
-  /** Every row of a root another root's first `Key` outran, then the root itself. */
+  /** Every row of a root another root's first `Key` outran, then the root itself; {@link Gone} */
   async #drop(head: Doc<"keyrings">, budget: number): Promise<number> {
     const keyring = head._id;
     const db = this.ctx.db;
@@ -174,6 +199,15 @@ export class Reaper {
         await db
           .query("senders")
           .withIndex("by_keyring_and_key_and_sender", (q) => q.eq("keyring", keyring))
+          .take(left),
+        left,
+      );
+    if (left > 0)
+      left = await this.#delete(
+        "invites",
+        await db
+          .query("invites")
+          .withIndex("by_keyring_and_invite", (q) => q.eq("keyring", keyring))
           .take(left),
         left,
       );

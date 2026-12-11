@@ -175,7 +175,88 @@ impl Keys {
             }
             return Ok(false);
         }
+        if removed.contains(&own) {
+            return self.depart(name, &removed, owed);
+        }
         self.rekey(entropy, name, &removed, vec![owed], None)
+    }
+
+    /// docs/spec/sync/keys.yaml, Added
+    fn depart(
+        &mut self,
+        name: &(String, String),
+        removed: &[Digest],
+        owed: Owed,
+    ) -> Result<bool, seal::SealError> {
+        let Some(audience) = self.audiences.get(name) else {
+            return Ok(false);
+        };
+        let Some(log) = audience.ring.log.as_ref() else {
+            return Ok(false);
+        };
+        let own = self
+            .account
+            .as_ref()
+            .ok_or(seal::SealError::Malformed("an account log"))?
+            .root;
+        let anchor = self.position(&own)?;
+        if !self.admits(log, &own, &anchor) {
+            return Ok(false);
+        }
+        let ops: Vec<Op> = removed
+            .iter()
+            .map(|key| Op::Remove {
+                member: Member {
+                    kind: if log.sealer(key).is_some() {
+                        Kind::Sealer
+                    } else {
+                        Kind::Account
+                    },
+                    key: *key,
+                },
+            })
+            .collect();
+        let prev = audience
+            .ring
+            .tip()
+            .ok_or(seal::SealError::Malformed("a tip"))?;
+        let held = audience.ring.length();
+        let root = audience
+            .ring
+            .root()
+            .ok_or(seal::SealError::Malformed("a root"))?;
+        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
+        let bytes = self.signed(&mut entries, Some(&anchor), ops)?;
+        let stored: Vec<KeyringEntry> = bytes
+            .iter()
+            .map(|bytes| KeyringEntry {
+                bytes: bytes.clone(),
+                recipients: Vec::new(),
+            })
+            .collect();
+        let tip = entries
+            .last()
+            .ok_or(seal::SealError::Malformed("a removal"))?
+            .digest()?;
+        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let appended = self.append(Some(&root), bytes, Vec::new(), Vec::new());
+        self.proposals.insert(appended, root);
+        self.lift(&owing(&owed));
+        if let Some(audience) = self.audiences.get_mut(name) {
+            audience.ring.proposed = Some(Proposed {
+                id: appended,
+                prev,
+                tip,
+                length,
+                entries: stored,
+                owed: vec![owed],
+                rekeyed: None,
+                rekeys: false,
+                staging: None,
+            });
+        }
+        self.hold(name);
+        Ok(true)
     }
 
     /// docs/spec/sync/keys.yaml, Generation

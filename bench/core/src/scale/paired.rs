@@ -86,6 +86,8 @@
 //!   round late and writes of one slot asked at once race as one shared temporary file makes them.
 //! - `launched`: Carol creates a vault in the turn she signs in, before her keys load: her
 //!   membership insert waits for them, then applies (docs/spec/sync/keys.yaml, Added).
+//! - `left`: Carol joins a vault by link and leaves it; later links, to it and to a vault she
+//!   never joined, open for her (docs/spec/sync/keys.yaml, Added, Invited).
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
 //! the step is red), online truth (each device online shows the deployment's rows), no push failed
@@ -1570,6 +1572,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     );
     learns(&mut world, &vault, &unsent.map(drop), judged)?;
     relocated(&mut world, &vault, judged)?;
+    deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
         .iter()
@@ -1590,6 +1593,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     );
     restored(&mut world, &backup, judged)?;
     launched(&mut world, pack, dir, judged)?;
+    left(&mut world, judged)?;
     world.socket.close();
     Ok(())
 }
@@ -2474,6 +2478,312 @@ fn relocated(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<()
                 (Ok(_), Some(owner)) => format!("secret 1's pay names {owner}"),
                 (Ok(rows), None) => format!("no secret 1 opened in {rows:?}"),
             },
+        ),
+    );
+    Ok(())
+}
+
+/// A vault device `at` creates for `run`, by its hosted id, and the text of an invite link to it
+/// that device mints.
+fn invited(world: &mut World, at: usize, run: &str) -> Result<(Value, String), String> {
+    world.call(
+        at,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String(run.to_owned()))]),
+    )?;
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or_else(|| format!("the deployment holds no vault {run}"))?;
+    Ok((vault.clone(), link(world, at, &vault)?))
+}
+
+/// The text of an invite link to `vault` device `at` mints.
+fn link(world: &mut World, at: usize, vault: &Value) -> Result<String, String> {
+    world.call(
+        at,
+        CallKind::Mutation,
+        "_embedded/keys:invite",
+        &object(&[
+            ("audience", vault.clone()),
+            ("url", Value::String(URL.to_owned())),
+        ]),
+    )?;
+    world
+        .peers
+        .get(at)
+        .and_then(|peer| peer.shares.last())
+        .and_then(|link| link.split_once('#'))
+        .map(|(_, text)| text.to_owned())
+        .ok_or_else(|| "no invite link".to_owned())
+}
+
+/// `left`: Carol joins Alice's vault by a link and leaves it (`vaults:remove` of herself, the notes
+/// demo's Leave), her device appending her `Remove` alone and Alice's signing the re-key
+/// (docs/spec/sync/keys.yaml, Added); a link to a second vault Alice opens, which she never joined,
+/// and a fresh link to the vault she left each open for her as for any account
+/// (docs/spec/sync/keys.yaml, Invited, Unlock).
+fn left(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let carol = world
+        .peers
+        .iter()
+        .position(|peer| peer.user == "carol")
+        .ok_or("no carol")?;
+    let (vault, text) = invited(world, 0, &format!("{RUN}-left"))?;
+    let unlock = |world: &mut World, text: String| {
+        world.call(
+            carol,
+            CallKind::Mutation,
+            "_embedded/keys:unlock",
+            &object(&[("value", Value::String(text))]),
+        )
+    };
+    let member = |user: &str| {
+        object(&[
+            ("vault", vault.clone()),
+            ("user", Value::String(user.to_owned())),
+        ])
+    };
+    let opened = unlock(world, text);
+    world.watch(carol, &vault)?;
+    let joined = opened
+        .and_then(|_| world.call(carol, CallKind::Mutation, "vaults:forge", &member("carol")));
+    let gone = world.call(carol, CallKind::Mutation, "vaults:remove", &member("carol"));
+    world.settle()?;
+    let Value::String(id) = &vault else {
+        return Err("the vault's id is no string".to_owned());
+    };
+    let ring = world
+        .socket
+        .rows("keyrings")?
+        .into_iter()
+        .find(|ring| ring["row"].as_str() == Some(id.as_str()))
+        .and_then(|ring| ring["_id"].as_str().map(str::to_owned));
+    let log: Vec<String> = world
+        .socket
+        .rows("entries")?
+        .into_iter()
+        .filter(|entry| entry["keyring"].as_str() == ring.as_deref())
+        .map(|entry| {
+            format!(
+                "{}{}{}",
+                entry["at"],
+                if entry["removed"] == true {
+                    " removed"
+                } else {
+                    ""
+                },
+                entry["key"].as_str().map_or("", |_| " key"),
+            )
+        })
+        .collect();
+    let keys: Vec<String> = [0, carol]
+        .iter()
+        .filter_map(|at| world.peers.get(*at))
+        .map(|peer| {
+            format!(
+                "{} keys {} [{}]",
+                peer.user,
+                peer.state,
+                peer.rings.join("; ")
+            )
+        })
+        .collect();
+    let other =
+        invited(world, 0, &format!("{RUN}-other")).and_then(|(_, text)| unlock(world, text));
+    let again = link(world, 0, &vault).and_then(|text| unlock(world, text));
+    let said = |answer: &Result<Value, String>| {
+        answer
+            .as_ref()
+            .map_or_else(Clone::clone, |_| "opened".to_owned())
+    };
+    judged.check(
+        "left",
+        joined.is_ok() && gone.is_ok() && again.is_ok() && other.is_ok(),
+        format!(
+            "carol joined a vault by link: {}; left it: {}; a link to a vault she never joined: {}; a fresh link to the vault she left: {}; the vault's log after the leave [{}]; {}",
+            said(&joined),
+            said(&gone),
+            said(&other),
+            said(&again),
+            log.join(", "),
+            keys.join(", "),
+        ),
+    );
+    Ok(())
+}
+
+/// The component's tables that hold a keyring's rows, each beside its keyring's id.
+const KEYRING_ROWS: [&str; 6] = [
+    "entries", "stagings", "seats", "wraps", "invites", "senders",
+];
+
+/// `deleted`: Alice, online, opens a third vault, writes two rows into it and watches it, its rows
+/// by a read only a member's run answers (`vaults:mine`), then deletes it as the notes demo deletes
+/// a space (`vaults:drop`: its members and the vault row, its rows by a job the scheduler holds
+/// back): her second device, watching the vault too, finds that read failing, and each device drops
+/// the vault's other watches as its view leaves, the failing read still subscribed
+/// (docs/spec/sync/pages.yaml, Subscribed).
+/// Offline after the job ran, her store holds none of the vault's rows (docs/spec/sync/pages.yaml,
+/// Held, Release), and the deployment holds no row of the vault's keyring
+/// (docs/spec/sync/keys.yaml, Gone).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step: its world, then its checks"
+)]
+fn deleted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    const WATCHES: [(u32, &str); 4] = [
+        (11, "vaults:mine"),
+        (12, "vaults:vault"),
+        (13, "vaults:members"),
+        (14, "vaults:list"),
+    ];
+    /// Alice's first device, which deletes the vault, and her second, which learns of it.
+    const DEVICES: [usize; 2] = [0, 2];
+    let run = format!("{RUN}-deleted");
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String(run.clone()))]),
+    );
+    let Some(gone) = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(str::to_owned))
+    else {
+        judged.check(
+            "deleted",
+            false,
+            format!(
+                "the deployment holds no third vault; alice's create {}",
+                created.map_or_else(|error| error, |_| "answered".to_owned()),
+            ),
+        );
+        return Ok(());
+    };
+    let vault = Value::String(gone.clone());
+    let written = world
+        .call(
+            0,
+            CallKind::Mutation,
+            "vaults:write",
+            &row(&vault, 1.0, "alice"),
+        )
+        .and_then(|_| {
+            world.call(
+                0,
+                CallKind::Mutation,
+                "vaults:write",
+                &row(&vault, 2.0, "alice"),
+            )
+        });
+    let args = object(&[("vault", vault)]);
+    for at in DEVICES {
+        let peer = world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(
+            WATCHES
+                .iter()
+                .map(|(watch, name)| CoreInput::Watch {
+                    watch: *watch,
+                    provider,
+                    request: request(CallKind::Query, name, &args),
+                    hosted: true,
+                })
+                .collect(),
+        )?;
+    }
+    world.settle()?;
+    let keyrings: BTreeSet<String> = world
+        .socket
+        .rows("keyrings")?
+        .into_iter()
+        .filter(|ring| ring["row"].as_str() == Some(gone.as_str()))
+        .filter_map(|ring| ring["_id"].as_str().map(str::to_owned))
+        .collect();
+    world.socket.hold()?;
+    let dropped = world.call(0, CallKind::Mutation, "vaults:drop", &args);
+    for at in DEVICES {
+        let peer = world.peers.get_mut(at).ok_or("no such device")?;
+        peer.driven.drive(
+            WATCHES
+                .iter()
+                .skip(1)
+                .map(|(watch, _)| CoreInput::Unwatch { watch: *watch })
+                .collect(),
+        )?;
+    }
+    world.settle()?;
+    world.socket.seat(1);
+    world.socket.released()?;
+    world.settle()?;
+    let mut kept = Vec::new();
+    for table in std::iter::once("keyrings").chain(KEYRING_ROWS) {
+        let held = world
+            .socket
+            .rows(table)?
+            .into_iter()
+            .filter(|doc| {
+                let ring = if table == "keyrings" {
+                    &doc["_id"]
+                } else {
+                    &doc["keyring"]
+                };
+                ring.as_str().is_some_and(|ring| keyrings.contains(ring))
+            })
+            .count();
+        if held > 0 {
+            kept.push(format!("{table} {held}"));
+        }
+    }
+    let mine: Vec<String> = DEVICES
+        .iter()
+        .filter_map(|at| world.peers.get(*at))
+        .map(|peer| {
+            match (
+                peer.driven.refused(11),
+                peer.driven.shown(11).map(Value::decode),
+            ) {
+                (Some(code), _) => format!("failed {code}"),
+                (None, Some(Ok(Value::Array(rows)))) => format!("{} row(s)", rows.len()),
+                (None, shown) => format!("{shown:?}"),
+            }
+        })
+        .collect();
+    let mut listed = Vec::new();
+    for at in DEVICES {
+        world.network(at, false)?;
+        listed.push(
+            match world.call(at, CallKind::Query, "vaults:list", &args) {
+                Ok(Value::Array(rows)) => format!("{} row(s)", rows.len()),
+                Ok(value) => format!("{value:?}"),
+                Err(error) => error,
+            },
+        );
+        world.network(at, true)?;
+    }
+    judged.check(
+        "deleted",
+        written.is_ok()
+            && dropped.is_ok()
+            && !keyrings.is_empty()
+            && kept.is_empty()
+            && listed.iter().all(|rows| rows == "0 row(s)"),
+        format!(
+            "alice wrote 2 rows into a third vault: {}; dropped it: {}; {} keyring(s) named it, of which the deployment still holds [{}]; offline once its watches left, her first and second devices' stores list [{}], their member's read of the vault, still subscribed, shows [{}]",
+            written.map_or_else(|error| error, |_| "written".to_owned()),
+            dropped.map_or_else(|error| error, |_| "answered".to_owned()),
+            keyrings.len(),
+            kept.join(", "),
+            listed.join(", "),
+            mine.join(", "),
         ),
     );
     Ok(())

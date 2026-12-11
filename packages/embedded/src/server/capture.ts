@@ -21,7 +21,7 @@ import { Lineage } from "../component/sequenced/lineage";
 import { Reads } from "./reads";
 import { Watched } from "./watched";
 import type { Bases } from "./bases";
-import type { Added } from "../../../../docs/spec/sync/keys.yaml";
+import type { Added, Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
 import { Bounds, type Keyring } from "./bounds";
@@ -113,7 +113,7 @@ export class Capture implements HostedWriter {
   readonly #left = new Set<string>();
   /** The last value of each held field digested, by row and field, with its digest. */
   readonly #digests = new Map<string, { readonly value: unknown; readonly digest: string }>();
-  /** {@link Collected} */
+  /** {@link Collected}, {@link Gone} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   /** The rows nested queries read, each disclosed by its own handler, by id. */
   private readonly nested = new Map<string, QueryRow>();
@@ -495,11 +495,11 @@ export class Capture implements HostedWriter {
     await this.writer().delete(table, id);
     this.#wrote(table, id, null);
     const fields = this.installation.kinds.get(table);
-    if (fields !== undefined)
+    if (fields !== undefined || this.installation.audienced.has(table))
       this.dropped.push({
         table,
         rowId: id,
-        fields: [...fields.keys()].map((field) => Lineage.ref(table, id, field)),
+        fields: [...(fields?.keys() ?? [])].map((field) => Lineage.ref(table, id, field)),
       });
   }
 

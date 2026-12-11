@@ -221,7 +221,9 @@ export class Keyrings {
     if (rooting && head.root !== first.digest)
       return { root: head.root, head: head.head, length: head.length };
     if (head.status.kind === "reaped")
-      throw refused(`keyring ${head.root} was outrun by another root of its row`);
+      throw refused(
+        `keyring ${head.root} was outrun by another root of its row or its row is gone`,
+      );
     if (!rooting && head.status.kind === "succeeded" && entries.length > 0)
       throw refused(`keyring ${head.root} is succeeded by ${head.status.successor}`);
     const audience = head.user === undefined;

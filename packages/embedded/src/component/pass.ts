@@ -28,6 +28,7 @@ export const workValidator = () =>
           after: v.optional(v.any()),
         }),
       ),
+      gone: v.optional(v.number()),
     }),
     v.object({
       pass: v.literal("fence"),

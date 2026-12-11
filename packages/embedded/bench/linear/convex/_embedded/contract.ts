@@ -521,17 +521,20 @@ const entries = {
     addAfterRead: { kind: "mutation", placement: "replicated", visibility: "public" },
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    drop: { kind: "mutation", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
     forge: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     members: { kind: "query", placement: "replicated", visibility: "public" },
+    mine: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "query", placement: "replicated", visibility: "public" },
     page: { kind: "query", placement: "replicated", visibility: "public" },
     plant: { kind: "mutation", placement: "replicated", visibility: "public" },
     relocate: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
+    sweep: { kind: "mutation", placement: "replicated", visibility: "internal" },
     touch: { kind: "mutation", placement: "replicated", visibility: "public" },
     uploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
     vault: { kind: "query", placement: "replicated", visibility: "public" },
@@ -565,9 +568,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "a7c5d217dea8ed75130c9a939588baaefd2d1bfbc06dfa7bc81329c7d024688c";
+export const moduleGraphHash = "222f0934c48689799055001bb618db90b631ad3c2b0cea78bd274547af9e1902";
 
-export const schemaHash = "e353b80d9abe6a585428bbbaf62776baff4d1b50dccba70930889fdb86efe191";
+export const schemaHash = "42904cf20af6d0d2d4b4fae0934001882e5bdc015b568a818267c15ffab8f0f9";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

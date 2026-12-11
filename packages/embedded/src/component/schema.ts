@@ -632,7 +632,7 @@ export default defineSchema({
    * `staged` before its first `Key`, then `keyed` by its newest generation's id, the one its wraps
    * are held for ({@link Retained}); an audience's root names the root it `succeeds`, and is
    * `succeeded` by the root whose first `Key` lands after it ({@link Succeeded}), and a root
-   * another's first `Key` outran is `reaped`. An audience's
+   * another's first `Key` outran is `reaped` (docs/spec/sync/keys.yaml, Gone). An audience's
    * `members` counts the `Root` and the `Add`s it admitted less the `Remove`s of members it held,
    * which a `Key` checks its staged wraps against ({@link Staged}). `generations` counts the
    * `Key`s the log holds, and a successor's `reappended` the length of the log it succeeds through

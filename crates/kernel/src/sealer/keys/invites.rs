@@ -648,6 +648,9 @@ impl Keys {
         let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
             return Moved::Waits;
         };
+        if log.length() < audience.ring.length().max(audience.ring.behind) {
+            return Moved::Waits;
+        }
         let Some(entering) = self.entering.get(token) else {
             return Moved::Waits;
         };
@@ -790,6 +793,15 @@ impl Keys {
             .audiences
             .entry(name.clone())
             .or_insert_with(Audience::new);
+        // docs/spec/sync/keys.yaml, Invited
+        if audience
+            .ring
+            .log
+            .as_ref()
+            .is_some_and(|log| log.invite_at(&invite).is_none())
+        {
+            audience.ring.behind = audience.ring.behind.max(audience.ring.length() + 1);
+        }
         if audience.found == Found::Asked {
             audience.found = Found::Rooted(root);
             self.roots.insert(root, name);

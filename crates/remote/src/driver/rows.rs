@@ -4339,7 +4339,7 @@ impl RowsLane {
                         (code, refusal, data),
                         session.results_ts,
                     );
-                    // docs/spec/sync/remote.yaml, Watched
+                    // docs/spec/sync/remote.yaml, Watched; docs/spec/sync/pages.yaml, Release
                     let nothing = Self::nothing();
                     held.prints = Arc::from([]);
                     held.answer(Some(&nothing));
@@ -4347,7 +4347,7 @@ impl RowsLane {
                     Some((
                         page_id,
                         Self::empty(session.results_ts),
-                        true,
+                        false,
                         Answered::Part(Some(nothing)),
                     ))
                 }

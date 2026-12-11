@@ -1281,6 +1281,7 @@ impl<'a, 'e> Session<'a, 'e> {
             RunWrite::Insert { .. } => self.env.store.named(&def.name).map_err(typed)?,
             _ => false,
         };
+        let audience = self.env.sealer.audience(&def.name);
         let meter = &mut self.state.meter;
         match write {
             RunWrite::Insert { id, .. } => {
@@ -1289,7 +1290,9 @@ impl<'a, 'e> Session<'a, 'e> {
                     .map_err(typed)?;
                 meter.merged(&def.name, id, written.written, &written.merged, false)
             }
-            RunWrite::Delete { id, .. } => meter.deleted(&def.name, id, def.merge_fields.len()),
+            RunWrite::Delete { id, .. } => {
+                meter.deleted(&def.name, id, def.merge_fields.len(), audience)
+            }
             RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => meter.rewritten(
                 &def.name,
                 id,

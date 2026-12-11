@@ -1067,17 +1067,20 @@ impl Meter {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Collected
+    /// docs/spec/fields/log.yaml, Collected; docs/spec/sync/keys.yaml, Gone
     pub(crate) fn deleted(
         &mut self,
         table: &str,
         id: &str,
         fields: usize,
+        audience: bool,
     ) -> Result<(), StorageError> {
-        if fields == 0 {
+        if fields == 0 && !audience {
             return Ok(());
         }
-        self.fence(table, id)?;
+        if fields > 0 {
+            self.fence(table, id)?;
+        }
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };

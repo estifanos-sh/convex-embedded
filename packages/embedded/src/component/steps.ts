@@ -3,11 +3,13 @@ import { v } from "convex/values";
 import { Reference } from "../lib/reference";
 import type { internal } from "./_generated/api";
 import { Pass } from "./pass";
+import { Reaper } from "./reaper";
 import { Reset } from "./reset";
 import { Collect } from "./sequenced/collect";
 import { Receipts } from "./sequenced/receipts";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
@@ -17,7 +19,7 @@ const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
 /** One step of the pass `marker` holds (`Pass`); {@link Folded}: none once a reset's clearing
  * began, and a step over the rows of a field a slice waits on wakes it, for that field's settle
- * folds nothing more. */
+ * folds nothing more; {@link Gone} */
 export const pass = internalMutation({
   get args() {
     return { marker: v.id("passes") };
@@ -28,7 +30,9 @@ export const pass = internalMutation({
   handler: async (ctx, { marker }) => {
     const reset = await Reset.waiting(ctx.db);
     if (!reset.folds) return null;
-    await new Pass(ctx).run(marker, async (work) => {
+    await new Pass(ctx).run(marker, async (taken) => {
+      const work = await new Reaper(ctx).pass(taken);
+      if (work.pass === "collect" && (work.gone ?? 0) < work.rows.length) return work;
       const left = await new Collect(ctx).step(work);
       const field = reset.waits?.field;
       if (

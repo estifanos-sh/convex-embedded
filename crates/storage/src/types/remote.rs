@@ -558,8 +558,8 @@ pub struct RemotePageWrite {
     /// membership and projection: a write carries the parts of every page of its query a
     /// turn answered, so a reader never joins one page's new part beside another's old one.
     pub results: Vec<ResultEntry>,
-    /// The page keeps the rows and files it holds: a refused answer, which changes only its
-    /// record and its part of the result, and carries no members, rows or files.
+    /// The page keeps the rows and files it holds: an answer the store refused, which changes
+    /// only its record and its part of the result, and carries no members, rows or files.
     pub kept: bool,
     /// The page's part of its query's result stands as it is: a `rows` answer that left it
     /// unchanged. Every row the part splices in is still a member, so the members this write

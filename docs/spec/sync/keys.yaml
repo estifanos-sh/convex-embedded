@@ -557,7 +557,11 @@ Invited:
     ordered waits on that event; a caller naming the
     token in that state reads the audience's entries, its `Key`s' recipients and its members'
     account logs through it, which no other non-member reads, so a joiner no member yet verifies
-    the log it files into. The joiner completes its own join: holding the
+    the log it files into. It decides the join only once it verifies that log through every entry
+    it holds and every length the deployment answered of it, an escrow naming an `Invite` its held
+    log lacks being such an answer: a device that left the audience holds its log through its own
+    `Remove`, read no further, and reads it again under the token, so a link to an audience its
+    account left opens as any other. The joiner completes its own join: holding the
     escrow, it opens the newest generation with the seed and appends, once, `Invited{member,
     recipient, invite, proof, inviter}` signed by its own device and anchored in its own account's
     log, `inviter` the length and tip of the inviter's account log as the joiner holds it, with,
@@ -1063,7 +1067,10 @@ Added:
     Room); and it owes a `Remove` of the user's account and a fresh generation, an ordered `Key`
     whose `prev` is the one it replaces, wrapped to every remaining account member's newest
     generation, so the removed member opens no value sealed after the deployment orders it: sealed
-    fields re-key when the deployment orders the `Remove` (Generation). Until then the remover, as
+    fields re-key when the deployment orders the `Remove` (Generation). A device deleting its own
+    user's row, its user leaving, owes the `Remove`s alone, since every verifier refuses an entry
+    signed after its signer's `Remove` (Anchored); a remaining member's device signs the fresh
+    generation, as it does for any `Remove` past the newest `Key` (Generation). Until then the remover, as
     every device that holds the delete, seals to the audience under the newest ordered generation,
     refusing nothing for the unordered removal. So a coalition of removed accounts derives no
     generation keyed past their removal, whatever older generations each holds, and a member the
@@ -1238,6 +1245,28 @@ Retained:
     filed only to members the log names. Sender records are kept for every generation, each opening the values sealed
     under its sender key.
   from: [Keyring, Appended, Staged, principles.Cost]
+
+Gone:
+  rule: >-
+    An audience's keyring lives as long as its audience row. Deleting the row through a replicated
+    function, a device's run or the deployment's, enters it in the component pass that run starts
+    for its dropped rows (fields/log.yaml, Collected), whether or not its table holds a
+    collaborative field, and the pass, before it deletes any other document of its rows, marks
+    every keyring whose root names the row reaped and starts each one's reap pass (Retained), one
+    index range a row and as many rows a step as its transaction has room for. The reap deletes
+    the keyring whole, its entries, members' seats, wraps, sender records, stagings and invites,
+    then its head, so no member's device and no deployment table holds a log, wrap or sender
+    record of an audience whose row no query can disclose (principles.Authorization); an append to
+    a reaped keyring is refused `EMBEDDED_INVALID_ARGUMENT`, as one to a root another root outran
+    is, and `find` answers none. Only the delete's commit starts it, so a delete the run's
+    transaction rolls back reaps nothing, and the sealed layouts are untouched: a keyring is
+    deleted whole, never rewritten (principles.NoCompat). A row deleted around the replicated
+    builders (a plain Convex function, a dashboard edit) has no event the component sees, as
+    Collected's has none, and its keyring stays until a replicated run deletes it; the
+    application keeps its audiences' deletes on the replicated builders, as it keeps its
+    memberships there (Added). This rule reaches the deployment's tables; what a device stored
+    stays as Held states.
+  from: [Retained, Rooted, fields/log.Collected, principles.Authorization, principles.Cost]
 
 Observed:
   rule: >-
