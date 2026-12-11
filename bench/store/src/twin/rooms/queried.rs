@@ -2338,6 +2338,7 @@ pub(super) fn run() -> bool {
         failed.extend(refused(&dir)?);
         failed.extend(view(&dir)?);
         failed.extend(held_rows(&dir)?);
+        failed.extend(landed_reopened(&dir)?);
         failed.extend(owned_rows(&dir)?);
         failed.extend(audience(&dir)?);
         failed.extend(costed(&dir)?);
@@ -3165,6 +3166,73 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
         (move_one, &move_rows),
         pages.writer,
     )?);
+    Ok(failed)
+}
+
+/// `held landed reopened` (docs/spec/sync/peers.yaml, Ranked; docs/spec/storage/durability.md,
+/// Cached): a co-member's held count write placed, the answer's marks deciding it, then the store
+/// closed with no driver turn and opened again: a driver resuming from it reads the record
+/// decided, so it leaves once the field's chunks land rather than waiting on its author's push.
+fn landed_reopened(dir: &Path) -> Ran<Vec<String>> {
+    let file = "landed.db";
+    let (store, x) = held_store(dir, file, &[])?;
+    let mut room = Room::new(&store, 3);
+    let mut failed = Vec::new();
+    let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
+    let mut tally = Authored::new("tally", 1)?;
+    let (counter, rows) = tally.write(&Value::Float64(2.0))?;
+    let record = held_push(&x, tally.name, counter);
+    room.carried(1, &record, &[(tally.writer, None, rows)]);
+    room.show(&again, &BTreeSet::new())?;
+    let author = room.author(1);
+    let turn = room
+        .ends
+        .first()
+        .and_then(|end| end.room(storage::room::Room::vector))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(held, _)| *held == author)
+        .map_or(0, |(_, past)| past.saturating_sub(1));
+    let mut marks = Marks::default();
+    marks.take(&scope(), author, turn);
+    if let Some(end) = room.ends.first_mut() {
+        end.land(&[(
+            NOTES,
+            &x,
+            &[(
+                "tally".to_owned(),
+                marks,
+                vec![("tally".to_owned(), None)],
+                None,
+            )],
+        )]);
+    }
+    room.show(&again, &BTreeSet::new())?;
+    drop(room);
+    drop(store);
+    let db = dir.join(file).to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let reopened =
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?;
+    reopened.migration().prepare(&held_schema()).map_err(held)?;
+    let name = storage::reference(NOTES, &x, "tally");
+    let (placed, decided) = reopened
+        .fields()
+        .held(&[], |holds| {
+            Ok(holds
+                .fields
+                .get(&name)
+                .map_or_default(|field| (field.placed().len(), field.decided().len())))
+        })
+        .map_err(held)?
+        .0;
+    let read = format!("{placed} placed, {decided} decided");
+    expect(
+        &mut failed,
+        "held landed reopened",
+        Some(read.as_str()),
+        Some("1 placed, 1 decided"),
+    );
     Ok(failed)
 }
 

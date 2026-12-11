@@ -42,7 +42,7 @@ use crate::held::fine::Fine;
 use crate::held::flush::Doc;
 use crate::held::paged::Paged;
 use crate::held::readers::Readers;
-use crate::held::record::{Dot, Emptied, Mutation, Pair, Phase, Place, Stage, Version};
+use crate::held::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Place, Stage, Version};
 
 use super::BOUND;
 use super::owners::{Owners, Retired};
@@ -1823,7 +1823,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) u8(emptied, retracted) opt(u32 author)
-    /// [u32(slot) opt(writer) where placed] opt(raw(principal 8) u32 u32 u64 u32 u32 u32) u64(sequence) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [u32(slot) opt(writer) bool(landed) where placed] opt(raw(principal 8) u32 u32 u64 u32 u32 u32) u64(sequence) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1836,6 +1836,7 @@ impl Draft {
         if self.author.is_some() {
             out.u32(self.slot);
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
+            out.bool(self.stage.answered());
         }
         out.option(self.room.as_ref(), &mut |out, (principal, rank)| {
             out.raw(principal);
@@ -1885,6 +1886,7 @@ impl Draft {
             Some(_) => Some((
                 reader.u32()?,
                 reader.option(&mut |reader| reader.array().map(Writer))?,
+                reader.bool()?,
             )),
             None => None,
         };
@@ -1915,13 +1917,17 @@ impl Draft {
         record.emptied = emptied;
         record.author = author;
         record.room = room;
-        if let Some((slot, writer)) = placed {
+        let landed = placed.is_some_and(|(.., landed)| landed);
+        if let Some((slot, writer, _)) = placed {
             record.slot = slot;
             record.writer = writer;
         }
         let row = reader.bool()?;
         record.stage = Stage::kept(retracted, row)
             .ok_or_else(|| reader.refusal_at(at, "a record's retraction"))?;
+        if landed {
+            record.stage.settle(Answer::Answered);
+        }
         if row {
             record.writer = reader.option(&mut |reader| reader.array().map(Writer))?;
             let version = |reader: &mut Reader<'_>| {

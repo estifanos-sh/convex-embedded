@@ -1630,6 +1630,7 @@ impl Txn<'_> {
             }
             for (writer, counter) in taken {
                 if let Some(dot) = held.room_dot(*writer, *counter) {
+                    held.landed_room(dot);
                     left.push(LeftHeld {
                         field: name.clone(),
                         dot,

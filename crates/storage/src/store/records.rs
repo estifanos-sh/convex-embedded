@@ -1472,6 +1472,9 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             record.encode()?
         }),
     ));
+    flush
+        .records
+        .push((crate::held::Dot::member(1, 2), Some(placed_sample()?)));
     keys.held_write(
         crate::keyspace::fields::Place {
             identity: IDENTITY,
@@ -1481,6 +1484,16 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         },
         &flush,
     )
+}
+
+/// docs/spec/sync/peers.yaml, Ranked
+fn placed_sample() -> Result<Vec<u8>, StorageError> {
+    let mut record = crate::held::Draft::new(2, crate::held::Mutation::default(), 0, 0, Vec::new());
+    record.author = Some(1);
+    record.slot = 1;
+    record.writer = Some(sequence::Writer([1; sequence::WRITER]));
+    record.stage.settle(crate::held::Answer::Answered);
+    record.encode()
 }
 
 /// The store's samples, as `node tools/generate.ts` writes them to `keyspace/records.txt`.

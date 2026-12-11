@@ -1162,6 +1162,27 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked
+    #[must_use]
+    pub fn decided(&self) -> Vec<Dot> {
+        match self {
+            Self::Text(_) => Vec::new(),
+            Self::Kinds(containers) => containers
+                .foreign
+                .iter()
+                .filter(|(_, record)| record.stage.answered())
+                .map(|(dot, _)| *dot)
+                .collect(),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub fn landed_room(&mut self, dot: Dot) {
+        if let Self::Kinds(containers) = self {
+            containers.landed_room(dot);
+        }
+    }
+
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {

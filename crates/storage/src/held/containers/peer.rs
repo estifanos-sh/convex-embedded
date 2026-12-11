@@ -201,6 +201,16 @@ impl Containers {
         self.foreign.contains_key(&dot).then_some(dot)
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub(crate) fn landed_room(&mut self, dot: Dot) {
+        if let Some(record) = self.foreign.get_mut(&dot)
+            && !record.stage.answered()
+        {
+            record.stage.settle(crate::held::record::Answer::Answered);
+            self.unsaved_records.push(dot);
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked, Released: the room decided `writer`'s record `counter`,
     /// by a landing's marks, a verdict, a removal or a cut: it leaves pending as a released one
     /// does ([`Self::forget`]). Answers whether the field held it.

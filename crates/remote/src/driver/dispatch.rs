@@ -1009,7 +1009,9 @@ impl PushLane {
         if self.held.as_ref().is_none_or(|held| held.writer != writer) {
             self.held = Some(Self::resumed(session, writer)?);
             self.gone.clear();
-            self.placed.extend(Self::placed_held(session)?);
+            let (placed, left) = Self::placed_held(session)?;
+            self.placed.extend(placed);
+            self.left.extend(left);
         }
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
@@ -1050,25 +1052,31 @@ impl PushLane {
 
     /// The records placed in the store's held fields as it opened: each waits on its author's
     /// push again.
-    fn placed_held(session: &Session) -> RemoteResult<Vec<storage::PlacedHeld>> {
+    fn placed_held(
+        session: &Session,
+    ) -> RemoteResult<(Vec<storage::PlacedHeld>, Vec<storage::LeftHeld>)> {
         session.store.read(|store| {
             Ok(store
                 .fields()
                 .held(&[], |holds| {
-                    Ok(holds
-                        .fields
-                        .iter()
-                        .flat_map(|(name, field)| {
-                            field
-                                .placed()
-                                .into_iter()
-                                .map(|(dot, writer)| storage::PlacedHeld {
-                                    field: name.clone(),
-                                    dot,
-                                    writer,
-                                })
-                        })
-                        .collect::<Vec<_>>())
+                    let (mut placed, mut left) = (Vec::new(), Vec::new());
+                    for (name, field) in &holds.fields {
+                        for (dot, writer) in field.placed() {
+                            placed.push(storage::PlacedHeld {
+                                field: name.clone(),
+                                dot,
+                                writer,
+                            });
+                        }
+                        for dot in field.decided() {
+                            left.push(storage::LeftHeld {
+                                field: name.clone(),
+                                dot,
+                                landed: true,
+                            });
+                        }
+                    }
+                    Ok((placed, left))
                 })?
                 .0)
         })
