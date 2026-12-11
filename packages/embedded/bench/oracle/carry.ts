@@ -69,7 +69,7 @@ const ITEMS: Value = [
 ];
 const NONE = { fields: 0, rows: 0 };
 /** What a record's handler left of a held field, as its run hands it to `fields.push`. */
-type Left = HeadsArgs["records"][number]["held"][number]["left"];
+type Left = HeadsArgs["records"][number]["held"][number][number]["left"];
 const UNWRITTEN: Left = { kind: "unwritten" };
 /** A held field's kind and the items without ids its rows hold, which `render(S)` stamps. */
 export interface Shape {
@@ -716,7 +716,7 @@ export class Carry {
             hold: none,
           };
         const { answer } = carried;
-        const landed = answer.landed;
+        const landed = Paged.decode(answer.landed);
         answered = landed.flatMap(({ field, chunks }) =>
           chunks.kind === "unstarted"
             ? [
@@ -734,7 +734,7 @@ export class Carry {
               chunks.kind !== "unstarted" || chunks.row.digest !== digest(this.shape.items),
           ).length;
         if (stand === "kept")
-          read = answer.entered.filter(
+          read = Paged.decode(answer.entered).filter(
             ({ value }) => value !== undefined && !Values.equal(value, NAMED),
           ).length;
         const log = deployment.spent.get(Deployment.PUSH) ?? none;
@@ -1083,7 +1083,8 @@ export class Carry {
         named: [],
         numbers: [],
         unmetered: { databaseQueries: 0, documentsRead: 0, bytesRead: 0 },
-        heads: held.map(({ table, rowId, name }) => ({ table, rowId, name, digest: "d" })),
+        held: { writer: WRITER, forget: [], whole: false },
+        born: held.map(({ table, rowId }) => ({ table, rowId })),
       },
     };
     const crossed = Crossed.encode(mutationTransportValidator(), transport);
@@ -1279,8 +1280,9 @@ export class Carry {
           );
           if (entry === held[0])
             left =
-              answer.entered.find(({ rowId, name }) => rowId === first && name === "f0")?.value ??
-              before;
+              Paged.decode(answer.entered).find(
+                ({ rowId, name }) => rowId === first && name === "f0",
+              )?.value ?? before;
           at = 1;
         }
         return seen !== undefined && Values.equal(seen, left ?? null);
@@ -1305,7 +1307,7 @@ export class Carry {
       );
       restore();
       const { args } = await this.#carried(ctx, deployment, [[first]]);
-      return args.places.every(({ rowId }) => rowId === first.rowId);
+      return Paged.decode(args.places).every(({ rowId }) => rowId === first.rowId);
     });
   }
 
@@ -1326,7 +1328,10 @@ export class Carry {
       for (const rowId of rowIds) {
         const after = await ctx.db.get(TABLE, rowId);
         for (const name of this.#names) {
-          if (args.places.some((place) => place.rowId === rowId && place.name === name)) continue;
+          if (
+            Paged.decode(args.places).some((place) => place.rowId === rowId && place.name === name)
+          )
+            continue;
           const value = Registry.value(after?.[name] ?? null);
           if (!Values.equal(value, Registry.value(before.get(rowId)?.[name] ?? null)))
             unread.push({ rowId, name, value });

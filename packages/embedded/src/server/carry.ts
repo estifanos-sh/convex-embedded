@@ -13,13 +13,19 @@ import type { Bases } from "./bases";
 import type { Installation } from "./installation";
 import { Unpushed } from "../component/chunked/unpushed";
 import { Folds } from "./folds";
+import { Paged } from "./paged";
 import { entryOf, Settles, valueOf } from "./settles";
 import type { Born, Hold, Snapshot, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
-type Place = HeadsArgs["places"][number];
-type Pushed = HeadsArgs["records"][number];
+type Place = HeadsArgs["places"][number][number];
+type Sent = HeadsArgs["records"][number];
+/** A record's held entries as its run leaves them, before `fields.push` takes them paged. */
+type Pushed = Omit<Sent, "wrote" | "held"> & {
+  readonly wrote: readonly { table: string; rowId: string }[];
+  readonly held: readonly Sent["held"][number][number][];
+};
 
 /**
  * {@link Snapshot}, {@link Hold}: a run's held fields as it carries them to its one `fields.push`:
@@ -35,7 +41,7 @@ export class Carry {
   /** Rows a record of the run deleted, which hold no fold. */
   readonly #gone = new Set<string>();
   readonly #spelled = new Map<string, string>();
-  readonly #records: Pushed[] = [];
+  readonly #records: Sent[] = [];
   /** What each record of the run left of a held field, by `table\u0000rowId\u0000name`, which a
    * later record of the run reads as Convex's run reads its own write. */
   readonly #left = new Map<string, { table: string; rowId: string; name: string; value: Value }>();
@@ -118,7 +124,11 @@ export class Carry {
       if (HeldKind.decode(kind) === undefined || this.#places.has(field)) continue;
       this.#places.set(field, { field, table, rowId, name, kind });
     }
-    this.#records.push(pushed);
+    this.#records.push({
+      ...pushed,
+      wrote: Paged.encode(pushed.wrote),
+      held: Paged.encode(pushed.held),
+    });
   }
 
   /** What `fields.push` takes of the run, its records then taken. */
@@ -130,9 +140,9 @@ export class Carry {
       forget: this.#forget.splice(0),
       whole: this.call.whole,
       ...(this.identity === undefined ? {} : { identity: this.identity }),
-      places: places.map((place) => ({ ...place, row: this.#row(place, framed) })),
-      born: [...this.#born.values()],
-      spelled: [...this.#spelled].map(([id, lineage]) => ({ id, lineage })),
+      places: Paged.encode(places.map((place) => ({ ...place, row: this.#row(place, framed) }))),
+      born: Paged.encode([...this.#born.values()]),
+      spelled: Paged.encode([...this.#spelled].map(([id, lineage]) => ({ id, lineage }))),
       after,
       records: this.#records.splice(0),
     };
@@ -142,9 +152,10 @@ export class Carry {
 
   /** {@link Versioned}: each fold the push answered written into its row, its value where shown,
    * every other held field the run left back as its row held it before the run, and each settle
-   * it leaves woken: the row is read in the transaction that patches it, so another writer's entry
-   * on it orders the push. */
-  async enter({ entered, woken }: Pick<HeadsAnswer, "entered" | "woken">): Promise<void> {
+   * it leaves woken: a row read before the run holds the version entries it read, for no handler
+   * writes them and the patch reads the row in its transaction, so only a row the call inserted is
+   * read again. */
+  async enter(answer: Pick<HeadsAnswer, "entered" | "woken">): Promise<void> {
     const patches = new Map<
       string,
       {
@@ -154,7 +165,9 @@ export class Carry {
         versions: Record<string, Value>;
       }
     >();
-    for (const { table, rowId, name, value, version, present, kind } of entered) {
+    for (const { table, rowId, name, value, version, present, kind } of Paged.decode(
+      answer.entered,
+    )) {
       const key = Carry.#key({ table, rowId });
       const held = patches.get(key) ?? { table, rowId, patch: {}, versions: {} };
       patches.set(key, held);
@@ -175,7 +188,13 @@ export class Carry {
     for (const [key, { table, rowId, patch, versions }] of patches) {
       if (this.#gone.has(key)) continue;
       const id = this.ctx.db.normalizeId(table, rowId);
-      const row = id === null ? null : await this.ctx.db.get(table, id);
+      const read = this.#rows.get(key);
+      const row =
+        id === null
+          ? null
+          : read === undefined || read === null
+            ? await this.ctx.db.get(table, id)
+            : read;
       if (id === null || row === null) continue;
       const embedded =
         Object.keys(versions).length === 0
@@ -186,7 +205,7 @@ export class Carry {
         ...(embedded === undefined ? {} : { embedded }),
       });
     }
-    await new Settles(this.ctx.scheduler).rows(woken);
+    await new Settles(this.ctx.scheduler).rows(Paged.decode(answer.woken));
   }
 
   #row(

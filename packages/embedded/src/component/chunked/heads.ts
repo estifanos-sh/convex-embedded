@@ -9,6 +9,7 @@ import { Unpushed } from "./unpushed";
 import { versionValidator } from "./version";
 import { heldFieldValidator, landedValidator, type Wrote } from "../../server/batch";
 import { hostedError } from "../../lib/error";
+import { Paged, pagedValidator } from "../../server/paged";
 import type { Kind } from "../../sequence/schema";
 import type { Prepared as Carried, Hold, Woken } from "../../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
@@ -42,7 +43,7 @@ export const headsValidator = () =>
     forget: v.array(v.string()),
     whole: v.boolean(),
     identity: v.optional(v.string()),
-    places: v.array(
+    places: pagedValidator(
       v.object({
         field: v.string(),
         table: v.string(),
@@ -68,15 +69,15 @@ export const headsValidator = () =>
         }),
       }),
     ),
-    born: v.array(rowValidator()),
-    spelled: v.array(v.object({ id: v.string(), lineage: v.string() })),
+    born: pagedValidator(rowValidator()),
+    spelled: pagedValidator(v.object({ id: v.string(), lineage: v.string() })),
     after: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
     records: v.array(
       v.object({
         counter: v.number(),
         argued: v.optional(v.literal(true)),
-        wrote: v.array(rowValidator()),
-        held: v.array(
+        wrote: pagedValidator(rowValidator()),
+        held: pagedValidator(
           v.object({
             ...heldFieldValidator().fields,
             declared: v.optional(v.string()),
@@ -93,10 +94,12 @@ export type HeadsArgs = Infer<ReturnType<typeof headsValidator>>;
  * row ({@link Versioned}). */
 export const headsAnswerValidator = () =>
   v.object({
-    records: v.array(v.object({ counter: v.number(), held: v.array(heldAnswerValidator()) })),
-    landed: v.array(landedValidator()),
-    woken: v.array(rowValidator()),
-    entered: v.array(
+    records: v.array(
+      v.object({ counter: v.number(), held: pagedValidator(heldAnswerValidator()) }),
+    ),
+    landed: pagedValidator(landedValidator()),
+    woken: pagedValidator(rowValidator()),
+    entered: pagedValidator(
       v.object({
         table: v.string(),
         rowId: v.string(),
@@ -110,8 +113,7 @@ export const headsAnswerValidator = () =>
   });
 export type HeadsAnswer = Infer<ReturnType<typeof headsAnswerValidator>>;
 
-type Record = HeadsArgs["records"][number];
-type Entry = Record["held"][number];
+type Entry = HeadsArgs["records"][number]["held"][number][number];
 
 /** {@link Carried}, {@link Hold}: a push's held fields in its one crossing, each record prepared on
  * `S` read stale, its declared arguments held to `render(S + ops)`, judged by what its handler
@@ -124,20 +126,27 @@ export class Heads {
 
   async run(): Promise<HeadsAnswer> {
     const { args } = this;
+    const places = Paged.decode(args.places);
     const kinds = new Map<string, Kind>();
-    for (const { table, name, kind } of args.places)
+    for (const { table, name, kind } of places)
       kinds.set(`${table}\u0000${name}`, ensureKind(kind));
-    const spelled = new Map(args.spelled.map(({ id, lineage }) => [id, lineage]));
+    const spelled = new Map(Paged.decode(args.spelled).map(({ id, lineage }) => [id, lineage]));
     const hosted = (id: string): string | undefined => spelled.get(id);
+    const carried = args.records.map(({ counter, argued, wrote, held }) => ({
+      counter,
+      ...(argued === undefined ? {} : { argued }),
+      wrote: Paged.decode(wrote),
+      held: Paged.decode(held),
+    }));
     const push = new Push(
-      new Stale(this.ctx, new Map(args.places.map(({ field, row }) => [field, row])), kinds),
+      new Stale(this.ctx, new Map(places.map(({ field, row }) => [field, row])), kinds),
       { writer: args.writer, forget: args.forget, members: [], whole: args.whole },
-      args.places.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
-      args.records.map(({ held }) => held),
-      new Set(args.born.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
+      places.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
+      carried.map(({ held }) => held),
+      new Set(Paged.decode(args.born).map(({ table, rowId }) => `${table}\u0000${rowId}`)),
     );
     const records: HeadsAnswer["records"] = [];
-    for (const record of args.records) {
+    for (const record of carried) {
       const prepared = await push.prepare(record, hosted);
       if (prepared.kind === "refused") {
         const { error, held } = push.reject(record);
@@ -177,21 +186,28 @@ export class Heads {
       );
       records.push({
         counter: record.counter,
-        held: await push.judge(
-          record,
-          (place) => {
-            const found = entries.get(`${place.table}\u0000${place.rowId}\u0000${place.name}`);
-            const head = found === undefined ? undefined : prepared.held[found.at];
-            return found === undefined || head === undefined
-              ? undefined
-              : Heads.#wrote(found.entry, head);
-          },
-          hosted,
+        held: Paged.encode(
+          await push.judge(
+            record,
+            (place) => {
+              const found = entries.get(`${place.table}\u0000${place.rowId}\u0000${place.name}`);
+              const head = found === undefined ? undefined : prepared.held[found.at];
+              return found === undefined || head === undefined
+                ? undefined
+                : Heads.#wrote(found.entry, head);
+            },
+            hosted,
+          ),
         ),
       });
     }
     const { landed, woken, entered } = await push.log(args.identity, args.after);
-    return { records, landed, woken, entered: [...entered] };
+    return {
+      records,
+      landed: Paged.encode(landed),
+      woken: Paged.encode(woken),
+      entered: Paged.encode([...entered]),
+    };
   }
 
   /** {@link Carried}: what the handler left of a field, judged by `render(S + ops)`'s digest, its

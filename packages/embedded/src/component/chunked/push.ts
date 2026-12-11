@@ -671,12 +671,14 @@ export class Push {
       if (holding.pending.length === 0) Push.#base(holding);
       const before = holding.pending.at(-1);
       const read = await Push.#render(holding);
+      const named = new Unminted(kind, holding.checked.value).written(read);
       if (
         holding.started &&
         holding.logged.length === 0 &&
         holding.pending.length === 0 &&
         !this.#born(holding.place) &&
-        Push.#digest(holding, read) !== holding.row
+        Push.#digest(holding, read) !== holding.row &&
+        (named === undefined || digest(named) !== holding.row)
       )
         throw Unpushed.encode({ kind: "held" });
       touched.push(holding);

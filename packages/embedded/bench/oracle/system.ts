@@ -51,6 +51,7 @@ import type { Kind as Shape } from "../../src/sequence/schema";
 import type { HeldField } from "../../src/server/batch";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import type { HeadsArgs } from "../../src/component/chunked/heads";
+import { Paged } from "../../src/server/paged";
 import { Push } from "../../src/component/chunked/push";
 import { Unpushed } from "../../src/component/chunked/unpushed";
 import { Carry } from "../../src/server/carry";
@@ -75,7 +76,7 @@ const PLACE = { table: "notes", rowId: "notes:1", name: "body" };
 /** The field as a device names it (`Lineage.ref`), which a push derives for a row it writes. */
 const FIELD = Lineage.ref(PLACE.table, PLACE.rowId, PLACE.name);
 /** What a record's handler left of the field, as its run hands it to `fields.push`. */
-type Left = HeadsArgs["records"][number]["held"][number]["left"];
+type Left = HeadsArgs["records"][number]["held"][number][number]["left"];
 const STARTER = `03${"5e".repeat(16)}`;
 const EPOCH = 1_700_000_000_000;
 const SHAPES: Record<Kind, Shape> = {
@@ -749,10 +750,21 @@ export class System {
     );
   }
 
+  /** The records `device`'s view shows at `version`: its pending ones, and each its handler will
+   * refuse, unsent like any other until a call answers it. */
+  #shown(device: Device, version: number): Kept[] {
+    const standing = new Set(this.#pending(device, version));
+    return device.records.filter(
+      (record) =>
+        standing.has(record) ||
+        (record.refused && record.logged === undefined && record.code === undefined),
+    );
+  }
+
   /** The model's view for `device`: the model at its version, with its records there unlanded. */
   #view(device: Device): Model {
     const model = (this.#models[device.at] ?? this.#model).copy();
-    for (const record of this.#pending(device, device.at))
+    for (const record of this.#shown(device, device.at))
       if (record.logged === undefined || record.logged > device.at)
         for (const intent of record.effect) model.apply(intent);
     return model;
@@ -820,7 +832,7 @@ export class System {
     if (device === undefined) return;
     const tie = writerTie(device.writer);
     const value = this.#rows[device.at]?.value ?? null;
-    const pending = this.#pending(device, device.at);
+    const pending = this.#shown(device, device.at);
     const model = this.#view(device);
     const { record, shown } = await this.#store.read(device.at, async (ctx) => {
       const unstarted =
@@ -906,15 +918,17 @@ export class System {
     let whole = false;
     let outcomes: readonly Outcome[] = [];
     let view = checked;
-    const crossed = this.#deployment.crossed.length;
+    /** The crossings of the attempt that commits: an attempt OCC retries is Convex's to run again. */
+    let crossed = this.#deployment.crossed.length;
     this.#store.op = "push";
     for (;;)
       try {
-        this.#taken();
-        ({ outcomes, view } = await this.#store.write(
-          async (ctx) => await this.#call(ctx, device, sending, stale, whole, seed),
-          now,
-        ));
+        ({ outcomes, view } = await this.#store.write(async (ctx) => {
+          // An attempt OCC retries stored nothing: its row is the next attempt's to store.
+          this.#taken();
+          crossed = this.#deployment.crossed.length;
+          return await this.#call(ctx, device, sending, stale, whole, seed);
+        }, now));
         break;
       } catch (error) {
         if (Push.rekeyed(error)) {
@@ -1072,7 +1086,11 @@ export class System {
       }
       const trial = model.copy();
       try {
-        outcomes.push(...(await this.#pass(ctx, device, run, trial, checked, whole, seed, argued)));
+        const passed = await this.#pass(ctx, device, run, trial, checked, whole, seed, argued);
+        outcomes.push(...passed);
+        // As `server/call.ts` answers the record whose handler threw after its call's one run.
+        const thrown = sending[from + passed.length];
+        if (thrown?.refused === true) outcomes.push({ record: thrown, code: "EMBEDDED_REJECTED" });
         return { outcomes, view: ctx.version };
       } catch (error) {
         const unpush = Unpushed.decode(error);
@@ -1203,7 +1221,9 @@ export class System {
       );
       await carry.enter(answer);
       return ran.map(({ record, effect, moved }): Outcome => {
-        const verdict = answer.records.find(({ counter }) => counter === record.counter)?.held[0];
+        const verdict = Paged.decode(
+          answer.records.find(({ counter }) => counter === record.counter)?.held ?? [],
+        )[0];
         if (verdict?.verdict === "refused")
           return { record, code: verdict.code ?? "EMBEDDED_REJECTED" };
         const correction =
@@ -1221,6 +1241,7 @@ export class System {
       });
     } catch (error) {
       restore();
+      this.#taken();
       throw error;
     }
   }
@@ -1462,13 +1483,7 @@ export class System {
     const device = this.#devices[d];
     if (device === undefined) return null;
     const value = this.#rows[version]?.value ?? null;
-    const standing = new Set(this.#pending(device, version));
-    // A record its handler will refuse is unsent like any other: its device keys it again too.
-    const pending = device.records.filter(
-      (record) =>
-        standing.has(record) ||
-        (record.refused && record.logged === undefined && record.code === undefined),
-    );
+    const pending = this.#shown(device, version);
     const tie = writerTie(device.writer);
     return await this.#store.read(version, async (ctx) => {
       const unstarted =

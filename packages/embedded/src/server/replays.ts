@@ -741,12 +741,15 @@ export class Replays {
     heads: HeadsAnswer | undefined,
   ): Replayed {
     if (heads === undefined) return replayed;
-    const judged = heads.records.find((record) => record.counter === counter)?.held ?? [];
+    const judged = Paged.decode(
+      heads.records.find((record) => record.counter === counter)?.held ?? [],
+    );
+    const landed = Paged.decode(heads.landed);
     return {
       ...replayed,
       ...(judged.length === 0 ? {} : { verdicts: judged }),
       folded: true,
-      ...(heads.landed.length === 0 ? {} : { landed: heads.landed }),
+      ...(landed.length === 0 ? {} : { landed }),
     };
   }
 
@@ -789,7 +792,7 @@ export class Replays {
     emptied: true | undefined,
     declared: string | undefined,
     unspelling: () => Unspelled,
-  ): Promise<HeadsArgs["records"][number]["held"][number]["left"]> {
+  ): Promise<HeadsArgs["records"][number]["held"][number][number]["left"]> {
     const { table, rowId, name } = place;
     const held = (await capture.ledger.left(table, rowId, name))?.value;
     const left = held === null && emptied !== true ? this.#empty(table, name) : held;
