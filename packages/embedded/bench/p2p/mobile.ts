@@ -297,16 +297,30 @@ export class AndroidHost implements Host {
 
   /**
    * How far the guest's clock runs ahead of this machine's, in ms: the median of several reads of
-   * it, each set against the midpoint of the host times around its `adb shell` round trip.
+   * it, each set against the midpoint of the host times around its round trip. The reads go to one
+   * shell held open for them: a fresh `adb shell` spends its client's start and the session's setup
+   * before the guest reads its clock and little after, which moves every read past the midpoint.
    */
   private static async skew(serial: string): Promise<number> {
-    const samples: number[] = [];
-    for (let i = 0; i < 7; i++) {
-      const before = Date.now();
-      const guest = Number(await exec(ADB, ["-s", serial, "shell", "date", "+%s%N"])) / 1e6;
-      samples.push(guest - (before + Date.now()) / 2);
+    const shell = spawn(ADB, ["-s", serial, "shell"], { stdio: ["pipe", "pipe", "ignore"] });
+    const lines = createInterface({ input: shell.stdout ?? process.stdin });
+    const next = () => new Promise<string>((resolve) => lines.once("line", resolve));
+    try {
+      const samples: number[] = [];
+      for (let i = 0; i < 8; i++) {
+        const before = Date.now();
+        const read = next();
+        shell.stdin?.write("date +%s%N\n");
+        const guest = Number((await read).trim()) / 1e6;
+        // The first read also waits on the session's setup.
+        if (i > 0) samples.push(guest - (before + Date.now()) / 2);
+      }
+      return samples.sort((x, y) => x - y)[3] ?? 0;
+    } finally {
+      lines.close();
+      shell.stdin?.end();
+      shell.kill();
     }
-    return samples.sort((x, y) => x - y)[3] ?? 0;
   }
 
   /** The newest build-tools the SDK holds, whose `aapt2` reads an APK's package. */
