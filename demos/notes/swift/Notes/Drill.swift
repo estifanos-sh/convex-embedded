@@ -12,7 +12,7 @@ import SwiftUI
 /// of that title; `-drill space:<name>` shows that space's pages; `-drill screen:<screen>` then
 /// shows `home`, `new`, `share`, `devices`, `history`, `comments`, `trash`, `settings`, `add`,
 /// `approve:<request>`, `search:<words>` or `slash`; `-drill made:<kind>|<name>` makes a space of that kind and name, and
-/// `-drill page:<space>|<title>|<text>` a page in it with one block, typed whole; `-drill measure` types into the
+/// `-drill page:<space>|<title>|<text>` a page in it with one block, typed whole, and holds the page's reads for the app's life; `-drill measure` types into the
 /// first page's title and body and logs the latencies `Perf` saw; `-drill write:<title>|<text>` makes a
 /// page of that title in the first shared space and types its text into a block a keystroke at a
 /// time, `-drill type:<title>|<text>` types on at the end of that page's last block through the editor,
@@ -33,10 +33,10 @@ import SwiftUI
 /// `theirs` grows, and ends once it has seen `n` (`packages/embedded/bench/p2p.ts` reads both).
 /// Several steps are joined by `,`.
 @MainActor
-enum Drill {
-  private static let log = Logger(subsystem: "dev.convex.embedded.notes", category: "drill")
+final class Drill {
+  private let log = Logger(subsystem: "dev.convex.embedded.notes", category: "drill")
 
-  static func run(_ app: AppModel) async {
+  func run(_ app: AppModel) async {
     let arguments = ProcessInfo.processInfo.arguments
     if let at = arguments.firstIndex(of: "-name"), at + 1 < arguments.count, app.workspace == nil {
       await app.signIn(arguments[at + 1])
@@ -49,7 +49,7 @@ enum Drill {
     }
   }
 
-  private static func run(_ step: String, _ app: AppModel, _ workspace: Workspace) async {
+  private func run(_ step: String, _ app: AppModel, _ workspace: Workspace) async {
     if step == "seed" {
       await seed(workspace)
     } else if step == "measure" {
@@ -111,7 +111,7 @@ enum Drill {
   }
 
   /// The page titled `title` in any space, once its space's pages have loaded.
-  private static func find(_ title: String, _ workspace: Workspace) async -> (SpaceModel, String)? {
+  private func find(_ title: String, _ workspace: Workspace) async -> (SpaceModel, String)? {
     await loaded(workspace)
     for space in workspace.ordered {
       await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
@@ -121,14 +121,14 @@ enum Drill {
     return nil
   }
 
-  private static func open(_ title: String, _ workspace: Workspace) async {
+  private func open(_ title: String, _ workspace: Workspace) async {
     guard let (space, id) = await find(title, workspace) else { return }
     let page = workspace.page(id, in: space)
     still { workspace.show(.page(id)) }
     await until { page.loaded || page.unavailable != nil }
   }
 
-  private static func screen(_ name: String, _ workspace: Workspace) async {
+  private func screen(_ name: String, _ workspace: Workspace) async {
     let shown: PageModel? = {
       guard case .page(let id)? = workspace.detail else { return nil }
       return workspace.page(id)
@@ -156,7 +156,7 @@ enum Drill {
   /// The device's part of the screenshot workspace, after `convex run seed:run` wrote the shared
   /// spaces (`demos/notes/convex/samples.ts`): a private "Journal" whose title, page and block this
   /// device seals, which the deployment cannot, and this device's favorites.
-  private static func seed(_ workspace: Workspace) async {
+  private func seed(_ workspace: Workspace) async {
     await loaded(workspace)
     guard workspace.spaces.failed == nil, !workspace.ordered.contains(where: { $0.kind == .private }) else { return }
     let client = workspace.client
@@ -188,7 +188,7 @@ enum Drill {
   }
 
   /// Types into the first shared page's title and body, a keystroke at a time, and logs the spans.
-  private static func measure(_ app: AppModel, _ workspace: Workspace) async {
+  private func measure(_ app: AppModel, _ workspace: Workspace) async {
     await loaded(workspace)
     guard let space = workspace.ordered.first(where: { $0.kind == .shared }) else { return }
     await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
@@ -209,7 +209,7 @@ enum Drill {
     app.perf.report()
   }
 
-  private static func write(_ spec: String, _ workspace: Workspace) async {
+  private func write(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2 else { return }
     await loaded(workspace)
@@ -236,7 +236,7 @@ enum Drill {
     await open(parts[0], workspace)
   }
 
-  private static func type(_ spec: String, _ workspace: Workspace) async {
+  private func type(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
@@ -252,7 +252,7 @@ enum Drill {
   /// Types `text` at the end of the page's last block as fast as keys arrive: each key on its own
   /// turn of the main queue, so the answers of the writes before it can land between keys, and
   /// nothing waits for a write.
-  private static func burst(_ spec: String, _ workspace: Workspace) async {
+  private func burst(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
@@ -268,7 +268,7 @@ enum Drill {
 
   /// Presses Enter at the end of the title of the page titled `title` and types `text` after it, a
   /// key a turn of the main queue, through the field that holds both lines.
-  private static func enter(_ spec: String, _ workspace: Workspace) async {
+  private func enter(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
@@ -288,7 +288,7 @@ enum Drill {
 
   /// Types `text` into the lead field of the page titled `title` at a UTF-16 offset, `⏎` an Enter and
   /// `⌫` a backspace.
-  private static func lead(_ spec: String, _ workspace: Workspace) async {
+  private func lead(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 2).map(String.init)
     guard parts.count == 3, let at = Int(parts[1]), let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
@@ -300,7 +300,7 @@ enum Drill {
   }
 
   /// Makes a space of `kind` named `name`, unless one of that name is held.
-  private static func made(_ spec: String, _ workspace: Workspace) async {
+  private func made(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2, let kind = SpaceKind(rawValue: parts[0]) else { return }
     await loaded(workspace)
@@ -310,15 +310,18 @@ enum Drill {
   }
 
   /// Makes a page titled `title` in the space named `space`, its one block holding `text`.
-  private static func page(_ spec: String, _ workspace: Workspace) async {
+  private func page(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 2).map(String.init)
     guard parts.count == 3 else { return }
     await loaded(workspace)
     await until { workspace.ordered.contains { $0.name == parts[0] } }
     guard let space = workspace.ordered.first(where: { $0.name == parts[0] }) else { return }
     await until { space.pages.status == .exhausted || space.pages.failed != nil }
-    guard !space.pages.results.contains(where: { $0.name == parts[1] }) else { return }
     let client = workspace.client
+    if let made = space.pages.results.first(where: { $0.name == parts[1] }) {
+      hold(client, made.id)
+      return
+    }
     let sealed = space.kind == .private
     do {
       var args: [String: ConvexEncodable?] = ["space": space.id, "parent": nil, "after": nil, "title": sealed ? "" : parts[1]]
@@ -334,13 +337,31 @@ enum Drill {
         ])
       }
       let _: String = try await client.mutation("blocks:insert", with: block)
+      hold(client, page)
     } catch {
       log.error("page failed: \(describe(error), privacy: .public)")
     }
   }
 
+  /// The reads the drill holds for the app's life, by query and arguments.
+  private var held: [String: AnyCancellable] = [:]
+
+  /// Holds page `id`'s reads as its open editor does (`PageModel`, `Body`), for the app's life, so
+  /// the store keeps what they return (docs/spec/sync/pages.yaml, Release).
+  private func hold(_ client: ConvexClient, _ id: String) {
+    let reads: [(String, [String: ConvexEncodable?])] = [
+      ("pages:get", ["id": id]),
+      ("pages:outline", ["id": id]),
+      ("pages:blocks", ["id": id, "paginationOpts": ["numItems": 64.0, "cursor": nil] as [String: ConvexEncodable?]]),
+    ]
+    for (name, args) in reads where held["\(name) \(id)"] == nil {
+      held["\(name) \(id)"] = client.subscribe(to: name, with: args, yielding: JSON.self)
+        .replaceError(with: .null).sink { _ in }
+    }
+  }
+
   /// Makes a page titled `title` in the first shared space, with no blocks.
-  private static func blank(_ title: String, _ workspace: Workspace) async {
+  private func blank(_ title: String, _ workspace: Workspace) async {
     await loaded(workspace)
     guard let space = workspace.ordered.first(where: { $0.kind == .shared }) else { return }
     do {
@@ -352,13 +373,13 @@ enum Drill {
   }
 
   /// Returns once the main queue has run what was queued on it before.
-  private static func turn() async {
+  private func turn() async {
     await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
       DispatchQueue.main.async { resume.resume() }
     }
   }
 
-  private static func dump(_ workspace: Workspace) async {
+  private func dump(_ workspace: Workspace) async {
     await loaded(workspace)
     let client = workspace.client
     let all = JSON.object(["numItems": .number(200), "cursor": .null])
@@ -369,8 +390,22 @@ enum Drill {
       var shown: [String] = []
       for page in pages {
         guard case .string(let id)? = page["_id"] else { continue }
-        let outline = await answer(client, "pages:outline", ["id": id])
-        let rows = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])
+        let read = [
+          await first(client, "pages:outline", ["id": id]),
+          await first(client, "pages:blocks", ["id": id, "paginationOpts": all]),
+        ]
+        if let refused = read.compactMap({ result -> Error? in
+          if case .failure(let error)? = result { return error } else { return nil }
+        }).first {
+          shown.append("\(page["title"]?.shown ?? "") => <refused \(describe(refused))>")
+          continue
+        }
+        let outline = try? read[0]?.get()
+        let rows = try? read[1]?.get()
+        guard case .array(let orders)? = outline, orders.contains(where: { $0["parent"] == nil }) else {
+          shown.append("\(page["title"]?.shown ?? "") => <no outline>")
+          continue
+        }
         var texts: [String: String] = [:]
         if case .array(let blocks)? = rows?["page"] {
           for block in blocks {
@@ -393,7 +428,7 @@ enum Drill {
 
   /// Logs the session's links and, for each room, each member's held and heard turns and the user
   /// whose device carries them here.
-  private static func peers(_ app: AppModel, _ workspace: Workspace) async {
+  private func peers(_ app: AppModel, _ workspace: Workspace) async {
     var rooms: [String] = []
     for await report in workspace.client.watchPeers().values {
       rooms = report.map { room in
@@ -404,7 +439,7 @@ enum Drill {
     log.notice("peers session \(String(describing: app.session), privacy: .public) rooms \(rooms.joined(separator: " | "), privacy: .public)")
   }
 
-  private static func exchange(_ spec: String, _ workspace: Workspace) async {
+  private func exchange(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|").map(String.init)
     guard parts.count == 4, let n = Int(parts[2]), let gap = Int(parts[3]),
       let (_, mine) = await find(parts[0], workspace), let (space, theirs) = await find(parts[1], workspace)
@@ -459,27 +494,41 @@ enum Drill {
     await watcher.value
   }
 
-  private static func answer(_ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?]) async -> JSON? {
+  private func answer(_ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?]) async -> JSON? {
     for await value in client.subscribe(to: name, with: args, yielding: JSON.self).replaceError(with: .null).values {
       return value
     }
     return nil
   }
 
-  private static func loaded(_ workspace: Workspace) async {
+  /// The query's first answer or its refusal, so a dump never prints a refused read as empty.
+  private func first(
+    _ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?]
+  ) async -> Result<JSON, Error>? {
+    do {
+      for try await value in client.subscribe(to: name, with: args, yielding: JSON.self).values {
+        return .success(value)
+      }
+      return nil
+    } catch {
+      return .failure(error)
+    }
+  }
+
+  private func loaded(_ workspace: Workspace) async {
     await until { workspace.spaces.status != .loadingFirstPage || workspace.spaces.failed != nil }
   }
 
   /// Runs `change` without the navigation's animation, so the next step never lands mid-transition.
   @discardableResult
-  private static func still<T>(_ change: () -> T) -> T {
+  private func still<T>(_ change: () -> T) -> T {
     var transaction = Transaction()
     transaction.disablesAnimations = true
     return withTransaction(transaction, change)
   }
 
   /// Returns once `condition` holds, rechecked each time an observed value it read changes.
-  private static func until(_ condition: @escaping @MainActor () -> Bool) async {
+  private func until(_ condition: @escaping @MainActor () -> Bool) async {
     final class Once: @unchecked Sendable {
       var resume: CheckedContinuation<Void, Never>?
       func fire() {

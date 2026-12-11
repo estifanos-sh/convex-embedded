@@ -243,7 +243,7 @@ object Drill {
         until { workspace.spaces.results.any { workspace.name(it) == name } || workspace.spaces.failure != null }
     }
 
-    /** A page titled [spec]'s second part in the space its first part names, its one block the third. */
+    /** A page titled [spec]'s second part in the space its first part names, its one block the third, its reads held for the app's life as an open page's are. */
     private suspend fun page(workspace: Workspace, spec: String) {
         val parts = spec.split('|', limit = 3).takeIf { it.size == 3 } ?: return
         until { workspace.spaces.results.any { workspace.name(it) == parts[0] } }
@@ -257,6 +257,10 @@ object Drill {
                 "props" to Body.defaults("paragraph"), "text" to parts[2],
             ),
         )
+        // docs/spec/sync/pages.yaml, Release
+        hold<JsonElement>(workspace, "pages:get", mapOf("id" to page))
+        hold<List<OrderRow>>(workspace, "pages:outline", mapOf("id" to page))
+        hold<PageResult<BlockRow>>(workspace, "pages:blocks", mapOf("id" to page, "paginationOpts" to HELD))
     }
 
     /**
@@ -422,10 +426,13 @@ object Drill {
         for (entry in workspace.spaces.results.filter { !it.space.private }) {
             val pages = client.subscribe<PageResult<PageRow>>("pages:list", mapOf("space" to entry.space.id, "paginationOpts" to all)).first().getOrNull() ?: continue
             val shown = pages.page.map { page ->
-                val order = client.subscribe<List<OrderRow>>("pages:outline", mapOf("id" to page.id)).first().getOrNull()
-                    ?.firstOrNull { it.parent == null }?.blocks.orEmpty()
-                val rows = client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to page.id, "paginationOpts" to all)).first().getOrNull()?.page.orEmpty()
-                val texts = rows.associate { it.id to it.content.text }
+                val outline = client.subscribe<List<OrderRow>>("pages:outline", mapOf("id" to page.id)).first()
+                val blocks = client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to page.id, "paginationOpts" to all)).first()
+                val refused = listOf(outline, blocks).mapNotNull { it.exceptionOrNull() }.firstOrNull()
+                if (refused != null) return@map "${page.title} => <refused ${refused.message}>"
+                val order = outline.getOrThrow().firstOrNull { it.parent == null }?.blocks
+                    ?: return@map "${page.title} => <no outline>"
+                val texts = blocks.getOrThrow().page.associate { it.id to it.content.text }
                 "${page.title} => ${order.joinToString(" / ") { texts[it] ?: "<missing $it>" }}"
             }
             Log.i(TAG, "dump ${workspace.name(entry)}: ${shown.sorted().joinToString(" || ")}")
