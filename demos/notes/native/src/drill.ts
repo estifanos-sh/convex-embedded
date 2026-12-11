@@ -3,7 +3,7 @@ import type { Id } from "$convex/_generated/dataModel";
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import type { ConnectionState } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 
 import type { Account } from "./account";
 import type { Bodies } from "./bodies";
@@ -65,7 +65,7 @@ export class Drill {
    * Runs the link's steps after those of every link before it, logging `drill <step> done` after
    * each; a link that is no drill is ignored.
    */
-  follow(url: string | null, bodies: Bodies): void {
+  follow(url: string | null | undefined, bodies: Bodies): void {
     const steps = /^[a-z-]+:\/\/drill\/(.+)$/.exec(url ?? "")?.[1];
     if (steps === undefined) return;
     this.#last = this.#last.then(async () => {
@@ -79,12 +79,16 @@ export class Drill {
     });
   }
 
-  /** Runs the launch argument's steps, once. */
+  /**
+   * Runs the steps the app was launched with, once, whichever screen mounts first: the launch
+   * argument's on iOS, and the link that opened the app, which no `url` event carries.
+   */
   launch(bodies: Bodies): void {
     if (this.#launched) return;
     this.#launched = true;
     const steps = Platform.OS === "ios" ? device.drill() : null;
     if (steps !== null) this.follow(`convex-embedded-demo://drill/${steps}`, bodies);
+    void Linking.getInitialURL().then((url) => this.follow(url, bodies));
   }
 
   async #step([verb, id = "", text = ""]: string[], bodies: Bodies): Promise<void> {

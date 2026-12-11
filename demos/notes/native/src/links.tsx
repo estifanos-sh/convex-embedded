@@ -87,7 +87,6 @@ export function Links() {
     drill.launch(bodies);
     const follow = (url: string | null | undefined) => {
       if (url == null) return;
-      drill.follow(url, bodies);
       const invite = decodeInvite(url);
       if (invite === undefined) return;
       if (invite !== "") joins.open(invite);
@@ -97,7 +96,10 @@ export function Links() {
       launched.current = true;
       void Linking.getInitialURL().then(follow);
     }
-    const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
+    const subscription = Linking.addEventListener("url", ({ url }) => {
+      drill.follow(url, bodies);
+      follow(url);
+    });
     return () => subscription.remove();
   }, [bodies]);
   useEffect(() => {
