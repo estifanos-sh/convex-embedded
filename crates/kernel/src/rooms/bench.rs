@@ -334,6 +334,18 @@ impl Bench {
         Ok(std::mem::take(&mut self.moved).rows)
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn landed(
+        &mut self,
+        store: &EmbeddedStore,
+        table: &str,
+        row: &str,
+    ) -> Result<(), StorageError> {
+        let moved = self.rooms.landed(store, table, row)?;
+        self.moved.join(moved);
+        Ok(())
+    }
+
     /// Bytes of the room stream `channel` on `link`.
     pub fn received(&mut self, link: u32, channel: u32, bytes: &[u8]) {
         let moved = self.rooms.received(link, channel, bytes);

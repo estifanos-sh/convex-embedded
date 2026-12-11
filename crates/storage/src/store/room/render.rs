@@ -447,7 +447,8 @@ impl Order<'_, '_> {
                 continue;
             }
             let standing = if switched {
-                self.room.standing(&cell, &|author| author == me)
+                self.room
+                    .standing(&cell, &|author| author.account == me.account)
             } else {
                 self.room.render(&cell).standing
             };
@@ -476,7 +477,10 @@ impl Order<'_, '_> {
             if let Some(shown) = self.held_switched(cell, walked) {
                 return shown;
             }
-            return Shown::Summed(self.room.summed(cell, &|author| author == me));
+            return Shown::Summed(
+                self.room
+                    .summed(cell, &|author| author.account == me.account),
+            );
         }
         let (placed, left) = match self.room.took(cell) {
             Some(changes) => {
@@ -592,7 +596,11 @@ impl Order<'_, '_> {
                 }
             }
         }
-        for key in self.room.writes(cell).filter(|(author, ..)| *author != me) {
+        for key in self
+            .room
+            .writes(cell)
+            .filter(|(author, ..)| author.account != me.account)
+        {
             if let Some((writer, counter, ..)) = record_of(self.room.value(key.0, key.1, key.2)) {
                 taken.push((writer, counter));
             }

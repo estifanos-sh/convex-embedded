@@ -144,6 +144,9 @@
 //!   logs seat it on a successor root, or in no room and then again: the own frame is kept and
 //!   the next own frame takes the next turn, never reusing one (docs/spec/sync/peers.yaml,
 //!   Forked; review 4's B4-5).
+//! - `switched`: a co-member's undecided write shows offline; the row's answer then lands online:
+//!   another account's write leaves the row, the device's own account's other device's stays
+//!   until a landing decides it (docs/spec/sync/peers.yaml, Released).
 //! - `injected`: account 2, a member of this room only, frames a write of a row the device holds
 //!   as another room's, with an insert image naming this room: the row the store holds decides,
 //!   so the render writes nothing into it (docs/spec/sync/peers.yaml, Projected; review 4's
@@ -4828,7 +4831,7 @@ fn regreeted() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 51] = [
+const ROWS: [&str; 52] = [
     "exchange",
     "forged",
     "principal",
@@ -4880,6 +4883,7 @@ const ROWS: [&str; 51] = [
     "released",
     "vacated",
     "account",
+    "switched",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -4935,6 +4939,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "released" => vec![("released", released(dir))],
         "vacated" => vec![("vacated", vacated(dir))],
         "account" => vec![("account", account(dir))],
+        "switched" => vec![("switched", switched(dir))],
         _ => Vec::new(),
     }
 }
@@ -5210,4 +5215,100 @@ fn account(dir: &Path) -> Result<String, String> {
     } else {
         Err(said)
     }
+}
+
+/// See the module's `switched`: the title a co-member's undecided write leaves on a row whose
+/// answer landed online, the co-member this device's own account's other device where `sibling`.
+fn switched_at(dir: &Path, sibling: bool) -> Result<String, String> {
+    let failed = |error: StorageError| error.to_string();
+    let home = dir.join(format!("rooms-switched-{sibling}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    let landed = value::Object::from([
+        ("team".to_owned(), value::Value::String(NAME.to_owned())),
+        ("title".to_owned(), value::Value::String("orig".to_owned())),
+    ]);
+    paged(&store, &x, landed, Vec::new())?;
+    let writer = if sibling {
+        Author {
+            account: 1,
+            device: 2,
+        }
+    } else {
+        author(2)
+    };
+    let mut seated = members(2);
+    if sibling {
+        for member in &mut seated {
+            if let Some(device) = member.devices.first_mut()
+                && device.author == author(2)
+            {
+                device.key = key(3);
+            }
+        }
+        if let Some(own) = seated.first_mut() {
+            own.devices.push(Device {
+                key: key(2),
+                author: writer,
+            });
+        }
+    }
+    let mut device = kernel::Rooms::open(
+        &store,
+        &schema(),
+        (
+            ("teams".to_owned(), NAME.to_owned()),
+            RING,
+            author(1),
+            seated.clone(),
+        ),
+        &key(1),
+        &[1; 32],
+    )
+    .map_err(failed)?;
+    let mut peer = Stream::new(
+        (memory(), scope()),
+        RING,
+        key(2),
+        writer,
+        &[2; 32],
+        &seated,
+        (
+            tables(),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+        ),
+    );
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut title = named(&x, "title");
+    title.value = Some(value::Value::String("p".to_owned()));
+    peer.frame(
+        &[title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    device.show(&store, false).map_err(failed)?;
+    let offline = field(&store, &x, "title");
+    device.landed(&store, "notes", &x).map_err(failed)?;
+    device.show(&store, true).map_err(failed)?;
+    Ok(format!("{offline} -> {}", field(&store, &x, "title")))
+}
+
+/// docs/spec/sync/peers.yaml, Released: a row whose answer landed online moves to the deployment's
+/// copy under this end's own account's pending writes, so another account's undecided write leaves
+/// it and the account's other device's stays until a landing decides it.
+fn switched(dir: &Path) -> Result<String, String> {
+    let sibling = switched_at(dir, true)?;
+    let other = switched_at(dir, false)?;
+    let shown = "Some(String(\"p\"))";
+    let said = format!("the account's other device's write {sibling}; another account's {other}");
+    let kept = sibling == format!("{shown} -> {shown}");
+    let left = other == format!("{shown} -> Some(String(\"orig\"))");
+    if kept && left { Ok(said) } else { Err(said) }
 }
