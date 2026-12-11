@@ -482,6 +482,7 @@ export class Coordinator {
     if (message.op === "ended" && message.workerId === this.workerId) {
       return this.release(message.term);
     }
+    if (message.op === "rejected" && this.state.kind !== "asked") return this.release(message.term);
     if (this.state.kind === "fenced" || this.state.kind === "closed") return;
     switch (message.op) {
       case "seek": {
@@ -622,24 +623,26 @@ export class Coordinator {
       peer.close();
       return;
     }
-    this.watch(message.workerId, () => {
-      if (this.state.kind === "leader" && this.state.leader === leader)
-        this.end(message.workerId, leader.term);
-    });
     void leader
       .attach(
         runner,
         message.carried,
         { carries: true, held: message.held, reset: message.reset },
-        () =>
+        () => {
+          this.watch(message.workerId, () => {
+            if (this.state.kind === "leader" && this.state.leader === leader)
+              this.end(message.workerId, leader.term);
+          });
           peer.send({
             localConfigured: leader.runtime.runner.local.configured,
             op: "attached",
             term: leader.term,
-          }),
+          });
+        },
       )
       .catch((error: unknown) => {
         peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
+        if (!leader.runners.has(message.workerId)) peer.close();
       });
   }
 
