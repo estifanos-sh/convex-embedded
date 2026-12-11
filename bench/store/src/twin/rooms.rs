@@ -345,6 +345,21 @@ impl Deployment {
                 digest: None,
             }
         };
+        // docs/spec/sync/peers.yaml, Ranked: a unit renders its log in push order, so a record
+        // that renders a field in its push takes in the deferred records logged there before it.
+        if !written.deferred && !refused {
+            for earlier in &mut self.commits {
+                let shares = records.get(earlier.record).is_some_and(|before| {
+                    before
+                        .writes
+                        .iter()
+                        .any(|(cell, _)| written.writes.iter().any(|(at, _)| at == cell))
+                });
+                if earlier.rendered.is_none() && !earlier.refused && shares {
+                    earlier.rendered = Some(self.version);
+                }
+            }
+        }
         self.commits.push(Commit {
             record,
             version: self.version,

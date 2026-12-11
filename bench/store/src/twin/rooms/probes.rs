@@ -1,6 +1,7 @@
 //! The review probes as rooms histories (`arch/rooms-review4.md` P2, P3, P4; `arch/rooms-review5.md`
 //! Q1, Q6; `arch/rooms-review6.md` S1, S2, S3, S6, F8; a removed member's frames anchored before
-//! its removal; a landed source over a lower placed reset), each in a room (`two`: the probe's accounts) and
+//! its removal; a landed source over a lower placed reset; a deferred `+1` a later push renders),
+//! each in a room (`two`: the probe's accounts) and
 //! among one account's devices (`one`: every account the probe does not need apart made one).
 
 use super::ends::B;
@@ -402,9 +403,32 @@ fn floor(two: bool) -> History {
     )
 }
 
+/// A deferred `+1` then a `+1` beside a reset in one push: the second renders the counter's unit
+/// in its push, the deferred one taken in before it, so the mark it writes hides nothing (seed
+/// 524; docs/spec/sync/peers.yaml, Ranked).
+fn taken(two: bool) -> History {
+    probe(
+        "taken-in",
+        two,
+        &[1, 2],
+        vec![
+            Step::Write {
+                e: 1,
+                shape: ADD,
+                deferred: true,
+                refused: false,
+            },
+            write(1, ADD_S),
+            Step::Push { e: 1 },
+            Step::Land { e: 1, row: 0 },
+        ],
+    )
+}
+
 pub(super) fn all() -> Vec<History> {
-    let made: [fn(bool) -> History; 13] =
-        [s1, s2, s3, p4, q1, q6, p2, p3, f8, s6, r1, bound, floor];
+    let made: [fn(bool) -> History; 14] = [
+        s1, s2, s3, p4, q1, q6, p2, p3, f8, s6, r1, bound, floor, taken,
+    ];
     made.iter()
         .flat_map(|make| [make(true), make(false)])
         .collect()
