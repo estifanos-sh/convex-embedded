@@ -1890,8 +1890,10 @@ class Inner {
     out: Edited[],
   ): void {
     if (this.#contained.length === 0) return;
+    const placed = new Map<Value, ItemId>();
+    for (const [id, value] of news) if (!placed.has(value)) placed.set(value, id);
     for (const each of written) {
-      const fresh = news.find(([, value]) => value === each)?.[0];
+      const fresh = placed.get(each);
       const named = Values.get(each, "_id");
       const id = fresh ?? (typeof named === "string" ? ItemId.decode(named) : undefined);
       if (id === undefined)

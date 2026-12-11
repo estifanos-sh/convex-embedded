@@ -54,6 +54,9 @@
 //! - `seed cut` (Born): a text of 1 MB and of 10 MB seeded, its one chunk cut under the bound
 //!   (docs/spec/fields/merge.yaml, Born): the router entries the cut seated and its allocations,
 //!   a chunk.
+//! - `composed inserts` (Composed): `n` maps each holding a text written in one write into an
+//!   empty composed list: the new items its diff looks at to name each written one, and its
+//!   allocations, an item, flat, as the diff names them through one lookup built once.
 //! - `leaves` (Q10): a value of `n` and `10n` bytes written by a set add, a map assign, a list
 //!   insert and a tree node's placement: the bytes allocated and the peak grow by at most the
 //!   original copies of the encoding's growth, and the allocations stay equal.
@@ -941,6 +944,43 @@ fn cut(n: usize) -> Out<(u64, u64, u64)> {
     ))
 }
 
+/// `n` new items, each a map holding a text, written in one write into an empty composed list
+/// (docs/spec/fields/kinds.yaml, Composed): the new items its diff looked at to name each written
+/// one, and its allocations, an item.
+fn composed(n: usize) -> Out<(u64, u64)> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), Kind::Text)])));
+    let mut field = seeded(kind, &Value::Array(Vec::new()))?;
+    let written = Value::Array(
+        (0..n)
+            .map(|at| Value::Object(Object::from([("body", Value::String(format!("{at:08}")))])))
+            .collect(),
+    );
+    let version = field.sequence;
+    let before = sequence::chunk::fold::matched();
+    let (usage, edits) = HEAP.measure(|| field.diffed(&written, version, 0));
+    if edits.map_err(held)?.len() < n {
+        return Err("a composed write that edits fewer texts than it places".to_owned());
+    }
+    let items = wide(n);
+    Ok((
+        (sequence::chunk::fold::matched() - before).div_ceil(items),
+        usage.blocks.div_ceil(items),
+    ))
+}
+
+fn composed_lines() -> Out<Vec<String>> {
+    let (small, large) = (composed(500)?, composed(5_000)?);
+    Ok(flat(
+        "Composed",
+        "composed inserts",
+        (500, 5_000),
+        &[
+            ("new items looked at an item", small.0, large.0),
+            ("allocations an item", small.1, large.1),
+        ],
+    ))
+}
+
 /// What a write of a value of `n` bytes allocates into an empty field of each kind, and the
 /// value's encoding's size.
 fn leaves(n: usize) -> Out<Vec<(&'static str, heap::Usage, u64)>> {
@@ -1170,6 +1210,7 @@ fn lines() -> Out<Vec<String>> {
         ],
     ));
     out.extend(leaf_lines(1_000)?);
+    out.extend(composed_lines()?);
     Ok(out)
 }
 
@@ -1179,6 +1220,7 @@ pub(super) fn run(only: Option<&str>) -> Out<()> {
     let lines = match only {
         None => lines()?,
         Some("keystroke") => keystroke_lines()?,
+        Some("composed") => composed_lines()?,
         Some(other) => return Err(format!("chunk laws: no row {other}")),
     };
     let red: Vec<&String> = lines

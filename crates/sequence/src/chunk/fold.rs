@@ -148,6 +148,23 @@ pub fn named(address: &[String], names: &[u32]) -> Result<Option<Vec<String>>, E
     Ok(out)
 }
 
+#[cfg(feature = "counters")]
+thread_local! {
+    static MATCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn matched() -> u64 {
+    MATCHED.with(std::cell::Cell::get)
+}
+
+fn match_step() {
+    #[cfg(feature = "counters")]
+    MATCHED.with(|matched| matched.set(matched.get() + 1));
+}
+
 /// docs/spec/fields/kinds.yaml, Composed
 pub const FIRST: Inc = 1;
 
@@ -1282,10 +1299,14 @@ impl<'a> Inner<'a> {
         let empty = Empty::new();
         let maps = Maps::default();
         let chunks = [&empty.chunk];
+        let mut placed: Chosen<*const Value, ItemId> = Chosen::default();
+        placed.reserve(news.len());
+        for (id, value) in news {
+            placed.entry(std::ptr::from_ref(*value)).or_insert(*id);
+        }
         for each in written {
-            let fresh = news
-                .iter()
-                .find_map(|(id, value)| std::ptr::eq(*value, each).then_some(*id));
+            match_step();
+            let fresh = placed.get(&std::ptr::from_ref(each)).copied();
             let id = match fresh {
                 Some(id) => id,
                 None => listed(each, &|_| true)?
