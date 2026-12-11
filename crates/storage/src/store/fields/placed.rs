@@ -466,6 +466,41 @@ impl Txn<'_> {
         Ok(committed)
     }
 
+    /// The own held rows of `writers` that name a row of `low` they stand above, which `lowers`
+    /// lowers. A row is lowered only by another writer's row it names, so a writer's own rows,
+    /// which a burst of its refusals names alone, are never read for it.
+    fn fields_standing(
+        &self,
+        at: Place<'_>,
+        writers: &[Writer],
+        low: &FxHashMap<Writer, u64>,
+        lowers: &dyn Fn(&Writer, &Row) -> bool,
+    ) -> Result<Vec<(u64, Row)>, StorageError> {
+        let mut standing = Vec::new();
+        for own in writers
+            .iter()
+            .filter(|own| low.keys().any(|writer| writer != *own))
+        {
+            for (_, ordinal) in self
+                .driver
+                .keys(&mut |keys| keys.field_own_after(at, own, 0, usize::MAX))?
+            {
+                let Some(Logged::Held(row)) = self
+                    .driver
+                    .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+                else {
+                    return Err(corrupt("a held row's entry names no held row"));
+                };
+                if low.iter().any(|(writer, counter)| {
+                    lowers(writer, &row) && row.frontier.get(writer) >= *counter
+                }) {
+                    standing.push((ordinal, row));
+                }
+            }
+        }
+        Ok(standing)
+    }
+
     /// docs/spec/fields/log.yaml, Lowered: before another writer's held rows of `place` leave the
     /// fold unanswered as written, each of `low` the least counter of a writer's that leaves, a
     /// retired own writer's among them, every own row, of the current writer or a retired one,
@@ -489,25 +524,7 @@ impl Txn<'_> {
         let lowers = |writer: &Writer, row: &Row| {
             *writer != row.writer && (!writers.contains(writer) || low.contains_key(writer))
         };
-        let mut standing = Vec::new();
-        for own in &writers {
-            for (_, ordinal) in self
-                .driver
-                .keys(&mut |keys| keys.field_own_after(at, own, 0, usize::MAX))?
-            {
-                let Some(Logged::Held(row)) = self
-                    .driver
-                    .keys(&mut |keys| keys.field_row_read(at, ordinal))?
-                else {
-                    return Err(corrupt("a held row's entry names no held row"));
-                };
-                if low.iter().any(|(writer, counter)| {
-                    lowers(writer, &row) && row.frontier.get(writer) >= *counter
-                }) {
-                    standing.push((ordinal, row));
-                }
-            }
-        }
+        let standing = self.fields_standing(at, &writers, low, &lowers)?;
         if standing.is_empty() {
             return Ok(());
         }
