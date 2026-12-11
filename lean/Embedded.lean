@@ -36,3 +36,4 @@ import Embedded.RoomJoin
 import Embedded.RoomRemove
 import Embedded.Reappend
 import Embedded.RoomStore
+import Embedded.Ledger
