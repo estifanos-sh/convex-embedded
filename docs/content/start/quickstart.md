@@ -57,6 +57,8 @@ replicate, each with its tags and lock beside it:
     icon: v.optional(v.string()),
     trashedAt: v.optional(v.number()),
     updatedAt: v.number(),
+    // Who wrote the title, seal or icon at `updatedAt`, as `lib/access.ts` `edited` stamps it.
+    editedBy: v.optional(v.string()),
   })
     .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["space"] }),

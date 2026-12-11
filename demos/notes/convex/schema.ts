@@ -90,6 +90,8 @@ const schema = defineEmbeddedSchema({
     icon: v.optional(v.string()),
     trashedAt: v.optional(v.number()),
     updatedAt: v.number(),
+    // Who wrote the title, seal or icon at `updatedAt`, as `lib/access.ts` `edited` stamps it.
+    editedBy: v.optional(v.string()),
   })
     .index("by_space_and_trashedAt_and_updatedAt", ["space", "trashedAt", "updatedAt"])
     .searchIndex("search_title", { searchField: "title", filterFields: ["space"] }),
@@ -124,8 +126,13 @@ const schema = defineEmbeddedSchema({
     // writer changed the text the device did not see.
     stamp: v.optional(v.number()),
     table: v.optional(v.any()),
+    // When and by whom the block's text, kind or seal was last written, stamped by the write
+    // itself (`lib/access.ts`, `edited`) so a page's last edit costs no write of the page's row.
+    editedAt: v.optional(v.number()),
+    editedBy: v.optional(v.string()),
   })
     .index("by_page", ["page"])
+    .index("by_page_and_editedAt", ["page", "editedAt"])
     .index("by_parent", ["parent"])
     .searchIndex("search_text", { searchField: "text", filterFields: ["space"] }),
   // A page's block order: its top level (no `parent`), and the children of each block that has

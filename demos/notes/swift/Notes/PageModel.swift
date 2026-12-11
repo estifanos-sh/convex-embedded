@@ -10,6 +10,7 @@ final class PageModel {
   let id: String
   let space: SpaceModel
   let read: Live<PageRead?>
+  let edited: Live<Edited?>
   let title: Title
   let body: Body
   private(set) var revisions: Live<PageResult<Revision>>?
@@ -37,6 +38,7 @@ final class PageModel {
     let client = workspace.client
     self.client = client
     read = Live(client, "pages:get", ["id": id])
+    edited = Live(client, "pages:edited", ["id": id])
     let spaceId = space.id
     title =
       space.kind == .private

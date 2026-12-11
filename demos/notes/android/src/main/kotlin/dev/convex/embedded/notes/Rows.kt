@@ -62,6 +62,10 @@ data class MetaRow(val tags: List<String> = emptyList(), val locked: Boolean? = 
 @Serializable
 data class PageEntry(val page: PageRow, val meta: MetaRow? = null)
 
+/** `pages:edited`'s answer: when the page was last written, and by which other member, if one. */
+@Serializable
+data class Edited(val at: Float64, val by: String? = null)
+
 /** One page this device opened, as `local/recent:list` answers it. */
 @Serializable
 data class Visit(val page: PageRow, val at: Float64)

@@ -437,9 +437,9 @@ private fun LeadField(page: PageModel) {
 }
 
 /**
- * The one line under the title: when the page was last edited, and that it is sealed or locked;
- * then its tags as Material input chips in ink. Which device made the edit is not observable, so
- * the line names none.
+ * The one line under the title: when the page was last edited and by whom ("Edited now by Ada" as
+ * a co-member's write arrives), and that it is sealed or locked; then its tags as Material input
+ * chips in ink.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -448,7 +448,9 @@ private fun Properties(page: PageModel, modifier: Modifier) {
     val tags = page.meta?.tags.orEmpty()
     Column(modifier) {
         val said = buildList {
-            page.row?.updatedAt?.let { add("Edited ${relative(it).replaceFirstChar { c -> c.lowercase() }}") }
+            page.edited.value?.let { last ->
+                add("Edited ${relative(last.at).replaceFirstChar { c -> c.lowercase() }}${last.by?.let { " by $it" } ?: ""}")
+            }
             if (page.private) add("sealed")
             if (page.locked) add("locked")
         }

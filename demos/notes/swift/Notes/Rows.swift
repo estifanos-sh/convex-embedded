@@ -39,6 +39,13 @@ struct PageRead: Decodable, Equatable {
   let meta: MetaRow?
 }
 
+/// When a page was last written and by whom, as `pages:edited` answers: `by` names another member,
+/// and is nil for this account's own write.
+struct Edited: Decodable, Equatable {
+  let at: Double
+  let by: String?
+}
+
 enum Role: String, Decodable, CaseIterable, Identifiable {
   case owner, editor, viewer
 

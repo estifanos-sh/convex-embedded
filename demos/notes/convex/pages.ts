@@ -29,11 +29,15 @@ async function reach(
   id: PageId,
   role: "viewer" | "editor",
 ): Promise<Page> {
+  return (await reached(ctx, id, role)).page;
+}
+
+/** The page once the caller holds `role` in its space, and the caller's membership. */
+async function reached(ctx: QueryCtx | MutationCtx, id: PageId, role: "viewer" | "editor") {
   // A mutation reaches the deployment's plain tables too, so its reader is not the query's type.
   const page = "scheduler" in ctx ? await ctx.db.get(id) : await ctx.db.get(id);
   if (page === null) throw new ConvexError({ code: "NOT_FOUND", id });
-  await member(ctx, page.space, role);
-  return page;
+  return { page, writer: await member(ctx, page.space, role) };
 }
 
 /**
@@ -52,6 +56,39 @@ export const get = replicated.query({
       .withIndex("by_page", (q) => q.eq("page", id))
       .unique();
     return { page, meta };
+  },
+});
+
+/**
+ * When the page was last written and by whom: the later of its own row's write (title, seal,
+ * icon) and its last-written block's, read through `by_page_and_editedAt`, so no block write
+ * touches the page's row. `by` names another member as the space's `members` row does, and is
+ * `null` for the caller's own write or a writer no longer a member; `null` whole, as `get`'s, once
+ * the page is gone.
+ */
+export const edited = replicated.query({
+  args: { id: v.id("pages") },
+  returns: v.union(v.object({ at: v.number(), by: v.union(v.string(), v.null()) }), v.null()),
+  handler: async (ctx, { id }) => {
+    const page = await ctx.db.get(id);
+    if (page === null) return null;
+    const reader = await member(ctx, page.space, "viewer");
+    const block = await ctx.db
+      .query("blocks")
+      .withIndex("by_page_and_editedAt", (q) => q.eq("page", id))
+      .order("desc")
+      .first();
+    const last =
+      block?.editedAt !== undefined && block.editedAt > page.updatedAt
+        ? { at: block.editedAt, user: block.editedBy }
+        : { at: page.updatedAt, user: page.editedBy };
+    if (last.user === undefined || last.user === reader.user) return { at: last.at, by: null };
+    const author = last.user;
+    const other = await ctx.db
+      .query("members")
+      .withIndex("by_space_and_user", (q) => q.eq("space", page.space).eq("user", author))
+      .unique();
+    return { at: last.at, by: other?.name ?? null };
   },
 });
 
@@ -119,7 +156,7 @@ export const create = replicated.mutation({
   },
   returns: v.id("pages"),
   handler: async (ctx, { space, parent, after, title, sealed, icon }) => {
-    await member(ctx, space, "editor");
+    const writer = await member(ctx, space, "editor");
     const row = await ctx.db.get(space);
     if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: space });
     if (row.kind === "private" ? title !== "" : sealed !== undefined)
@@ -130,6 +167,7 @@ export const create = replicated.mutation({
       ...(sealed === undefined ? {} : { sealed }),
       ...(icon === undefined ? {} : { icon }),
       updatedAt: readTime(),
+      editedBy: writer.user,
     });
     await ctx.db.insert("meta", { space, page: id, tags: [] });
     await ctx.db.insert("orders", { space, page: id, blocks: [] });
@@ -147,8 +185,12 @@ export const editTitle = replicated.mutation({
   args: { id: v.id("pages"), title: v.string(), base: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, { id, title, base }) => {
-    const page = await reach(ctx, id, "editor");
-    await ctx.db.patch(id, { title: rebase(page.title, base, title), updatedAt: readTime() });
+    const { page, writer } = await reached(ctx, id, "editor");
+    await ctx.db.patch(id, {
+      title: rebase(page.title, base, title),
+      updatedAt: readTime(),
+      editedBy: writer.user,
+    });
     return null;
   },
 });
@@ -158,9 +200,9 @@ export const sealTitle = replicated.mutation({
   args: { space: v.id("spaces"), id: v.id("pages"), sealed: sealedTitle },
   returns: v.null(),
   handler: async (ctx, { space, id, sealed }) => {
-    const page = await reach(ctx, id, "editor");
+    const { page, writer } = await reached(ctx, id, "editor");
     if (page.space !== space) throw new ConvexError({ code: "NOT_FOUND", id });
-    await ctx.db.patch(id, { sealed, updatedAt: readTime() });
+    await ctx.db.patch(id, { sealed, updatedAt: readTime(), editedBy: writer.user });
     return null;
   },
 });
@@ -170,8 +212,12 @@ export const update = replicated.mutation({
   args: { id: v.id("pages"), icon: v.union(v.string(), v.null()) },
   returns: v.null(),
   handler: async (ctx, { id, icon }) => {
-    await reach(ctx, id, "editor");
-    await ctx.db.patch(id, { icon: icon ?? undefined, updatedAt: readTime() });
+    const { writer } = await reached(ctx, id, "editor");
+    await ctx.db.patch(id, {
+      icon: icon ?? undefined,
+      updatedAt: readTime(),
+      editedBy: writer.user,
+    });
     return null;
   },
 });

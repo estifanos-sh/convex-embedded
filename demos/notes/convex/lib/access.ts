@@ -3,6 +3,7 @@ import { ConvexError, type GenericId, type Infer } from "convex/values";
 
 import type { DataModel, QueryCtx } from "../_embedded/spaces";
 import type { roleValidator } from "../schema";
+import { read as readTime } from "../time";
 import { ISSUER } from "../../lib/signin";
 
 export type Role = Infer<typeof roleValidator>;
@@ -28,6 +29,14 @@ export async function caller(ctx: Pick<QueryCtx, "auth">): Promise<{ user: strin
     user: identity.tokenIdentifier,
     name: identity.name ?? identity.subject,
   };
+}
+
+/**
+ * The stamp a write carries inside the row it already writes: now, and the writing member. A
+ * device's replay of a peer's write runs as that peer, so it stamps its own author.
+ */
+export function edited(writer: Member): { editedAt: number; editedBy: string } {
+  return { editedAt: readTime(), editedBy: writer.user };
 }
 
 /** The caller's membership of `space`, or `null`. */

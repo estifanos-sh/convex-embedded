@@ -57,6 +57,7 @@ export const pageRow = v.object({
   icon: v.optional(v.string()),
   trashedAt: v.optional(v.number()),
   updatedAt: v.number(),
+  editedBy: v.optional(v.string()),
 });
 
 export const metaRow = v.object({
@@ -82,6 +83,8 @@ export const blockRow = v.object({
   seen: v.object({ stamp: v.optional(v.number()) }),
   stamp: v.optional(v.number()),
   table: v.optional(v.any()),
+  editedAt: v.optional(v.number()),
+  editedBy: v.optional(v.string()),
 });
 
 export const orderRow = v.object({

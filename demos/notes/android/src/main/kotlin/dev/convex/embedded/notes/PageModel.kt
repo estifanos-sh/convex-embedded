@@ -13,6 +13,9 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
 
     val entry = client.live<PageEntry?>(scope, "pages:get", mapOf("id" to id))
 
+    /** When the page was last written and by whom, the later of its row's and its blocks' writes. */
+    val edited = client.live<Edited?>(scope, "pages:edited", mapOf("id" to id))
+
     /**
      * The title as typed: a shared page's each keystroke the edit from what the field showed,
      * merged with every concurrent edit (`demos/notes/lib/title.ts`); a private page's sealed whole,

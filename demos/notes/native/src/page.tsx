@@ -373,9 +373,14 @@ function Head({ body, held }: { body: Body; held: Held }) {
     const save = body.save.get();
     return save.kind === "failed" ? save.message : null;
   });
+  const last = useQuery(api.pages.edited, { id: body.page });
   if (read === null) return null;
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";
+  const edited =
+    last === undefined || last === null
+      ? null
+      : `Edited ${ago(last.at, Date.now())}${last.by === null ? "" : ` by ${last.by}`}`;
   const untag = (tag: string) =>
     menus.show(tag, [
       {
@@ -394,7 +399,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
       {page.icon === undefined ? null : <Text style={styles.icon}>{page.icon}</Text>}
       <LeadField body={body} editable={editor} />
       <Text style={[text.footnote, styles.meta]}>
-        {[`Edited ${ago(page.updatedAt, Date.now())}`, ...states].join(". ")}
+        {[edited, ...states].filter((each) => each !== null).join(". ")}
         {(meta?.tags ?? []).map((tag) => (
           <Fragment key={tag}>
             {". "}

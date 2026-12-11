@@ -7,7 +7,7 @@ import { e } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks";
-import { member } from "./lib/access";
+import { edited, member } from "./lib/access";
 import { attach, attachmentPath } from "./lib/attachments";
 import { cut, joined, stripped, written } from "./lib/blocks";
 import { mapped, marked, scalarAt, typed } from "../lib/rich";
@@ -15,6 +15,9 @@ import { blockRow } from "./lib/rows";
 import { sealedBlock, sealedFile } from "./schema";
 
 type Block = DocumentByName<DataModel, "blocks">;
+type Edited = ReturnType<typeof edited>;
+/** A block the caller may write, and the stamp its write carries. */
+type Editable = { block: Block; edited: Edited };
 type BlockId = Block["_id"];
 type PageId = GenericId<"pages">;
 type SpaceId = GenericId<"spaces">;
@@ -62,37 +65,37 @@ function moved(id: string): ConvexError<{ code: string; id: string }> {
  * The page is found by its `meta` row, which exists exactly while it does: the page's own row
  * carries its title, which a keystroke there writes.
  */
-async function live(ctx: MutationCtx, space: SpaceId, page: PageId): Promise<void> {
-  await member(ctx, space, "editor");
+async function live(ctx: MutationCtx, space: SpaceId, page: PageId): Promise<Edited> {
+  const writer = await member(ctx, space, "editor");
   const meta = await ctx.db
     .query("meta")
     .withIndex("by_page", (q) => q.eq("page", page))
     .unique();
   if (meta === null || meta.space !== space) throw missing(page);
   if (meta.locked === true) throw new ConvexError({ code: "LOCKED", id: page });
+  return edited(writer);
 }
 
-/** The block, once its page is one the caller may edit. */
-async function editable(ctx: MutationCtx, id: BlockId): Promise<Block> {
+/** The block, once its page is one the caller may edit, and the stamp a write of it carries. */
+async function editable(ctx: MutationCtx, id: BlockId): Promise<Editable> {
   const block = await ctx.db.get(id);
   if (block === null) throw missing(id);
-  await live(ctx, block.space, block.page);
-  return block;
+  return { block, edited: await live(ctx, block.space, block.page) };
 }
 
 /** The block of a shared space, whose text a handler reads. */
-async function open(ctx: MutationCtx, id: BlockId): Promise<Block> {
-  const block = await editable(ctx, id);
-  if (block.sealed !== undefined) throw new ConvexError({ code: "SEALED", id });
-  return block;
+async function open(ctx: MutationCtx, id: BlockId): Promise<Editable> {
+  const found = await editable(ctx, id);
+  if (found.block.sealed !== undefined) throw new ConvexError({ code: "SEALED", id });
+  return found;
 }
 
 /** The block of the private space `space`, whose text only its members' devices read. */
-async function closed(ctx: MutationCtx, space: SpaceId, id: BlockId): Promise<Block> {
-  const block = await editable(ctx, id);
-  if (block.space !== space || block.sealed === undefined)
+async function closed(ctx: MutationCtx, space: SpaceId, id: BlockId): Promise<Editable> {
+  const found = await editable(ctx, id);
+  if (found.block.space !== space || found.block.sealed === undefined)
     throw new ConvexError({ code: "NOT_SEALED", id });
-  return block;
+  return found;
 }
 
 /** The block, which must be in `page`. */
@@ -300,8 +303,8 @@ export const edit = replicated.mutation({
   args: { id: v.id("blocks"), content: e.rich() },
   returns: v.null(),
   handler: async (ctx, { id, content }) => {
-    const block = await open(ctx, id);
-    await ctx.db.patch(id, written(block, content));
+    const { block, edited } = await open(ctx, id);
+    await ctx.db.patch(id, { ...written(block, content), ...edited });
     return null;
   },
 });
@@ -316,8 +319,8 @@ export const type = replicated.mutation({
   args: { id: v.id("blocks"), text: v.string(), base: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, { id, text, base }) => {
-    const block = await open(ctx, id);
-    await ctx.db.patch(id, written(block, typed(block.content, base, text)));
+    const { block, edited } = await open(ctx, id);
+    await ctx.db.patch(id, { ...written(block, typed(block.content, base, text)), ...edited });
     return null;
   },
 });
@@ -337,13 +340,13 @@ export const mark = replicated.mutation({
   },
   returns: v.null(),
   handler: async (ctx, { id, from, to, key, value, base }) => {
-    const block = await open(ctx, id);
+    const { block, edited } = await open(ctx, id);
     const { text, marks } = block.content;
     const [start, end] = [from, to].map((at) => scalarAt(text, mapped(text, base, at)));
-    await ctx.db.patch(
-      id,
-      written(block, { text, marks: marked(marks, start ?? 0, end ?? 0, key, value) }),
-    );
+    await ctx.db.patch(id, {
+      ...written(block, { text, marks: marked(marks, start ?? 0, end ?? 0, key, value) }),
+      ...edited,
+    });
     return null;
   },
 });
@@ -353,8 +356,8 @@ export const set = replicated.mutation({
   args: { id: v.id("blocks"), ...kindValidator },
   returns: v.null(),
   handler: async (ctx, { id, type, props }) => {
-    await open(ctx, id);
-    await ctx.db.patch(id, { type, props });
+    const { edited } = await open(ctx, id);
+    await ctx.db.patch(id, { type, props, ...edited });
     return null;
   },
 });
@@ -367,12 +370,13 @@ export const convert = replicated.mutation({
   args: { id: v.id("blocks"), ...kindValidator, strip: v.string() },
   returns: v.null(),
   handler: async (ctx, { id, type, props, strip }) => {
-    const block = await open(ctx, id);
+    const { block, edited } = await open(ctx, id);
     const content = stripped(block.content, strip);
     await ctx.db.patch(id, {
       type,
       props,
       ...(content === undefined ? {} : written(block, content)),
+      ...edited,
     });
     return null;
   },
@@ -396,7 +400,7 @@ export const insert = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { space, page, parent, after, type, props, text, sealed }) => {
-    await live(ctx, space, page);
+    const edited = await live(ctx, space, page);
     const order = await level(ctx, page, parent ?? undefined);
     const id = await ctx.db.insert("blocks", {
       space,
@@ -408,6 +412,7 @@ export const insert = replicated.mutation({
       text,
       ...(sealed === undefined ? {} : { sealed }),
       seen: {},
+      ...edited,
     });
     await order.write(placed(order.ids, id, after));
     return id;
@@ -439,7 +444,7 @@ export const image = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { parent, after, width, height, ...file }) => {
-    await live(ctx, file.space, file.page);
+    const edited = await live(ctx, file.space, file.page);
     const order = await level(ctx, file.page, parent ?? undefined);
     const token = await attach(ctx, file);
     const id = await ctx.db.insert("blocks", {
@@ -461,6 +466,7 @@ export const image = replicated.mutation({
       content: { text: "", marks: [] },
       text: "",
       seen: {},
+      ...edited,
     });
     await order.write(placed(order.ids, id, after));
     return id;
@@ -482,7 +488,7 @@ export const sealedImage = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { space, page, parent, after, token, file, type, sealed }) => {
-    await live(ctx, space, page);
+    const edited = await live(ctx, space, page);
     const order = await level(ctx, page, parent ?? undefined);
     const taken = await ctx.db
       .query("files")
@@ -500,6 +506,7 @@ export const sealedImage = replicated.mutation({
       text: "",
       sealed,
       seen: {},
+      ...edited,
     });
     await order.write(placed(order.ids, id, after));
     return id;
@@ -521,11 +528,11 @@ export const split = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { id, at, next, base }) => {
-    const block = await open(ctx, id);
+    const { block, edited } = await open(ctx, id);
     seen(block);
     const order = await home(ctx, block);
     const { head, tail } = cut(block.content, at, base);
-    await ctx.db.patch(id, written(block, head));
+    await ctx.db.patch(id, { ...written(block, head), ...edited });
     const created = await ctx.db.insert("blocks", {
       space: block.space,
       page: block.page,
@@ -535,6 +542,7 @@ export const split = replicated.mutation({
       content: { text: tail.text, marks: [] },
       text: tail.text,
       seen: {},
+      ...edited,
     });
     await order.write(placed(order.ids, created, id));
     return created;
@@ -549,11 +557,14 @@ export const merge = replicated.mutation({
   args: { id: v.id("blocks"), into: v.id("blocks") },
   returns: v.null(),
   handler: async (ctx, { id, into }) => {
-    const block = await open(ctx, id);
+    const { block, edited } = await open(ctx, id);
     seen(block);
     const target = await sibling(ctx, into, block.page);
     if (into === id || target.sealed !== undefined) throw moved(id);
-    await ctx.db.patch(into, written(target, joined(target.content, block.content)));
+    await ctx.db.patch(into, {
+      ...written(target, joined(target.content, block.content)),
+      ...edited,
+    });
     await absorb(ctx, block, target);
     return null;
   },
@@ -568,8 +579,8 @@ export const sealedWrite = replicated.mutation({
   args: { space: v.id("spaces"), id: v.id("blocks"), type: v.string(), sealed: sealedBlock },
   returns: v.null(),
   handler: async (ctx, { space, id, type, sealed }) => {
-    await closed(ctx, space, id);
-    await ctx.db.patch(id, { type, sealed });
+    const { edited } = await closed(ctx, space, id);
+    await ctx.db.patch(id, { type, sealed, ...edited });
     return null;
   },
 });
@@ -585,9 +596,9 @@ export const sealedSplit = replicated.mutation({
   },
   returns: v.id("blocks"),
   handler: async (ctx, { space, id, type, head, tail }) => {
-    const block = await closed(ctx, space, id);
+    const { block, edited } = await closed(ctx, space, id);
     const order = await home(ctx, block);
-    await ctx.db.patch(id, { sealed: head });
+    await ctx.db.patch(id, { sealed: head, ...edited });
     const created = await ctx.db.insert("blocks", {
       space,
       page: block.page,
@@ -598,6 +609,7 @@ export const sealedSplit = replicated.mutation({
       text: "",
       sealed: tail,
       seen: {},
+      ...edited,
     });
     await order.write(placed(order.ids, created, id));
     return created;
@@ -617,10 +629,10 @@ export const sealedMerge = replicated.mutation({
   },
   returns: v.null(),
   handler: async (ctx, { space, id, into, sealed }) => {
-    const block = await closed(ctx, space, id);
-    const target = await closed(ctx, space, into);
+    const { block, edited } = await closed(ctx, space, id);
+    const { block: target } = await closed(ctx, space, into);
     if (into === id || target.page !== block.page) throw moved(id);
-    await ctx.db.patch(into, { sealed });
+    await ctx.db.patch(into, { sealed, ...edited });
     await absorb(ctx, block, target);
     return null;
   },
@@ -635,7 +647,7 @@ export const move = replicated.mutation({
   },
   returns: v.null(),
   handler: async (ctx, { id, parent, after }) => {
-    const block = await editable(ctx, id);
+    const { block } = await editable(ctx, id);
     await relocate(ctx, block, parent ?? undefined, after);
     return null;
   },
@@ -646,7 +658,7 @@ export const indent = replicated.mutation({
   args: { id: v.id("blocks") },
   returns: v.boolean(),
   handler: async (ctx, { id }) => {
-    const block = await editable(ctx, id);
+    const { block } = await editable(ctx, id);
     const order = await home(ctx, block);
     const before = order.ids[order.ids.indexOf(id) - 1];
     if (before === undefined) return false;
@@ -661,7 +673,7 @@ export const outdent = replicated.mutation({
   args: { id: v.id("blocks") },
   returns: v.boolean(),
   handler: async (ctx, { id }) => {
-    const block = await editable(ctx, id);
+    const { block } = await editable(ctx, id);
     if (block.parent === undefined) return false;
     const order = await home(ctx, block);
     await relocate(ctx, block, order.above, block.parent);

@@ -504,9 +504,9 @@ const TitleField = memo(function TitleField(props: {
 });
 
 /**
- * The line under the title: when the page was last edited, whether it is private or locked, and
- * its tags. Tags merge across devices; a locked page refuses edits. Which device wrote the last
- * edit is not something any API names, so the line does not say.
+ * The line under the title: when the page was last edited and by whom ("Edited now by Ada" as a
+ * co-member's write arrives), whether it is private or locked, and its tags. Tags merge across
+ * devices; a locked page refuses edits.
  */
 function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: number }): ReactElement {
   const shell = useShell();
@@ -514,11 +514,15 @@ function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: numbe
   const [draft, setDraft] = useState<string | null>(null);
   const tags = [...(props.meta?.tags ?? [])].sort();
   const id = props.page._id;
+  const last = useQuery(api.pages.edited, { id });
   return (
     <div className="properties">
-      <time className="edited" title={when(props.page.updatedAt)}>
-        Edited {ago(props.page.updatedAt, props.now)}
-      </time>
+      {last === undefined || last === null ? null : (
+        <time className="edited" title={when(last.at)}>
+          Edited {ago(last.at, props.now)}
+          {last.by === null ? null : ` by ${last.by}`}
+        </time>
+      )}
       {props.sealed ? <span className="property">Private</span> : null}
       {props.meta?.locked === true ? <span className="property">Locked</span> : null}
       {tags.map((name) => (

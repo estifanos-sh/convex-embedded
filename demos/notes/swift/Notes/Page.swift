@@ -99,15 +99,17 @@ private struct HistoryPanel: ViewModifier {
   }
 }
 
-/// When the page was last edited, its tags, and whether it is locked, in one quiet line each.
-/// Which device wrote the last edit no field names, so the line names none.
+/// When the page was last edited and by whom, its tags, and whether it is locked, in one quiet
+/// line each: "Edited now by Ada" as a co-member's write arrives, online or linked directly.
 private struct Meta: View {
   let page: PageModel
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      if let row = page.row {
-        Text(row.trashedAt != nil ? "In Trash, edited \(relative(row.updatedAt))" : "Edited \(relative(row.updatedAt))")
+      if let row = page.row, let last = page.edited.value ?? nil {
+        let at = relative(last.at)
+        let by = last.by.map { " by \($0)" } ?? ""
+        Text(row.trashedAt != nil ? "In Trash, edited \(at)\(by)" : "Edited \(at)\(by)")
       }
       if page.locked {
         Text("Locked. Unlock it from the menu to edit.")
