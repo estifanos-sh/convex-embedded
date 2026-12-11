@@ -47,6 +47,7 @@ struct PageScreen: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItemGroup(placement: .topBarTrailing) { PageActions(workspace: workspace, page: page) }
+      ToolbarItem(placement: .bottomBar) { TrashButton(workspace: workspace, page: page) }
       ToolbarSpacer(.flexible, placement: .bottomBar)
       ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: page.space) }
     }
@@ -152,11 +153,43 @@ private struct PageNotice: View {
   }
 }
 
+/// Trash on the open page's bottom bar, where it is seen: it asks first, says why where this
+/// account can't trash the page, and restores a page already in Trash.
+private struct TrashButton: View {
+  let workspace: Workspace
+  let page: PageModel
+  @State private var asking = false
+  @State private var refused: String?
+
+  var body: some View {
+    if page.row?.trashedAt != nil {
+      Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(page.id) } }
+        .disabled(!page.space.editable)
+    } else {
+      Button("Move to Trash", systemImage: Icon.trash.symbol) {
+        if let why = page.space.trashRefusal(page.id) { refused = why } else { asking = true }
+      }
+      .disabled(page.row == nil)
+      .confirmationDialog("Move this page to Trash?", isPresented: $asking, titleVisibility: .visible) {
+        Button("Move to Trash", role: .destructive) { Task { await workspace.trash(page.id) } }
+      } message: {
+        Text("It stays in Trash for 30 days with the pages inside it, until you restore it or delete it for good.")
+      }
+      .alert(
+        "This page can't go to Trash", isPresented: Binding(get: { refused != nil }, set: { if !$0 { refused = nil } })
+      ) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(refused ?? "")
+      }
+    }
+  }
+}
+
 /// Share, History, and the rest under `…`.
 private struct PageActions: View {
   let workspace: Workspace
   let page: PageModel
-  @State private var trashing = false
   @State private var tagging = false
   @State private var tag = ""
 
@@ -196,18 +229,9 @@ private struct PageActions: View {
           Task { await page.lock(!page.locked) }
         }
         .keyboardShortcut("l", modifiers: [.command, .shift])
-        if page.id != page.space.home {
-          Divider()
-          Button("Move to Trash", systemImage: Icon.trash.symbol, role: .destructive) { trashing = true }
-        }
       }
     }
     .disabled(page.row == nil)
-    .confirmationDialog("Move this page to Trash?", isPresented: $trashing, titleVisibility: .visible) {
-      Button("Move to Trash", role: .destructive) { Task { await workspace.trash(page.id) } }
-    } message: {
-      Text("It stays in Trash for 30 days with the pages inside it, until you restore it or delete it for good.")
-    }
     .alert("Add a tag", isPresented: $tagging) {
       TextField("Tag", text: $tag).textInputAutocapitalization(.never)
       Button("Cancel", role: .cancel) { tag = "" }

@@ -220,6 +220,7 @@ private struct PageLine: View {
     }
     .buttonStyle(.plain)
     .paper()
+    .trashable(workspace: workspace, space: workspace.space(page.space), page: page.id)
   }
 
   private var detail: String {
@@ -308,6 +309,7 @@ struct SpaceScreen: View {
         }
         .buttonStyle(.plain)
         .paper()
+        .trashable(workspace: workspace, space: space, page: home)
       }
       ForEach(space.tree.rows.filter { $0.row != nil }) { row in
         TreeLine(workspace: workspace, space: space, row: row)
@@ -361,7 +363,13 @@ private struct TreeLine: View {
       Task { await workspace.move(page, onto: row.page, .inside, in: space) }
       return true
     } isTargeted: { targeted = $0 }
-    .contextMenu {
+    .swipeActions(edge: .leading) {
+      Button(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol) {
+        Task { await workspace.toggleFavorite(row.page) }
+      }
+      .tint(Theme.accentBase)
+    }
+    .trashable(workspace: workspace, space: space, page: row.page) {
       if space.editable {
         Button("New page inside", systemImage: Icon.new.symbol) {
           Task { await workspace.create(in: space, under: row.page) }
@@ -379,24 +387,46 @@ private struct TreeLine: View {
             Task { await workspace.lift(row.page, in: space) }
           }
         }
+      }
+    }
+  }
+}
+
+/// Move to Trash on a page row, as a trailing swipe and in its menu, shown to everyone: where this
+/// account can't trash the page it says why instead of hiding the option.
+private struct Trashable<Menu: View>: ViewModifier {
+  let workspace: Workspace
+  let space: SpaceModel?
+  let page: String
+  let menu: Menu
+  @State private var refused: String?
+
+  func body(content: Content) -> some View {
+    content
+      .swipeActions(edge: .trailing) {
+        Button("Trash", systemImage: Icon.trash.symbol, role: space?.trashRefusal(page) == nil ? .destructive : nil, action: trash)
+      }
+      .contextMenu {
+        menu
         Divider()
-        Button("Move to Trash", systemImage: Icon.trash.symbol, role: .destructive) {
-          Task { await workspace.trash(row.page) }
-        }
+        Button("Move to Trash", systemImage: Icon.trash.symbol, role: .destructive, action: trash)
       }
-    }
-    .swipeActions(edge: .leading) {
-      Button(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol) {
-        Task { await workspace.toggleFavorite(row.page) }
+      .alert("This page can't go to Trash", isPresented: Binding(get: { refused != nil }, set: { if !$0 { refused = nil } })) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(refused ?? "")
       }
-      .tint(Theme.accentBase)
-    }
-    .swipeActions(edge: .trailing) {
-      if space.editable {
-        Button("Trash", systemImage: Icon.trash.symbol, role: .destructive) {
-          Task { await workspace.trash(row.page) }
-        }
-      }
-    }
+  }
+
+  private func trash() {
+    if let why = space?.trashRefusal(page) { refused = why } else { Task { await workspace.trash(page) } }
+  }
+}
+
+extension View {
+  fileprivate func trashable<Menu: View>(
+    workspace: Workspace, space: SpaceModel?, page: String, @ViewBuilder menu: () -> Menu = { EmptyView() }
+  ) -> some View {
+    modifier(Trashable(workspace: workspace, space: space, page: page, menu: menu()))
   }
 }

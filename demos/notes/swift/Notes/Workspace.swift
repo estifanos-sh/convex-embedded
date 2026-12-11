@@ -327,6 +327,14 @@ final class SpaceModel: Identifiable {
   private var homeRow: PageRow? { entry.home ?? home.flatMap { id in pages.results.first { $0.id == id } } }
   var editable: Bool { role.rank >= Role.editor.rank }
 
+  /// Why this account can't move `page` to Trash, nil when it can: a space's home page goes only
+  /// with its space (`pages:trash` refuses it `HOME`), and a viewer changes nothing.
+  func trashRefusal(_ page: String) -> String? {
+    if page == home { return "This is \(name)'s home page. It stays as long as the space does." }
+    if !editable { return "You can read \(name) but not change it. Ask its owner to make you an editor." }
+    return nil
+  }
+
   /// Whether the page is this space's, as far as the loaded rows and the tree tell.
   func holds(_ page: String) -> Bool {
     page == home || byId[page] != nil || tree.rows.contains { $0.page == page }
