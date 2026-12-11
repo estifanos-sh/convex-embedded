@@ -216,7 +216,9 @@ impl Chars {
         back: bool,
     ) -> Box<dyn Iterator<Item = (&'a str, Handle)> + 'a> {
         let runs = move |piece: &'a Piece| Runs::new(piece, unseen, self.owns(piece), back);
-        if back {
+        if unseen.none() {
+            Box::new(self.view.showing(back).flat_map(runs))
+        } else if back {
             Box::new(self.view.pieces_rev().flat_map(runs))
         } else {
             Box::new(self.view.pieces().flat_map(runs))

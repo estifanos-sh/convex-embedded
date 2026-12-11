@@ -113,7 +113,7 @@ export class Positions {
 
   /** {@link Seed} */
   sow(row: (node: number) => number): void {
-    for (const run of this.stretches)
+    for (const run of this.#order.kept((sum) => sum.shown > 0))
       if (run.shown)
         for (let node = run.first; node < run.first + run.len; node++)
           this.node(node).row = row(node);

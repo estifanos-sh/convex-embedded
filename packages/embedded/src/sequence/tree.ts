@@ -1,6 +1,7 @@
 /** {@link Positions} */
 import { Slots } from "./slots";
 import type { Positions } from "../../../../docs/spec/fields/conflicts.yaml";
+import type { Cost } from "../../../../docs/spec/principles.yaml";
 
 const NODE_CHILDREN = 32;
 const NIL = -1;
@@ -667,13 +668,20 @@ export class Tree<U, S, T, K> {
     }
   }
 
+  /** {@link Cost} */
+  kept(keep: (sum: S) => boolean): U[] {
+    const out: U[] = [];
+    this.#gather(nodeSlot(this.#root), this.#tag, out, keep);
+    return out;
+  }
+
   runs(): U[] {
     const out: U[] = [];
     this.#gather(nodeSlot(this.#root), this.#tag, out);
     return out;
   }
 
-  #gather(slot: Slot, tag: T, out: U[]): void {
+  #gather(slot: Slot, tag: T, out: U[], keep?: (sum: S) => boolean): void {
     const kind = this.kind;
     if (slot.leaf) {
       for (const unit of this.#leaves.get(slot.handle).units) {
@@ -685,9 +693,11 @@ export class Tree<U, S, T, K> {
     }
     const held = this.#nodes.get(slot.handle);
     for (let at = 0; at < held.children.length; at++) {
+      const sum = held.sums[at];
+      if (keep !== undefined && sum !== undefined && !keep(sum)) continue;
       const inner = this.#within(held.tags[at] as T, tag);
       const child = held.children[at] as number;
-      this.#gather(held.leaves ? leafSlot(child) : nodeSlot(child), inner, out);
+      this.#gather(held.leaves ? leafSlot(child) : nodeSlot(child), inner, out, keep);
     }
   }
 

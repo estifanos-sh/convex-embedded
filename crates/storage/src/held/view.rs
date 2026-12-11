@@ -587,7 +587,7 @@ impl View {
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::new();
-        for piece in self.tree.spans() {
+        for piece in self.showing(false) {
             if piece.hidden == 0 {
                 out.push_str(piece.text());
             }
@@ -1023,6 +1023,11 @@ impl View {
 
     pub fn pieces_rev(&self) -> impl Iterator<Item = &Piece> {
         self.tree.spans_rev()
+    }
+
+    /// docs/spec/principles.yaml, Cost
+    pub fn showing(&self, back: bool) -> impl Iterator<Item = &Piece> {
+        self.tree.kept(&|sum| sum.shown > 0, back)
     }
 
     /// The keyed cells of incarnation `inc` in key order, a piece's cells at a time: each one's

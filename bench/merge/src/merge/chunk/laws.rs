@@ -57,6 +57,8 @@
 //! - `composed inserts` (Composed): `n` maps each holding a text written in one write into an
 //!   empty composed list: the new items its diff looks at to name each written one, and its
 //!   allocations, an item, flat, as the diff names them through one lookup built once.
+//! - `hidden pieces` (Hidden): a text written whole `n` times, never answered, so each write's
+//!   struck chars stay hidden pieces: the tree steps a render and a base take, flat in `n`.
 //! - `leaves` (Q10): a value of `n` and `10n` bytes written by a set add, a map assign, a list
 //!   insert and a tree node's placement: the bytes allocated and the peak grow by at most the
 //!   original copies of the encoding's growth, and the allocations stay equal.
@@ -968,6 +970,47 @@ fn composed(n: usize) -> Out<(u64, u64)> {
     ))
 }
 
+/// A text written whole `n` times, alternating between two values and never answered, so each
+/// write strikes the last one's chars, which stay hidden pieces of the view: the tree steps a
+/// render and a base take, flat, as both walk only the subtrees that show a char.
+fn hidden(n: usize) -> Out<u64> {
+    let mut field = Chars::seed("").map_err(held)?;
+    let text = |at: usize| {
+        let words = if at % 2 == 0 {
+            "alpha beta gamma"
+        } else {
+            "delta epsilon"
+        };
+        format!("{words} {}", at % 7)
+    };
+    for at in 0..n {
+        let version = field.sequence;
+        field
+            .write(&Value::String(text(at)), version, 0, Mutation::default())
+            .map_err(held)?
+            .ok_or("the write authors nothing")?;
+    }
+    let before = field.view.tree.steps();
+    let (rendered, base) = (field.render(), field.base(field.sequence, 0));
+    if rendered != text(n - 1) || base != rendered {
+        return Err("a render that is not the last write".to_owned());
+    }
+    Ok(field.view.tree.steps() - before)
+}
+
+fn hidden_lines() -> Out<Vec<String>> {
+    Ok(flat(
+        "Hidden",
+        "hidden pieces",
+        (3_000, 30_000),
+        &[(
+            "tree steps a render and base",
+            hidden(3_000)?,
+            hidden(30_000)?,
+        )],
+    ))
+}
+
 fn composed_lines() -> Out<Vec<String>> {
     let (small, large) = (composed(500)?, composed(5_000)?);
     Ok(flat(
@@ -1211,6 +1254,7 @@ fn lines() -> Out<Vec<String>> {
     ));
     out.extend(leaf_lines(1_000)?);
     out.extend(composed_lines()?);
+    out.extend(hidden_lines()?);
     Ok(out)
 }
 
@@ -1221,6 +1265,7 @@ pub(super) fn run(only: Option<&str>) -> Out<()> {
         None => lines()?,
         Some("keystroke") => keystroke_lines()?,
         Some("composed") => composed_lines()?,
+        Some("hidden") => hidden_lines()?,
         Some(other) => return Err(format!("chunk laws: no row {other}")),
     };
     let red: Vec<&String> = lines

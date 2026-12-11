@@ -800,6 +800,8 @@ impl<U: Unit> Tree<U> {
                 if leaf == NIL {
                     return None;
                 }
+                #[cfg(feature = "counters")]
+                self.step();
                 units = self.leaves[wide(leaf)].units.iter();
                 leaf = self.leaves[wide(leaf)].next;
             }
@@ -825,8 +827,54 @@ impl<U: Unit> Tree<U> {
                 if leaf == NIL {
                     return None;
                 }
+                #[cfg(feature = "counters")]
+                self.step();
                 units = self.leaves[wide(leaf)].units.iter().rev();
                 leaf = self.leaves[wide(leaf)].prev;
+            }
+        })
+    }
+
+    /// docs/spec/principles.yaml, Cost
+    pub fn kept<'a>(
+        &'a self,
+        keep: &'a dyn Fn(&U::Sum) -> bool,
+        back: bool,
+    ) -> impl Iterator<Item = &'a U> + 'a {
+        let mut stack: Vec<(u32, usize)> = vec![(self.root, 0)];
+        let mut units: &'a [U] = &[];
+        std::iter::from_fn(move || {
+            loop {
+                let next = if back {
+                    units.split_last()
+                } else {
+                    units.split_first()
+                };
+                if let Some((unit, rest)) = next {
+                    units = rest;
+                    return Some(unit);
+                }
+                let (node, seen) = stack.last_mut()?;
+                let held = &self.nodes[wide(*node)];
+                let Some(at) = held.children.len().checked_sub(*seen + 1) else {
+                    stack.pop();
+                    continue;
+                };
+                let at = if back { at } else { *seen };
+                *seen += 1;
+                #[cfg(feature = "counters")]
+                self.step();
+                let (Some(child), Some(sum)) = (held.children.get(at), held.sums.get(at)) else {
+                    continue;
+                };
+                if !keep(sum) {
+                    continue;
+                }
+                if held.leaves {
+                    units = &self.leaves[wide(*child)].units;
+                } else {
+                    stack.push((*child, 0));
+                }
             }
         })
     }
