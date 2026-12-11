@@ -48,6 +48,7 @@ import { signingKey } from "./benchkey.ts";
 import { exec, Lines, type Host, type Line } from "./p2p/host.ts";
 import { Agent, Meet } from "./p2p/meet.ts";
 import { AndroidHost, Builds, kotlinDrill, nativeDrill } from "./p2p/mobile.ts";
+import { PASSKEYS } from "./p2p/passkey.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const TARGET = join(ROOT, "target/p2p");
@@ -380,7 +381,7 @@ const HOSTS: Record<string, Kind> = {
         join(built.scratch, `${user}-${name}.store`),
         hop,
         user,
-        join(built.scratch, `${user}.passkey.json`),
+        join(PASSKEYS, `${user}.json`),
       ),
   },
   "rn-ios": {
@@ -441,6 +442,7 @@ for (const platform of new Set(local.flatMap((kind) => HOSTS[kind]?.mobile ?? []
 const [runs, writes, gap] = [values.runs, values.writes, values.gap].map(Number);
 const hopUrl = (port: number) => `http://127.0.0.1:${port}`;
 mkdirSync(TARGET, { recursive: true });
+mkdirSync(PASSKEYS, { recursive: true });
 const scratch = mkdtempSync(join(tmpdir(), "p2p-"));
 const keyFile = join(scratch, "pack.pem");
 writeFileSync(keyFile, signingKey);

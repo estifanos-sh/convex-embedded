@@ -1,6 +1,8 @@
-// The bench's synced password manager: one software passkey a run user holds, in a file the
-// harness owns, which every device of that user signs with as iCloud Keychain or Google Password
-// Manager would hand it to a user's second phone. Only the passkey is shared; each device keeps its
+// The bench's synced password manager: one software passkey a run user holds, in a file named
+// for the user in the directory `PASSKEYS`, which every device of that user signs with as iCloud
+// Keychain or Google Password Manager would hand it to a user's second phone: the Node host here,
+// an iOS simulator through the bench's credential provider (`bench/passkeys/ios`), which reads and
+// writes the same files. Only the passkey is shared; each device keeps its
 // own device keys. It answers the WebAuthn options Convex Auth's `start` mutations return with the
 // JSON its `finish` mutations take, so a device signs in through the ceremony the notes apps ship
 // (`demos/notes/convex/auth.ts`). Never shipped: `bench/` alone imports it.
@@ -13,12 +15,20 @@ import type { Value } from "convex/values";
 
 import { record, text } from "../../src/lib/record.ts";
 
-/** The credential the file holds once a device of its user signed up. */
+/** The directory of the run users' passkeys, a path every simulator of the host reads too. */
+export const PASSKEYS = "/tmp/convex-embedded-passkeys";
+
+/**
+ * The credential the file holds once a device of its user signed up: its id, the relying party's
+ * user handle and the username (both base64url and as typed), the relying party, and the P-256
+ * key as a JWK. A synced passkey keeps no signature counter, so every assertion reports 0.
+ */
 interface Held {
   id: string;
   user: string;
+  name: string;
+  rpId: string;
   key: JsonWebKey;
-  count: number;
 }
 
 /** The session a ceremony or a refresh answers. */
@@ -80,11 +90,18 @@ export class Passkey {
     const raw = record(JSON.parse(readFileSync(this.path, "utf8")));
     const id = text(raw?.id);
     const user = text(raw?.user);
+    const name = text(raw?.name);
+    const rpId = text(raw?.rpId);
     const key = record(raw?.key);
-    const count = raw?.count;
-    if (id === undefined || user === undefined || key === undefined || typeof count !== "number")
+    if (
+      id === undefined ||
+      user === undefined ||
+      name === undefined ||
+      rpId === undefined ||
+      key === undefined
+    )
       return undefined;
-    return { id, user, key, count };
+    return { id, user, name, rpId, key };
   }
 
   private client(type: string, challenge: unknown): Buffer {
@@ -93,13 +110,11 @@ export class Passkey {
     );
   }
 
-  private authData(rpId: string, flags: number, count: number, attested?: Buffer): Buffer {
-    const counter = Buffer.alloc(4);
-    counter.writeUInt32BE(count);
+  private authData(rpId: string, flags: number, attested?: Buffer): Buffer {
     return Buffer.concat([
       createHash("sha256").update(rpId).digest(),
       Buffer.from([flags]),
-      counter,
+      Buffer.alloc(4),
       ...(attested === undefined ? [] : [attested]),
     ]);
   }
@@ -108,6 +123,7 @@ export class Passkey {
   register(options: Record<string, unknown>): Record<string, Value> {
     const rpId = text(record(options.rp)?.id) ?? "";
     const user = text(record(options.user)?.id) ?? "";
+    const name = text(record(options.user)?.name) ?? "";
     const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const jwk = publicKey.export({ format: "jwk" });
     const id = randomBytes(16);
@@ -121,7 +137,7 @@ export class Passkey {
     const length = Buffer.alloc(2);
     length.writeUInt16BE(id.length);
     const attested = Buffer.concat([Buffer.alloc(16), length, id, cbor(cose)]);
-    const authData = this.authData(rpId, SYNCED | ATTESTED, 0, attested);
+    const authData = this.authData(rpId, SYNCED | ATTESTED, attested);
     const attestation = cbor(
       new Map<string, unknown>([
         ["fmt", "none"],
@@ -132,8 +148,9 @@ export class Passkey {
     const held: Held = {
       id: base64url(id),
       user,
+      name,
+      rpId,
       key: privateKey.export({ format: "jwk" }),
-      count: 0,
     };
     writeFileSync(this.path, JSON.stringify(held));
     return {
@@ -153,9 +170,7 @@ export class Passkey {
   authenticate(options: Record<string, unknown>): Record<string, Value> {
     const held = this.held;
     if (held === undefined) throw new Error(`${this.path} holds no passkey to sign in with`);
-    const count = held.count + 1;
-    writeFileSync(this.path, JSON.stringify({ ...held, count }));
-    const authData = this.authData(text(options.rpId) ?? "", SYNCED, count);
+    const authData = this.authData(text(options.rpId) ?? "", SYNCED);
     const clientData = this.client("webauthn.get", options.challenge);
     const signature = createSign("SHA256")
       .update(Buffer.concat([authData, createHash("sha256").update(clientData).digest()]))

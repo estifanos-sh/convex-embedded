@@ -121,6 +121,31 @@ const read = (command: string, args: string[], options: { cwd?: string; env?: En
     stdio: ["ignore", "pipe", "inherit"],
   });
 
+/**
+ * The bench's synced password manager (`packages/embedded/bench/p2p/passkey.ts`) and its passkey
+ * provider apps (`packages/embedded/bench/passkeys`) sign the p2p harness's devices in and never
+ * ship: a shipped tree that names them refuses every build, as the `engines` check refuses the
+ * bench's stock iroh.
+ */
+const BENCH_PASSKEYS = String.raw`bench/passkeys|p2p/passkey|dev\.convex\.embedded\.passkeys`;
+const SHIPPED = [
+  "packages/embedded/src",
+  "packages/swift",
+  "packages/kotlin",
+  "packages/platforms",
+  "demos/notes",
+];
+
+const fenced = (): void => {
+  const found = spawnSync("git", ["grep", "-lE", BENCH_PASSKEYS, "--", ...SHIPPED], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  if (found.status === 0)
+    fail(`shipped files name the bench's passkeys: ${found.stdout.trim().split("\n").join(", ")}`);
+  if (found.status !== 1) fail(`git grep for the bench's passkeys exited ${found.status}`);
+};
+
 /** Run cargo with its output in a fresh log, which the profile check reads back. */
 const cargo = (name: string, args: string[], env: Env = {}): string => {
   const log = join(TARGET, "build", `${name}.log`);
@@ -2733,6 +2758,7 @@ try {
     console.error(usage());
     process.exitCode = 2;
   } else {
+    fenced();
     for (const each of artifact.sources) await source(each);
     await artifact.build();
   }

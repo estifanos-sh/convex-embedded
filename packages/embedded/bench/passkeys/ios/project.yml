@@ -1,0 +1,64 @@
+# The bench's passkey provider for iOS simulators (`packages/embedded/bench/p2p/passkey.ts`):
+# `xcodegen` writes Passkeys.xcodeproj from this. Never shipped: `tools/build.ts` refuses it.
+name: Passkeys
+options:
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    SWIFT_VERSION: "5"
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "1.0"
+targets:
+  Passkeys:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.convex.embedded.passkeys
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        CODE_SIGN_ENTITLEMENTS: Passkeys.entitlements
+    dependencies:
+      - target: Provider
+  Provider:
+    type: app-extension
+    platform: iOS
+    sources: [Provider, Shared]
+    info:
+      path: Provider/Info.plist
+      properties:
+        CFBundleDisplayName: Bench Passkeys
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).Provider
+          NSExtensionAttributes:
+            ASCredentialProviderExtensionCapabilities:
+              ProvidesPasskeys: true
+              ProvidesPasswords: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.convex.embedded.passkeys.provider
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Passkeys.entitlements
+  PasskeysUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.convex.embedded.passkeys.uitests
+    dependencies:
+      - target: Passkeys
+schemes:
+  Passkeys:
+    build:
+      targets:
+        Passkeys: all
+        PasskeysUITests: [test]
+    test:
+      targets: [PasskeysUITests]
