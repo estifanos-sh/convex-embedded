@@ -339,7 +339,7 @@ impl Core {
     /// the session the pull it owes, from its start (docs/spec/sync/auth/switch.yaml, Paused).
     #[inline(never)]
     pub(crate) fn supervise(&mut self, now: Time) {
-        self.retire();
+        self.retire(now);
         if self.startable(now) {
             self.open_client(now);
         }
@@ -409,7 +409,7 @@ impl Core {
 
     /// Lets go of a client that ended once the calls queued for it are answered; its operations
     /// wait for the next.
-    fn retire(&mut self) {
+    fn retire(&mut self, now: Time) {
         if !matches!(&self.client, ClientState::Active(client) if client.ended() && !client.owed())
         {
             return;
@@ -418,6 +418,7 @@ impl Core {
             self.client = ClientState::Idle(client.retire());
         }
         self.replication.attach = Attach::Detached;
+        self.down(now);
     }
 
     /// Releases the console output of the answers to the clients that print it, each to its own
@@ -660,16 +661,16 @@ impl Core {
 
     /// After the turn: records the partition an attached session stands in, lets an ended client
     /// go, and reports the status and the watches' reachability where they moved.
-    pub(crate) fn settled_turn(&mut self) {
-        let now = self.calls.moves();
+    pub(crate) fn settled_turn(&mut self, now: Time) {
+        let moves = self.calls.moves();
         if let Attach::Attached {
-            moves: moves @ None,
+            moves: attached @ None,
             ..
         } = &mut self.replication.attach
         {
-            *moves = Some(now);
+            *attached = Some(moves);
         }
-        self.retire();
+        self.retire(now);
         self.report(true);
     }
 

@@ -229,12 +229,6 @@ pub(crate) struct Rooms {
     redial: bool,
     /// The rooms' members moved since the wanted keys were last browsed for.
     moved: bool,
-    /// docs/spec/sync/peers.yaml, Released: whether the lane was down at the last render. A row
-    /// whose answer landed since shows this device's own writes alone over that answer until the
-    /// device is offline again, which its projection record keeps (`storage::types::Standing`):
-    /// the first render of a process finds the lane down since its last, so every row a crash
-    /// left so shows its frames again once the device is offline.
-    offline: bool,
     /// docs/spec/sync/peers.yaml, Observed: the report as the rooms stood when it was last built,
     /// none once an input moved them since.
     reported: Option<report::Reported>,
@@ -272,7 +266,7 @@ impl Rooms {
         seated: Vec<Seated>,
         key: &[u8; 32],
         secret: &[u8; 32],
-        marker: Option<String>,
+        (marker, online): (Option<String>, bool),
     ) -> Result<Moved, StorageError> {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
@@ -280,6 +274,7 @@ impl Rooms {
         self.restand();
         let mut kept = BTreeMap::new();
         let mut moved = Moved::default();
+        let mut opened = false;
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.scope) {
                 Some(mut room) if room.root == seat.root => {
@@ -305,8 +300,9 @@ impl Rooms {
                         )?;
                     }
                     self.told = None;
-                    let (stream, opened) = self.opened(store, &mut seat, (key, secret))?;
-                    moved.join(opened);
+                    let (stream, shown) = self.opened(store, &mut seat, (key, secret))?;
+                    moved.join(shown);
+                    opened = true;
                     Room {
                         root: seat.root,
                         members: seat.members,
@@ -341,6 +337,9 @@ impl Rooms {
             self.uncarry(handle);
         }
         moved.join(self.unpark());
+        if opened && !online {
+            moved.join(self.down(store)?);
+        }
         Ok(moved)
     }
 

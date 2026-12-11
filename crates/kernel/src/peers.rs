@@ -198,13 +198,9 @@ impl Peers {
         self.rooms.keyrings(entropy, outbox)
     }
 
-    /// The rooms rendering offline where the lane is down (docs/spec/sync/peers.yaml, Released).
-    pub(crate) fn placed(
-        &mut self,
-        store: &EmbeddedStore,
-        online: bool,
-    ) -> Result<Moved, StorageError> {
-        self.rooms.show(store, online)
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn down(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
+        self.rooms.down(store)
     }
 
     /// docs/spec/sync/peers.yaml, Carried: the deployment's answers to carried records heard, a
@@ -340,7 +336,7 @@ impl Peers {
         store: &Arc<EmbeddedStore>,
         slot: &Slot,
         runtime: Option<(&str, &str)>,
-        outbox: &mut Outbox,
+        (outbox, online): (&mut Outbox, bool),
     ) -> Result<(bool, Moved), StorageError> {
         let moved = self.list(slot);
         let derived = std::mem::take(&mut self.stale) || self.opened;
@@ -349,7 +345,7 @@ impl Peers {
             self.rooms.rehome(store)?;
         }
         self.stand(store, slot, runtime, outbox)?;
-        let mut rendered = self.seat(store, slot, outbox)?;
+        let mut rendered = self.seat(store, slot, (outbox, online))?;
         self.browse(store, derived, outbox)?;
         let endpoint = match &self.endpoint {
             Endpoint::Open { relay } => Reach::Open(relay.as_deref()),
@@ -398,7 +394,7 @@ impl Peers {
         &mut self,
         store: &Arc<EmbeddedStore>,
         slot: &Slot,
-        outbox: &Outbox,
+        (outbox, online): (&Outbox, bool),
     ) -> Result<Moved, StorageError> {
         let held = slot
             .listed()
@@ -414,7 +410,7 @@ impl Peers {
         let Some((key, secret)) = held else {
             let moved = self
                 .rooms
-                .stand(store, Vec::new(), &[0; 32], &[0; 32], None)?;
+                .stand(store, Vec::new(), &[0; 32], &[0; 32], (None, online))?;
             self.seated = at;
             return Ok(moved);
         };
@@ -424,7 +420,7 @@ impl Peers {
         }
         let moved = self
             .rooms
-            .stand(store, seated, &key, &secret, slot.marker(store))?;
+            .stand(store, seated, &key, &secret, (slot.marker(store), online))?;
         self.seated = at;
         Ok(moved)
     }

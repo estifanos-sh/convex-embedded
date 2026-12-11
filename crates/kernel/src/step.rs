@@ -45,8 +45,6 @@ impl Core {
     /// The turn's work before the client's: what the inputs placed, admitted, held and served.
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
-        let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-        self.placed(now, online);
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
@@ -63,8 +61,8 @@ impl Core {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    fn placed(&mut self, now: Time, online: bool) {
-        match self.peers.placed(&self.store, online) {
+    pub(super) fn down(&mut self, now: Time) {
+        match self.peers.down(&self.store) {
             Ok(moved) => {
                 self.rendered(now, moved);
             }
@@ -132,14 +130,6 @@ impl Core {
         client.keyrings(now, reads, appends, reloaded);
         client.run(now, &mut self.outbox, &mut self.watches, frames);
         self.peers.moved(client.listed());
-        match self.peers.placed(&self.store, client.connected()) {
-            Ok(moved) => {
-                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
-            }
-            Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
-            }
-        }
         // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
         // landed; what that lets this device sign leaves in the turn this one owes.
         let answers = client.keyring_answers();
@@ -198,7 +188,11 @@ impl Core {
             self.failure.get_or_insert_with(|| error.into());
         }
         let report = client.report();
+        let down = (report.tick.as_ref()).is_some_and(|tick| tick.connected == Some(false));
         self.reported(now, report);
+        if down {
+            self.down(now);
+        }
     }
 
     /// The turn's work after the client's, and the step it owes.
@@ -207,7 +201,7 @@ impl Core {
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
-        self.settled_turn();
+        self.settled_turn(now);
         self.serve();
         if self.phase == Phase::Open {
             self.expire_jobs(now);
@@ -345,11 +339,12 @@ impl Core {
             if self.recovery() {
                 step = Step::Busy;
             }
+            let online = matches!(&self.client, ClientState::Active(client) if client.connected());
             let turned = self.peers.turn(
                 &self.store,
                 &self.slot,
                 self.replication.runtime(),
-                &mut self.outbox,
+                (&mut self.outbox, online),
             );
             if let Err(error) = self
                 .reports

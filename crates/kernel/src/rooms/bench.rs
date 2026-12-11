@@ -20,6 +20,8 @@ pub struct Bench {
     outbox: Outbox,
     /// docs/spec/sync/peers.yaml, Released
     moved: Moved,
+    /// Whether the lane was up as the harness last showed the rooms, as the driver's tick says.
+    connected: bool,
 }
 
 #[cfg(feature = "counters")]
@@ -82,11 +84,12 @@ impl Bench {
             tables,
             rule,
         };
-        let moved = rooms.stand(store, vec![seated], key, secret, None)?;
+        let moved = rooms.stand(store, vec![seated], key, secret, (None, false))?;
         Ok(Self {
             rooms,
             outbox,
             moved,
+            connected: true,
         })
     }
 
@@ -171,7 +174,9 @@ impl Bench {
             tables,
             rule,
         };
-        let moved = self.rooms.stand(store, vec![seated], key, secret, None)?;
+        let moved = self
+            .rooms
+            .stand(store, vec![seated], key, secret, (None, self.connected))?;
         self.moved.join(moved);
         Ok(())
     }
@@ -192,6 +197,7 @@ impl Bench {
             rooms: Rooms::default(),
             outbox,
             moved: Moved::default(),
+            connected: true,
         };
         let awaited = bench.account(store, logged, (key, secret))?;
         Ok((bench, awaited))
@@ -216,12 +222,16 @@ impl Bench {
         );
         match approval {
             Approval::Approved(seated) => {
-                let moved = self.rooms.stand(store, vec![*seated], key, secret, None)?;
+                let moved =
+                    self.rooms
+                        .stand(store, vec![*seated], key, secret, (None, self.connected))?;
                 self.moved.join(moved);
                 Ok(None)
             }
             Approval::Awaited { length, .. } => {
-                let moved = self.rooms.stand(store, Vec::new(), key, secret, None)?;
+                let moved =
+                    self.rooms
+                        .stand(store, Vec::new(), key, secret, (None, self.connected))?;
                 self.moved.join(moved);
                 Ok(Some(length))
             }
@@ -237,7 +247,9 @@ impl Bench {
         store: &Arc<EmbeddedStore>,
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let moved = self.rooms.stand(store, Vec::new(), key, secret, None)?;
+        let moved = self
+            .rooms
+            .stand(store, Vec::new(), key, secret, (None, self.connected))?;
         self.moved.join(moved);
         Ok(std::mem::take(&mut self.moved.rows))
     }
@@ -314,8 +326,11 @@ impl Bench {
         store: &EmbeddedStore,
         online: bool,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let moved = self.rooms.show(store, online)?;
-        self.moved.join(moved);
+        if self.connected && !online {
+            let moved = self.rooms.down(store)?;
+            self.moved.join(moved);
+        }
+        self.connected = online;
         Ok(std::mem::take(&mut self.moved).rows)
     }
 

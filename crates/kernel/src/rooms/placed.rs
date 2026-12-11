@@ -182,31 +182,19 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub(crate) fn show(
-        &mut self,
-        store: &EmbeddedStore,
-        online: bool,
-    ) -> Result<Moved, StorageError> {
-        let mut moved = Moved::default();
+    pub(crate) fn down(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
         if self.held.is_empty() {
-            return Ok(moved);
+            return Ok(Moved::default());
         }
-        if !self.offline && !online {
-            let held = &mut self.held;
-            moved = store.rooms().event(|event| {
-                let again: BTreeSet<(String, String)> = event.unswitch()?.into_iter().collect();
-                let mut moved = Moved::default();
-                for room in held.values_mut() {
-                    moved.join(room.stream.again_in(event, &again)?);
-                }
-                Ok(moved)
-            })?;
-        }
-        self.offline = !online;
-        for room in self.held.values_mut() {
-            room.stream.fault()?;
-        }
-        Ok(moved)
+        let held = &mut self.held;
+        store.rooms().event(|event| {
+            let again: BTreeSet<(String, String)> = event.unswitch()?.into_iter().collect();
+            let mut moved = Moved::default();
+            for room in held.values_mut() {
+                moved.join(room.stream.again_in(event, &again)?);
+            }
+            Ok(moved)
+        })
     }
 
     /// At a turn's end: each room's failed event answered, the store synced where a stream fenced
