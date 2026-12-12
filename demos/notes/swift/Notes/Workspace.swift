@@ -162,34 +162,41 @@ final class Workspace {
     }
   }
 
-  /// A new space named `title`, the caller its owner, holding no page: its id, nil when refused.
-  /// A private space's name is sealed by a second call, since a call seals only to an audience
-  /// that stands when it is made, and only once this device holds the rows `spaces:seal` reads,
-  /// the space with its membership and its name row: a call with a sealed argument is never handed
-  /// to the deployment to decide (docs/spec/fields/sealed.yaml, Unkeyed), so on rows not held it
+  /// A new space named `title`, the caller its owner, holding no page: the id the space list holds
+  /// it under, nil when refused. The create answers the id this device minted, which `spaces:get`
+  /// resolves to the row's own id, so the space is shown once the list holds it under that id. A
+  /// private space's name is sealed by a second call, since a call seals only to an audience that
+  /// stands when it is made, and only once this device holds the rows `spaces:seal` reads, the
+  /// space with its membership and its name row: a call with a sealed argument is never handed to
+  /// the deployment to decide (docs/spec/fields/sealed.yaml, Unkeyed), so on rows not held it
   /// refuses and the name stays unsealed.
   func create(_ kind: SpaceKind, title: String) async -> String? {
-    let space: String
+    let made: String
     do {
-      space = try await client.mutation(
+      made = try await client.mutation(
         "spaces:create", with: ["kind": kind.rawValue, "name": kind == .shared ? title : ""])
     } catch {
       failure = Failure(error)
       return nil
     }
-    guard kind == .private else { return space }
+    let read = Live<SpaceRead>(client, "spaces:get", ["id": made])
+    let named = kind == .private ? Live<NameRow?>(client, "spaces:name", ["id": made]) : nil
+    defer {
+      read.close()
+      named?.close()
+    }
     await until { [weak self] in
       guard let self else { return true }
-      if self.spaces.failed != nil { return true }
-      guard let model = self.models[space] else { return false }
-      if model.row.failed != nil || model.sealedName?.failed != nil { return true }
-      return model.row.value != nil && model.sealedName?.value.flatMap({ $0 }) != nil
+      if self.spaces.failed != nil || read.failed != nil || named?.failed != nil { return true }
+      guard let id = read.value?.space._id, self.models[id] != nil else { return false }
+      return named.map { $0.value.flatMap({ $0 }) != nil } ?? true
     }
-    let model = models[space]
-    if let failed = spaces.failed ?? model?.row.failed ?? model?.sealedName?.failed {
+    if let failed = spaces.failed ?? read.failed ?? named?.failed {
       failure = failed
-      return space
+      return made
     }
+    let space = read.value?.space._id ?? made
+    guard kind == .private else { return space }
     do {
       try await client.mutation("spaces:seal", with: ["space": space, "sealed": title])
     } catch {
