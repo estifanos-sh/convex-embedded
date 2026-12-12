@@ -24,12 +24,19 @@ import type { Marks, Origins } from "../../../../../docs/spec/fields/conflicts.y
 import type {
   Dependents,
   Filter,
+  Positioned,
   Unsettled,
   Purged,
   Replaced,
   Rigid,
   Seed,
 } from "../../../../../docs/spec/fields/merge.yaml";
+
+/** {@link Positioned} */
+interface Lensed {
+  readonly shifts: Shifts;
+  synced: number;
+}
 
 /** {@link Replaced} */
 interface Range {
@@ -157,7 +164,9 @@ export class Text {
   readonly #touched = new Touched();
   readonly #covers = new Covers();
   readonly #ranges = new Map<string, Range>();
-  readonly #shifts: Shifts[] = [];
+  readonly #lensed: Lensed[] = [];
+  #journal: [number, number][] = [];
+  #journaled = 0;
 
   /** {@link Seed} */
   encode(rows: Rows, out: Bytes, ids: Writers): void {
@@ -363,9 +372,18 @@ export class Text {
     return this.pos.reached((node) => seen.knows(this.#minted(rows, node)), work);
   }
 
+  get #end(): number {
+    return this.#journaled + this.#journal.length;
+  }
+
+  #held(lens: number): Lensed {
+    while (this.#lensed.length <= lens)
+      this.#lensed.push({ shifts: new Shifts(), synced: this.#end });
+    return this.#lensed[lens] ?? { shifts: new Shifts(), synced: this.#end };
+  }
+
   #shifted(lens: number): Shifts {
-    while (this.#shifts.length <= lens) this.#shifts.push(new Shifts());
-    return this.#shifts[lens] ?? new Shifts();
+    return this.#held(lens).shifts;
   }
 
   #deleted(rows: Rows, seen: Seen, node: number): boolean {
@@ -453,8 +471,31 @@ export class Text {
   }
 
   #refresh(node: number, scope: Scope): void {
-    for (const [at, lens] of scope.lenses.entries())
-      this.#refreshed(scope.rows, at, lens.seen, node, scope.work);
+    this.#note(node, 1, scope.lenses.length);
+  }
+
+  /** {@link Positioned} */
+  #note(first: number, length: number, lenses: number): void {
+    if (lenses === 0 || length === 0) return;
+    this.#held(lenses - 1);
+    this.#journal.push([first, length]);
+  }
+
+  /** {@link Positioned} */
+  catch(rows: Rows, at: number, seen: Seen, work: Work): void {
+    const end = this.#end;
+    const held = this.#held(at);
+    const missed = this.#journal.slice(held.synced - this.#journaled);
+    for (const [first, length] of missed)
+      for (let node = first; node < first + length; node++) held.shifts.drop(node);
+    for (const [first, length] of missed)
+      for (let node = first; node < first + length; node++)
+        if (this.pos.live(node)) this.#refreshed(rows, at, seen, node, work);
+    held.synced = end;
+    let least = end;
+    for (const each of this.#lensed) least = Math.min(least, each.synced);
+    this.#journal.splice(0, least - this.#journaled);
+    this.#journaled = least;
   }
 
   absorb(rows: Rows, at: number, seen: Seen, row: number, work: Work): void {
@@ -468,11 +509,13 @@ export class Text {
   }
 
   blur(): void {
-    this.#shifts.length = 0;
+    this.#lensed.length = 0;
+    this.#journaled = this.#end;
+    this.#journal = [];
   }
 
   unlens(lens: number): void {
-    this.#shifts.splice(lens, 1);
+    this.#lensed.splice(lens, 1);
   }
 
   insert(
@@ -498,9 +541,7 @@ export class Text {
     for (const [offset, scalar] of scalars.entries()) this.#scalars[start + offset] = scalar;
     this.#touch(row, start, scalars.length);
     this.#spread(start, scalars.length, scope.work);
-    for (const [at, lens] of scope.lenses.entries())
-      if (!lens.seen.knows(scope.rows.meta(row)))
-        this.#shifted(at).set(this.pos, [start, scalars.length], false, scope.work);
+    this.#note(start, scalars.length, scope.lenses.length);
     const dots = this.#covering(start);
     if (dots.length > 0)
       for (let node = start; node < start + scalars.length; node++)
@@ -531,7 +572,7 @@ export class Text {
     for (let offset = length - 1; offset >= 0; offset--) {
       const node = this.pos.find(first.add(offset));
       if (node === undefined || !this.pos.leaf(node)) return false;
-      for (const shifts of this.#shifts) shifts.drop(node);
+      this.#note(node, 1, this.#lensed.length);
       this.pos.unseat(node, work);
     }
     return true;
@@ -664,7 +705,7 @@ export class Text {
       const node = this.pos.find(first.add(offset));
       if (node === undefined) continue;
       if (!this.pos.leaf(node)) return false;
-      for (const shifts of this.#shifts) shifts.drop(node);
+      this.#note(node, 1, this.#lensed.length);
       this.pos.unlink(node, work);
       this.#deleters.delete(node);
       for (const cover of this.#covers.take(node)) {
@@ -828,7 +869,7 @@ export class Text {
 
   /** {@link Filter} */
   at(lens: number | undefined, rank: number, work: Work): number | undefined {
-    const shifts = lens === undefined ? undefined : this.#shifts[lens];
+    const shifts = lens === undefined ? undefined : this.#lensed[lens]?.shifts;
     return shifts === undefined ? this.pos.seek(rank, work) : shifts.seek(this.pos, rank, work);
   }
 

@@ -39,8 +39,8 @@
 //!   alone.
 //! - `stale` (Pass): the same room, each writer authoring at the frontier naming `ab` alone: the
 //!   places passed per unknown sibling, flat. Its lens's exclusions and searches an author, and a
-//!   fresh keystroke's searches after it, are reported: each lens a stale writer keeps is
-//!   refreshed by every later fold. `fold laws stale` runs it alone.
+//!   fresh keystroke's searches after it, are reported: a fold journals what it changes and no
+//!   lens reads the journal until its writer authors again. `fold laws stale` runs it alone.
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,

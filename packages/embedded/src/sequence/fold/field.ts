@@ -670,6 +670,7 @@ export class Fold {
     const mint = { clock };
     try {
       for (const edit of edits) {
+        if (lens !== undefined) this.#caught(lens);
         const op = this.#resolve(edit, [seen, lens], minter, mint);
         if (mint.clock > Number.MAX_SAFE_INTEGER + 1) exhausted();
         this.#check(op);
@@ -740,6 +741,7 @@ export class Fold {
   #moved(frontier: Frontier, slot: number): number {
     let lens = this.#lenses.findIndex((held) => held.slot === slot);
     if (lens < 0) lens = this.#lenses.push(this.#rows.lens(slot)) - 1;
+    this.#caught(lens);
     const held = this.#lens(lens);
     const through = this.#rows.through(frontier);
     const old = held.seen.through ?? [];
@@ -748,6 +750,13 @@ export class Fold {
     this.#rows.moved(old, through, entering, leaving);
     this.#absorb(lens, entering, leaving);
     return lens;
+  }
+
+  /** {@link Positioned} */
+  #caught(lens: number): void {
+    const { seen } = this.#lens(lens);
+    for (const { container } of this.#containers.values())
+      if (container.kind === "text") container.text.catch(this.#rows, lens, seen, this.work);
   }
 
   #lens(lens: number): Lens {

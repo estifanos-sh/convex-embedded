@@ -147,14 +147,37 @@ pub(super) struct Text {
     touched: Touched,
     covers: Covers,
     ranges: FxHashMap<Cover, Range>,
-    shifts: Vec<Shifts>,
+    lensed: Vec<Lensed>,
+    journal: Journal,
 }
 
-fn shifted(shifts: &mut Vec<Shifts>, lens: usize) -> &mut Shifts {
-    while shifts.len() <= lens {
-        shifts.push(Shifts::new());
+/// docs/spec/fields/merge.yaml, Positioned
+struct Lensed {
+    shifts: Shifts,
+    synced: u64,
+}
+
+/// docs/spec/fields/merge.yaml, Positioned
+#[derive(Default)]
+struct Journal {
+    spans: Vec<(u32, u32)>,
+    first: u64,
+}
+
+impl Journal {
+    fn end(&self) -> u64 {
+        self.first + self.spans.len() as u64
     }
-    &mut shifts[lens]
+}
+
+fn shifted(lensed: &mut Vec<Lensed>, lens: usize, synced: u64) -> &mut Shifts {
+    while lensed.len() <= lens {
+        lensed.push(Lensed {
+            shifts: Shifts::new(),
+            synced,
+        });
+    }
+    &mut lensed[lens].shifts
 }
 
 impl Text {
@@ -174,7 +197,8 @@ impl Text {
             touched: Touched::default(),
             covers: Covers::default(),
             ranges: FxHashMap::default(),
-            shifts: Vec::new(),
+            lensed: Vec::new(),
+            journal: Journal::default(),
         }
     }
 
@@ -682,8 +706,13 @@ impl Text {
     fn refreshed(&mut self, rows: &Rows, at: usize, seen: &Seen, node: u32, work: &mut Work) {
         let flagged = !self.deleters.contains_key(&node);
         let visible = self.visible(rows, seen, node);
-        let Self { pos, shifts, .. } = self;
-        shifted(shifts, at).set(
+        let Self {
+            pos,
+            lensed,
+            journal,
+            ..
+        } = self;
+        shifted(lensed, at, journal.end()).set(
             pos,
             (node, 1),
             (visible != flagged).then_some(visible),
@@ -692,9 +721,48 @@ impl Text {
     }
 
     fn refresh(&mut self, node: u32, scope: &mut Scope<'_>) {
-        for (at, lens) in scope.lenses.iter().enumerate() {
-            self.refreshed(scope.rows, at, &lens.seen, node, scope.work);
+        self.note((node, 1), scope.lenses.len());
+    }
+
+    /// docs/spec/fields/merge.yaml, Positioned
+    fn note(&mut self, (first, len): (u32, u32), lenses: usize) {
+        if lenses == 0 || len == 0 {
+            return;
         }
+        shifted(&mut self.lensed, lenses - 1, self.journal.end());
+        self.journal.spans.push((first, len));
+    }
+
+    /// docs/spec/fields/merge.yaml, Positioned
+    pub(super) fn catch(&mut self, rows: &Rows, at: usize, seen: &Seen, work: &mut Work) {
+        let end = self.journal.end();
+        shifted(&mut self.lensed, at, end);
+        let from = usize::try_from(self.lensed[at].synced - self.journal.first).unwrap_or(0);
+        let missed = self.journal.spans.split_off(from);
+        let shifts = &mut self.lensed[at].shifts;
+        for (first, len) in &missed {
+            for node in *first..first + len {
+                shifts.drop(node);
+            }
+        }
+        for (first, len) in &missed {
+            for node in *first..first + len {
+                if self.pos.live(node) {
+                    self.refreshed(rows, at, seen, node, work);
+                }
+            }
+        }
+        self.journal.spans.extend(missed);
+        self.lensed[at].synced = end;
+        let least = self
+            .lensed
+            .iter()
+            .map(|held| held.synced)
+            .min()
+            .unwrap_or(end);
+        let gone = usize::try_from(least - self.journal.first).unwrap_or(0);
+        self.journal.spans.drain(..gone);
+        self.journal.first = least;
     }
 
     pub(super) fn absorb(
@@ -717,17 +785,22 @@ impl Text {
         }
     }
 
+    fn unheld(&mut self, node: u32) {
+        self.note((node, 1), self.lensed.len());
+    }
+
     pub(super) fn forget(&mut self, row: u32) {
         self.touched.remove(row);
     }
 
     pub(super) fn blur(&mut self) {
-        self.shifts.clear();
+        self.lensed.clear();
+        self.journal = Journal::default();
     }
 
     pub(super) fn unlens(&mut self, lens: usize) {
-        if lens < self.shifts.len() {
-            self.shifts.remove(lens);
+        if lens < self.lensed.len() {
+            self.lensed.remove(lens);
         }
     }
 
@@ -749,12 +822,7 @@ impl Text {
         self.scalars.write(start, text);
         self.touch(row, start, len);
         self.spread((start, len), scope.work)?;
-        for (at, lens) in scope.lenses.iter().enumerate() {
-            if !lens.seen.knows(scope.rows.dot(row)) {
-                let Self { pos, shifts, .. } = self;
-                shifted(shifts, at).set(pos, (start, len), Some(false), scope.work);
-            }
-        }
+        self.note((start, len), scope.lenses.len());
         let dots = self.covering(start);
         if !dots.is_empty() {
             for node in start..start + len {
@@ -810,9 +878,7 @@ impl Text {
             if !self.pos.leaf(node) {
                 return false;
             }
-            for shifts in &mut self.shifts {
-                shifts.drop(node);
-            }
+            self.unheld(node);
             self.pos.unseat(node, work);
         }
         true
@@ -971,9 +1037,7 @@ impl Text {
             if !self.pos.leaf(node) {
                 return false;
             }
-            for shifts in &mut self.shifts {
-                shifts.drop(node);
-            }
+            self.unheld(node);
             self.pos.unlink(node, work);
             self.deleters.remove(&node);
             for cover in self.covers.take(node) {
@@ -1176,8 +1240,8 @@ impl Text {
 
     /// docs/spec/fields/merge.yaml, Filter
     pub(super) fn at(&self, lens: Option<usize>, rank: u64, work: &mut Work) -> Option<u32> {
-        match lens.and_then(|at| self.shifts.get(at)) {
-            Some(shifts) => shifts.seek(&self.pos, rank, work),
+        match lens.and_then(|at| self.lensed.get(at)) {
+            Some(held) => held.shifts.seek(&self.pos, rank, work),
             None => self.pos.seek(rank, work),
         }
     }
@@ -1474,7 +1538,7 @@ impl Text {
         each("touched");
         drop(std::mem::take(&mut self.covers));
         drop(std::mem::take(&mut self.ranges));
-        drop(std::mem::take(&mut self.shifts));
+        drop(std::mem::take(&mut self.lensed));
         each("covers");
         self.pos.shed(each);
     }

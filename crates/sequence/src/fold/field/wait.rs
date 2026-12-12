@@ -293,6 +293,9 @@ impl Fold {
         let mut ops: Vec<Op> = Vec::with_capacity(edits.len());
         let mut refused = None;
         for edit in edits {
+            if let Some(lens) = lens {
+                self.caught(lens);
+            }
             let resolved = self
                 .resolve(edit, (&seen, lens), minter, &mut clock)
                 .and_then(|op| {
@@ -371,6 +374,23 @@ impl Fold {
         Some(self.moved(frontier, slot))
     }
 
+    /// docs/spec/fields/merge.yaml, Positioned
+    pub(super) fn caught(&mut self, lens: usize) {
+        let Self {
+            rows,
+            containers,
+            lenses,
+            work,
+            ..
+        } = self;
+        let seen = &lenses[lens].seen;
+        for container in containers.values_mut() {
+            if let Container::Text(text) = container {
+                text.catch(rows, lens, seen, work);
+            }
+        }
+    }
+
     /// docs/spec/principles.yaml, Explicit
     fn unlens(&mut self, slot: u32) {
         let Some(lens) = self.lenses.iter().position(|lens| lens.slot == slot) else {
@@ -395,6 +415,7 @@ impl Fold {
                 self.lenses.push(self.rows.lens(slot));
                 self.lenses.len() - 1
             });
+        self.caught(lens);
         let through = self.rows.through(frontier);
         let old = self.lenses[lens].seen.position(through).unwrap_or_default();
         let (mut entering, mut leaving) = (Vec::new(), Vec::new());
