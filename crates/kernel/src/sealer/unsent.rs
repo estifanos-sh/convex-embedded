@@ -18,6 +18,10 @@ pub(crate) struct Unsent {
     again: Vec<(KeyringUnsent, Vec<u8>)>,
     appends: Vec<KeyringAppend>,
     next: u64,
+    /// docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/end.md, Failed
+    unkept: Vec<KeyringUnsent>,
+    /// docs/spec/sync/sealer.yaml, Turn; docs/spec/storage/end.md, Failed
+    untold: bool,
 }
 
 impl Unsent {
@@ -35,6 +39,8 @@ impl Unsent {
             again: Vec::new(),
             appends: Vec::new(),
             next: 0,
+            unkept: Vec::new(),
+            untold: false,
         };
         let mut gone = Vec::new();
         for record in held.unsent {
@@ -101,28 +107,29 @@ impl Unsent {
         answers: &[KeyringAnswer],
     ) -> Result<bool, StorageError> {
         let held = self.holds();
-        let mut sent = Vec::new();
         for answer in answers {
             if let KeyringAnswer::Appended { id, result } = answer
                 && let Some((record, bytes)) = self.sending.remove(id)
             {
                 if result.is_ok() {
-                    sent.push(record);
+                    self.unkept.push(record);
                 } else {
                     self.again.push((record, bytes));
                 }
             }
         }
-        if !sent.is_empty() {
-            store.keyrings().keep(
-                &self.partition,
-                &KeyringsHeld {
-                    sent,
-                    ..KeyringsHeld::default()
-                },
-            )?;
+        self.untold |= held && !self.holds();
+        if !self.unkept.is_empty() {
+            let kept = KeyringsHeld {
+                sent: std::mem::take(&mut self.unkept),
+                ..KeyringsHeld::default()
+            };
+            if let Err(error) = store.keyrings().keep(&self.partition, &kept) {
+                self.unkept = kept.sent;
+                return Err(error);
+            }
         }
-        Ok(held && !self.holds())
+        Ok(std::mem::take(&mut self.untold))
     }
 }
 

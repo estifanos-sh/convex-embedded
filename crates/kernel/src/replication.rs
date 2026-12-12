@@ -9,7 +9,7 @@ use remote::{
     Halt, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement, RemoteWork,
     TickEvent,
 };
-use storage::{EmbeddedStore, Queued};
+use storage::Queued;
 use value::{Entropy, Time};
 
 use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
@@ -58,7 +58,17 @@ enum Attach {
 #[derive(Default)]
 struct Hold {
     failing: Option<Failure>,
-    diagnostic: Option<Failure>,
+    diagnostic: Diagnostic,
+}
+
+/// docs/spec/runtime/kernel.yaml, Supervised
+#[derive(Default)]
+enum Diagnostic {
+    #[default]
+    Unset,
+    Held(Failure),
+    /// docs/spec/storage/end.md, Failed
+    Once(Failure),
 }
 
 /// docs/spec/sync/status.yaml, States
@@ -70,12 +80,19 @@ struct Fault {
 impl Hold {
     fn diagnose(&mut self, pulled: bool, latest: Option<Failure>) -> bool {
         if pulled {
-            self.diagnostic = Some(latest.unwrap_or_else(diagnosed));
+            self.diagnostic = Diagnostic::Held(latest.unwrap_or_else(diagnosed));
             return false;
         }
-        let cleared = latest.is_some();
-        self.diagnostic = latest;
-        cleared
+        let once = latest.is_some();
+        self.diagnostic = latest.map_or(Diagnostic::Unset, Diagnostic::Once);
+        once
+    }
+
+    /// docs/spec/storage/end.md, Failed
+    fn reported(&mut self) {
+        if matches!(self.diagnostic, Diagnostic::Once(_)) {
+            self.diagnostic = Diagnostic::Unset;
+        }
     }
 }
 
@@ -152,9 +169,10 @@ impl Replication {
     fn held(&self) -> Option<&Failure> {
         match &self.attach {
             Attach::Detached => None,
-            Attach::Asked(hold) | Attach::Attached { hold, .. } => {
-                hold.diagnostic.as_ref().or(hold.failing.as_ref())
-            }
+            Attach::Asked(hold) | Attach::Attached { hold, .. } => match &hold.diagnostic {
+                Diagnostic::Held(failure) | Diagnostic::Once(failure) => Some(failure),
+                Diagnostic::Unset => hold.failing.as_ref(),
+            },
         }
     }
 
@@ -172,16 +190,6 @@ impl Replication {
             .as_ref()
             .map_or(1, |fault| fault.count.saturating_add(1));
         self.fault = Some(Fault { failure, count });
-    }
-}
-
-fn queued(store: &EmbeddedStore, broken: &mut crate::broken::Broken) -> Queued {
-    match store.remote().pending().queued() {
-        Ok(queued) => queued,
-        Err(error) => {
-            broken.fail(error.into());
-            Queued::default()
-        }
     }
 }
 
@@ -536,9 +544,6 @@ impl Core {
             // docs/spec/runtime/kernel.yaml, Supervised
             if hold.is_some_and(|hold| hold.diagnose(pulled, latest)) {
                 self.report(false);
-                if let Some(hold) = self.replication.attach.hold() {
-                    hold.diagnostic = None;
-                }
             }
             self.ticked(tick);
         }
@@ -705,20 +710,26 @@ impl Core {
         self.watches.reachable() && !self.replication.missed
     }
 
-    /// docs/spec/runtime/kernel.yaml, Supervised
+    /// docs/spec/runtime/kernel.yaml, Supervised, Counted; docs/spec/storage/end.md, Failed
     fn report(&mut self, reach: bool) {
-        let replication = &self.replication;
-        if replication.options.is_none() && replication.status.is_none() {
+        if self.replication.options.is_none() && self.replication.status.is_none() {
             return;
         }
+        match self.store.remote().pending().queued() {
+            Ok(queued) => self.status(queued, reach),
+            Err(error) => self.broken.unread(error),
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Supervised
+    fn status(&mut self, queued: Queued, reach: bool) {
+        let replication = &self.replication;
         let (connected, (session, actions, oldest)) = match &self.client {
             ClientState::Active(client) if !client.ended() => {
                 (client.connected(), client.inflight())
             }
             ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None)),
         };
-        // docs/spec/runtime/kernel.yaml, Counted
-        let queued = queued(&self.store, &mut self.broken);
         // docs/spec/runtime/kernel.yaml, Counted
         let inflight = queued
             .count
@@ -796,6 +807,9 @@ impl Core {
         };
         if replication.status.as_ref() != Some(&status) {
             self.moved(status);
+        }
+        if let Some(hold) = self.replication.attach.hold() {
+            hold.reported();
         }
         if reach {
             let reached = self.reaches();

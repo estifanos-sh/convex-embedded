@@ -1295,6 +1295,25 @@ impl Sealer {
         self.held.keys().map_or_default(|keys| keys.moves + 1)
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings
+    #[cfg(feature = "counters")]
+    pub(crate) fn hold(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        seed: &seal::Seed,
+        user: &str,
+    ) -> Result<(), String> {
+        let held = store
+            .keyrings()
+            .held("bench")
+            .map_err(|error| error.to_string())?;
+        let keys = Keys::load("bench".to_owned(), user.to_owned(), seed, held)
+            .map_err(|error| error.to_string())?;
+        self.store = Some(Arc::clone(store));
+        self.held = Held::Loaded(Box::new(keys));
+        Ok(())
+    }
+
     /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn tips(&self) -> Result<Vec<remote::link::wire::Tip>, storage::StorageError> {
         match (self.held.keys(), self.store.as_ref()) {

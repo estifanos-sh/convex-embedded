@@ -226,6 +226,26 @@ impl Bench {
         store.identity().clear(&anchors)
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings
+    pub fn keyed(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        seed: &[u8; 32],
+        user: &str,
+    ) -> Result<(), String> {
+        let seed = seal::Seed::take(seed.to_vec()).ok_or("a seed of 32 bytes")?;
+        self.outbox.sealer.hold(store, &seed, user)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings
+    pub fn keyrings(&mut self, drawn: [u8; 32]) -> Result<(), StorageError> {
+        let (_, moved) = self
+            .rooms
+            .keyrings(&mut seal::Entropy::new(drawn), &mut self.outbox)?;
+        self.moved.join(moved);
+        Ok(())
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn owes(&self) -> bool {

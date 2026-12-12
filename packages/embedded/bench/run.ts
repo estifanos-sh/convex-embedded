@@ -1336,6 +1336,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core failover", core, ["scale", "failover", join(stores, "failover")]],
     ["core carry", core, ["scale", "carry", pack, join(stores, "carry")]],
     ["core hosted schedule", core, ["scale", "schedule", pack, join(stores, "schedule")]],
+    ["core owed job", core, ["scale", "owed", pack, join(stores, "owed")]],
     ["core ceiling forwards", core, ["scale", "ceiling", pack, socket, join(stores, "ceiling")]],
     ["core pack signatures", core, ["scale", "sign", pack, join(stores, "sign")]],
     ["core fresh install", core, ["scale", "fresh", pack, join(stores, "fresh")]],

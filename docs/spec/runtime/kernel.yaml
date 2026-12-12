@@ -51,7 +51,9 @@ Broken:
     The keys' keep is owed again: what a turn's answers and records moved is taken
     in memory, stays unkept and untold where the store fails the keep, and is kept, told and
     unsealed at the next turn (sync/sealer.yaml, Turn), as the asks a room's links made of its
-    keyrings stay queued until each is answered (sync/peers.yaml, Keyrings).
+    keyrings stay queued until each is answered (sync/peers.yaml, Keyrings). The status is
+    reported only once its count of queued writes is read (Counted): a report whose read failed
+    moves nothing, and a pull's diagnostic that a report shows once stays until a report showed it.
     An instance's end is the reopen's instead
     (Reopened), and a stopping core's own refusal breaks nothing (storage/close.md, Steps). What
     the core is handed from outside it refuses where it arrives and for that alone, by the code its
@@ -70,6 +72,7 @@ Broken:
       sync/peers.Book,
       sync/peers.Keyrings,
       sync/sealer.Turn,
+      Counted,
       principles.NoLoss,
       principles.Typed,
       principles.Explicit,

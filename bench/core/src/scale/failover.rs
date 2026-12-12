@@ -659,9 +659,42 @@ fn install(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// A receipt's write the platform fails once (docs/spec/storage/end.md, Failed): the store does
+/// not end, and the turn after it writes the receipt, here the forgetting of a client's one.
+fn owed(dir: &Path) -> Result<bool, String> {
+    let kept = [("a".to_owned(), "m".to_owned())];
+    let mut leading = Lead::open(&dir.join("walk-owed"), &kept)?;
+    let mut tally = Tally::default();
+    leading.fence("1", "a", &mut tally)?;
+    let arm = |armed| {
+        std::mem::replace(
+            &mut *storage::UNREAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            armed,
+        )
+    };
+    arm(Some((0, 1)));
+    let ran = leading.run(
+        vec![CoreInput::Keep {
+            client: "a".to_owned(),
+            mutation_ids: Vec::new(),
+        }],
+        &mut tally,
+    );
+    let failed = arm(None).is_none();
+    let left = ran.and_then(|()| leading.close());
+    Ok(walked(
+        "a receipt's write its store failed once is written the turn after",
+        failed && left.is_ok_and(|owners| owners.is_empty()),
+    ))
+}
+
 fn walk(dir: &Path) -> Result<bool, String> {
     let mut held = true;
-    for scenario in [late, race, closing, attaching, arriving, ordered, install] {
+    for scenario in [
+        late, race, closing, attaching, arriving, ordered, install, owed,
+    ] {
         held &= scenario(dir)?;
     }
     Ok(held)
