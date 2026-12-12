@@ -328,7 +328,8 @@ impl Engine {
             exhausted
         };
         job.spans = spans;
-        if finished && job.builder.flushed_to() != flushed {
+        let wrote = job.builder.flushed_to() - flushed;
+        if finished && wrote > 0 && wrote + job.builder.sealing() > budget as u64 {
             job.resume = Resume::Drained;
             return Ok((slice.written, false));
         }
