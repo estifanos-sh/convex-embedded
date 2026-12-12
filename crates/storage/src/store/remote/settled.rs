@@ -1,5 +1,3 @@
-//! Settled rows: their reads, releases and members.
-
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitSource, DeleteIn,
     RemoteMember, StorageError, Txn, WriteBatch,
@@ -16,9 +14,7 @@ impl Txn<'_> {
             .map(|head| head.local_document_id))
     }
 
-    /// Records each live row an applied settlement wrote at the deployment's commit time: the
-    /// device keeps it only while a held query lists it, so it waits until one does or every held
-    /// page has answered after that time without it.
+    /// docs/spec/sync/pages.yaml, Applied
     pub(super) fn remote_settled_write(
         &self,
         projections: &[AuthoritativeRow],
@@ -44,12 +40,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Releases the settled rows written at or before `through`, the deployment time every held
-    /// page has answered at or after: one a held query lists, or the device's own pending write
-    /// still holds, stays; every other leaves the device. The device's own revisions it holds no
-    /// hosted id for wait beside them ([`Self::rev_release`]). A release reads at most `limit`
-    /// of them; whether any wait still, and whether it read all `limit` (so more may be due
-    /// through `through`), are returned beside what it changed.
+    /// docs/spec/sync/pages.yaml, Applied
     pub(in super::super) fn remote_settled_release(
         &self,
         through: i64,
@@ -86,8 +77,7 @@ impl Txn<'_> {
         ))
     }
 
-    /// Lets a released row leave the device unless a held query lists it, which it then takes
-    /// as the deployment last answered it.
+    /// docs/spec/sync/pages.yaml, Release
     pub(in super::super) fn remote_settled_member(
         &self,
         member: &RemoteMember,
@@ -138,8 +128,7 @@ impl Txn<'_> {
         else {
             return Ok(false);
         };
-        // The device's own pending write holds the row whatever pages list it; its settlement
-        // queues the row for release.
+        // docs/spec/sync/pages.yaml, Release
         if self.row_has_pending_edit(&member.table, &local_id)? {
             return Ok(false);
         }

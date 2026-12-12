@@ -297,3 +297,20 @@ Scoped:
     `invalid_cursor`), whose `InvalidCursor` Convex's paginated hooks restart on. Nothing seals a
     cursor: it positions a read its handler already authorizes, so a forged one discloses nothing.
   from: [Cursors, principles.Convex, principles.Authorization]
+
+Budget:
+  rule: >-
+    A scan reads document bodies in batches that double until the bytes it has read pass its budget,
+    at least one body, so a page of large documents stops early and one of small documents reads in
+    few batches; the hit past the last body it read tells the page there are more.
+  from: [Pass, principles.Cost]
+
+Resumed:
+  rule: >-
+    A read's page resumes strictly after a key over the index's physical columns (its declared
+    keys, then the creation time and id): a cursor is stable under inserts and deletes outside the
+    visited prefix, and a row whose key columns are patched mid-pagination may be seen twice or
+    skipped, as in Convex's pagination. Bounds a key range cannot represent exactly are widened, so
+    a page may over-approximate, and the caller checks exact order and bounds on the decoded
+    documents.
+  from: [Cursors, principles.Convex]

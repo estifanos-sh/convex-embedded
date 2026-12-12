@@ -544,3 +544,9 @@ this build cannot read, nothing but the calls (Kept). A collaborative field's ke
 queued push and its held store, not here, so a change to how a key orders or spells its places
 (the writer's tie, docs/spec/sync/peers.yaml, Indexed) rotates the wire and the store and leaves
 every format of this file as it is.
+
+## Chained
+
+A rename names an id no rename already names, so the chain from an id ends and is no longer than the
+renames its partition holds; an id is a string no other value spells, so every string of a value
+that a rename names is an id and reads as what the chain ends in (Renames).

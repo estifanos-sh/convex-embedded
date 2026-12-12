@@ -16,7 +16,6 @@ use crate::types::{Bound, CommitChanges, IdMap, IdMappingContent, RowKey};
 /// Made only here, so [`Txn::rows_write`] is a document row's one writer (docs/spec/principles.yaml, Explicit).
 pub(crate) struct Token(());
 
-/// The layout samples' one document (`records.rs`), under their own table, partition and row.
 #[cfg(feature = "counters")]
 pub(super) fn sample(
     keys: &mut crate::keyspace::Keys<'_>,
@@ -28,18 +27,15 @@ pub(super) fn sample(
 }
 
 pub(super) struct TableRuntime {
-    /// Every collaborative field, each a top-level one, in ascending order: a queued image of a
-    /// row leaves them out.
+    /// docs/spec/storage/outbox.md, Images
     pub(super) merged: Vec<Arc<str>>,
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
     pub(super) walk: Option<Arc<Walk>>,
-    /// The document validator a written row is checked against.
     pub(super) validator: Option<value::Validator>,
     /// docs/spec/fields/disclosure.yaml, Accessors: [`Self::validator`], collaborative fields optional.
     /// Each collaborative field's member validator, beside `def.merge_fields`: a set's.
     pub(super) members: Vec<Option<value::Validator>>,
-    /// Each collaborative field's kind, beside `def.merge_fields`.
     pub(super) kinds: Vec<Kind>,
 }
 
@@ -70,7 +66,6 @@ impl Table {
 }
 
 impl Tables {
-    /// Every table of `schema`, none built.
     pub(super) fn new(schema: &crate::types::StoreSchema) -> Self {
         Self {
             declared: schema
@@ -82,20 +77,16 @@ impl Tables {
         }
     }
 
-    /// The definition of `table`, which builds nothing.
     pub(super) fn def(&self, table: &str) -> Option<Arc<TableDef>> {
         self.declared
             .get(table)
             .map(|table| Arc::clone(table.def()))
     }
 
-    /// Every table's definition, in no order.
     pub(super) fn defs(&self) -> impl Iterator<Item = Arc<TableDef>> + '_ {
         self.declared.values().map(|table| Arc::clone(table.def()))
     }
 
-    /// The runtime of `table`, built at this first touch; `None` for a table the schema does not
-    /// declare.
     pub(super) fn runtime(
         &mut self,
         table: &str,
@@ -114,7 +105,6 @@ impl Tables {
         Ok(Some(runtime))
     }
 
-    /// Every table's runtime, each built at this touch if none was.
     pub(super) fn every(&mut self) -> Result<Vec<Arc<TableRuntime>>, StorageError> {
         let names: Vec<String> = self.declared.keys().cloned().collect();
         let mut out = Vec::with_capacity(names.len());
@@ -177,8 +167,6 @@ impl crate::types::StoreSchema {
 }
 
 impl TableRuntime {
-    /// Builds what reads and writes of `def` need from its validators, each built from its
-    /// encoding here and dropped once compiled.
     pub(super) fn new(def: Arc<TableDef>) -> Result<Self, StorageError> {
         let built = |encoded: Option<&value::Encoded>| {
             encoded
@@ -263,7 +251,6 @@ impl EmbeddedStore {
     }
 }
 
-/// The typed scan a read of `index` under `bounds` takes; a read that names no index takes no bounds.
 pub(super) fn doc_scan(
     runtime: &TableRuntime,
     index: Option<&str>,
@@ -325,7 +312,6 @@ pub(super) fn doc_scan(
     Ok(scan)
 }
 
-/// The documents `scan` finds, up to `limit`, the first `bodies` of them with their bodies.
 pub(super) fn doc_scan_run(
     txn: &Txn<'_>,
     runtime: &TableRuntime,
@@ -342,7 +328,6 @@ pub(super) fn doc_scan_run(
     })
 }
 
-/// Names on each value image the collaborative fields `named` holds for its row.
 fn name(images: &mut [crate::push::Image], named: &FxHashMap<(&str, &str), Vec<String>>) {
     for image in images {
         if let crate::push::Image::Value {
@@ -361,7 +346,6 @@ fn name(images: &mut [crate::push::Image], named: &FxHashMap<(&str, &str), Vec<S
 }
 
 impl Txn<'_> {
-    /// The documents of one page `spec` reads, and the key the next page resumes after.
     pub(super) fn read_page(
         &self,
         spec: &ReadSpec,
@@ -371,8 +355,6 @@ impl Txn<'_> {
         Ok((rows, next))
     }
 
-    /// The rows of one page `spec` reads, written to `rows`, with the table they belong to and
-    /// the key the next page resumes after.
     pub(super) fn scan_page(
         &self,
         spec: &ReadSpec,
@@ -392,9 +374,7 @@ impl Txn<'_> {
             spec.order == crate::types::Order::Desc,
         )?;
         scan.after.clone_from(&spec.resume_after_key);
-        // A page ends at `page_size` rows or once its rows hold a store step's bytes, whichever
-        // comes first, and at least one row: the hit past the last body read only tells whether
-        // more follow, so its body is never read.
+        // docs/spec/queries/pagination.yaml, Budget
         scan.budget = lsm::STEP;
         let found = Self::page_rows(&runtime, rows, &mut |visit| {
             doc_scan_run(
@@ -415,7 +395,6 @@ impl Txn<'_> {
         Ok((runtime, next))
     }
 
-    /// The rows `read` reads, written to `rows` as they are stored, and what the read found.
     pub(super) fn page_rows(
         runtime: &TableRuntime,
         rows: &mut dyn Sink,
@@ -429,7 +408,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Runs `work` on `table`'s documents in this store's identity partition.
     pub(super) fn documents<T>(
         &self,
         table: &TableRuntime,
@@ -462,7 +440,6 @@ impl Txn<'_> {
         self.documents(&table, |documents| documents.has(id))
     }
 
-    /// The document, its id and creation time among its fields.
     pub(super) fn doc_read(
         &self,
         table: &str,
@@ -485,10 +462,6 @@ impl Txn<'_> {
         Ok(Some(value::Value::Object(fields)))
     }
 
-    /// The write that sets the field at the dotted `path` of the row `id` to `value`, or removes
-    /// it for `None`, built from one read of the row where the engine keeps it, its other fields
-    /// never decoded. `None` when no row holds `id`, so, as Convex's `db.patch` of a missing
-    /// document, it writes nothing; `Some(None)` when the row holds that already.
     #[expect(
         clippy::option_option,
         reason = "a row that holds the value and one that holds no row differ"
@@ -520,8 +493,6 @@ impl Txn<'_> {
         }))
     }
 
-    /// The stored row `id` before a change the field log makes: its fields, its id and creation
-    /// time among them.
     pub(super) fn doc_before(
         &self,
         table: &str,
@@ -533,9 +504,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The document's plain fields as the store holds them, its id and creation time among
-    /// them: the image a watch matches its reads against, which a collaborative field never
-    /// moves.
     pub(super) fn doc_image(
         &self,
         table: &str,
@@ -554,8 +522,6 @@ impl Txn<'_> {
         Ok(Some(value::Value::Object(fields)))
     }
 
-    /// The document `id` of `table` as a handler receives it, encoded, and the size of its fields
-    /// as Convex counts them; `None` when the table holds no such row.
     pub(super) fn doc_row(
         &self,
         table: &str,
@@ -621,9 +587,7 @@ impl Txn<'_> {
         })
     }
 
-    /// The newest commit timestamp the store has allocated or seen the deployment answer at:
-    /// every row it holds carries a `db.vars.commitTs` at or below it, and the next commit that
-    /// allocates one allocates past it.
+    /// docs/spec/mutations/commit/timestamps.yaml, Allocate
     pub(super) fn commit_ts_floor(&self) -> Result<i64, StorageError> {
         Ok(self
             .bootstrap_i64_read(crate::keyspace::bootstrap::COMMIT_TS_FLOOR_KEY)?
@@ -640,8 +604,7 @@ impl Txn<'_> {
         Ok(next)
     }
 
-    /// Raises the floor to `ts`, a deployment timestamp at or past every commit timestamp the
-    /// rows landing beside it carry, so a commit that follows them allocates past them.
+    /// docs/spec/mutations/commit/timestamps.yaml, Allocate
     pub(super) fn commit_ts_observe(&self, ts: i64) -> Result<(), StorageError> {
         if ts > self.commit_ts_floor()? {
             self.commit_ts_write(ts)?;
@@ -797,9 +760,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// `mapping` as a batch writes it, keeping the hosted id the store holds for its row: a
-    /// deletion's writer read the mapping before its commit, and a settlement may have mapped the
-    /// row since, so a deletion naming no hosted id never erases one.
+    /// docs/spec/storage/ids.md, Kept
     fn id_mapping_kept(&self, mapping: &IdMap) -> Result<IdMap, StorageError> {
         if mapping.mapping != (IdMappingContent::Deleted { convex_id: None }) {
             return Ok(mapping.clone());
@@ -873,8 +834,7 @@ impl Txn<'_> {
         Ok(result)
     }
 
-    /// Keeps, before a local write first stands on a synced row, the row the deployment last
-    /// accepted for it, which the write is about to replace.
+    /// docs/spec/storage/layout.md, Accepted
     #[inline(never)]
     fn origin_bases_capture(
         &self,

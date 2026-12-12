@@ -1,5 +1,3 @@
-//! A remote document's base and its projection.
-
 use super::super::{
     AuthoritativeRow, FxHashSet, IdMap, IdMappingContent, Ident, ProjectionRemoteIdMap, RowHead,
     StorageError, Txn,
@@ -98,8 +96,6 @@ impl Txn<'_> {
         )
     }
 
-    /// Whether this replica deleted the row `server_document_id` names, and whether the delete
-    /// still waits on the deployment.
     pub(super) fn deletion(
         &self,
         table: &str,
@@ -154,9 +150,7 @@ impl Txn<'_> {
         let mapped_is_deleted = held_mapping
             .as_ref()
             .is_some_and(|held| matches!(held.mapping, IdMappingContent::Deleted { .. }));
-        // A row is filed under its hosted id, except one this device inserted under the id it
-        // minted, which its settlement or a resolve names, and a revision, which every copy files under
-        // the id its revision's own id derives.
+        // docs/spec/storage/ids.md, Filed
         let proposed_local_id = match proposed_local_document_id
             .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
         {

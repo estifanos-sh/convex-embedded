@@ -30,8 +30,7 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::types::{Attempt, RemoteHeldPage, RemotePageAttempt, RemotePrint};
 
-/// A queued push's header: the mutation it queues, the wall time it was queued at, and its
-/// record's counter, so the queue's front answers the counter without its envelope.
+/// docs/spec/sync/push.yaml, Queued
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Header {
     pub(crate) mutation_id: String,
@@ -78,7 +77,6 @@ fn invalid_attempt() -> StorageError {
     StorageError::IncompatibleStore("invalid remote page attempt".to_owned())
 }
 
-/// The bytes of a page id: a SHA-256 in lowercase hex (`RemotePageReceipt::decode_id`).
 const PAGE_ID: usize = 32;
 
 fn page_bytes(page_id: &str) -> Result<[u8; PAGE_ID], StorageError> {
@@ -123,7 +121,6 @@ fn invalid_page_id() -> StorageError {
     )
 }
 
-/// A page record's bytes: its lead, then its held page's columns.
 fn page_record_bytes(lead: &Lead, page: &[u8]) -> Vec<u8> {
     let record = Record::with_capacity(page.len() + 2 * PAGE_ID + 24)
         .opt_int(lead.ordinal.map(u64::cast_signed))
@@ -162,9 +159,7 @@ impl Attempted {
     }
 }
 
-/// What a page record holds before its held page: the ordinal its subscription's rows are
-/// filed under while it holds any (`super::memberships`), the page applied last (its receipt)
-/// and the page staged over it (its attempt).
+/// docs/spec/storage/layout.md, Pages
 #[derive(Default)]
 pub(super) struct Lead {
     pub(super) ordinal: Option<u64>,
@@ -199,7 +194,6 @@ impl Lead {
         })
     }
 
-    /// The bytes of a record holding `ordinal` alone.
     pub(super) fn ordinal_only(ordinal: u64) -> Vec<u8> {
         page_record_bytes(
             &Self {
@@ -215,8 +209,7 @@ impl Lead {
     }
 }
 
-/// A subscription's page record: its lead, and its held page's columns after it, from `held`,
-/// none when they are empty.
+/// docs/spec/storage/layout.md, Pages
 struct PageRecord {
     lead: Lead,
     bytes: Vec<u8>,
@@ -231,12 +224,10 @@ impl PageRecord {
         Ok(Self { lead, bytes, held })
     }
 
-    /// The attempt a stored record holds, reading nothing past it.
     fn attempted(bytes: &[u8]) -> Result<Option<Attempted>, StorageError> {
         Ok(Lead::decode(&mut Values::new(bytes))?.attempt)
     }
 
-    /// The held page's columns of a stored record.
     fn skip(bytes: &[u8]) -> Result<&[u8], StorageError> {
         let mut values = Values::new(bytes);
         Lead::decode(&mut values)?;
@@ -268,7 +259,6 @@ impl Keys<'_> {
             .into_bytes())
     }
 
-    /// The header of the push queued at `commit_seq`.
     pub(crate) fn remote_read(
         &mut self,
         identity: &str,
@@ -278,8 +268,6 @@ impl Keys<'_> {
         self.decoded(key, Header::decode)
     }
 
-    /// Whether the push queued at `commit_seq` is `mutation_id`'s, read in place; `None` where no
-    /// push is queued there.
     pub(crate) fn remote_queues(
         &mut self,
         identity: &str,
@@ -292,8 +280,6 @@ impl Keys<'_> {
         })
     }
 
-    /// Queues the push `header` names at `commit_seq`, which no other push holds: each commit
-    /// queues at most one.
     pub(crate) fn remote_write(
         &mut self,
         identity: &str,
@@ -310,7 +296,6 @@ impl Keys<'_> {
         self.count_add(identity, Count::Envelopes, 1)
     }
 
-    /// Takes the push queued at `commit_seq` out of the queue, if one is.
     pub(crate) fn remote_delete(
         &mut self,
         identity: &str,
@@ -332,16 +317,13 @@ impl Keys<'_> {
             true
         };
         self.queue_done(queue);
-        // The queue's last push keeps the commit sequence it took in place of the identity's
-        // mark (`commit_seq_high`), so the mark takes it once the push leaves.
+        // docs/spec/storage/layout.md, Queue
         if last && self.mark_read(Mark::CommitSeq, identity)? < Some(commit_seq.cast_unsigned()) {
             self.mark_write(Mark::CommitSeq, identity, commit_seq.cast_unsigned())?;
         }
         self.count_add(identity, Count::Envelopes, -1)
     }
 
-    /// The commit sequence and mutation id of the first `limit` queued pushes past commit
-    /// sequence `after`, in order.
     pub(crate) fn remote_queued(
         &mut self,
         identity: &str,
@@ -437,7 +419,6 @@ impl Keys<'_> {
         Ok((best.1.counter == counter).then_some(best.1.mutation_id))
     }
 
-    /// The record counter of the first push queued past commit sequence `after`.
     pub(crate) fn remote_front(
         &mut self,
         identity: &str,
@@ -463,7 +444,6 @@ impl Keys<'_> {
         Ok(front)
     }
 
-    /// Moves the push queued at `commit_seq` to the record counter `counter`.
     pub(crate) fn remote_counted(
         &mut self,
         identity: &str,
@@ -480,7 +460,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The mutation id of the first queued push past commit sequence `commit_seq`.
     pub(crate) fn remote_past(
         &mut self,
         identity: &str,
@@ -492,7 +471,6 @@ impl Keys<'_> {
             .map(|(_, mutation_id)| mutation_id))
     }
 
-    /// The wall time the first queued push by commit sequence was queued at.
     pub(crate) fn remote_oldest(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
         let queue = self.envelopes(identity)?;
         let mut oldest = None;
@@ -505,12 +483,10 @@ impl Keys<'_> {
         Ok(oldest)
     }
 
-    /// How many push envelopes are queued.
     pub(crate) fn remote_pending(&mut self, identity: &str) -> Result<usize, StorageError> {
         self.count_read(identity, Count::Envelopes)
     }
 
-    /// The lowest commit sequence a queued push envelope holds, if one is queued.
     pub(crate) fn remote_seq_low(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
         let queue = self.envelopes(identity)?;
         let mut low = None;
@@ -523,7 +499,6 @@ impl Keys<'_> {
         Ok(low)
     }
 
-    /// The highest commit sequence a queued push envelope holds, or 0.
     pub(crate) fn remote_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
         let queue = self.envelopes(identity)?;
         let mut high = 0;
@@ -580,7 +555,6 @@ impl Keys<'_> {
         Ok((key, record))
     }
 
-    /// Writes the record under `key`, or deletes it once it holds nothing.
     fn page_record_write(&mut self, key: Vec<u8>, lead: &Lead, page: &[u8]) {
         if lead.empty() && page.is_empty() {
             self.delete(key);
@@ -589,7 +563,6 @@ impl Keys<'_> {
         self.write(key, page_record_bytes(lead, page));
     }
 
-    /// What `subscription`'s record holds before its held page, read in place.
     pub(super) fn page_lead(
         &self,
         identity: &str,
@@ -602,8 +575,6 @@ impl Keys<'_> {
         lead
     }
 
-    /// Writes `subscription`'s record with the lead `change` leaves of the one it holds, keeping
-    /// its held page.
     pub(super) fn page_lead_write(
         &mut self,
         identity: &str,
@@ -620,8 +591,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The ordinal `subscription`'s record holds, or the one `next` hands it, written into the
-    /// record; whether it was handed.
     pub(super) fn page_ordinal(
         &mut self,
         identity: &str,
@@ -650,7 +619,6 @@ impl Keys<'_> {
         Ok((ordinal, true))
     }
 
-    /// The page id of the receipt `subscription`'s record holds, and its attempt.
     pub(crate) fn page_state(
         &mut self,
         identity: &str,
@@ -664,8 +632,6 @@ impl Keys<'_> {
         ))
     }
 
-    /// Takes the receipt and attempt of `subscription` out of its record, keeping its held page
-    /// and its ordinal.
     pub(crate) fn page_forget(
         &mut self,
         identity: &str,
@@ -799,7 +765,6 @@ impl Keys<'_> {
             .into_bytes()
     }
 
-    /// `before` and `after` sorted by fingerprint.
     fn held_prints_write(
         &mut self,
         prefix: &[u8],
@@ -829,8 +794,7 @@ impl Keys<'_> {
         }
     }
 
-    /// A held page's columns. Its scope entry's key is a digest in lowercase hex, kept as its
-    /// thirty-two bytes, as a packed key field keeps one; any other is its text.
+    /// docs/spec/storage/layout.md, Pages
     fn held_page_encode(page: &RemoteHeldPage) -> Vec<u8> {
         let record = match value::Hex::array::<32>(&page.scope) {
             Some(scope) => Record::default().flag(true).bytes(&scope),
@@ -868,8 +832,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Takes the held page and its prints out of `subscription`'s record, keeping its receipt and
-    /// attempt: the page it held, without its prints.
     pub(crate) fn held_page_delete(
         &mut self,
         identity: &str,
@@ -887,8 +849,6 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// Takes every part of `subscription`'s record but the ordinal its rows are filed under, and
-    /// its prints, out of the store.
     pub(crate) fn page_delete(
         &mut self,
         identity: &str,
@@ -921,7 +881,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every page the identity holds, by subscription, without its prints.
     pub(crate) fn held_pages(
         &mut self,
         identity: &str,
@@ -944,7 +903,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// The record of the page under `subscription`, if the store holds one, without its prints.
     pub(crate) fn held_page_read(
         &mut self,
         identity: &str,
@@ -1091,7 +1049,6 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// The commit of the newest applied settlement's write of the row `hosted` awaiting release.
     pub(crate) fn settled_at(
         &mut self,
         identity: &str,
@@ -1102,7 +1059,6 @@ impl Keys<'_> {
         self.settled_row(&row)
     }
 
-    /// The settled rows written at or before `through`, oldest first, at most `limit` of them.
     pub(crate) fn settled_through(
         &mut self,
         identity: &str,
@@ -1144,7 +1100,6 @@ impl Keys<'_> {
         Ok(found)
     }
 
-    /// Whether any settled row waits under `identity`.
     pub(crate) fn settled_any(&mut self, identity: &str) -> Result<bool, StorageError> {
         let queue = self.settled(identity)?;
         self.queue_held(&queue)

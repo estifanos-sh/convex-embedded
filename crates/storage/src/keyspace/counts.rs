@@ -1,9 +1,4 @@
-//! Counts a subsystem keeps beside the rows it counts, so reading one is a single key:
-//! `[Counts][identity][name]` → the count. Each is written in the transaction that adds or
-//! removes a counted row, and lives in the generation that holds those rows. A table's documents
-//! count in `[DocumentCounts][identity][table]`, beside the number its last inserted row took
-//! ([`super::documents`]), a table no candidate carries, so a candidate's
-//! materialization recounts them as it writes the rows.
+//! docs/spec/storage/layout.md, Numbers
 
 use super::Keys;
 use super::record::Values;
@@ -17,9 +12,7 @@ pub(crate) struct Rows {
 }
 
 impl Rows {
-    /// Moves the count by `delta`, and answers the number the last inserted row took: a row added
-    /// takes the next. The numbers never start again, even once the table holds no row, so no
-    /// number a search key held names a later row.
+    /// docs/spec/storage/layout.md, Numbers
     pub(crate) fn add(&mut self, delta: i64) -> u64 {
         if delta > 0 {
             self.last = self.last.saturating_add(1);
@@ -33,7 +26,6 @@ impl Rows {
     }
 }
 
-/// What a count counts.
 #[derive(Clone, Copy)]
 pub(crate) enum Count {
     Envelopes,
@@ -105,7 +97,6 @@ impl Keys<'_> {
             .into_bytes())
     }
 
-    /// The rows `identity` holds of the store table `table`.
     pub(crate) fn rows_count(
         &mut self,
         identity: &str,
@@ -117,7 +108,6 @@ impl Keys<'_> {
         held
     }
 
-    /// The rows the count at `key` holds, and the number its table's last inserted row took.
     fn rows_held(&mut self, key: &[u8]) -> Result<(i64, i64), StorageError> {
         let Some(bytes) = self.kept(key)? else {
             return Ok((0, 0));
@@ -137,7 +127,6 @@ impl Keys<'_> {
         self.write_record(key, &|record| record.int(held).int(last));
     }
 
-    /// Counts no row of `table`, keeping the number its last inserted row took.
     pub(crate) fn rows_count_clear(
         &mut self,
         identity: &str,

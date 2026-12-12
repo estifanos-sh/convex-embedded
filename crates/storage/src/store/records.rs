@@ -1,10 +1,4 @@
-//! Records of every kind the store keeps, each written from fixed values by the code the product
-//! writes it with: every table through its keyspace writer, every originated payload, a document
-//! with its index and search entries, and the bootstrap and meta records, one for each enum
-//! variant and optional branch a codec writes differently. `node tools/generate.ts` writes their
-//! bytes ([`Samples::encode`], through `derive records`) to `keyspace/records.txt`, and the
-//! store's layout identity digests that file at compile time, so a codec that writes other bytes
-//! opens a store an earlier one wrote as incompatible.
+//! docs/spec/storage/layout.md, Samples, Pinned
 
 use super::views::id::HOSTED_TABLE_META;
 use std::iter::successors;
@@ -47,10 +41,8 @@ pub(super) const IDENTITY: &str = "identity";
 pub(super) const TABLE: &str = "issues";
 pub(super) const ROW: &str = "issues|row";
 const OWNER: [u8; 16] = [7; 16];
-/// Each sample with every optional field present, and again with every one absent.
 const BRANCHES: [bool; 2] = [true, false];
 
-/// A value holding every kind the value codec writes.
 fn value() -> value::Value {
     use value::Value;
     Value::Object(::value::Object::from([
@@ -81,9 +73,7 @@ fn text(full: bool, text: &str) -> Option<String> {
     full.then(|| text.to_owned())
 }
 
-// Each enum's samples below are a chain through a match over its variants, one link per variant
-// and per optional branch inside one: a variant the match does not name fails to compile, so a
-// new one cannot go unsampled.
+// docs/spec/storage/layout.md, Samples
 
 fn states() -> impl Iterator<Item = ScheduledState> {
     successors(Some(ScheduledState::Pending), |state| match state {
@@ -211,7 +201,6 @@ fn job(id: String, name: &str, kind: ScheduledFunctionKind, state: ScheduledStat
     }
 }
 
-/// Every job state, of a deployment function and a device-only one, and every function kind.
 fn jobs() -> Vec<ScheduledJob> {
     let mut jobs = Vec::new();
     for (n, state) in states().enumerate() {
@@ -255,7 +244,6 @@ fn upload(id: String, lease: Lease, full: bool) -> PendingUpload {
     }
 }
 
-/// Every lease with every optional field, and one upload with none.
 fn uploads() -> Vec<PendingUpload> {
     leases()
         .enumerate()
@@ -308,8 +296,6 @@ fn mapping(n: usize, mapping: IdMappingContent) -> IdMap {
     }
 }
 
-/// The payloads an originated record of `kind` holds: each variant, with every optional field
-/// present and absent.
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(vec![1, 2, 3])],
@@ -397,8 +383,6 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
     }
 }
 
-/// An originated record a migration set aside: quarantined with its payload, or discarded
-/// keeping only its digest.
 fn dispositions() -> [(i64, Vec<u8>); 2] {
     [ORIGIN_FLAG_QUARANTINED, ORIGIN_FLAG_DISCARDED].map(|flags| {
         let disposition = OriginDisposition {
@@ -410,8 +394,6 @@ fn dispositions() -> [(i64, Vec<u8>); 2] {
     })
 }
 
-/// A candidate migration's bootstrap records: every state each of its state keys holds, its
-/// numbers and reals as text, the generations it deleted, and its cursors.
 fn migration() -> Vec<(String, Vec<u8>)> {
     let mut records = Vec::new();
     let states = [
@@ -503,7 +485,6 @@ fn migration() -> Vec<(String, Vec<u8>)> {
     records
 }
 
-/// A candidate migration's cursors, each branch of their encodings.
 fn cursors() -> Vec<(String, Vec<u8>)> {
     let mut records = Vec::new();
     let replica = ReplicaCursor {
@@ -539,7 +520,6 @@ fn cursors() -> Vec<(String, Vec<u8>)> {
     records
 }
 
-/// The bootstrap's records with an encoding of their own, by key.
 fn bootstrap() -> Vec<(String, Vec<u8>)> {
     let contract = StoreContract {
         app_schema_hash: "schema".to_owned(),
@@ -581,7 +561,6 @@ fn string() -> value::Value {
     )])))
 }
 
-/// A field whose values the schema types as ids of [`TABLE`], so an index keys them packed.
 fn id() -> value::Value {
     field(value::Value::Object(::value::Object::from([
         ("type".to_owned(), value::Value::String("id".to_owned())),
@@ -599,7 +578,6 @@ fn field(validator: value::Value) -> value::Value {
     ]))
 }
 
-/// The document validator of [`table`], as the application's `ValidatorJSON` declares it.
 fn document() -> value::Value {
     value::Value::Object(::value::Object::from([
         ("type".to_owned(), value::Value::String("object".to_owned())),
@@ -660,8 +638,6 @@ fn table() -> TableDef {
     }
 }
 
-/// A table of each placement: [`table`], and one declaring every optional part of a table and a
-/// merge field of every kind, with its optional parts and without.
 fn tables_declared() -> Vec<TableDef> {
     placements()
         .map(|placement| match placement {
@@ -697,7 +673,6 @@ fn tables_declared() -> Vec<TableDef> {
         .collect()
 }
 
-/// An indexed value of every type a column keys by Convex's sort key, nested.
 fn compound() -> value::Value {
     value::Value::Array(vec![
         value::Value::Null,
@@ -715,7 +690,6 @@ fn compound() -> value::Value {
     ])
 }
 
-/// Writes one document of [`table`], its index, order and search entries with it.
 fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let def = table();
     let layout = Layout::new(&def, Some(&document()));
@@ -744,8 +718,6 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     super::documents::sample(keys, &layout, doc)
 }
 
-/// Writes one record of `table` through its keyspace writer. A table its writer fills beside
-/// another's writes nothing of its own here.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per table, so a new table cannot go unpinned"
@@ -999,7 +971,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             for (n, content) in mappings().enumerate() {
                 keys.id_mapping_write(IDENTITY, &mapping(n, content))?;
             }
-            // A row filed under its hosted id, live and deleted, holds it as its key alone.
             for (own, mapping) in [
                 (
                     "own",
@@ -1025,7 +996,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     },
                 )?;
             }
-            // A mapped and a deleted row each with a head, one with every optional field present.
             for (n, full) in [(1, true), (2, false)] {
                 keys.projection_write(
                     IDENTITY,
@@ -1235,7 +1205,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// A followed field's entries, one of each.
 #[expect(
     clippy::too_many_lines,
     reason = "one sample of each followed-field table, side by side"
@@ -1385,8 +1354,6 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     )
 }
 
-/// A held field's entries: its head, each kind of doc, a text record of each anchor, target and
-/// phase, and a container record.
 fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     use sequence::chunk::map::{Map, Moved};
     use std::rc::Rc;
@@ -1496,13 +1463,11 @@ fn placed_sample() -> Result<Vec<u8>, StorageError> {
     record.encode()
 }
 
-/// The store's samples, as `node tools/generate.ts` writes them to `keyspace/records.txt`.
+/// docs/spec/storage/layout.md, Pinned
 pub struct Samples;
 
 impl Samples {
-    /// Every entry the store's writers leave for the samples, in key order, one a line as its
-    /// table, its key and its value in hex. A table no sample reaches is refused, so none goes
-    /// unpinned.
+    /// docs/spec/storage/layout.md, Pinned
     pub fn encode() -> Result<String, StorageError> {
         let entries = Self::entries()?;
         let missing: Vec<String> = Table::FROZEN
@@ -1529,8 +1494,6 @@ impl Samples {
     fn entries() -> Result<Vec<Entry>, StorageError> {
         let driver = Driver::open(":memory:", &lsm::bench_key())?;
         driver.generation_write(1);
-        // The samples stand for a store its setup laid out: each table's own writer, the
-        // bootstrap's among them.
         driver.laid();
         driver.keys(&mut |keys| {
             for table in Table::FROZEN.into_iter().chain(Table::GENERATION) {

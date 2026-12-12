@@ -22,11 +22,8 @@ use crate::room::Shown;
 use crate::types::Origin;
 use crate::types::{MergeFieldKind, Residue, Rowed};
 
-/// The system field an insert's image carries its creation time in.
 const CREATED: &str = "_creationTime";
 
-/// A row as the deployment last answered it: its fields and creation time, none where it holds
-/// no row.
 type Landed = Option<(Object, f64)>;
 
 impl Txn<'_> {
@@ -62,8 +59,6 @@ impl Txn<'_> {
         Ok((moved, rendered))
     }
 
-    /// What the store holds of each row of `rows`, by table and whichever id names it
-    /// (`crate::room::RowState`), none for a row it files under no id.
     pub(super) fn room_states(
         &self,
         rows: &[(String, String)],
@@ -173,11 +168,6 @@ impl Txn<'_> {
         Ok(rendered)
     }
 
-    /// The row as `own` (its own cell) and `plain` fold over its landed copy, its document written
-    /// and noted in `written` where it moved, its state kept in its projection record while a
-    /// write stands; answers whether it is present, whether a standing insert alone brings it, and
-    /// whether it moved. Its collaborative fields keep what the field log renders of them, but for
-    /// a count's sums.
     fn room_row(
         &self,
         (table, id): (&str, &str),
@@ -368,9 +358,6 @@ impl Txn<'_> {
         Ok(projected)
     }
 
-    /// Whether a room's render stands on any row of the partition: the partition's count of them
-    /// read once a stay, then set by the first render that stands on one. A rolled back render
-    /// leaves it set, which costs only the reads it spares.
     pub(super) fn rooms_rowed(&self) -> Result<bool, StorageError> {
         if let Some(rowed) = self.store().rowed.read() {
             return Ok(rowed);
@@ -424,8 +411,6 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// The rows that showed their own writes alone over their answer, by table and the id the store
-    /// files them under, each showing its room's frames again.
     pub(super) fn room_rows(&self) -> Result<Vec<(String, String)>, StorageError> {
         if !self.rooms_rowed()? {
             return Ok(Vec::new());
@@ -478,7 +463,6 @@ impl Txn<'_> {
     }
 }
 
-/// The row a projection record's key names, by table and the id the store files it under.
 fn origin_row(key: &[u8]) -> Option<(String, String)> {
     let mut reader = value::Reader::new(key);
     let table = reader.str().ok()?;
@@ -512,8 +496,6 @@ fn collaborative(
     Ok(())
 }
 
-/// An insert's image as a row: its fields but the system ones, and the creation time it carries,
-/// else `created`.
 fn imaged(image: &Object, created: f64) -> (Object, f64) {
     let mut fields = Object::new();
     let mut at = created;
@@ -551,7 +533,6 @@ fn added(held: Option<&Value>, sum: i64) -> Value {
     })
 }
 
-/// `field` set to `value`, or unset for none.
 fn put(fields: &mut Object, field: &str, value: Option<Value>) {
     match value {
         Some(value) => {

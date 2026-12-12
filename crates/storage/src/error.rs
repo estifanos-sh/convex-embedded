@@ -5,16 +5,13 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum StorageError {
-    /// The log-structured engine refused or failed an operation.
     Engine(lsm::Error),
 
     CommitIndeterminate(#[source] Box<Self>),
 
-    /// A call on a store instance a failed durable sync ended. Only a reopen serves again.
+    /// docs/spec/storage/end.md, Sync
     Ended,
 
-    /// A call on a store its host closed, in the words Convex's client refuses a call after
-    /// `close` with.
     Closed,
 
     /// An engine or binding assumption broke (docs/spec/errors/codes.yaml, Invariant); a store
@@ -30,36 +27,27 @@ pub enum StorageError {
     /// its outbox kept (docs/spec/storage/layout.md, Emptied).
     IncompatibleStore(String),
 
-    /// The store was written under another physical layout, such as an older release's. An open
-    /// empties such a store and opens it afresh, its outbox kept.
+    /// docs/spec/storage/layout.md, Emptied
     Layout(String),
 
     /// The outbox holds what this build cannot read: the open is refused and every byte is left,
     /// the store's own too (docs/spec/storage/outbox.md, Incompatible).
     Outbox(String),
 
-    /// Input the store refuses as it stands; an assumption of its own that broke is
-    /// [`Self::Invariant`].
     Unsatisfiable(String),
 
-    /// A row of a candidate generation the target schema refuses, named with its table and the
-    /// remedy: the migration stops before its cutover, and the active generation is kept.
     Rejected(String),
 
     /// What a held page disclosed or a write names that this device does not hold yet: a field held
     /// only as a manifest, a row, a file's bytes (docs/spec/errors/codes.yaml, Unheld).
     Unheld(String),
 
-    /// Input the caller passed that the API does not accept: a plan naming an identity outside
-    /// the field it edits.
+    /// docs/spec/errors/codes.yaml, Argument
     InvalidArgument(String),
 
-    /// Input Convex refuses with a documented error, carried in Convex's own words: a filter's
-    /// field path or evaluation.
     Convex(String),
 
-    /// An append no admitting path takes, named by the one refusal vocabulary, and the bound it
-    /// crossed in the words the deployment refuses it with.
+    /// docs/spec/errors/codes.yaml, Inadmissible
     Inadmissible(crate::types::Refusal, String),
 
     /// A bound Convex imposes, crossed, in Convex's words, which Convex raises as a plain `Error`:
@@ -141,7 +129,7 @@ impl fmt::Display for StorageError {
 }
 
 impl StorageError {
-    /// Stable cross-binding category for errors whose callers need release/repair policy.
+    /// docs/spec/errors/codes.yaml, Stable
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -169,7 +157,7 @@ impl StorageError {
         matches!(self, Self::Engine(lsm::Error::Io { .. }))
     }
 
-    /// The refusal this error names, in the vocabulary the device and the deployment share.
+    /// docs/spec/errors/codes.yaml, Inadmissible
     #[must_use]
     pub const fn refusal(&self) -> Option<&'static str> {
         match self {
@@ -181,8 +169,6 @@ impl StorageError {
         }
     }
 
-    /// The words a caller reads: a refusal's bound in the deployment's text, a Convex refusal in
-    /// Convex's, else the error's own.
     #[must_use]
     pub fn message(&self) -> String {
         match self {
@@ -204,7 +190,6 @@ impl StorageError {
         crate::keyspace::engine(lsm::Error::Withdrawn)
     }
 
-    /// Bytes of its own the store read that `refusal` says it cannot decode as `what`.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -244,9 +229,6 @@ impl StorageError {
         )
     }
 
-    /// Whether the store refused what it was handed, rather than failing itself: its engine,
-    /// instance, files, lease or clock, bytes of its own it cannot decode, an assumption of its
-    /// own that broke, or a commit whose outcome it cannot tell.
     #[must_use]
     pub const fn refuses(&self) -> bool {
         match self {
@@ -274,7 +256,6 @@ impl StorageError {
         }
     }
 
-    /// This error after the rollback it forced, which either succeeded or compounds it.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -292,8 +273,6 @@ impl StorageError {
     }
 }
 
-/// What a panic's payload says, when it carries a message: a store job's and the remote driver's
-/// alike.
 #[must_use]
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
     payload

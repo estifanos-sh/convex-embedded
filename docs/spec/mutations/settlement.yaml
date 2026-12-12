@@ -78,3 +78,20 @@ Started:
     A write committed before or during a remote's start, on any leader the store passes to, is pushed
     exactly once after the start completes.
   from: [principles.NoLoss, mutations/admission.Resend]
+
+Atomic:
+  rule: >-
+    A push's settlement lands in one transaction: the rows its answer resolved, the rows the
+    mutation inserted that the deployment's run did not make (each dropped there) and the mutation's
+    own settlement, so a crash never leaves a record answered and its mutation not, or the reverse.
+  from: [Disposition, principles.NoLoss]
+
+Receipted:
+  rule: >-
+    The error a settled mutation keeps is its code and, for an inadmissible append, the refusal
+    after a colon, so a same-id retry answers the refusal too; a receipt that would keep a
+    `ConvexError`'s data beside it is refused as Convex refuses a stored document holding the two
+    (`error`, `data`), measured nested one level past `data` and sized with `_creationTime` and the
+    shortest hosted `_id`, so it never refuses data the deployment's ledger, holding the same
+    settlement deeper and larger to the same bounds, accepted.
+  from: [Disposition, principles.Convex]

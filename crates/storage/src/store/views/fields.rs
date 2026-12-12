@@ -6,18 +6,13 @@ use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
 
-/// What the deployment's decision of records with no row logged did: the commits and the
-/// revisions it kept.
 type Unlogged = (Vec<CommitResult>, Vec<RetainedRevision>);
 
 scoped! {
-    /// The device's field logs (`crate::fields`): what the driver follows and applies. Each call
-    /// is one store transaction.
     Fields
 }
 
 impl Fields<'_> {
-    /// How many writes met a field the device has not landed.
     #[must_use]
     pub fn loads(&self) -> u64 {
         self.store
@@ -25,7 +20,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many reads met a field the row lacks.
     #[must_use]
     pub fn met(&self) -> u64 {
         self.store
@@ -33,7 +27,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many times a fold rendered a field's value.
     #[must_use]
     pub fn rendered(&self) -> u64 {
         self.store
@@ -41,7 +34,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many times a transaction read the replica's writers.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn writers(&self) -> u64 {
@@ -50,7 +42,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many log rows a fold's rebuild replayed.
     #[must_use]
     pub fn replayed(&self) -> u64 {
         self.store
@@ -58,7 +49,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many times a fold's rebuild tried a row again after it waited.
     #[must_use]
     pub fn retried(&self) -> u64 {
         self.store
@@ -66,7 +56,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many waits a fold's rebuild looked at to wake the rows a folded row ended.
     #[must_use]
     pub fn walked(&self) -> u64 {
         self.store
@@ -74,7 +63,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many merged writes a feed later refused.
     #[must_use]
     pub fn flipped(&self) -> u64 {
         self.store
@@ -82,7 +70,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// Every field the device follows.
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
@@ -97,7 +84,6 @@ impl Fields<'_> {
         self.store.read(|txn| Ok(txn.fields_wanting()))
     }
 
-    /// The followed fields that moved since the last call, the fields a write waits on among them.
     pub fn changed(&self) -> Result<Vec<Follow>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| txn.fields_follow_wanted())?;
@@ -248,7 +234,6 @@ impl Fields<'_> {
         })
     }
 
-    /// The work the field's fold has counted since it was built.
     #[cfg(feature = "counters")]
     pub fn work(&self, place: &FieldPlace) -> Result<sequence::fold::Work, StorageError> {
         self.store.read(|txn| txn.fields_work(place))
@@ -261,7 +246,6 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_window_held(place))
     }
 
-    /// The counter this partition's last record took and the clock its next one mints from.
     #[cfg(feature = "counters")]
     #[expect(
         clippy::redundant_closure_for_method_calls,
@@ -279,7 +263,6 @@ impl Fields<'_> {
             .read(|txn| txn.atomic(|| txn.fields_seed(next, clock)))
     }
 
-    /// The writer this partition's records are named by, when it has authored one.
     pub fn writer(&self) -> Result<Option<Writer>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
     }
@@ -296,7 +279,6 @@ impl Fields<'_> {
             .read(|txn| txn.atomic(|| txn.fields_reclaimed(through)))
     }
 
-    /// The capability and bound the device holds of a field, which a record's row carries.
     pub fn grant(
         &self,
         table: &str,
@@ -323,7 +305,6 @@ impl Fields<'_> {
         })
     }
 
-    /// Replaces the capabilities the device holds: each of a table, row and field.
     pub fn grant_all(
         &self,
         grants: &[(String, String, String, String, i64)],
@@ -415,10 +396,6 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_waiting(names, ts))
     }
 
-    /// `work` over the held fields (`crate::store::Holds`) `names` in one transaction; each it
-    /// moved takes the store's next landing token, and its row's document shows its view, and
-    /// each refusal it hands [`crate::store::Holds::reject`] is kept as a `rejected` revision.
-    /// Answers `work`'s answer and what the transaction wrote.
     pub fn held<T>(
         &self,
         names: &[String],
@@ -465,8 +442,6 @@ impl Fields<'_> {
         Ok((out, committed))
     }
 
-    /// `work` over the held field `name` where it moves no view: a mint keys the records a call
-    /// carries, and its store keeps them as minted, sent again byte for byte after a reopen.
     pub fn minted<T>(
         &self,
         name: &String,
@@ -481,8 +456,7 @@ impl Fields<'_> {
         })
     }
 
-    /// build5.md §9.2: the least landing token a live client of the core acknowledged, none with
-    /// no client, below which the held fields keep no landing.
+    /// docs/spec/fields/floor.yaml, Retained
     pub fn floor(&self, floor: Option<u64>) -> Result<(), StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.held_floor(floor)))
     }
@@ -518,7 +492,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// Drops the capability the deployment no longer takes.
     pub fn ungrant(&self, place: &FieldPlace) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -528,8 +501,6 @@ impl Fields<'_> {
         })
     }
 
-    /// The newest counter of the current writer whose answer the device holds: the one before its
-    /// oldest queued record; none while the writer authored nothing answered.
     pub fn acked(&self) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| {
             let front = match txn.fields_front()? {
@@ -563,7 +534,6 @@ impl Fields<'_> {
         })
     }
 
-    /// The counter a reclaim named, when one stands.
     pub fn reclaim(&self) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.reclaimed))
     }
@@ -580,7 +550,6 @@ impl Fields<'_> {
             .read(|txn| txn.atomic(|| txn.fields_reclock(counter, clock)))
     }
 
-    /// Drops every fold the device holds in memory, as a rolled-back transaction does.
     pub fn forget(&self) {
         drop(self.store.read(|txn| {
             txn.fields_forget();
@@ -588,7 +557,6 @@ impl Fields<'_> {
         }));
     }
 
-    /// How many folds the device holds in memory.
     #[must_use]
     pub fn resident(&self) -> usize {
         self.store
@@ -596,7 +564,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// How many feed reads the store holds as standing.
     #[must_use]
     pub fn reads(&self) -> usize {
         self.store

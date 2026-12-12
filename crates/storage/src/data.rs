@@ -261,7 +261,6 @@ impl Data {
         Ok((out.finish(), size))
     }
 
-    /// Refuses `document` as [`Self::keyed`] does, building no row.
     pub(crate) fn fits(&self, document: &[u8]) -> Result<(), StorageError> {
         let mut fields = Entries::new(document).map_err(refused)?;
         self.cols(&mut fields, &mut Vec::new())
@@ -427,7 +426,6 @@ impl Data {
         Ok((picked, size))
     }
 
-    /// The document `data` stores, each field copied as its own encoding.
     pub(crate) fn document(&self, data: &[u8]) -> Result<Vec<u8>, StorageError> {
         let mut fields: Vec<(&str, &[u8])> = self.entries(data)?.collect();
         fields.sort_unstable_by_key(|(name, _)| *name);

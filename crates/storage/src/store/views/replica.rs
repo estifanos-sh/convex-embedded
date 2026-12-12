@@ -19,8 +19,7 @@ impl Replica<'_> {
         self.store.lock().replica_id()
     }
 
-    /// The root this identity's replica was first minted as, which every rotation keeps: every
-    /// push carries it, and the deployment binds the id prefixes the replica inserts under to it.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn root(&self) -> Result<[u8; 16], StorageError> {
         self.store.lock().replica_root()
     }

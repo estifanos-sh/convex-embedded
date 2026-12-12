@@ -1,5 +1,3 @@
-//! A push's settlement: commit, apply, archive and reject.
-
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitResult, FxHashSet, IdMappingContent, Ident,
     OriginKind, RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite,
@@ -105,7 +103,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Applies or refuses the push as its answer's outcome says.
     fn remote_push_outcome(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -176,8 +173,7 @@ impl Txn<'_> {
             revisions,
         } = *applied;
         self.schedule_remote_complete(schedules, settlement.now_ms)?;
-        // A row this mutation inserted that the deployment's run did not make leaves the device
-        // before the mutation settles, as a rejected write's row does.
+        // docs/spec/mutations/settlement.yaml, Atomic
         let mut dropped_rows = Vec::new();
         for target in dropped {
             let (_, removed) = self.remote_settle_rejected_dirty(
@@ -239,9 +235,7 @@ impl Txn<'_> {
             projections,
             settling,
         )?);
-        // A Head or `none` applies the mutation as the deployment's run wrote it, not as its
-        // device did: each row whose collaborative fields the device wrote keeps the version the
-        // device showed as a `rejected` revision, as a refused write's does.
+        // docs/spec/mutations/revisions.yaml, Archive
         if settlement
             .rows
             .as_ref()
@@ -342,7 +336,7 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// The accepted row stays in its origin record for `remote_settled_restore`.
+    /// docs/spec/storage/layout.md, Accepted
     pub(in super::super) fn remote_settle_unanswered(
         &self,
         table: &str,
@@ -519,8 +513,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Lets the push `op_id`, queued at `commit_seq`, go once its answer is in hand, the outbox's
-    /// call with it.
     pub(in super::super) fn remote_push_complete(
         &self,
         op_id: &str,
@@ -576,8 +568,7 @@ impl Txn<'_> {
             .dirty_updated(table, local_id)?
             .is_some_and(|updated| updated != expected_commit_seq)
         {
-            // A later local write stands on the row and keeps it pending; the rejected write
-            // survives only in its own after-image, which is archived beside that write.
+            // docs/spec/mutations/revisions.yaml, Archive, AfterImage
             let reroot = if retain {
                 self.archive_after_image(mutation_id, table, local_id, now_ms, settling)?
             } else {
@@ -586,8 +577,7 @@ impl Txn<'_> {
             return Ok((reroot, None));
         }
         if !self.row_has_pending_edit(table, local_id)? {
-            // No device row carries the write (an outbox replay ran nothing here): its revision
-            // is its after-image alone.
+            // docs/spec/mutations/revisions.yaml, AfterImage
             self.fields_kept_apply(table, local_id)?;
             let reroot = if retain {
                 self.archive_after_image(mutation_id, table, local_id, now_ms, settling)?
@@ -636,8 +626,7 @@ impl Txn<'_> {
                 ..head.clone()
             })?;
         }
-        // Nothing committed, so the row waits for no deployment time: it leaves at the next
-        // release unless a held query lists it then.
+        // docs/spec/sync/pages.yaml, Release
         if let Some(head) = hosted {
             let identity = self.identity_key.read();
             self.driver.keys(&mut |keys| {

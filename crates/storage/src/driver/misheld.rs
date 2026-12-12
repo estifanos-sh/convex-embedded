@@ -1,25 +1,13 @@
-//! What memory holds of a key read through `Keys::kept`, set against what the engine answers for
-//! the same key in the same transaction or pinned version, over the paths that end a transaction
-//! or a savepoint and the snapshots that read beside them.
-
 use super::Driver;
 use crate::error::StorageError;
 use crate::keyspace::Keys;
 
-/// The reads [`misheld`] counted where memory answered other than the engine, by path.
 #[derive(Clone, Copy, Default)]
 pub struct Misheld {
-    /// After a transaction of its own that wrote the held key failed.
     pub failed: u64,
-    /// Within a transaction whose savepoints were nested, released, and rolled back to over a
-    /// write and a range deletion of the held key, and after it committed.
     pub savepoints: u64,
-    /// In a snapshot pinned before a commit that wrote the held key.
     pub pinned: u64,
-    /// After a snapshot's keyspaces staged a write of the held key and were refused it.
     pub snapshot: u64,
-    /// In and after a snapshot that read, through `Keys::kept`, a held key and a key not yet held
-    /// after staging a write to each, and was refused them.
     pub own: u64,
 }
 
@@ -34,7 +22,6 @@ fn refused() -> StorageError {
     StorageError::Invariant("the probe's refusal".to_owned())
 }
 
-/// `rounds` rounds, each over a key of its own read through `Keys::kept`.
 pub fn misheld(rounds: usize) -> Result<Misheld, StorageError> {
     let driver = Driver::open(":memory:misheld", &lsm::bench_key())?;
     driver.begin_setup()?;

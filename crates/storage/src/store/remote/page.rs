@@ -1,5 +1,3 @@
-//! A pulled page: its writes, grants and disclosure.
-
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, FxHashSet, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, ResultEntry, StorageError, Txn,
@@ -34,7 +32,6 @@ impl Txn<'_> {
             self.store().replicated_def(&member.table)?;
         }
         if let Membership::Changed { .. } = &pull.members {
-            // A `rows` answer names as members exactly the rows it carries, and none it removes.
             let removed = std::mem::take(&mut members);
             for projection in &pull.projections {
                 let row = (
@@ -94,9 +91,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Writes `pull`, whose result parts its owner hands over apart, so they move into the store
-    /// instead of being copied. A write of no held page (`whole`) carries a result no page holds,
-    /// which replaces every part its key held.
     pub(in super::super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
@@ -105,9 +99,7 @@ impl Txn<'_> {
         whole: bool,
     ) -> Result<RemotePageWriteResult, StorageError> {
         let mut dropped = Vec::new();
-        // Whether the store already holds a carried row is judged here, in the page's own
-        // transaction: a write that committed after the page was prepared may have released it.
-        // The rows the page carries, by hosted id, before they move into the writes.
+        // docs/spec/sync/pages.yaml, Release
         let carried = projections
             .iter()
             .map(|record| (record.table.clone(), record.server_document_id.clone()))
@@ -215,17 +207,14 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// What the result parts a page write lands and drops disclose, before and after: the parts
-    /// they replace, the rows the new parts keep, and the rows only the old ones named. A write of
-    /// no held page (`whole`) drops every other part of its result's key too.
+    /// docs/spec/storage/layout.md, Parts
     pub(super) fn remote_result_disclosure(
         &self,
         results: &[ResultEntry],
         dropped: &mut Vec<(String, String)>,
         whole: bool,
     ) -> Result<PartsDisclosure, StorageError> {
-        // A part whose page left stays until the next write of its result: this one, which
-        // replaces it or drops it, so a reopened entry's result never shrinks before it grows.
+        // docs/spec/storage/layout.md, Parts
         let identity = self.identity_key.read();
         let keys = results
             .iter()
@@ -285,8 +274,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Writes the result parts a page write lands at `landed` and deletes those it drops; the key
-    /// of a result that changed.
     pub(super) fn remote_results_write(
         &self,
         results: &[ResultEntry],

@@ -10,21 +10,18 @@ use crate::objects::Objects;
 use crate::types::{SearchHit, SearchRanked, SearchRow, SearchSpec};
 use std::cmp::Ordering;
 
-/// The rows a mutation staged over the table, each in id order as the caller sends them: the rows
-/// it wrote with their entries, and the ids it deleted.
+/// docs/spec/search/consistency.yaml, Staged
 struct Staged<'s> {
     rows: &'s [SearchRow<'s>],
     entries: Vec<Entry>,
     deleted: &'s [String],
 }
 
-/// Rows a mutation's staged writes replace, each by its number, with the terms an index holds of
-/// it, in the order of their numbers.
+/// docs/spec/search/consistency.yaml, Staged
 type Replaced = Vec<crate::keyspace::documents::Indexed>;
 
 impl Staged<'_> {
-    /// Each row the store holds that the staged ones replace or delete, with the terms the index
-    /// `name` holds of it.
+    /// docs/spec/search/consistency.yaml, Staged
     fn replacing(
         &self,
         documents: &mut crate::keyspace::documents::Documents<'_, '_>,
@@ -115,7 +112,6 @@ impl Txn<'_> {
             entries,
             deleted: &spec.deleted,
         };
-        // Only the first `SEARCH_RESULTS` are ever answered: the ranking keeps no more while it scores.
         let (mut ranked, offered) =
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
         let capped = offered >= value::Limits::SEARCH_RESULTS;
@@ -201,7 +197,6 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// Writes to `out` the stored rows `rows` names by id and creation time, in that order.
     fn rows_read(
         &self,
         runtime: &TableRuntime,
@@ -222,10 +217,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Every row the query matches, with its score: the index's postings of the terms it chooses
-    /// beside the staged rows, over totals that count the staged rows in place of what they
-    /// replace. The terms are chosen first, by name; then each is read and folded into the
-    /// ranking in byte order, so the query holds one term's postings at a time.
+    /// docs/spec/search/rank.yaml, Chosen
     #[inline(never)]
     fn search_ranked(
         &self,
@@ -245,7 +237,6 @@ impl Txn<'_> {
                     .any(|(other, held)| other == field && held == key)
             })
             .count();
-        // The staged rows' frequency of every term the query may score, by term.
         let mut staged_terms: BTreeMap<&str, usize> = BTreeMap::new();
         let mut totals_staged = Vec::with_capacity(staged.entries.len());
         for entry in &staged.entries {
@@ -272,8 +263,7 @@ impl Txn<'_> {
                     Some(search) => search.totals()?,
                     None => Totals::default(),
                 };
-                // The rows the staged ones replace, each term the query may score that they
-                // hold counted out of its document frequency.
+                // docs/spec/search/consistency.yaml, Staged
                 let replaced = replaced_terms(&mut search, &replacing, &terms, &mut totals)?;
                 for head in &totals_staged {
                     totals.add(head);
@@ -285,8 +275,7 @@ impl Txn<'_> {
                 let admitted = |term: &str, documents: u64| {
                     documents.saturating_sub(replaced.get(term).copied().unwrap_or(0))
                 };
-                // Convex keeps the spelled and filter terms, then the smallest prefixed
-                // terms to its cap.
+                // docs/spec/search/rank.yaml, Chosen
                 let mut chosen = Vec::new();
                 for term in &terms.exact {
                     if staged_terms.contains_key(term.as_str())
@@ -337,8 +326,7 @@ impl Txn<'_> {
     }
 }
 
-/// Counts out of `totals` each stored row `replacing` names, and returns each term the query may
-/// score that those rows hold, with the rows holding it.
+/// docs/spec/search/consistency.yaml, Staged
 fn replaced_terms(
     search: &mut Option<&mut search::Search<'_, '_>>,
     replacing: &Replaced,
@@ -363,7 +351,6 @@ fn replaced_terms(
     Ok(replaced)
 }
 
-/// How many stored rows hold `term`; none when the index holds nothing.
 fn stored_documents(
     search: &mut Option<&mut search::Search<'_, '_>>,
     term: &str,
@@ -446,11 +433,9 @@ fn merged(
     Ok(())
 }
 
-/// The internal id of the hosted id the store maps a row to, when it maps it to one.
 type Internal<'h> = dyn FnMut(&str) -> Result<Option<[u8; 16]>, StorageError> + 'h;
 
-/// Scores the staged rows, which no posting holds, over the same terms in the same order, and
-/// offers each to `ranking`.
+/// docs/spec/search/consistency.yaml, Staged
 fn staged_offer(
     staged: &Staged<'_>,
     scored: &[(String, Weight)],

@@ -64,7 +64,6 @@ pub(super) enum Placement {
     Unlanded,
 }
 
-/// Where a held field renders: its row's table and id on this device, and its name there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldPlace {
     pub table: String,
@@ -72,8 +71,6 @@ pub struct HeldPlace {
     pub name: String,
 }
 
-/// A held field a change moved: its reference, where it renders, its view now, and the key its
-/// pending records state ([`Field::keyed`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
     pub field: String,
@@ -95,8 +92,6 @@ pub struct Rejected {
     pub rejection: Option<Rejection>,
 }
 
-/// What a held transaction wrote: the commits that showed the views it moved or listed the
-/// revisions it kept, and those revisions.
 #[derive(Debug, Default)]
 pub struct Written {
     pub committed: Vec<CommitResult>,
@@ -111,7 +106,6 @@ enum Cache {
     Loaded,
 }
 
-/// The store's held fields, by reference.
 #[derive(Default)]
 pub struct Holds {
     /// docs/spec/storage/fields/cost.md, Resident
@@ -127,14 +121,11 @@ pub struct Holds {
     /// a field read in from the store first at token 0 with the sequence it reopened at
     /// (docs/spec/fields/base.yaml, Restart).
     landings: BTreeMap<String, Vec<(u64, u64)>>,
-    /// The least landing token a live client of the core acknowledged (build5.md §9.2), none with
-    /// no client: a field keeps no landing below it, and takes it up as it is next touched.
+    /// docs/spec/fields/floor.yaml, Retained
     pub floor: Option<u64>,
-    /// The fields that keep a landing or a gap past the floor: a floor that moves frees them
-    /// without a touch of their own.
+    /// docs/spec/fields/floor.yaml, Retained
     trailing: BTreeSet<String>,
     cache: Cache,
-    /// The refusals the transaction under way keeps, which it takes before it commits.
     rejected: Vec<Rejected>,
     /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
     /// put back, since the driver last took them.
@@ -156,17 +147,13 @@ pub struct Holds {
     journal: Option<(Mark, Vec<Undo>)>,
 }
 
-/// What a transaction under way moved of the held fields, which taking it back undoes.
 enum Undo {
-    /// It read the fields in.
     Loaded,
-    /// It may have moved the field `name`, which held `landings` landings and trailed or not.
     Touched {
         name: String,
         landings: usize,
         trailing: bool,
     },
-    /// It refiled the field `from`, of the row `row`, as `to`.
     Rekeyed {
         from: String,
         to: String,
@@ -180,14 +167,10 @@ enum Undo {
         name: String,
         landings: Vec<(u64, u64)>,
     },
-    /// It noted the field fell.
     Fell(String),
-    /// It took the refilings.
     Took(Vec<(String, String)>),
 }
 
-/// Where a transaction or a savepoint of it began: how much of the journal and of each list the
-/// driver takes stood before it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Mark {
     undone: usize,
@@ -197,8 +180,6 @@ pub(super) struct Mark {
 }
 
 impl Holds {
-    /// The partition the fields were read from is left: the next touch reads the one the store
-    /// stands in. The floor is the core's clients', which a move keeps.
     pub(super) fn forget(&mut self) {
         let floor = self.floor;
         *self = Self {
@@ -226,12 +207,10 @@ impl Holds {
         self.fields.insert(name.to_owned(), field);
     }
 
-    /// The transaction under way committed: what it moved is the store's.
     pub(super) fn committed(&mut self) {
         self.journal = None;
     }
 
-    /// Where the transaction under way stands, for a savepoint of it; none outside one.
     pub(super) fn mark(&self) -> Option<Mark> {
         self.journal.as_ref().map(|(_, undone)| Mark {
             undone: undone.len(),
@@ -241,7 +220,6 @@ impl Holds {
         })
     }
 
-    /// The field `name` may move in the transaction under way.
     fn touch(&mut self, name: &str) {
         self.renderings.remove(name);
         let landings = self.landings.get(name).map_or_default(Vec::len);
@@ -403,12 +381,10 @@ impl Holds {
         self.put_out(&followed);
     }
 
-    /// The refused record `rejected` is kept by the transaction under way.
     pub fn reject(&mut self, rejected: Rejected) {
         self.rejected.push(rejected);
     }
 
-    /// The records `written` of a commit that refuses leave their fields.
     fn unwrite(&mut self, written: &[(String, i64)]) -> Result<(), StorageError> {
         let mut by: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
         for (name, counter) in written {
@@ -439,8 +415,6 @@ impl Holds {
         (!older).then(|| self.sequence_at(name, handed))
     }
 
-    /// The field's own sequence at the store's token `handed`, the one it reopened at for any
-    /// token before its first landing since.
     fn sequence_at(&self, name: &str, handed: Option<u64>) -> u64 {
         let Some(field) = self.fields.get(name) else {
             return 0;
@@ -520,9 +494,6 @@ impl Holds {
         Ok(())
     }
 
-    /// The sequence of each of the fields `names` the store holds. Its moved bit stays as it is:
-    /// a view that moved since its document was last written, in a pass that did not name it or
-    /// by a read that folded it, shows at the end of this pass.
     fn states(&self, names: &[String]) -> BTreeMap<String, u64> {
         names
             .iter()
@@ -530,8 +501,6 @@ impl Holds {
             .collect()
     }
 
-    /// Each of the fields `before` names whose head or view moved since, with where it renders
-    /// and its view now: one render of each that moved, none of any other.
     fn moved(&mut self, before: &BTreeMap<String, u64>) -> Result<Vec<Moved>, StorageError> {
         let mut moved = Vec::new();
         for (name, sequence) in before {
@@ -558,9 +527,6 @@ pub(super) fn holds(kind: &Kind) -> bool {
     !matches!(kind, Kind::Cell | Kind::Value) && keyed(kind)
 }
 
-/// Whether the held store takes every container of `kind`: a list's or a tree's item a plain
-/// value or an object whose declared keys are counts, sets, cells and maps of those, which the
-/// item holds as its own entries; a map's fields cells, values or such kinds.
 fn keyed(kind: &Kind) -> bool {
     match kind {
         Kind::List(item) | Kind::Tree(item) => match &**item {
@@ -574,7 +540,6 @@ fn keyed(kind: &Kind) -> bool {
 }
 
 impl MergeFieldDef {
-    /// Whether the held store holds the field rather than its field log.
     pub(crate) fn held(&self) -> Result<bool, StorageError> {
         let shape = self
             .shape
@@ -587,9 +552,6 @@ impl MergeFieldDef {
 }
 
 impl Txn<'_> {
-    /// `value` as `held` takes it: while it holds no pending record its read was the row's
-    /// document before the commit, whose items the write names by the field's ids
-    /// ([`Field::named`]); and each row its ids name as the view names it ([`Self::held_spelled`]).
     fn held_named(
         &self,
         held: &mut Field,
@@ -655,7 +617,6 @@ impl Txn<'_> {
         Ok(None)
     }
 
-    /// The writes of held fields, taken out of `writes`: every other kind stays the field log's.
     pub(super) fn held_split(
         &self,
         writes: Vec<FieldWrite>,
@@ -723,8 +684,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The held field `name`, of the row `row` of `table`, the store holds no state of: its seed
-    /// of the row's value as the batch found it.
     fn held_seeded(
         &self,
         holds: &mut Holds,
@@ -876,8 +835,6 @@ fn argument<'a>(
         .map(|(arg, _)| arg.as_str())
 }
 
-/// The held fields whose views a pass's work moved, where it knows them; none where any field it
-/// names may have moved.
 type Shown = Option<Vec<String>>;
 
 fn answering(before: &BTreeMap<String, u64>, shown: Shown) -> BTreeMap<String, u64> {
@@ -891,7 +848,6 @@ fn answering(before: &BTreeMap<String, u64>, shown: Shown) -> BTreeMap<String, u
     }
 }
 
-/// What [`Txn::held_retake`] answers: each field's released records, by name, and what it wrote.
 pub(crate) type Retaken = (Vec<(String, i64)>, Written);
 
 #[cold]
@@ -931,8 +887,6 @@ impl Txn<'_> {
         })
     }
 
-    /// [`Self::held_with`], `work` answering the fields whose views it moved where it knows them,
-    /// which alone render: any other it names keeps its moved bit for the next pass.
     #[inline(never)]
     fn held_pass(
         &self,
@@ -1075,8 +1029,6 @@ impl Txn<'_> {
         self.held_flush(&mut holds, names)
     }
 
-    /// Whether the row of `place` keeps its held views filed unrendered
-    /// ([`Self::fields_holding`]), asked once a row a pass.
     fn held_holding(
         &self,
         rows: &mut BTreeMap<(String, String), bool>,
@@ -1475,7 +1427,6 @@ impl Txn<'_> {
         Ok(opened)
     }
 
-    /// Each field a rollback took back, as the store holds it; one it holds none of is gone.
     fn held_reread(&self, holds: &mut Holds) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         while let Some(name) = holds.unread.first().cloned() {
@@ -1638,7 +1589,6 @@ impl Txn<'_> {
         Ok((released, written))
     }
 
-    /// The held records the queued pushes carry, by field.
     fn held_queued(&self) -> Result<BTreeMap<String, BTreeSet<i64>>, StorageError> {
         let identity = self.identity_key.read();
         let queue = self
@@ -1835,8 +1785,6 @@ impl Txn<'_> {
         })
     }
 
-    /// `work` over the held field `name` where it moves no view (a mint keys its records), in
-    /// one store transaction that writes what it moved.
     pub(crate) fn held_minted<T>(
         &self,
         name: &String,
@@ -1850,8 +1798,6 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// Writes each of the held fields `names` that moved since its last flush, in the transaction
-    /// that moved them: a change names every field it touches, so a flush costs what it touched.
     fn held_flush<'n>(
         &self,
         holds: &mut Holds,
@@ -1897,7 +1843,6 @@ impl Txn<'_> {
         )
     }
 
-    /// Whether the stored row `row` of `table` holds the key of the held field `name`.
     fn held_keyed(&self, table: &str, row: &str, name: &str) -> Result<bool, StorageError> {
         Ok(self
             .doc_before(table, row)?
@@ -1914,8 +1859,6 @@ impl Txn<'_> {
             .is_some_and(|doc| doc.get(&place.name).is_none()))
     }
 
-    /// The held field `field` of the row `row` of `table` as a read of the row shows it, `value`
-    /// the row's value of it ([`Field::shows`]): none where the device holds no state of it.
     pub(super) fn held_view(
         &self,
         (table, row, field): (&str, &str, &str),
@@ -1952,15 +1895,12 @@ impl Txn<'_> {
     }
 }
 
-/// A room record that left its held field's cell: its writer and counter.
 type Left = (sequence::Writer, i64);
 
 fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
     sequence::Writer::replica(&value::Hex::encode(replica))
 }
 
-/// The rejection a held record the store refused keeps: a field's limit by the code it names,
-/// any other refusal as rejected.
 const fn refusing(refusal: &StorageError) -> Rejection {
     match refusal {
         StorageError::Inadmissible(crate::Refusal::LimitExceeded, _) => {

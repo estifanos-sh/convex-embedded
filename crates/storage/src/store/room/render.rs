@@ -12,9 +12,6 @@ use crate::room::{Motion, Order, Presence};
 /// docs/spec/sync/peers.yaml, Checked
 pub type Tables = BTreeMap<String, BTreeSet<String>>;
 
-/// What a cell renders over its landed content: its standing reset, by its author, turn and op
-/// index, and the amounts of the sums that add over it, or over the landed content where none
-/// stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rendered {
     pub standing: Option<(Author, u32, u32)>,
@@ -85,7 +82,6 @@ pub enum Change {
     },
 }
 
-/// `key`'s write moved at `cell` since the last render ([`Room::took`]).
 pub(super) fn note(
     changes: &mut BTreeMap<CellKey, BTreeMap<(Author, u32, u32), Change>>,
     cell: &CellKey,
@@ -106,7 +102,6 @@ pub(super) fn note(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Render {
     pub table: String,
-    /// The row as the room names it.
     pub row: String,
     pub id: String,
     pub cells: Vec<(String, Shown)>,
@@ -285,8 +280,6 @@ impl Room {
         found
     }
 
-    /// `cell`'s placed resets from the greatest rank down, each with whether the record floor
-    /// absorbs its record: what its standing reset is decided from.
     #[must_use]
     pub fn resets(&self, cell: &CellKey) -> Vec<(Rank, bool)> {
         self.cells

@@ -12,7 +12,6 @@ impl Rooms<'_> {
         self.store.rooms.lock().seat(room)
     }
 
-    /// The order seated under `handle` let go.
     pub fn close(&self, handle: u64) {
         self.store.rooms.lock().close(handle);
     }
@@ -30,7 +29,6 @@ impl Rooms<'_> {
         self.store.rooms.lock().me(handle)
     }
 
-    /// How many room orders the store holds.
     #[must_use]
     pub fn orders(&self) -> usize {
         self.store.rooms.lock().len()
@@ -61,7 +59,6 @@ impl Rooms<'_> {
             .read(|txn| txn.atomic(|| work(&crate::room::Event::new(txn))))
     }
 
-    /// `read` on the order seated under `handle`, none where none is.
     pub fn view<T>(&self, handle: u64, read: impl FnOnce(&crate::room::Room) -> T) -> Option<T> {
         let mut read = Some(read);
         self.store
@@ -69,7 +66,6 @@ impl Rooms<'_> {
             .flatten()
     }
 
-    /// Every frame record and fact kept of `room`.
     pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();

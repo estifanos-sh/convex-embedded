@@ -1,5 +1,3 @@
-//! Adopting an accepted row and archiving its image.
-
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
     DeleteIn, DocWrite, FxHashSet, IdMap, IdMappingContent, StorageError, Txn, WriteBatch,
@@ -11,22 +9,16 @@ use value::Value;
 
 use super::adopt_batch;
 
-/// Where the rows a write of the remote documents lands came from.
 #[derive(Clone, Copy)]
 pub(in super::super) enum Delivered {
-    /// A page, each row failing `remote_projection_held`.
     Page,
     /// Rows a page holds under a mapping the store lost (docs/spec/sync/pages.yaml, Adopt).
     Adopted,
-    /// A record's settlement, its rows as its device holds them.
     Settled,
 }
 
 impl Txn<'_> {
-    /// The mapping of a row the device deleted that the deployment still holds, live again under
-    /// the hosted id its deletion kept: a write of this device the deployment did not apply (a
-    /// Head, a refusal) leaves the row as the deployment holds it, its id included, so a page
-    /// that discloses the row resolves it (merge model A: the head run decides).
+    /// docs/spec/storage/ids.md, Kept
     pub(super) fn id_revived(
         &self,
         table: &str,
@@ -52,9 +44,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Writes the row as the deployment last answered it over whatever the device wrote: its
-    /// accepted value, or its deletion when the deployment holds none. A row the documents
-    /// already hold as accepted, its mapping live, commits nothing.
+    /// docs/spec/sync/pages.yaml, Adopt
     pub(in super::super) fn adopt_accepted_row(
         &self,
         table: &str,
@@ -200,9 +190,7 @@ impl Txn<'_> {
         }))
     }
 
-    /// Writes each of `records`: a record the caller hands over is moved into the store's write,
-    /// and one it lends is copied once, where the store must own the row. A page's records each
-    /// failed `remote_projection_held`, so a known one is adopted without asking again.
+    /// docs/spec/sync/pages.yaml, Adopt
     #[expect(
         clippy::too_many_lines,
         reason = "one transaction's steps, in the order the answer's rows take them"
@@ -241,8 +229,7 @@ impl Txn<'_> {
                 continue;
             }
             let order = record.order(existing.as_ref());
-            // A pending local write stands over the row until its own settlement replaces it,
-            // as a Convex optimistic update does: the deployment's row becomes its base.
+            // docs/spec/sync/pages.yaml, Echo
             if self.row_has_pending_edit(&record.table, &local_id)? {
                 if !matches!(order, RecordOrder::Stale) {
                     self.remote_doc_base_write(&record, &local_id)?;
@@ -265,8 +252,6 @@ impl Txn<'_> {
             match order {
                 RecordOrder::Stale => {}
                 RecordOrder::Known => {
-                    // The row is as the store holds it: its head moves only where the record
-                    // moves it, and it keeps the time it was last received.
                     if let Some(existing) = &existing {
                         let mut head = Self::projection_head(
                             &record,
@@ -284,10 +269,6 @@ impl Txn<'_> {
                 }
                 RecordOrder::Adopt => {
                     let table = self.store().def(&record.table)?;
-                    // The head is made before the row moves into the commit, and written after
-                    // it as before: all of it is one store transaction, the page's, so their
-                    // order inside it changes nothing durable. No pending write stands on the
-                    // row, so the documents hold what the deployment accepted.
                     let deleted = record.row.is_none();
                     let previous = if deleted { None } else { existing.as_ref() };
                     let mut head =

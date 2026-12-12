@@ -16,11 +16,9 @@ use crate::keyspace::fields::{FieldPlace, Place};
 use crate::store::Txn;
 use crate::types::{CommitResult, RetainedRevision};
 
-/// What judging one frame row of a field found.
 enum Judged {
     Waits(Wait),
     Known,
-    /// It files over `meta`.
     Files(Box<Meta>),
 }
 
@@ -32,7 +30,6 @@ enum Wait {
     Dot(Writer, u64),
 }
 
-/// A row's place in its writer's log: its writer and counter.
 type Dot = (Writer, u64);
 
 /// docs/spec/sync/peers.yaml, Released: the field-log rows a room offered one field that have not
@@ -45,7 +42,6 @@ pub(in crate::store) struct Offers {
     rows: FxHashMap<Dot, (Vec<u8>, bool)>,
     unshown: BTreeSet<Dot>,
     landing: BTreeSet<Dot>,
-    /// Each waiting row by the dot it lacks, then its own.
     dots: BTreeSet<(Dot, Dot)>,
 }
 
@@ -59,7 +55,6 @@ impl Offers {
         };
     }
 
-    /// Whether a row is kept waiting on its field.
     fn waits(&self) -> bool {
         !self.landing.is_empty() || !self.dots.is_empty()
     }
@@ -70,7 +65,6 @@ impl Offers {
             .collect()
     }
 
-    /// The rows kept while the application row did not show, each inserting it where `inserted`.
     fn shown(&mut self, inserted: bool) -> Vec<(Vec<u8>, bool)> {
         let unshown = std::mem::take(&mut self.unshown);
         self.take(unshown)
@@ -79,7 +73,6 @@ impl Offers {
             .collect()
     }
 
-    /// The rows waiting on a dot of `writer` through `counter`, which the field now knows.
     fn woken(&mut self, (writer, counter): Dot) -> Vec<(Vec<u8>, bool)> {
         let least = Writer([0; sequence::WRITER]);
         let to = counter.saturating_add(1);
@@ -96,8 +89,6 @@ impl Offers {
         self.take(woken)
     }
 
-    /// The rows waiting on what a field that knows `known` answers, and those waiting on its
-    /// landing where it `landed`.
     fn answered(&mut self, known: Option<&Frontier>, landed: bool) -> Vec<(Vec<u8>, bool)> {
         let mut answered = if landed {
             let landing = std::mem::take(&mut self.landing);
@@ -129,8 +120,6 @@ impl Offers {
     }
 }
 
-/// A collaborative field's rows a room offers ([`Txn::fields_logged`]): its field, the rows to
-/// file, and the rows a verdict took back.
 pub(in crate::store) type Roomed<'a> = (&'a str, &'a [Vec<u8>], &'a [Vec<u8>]);
 
 impl Txn<'_> {
@@ -336,7 +325,6 @@ impl Txn<'_> {
         Ok(filed)
     }
 
-    /// The member's row holds none of the optional field `place` names.
     fn fields_held_absent(&self, place: &FieldPlace) -> Result<bool, StorageError> {
         let runtime = self.store().runtime(&place.0)?;
         let optional = runtime
@@ -374,7 +362,6 @@ impl Txn<'_> {
         self.fields_offered(place, Vec::new(), None)
     }
 
-    /// `meta` written as the feed left it, its render still the one `before` the feed stood on.
     fn fields_meta_shown(
         &self,
         place: &FieldPlace,
@@ -391,7 +378,6 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.field_meta_write(at, &shown))
     }
 
-    /// The rows asked of the deployment's log, at most `limit`: each goes at its answer.
     pub(in crate::store) fn fields_asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
         let identity = self.fields_identity();
         let asks = self.driver.keys(&mut |keys| keys.field_asks(&identity))?;

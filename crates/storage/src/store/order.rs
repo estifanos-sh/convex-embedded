@@ -17,12 +17,8 @@ use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::names::{ABSENT, Kind};
 use crate::room::{CellKey, Epoch, Keep, Render, Room, RowKey, RowState, UnitKey};
 
-/// The landings one event read, by row and unit, each the entry the store keeps or none: what one
-/// event reads of a row is read once.
 type Read = BTreeMap<(String, String, String), Option<Vec<u8>>>;
 
-/// The orders the store holds, by the handle each was seated under, and the handles lent since the
-/// transaction under way began, which its rollback drops.
 #[derive(Default)]
 pub(crate) struct Orders {
     held: BTreeMap<u64, Seat>,
@@ -78,22 +74,16 @@ impl Orders {
         }
     }
 
-    /// How many orders the store holds.
     pub(crate) fn len(&self) -> usize {
         self.held.len()
     }
 }
 
-/// One room's order lent to one event's transaction, and what the store holds beside it.
 pub struct Order<'o, 't> {
     pub room: &'o mut Room,
     pub facts: Facts<'o, 't>,
 }
 
-/// What an event reads and writes of the store beside the room's order, in its transaction: cell
-/// keys by `Names` ordinals, the landings the room keeps, the records the event changed and the
-/// rows a render writes. A failure is held, the call answering nothing, and fails the event, so
-/// the code the order runs stays one path.
 pub struct Facts<'o, 't> {
     txn: &'o Txn<'t>,
     room: &'o str,
@@ -136,12 +126,10 @@ impl Facts<'_, '_> {
         self.held(done);
     }
 
-    /// `error` fails the event.
     pub fn fail(&self, error: StorageError) {
         self.held::<()>(Err(error));
     }
 
-    /// Whether a call failed, which fails the event.
     #[must_use]
     pub fn failed(&self) -> bool {
         self.failed.borrow().is_some()
@@ -152,13 +140,11 @@ impl Facts<'_, '_> {
         self.room
     }
 
-    /// How many landings the event read from the store.
     #[must_use]
     pub fn reads(&self) -> u64 {
         self.reads.get()
     }
 
-    /// `name`'s ordinal of `kind`, minted where `mint`; one past a key's width fails the event.
     fn ordinal(&self, kind: Kind, name: &str, mint: bool) -> Option<u32> {
         let done = self.txn.driver.keys(&mut |keys| {
             let ordinal = if mint {
@@ -185,8 +171,6 @@ impl Facts<'_, '_> {
         self.held(done)
     }
 
-    /// The fold unit of the row `(table, row)`, its collaborative field `field` (none for the
-    /// plain fields), its ordinals minted where `mint`, none where they are not.
     #[must_use]
     pub fn unit(&self, table: &str, row: &str, field: Option<&str>, mint: bool) -> Option<UnitKey> {
         let table = self.ordinal(Kind::Table, table, mint)?;
@@ -201,8 +185,6 @@ impl Facts<'_, '_> {
         })
     }
 
-    /// The cell `field` of the row `(table, row)` in `epoch`, of its collaborative field's own
-    /// unit where `own`, its ordinals minted where `mint`, none where they are not.
     #[must_use]
     pub fn cell(
         &self,
@@ -223,8 +205,6 @@ impl Facts<'_, '_> {
         })
     }
 
-    /// The row of `unit` by its table's name and the id its frames name it by, and its
-    /// collaborative field's name, none for the plain fields.
     #[must_use]
     pub fn spell(&self, unit: &UnitKey) -> Option<(String, String, Option<String>)> {
         let table = self.named(Kind::Table, unit.table)?;
@@ -236,7 +216,6 @@ impl Facts<'_, '_> {
         Some((table, row, field))
     }
 
-    /// The name of the field `cell` is of.
     #[must_use]
     pub fn field(&self, cell: &CellKey) -> Option<String> {
         self.named(Kind::Field, cell.field)
@@ -294,7 +273,6 @@ impl Facts<'_, '_> {
         self.held(done).flatten()
     }
 
-    /// What the store holds of each row of `rows`, by table and whichever id names it.
     #[must_use]
     pub fn states(&self, rows: &[(String, String)]) -> Option<Vec<Option<RowState>>> {
         self.held(self.txn.room_states(rows))
@@ -324,9 +302,6 @@ impl<'e, 't> Event<'e, 't> {
         Self { txn }
     }
 
-    /// Whether the order under `handle` stands seated: an event that failed, or a transaction that
-    /// rolled back after an event lent it, dropped it, and a dropped order is seated again
-    /// ([`Self::reseat`]) before an event runs on it.
     #[must_use]
     pub fn seated(&self, handle: u64) -> bool {
         matches!(
@@ -335,18 +310,11 @@ impl<'e, 't> Event<'e, 't> {
         )
     }
 
-    /// Whether an event of the transaction under way lent the order under `handle` and held.
     #[must_use]
     pub fn lends(&self, handle: u64) -> bool {
         self.txn.store().rooms.lock().lent.contains(&handle)
     }
 
-    /// `work` on the order seated under `handle`, the room `room`'s, as one savepoint of the
-    /// event's transaction: a call of it that failed rolls the savepoint back and drops the order
-    /// with what it moved.
-    ///
-    /// # Errors
-    /// The failure of the work, or the store's.
     pub fn order<T>(
         &self,
         at: (u64, &str),
@@ -473,10 +441,6 @@ impl<'e, 't> Event<'e, 't> {
         Ok(Some((push, self.txn.queued_writes(written)?)))
     }
 
-    /// The replica whose writer committed the commit sequence `commit_seq`.
-    ///
-    /// # Errors
-    /// The store's.
     pub fn writer(&self, commit_seq: i64) -> Result<[u8; 16], StorageError> {
         Ok(self.txn.replica_record()?.writer_of(commit_seq))
     }
@@ -585,7 +549,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Runs `read` on the order seated under `handle`, none where none is.
     pub(super) fn room_view<T>(&self, handle: u64, read: &mut dyn FnMut(&Room) -> T) -> Option<T> {
         match self.store().rooms.lock().held.get(&handle) {
             Some(Seat::Seated(room)) => Some(read(room)),

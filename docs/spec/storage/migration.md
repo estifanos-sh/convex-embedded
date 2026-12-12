@@ -49,3 +49,14 @@ Any failure keeps the active generation and releases the candidate; a refused ro
 Replaced generations are deleted after `install` answers, a unit at a time; a failed deletion is traced
 and named again by the next preparation. With none replaced the setup ends with the answer, and the
 turn after the last deletion takes the maintenance's step (storage/maintenance.md, Unit).
+
+## Carried
+
+A candidate copies from its source generation, entry for entry, the tables whose keys name every
+partition, table, row and field by ordinals every generation shares, so only the generation in front
+changes: the field store, the id mappings with the synced rows' heads they hold and the rows'
+lineages, scheduled jobs, uploads, stored files, page memberships and retained results, the address
+book, which no browse rebuilds on a schema change, the keyrings a device verified, and a session's
+state, whose cells stand on the rows the copy carries; and of the counts and the meta, only the
+upload count, the identity state and its results' confirmation. Nothing else of a generation
+outlives a schema change.

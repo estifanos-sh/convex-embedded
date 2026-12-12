@@ -13,7 +13,6 @@ use crate::types::{
     RemoteHeldUnits, RemoteHeldWrite, RemoteVerdicts,
 };
 
-/// What a write that moves no row answers.
 fn unwritten() -> RemotePageWriteResult {
     RemotePageWriteResult {
         projection: AuthoritativeApplyResult::default(),
@@ -76,12 +75,10 @@ impl Subscription<'_> {
                     &ResultDisclosure::default(),
                     &mut projection,
                 )?;
-                // The page's part of its query's result stays, disclosing its rows, until the
-                // next write of the result replaces or drops it.
+                // docs/spec/storage/layout.md, Parts
                 let identity = txn.identity_key.read();
                 txn.driver.keys(&mut |keys| {
-                    // Only a part that still stands is marked: one its result's delete already
-                    // took leaves no mark behind it.
+                    // docs/spec/storage/layout.md, Parts
                     if let Some(held) = keys.held_page_read(&identity, subscription)?
                         && !held.result_key.is_empty()
                         && keys
@@ -132,8 +129,6 @@ impl HeldPage<'_> {
             });
             match written {
                 Ok(()) => {}
-                // A refused commit took nothing of any entry: the first reports why, and every
-                // one is untaken.
                 Err(error) if error.refuses() => {
                     let mut error = Some(error);
                     let mut at = 0;
@@ -251,17 +246,12 @@ impl HeldPage<'_> {
         })
     }
 
-    /// Forgets the record of a page another takes the place of, keeping its rows until its
-    /// subscription is deleted: a reopened store restores only the pages that are live. Its part of
-    /// its query's result is marked left here, before the pages replacing it write theirs, so the
-    /// next write of the result replaces or drops it and never a part a replacement wrote.
+    /// docs/spec/sync/pages.yaml, Swap
     pub fn supersede(&self, subscription: &str) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
-                // The part keeps the page's rows from here on: the subscription that holds them
-                // now leaves after the pages replacing it land, while the part stays until the
-                // next write of its result.
+                // docs/spec/storage/layout.md, Parts
                 let members = txn
                     .driver
                     .keys(&mut |keys| keys.memberships(&identity, subscription))?;
@@ -301,8 +291,6 @@ impl Envelope<'_> {
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
-    /// The queued push after the one `previous` names, or the front, as [`Self::after`] reads it,
-    /// but each image rebuilt whole: its row's queued base with what its write changed.
     pub fn whole(
         &self,
         previous: Option<(i64, &str)>,
@@ -314,12 +302,10 @@ impl Envelope<'_> {
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
-    /// The queued push `mutation_id`, as [`Self::after`] reads it; none once it left the queue.
     pub fn push(&self, mutation_id: &str) -> Result<Option<crate::push::Push>, StorageError> {
         self.store.read(|txn| txn.queued_push_sent(mutation_id))
     }
 
-    /// Whether a queued push follows the one `previous` names, without reading it.
     pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
         self.store
             .read(|txn| Ok(txn.push_after(Some(previous))?.is_some()))
@@ -332,8 +318,6 @@ impl Envelope<'_> {
         })
     }
 
-    /// The lowest and the highest commit sequence the queued pushes hold: none, and 0, for an
-    /// empty queue.
     pub fn span(&self) -> Result<(Option<i64>, i64), StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -346,7 +330,6 @@ impl Envelope<'_> {
         })
     }
 
-    /// The mutation id of the first queued push past commit sequence `commit_seq`.
     pub fn past(&self, commit_seq: i64) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -355,7 +338,6 @@ impl Envelope<'_> {
         })
     }
 
-    /// The commit sequence of the queued push `mutation_id`, while it is queued.
     pub fn seq(&self, mutation_id: &str) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -377,7 +359,6 @@ impl Envelope<'_> {
         })
     }
 
-    /// The worker whose page made the queued push `mutation_id`, when a follower's did.
     pub fn author(&self, mutation_id: &str) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -399,12 +380,12 @@ impl Envelope<'_> {
         })
     }
 
-    /// Holds back every queued push past commit sequence `barrier`, or none.
+    /// docs/spec/mutations/online.yaml, Barrier
     pub fn hold(&self, barrier: Option<i64>) {
         self.store.barrier.write(barrier);
     }
 
-    /// The commit sequence no queued push past is sent, while one is held.
+    /// docs/spec/mutations/online.yaml, Barrier
     #[must_use]
     pub fn barrier(&self) -> Option<i64> {
         self.store.barrier.read()
@@ -451,8 +432,7 @@ impl Txn<'_> {
                 ));
             }
         }
-        // A page the store already holds under this receipt resolves as applied whether or not
-        // the attempt lands, so it names no previous page to fall back to.
+        // docs/spec/sync/pages.yaml, Attempt
         let attempt = RemotePageAttempt {
             subscription: subscription.to_owned(),
             page_id: page_id.to_owned(),
@@ -573,7 +553,6 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.page_forget(&identity, subscription))
     }
 
-    /// The receipt and attempt `subscription`'s record holds, in one read.
     fn page_state(
         &self,
         subscription: &str,
@@ -591,7 +570,6 @@ impl Txn<'_> {
         Ok((receipt, attempt))
     }
 
-    /// The mutation id of the queued push after `previous`, or of the front.
     fn push_after(&self, previous: Option<(i64, &str)>) -> Result<Option<String>, StorageError> {
         let identity = self.identity_key.read();
         Ok(self
@@ -643,7 +621,6 @@ impl Txn<'_> {
 }
 
 impl Pending<'_> {
-    /// The pushes queued and not yet settled, which Convex's connection state counts in flight.
     pub fn queued(&self) -> Result<Queued, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -842,7 +819,6 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// The row the server last accepted for a projected row, if it was ever projected.
     pub fn base(
         &self,
         table: &str,
@@ -931,8 +907,7 @@ impl PageAttempt<'_> {
     ) -> Result<Option<RemotePageAttemptResolution>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                // An attempt this instance made resolves here too: an instance that lost a
-                // commit's outcome ends and is reopened, so a live one's receipt is the truth.
+                // docs/spec/sync/pages.yaml, Attempt
                 let (receipt, Some(attempt)) = txn.page_state(subscription)? else {
                     return Ok(None);
                 };
@@ -977,29 +952,23 @@ impl PageAttempt<'_> {
 /// holds none of it, so it never numbers a request its original numbered
 /// (docs/spec/sync/hosted.yaml, Unwritten).
 impl Session<'_> {
-    /// The session's id and the request id it numbers from.
     #[must_use]
     pub fn open(&self) -> ([u8; 16], u32) {
         self.store.session.read()
     }
 
-    /// Records that request ids below `next` are numbered: one later driver numbers after them.
     pub fn advance(&self, next: u32) {
         let mut session = self.store.session.lock();
         session.1 = session.1.max(next);
     }
 
-    /// Takes over `session`, as `open` read it from the instance this one reopens.
     pub fn follow(&self, session: ([u8; 16], u32)) {
         self.store.session.write(session);
     }
 }
 
 impl Settled<'_> {
-    /// Releases the rows applied settlements wrote at or before `through` that no held query
-    /// lists and no pending write of the device holds, reading at most `limit` of them; answers
-    /// what it changed, whether any still wait, and whether it read all `limit`, so more may be
-    /// due through `through`.
+    /// docs/spec/sync/pages.yaml, Applied
     pub fn release(
         &self,
         through: i64,

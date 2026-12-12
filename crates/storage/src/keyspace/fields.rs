@@ -24,7 +24,6 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::fields::{Deferred, Grant, Kept, Logged, Meta, Names, Owed, Replica, Typed};
 
-/// Where a field's rows sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
 pub(crate) struct Place<'a> {
     pub(crate) identity: &'a str,
@@ -33,7 +32,6 @@ pub(crate) struct Place<'a> {
     pub(crate) field: &'a str,
 }
 
-/// A field's table, row and field, owned.
 pub(crate) type FieldPlace = (String, String, String);
 
 /// docs/spec/mutations/revisions.yaml, Shown
@@ -63,8 +61,6 @@ fn truncated() -> StorageError {
 }
 
 impl Keys<'_> {
-    /// The prefix of `place`'s entries in `table`: its identity, table and field by their
-    /// ordinals and its row as a document key holds it ([`super::documents::id_field`]).
     pub(crate) fn place(&self, table: Table, place: Place<'_>) -> Result<Key, StorageError> {
         let key = self.table_named(self.scoped(table, place.identity)?, place.table)?;
         self.field_named(id_field(key, place.table, place.row), place.field)
@@ -100,7 +96,6 @@ impl Keys<'_> {
         Ok(any)
     }
 
-    /// Every followed field of `identity`, with its meta.
     pub(crate) fn field_metas(
         &self,
         identity: &str,
@@ -125,8 +120,7 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// A row rewritten where it stands, at the landing it was filed at, so the landings stay in
-    /// the order of the rows (`field_rows_back`).
+    /// docs/spec/storage/layout.md, Landings
     pub(crate) fn field_row_write(
         &mut self,
         place: Place<'_>,
@@ -188,7 +182,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Hands each row of `place` to `visit`, in arrival order.
+    /// docs/spec/storage/layout.md, Landings
     pub(crate) fn field_rows(
         &self,
         place: Place<'_>,
@@ -207,8 +201,7 @@ impl Keys<'_> {
         )
     }
 
-    /// Hands each row of `place` to `visit` with the landing it was filed at, newest first, while
-    /// `visit` answers `true`.
+    /// docs/spec/storage/layout.md, Landings
     pub(crate) fn field_rows_back(
         &self,
         place: Place<'_>,
@@ -272,8 +265,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The first `limit` rows of `writer` above `counter` the device holds, ascending:
-    /// `(counter, ordinal)`.
     pub(crate) fn field_own_after(
         &self,
         place: Place<'_>,
@@ -304,7 +295,6 @@ impl Keys<'_> {
         Ok(after)
     }
 
-    /// The first row the device holds of each writer: `(writer, counter)`.
     pub(crate) fn field_own_firsts(
         &self,
         place: Place<'_>,
@@ -532,7 +522,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Answers whether the key changed.
     pub(crate) fn field_owed_write(
         &mut self,
         place: Place<'_>,
@@ -553,8 +542,6 @@ impl Keys<'_> {
         Ok(true)
     }
 
-    /// Ends `place`'s key for `writer` once a row at or past the one it names is shown; answers
-    /// whether it ended.
     pub(crate) fn field_owed_delete(
         &mut self,
         place: Place<'_>,
@@ -845,7 +832,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The rows the field's window keeps.
     #[cfg(feature = "counters")]
     pub(crate) fn field_window_rows(&self, place: Place<'_>) -> Result<u64, StorageError> {
         let mut rows = 0;
@@ -862,7 +848,6 @@ impl Keys<'_> {
         Ok(rows)
     }
 
-    /// Everything the store keeps of `place` but its grant.
     pub(crate) fn field_forget(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         for space in [
             Table::FieldMeta,
@@ -970,7 +955,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Everything the store keeps of `table`'s row `row`.
     pub(crate) fn fields_forget_row(
         &mut self,
         identity: &str,
@@ -998,8 +982,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Files every field of `table`'s row `from` under `to`, each key keeping its tail. Answers
-    /// whether it moved an owed key.
     pub(crate) fn fields_rekey(
         &mut self,
         identity: &str,
@@ -1096,7 +1078,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every row the partition asks of the deployment's log, by its place and dot.
     pub(crate) fn field_asks(
         &self,
         identity: &str,

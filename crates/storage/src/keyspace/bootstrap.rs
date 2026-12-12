@@ -1,4 +1,4 @@
-//! The bootstrap table, which outlives every generation: `[bootstrap][key]` → the value's bytes.
+//! docs/spec/storage/layout.md, Tables
 
 use super::Keys;
 use super::record::Record;
@@ -28,9 +28,6 @@ pub(crate) const EPOCH_KEY: &str = "epoch";
 /// docs/spec/storage/durability.md, Marker
 pub(crate) const SENT_KEY: &str = "sends";
 
-/// Declares the plain-text states one bootstrap key holds: each is written and compared only as
-/// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
-/// each one a store can hold.
 macro_rules! states {
     ($(#[$doc:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
         $(#[$doc])*
@@ -60,8 +57,6 @@ macro_rules! states {
 }
 
 states! {
-    /// Where a candidate's copy stands: its replicas, the tables it carries, the holds on the
-    /// files they name, then its origin records.
     CopyState {
         Unstarted = "unstarted",
         Replicas = "replicas",
@@ -73,7 +68,6 @@ states! {
 }
 
 states! {
-    /// Where a candidate's materialization stands: its origin records, then its documents.
     MaterializeState {
         Unstarted = "unstarted",
         Started = "started",
@@ -83,7 +77,6 @@ states! {
 }
 
 states! {
-    /// Whether a candidate's cutover has started.
     FinalizeState {
         Unstarted = "unstarted",
         Started = "started",
@@ -91,7 +84,6 @@ states! {
 }
 
 states! {
-    /// Where a candidate's queued-mutation policy stands.
     PolicyState {
         Collection = "collection",
         Associate = "associate",
@@ -102,13 +94,11 @@ states! {
 }
 
 states! {
-    /// Whether a stale candidate's deletion was authorized.
     DeleteState {
         Authorized = "authorized",
     }
 }
 
-/// A bootstrap number (a generation, the leader fence, a timestamp floor), as its decimal text.
 pub(crate) fn number(value: i64) -> Number {
     let mut digits = [0; 20];
     let mut buffer = std::fmt::NumBuffer::new();
@@ -118,7 +108,6 @@ pub(crate) fn number(value: i64) -> Number {
     Number { digits, len }
 }
 
-/// A number's decimal text, held in place: an `i64` spells at most twenty bytes.
 pub(crate) struct Number {
     digits: [u8; 20],
     len: usize,
@@ -132,7 +121,6 @@ impl std::ops::Deref for Number {
     }
 }
 
-/// The generations a store deleted: their count, then each.
 pub(crate) fn generations(generations: &[i64]) -> Vec<u8> {
     let count = i64::try_from(generations.len()).unwrap_or(i64::MAX);
     generations
@@ -143,12 +131,10 @@ pub(crate) fn generations(generations: &[i64]) -> Vec<u8> {
         .into_bytes()
 }
 
-/// What a store's keyspace holds before it is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
     Empty,
     Bootstrapped,
-    /// Keys, but no bootstrap record: not a store this layout wrote.
     Foreign,
 }
 
@@ -157,7 +143,6 @@ impl Keys<'_> {
         self.read(self.table(Table::Bootstrap).text(key))
     }
 
-    /// The number a bootstrap key holds as its text, read where the engine keeps it.
     pub(crate) fn bootstrap_number(&mut self, key: &str) -> Result<Option<i64>, StorageError> {
         self.decoded(self.table(Table::Bootstrap).text(key), |bytes| {
             std::str::from_utf8(bytes)
@@ -167,7 +152,6 @@ impl Keys<'_> {
         })
     }
 
-    /// [`Self::bootstrap_read`] of a key read every commit and rarely written ([`Keys::kept`]).
     pub(crate) fn bootstrap_kept(&mut self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         self.kept(self.table(Table::Bootstrap).text(key))
     }
@@ -202,8 +186,6 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// Reads the bootstrap table before the whole keyspace: an unbounded seek touches every
-    /// segment, and a bootstrapped store answers without one.
     pub(crate) fn layout(&mut self) -> Result<Layout, StorageError> {
         if self.held(self.table(Table::Bootstrap))? {
             return Ok(Layout::Bootstrapped);
@@ -216,7 +198,6 @@ impl Keys<'_> {
     }
 }
 
-/// What the bootstrap and origin tables hold, as the store contract digests them.
 pub(crate) fn manifest() -> Vec<String> {
     let mut manifest = Table::layout(&Table::FROZEN);
     manifest.push(format!(

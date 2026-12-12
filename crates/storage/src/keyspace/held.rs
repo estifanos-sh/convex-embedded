@@ -1,12 +1,4 @@
-//! The device's held fields under hybrid H (`crate::held`), each under
-//! `[identity][table][row][field]`:
-//!
-//! - head: `[FieldHeld]…` → the writer's index and counters;
-//! - docs: `[FieldHeldDocs]…[container][doc][number]` → each container's router, index and
-//!   directory, and its chunks, maps, id index chunks and keyed chunks, each in the codec as the
-//!   deployment sent it;
-//! - records: `[FieldHeldRecords]…[place][counter]` → a pending record as its row holds it, by its
-//!   dot: place 0 this device's own, `1 + m` session member `m`'s.
+//! docs/spec/storage/layout.md, Held
 
 use sequence::Writer;
 
@@ -37,7 +29,6 @@ impl Keys<'_> {
             .fixed(&number.to_be_bytes()))
     }
 
-    /// Writes what a held field changed since its last flush.
     pub(crate) fn held_write(
         &mut self,
         place: Place<'_>,
@@ -69,8 +60,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The held field's stored entries: its head, every doc, every pending record in counter
-    /// order.
     pub(crate) fn held_read(&self, place: Place<'_>) -> Result<Option<Stored>, StorageError> {
         let key = self.place(Table::FieldHeld, place)?;
         let Some(head) = self.read(key)? else {
@@ -127,7 +116,6 @@ impl Keys<'_> {
         Ok(Some(stored))
     }
 
-    /// Every held field `identity` keeps, by its place.
     pub(crate) fn held_places(&self, identity: &str) -> Result<Vec<FieldPlace>, StorageError> {
         let mut out = Vec::new();
         let prefix = self.scoped(Table::FieldHeld, identity)?;
@@ -282,7 +270,6 @@ impl Keys<'_> {
         Ok(holding)
     }
 
-    /// Takes the held field out of the store.
     pub(crate) fn held_clear(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         let key = self.place(Table::FieldHeld, place)?;
         self.delete(key);

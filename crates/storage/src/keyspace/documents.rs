@@ -1,24 +1,4 @@
-//! A table's documents, per generation and identity, in three keyspaces under one prefix
-//! `[DOCUMENTS][generation][table][identity]`, each a [`Key::ordinal`] (the table and identity by
-//! the ordinals [`super::names`] assigns them):
-//!
-//! - rows, by id: `[ROWS][id]` → the creation time's `f64` bits, then, in a table a search index
-//!   reads, the row's number as a varint (the number its search keys name it by, taken at insert
-//!   beside the table's row count, [`super::counts`]), then the document's data, so a point read
-//!   is one read;
-//! - the default order: `[ORDER][creation time][id]` → empty, so reading a table in creation
-//!   order is one scan of the entries and a read of each row;
-//! - index entries: `[INDEX][index][column…]` → empty, the index by its ordinal and the columns
-//!   being its physical ones, which end with the creation time and id, so an entry names its row.
-//!
-//! A creation time is its real's eight order-key bytes. An id the runtime minted for the table
-//! ([`value::Minted`]) is its sixteen bytes after a tag, a deployment's id its table number and
-//! sixteen bytes after another, and any other id its text after a third. A declared column is its value's order key (`ColValue::write_key_in`) as a byte field, so
-//! keys order as the values do; in a column the schema types as ids of one table, an id that
-//! table's runtime minted is its sixteen bytes there too, and any other text sorts among them as
-//! its text does. The row keeps no copy of its index keys or search terms: an update or delete
-//! derives the old ones from the stored data, so an entry the write leaves unchanged is not
-//! rewritten.
+//! docs/spec/storage/layout.md, Documents
 
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
@@ -32,11 +12,9 @@ use crate::data::Data;
 use crate::error::StorageError;
 use crate::store::Token;
 
-/// The terms each search index held of a row, as its stored bytes give them: `None` for an index
-/// the write leaves as it stands.
+/// docs/spec/search/cost.yaml, Retokenize
 type Held = Vec<Option<Vec<(String, u32)>>>;
 
-/// A stored row's number and the terms a search index holds of it.
 pub(crate) type Indexed = (u64, Vec<(String, u32)>);
 use crate::types::{ColValue, TableDef};
 
@@ -49,76 +27,55 @@ const SEARCH: u8 = 3;
 const CREATION_TIME: &str = "creation_time_ms";
 const ID: &str = "id";
 
-/// An id minted for its own table, as sixteen bytes.
+/// docs/spec/storage/layout.md, Documents
 const MINTED: u8 = 1;
-/// Any other id, as its text.
 const NAMED: u8 = 2;
-/// A deployment's id, as its table number and sixteen bytes.
 const HOSTED: u8 = 3;
 
-/// Where an index column's value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
     CreationTime,
     Id,
-    /// A declared column, by position.
     Column(usize),
 }
 
-/// An index the documents keep entries for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Index {
     pub(crate) name: String,
-    /// The physical columns: the declared keys, then the creation time and id.
+    /// docs/spec/storage/layout.md, Documents
     pub(crate) columns: Vec<Source>,
 }
 
-/// How a table's documents are kept: the indexes that hold entries. `by_id` is the rows' own
-/// order and `by_creation_time` the default order, so neither holds entries.
+/// docs/spec/storage/layout.md, Documents
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub(crate) indexes: Vec<Index>,
     pub(crate) search: Vec<super::search::Layout>,
-    /// How the table's rows are encoded.
     pub(crate) data: Data,
 }
 
-/// A stored document in one buffer: its creation time's eight bytes, then its data, and, for a
-/// document a write or its index keys are read from, where each declared column's order key
-/// starts and ends, four bytes each, then the keys; beside it, the number its row carries.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Doc {
     pub(crate) bytes: Vec<u8>,
-    /// Where the creation time and data end and the columns begin.
     pub(crate) stored: usize,
-    /// The row's number in its table, which a searched table's search keys name it by.
+    /// docs/spec/storage/layout.md, Documents
     pub(crate) number: Option<u64>,
 }
 
-/// What a read hands each document whose body it reads, in its hits' order, as it reads it: what
-/// it has found, the hit's place among its hits, and the document's data without its creation
-/// time. It answers whether to read on. A reader keeps no body: what it hands on is the only copy
-/// it makes.
 pub(crate) type Bodies<'b> = dyn FnMut(&Found, usize, &[u8]) -> Result<bool, StorageError> + 'b;
 
-/// A column a path orders by and its hits' keys hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Column {
     Time,
     Id,
-    /// A declared column, with the table whose ids the schema types its values as, which its
-    /// keys pack.
+    /// docs/spec/storage/layout.md, Documents
     Value(Option<Arc<str>>),
 }
 
-/// The documents a scan found, in its order, and how many of the first of them it read the bodies
-/// of: the hit past the last body read tells there are more. The hits' keys and ids share one
-/// buffer each, so a hit costs no allocation of its own.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
     pub(crate) hits: Vec<Hit>,
     pub(crate) read: usize,
-    /// The columns each hit's key holds, in order.
     columns: Vec<Column>,
     keys: Vec<u8>,
     ids: String,
@@ -136,13 +93,10 @@ impl Found {
         self.ids.get(hit.id.0..hit.id.1).unwrap_or_default()
     }
 
-    /// The hit's key: its columns' fields as the store orders them, which [`fields`] spells for
-    /// values.
     pub(crate) fn key(&self, hit: &Hit) -> &[u8] {
         self.keys.get(hit.key.0..hit.key.1).unwrap_or_default()
     }
 
-    /// The hit's column values, read from its key.
     pub(crate) fn columns(&self, hit: &Hit) -> Result<Vec<ColValue>, StorageError> {
         let mut fields = Fields::new(self.key(hit), 0);
         self.columns
@@ -159,8 +113,6 @@ impl Found {
             .collect()
     }
 
-    /// Writes the hit's columns into `out` as [`ColValue::encode_key`] encodes them, one entry
-    /// each, reusing the entries it holds.
     pub(crate) fn write_keys(&self, hit: &Hit, out: &mut Vec<Vec<u8>>) -> Result<(), StorageError> {
         out.resize_with(self.columns.len(), Vec::new);
         let mut fields = Fields::new(self.key(hit), 0);
@@ -182,8 +134,6 @@ impl Found {
         Ok(())
     }
 
-    /// Keeps the document whose key's fields are `key`'s parts, created at `creation_time`, its id
-    /// the text after `id` in the ids.
     fn keep(&mut self, key: &[&[u8]], creation_time: f64, id: usize) -> Hit {
         let start = self.keys.len();
         for part in key {
@@ -198,7 +148,6 @@ impl Found {
         hit
     }
 
-    /// Keeps the document an entry of `path` names, its key's fields after `skip` bytes.
     fn hit(
         &mut self,
         key: &[u8],
@@ -219,8 +168,7 @@ impl Found {
         }
         let fields = key.get(skip..).unwrap_or_default();
         if path == Path::Ids {
-            // An id's key holds no creation time: its hit's key holds it after the id, as the
-            // path orders it.
+            // docs/spec/storage/layout.md, Documents
             let creation_time = stored_time(value)?;
             return Ok(self.keep(&[fields, &time(creation_time)], creation_time, id));
         }
@@ -229,49 +177,36 @@ impl Found {
     }
 }
 
-/// What a visit hands a row it finds: its id, creation time and data.
 pub(crate) type Visitor<'f> = dyn FnMut(&str, f64, &[u8]) -> Result<(), StorageError> + 'f;
 
-/// The key a document scan reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Path {
-    /// The default order, in creation order: columns `(creation time, id)`.
+    /// docs/spec/storage/layout.md, Documents
     Rows,
-    /// The rows, in id order: columns `(id)`.
+    /// docs/spec/storage/layout.md, Documents
     Ids,
-    /// An index's entries, by its position in the layout.
     Index(usize),
 }
 
-/// One edge of a scan's range on the column after its equalities: the value, and whether keys
-/// holding it are inside.
 pub(crate) type Edge = Option<(ColValue, bool)>;
 
-/// A bounded read of one table's documents.
 #[derive(Clone, Debug)]
 pub(crate) struct Scan {
     pub(crate) path: Path,
-    /// Values of the path's leading columns, each an equality.
     pub(crate) equal: Vec<ColValue>,
-    /// A range on the column after them.
     pub(crate) lower: Edge,
     pub(crate) upper: Edge,
-    /// Resume strictly past this key, one value per column of the path.
     pub(crate) after: Option<Vec<ColValue>>,
-    /// The key a pinned page ends at, as `after`: the scan reads to it and the one key past it,
-    /// which tells the walk it stopped there, never the keys beyond.
+    /// docs/spec/queries/pagination.yaml, Reached
     pub(crate) until: Option<Vec<ColValue>>,
     pub(crate) descending: bool,
     pub(crate) limit: usize,
-    /// The bytes of documents a scan reads before it stops reading bodies: it reads at least one,
-    /// and the hit past the last body it read tells there are more.
+    /// docs/spec/queries/pagination.yaml, Budget
     pub(crate) budget: usize,
 }
 
-/// How the key of `created` then `id` orders against `other`, without joining them.
 type Bounds<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>);
 
-/// The bounds up to and including `until` in scan order, and those past it.
 fn split<'a>(
     (lower, upper): Bounds<'a>,
     until: &'a [u8],
@@ -290,9 +225,6 @@ fn split<'a>(
     }
 }
 
-/// A row write as its search indexes take it: the row's number and the document written, or
-/// `None` for a delete; the terms the stored row gave each index ([`Layout::held`]); which indexes
-/// it leaves as they stand; and whether it inserts.
 struct Written<'w> {
     number: Option<u64>,
     doc: Option<&'w Doc>,
@@ -301,8 +233,6 @@ struct Written<'w> {
     insert: bool,
 }
 
-/// One document a scan found: its creation time, and where its key and its id lie in the scan's
-/// [`Found`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Hit {
     pub(crate) creation_time: f64,
@@ -311,9 +241,7 @@ pub(crate) struct Hit {
 }
 
 impl Layout {
-    /// Which search indexes hold of a row written as `doc` what they hold of it stored with the
-    /// creation time's eight bytes `time` and `data`: each whose creation time and the fields it
-    /// reads stand as they were. Compared on the bytes, so nothing is tokenized or read.
+    /// docs/spec/search/cost.yaml, Write
     fn kept(&self, doc: &Doc, time: &[u8], data: &[u8]) -> Result<Vec<bool>, StorageError> {
         if self.search.is_empty() || doc.value().get(..8) != Some(time) {
             return Ok(Vec::new());
@@ -326,9 +254,7 @@ impl Layout {
             .collect())
     }
 
-    /// The terms each search index `kept` does not mark holds of the row stored created at `time`
-    /// with `data`, derived by [`super::search::Layout::entry`], the function that indexed those
-    /// bytes.
+    /// docs/spec/search/cost.yaml, Retokenize
     fn held(&self, time: f64, data: &[u8], kept: &[bool]) -> Result<Held, StorageError> {
         if self.search.is_empty() {
             return Ok(Vec::new());
@@ -345,7 +271,6 @@ impl Layout {
             .collect())
     }
 
-    /// [`Documents::fetch_keys`] of the row stored as `value`.
     fn compared(
         &self,
         value: &[u8],
@@ -419,12 +344,10 @@ impl Layout {
         }
     }
 
-    /// Whether an index with these keys orders exactly as the rows do.
     pub(crate) fn clustered(keys: &[String]) -> bool {
         matches!(keys, [key] if key == CREATION_TIME)
     }
 
-    /// The path a read of `index` takes, when the table declares it.
     pub(crate) fn path(&self, def: &TableDef, index: Option<&str>) -> Result<Path, StorageError> {
         let Some(name) = index else {
             return Ok(Path::Rows);
@@ -451,7 +374,6 @@ impl Layout {
             })
     }
 
-    /// The columns a path orders by.
     pub(crate) fn columns(&self, path: Path) -> Vec<Column> {
         match path {
             Path::Rows => vec![Column::Time, Column::Id],
@@ -469,7 +391,6 @@ impl Layout {
     }
 }
 
-/// The sixteen bytes of an id the runtime minted for `table`, if `id` is one.
 fn minted(table: &str, id: &str) -> Option<[u8; 16]> {
     value::Minted::decode(id)
         .filter(|id| id.table == table)
@@ -489,7 +410,6 @@ pub(crate) fn id_field(key: Key, table: &str, id: &str) -> Key {
     }
 }
 
-/// Appends the id the field holds to `out`, as `table` names it.
 fn read_id_into(
     fields: &mut Fields<'_>,
     table: &str,
@@ -518,7 +438,6 @@ fn read_id_into(
     }
 }
 
-/// Steps past the id the field holds.
 fn skip_id(fields: &mut Fields<'_>) -> Result<(), StorageError> {
     match fields.tag()? {
         MINTED => fields.fixed(16).map(drop),
@@ -531,14 +450,13 @@ fn skip_id(fields: &mut Fields<'_>) -> Result<(), StorageError> {
     }
 }
 
-/// The id the field holds, as `table` names it.
 pub(crate) fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, StorageError> {
     let mut id = String::new();
     read_id_into(fields, table, &mut id)?;
     Ok(id)
 }
 
-/// A creation time's eight order-key bytes.
+/// docs/spec/storage/layout.md, Documents
 fn time(creation_time: f64) -> [u8; 8] {
     let bits = creation_time.to_bits();
     let key = if bits & 0x8000_0000_0000_0000 != 0 {
@@ -559,8 +477,7 @@ fn read_time(fields: &mut Fields<'_>) -> Result<f64, StorageError> {
     }
 }
 
-/// `key` extended by `value` as the physical column `column` of `table` holds it. A bound of
-/// another type than the column holds sorts below or above every key, as its type does.
+// docs/spec/storage/layout.md, SortKey
 fn column(key: Key, table: &str, column: &Column, value: &ColValue) -> Key {
     match (column, value) {
         (Column::Time, ColValue::Real(real)) => key.fixed(&time(*real)),
@@ -579,7 +496,6 @@ fn column(key: Key, table: &str, column: &Column, value: &ColValue) -> Key {
 }
 
 impl Doc {
-    /// The document a row of a table whose rows `codec` encodes stores as `value`.
     fn decode(value: &[u8], codec: &Data) -> Result<Self, StorageError> {
         let (number, data) = codec.split(value)?;
         let mut doc = Self::of(stored_time(value)?, data);
@@ -587,7 +503,6 @@ impl Doc {
         Ok(doc)
     }
 
-    /// The document `data` holds, created at `creation_time`, with no column keys.
     fn of(creation_time: f64, data: &[u8]) -> Self {
         let mut bytes = Vec::with_capacity(8 + data.len());
         bytes.extend_from_slice(&creation_time.to_bits().to_be_bytes());
@@ -607,13 +522,11 @@ impl Doc {
         self.bytes.get(8..self.stored).unwrap_or_default()
     }
 
-    /// Its creation time's eight bytes, then its data.
     fn value(&self) -> &[u8] {
         self.bytes.get(..self.stored).unwrap_or_default()
     }
 
-    /// The value its row holds: its creation time, the row's `number` when it has one, then its
-    /// data.
+    /// docs/spec/storage/layout.md, Documents
     fn into_row(mut self, number: Option<u64>) -> Vec<u8> {
         self.bytes.truncate(self.stored);
         if let Some(number) = number {
@@ -625,7 +538,6 @@ impl Doc {
         self.bytes
     }
 
-    /// The order key of the declared column `at`.
     fn col(&self, at: usize) -> &[u8] {
         let slot = self.stored + 8 * at;
         let word = |at: usize| {
@@ -639,8 +551,6 @@ impl Doc {
             .unwrap_or_default()
     }
 
-    /// Records in `out`, whose column slots start at `slots`, that column `at`'s key runs from
-    /// `start` to the end of `out`.
     pub(crate) fn slot(out: &mut [u8], slots: usize, at: usize, start: usize) {
         let end = out.len();
         let slot = slots + 8 * at;
@@ -652,13 +562,11 @@ impl Doc {
         }
     }
 
-    /// Whether column `at`'s slot in `out`, whose slots start at `slots`, holds no key yet.
     pub(crate) fn unset(out: &[u8], slots: usize, at: usize) -> bool {
         out.get(slots + 8 * at + 4..slots + 8 * at + 8) == Some(&[0; 4])
     }
 }
 
-/// The creation time a row's value starts with.
 fn stored_time(value: &[u8]) -> Result<f64, StorageError> {
     value
         .first_chunk()
@@ -666,25 +574,21 @@ fn stored_time(value: &[u8]) -> Result<f64, StorageError> {
         .ok_or_else(|| decoded("a creation time"))
 }
 
-/// A document as a generation stores it, with the key that resumes a read past it.
 pub(crate) struct Stored {
     pub(crate) id: String,
     pub(crate) doc: Doc,
     pub(crate) key: Vec<u8>,
 }
 
-/// One table's documents in one identity's partition of the active generation.
 pub(crate) struct Documents<'k, 't> {
     keys: &'k mut Keys<'t>,
     layout: &'k Layout,
     table: &'k str,
     identity: &'k str,
-    /// The partition's prefix, once its names have ordinals.
     prefix: Option<Key>,
     rows: Option<Rows>,
 }
 
-/// The partition's prefix goes back to the keys' buffers with it.
 impl Drop for Documents<'_, '_> {
     fn drop(&mut self) {
         if let Some(prefix) = self.prefix.take() {
@@ -721,9 +625,6 @@ fn generation_key(generation: i64) -> Key {
     Key::new(DOCUMENTS).ordinal(generation.cast_unsigned())
 }
 
-/// The bench's probe of a row's key path: `n` deployment ids each spelled into `out`, read back,
-/// and built into the key of one of its row's fields, as a read or write of a row does. Answers
-/// how many read back as the id they were spelled from.
 #[cfg(feature = "counters")]
 pub fn keyed(n: u32, out: &mut String) -> u32 {
     let mut kept = 0;
@@ -748,8 +649,6 @@ pub fn keyed(n: u32, out: &mut String) -> u32 {
 }
 
 impl<'t> Keys<'t> {
-    /// The latest creation time any document of `table` holds in `identity`'s partition, which
-    /// reads no layout, so a scan of every table builds none of their runtimes.
     pub(crate) fn documents_watermark(
         &mut self,
         table: &str,
@@ -776,7 +675,6 @@ impl<'t> Keys<'t> {
             .transpose()
     }
 
-    /// Deletes every document of `table` in `identity`'s partition, which reads no layout.
     pub(crate) fn documents_clear(
         &mut self,
         table: &str,
@@ -810,16 +708,12 @@ impl<'t> Keys<'t> {
         }
     }
 
-    /// Deletes every document of every table in `generation`.
     pub(crate) fn documents_drop_generation(&mut self, generation: i64) {
         let prefix = generation_key(generation);
         self.delete_range(prefix.as_bytes(), prefix.end());
     }
 
-    /// The documents of `table` in `generation`, whose rows `codec` encodes, past `after`, the key
-    /// of a document an earlier page returned, until they reach `bytes` (at least one), all in one
-    /// identity's partition, with that identity; `None` past the last. Partitions go in order and each one's rows in id order: its rows are one range,
-    /// and its order and index entries are skipped by one seek past the partition.
+    /// docs/spec/storage/layout.md, Documents
     pub(crate) fn documents_rows(
         &mut self,
         generation: i64,
@@ -927,7 +821,6 @@ impl<'t> Keys<'t> {
         failed.map_or(Ok(out), Err)
     }
 
-    /// Deletes every document in every generation.
     pub(crate) fn documents_drop_all(&mut self) {
         let prefix = Key::new(DOCUMENTS);
         self.delete_range(prefix.as_bytes(), prefix.end());
@@ -935,7 +828,6 @@ impl<'t> Keys<'t> {
 }
 
 impl Documents<'_, '_> {
-    /// The name of the documents keyspace `tag` names, for a tally of the store's entries.
     #[cfg(feature = "counters")]
     pub(crate) fn space(tag: u8) -> String {
         match tag {
@@ -948,8 +840,6 @@ impl Documents<'_, '_> {
         .to_owned()
     }
 
-    /// The partition's prefix; `None` when it holds nothing and `create` is not set, else with
-    /// its names assigned ordinals.
     fn partition(&mut self, create: bool) -> Result<Option<Key>, StorageError> {
         if let Some(prefix) = &self.prefix {
             return Ok(Some(self.keys.copy(prefix)));
@@ -996,7 +886,6 @@ impl Documents<'_, '_> {
             .fixed(id)
     }
 
-    /// The prefix of `index`'s entries; `None` when it has none and `create` is not set.
     fn index_prefix(
         &mut self,
         prefix: &Key,
@@ -1018,7 +907,6 @@ impl Documents<'_, '_> {
         Ok(ordinal?.map(|ordinal| self.keys.copy(prefix).tag(INDEX).ordinal(ordinal)))
     }
 
-    /// The key of `index`'s entry for the row `id` spells that `doc` holds.
     fn index_key(base: Key, index: &Index, id: &[u8], doc: &Doc) -> Key {
         let mut key = base;
         for source in &index.columns {
@@ -1041,15 +929,11 @@ impl Documents<'_, '_> {
         doc.transpose()
     }
 
-    /// The creation time and declared columns' order keys of the row at `key`, read from the
-    /// stored bytes where the engine keeps them, never copied out whole. With `unless`, `None`
-    /// when the row holds exactly those bytes, and `Some(None)` when it holds none.
     #[expect(
         clippy::option_option,
         reason = "a row that holds the bytes and one that holds nothing differ"
     )]
-    /// With `unless`, `kept` is set to which search indexes hold of `unless` what they hold of
-    /// the row ([`Layout::kept`]); `terms` to the terms each other one holds of it.
+    /// docs/spec/search/cost.yaml, Write
     fn fetch_keys(
         &mut self,
         key: &Key,
@@ -1075,9 +959,6 @@ impl Documents<'_, '_> {
         }
     }
 
-    /// Hands `found` the id, creation time and data of each row `ids` names that a row holds, in
-    /// their order, read where the engine keeps them, never copied out. Every key is built in one
-    /// buffer.
     pub(crate) fn visit(
         &mut self,
         ids: &mut dyn Iterator<Item = &str>,
@@ -1102,7 +983,6 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
-    /// Whether a row holds `id`, read where the engine keeps it and nothing of it copied.
     pub(crate) fn has(&mut self, id: &str) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
@@ -1112,9 +992,7 @@ impl Documents<'_, '_> {
         self.keys.read_with(key, &mut |_| {})
     }
 
-    /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only
-    /// those whose keys change are deleted and written. An insert names an id the runtime minted
-    /// in this transaction, which no row holds, so nothing is read.
+    /// docs/spec/storage/layout.md, Documents
     pub(crate) fn write(
         &mut self,
         _: &Token,
@@ -1132,8 +1010,7 @@ impl Documents<'_, '_> {
         let old = if insert {
             None
         } else {
-            // A write of the bytes the row holds (a collaborative field's edit, which the row
-            // does not carry) changes no entry: nothing is written.
+            // docs/spec/storage/layout.md, Documents
             let Some(old) = self.fetch_keys(&row, Some(&doc), &mut kept, &mut terms)? else {
                 self.keys.done(row.into());
                 self.keys.done(prefix.into());
@@ -1194,8 +1071,6 @@ impl Documents<'_, '_> {
         self.keys.write(key, Vec::new());
     }
 
-    /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
-    /// none.
     pub(crate) fn update_data(
         &mut self,
         _: &Token,
@@ -1230,8 +1105,6 @@ impl Documents<'_, '_> {
         Ok(true)
     }
 
-    /// Deletes the document `id` holds with its index and order entries; `false` when it holds
-    /// none.
     pub(crate) fn delete(&mut self, _: &Token, id: &str) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
@@ -1275,7 +1148,6 @@ impl Documents<'_, '_> {
         Ok(rows.add(delta))
     }
 
-    /// The rows the partition holds, read from its counter.
     pub(crate) fn count(&mut self) -> Result<usize, StorageError> {
         match &self.rows {
             Some(rows) => Ok(rows.held()),
@@ -1283,7 +1155,6 @@ impl Documents<'_, '_> {
         }
     }
 
-    /// The documents a scan finds, in its order, the first `bodies` of them read into `visit`.
     pub(crate) fn scan(
         &mut self,
         scan: &Scan,
@@ -1334,7 +1205,6 @@ impl Documents<'_, '_> {
         let mut each = |key: &[u8], value: &[u8]| {
             visited.set(visited.get() + 1);
             let on = out.hit(key, value, skip, table, path).and_then(|_| {
-                // An id scan finds each body in the row it visits, and hands it on there.
                 if path != Path::Ids || out.read >= bodies {
                     return Ok(true);
                 }
@@ -1388,10 +1258,7 @@ impl Documents<'_, '_> {
         Ok(out)
     }
 
-    /// Reads the bodies of the first `bodies` hits of `out` in its order into `visit`, in batches
-    /// that double, until `budget` bytes are spent or `visit` stops: a page of large documents
-    /// stops early, and one of small ones reads in few batches. It reads at least one, and keeps
-    /// the hit past the last body it read, which tells there are more.
+    /// docs/spec/queries/pagination.yaml, Budget
     fn page_bodies(
         &mut self,
         prefix: &Key,
@@ -1415,8 +1282,6 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
-    /// The base of the search index `index`'s keys; `None` when it has none and `create` is not
-    /// set.
     fn search_base(
         &mut self,
         prefix: &Key,
@@ -1435,11 +1300,7 @@ impl Documents<'_, '_> {
         Ok(ordinal.map(|ordinal| prefix.clone().tag(SEARCH).ordinal(ordinal)))
     }
 
-    /// Makes every search index hold `written.doc` for `id`, or nothing once it is `None`; an
-    /// insert's row holds no entry to read. An index `kept` marks ([`Layout::kept`]) is left as it
-    /// stands, unread. A plain index's old terms are those the stored row gave (`terms`); an index
-    /// over a collaborative text holds its rendered text's terms, which a write of the row keeps:
-    /// they are read from the text only as the row's entry is made or dropped.
+    /// docs/spec/search/cost.yaml, Write, Retokenize
     fn search_write(
         &mut self,
         prefix: &Key,
@@ -1483,9 +1344,6 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
-    /// The number of row `id` and the terms the search index `name` holds of it, while the store
-    /// holds the row: the terms the stored row gives ([`super::search::Layout::entry`] over its
-    /// bytes).
     pub(crate) fn indexed(
         &mut self,
         name: &str,
@@ -1510,8 +1368,6 @@ impl Documents<'_, '_> {
         indexed
     }
 
-    /// Runs `work` on the search index named `name` of this partition, or on none when the
-    /// partition or the index holds nothing.
     pub(crate) fn search(
         &mut self,
         name: &str,
@@ -1541,7 +1397,6 @@ impl Documents<'_, '_> {
         }
     }
 
-    /// The documents `found` names, each by id and creation time, read in order into `visit`.
     pub(crate) fn found(
         &mut self,
         found: &[(String, f64)],
@@ -1563,9 +1418,6 @@ impl Documents<'_, '_> {
         Ok(out)
     }
 
-    /// Reads the bodies of the hits of `found` from the first unread one up to `end` in one batched
-    /// read, handing each to `visit` in the hits' order; the bytes they were stored as, and whether
-    /// `visit` reads on. The keys share one buffer, so a row costs no allocation of its own here.
     fn bodies(
         &mut self,
         prefix: &Key,
@@ -1603,8 +1455,6 @@ impl Documents<'_, '_> {
             if failed.is_some() || !going {
                 return;
             }
-            // The read hands the keys it finds in the order they were asked for, so one it
-            // skipped names no document.
             if at != next {
                 failed = Some(missing(held.id(&out[next])));
                 return;
@@ -1636,8 +1486,6 @@ fn missing(id: &str) -> StorageError {
     StorageError::Invariant(format!("an index entry names a missing document {id}"))
 }
 
-/// How many of a path's columns its keys hold: a row holds the id, and its value the creation
-/// time.
 fn width(path: Path, columns: usize) -> usize {
     match path {
         Path::Ids => 1,
@@ -1645,7 +1493,6 @@ fn width(path: Path, columns: usize) -> usize {
     }
 }
 
-/// The keys a scan reads: its equalities and range under `base`, narrowed past its cursor.
 fn range(
     base: &Key,
     table: &str,
@@ -1702,7 +1549,6 @@ fn range(
     (lower, upper)
 }
 
-/// The key `values` spell under `base`, one per column of `path`.
 fn fold(base: &Key, table: &str, columns: &[Column], values: &[ColValue], path: Path) -> Key {
     values
         .get(..width(path, columns.len()))
@@ -1714,10 +1560,7 @@ fn fold(base: &Key, table: &str, columns: &[Column], values: &[ColValue], path: 
         })
 }
 
-/// The first key past every key that holds `key`'s fields, its last the column `last`. A value's
-/// field ends at its terminator, and a longer value holding a zero byte there escapes it as the
-/// terminator then `0xFF`, which no field after a value starts with: so the keys holding exactly
-/// the value end below that byte, where the next byte up would pass over the longer values.
+/// docs/spec/storage/layout.md, Keys
 fn past(key: &Key, last: Option<&Column>) -> Vec<u8> {
     match last {
         Some(Column::Value(_)) => {

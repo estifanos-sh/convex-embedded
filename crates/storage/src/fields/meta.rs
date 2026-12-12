@@ -27,8 +27,6 @@ fn read_frontier(reader: &mut Reader<'_>) -> Result<Frontier, Refusal> {
     Ok(Frontier::new(known))
 }
 
-/// A followed field as the device keeps it: the arrival ordinal its next row takes, the cursor its feed stands at, what it holds of each writer, what the row renders
-/// of each, and whether it has landed: its document is then what its fold renders.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Meta {
     pub(crate) next: u64,
@@ -84,14 +82,10 @@ pub(crate) struct Window {
     pub(crate) known: Frontier,
 }
 
-/// How far a field of a waiting row has read toward the row's bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reach {
-    /// No tail of the field came since the row began waiting.
     Unread,
-    /// Its tail came and stopped short of the bound.
     Short,
-    /// Its tail ended at the bound.
     Reached,
 }
 
@@ -130,7 +124,6 @@ pub(crate) struct Unlanded {
     pub(crate) opened: bool,
 }
 
-/// The record one unlanded write stands for, and where its ids start within the record's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Typed {
     pub(crate) mutation_id: String,
@@ -677,8 +670,6 @@ impl Replica {
         }
     }
 
-    /// Its bytes in a buffer of their exact size: a store write keeps them without copying them
-    /// into a smaller one.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut measured = Bytes::measure();
         self.write(&mut measured);
@@ -748,7 +739,6 @@ pub struct Asked {
     pub(crate) dot: Writer,
 }
 
-/// A followed field as the driver subscribes to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Follow {
     pub table: String,
@@ -802,7 +792,6 @@ pub struct Followed {
     pub bound: Option<i64>,
 }
 
-/// One row of a feed's answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TailRow {
     pub row: Vec<u8>,
@@ -819,15 +808,15 @@ pub struct Tail {
     pub more: bool,
 }
 
-/// What applying a feed's answer did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fed {
-    /// The answer holds a row of this replica's writer that its push has not answered, which it
-    /// settles first: nothing was written, and the answer applies once `counter` is answered.
     Wait(u64),
     /// docs/spec/fields/log.yaml, Seeded: the row holds a value and the log no row; nothing lands
     /// until a push seeds it and a fresher page's capability reaches the row it seeds.
     Unseeded,
     /// docs/spec/fields/feeds.yaml, Tail
-    Applied { moved: bool, stalled: bool },
+    Applied {
+        moved: bool,
+        stalled: bool,
+    },
 }

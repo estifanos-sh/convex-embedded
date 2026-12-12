@@ -13,21 +13,18 @@ const HEADS: u8 = 2;
 const DOCUMENTS: u8 = 3;
 pub(crate) const FILTERS: u8 = 4;
 
-/// A token of this many UTF-8 bytes or more is dropped (Tantivy's `RemoveLongFilter::limit(32)`
-/// keeps a token only while it is shorter than its limit).
+/// docs/spec/search/rank.yaml, Terms
 pub(crate) const TERM_BYTES: usize = 32;
-/// The tokens a query keeps, in order.
+/// docs/spec/search/rank.yaml, Query
 pub(crate) const QUERY_TERMS: usize = 16;
-/// The distinct index terms a query scores: its exact and filter terms, then the terms its last
-/// token prefixes, in byte order, until this many.
+/// docs/spec/search/rank.yaml, Chosen
 pub(crate) const UNIQUE_TERMS: usize = 64;
 
 const K1: f32 = 1.2;
 const B: f32 = 0.75;
-/// A term only the last query token prefixes weighs half an exact one.
+/// docs/spec/search/rank.yaml, Chosen
 const PREFIX_BOOST: f32 = 0.5;
 
-/// A search index as the documents keep it: the field it tokenizes and its filter fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
     pub(crate) name: String,
@@ -35,17 +32,13 @@ pub(crate) struct Layout {
     pub(crate) filters: Vec<Filter>,
 }
 
-/// A search index's filter field, and the table whose ids the schema types its values as, which
-/// its keys pack as an index column's do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Filter {
     pub(crate) field: String,
     pub(crate) ids: Option<Arc<str>>,
 }
 
-/// The tokens of `text` as Convex's `convex_en` analyzer reads it: each maximal run of
-/// alphanumeric characters, dropped at [`TERM_BYTES`] bytes or more before lowercasing, then each
-/// character lowercased alone, so a final sigma folds to `σ` as every other does.
+/// docs/spec/search/rank.yaml, Terms
 pub(crate) fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for token in text.split(|c: char| !c.is_alphanumeric()) {
@@ -57,8 +50,6 @@ pub(crate) fn tokens(text: &str) -> Vec<String> {
     out
 }
 
-/// How one row stands in an index beside its terms: its creation time, token count, and its
-/// filter values' order keys.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Head {
     pub(crate) creation_time: f64,
@@ -66,7 +57,6 @@ pub(crate) struct Head {
     pub(crate) filters: Vec<Vec<u8>>,
 }
 
-/// A row's head and each distinct term with its frequency, in term order.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Entry {
     pub(crate) head: Head,
@@ -74,9 +64,7 @@ pub(crate) struct Entry {
 }
 
 impl Layout {
-    /// The entry of a row whose fields `fields` hands out, each name and its value's encoding: a
-    /// search field that holds no string has no tokens, and a filter value that is no scalar
-    /// matches no filter.
+    /// docs/spec/search/rank.yaml, Terms, Match
     pub(crate) fn entry(
         &self,
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
@@ -106,9 +94,7 @@ impl Layout {
         )
     }
 
-    /// The encodings of the top-level fields the index reads of a row whose fields `fields` hands
-    /// out, its searched field's and then each filter's: a row whose creation time and these stand
-    /// as they were holds the entry it held.
+    /// docs/spec/search/cost.yaml, Write
     pub(crate) fn read<'v>(
         &self,
         fields: &mut dyn Iterator<Item = (&str, &'v [u8])>,
@@ -126,7 +112,6 @@ impl Layout {
     }
 }
 
-/// Each distinct term of `text` with its frequency, in term order, and its token count.
 pub(crate) fn terms(text: &str) -> (Vec<(String, u32)>, u32) {
     let mut words = tokens(text);
     let length = u32::try_from(words.len()).unwrap_or(u32::MAX);
@@ -155,8 +140,7 @@ impl Entry {
     }
 }
 
-/// The order key of a filter value, encoded as `value` or missing, in a filter field whose text is
-/// keyed as `ids` says; one no filter can name is a key no scalar encodes to.
+/// docs/spec/search/rank.yaml, Match
 pub(crate) fn filter_key(value: Option<&[u8]>, ids: Option<&str>) -> Vec<u8> {
     let mut key = Vec::new();
     match value {
@@ -199,7 +183,7 @@ impl Head {
         })
     }
 
-    /// Whether the row's filter values equal every `(position, order key)` of `wanted`.
+    /// docs/spec/search/rank.yaml, Match
     pub(crate) fn admits(&self, wanted: &[(usize, Vec<u8>)]) -> bool {
         wanted
             .iter()
@@ -207,14 +191,12 @@ impl Head {
     }
 }
 
-/// The next `N` bytes of `bytes`.
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], StorageError> {
     let (field, rest) = bytes.split_first_chunk::<N>().ok_or_else(corrupt)?;
     *bytes = rest;
     Ok(*field)
 }
 
-/// A posting's term frequency.
 fn frequency(bytes: &[u8]) -> Result<u32, StorageError> {
     let mut input = value::Reader::new(bytes);
     let frequency = input.u32().map_err(|_| corrupt())?;
@@ -222,7 +204,6 @@ fn frequency(bytes: &[u8]) -> Result<u32, StorageError> {
     Ok(frequency)
 }
 
-/// A term's document frequency.
 fn count(bytes: &[u8]) -> Result<u64, StorageError> {
     let mut input = value::Reader::new(bytes);
     let count = input.u64().map_err(|_| corrupt())?;
@@ -247,7 +228,6 @@ fn corrupt() -> StorageError {
     }
 }
 
-/// How many rows an index holds and their tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Totals {
     pub(crate) rows: u64,
@@ -279,13 +259,10 @@ impl Totals {
     }
 }
 
-/// A query's tokens as Convex compiles them: its first [`QUERY_TERMS`] tokens, repeats kept.
-/// Each matches the term it spells exactly, and the last also every longer term it prefixes.
+/// docs/spec/search/rank.yaml, Query
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Terms {
-    /// The distinct tokens, in byte order.
     pub(crate) exact: Vec<String>,
-    /// The last token.
     pub(crate) prefix: Option<String>,
 }
 
@@ -305,8 +282,7 @@ impl Terms {
             .is_ok()
     }
 
-    /// Whether `term` is one the last token prefixes and no token spells; the last token spells
-    /// itself, so every such term is longer than it.
+    /// docs/spec/search/rank.yaml, Query
     pub(crate) fn expands(&self, term: &str) -> bool {
         self.prefix
             .as_ref()
@@ -315,19 +291,15 @@ impl Terms {
     }
 }
 
-/// One row holding a term: its number and the term's frequency in it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hit {
     pub(crate) number: u64,
     pub(crate) frequency: u32,
 }
 
-/// A ranked row: its id, score, creation time, and the internal id of the hosted id the store
-/// maps it to, when it maps it to one.
 pub(crate) type Ranked = (String, f32, f64, Option<[u8; 16]>);
 
-/// Relevance order, as Convex's `PostingListMatch` sorts descending: the higher score first, then
-/// the newer row, then the greater internal id.
+/// docs/spec/search/rank.yaml, Order
 pub(crate) fn rank(left: &Ranked, right: &Ranked) -> Ordering {
     right
         .1
@@ -336,8 +308,7 @@ pub(crate) fn rank(left: &Ranked, right: &Ranked) -> Ordering {
         .then_with(|| Tiebreak::of(right).cmp(&Tiebreak::of(left)))
 }
 
-/// One query term's BM25 weight, as Tantivy's `Bm25Weight` computes it in `f32`: `idf × (1 + k1) ×
-/// boost`, the document frequency every row holding the term, over the index's totals.
+/// docs/spec/search/rank.yaml, Bm25
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Weight {
     weight: f32,
@@ -360,7 +331,7 @@ impl Weight {
         }
     }
 
-    /// The term's part of a row's score: `weight × tf / (tf + k1 × (1 − b + b × norm / avg))`.
+    /// docs/spec/search/rank.yaml, Bm25
     #[expect(
         clippy::cast_precision_loss,
         reason = "Tantivy converts its counts to f32 exactly so"
@@ -372,15 +343,13 @@ impl Weight {
     }
 }
 
-/// The best [`value::Limits::SEARCH_RESULTS`] rows a ranking has offered, in [`rank`] order once read, and how many it
-/// offered: a ranking holds its best rows, never every row it matches.
+/// docs/spec/search/rank.yaml, Candidates
 #[derive(Debug, Default)]
 pub(crate) struct Podium {
     best: std::collections::BinaryHeap<Kept>,
     offered: usize,
 }
 
-/// A kept row, ordered by [`rank`], so the heap's top is the worst it keeps.
 #[derive(Debug)]
 struct Kept(Ranked);
 
@@ -405,7 +374,6 @@ impl Ord for Kept {
 }
 
 impl Podium {
-    /// Offers one scored row: kept while it is among the best [`value::Limits::SEARCH_RESULTS`].
     pub(crate) fn offer(&mut self, ranked: Ranked) {
         self.offered += 1;
         if self.best.len() < value::Limits::SEARCH_RESULTS {
@@ -422,7 +390,6 @@ impl Podium {
         }
     }
 
-    /// The rows kept, unsorted, and how many rows were offered.
     pub(crate) fn ranked(self) -> (Vec<Ranked>, usize) {
         (
             self.best.into_iter().map(|kept| kept.0).collect(),
@@ -431,13 +398,11 @@ impl Podium {
     }
 }
 
-/// Sorts `ranked` stably by `by`: the one sort every ranking shares.
 pub(crate) fn sort(ranked: &mut [Ranked], by: &mut dyn FnMut(&Ranked, &Ranked) -> Ordering) {
     ranked.sort_by(|left, right| by(left, right));
 }
 
-/// The field length Tantivy scores a row at: its token count rounded down to one of the 256 values
-/// its one-byte field norm encodes (`fieldnorm/code.rs`: 24 exact, then 3 mantissa bits).
+/// docs/spec/search/rank.yaml, Bm25
 pub(crate) fn fieldnorm(length: u32) -> u32 {
     let decode = |id: u8| -> u32 {
         if id < 24 {
@@ -464,9 +429,7 @@ pub(crate) fn fieldnorm(length: u32) -> u32 {
     decode(low)
 }
 
-/// A row's place among equal scores and creation times: a row the store maps to a hosted id by
-/// that id's sixteen internal bytes, as Convex's `PostingListMatch` orders them, and a row no
-/// hosted id names yet below all of them.
+/// docs/spec/search/rank.yaml, Order
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Tiebreak<'i> {
     Local(&'i str),
@@ -547,7 +510,6 @@ impl<'k, 't> Search<'k, 't> {
         }
     }
 
-    /// The internal id of the hosted id the store maps row `id` to, when it maps it to one.
     pub(crate) fn hosted(&mut self, id: &str) -> Result<Option<[u8; 16]>, StorageError> {
         self.keys.id_mapping_internal(self.identity, self.table, id)
     }
@@ -568,12 +530,10 @@ impl<'k, 't> Search<'k, 't> {
             .bytes(value)
     }
 
-    /// The head the index holds for the row `number`.
     pub(crate) fn head(&mut self, number: u64) -> Result<Option<Head>, StorageError> {
         Ok(self.named(number)?.map(|(head, _)| head))
     }
 
-    /// The head the index holds for the row `number`, and the row's id.
     pub(crate) fn named(&mut self, number: u64) -> Result<Option<(Head, String)>, StorageError> {
         let key = self.head_key(number);
         let table = self.table;
@@ -596,9 +556,7 @@ impl<'k, 't> Search<'k, 't> {
         totals
     }
 
-    /// Makes the index hold `entry` for `row`, its number and id, whose head it holds as `stored`
-    /// with the terms `before`, or nothing once it is `None`; only the terms whose frequency
-    /// changes move.
+    /// docs/spec/search/cost.yaml, Write
     pub(crate) fn write(
         &mut self,
         row: (u64, &str),
@@ -611,9 +569,7 @@ impl<'k, 't> Search<'k, 't> {
         self.change(row, stored, entry.map(|entry| &entry.head), before, terms)
     }
 
-    /// Moves the row `number`, whose id is `id`, from `before` (its terms under `was`) to `terms`
-    /// under `head`: each term whose frequency differs is written or deleted, then the head and
-    /// totals.
+    /// docs/spec/search/cost.yaml, Write
     pub(crate) fn change(
         &mut self,
         (number, id): (u64, &str),
@@ -694,7 +650,6 @@ impl<'k, 't> Search<'k, 't> {
         Ok(())
     }
 
-    /// Counts one more row holding `term`, or one fewer.
     fn hold(&mut self, term: &str, more: bool) -> Result<(), StorageError> {
         let held = self.documents(term)?;
         let key = self.documents_key(term).into_bytes();
@@ -715,7 +670,6 @@ impl<'k, 't> Search<'k, 't> {
         self.base.clone().tag(DOCUMENTS).text(term)
     }
 
-    /// How many rows hold exactly `term`: its document frequency.
     pub(crate) fn documents(&mut self, term: &str) -> Result<u64, StorageError> {
         let key = self.documents_key(term);
         let mut held = Ok(0);
@@ -723,7 +677,6 @@ impl<'k, 't> Search<'k, 't> {
         held
     }
 
-    /// `term`'s postings, to read in row order with [`Search::next`].
     pub(crate) fn cursor(&self, term: &str) -> Postings {
         Postings::new(self.base.clone().tag(POSTINGS).text(term), true)
     }
@@ -732,9 +685,7 @@ impl<'k, 't> Search<'k, 't> {
         Postings::new(self.filter_key(position, value), false)
     }
 
-    /// The next posting of `postings` whose row `excluded` does not name, in the order of the
-    /// rows' numbers, which every term's postings share. A chunk of keys is read at a time, so a
-    /// cursor holds a chunk, never a term's postings.
+    /// docs/spec/search/cost.yaml, Search
     pub(crate) fn next(
         &mut self,
         postings: &mut Postings,
@@ -791,9 +742,7 @@ impl<'k, 't> Search<'k, 't> {
         Ok(postings.buffer.pop_front())
     }
 
-    /// The first `needed` terms in byte order the query's last token prefixes and no token spells,
-    /// of those `held` admits by their document frequency: a key a term, never its postings, in
-    /// one scan that stops at the last term it needs.
+    /// docs/spec/search/rank.yaml, Chosen; docs/spec/search/cost.yaml, Search
     pub(crate) fn expansions(
         &mut self,
         terms: &Terms,

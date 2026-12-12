@@ -85,7 +85,6 @@ const STOPS: u8 = 17;
 /// docs/spec/sync/keys.yaml, Split
 const SPLITS: u8 = 18;
 
-/// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringRecipient {
     pub kind: u8,
@@ -93,14 +92,12 @@ pub struct KeyringRecipient {
     pub recipient: [u8; 32],
 }
 
-/// One entry of a keyring's log, with the recipients the deployment filed beside a `Key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringEntry {
     pub bytes: Vec<u8>,
     pub recipients: Vec<KeyringRecipient>,
 }
 
-/// A generation's wrap to one member.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringWrap {
     pub root: [u8; 32],
@@ -110,7 +107,6 @@ pub struct KeyringWrap {
     pub bytes: Vec<u8>,
 }
 
-/// A generation's sender record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringSender {
     pub root: [u8; 32],
@@ -119,10 +115,6 @@ pub struct KeyringSender {
     pub bytes: Vec<u8>,
 }
 
-/// A membership this device owes its audience's keyring: an `Add` of `user`, or its `Remove`, from
-/// the row `member` of the membership table `members`, by the commit sequence `push` of the queued
-/// push that owed it (0 for none); `at` is the audience log's length the device held when it owed
-/// it, and a settled one is ordered already.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeyringOwed {
     pub table: String,
@@ -137,7 +129,6 @@ pub struct KeyringOwed {
     pub settled: bool,
 }
 
-/// One of this device's sender records, by where the store holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringUnsent {
     pub root: [u8; 32],
@@ -145,16 +136,12 @@ pub struct KeyringUnsent {
     pub sender: String,
 }
 
-/// The account root this device pinned for `user`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringPin {
     pub user: String,
     pub root: [u8; 32],
 }
 
-/// A user whose membership row `member` of the audience row `row` of `table` was delivered deleted,
-/// the audience log's length `at` the device held then, none while it held no log, and the newest
-/// commit sequence its queued pushes held then, past which a record waits on the `Remove` it owes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringDeleted {
     pub table: String,
@@ -165,8 +152,6 @@ pub struct KeyringDeleted {
     pub queued: u64,
 }
 
-/// A join this device filed of the invite `token`: its text, whether it starts the user over, and
-/// whether the deployment kept it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringJoin {
     pub token: String,
@@ -175,8 +160,6 @@ pub struct KeyringJoin {
     pub filed: bool,
 }
 
-/// An invite this device minted and shared, until its `Invite` is ordered or refused: its token,
-/// the audience row `row` of `table`, the url its link carries and its seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringMint {
     pub token: String,
@@ -186,7 +169,6 @@ pub struct KeyringMint {
     pub seed: [u8; 16],
 }
 
-/// The inviter root an invite text pinned for the audience row `row` of `table` alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringLink {
     pub table: String,
@@ -194,8 +176,6 @@ pub struct KeyringLink {
     pub root: [u8; 32],
 }
 
-/// A heal of the audience row `row` of `table`: the root this account's own add used and the root
-/// a direct pin names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringHeal {
     pub table: String,
@@ -204,21 +184,18 @@ pub struct KeyringHeal {
     pub new: [u8; 32],
 }
 
-/// A restore's predecessor device and the newest commit sequence its open found queued.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringPredecessor {
     pub device: [u8; 32],
     pub queued: u64,
 }
 
-/// An audience row, by its table and row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringAudience {
     pub table: String,
     pub row: String,
 }
 
-/// The audience row and user the membership row `member` of the membership table `members` named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringMember {
     pub members: String,
@@ -254,11 +231,6 @@ pub struct KeyringSplit {
     pub apart: Vec<[u8; 32]>,
 }
 
-/// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
-/// Kept, `cleared`, `sent`, `undeleted`, `unmembered`, `answered`, `unjoined`, `unminted`,
-/// `anchored`, `unstopped` and `unsplit` name the owes, unsent marks, pending deletes, membership
-/// rows, unanswered appends, joins, mints, anchors, stops and splits that end; a kept split names
-/// the signers held against it since the last.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
@@ -316,7 +288,6 @@ fn root_of(bytes: &[u8]) -> Result<[u8; 32], StorageError> {
     <[u8; 32]>::try_from(bytes).map_err(|_| malformed())
 }
 
-/// One entry's bytes and the recipients a `Key` entry's wraps went to, as a record holds them.
 fn entry_of(values: &mut Values<'_>) -> Result<KeyringEntry, StorageError> {
     let bytes = values.bytes()?.to_vec();
     let count = values.count()?;
@@ -334,7 +305,6 @@ fn entry_of(values: &mut Values<'_>) -> Result<KeyringEntry, StorageError> {
     Ok(KeyringEntry { bytes, recipients })
 }
 
-/// What each held entry under one tag is handed: its key's fields past the partition, its bytes.
 type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<(), StorageError> + 'v;
 
 impl Keys<'_> {
@@ -342,8 +312,6 @@ impl Keys<'_> {
         self.table(Table::Keyrings).tag(tag).text(principal)
     }
 
-    /// Keeps `entries` of the log `root` from its entry `from`, each one the store holds already
-    /// left as it is.
     pub(crate) fn keyrings_entries(
         &mut self,
         principal: &str,
@@ -682,7 +650,6 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// Each entry under `tag` in `principal`'s partition, its key's fields past the partition.
     fn keyrings_visit(
         &self,
         tag: u8,
@@ -728,7 +695,6 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// Every log, wrap and sender record `principal`'s partition holds.
     pub(crate) fn keyrings_held(&self, principal: &str) -> Result<KeyringsHeld, StorageError> {
         let mut held = KeyringsHeld::default();
         self.keyrings_visit(ENTRIES, principal, &mut |mut fields, bytes| {
@@ -813,8 +779,6 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// The joins, mints, link pins, owed anchors and the device key `principal`'s partition holds,
-    /// into `held`.
     fn keyrings_joins(&self, principal: &str, held: &mut KeyringsHeld) -> Result<(), StorageError> {
         self.keyrings_visit(JOINS, principal, &mut |mut fields, bytes| {
             let token = fields.text()?;
@@ -906,7 +870,6 @@ impl Keys<'_> {
         })
     }
 
-    /// The appends to an audience's log `principal`'s partition holds unanswered, into `held`.
     fn keyrings_unanswered(
         &self,
         principal: &str,
@@ -954,7 +917,6 @@ impl Keys<'_> {
         })
     }
 
-    /// The pending deletes and membership rows `principal`'s partition holds, into `held`.
     fn keyrings_members(
         &self,
         principal: &str,
@@ -993,7 +955,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// How many entries of the log `root` the partition holds.
     pub(crate) fn keyrings_length(
         &self,
         principal: &str,

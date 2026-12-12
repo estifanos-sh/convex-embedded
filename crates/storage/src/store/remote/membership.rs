@@ -1,5 +1,3 @@
-//! Membership snapshots and what they withhold.
-
 use super::super::{
     AuthoritativeApplyResult, FxHashSet, IdMappingContent, RemoteMember, ResultEntry, StorageError,
     Txn,
@@ -9,12 +7,7 @@ use crate::types::{Membership, PageRow};
 use super::{Membered, ResultDisclosure};
 
 impl Txn<'_> {
-    /// Writes a subscription's membership as `members`, deleting and writing only the members
-    /// that left or entered, against the committed membership the store keeps. A page that keeps
-    /// what it holds names none (`None`) and reads none. The page's part keeps the members that
-    /// left until its next write, unless it `stands` unchanged. Each row it carries (`PageRow`)
-    /// is written with the fields the page discloses of it. Answers the members that entered and
-    /// left, and deletes the projections of rows no result keeps.
+    /// docs/spec/storage/layout.md, Memberships, Parts
     pub(in super::super) fn membership_snapshot_write(
         &self,
         subscription: &str,
@@ -121,9 +114,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The rows a `rows` answer carries that `subscription` does not hold yet, and those of
-    /// `removed` it does: only what the answer changed is read, and the members it leaves alone
-    /// stay.
     pub(super) fn membership_changed(
         &self,
         identity: &str,
@@ -207,9 +197,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Writes each row a page write carries with the fields the page now discloses of it, whether
-    /// or not it was a member, and each other row that `entered` with none: a restarted device
-    /// rebuilds what each page discloses from these.
     pub(super) fn membership_holdings_write(
         &self,
         identity: &str,
@@ -238,9 +225,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Has the part the page under `subscription` holds of its query's result keep `members`,
-    /// rows the page lets go of, unless this write replaces the part: a part discloses its page's
-    /// members until its next write replaces or drops it.
+    /// docs/spec/storage/layout.md, Parts
     pub(in super::super) fn membership_keep(
         &self,
         subscription: &str,

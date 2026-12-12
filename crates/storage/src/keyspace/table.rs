@@ -1,8 +1,4 @@
-//! The store's own tables, each a keyspace `[TABLES][generation][table]` of records under their
-//! primary key's fields ([`super::key`]) holding the other columns ([`super::record`]). A
-//! secondary index is a table of its own whose keys end with the row's primary key and hold no
-//! record; the subsystem that writes a table keeps its indexes. The bootstrap and origin tables
-//! outlive every generation, so they sit under generation 0.
+//! docs/spec/storage/layout.md, Tables
 
 use std::ops::{Bound, ControlFlow};
 
@@ -12,8 +8,6 @@ use super::names::Kind;
 use crate::error::StorageError;
 use crate::types::{Order, Walk};
 
-/// Where a range scan under a prefix starts and runs: at or past `floor` (the prefix when
-/// `None`), strictly past `after`, in `order`, for at most `limit` entries.
 #[derive(Clone, Copy)]
 struct Bounds<'b> {
     floor: Option<&'b [u8]>,
@@ -25,18 +19,12 @@ struct Bounds<'b> {
 
 const TABLES: u8 = 0x13;
 
-/// What a range hands each entry to: the key's fields after the prefix, and the value; it answers
-/// whether to go on.
 pub(crate) type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<bool, StorageError> + 'v;
 
-/// What a move hands each entry to: the key's bytes past the prefix, and the value; it answers
-/// the value the entry moves with.
 pub(crate) type Move<'m> = dyn FnMut(&[u8], Vec<u8>) -> Result<Vec<u8>, StorageError> + 'm;
 
-/// Entries by their whole keys, with their values.
 pub(crate) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// One entry as the layout samples read it: its label, key and value.
 #[cfg(feature = "counters")]
 pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
 
@@ -112,7 +100,7 @@ pub(crate) enum Table {
 }
 
 impl Table {
-    /// Every table outside the generations.
+    /// docs/spec/storage/layout.md, Tables
     pub(crate) const FROZEN: [Self; 5] = [
         Self::Bootstrap,
         Self::Origin,
@@ -121,7 +109,6 @@ impl Table {
         Self::FileHolds,
     ];
 
-    /// Every table a generation holds.
     pub(crate) const GENERATION: [Self; 62] = [
         Self::Meta,
         Self::Mutations,
@@ -187,14 +174,7 @@ impl Table {
         Self::RoomFacts,
     ];
 
-    /// What a candidate copies from its source generation entry for entry (its keys name every
-    /// partition, table, row and field by ordinals every generation shares, so only the
-    /// generation in front changes): the field store, the id mappings with the synced rows' heads
-    /// they hold and the rows' lineages, scheduled jobs, uploads, stored files, page memberships and retained results, the
-    /// address book, which no browse rebuilds on a schema change, the keyrings a device verified, and a session's state, whose
-    /// cells stand on the rows the copy carries; and of `Counts`
-    /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
-    /// outlives a schema change.
+    /// docs/spec/storage/migration.md, Carried
     pub(crate) const CARRIED: [Self; 45] = [
         Self::FieldMeta,
         Self::FieldWindow,
@@ -243,7 +223,6 @@ impl Table {
         Self::Meta,
     ];
 
-    /// Each of `tables` by name and tag, and the encodings every table shares.
     pub(crate) fn layout(tables: &[Self]) -> Vec<String> {
         let mut layout = vec![
             "key=ordered-fields".to_owned(),
@@ -280,8 +259,6 @@ impl Table {
 }
 
 impl Keys<'_> {
-    /// The ids of `identity`'s entries `page` walks: by `by_created`, keyed `[identity][created
-    /// time][id]`, or by `by_id`, keyed `[identity][id]`.
     pub(crate) fn ordered_ids(
         &mut self,
         identity: &str,
@@ -335,15 +312,12 @@ impl Keys<'_> {
         Ok(ids)
     }
 
-    /// `table`'s prefix in `identity`'s partition, the identity by its ordinal.
     pub(crate) fn scoped(&self, table: Table, identity: &str) -> Result<Key, StorageError> {
         Ok(self
             .table(table)
             .ordinal(self.ordinal(Kind::Identity, identity)?))
     }
 
-    /// The key of `table` in `identity`'s partition that `fields` spell after it, each a text
-    /// field.
     pub(crate) fn keyed(
         &self,
         table: Table,
@@ -355,7 +329,6 @@ impl Keys<'_> {
             .fold(self.scoped(table, identity)?, |key, field| key.text(field)))
     }
 
-    /// `table`'s prefix in `identity`'s partition with the store table `name` after it.
     pub(crate) fn tabled(
         &self,
         table: Table,
@@ -365,8 +338,6 @@ impl Keys<'_> {
         self.table_named(self.scoped(table, identity)?, name)
     }
 
-    /// `table`'s key of the row `row` of the store table `name` in `identity`'s partition, the
-    /// row as a document key holds it ([`super::documents::id_field`]).
     pub(crate) fn rowed(
         &self,
         table: Table,
@@ -377,18 +348,14 @@ impl Keys<'_> {
         self.row_named(self.scoped(table, identity)?, name, row)
     }
 
-    /// `key` with the store table `name` after it, by its ordinal.
     pub(crate) fn table_named(&self, key: Key, name: &str) -> Result<Key, StorageError> {
         Ok(key.ordinal(self.ordinal(Kind::Table, name)?))
     }
 
-    /// `key` with the field `name` after it, by its ordinal.
     pub(crate) fn field_named(&self, key: Key, name: &str) -> Result<Key, StorageError> {
         Ok(key.ordinal(self.ordinal(Kind::Field, name)?))
     }
 
-    /// `key` with the row `row` of the store table `name` after it: the table by its ordinal,
-    /// the row as a document key holds it ([`super::documents::id_field`]).
     pub(crate) fn row_named(&self, key: Key, name: &str, row: &str) -> Result<Key, StorageError> {
         Ok(super::documents::id_field(
             self.table_named(key, name)?,
@@ -397,30 +364,24 @@ impl Keys<'_> {
         ))
     }
 
-    /// The store table and row a key's next fields name, as [`Self::row_named`] files them.
     pub(crate) fn row_of(&self, fields: &mut Fields<'_>) -> Result<(String, String), StorageError> {
         let table = self.table_of(fields)?;
         let row = super::documents::read_id(fields, &table)?;
         Ok((table, row))
     }
 
-    /// The identity a key's next field names.
     pub(crate) fn identity_of(&self, fields: &mut Fields<'_>) -> Result<String, StorageError> {
         self.named(Kind::Identity, fields.ordinal()?)
     }
 
-    /// The store table a key's next field names.
     pub(crate) fn table_of(&self, fields: &mut Fields<'_>) -> Result<String, StorageError> {
         self.named(Kind::Table, fields.ordinal()?)
     }
 
-    /// The prefix every key of `table` shares, in the active generation.
     pub(crate) fn table(&self, table: Table) -> Key {
         Self::table_in(self.key(TABLES), table, self.generation)
     }
 
-    /// Moves every entry under `from` to the same key under `to`, each value as `moved` answers
-    /// it from the key's bytes past the prefix and the value.
     pub(crate) fn moved(
         &mut self,
         from: &Key,
@@ -451,7 +412,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Whether any entry lies under `prefix`.
     pub(crate) fn held<'k>(&self, prefix: impl Into<Spelled<'k>>) -> Result<bool, StorageError> {
         let mut held = false;
         self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
@@ -461,7 +421,6 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// `table`'s prefix in `generation`, in a buffer an earlier key left.
     pub(crate) fn table_in_generation(&self, table: Table, generation: i64) -> Key {
         Self::table_in(self.key(TABLES), table, generation)
     }
@@ -470,15 +429,11 @@ impl Keys<'_> {
         Self::table_in(Key::new(TABLES), table, generation)
     }
 
-    /// `table`'s prefix in `generation`, built after `key`, a key of [`TABLES`] alone.
     fn table_in(key: Key, table: Table, generation: i64) -> Key {
         let generation = if table.frozen() { 0 } else { generation };
         key.ordinal(generation.cast_unsigned()).tag(table as u8)
     }
 
-    /// Hands each entry under `prefix` to `visit` with the key's fields after the prefix, in
-    /// `order` and resuming strictly past the full key `after`, until `limit` entries or `visit`
-    /// answers `false`: one scan, which reads nothing past where it stopped.
     pub(crate) fn range<'k>(
         &self,
         prefix: impl Into<Spelled<'k>>,
@@ -497,8 +452,6 @@ impl Keys<'_> {
         self.range_spelled(prefix.into(), bounds, visit)
     }
 
-    /// [`Self::range`] over the entries under `prefix` at or past `floor`, keeping what the
-    /// engine decodes in its cache as `admit` says.
     #[expect(
         clippy::too_many_arguments,
         reason = "range_as and the floor it starts at"
@@ -563,14 +516,11 @@ impl Keys<'_> {
         outcome.map(|_| ())
     }
 
-    /// Deletes every entry under `prefix`.
     pub(crate) fn clear(&mut self, prefix: &Key) {
         self.delete_range(prefix.as_bytes(), prefix.end());
     }
 
-    /// [`Self::clear`] only when an entry lies under `prefix`, so a prefix that holds nothing
-    /// leaves no range deletion, which a memtable would paint into its ranges and every later scan
-    /// of its log would merge past.
+    /// docs/spec/storage/layout.md, Cleared
     pub(crate) fn clear_held(&mut self, prefix: &Key) -> Result<(), StorageError> {
         let mut end = self.spare_take();
         key::end(prefix.as_bytes(), &mut end);
@@ -593,7 +543,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every entry under `prefix`, by its whole key.
     pub(crate) fn entries_under(&self, prefix: &Key) -> Result<Entries, StorageError> {
         let head = prefix.as_bytes();
         let mut out = Vec::new();
@@ -613,13 +562,10 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Deletes every table of `generation`.
     pub(crate) fn tables_drop(&mut self, generation: i64) {
         self.clear(&Key::new(TABLES).ordinal(generation.cast_unsigned()));
     }
 
-    /// Deletes every record `identity` holds in the active generation: every table's key starts
-    /// with the identity.
     pub(crate) fn identity_clear(&mut self, identity: &str) -> Result<(), StorageError> {
         for table in Table::GENERATION {
             let prefix = self.scoped(table, identity)?;
@@ -628,7 +574,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Deletes every table of `generation` but those in `kept`.
     pub(crate) fn tables_drop_except(&mut self, generation: i64, kept: &[Table]) {
         for table in Table::GENERATION {
             if !kept.contains(&table) {
@@ -637,12 +582,10 @@ impl Keys<'_> {
         }
     }
 
-    /// Deletes every table of every generation.
     pub(crate) fn tables_drop_all(&mut self) {
         self.delete_range([TABLES].as_slice(), [TABLES + 1].as_slice());
     }
 
-    /// Every entry the engine holds, labelled by keyspace, or by table under [`TABLES`].
     #[cfg(feature = "counters")]
     pub(crate) fn entries(&mut self) -> Result<Vec<Entry>, StorageError> {
         let mut out = Vec::new();
@@ -661,7 +604,6 @@ impl Keys<'_> {
     }
 }
 
-/// The keyspace `key` lies in, or its table under [`TABLES`].
 #[cfg(feature = "counters")]
 pub(crate) fn label(key: &[u8]) -> Result<String, StorageError> {
     Ok(match key.first() {

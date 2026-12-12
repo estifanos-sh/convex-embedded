@@ -7,10 +7,7 @@ use value::Value;
 use super::{CommitOptions, CommitSource};
 use crate::StorageError;
 
-/// A value extracted for an indexed/queryable column or bound. User-extracted index columns are
-/// stored as the order-preserving byte key produced by [`ColValue::encode_key`] (see below);
-/// `Undefined` is distinct from `Null` because Convex orders a missing field before an explicit
-/// null.
+/// docs/spec/storage/layout.md, Tagged
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColValue {
     Undefined,
@@ -18,16 +15,14 @@ pub enum ColValue {
     Text(String),
     Real(f64),
     Integer(i64),
-    /// A write-only marker. `EmbeddedStore::commit` replaces it before it writes a document or
-    /// index key, so it must never reach a durable key encoder.
+    /// docs/spec/mutations/commit/timestamps.yaml, Written
     PendingCommitTs,
     Bool(bool),
-    /// Bytes, an array or an object, keyed by Convex's sort key (`sort.rs`).
+    // docs/spec/storage/layout.md, SortKey
     Compound(Value),
 }
 
 impl ColValue {
-    /// The column a value is. An absent field is [`ColValue::Undefined`].
     #[must_use]
     pub fn of(value: Option<&Value>) -> Self {
         match value {
@@ -44,7 +39,6 @@ impl ColValue {
         }
     }
 
-    /// The value a column holds; `None` for [`ColValue::Undefined`].
     #[must_use]
     pub fn value(&self) -> Option<Value> {
         Some(match self {
@@ -71,7 +65,6 @@ impl ColValue {
         }
     }
 
-    /// `memcmp` over the two columns' [`Self::encode_key`] keys, without building them.
     #[must_use]
     pub fn compare(&self, other: &Self) -> std::cmp::Ordering {
         match (self, other) {
@@ -89,18 +82,7 @@ impl ColValue {
         }
     }
 
-    /// Encode this value into an order-preserving byte key: `memcmp` over two keys equals Convex
-    /// `compareValues` over the two values. A leading tag byte = the Convex type ordinal
-    /// (undefined < null < int64 < float64 < boolean < string), then an order-preserving payload;
-    /// bytes, an array or an object is Convex's own sort key, whose tags sort above those.
-    /// User-extracted index columns store this key as a byte field of the index key, so the
-    /// keyspace is already in exact Convex order — no JS reorder needed.
-    ///
-    /// Floats use the standard IEEE-754 big-endian total-order transform: exact for every finite
-    /// value, ±0 (`-0` strictly below `+0`), ±Infinity, and any NaN a JS program can produce (all
-    /// JS NaNs share one bit pattern, which sorts after every non-NaN number, matching Convex).
-    /// The only divergence is the relative order of *distinct* same-sign NaN payloads, which
-    /// Convex tie-breaks by little-endian bits — unreachable without hand-built typed arrays.
+    /// docs/spec/storage/layout.md, Tagged
     #[must_use]
     pub fn encode_key(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(9);
@@ -108,13 +90,10 @@ impl ColValue {
         out
     }
 
-    /// Appends [`Self::encode_key`]'s key to `out`.
     pub(crate) fn write_key(&self, out: &mut Vec<u8>) {
         self.write_key_in(out, None);
     }
 
-    /// Appends the key of this value in a column whose text is keyed as `ids` says
-    /// ([`Self::write_text_in`]).
     pub(crate) fn write_key_in(&self, out: &mut Vec<u8>, ids: Option<&str>) {
         match self {
             ColValue::Undefined => out.push(0x00),
@@ -141,30 +120,17 @@ impl ColValue {
         }
     }
 
-    /// Appends the key of text whose UTF-8 is `text`.
     pub(crate) fn write_text(out: &mut Vec<u8>, text: &[u8]) {
         out.push(TEXT);
         out.extend_from_slice(text);
     }
 
-    /// Appends the key of the id whose sixteen bytes are `bits` in a column whose values the
-    /// schema types as ids of its table: what [`Self::write_text_in`] keys its text as.
     pub(crate) fn write_minted(out: &mut Vec<u8>, bits: &[u8; 16]) {
         out.push(MINTED);
         out.extend_from_slice(bits);
     }
 
-    /// Appends the key of text whose UTF-8 is `text` in a column whose values the schema types as
-    /// ids of the table `ids` names, or as [`Self::write_text`] keys it when `ids` is `None`.
-    ///
-    /// Every minted id of that table is `<table>|<36 lowercase hex>` ([`value::Minted`]), so the
-    /// column keys one as its sixteen bytes after a tag: those texts share their prefix and their
-    /// length, hex digits order as their nibbles do, and the last four digits are the first 32's
-    /// check, so the bytes order as the texts. Any other text is keyed so that it sorts among them
-    /// exactly where it sorts as text, whatever it holds: below every id, its text after a lower
-    /// tag; above every id, after a higher one; and between two, the bytes of the id just below
-    /// it, then a byte above the column's end, then the text past the prefix, which orders the
-    /// texts that fall between the same two ids.
+    /// docs/spec/storage/layout.md, Documents
     pub(crate) fn write_text_in(out: &mut Vec<u8>, text: &[u8], ids: Option<&str>) {
         let Some(table) = ids else {
             return Self::write_text(out, text);
@@ -194,10 +160,7 @@ impl ColValue {
         }
     }
 
-    /// Where the text `rest`, read after the prefix of an id of `table`, sorts among the ids'
-    /// suffixes, as their 128-bit values: one of them, just after one, or `None` below every one.
-    /// A suffix is 32 lowercase hex digits and then its 4 check digits, which its 32 decide, so
-    /// text holding an id's 32 digits sorts below that id when what follows sorts below its check.
+    /// docs/spec/storage/layout.md, Documents
     fn below_id(table: &str, rest: &[u8]) -> Option<Placed> {
         let digits = rest
             .iter()
@@ -223,10 +186,7 @@ impl ColValue {
                 std::cmp::Ordering::Less => value.checked_sub(1).map(Placed::After),
             };
         }
-        // The suffixes that start with the digits held lie in one run: past them `rest` holds a
-        // byte that is no lowercase hex digit, or ends. Below the run, it follows the suffix just
-        // before the run; above it, the run's last; between its digits and its letters, the last
-        // suffix whose next digit is a numeral.
+        // docs/spec/storage/layout.md, Documents
         let free = 4 * (ID_DIGITS - held);
         let low = value
             .checked_shl(u32::try_from(free).unwrap_or(u32::MAX))
@@ -246,14 +206,11 @@ impl ColValue {
         }
     }
 
-    /// Inverse of [`ColValue::encode_key`]; reconstructs the value from a stored order key so the
-    /// store can mint cursors from the last row of a page.
     #[must_use]
     pub fn decode_key(bytes: &[u8]) -> Option<ColValue> {
         Self::decode_key_in(bytes, None)
     }
 
-    /// Inverse of `write_key_in` for a column whose text is keyed as `ids` says.
     #[must_use]
     pub fn decode_key_in(bytes: &[u8], ids: Option<&str>) -> Option<ColValue> {
         if let (Some(table), Some(&(MINTED | ABOVE))) = (ids, bytes.first()) {
@@ -290,9 +247,7 @@ impl ColValue {
         }
     }
 
-    /// Rewrites `key`, a column's order key as `write_key_in` keyed it under `ids`, as
-    /// [`Self::write_key`] keys the value. Only an id column's ids and a compound are keyed apart;
-    /// every other key is already the value's.
+    /// docs/spec/storage/layout.md, Documents
     pub(crate) fn rekey(key: &mut Vec<u8>, ids: Option<&str>) -> Option<()> {
         match (ids, *key.first()?) {
             (_, 0x00..=TEXT) => Some(()),
@@ -306,8 +261,6 @@ impl ColValue {
         }
     }
 
-    /// The text a key [`Self::write_text_in`] wrote for an id column of `table` holds after its
-    /// `MINTED` or `ABOVE` tag.
     fn decode_id(bytes: &[u8], table: &str) -> Option<String> {
         let (&tag, rest) = bytes.split_first()?;
         if tag == ABOVE {
@@ -329,37 +282,24 @@ impl ColValue {
     }
 }
 
-/// The tag of a text's key, and in an id column of a text below every id.
 const TEXT: u8 = 0x05;
-/// In an id column, the tag of an id's sixteen bytes, and of a text between two ids.
 const MINTED: u8 = 0x06;
-/// In an id column, the tag of a text above every id.
 const ABOVE: u8 = 0x07;
-/// In an id column, the byte between the id just below a text and the text, above the end of a
-/// column's key.
 const BETWEEN: u8 = 0x01;
-/// The hex digits after an id's prefix.
 const ID_DIGITS: usize = 32;
 
-/// Where a text sorts among the suffixes of an id column's ids.
 enum Placed {
-    /// It is the suffix of this id.
     Id(u128),
-    /// It sorts just after this id, before the next.
     After(u128),
 }
 
-/// A user-declared, extracted index column. Mirrors the TS `ColumnDef`. Index columns store the
-/// order-preserving key from `ColValue::write_key_in` as bytes, so any value type sorts
-/// correctly; the store reads from the table's validator whether a column's values are ids of one
-/// table, whose minted ids its keys pack.
+/// docs/spec/storage/layout.md, Documents
 #[derive(Debug, Clone)]
 pub struct ColumnDef {
     pub name: String,
     pub field: Option<String>,
 }
 
-/// A secondary index over one or more extracted columns. Mirrors the TS `IndexDef`.
 #[derive(Debug, Clone)]
 pub struct IndexDef {
     pub name: String,
@@ -367,22 +307,15 @@ pub struct IndexDef {
     pub columns: Option<Vec<String>>,
 }
 
-/// A table: its document store plus extracted columns and indexes. Mirrors the TS `TableDef`.
 #[derive(Debug, Clone)]
 pub struct TableDef {
     pub name: String,
     pub placement: TablePlacement,
     pub columns: Vec<ColumnDef>,
     pub merge_fields: Vec<MergeFieldDef>,
-    /// The table's document validator, as the `ValidatorJSON` text the application declared, which
-    /// a deployment carries as text and reads at `serde_json`'s nesting bound ([`Value::parse`]): a write's
-    /// row is checked against it (`Doc::check`), it is part of the schema the candidate reports
-    /// back, and a table the target no longer declares has no other copy of its validator to fall
-    /// back on.
+    // docs/spec/storage/layout.md, SchemaMeta
     pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
-    /// Full-text indexes, each an [`IndexDef`] whose first field is the string field it tokenizes
-    /// and whose other fields an equality filter may name.
     pub search_indexes: Vec<IndexDef>,
 }
 
@@ -396,17 +329,10 @@ pub enum TablePlacement {
 pub struct MergeFieldDef {
     pub field: String,
     pub kind: MergeFieldKind,
-    /// Whether the schema declares the field `v.optional(…)`. Only a required field materializes
-    /// its kind's empty value when no causal state exists; an optional one stays absent so an
-    /// application can still tell "never initialized" from "initialized and empty".
+    /// docs/spec/fields/disclosure.yaml, Absent
     pub optional: bool,
-    /// An `object`, `list` or `tree` field's validator, carried for the same reason as
-    /// [`TableDef::document`].
     pub validator: Option<value::Encoded>,
-    /// An `object`, `list` or `tree` field's nested kinds, as `e.object`, `e.list` and `e.tree`
-    /// read them off their validators.
     pub shape: Option<value::Encoded>,
-    /// A `set` field's member validator, carried for the same reason as [`TableDef::document`].
     pub member: Option<value::Encoded>,
 }
 
@@ -421,33 +347,21 @@ pub enum MergeFieldKind {
     Tree,
 }
 
-/// The full schema handed to `setup`. Mirrors the TS `StoreSchema`.
 #[derive(Debug, Clone, Default)]
 pub struct StoreSchema {
-    /// Canonical SHA-256 over the complete application schema, including validators.
     pub hash: String,
     pub tables: Vec<Arc<TableDef>>,
 }
 
-/// One page of a scan. Each document crosses as the row its table stores: `rows` holds, in scan
-/// order, its id, its creation time and its fields as its table's [`value::Shape`] of `shape`
-/// writes them, every string's text gathered ahead of them (`data::Records`). `cursor` is `None`
-/// when the scan is exhausted.
+/// docs/spec/storage/layout.md, Objects
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
-    /// The id of the shape the rows are written under, whose names `Doc::names` answers.
     pub shape: u32,
     pub rows: value::Parts,
-    /// The key past which the next page starts, one value per physical order column (`index
-    /// columns…, creation_time_ms, id`), when more rows follow.
     pub next: Option<Vec<ColValue>>,
 }
 
-/// A `doc_write`. Mirrors the TS `DocWrite`.
-///
-/// `data` is the encoding of the document's object without the `_id`/`_creationTime` keys, which
-/// the store keeps in the row's key: a write stores it without building it. `insert` names a row
-/// whose id the runtime minted in this transaction, which no stored row holds.
+/// docs/spec/storage/layout.md, Documents
 #[derive(Debug, Clone)]
 pub struct DocWrite<'a> {
     pub table: String,
@@ -457,44 +371,31 @@ pub struct DocWrite<'a> {
     pub insert: bool,
 }
 
-/// A delete by id. Mirrors the TS `DeleteIn`.
 #[derive(Debug, Clone)]
 pub struct DeleteIn {
     pub table: String,
     pub id: String,
 }
 
-/// The tables a file's reads watch, as the TypeScript runtime's `STORAGE_TABLES` names them.
 const STORAGE_TABLES: [&str; 3] = ["_storage", "_pending_uploads", "_id_mappings"];
 
-/// A batch of `doc_writes` and deletes applied in one transaction. Mirrors the TS `WriteBatch`.
 #[derive(Debug, Clone, Default)]
 pub struct WriteBatch<'a> {
     pub doc_writes: Vec<DocWrite<'a>>,
     pub deletes: Vec<DeleteIn>,
-    /// The value each collaborative field this batch writes holds once the mutation ends, which
-    /// the commit diffs against the field's overlay and authors as the mutation's record. A row
-    /// the batch inserts names every collaborative field it holds.
     pub field_writes: Vec<FieldWrite>,
     pub fresh_ids: Vec<RowKey>,
     pub data_only_ids: Vec<RowKey>,
     pub id_mappings: Vec<IdMap>,
     pub schedules: Vec<super::ScheduledJob>,
-    /// The scheduled job this batch is the mutation of, completed in the batch's own commit.
     pub completes: Option<super::JobCompletion>,
-    /// Jobs cancelled in the batch's own commit; a device commit cancels only device-only jobs.
     pub cancels: Vec<super::JobCompletion>,
-    /// Files the batch deletes in its own commit, by the device's own storage id.
     pub file_deletes: Vec<String>,
-    /// Whether the commit stores files beside the batch, which changes what file reads watch.
     pub files_stored: bool,
-    /// Payload ordinals whose encoded document/column values require commit timestamp resolution.
     pub commit_ts_doc_writes: Vec<usize>,
 }
 
 impl WriteBatch<'_> {
-    /// The tables this batch touches, each once, in first-touch order: its rows' tables, then
-    /// the system tables its effects write.
     pub(crate) fn tables(&self) -> Vec<String> {
         let effects = self.effects();
         if effects.is_empty() && self.deletes.is_empty() && self.doc_writes.len() == 1 {
@@ -519,8 +420,6 @@ impl WriteBatch<'_> {
         tables
     }
 
-    /// The system tables the batch's effects write: its scheduled jobs, its id mappings, and
-    /// every table a file read watches when it deletes a file.
     fn effects(&self) -> Vec<&'static str> {
         let mut tables = Vec::new();
         if !self.file_deletes.is_empty() || self.files_stored {
@@ -537,8 +436,6 @@ impl WriteBatch<'_> {
 }
 
 impl DocWrite<'_> {
-    /// The row whose object `row` encodes as a local document write, keeping its creation time
-    /// when it carries one: every other field copied as its own encoding, none built.
     pub(crate) fn encoded(
         table: &TableDef,
         local_id: &str,
@@ -564,7 +461,6 @@ impl DocWrite<'_> {
     }
 }
 
-/// The value a mutation left in one collaborative field, its ids named by lineage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldWrite {
     pub row: RowKey,
@@ -572,14 +468,12 @@ pub struct FieldWrite {
     pub value: value::Value,
 }
 
-/// Row change operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowChangeOp {
     Write,
     Delete,
 }
 
-/// Durable mapping between a locally-created id and the eventual Convex server id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdMap {
     pub table: String,
@@ -641,7 +535,6 @@ impl IdMap {
     }
 }
 
-/// Row identity for one projected Doc document.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RowKey {
     pub table: String,
@@ -649,7 +542,6 @@ pub struct RowKey {
 }
 
 impl super::push::Image {
-    /// The table and id of the row the image writes or deletes.
     #[must_use]
     pub fn row(&self) -> (&str, &str) {
         match self {
@@ -659,7 +551,6 @@ impl super::push::Image {
 }
 
 impl super::push::ImageView<'_> {
-    /// The table and id of the row the image writes or deletes.
     #[must_use]
     pub fn row(&self) -> (&str, &str) {
         match self {
@@ -668,7 +559,6 @@ impl super::push::ImageView<'_> {
     }
 }
 
-/// A per-column bound for a scan/count. Mirrors the TS `Bound` union.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Bound {
     Eq {
@@ -683,7 +573,6 @@ pub enum Bound {
 }
 
 impl Bound {
-    /// Whether the column `held` falls within this bound.
     #[must_use]
     pub fn holds(&self, held: &ColValue) -> bool {
         use std::cmp::Ordering;
@@ -714,7 +603,6 @@ impl Bound {
     }
 }
 
-/// Scan ordering. Mirrors the TS `"asc" | "desc"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Order {
     #[default]
@@ -722,42 +610,26 @@ pub enum Order {
     Desc,
 }
 
-/// A paged scan request. Mirrors the TS `ReadSpec`.
-///
-/// Scans are total: every `(table, index, bounds, order)` compiles. Bounds a key range cannot
-/// represent exactly are widened (worst case dropped), so a page may over-approximate — callers
-/// re-check exact order/bounds on the decoded documents.
-///
-/// Pages resume after a key over the physical order columns
-/// (`index columns…, creation_time_ms, id`). Cursors are stable under inserts and deletes outside
-/// the visited prefix; a row whose key columns are patched mid-pagination may be seen twice or
-/// skipped, matching Convex pagination semantics.
+/// docs/spec/queries/pagination.yaml, Resumed
 #[derive(Debug, Clone, Default)]
 pub struct ReadSpec {
     pub table: String,
     pub index: Option<String>,
     pub bounds: Option<Vec<Bound>>,
     pub order: Order,
-    /// Max rows in this page, `1..=READ_CAP`. Defaults to `DEFAULT_READ_PAGE`.
     pub page_size: Option<usize>,
-    /// Resume strictly after this key tuple, one value per physical order column (`index
-    /// columns…, creation_time_ms, id`): a prior page's `next`.
     pub resume_after_key: Option<Vec<ColValue>>,
 }
 
-/// A search read: the rows of `index` matching `query` and every filter, in relevance order,
-/// with a mutation's `staged` rows laid over the store's.
+/// docs/spec/search/consistency.yaml, Staged
 #[derive(Debug, Clone, Default)]
 pub struct SearchSpec<'a> {
     pub table: String,
     pub index: String,
     pub query: String,
-    /// Each equality filter's field, in order.
     pub filters: Vec<String>,
-    /// The encoding of an object holding the `n`th filter's value under `f<n>`, absent for a
-    /// missing field.
     pub filter_values: Option<&'a [u8]>,
-    /// The mutation's staged rows of the table, and the ids it staged deletes of.
+    /// docs/spec/search/consistency.yaml, Staged
     pub staged: Vec<SearchRow<'a>>,
     pub deleted: Vec<String>,
     /// docs/spec/search/rank.yaml, Cursor
@@ -771,7 +643,6 @@ pub struct SearchHit {
     pub creation_time: f64,
 }
 
-/// A row a mutation staged, as a search reads it: its id, creation time and its fields' encoding.
 #[derive(Debug, Clone)]
 pub struct SearchRow<'a> {
     pub id: String,
@@ -782,15 +653,11 @@ pub struct SearchRow<'a> {
 #[derive(Debug, Clone)]
 pub struct SearchRanked {
     pub hits: Vec<SearchHit>,
-    /// Whether rows past the ranked cap match too.
     pub capped: bool,
-    /// The stored rows of the first ranked ids the caller asked for, in rank order, leaving out
-    /// the rows the mutation staged.
     pub rows: crate::objects::Objects,
 }
 
 impl StoreSchema {
-    /// Refuses a schema whose hash, table, column, field, or index names cannot be laid out.
     pub(crate) fn decode(schema: &Self) -> Result<&Self, StorageError> {
         if schema.hash.len() != 64 || !schema.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(StorageError::Unsatisfiable(
@@ -812,14 +679,9 @@ impl StoreSchema {
     }
 }
 
-/// Columns every document table keeps, which no declared column may take.
 const RESERVED: [&str; 4] = ["id", "identity_key", "creation_time_ms", "data"];
 
 impl TableDef {
-    /// The validator the table's document is checked against, read from its text.
-    ///
-    /// # Errors
-    /// [`StorageError::InvalidArgument`] for text that is not JSON.
     pub fn validator(&self) -> Result<Option<Value>, StorageError> {
         self.document
             .as_deref()
@@ -909,7 +771,6 @@ impl TableDef {
         Ok(())
     }
 
-    /// Refuses a commit whose source cannot write this table's placement.
     pub(crate) fn commit_source<'a>(
         &self,
         options: &'a CommitOptions,
@@ -930,18 +791,15 @@ impl TableDef {
 }
 
 impl IndexDef {
-    /// The columns the index keys on, as declared.
     pub(crate) fn keys(&self) -> &[String] {
         self.columns.as_ref().unwrap_or(&self.fields)
     }
 
-    /// The `by_id` index every table declares, which its primary key serves.
     pub(crate) fn built_in(&self) -> bool {
         self.name == "by_id" && matches!(self.keys(), [id] if id == "id")
     }
 
-    /// The physical key columns: the declared keys, then the creation time and id that make
-    /// every index a total order.
+    /// docs/spec/storage/layout.md, Documents
     pub(crate) fn physical(&self) -> Vec<String> {
         let mut out = self.keys().to_vec();
         for column in ["creation_time_ms", "id"] {
@@ -953,7 +811,6 @@ impl IndexDef {
     }
 }
 
-/// A document id this device minted for a row of a table ([`value::Minted`]).
 #[derive(Clone, Copy)]
 pub(crate) struct LocalDocumentId<'a>(&'a str);
 
@@ -973,7 +830,6 @@ impl<'a> LocalDocumentId<'a> {
     }
 }
 
-/// A table, column, or index name: a bare identifier that is never a keyword.
 #[derive(Clone, Copy)]
 pub(crate) struct Ident<'a>(&'a str);
 
@@ -986,7 +842,6 @@ impl std::ops::Deref for Ident<'_> {
 }
 
 impl<'a> Ident<'a> {
-    /// A bare identifier, and never a keyword, so every host spells it verbatim.
     pub(crate) fn decode(name: &'a str) -> Result<Self, StorageError> {
         let bytes = name.as_bytes();
         let valid = !bytes.is_empty()

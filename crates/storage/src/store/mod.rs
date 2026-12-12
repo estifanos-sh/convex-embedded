@@ -111,20 +111,15 @@ impl DirtyHead {
 
 pub struct EmbeddedStore {
     entropy: Guarded<value::Entropy>,
-    /// The owner of every `Lease` this instance takes: its stay in the partition it stands in.
     lease: Guarded<[u8; 16]>,
-    /// This instance's Convex session: its id and the request id it numbers from.
     session: Guarded<([u8; 16], u32)>,
     /// docs/spec/sync/peers.yaml, Released: whether a room's render stands on any row of the
     /// partition it stands in, once read, so a device that holds no room reads no row's room
     /// state.
     rowed: Guarded<Option<bool>>,
     driver: Driver,
-    /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,
     selector_key: String,
-    /// The highest commit sequence this instance reserved or observed in the active partition,
-    /// once read from its mark.
     commit_seq: Guarded<Option<i64>>,
     path_key: String,
     operation_lock: Arc<Guarded<core::Found>>,
@@ -135,21 +130,15 @@ pub struct EmbeddedStore {
     clock: Guarded<Clock>,
     replica_id: Guarded<Option<[u8; 16]>>,
     acks: Guarded<Vec<(String, String)>>,
-    /// The sequenced fields resident in this instance (`crate::fields`).
     fields: Guarded<fields::Residents>,
-    /// The held fields (`held::Holds`), which a pushed write of a held kind records into.
     held: Guarded<held::Holds>,
     /// docs/spec/sync/peers.yaml, Room: each seated room's order (`order::Orders`), which a room's
     /// events borrow in their transactions.
     rooms: Guarded<order::Orders>,
-    /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,
     spare: Guarded<run::Spare>,
     names: Guarded<value::Names>,
-    /// How many reads met a field a held page disclosed that the device has not reached yet.
     loads: AtomicU64,
-    /// How many reads met a field the device does not hold, whether or not a held page disclosed
-    /// it: a query that caught the refusal answers nothing online until the field lands.
     met: AtomicU64,
     /// Fields whose unlanded writes ran at head (docs/spec/fields/log.yaml, Unlanded).
     let_go: AtomicU64,
@@ -160,17 +149,13 @@ pub struct EmbeddedStore {
     sown: AtomicU64,
     /// Changes to the rows the deployment may not show yet (docs/spec/mutations/online.yaml, Barrier).
     owed: AtomicU64,
-    /// How many times a fold rendered a field's value, which the scale gates count.
     rendered: AtomicU64,
     replayed: AtomicU64,
     retried: AtomicU64,
     walked: AtomicU64,
-    /// Reads of the replica's writers, which a removal's cost counts.
     #[cfg(feature = "counters")]
     writers: AtomicU64,
-    /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,
-    /// Every shape a page has named, by id (`Txn::shape_id`).
     shapes: Guarded<FxHashMap<u32, Arc<[String]>>>,
     /// The commit sequence the push lane sends no queued push past, while a call the
     /// deployment answers in its place is unanswered (docs/spec/mutations/online.yaml, Barrier).

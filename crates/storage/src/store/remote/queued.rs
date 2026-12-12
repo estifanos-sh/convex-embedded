@@ -1,5 +1,3 @@
-//! A queued push: its projection head, envelope and held writes.
-
 use super::super::{
     AuthoritativeRow, CommitResult, OriginKind, RowHead, StorageError, Txn, push_decode,
     push_record,
@@ -19,7 +17,6 @@ impl Txn<'_> {
         self.origin_remote_projection_write(&head, record.row.as_ref())
     }
 
-    /// The projection head `record` leaves for the row `local_id`.
     pub(in super::super) fn projection_head(
         record: &AuthoritativeRow,
         local_id: &str,
@@ -248,7 +245,6 @@ impl Txn<'_> {
         )))
     }
 
-    /// `value`, each id it names that a hosted id maps written as that id.
     fn hosted_value<'v>(
         &self,
         value: &'v value::Value,
@@ -262,7 +258,6 @@ impl Txn<'_> {
         Ok(std::borrow::Cow::Owned(value))
     }
 
-    /// Writes the queued `push` back under `mutation_id` as the store holds it.
     pub(in super::super) fn queued_push_held_write(
         &self,
         mutation_id: &str,
@@ -277,8 +272,6 @@ impl Txn<'_> {
         )
     }
 
-    /// Writes the queued `push` back under `mutation_id` at the record counter it moved to, its
-    /// queue header with it.
     pub(in super::super) fn queued_push_moved(
         &self,
         mutation_id: &str,
@@ -290,7 +283,6 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.remote_counted(&identity, push.commit_seq, push.counter))
     }
 
-    /// The push `mutation_id` queued, each image rebuilt whole.
     pub(in super::super) fn queued_push(
         &self,
         mutation_id: &str,
@@ -303,8 +295,6 @@ impl Txn<'_> {
         Ok(Some(push))
     }
 
-    /// The push `record` holds as `mutation_id` queued it, each image rebuilt whole, its runtime
-    /// and fingerprint left unnamed: what its settlement reads of an image.
     pub(in super::super) fn queued_push_whole(
         &self,
         mutation_id: &str,
@@ -316,8 +306,6 @@ impl Txn<'_> {
         Ok(push)
     }
 
-    /// The record of the push `mutation_id` queued, as the store keeps it: what its settlement
-    /// reads in place.
     pub(in super::super) fn queued_record(
         &self,
         mutation_id: &str,
@@ -338,9 +326,7 @@ impl Txn<'_> {
         Ok(record)
     }
 
-    /// The push `mutation_id` queued, as it goes on the wire: its runtime and fingerprint named,
-    /// each image left what its write changed against its row's queued base, since the call
-    /// names a written row by its id alone.
+    /// docs/spec/sync/push.yaml, Queued
     pub(in super::super) fn queued_push_sent(
         &self,
         mutation_id: &str,
@@ -500,8 +486,6 @@ impl Txn<'_> {
         }
     }
 
-    /// The push `mutation_id` queued, as the store holds it: each image what its write changed
-    /// against its row's queued base.
     pub(in super::super) fn queued_push_held(
         &self,
         mutation_id: &str,

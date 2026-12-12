@@ -1,14 +1,4 @@
-//! The device store: typed keyspaces over the log-structured engine.
-//!
-//! Documents, indexes, collaborative fields, search, the outbox and the replication state are
-//! keyspaces of one [`lsm`] engine, reached through borrowing views that hold the store's
-//! operation lock (`Txn`) or, for a few point reads, a pinned snapshot. Reads and writes of a
-//! transaction commit as one batch; a query runs a caller's plan over the same keyspaces and
-//! returns in order, a page at a time, at a cost of what it touches. File bytes live in arenas
-//! beside the engine, and unsent writes in the frozen outbox (`outbox.rs`). The crate is
-//! network-free: replication drives it from `crates/remote`.
-//!
-//! Architecture: `docs/content/architecture/crates/storage.md`.
+//! docs/spec/storage/layout.md, Keyspaces, Plan
 
 mod arena;
 mod chunks;
@@ -52,8 +42,6 @@ pub use keyspace::keyrings::{
     KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
-/// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
-/// what one maintenance step of the engine does.
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::{Carried, Restored};
@@ -77,12 +65,8 @@ pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
 pub static GAPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Comparisons a session frame's lookups of its inserts and unsets took, a commit's lookups of
-/// its batch's rows, and a page landing's lookups of the files a row held, which the bench reads.
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// The held views a pass rendered into their rows, and their values' encoded bytes, which the
-/// bench reads.
 #[cfg(feature = "counters")]
 pub static HELD_SHOWN: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
@@ -94,7 +78,6 @@ pub static SEARCHED: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
-/// The transactions the store committed, which the bench reads.
 #[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// For the bench alone: the next held pass that keeps a refused record as a `rejected` revision
@@ -115,7 +98,6 @@ pub static UNTAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// (docs/spec/sync/reclaim.yaml, Rotate).
 #[cfg(feature = "counters")]
 pub static STRANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
 /// docs/spec/storage/end.md, Failed
@@ -144,14 +126,10 @@ pub(crate) fn unread() -> bool {
         None => false,
     }
 }
-/// The two hooks the bench installs to count the work inside a named phase of the store: entering
-/// it and leaving it.
 #[cfg(feature = "counters")]
 pub static PHASES: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
-/// A phase's hooks: what enters it and what leaves it.
 #[cfg(feature = "counters")]
 pub type Hooks = (fn(&'static str), fn());
-/// A named phase of the store's work, entered when built and left when dropped, for the bench alone.
 #[cfg(feature = "counters")]
 #[must_use]
 pub struct Phase;
@@ -172,8 +150,6 @@ impl Drop for Phase {
         }
     }
 }
-/// The point reads and the writes `work` made, by the keyspace or table each key lies in, for the
-/// bench alone: `[reads, writes]` a label.
 #[cfg(feature = "counters")]
 pub fn touched(
     work: &mut dyn FnMut() -> Result<(), StorageError>,
@@ -184,8 +160,6 @@ pub fn touched(
         .filter(|(_, counts)| *counts != [0, 0])
         .collect())
 }
-/// [`touched`] with the scans `work` made as a third count, `[reads, writes, scans]` a label, a
-/// scan lying in the keyspace of its lower bound.
 #[cfg(feature = "counters")]
 pub fn operated(
     work: &mut dyn FnMut() -> Result<(), StorageError>,

@@ -146,7 +146,6 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// The replica as it stands: its writer and the retired ones, oldest first.
     pub(super) fn replica_record(&self) -> Result<ReplicaRecord, StorageError> {
         self.replica_id()?;
         self.ensure_replica_for_identity(&self.identity_key.read(), false)
@@ -257,8 +256,6 @@ impl Txn<'_> {
             let replica = match self.read_replica_for_identity(&identity_key)? {
                 Some(mut left) => {
                     let fields = self.fields_replica()?;
-                    // Below every queued record, each of which moves to the fresh writer, so
-                    // `retired_of` names it for none.
                     let through = left
                         .retired
                         .last()
@@ -299,10 +296,7 @@ impl Txn<'_> {
         self.atomic(|| self.held_retake(own))
     }
 
-    /// What a clear of `identity` keeps for its queue to settle under the replica it holds, none
-    /// when the queue holds no push: its watermarks and envelopes, the field replica its counters
-    /// run in, the held state of each field a queued record writes, and the mappings of the
-    /// minted ids the queue names, without the heads the clear drops with their rows.
+    /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(super) fn replica_deferred(
         &self,
         identity: &str,

@@ -17,8 +17,6 @@ pub(crate) use meta::{
 pub(crate) use names::Names;
 pub(crate) use renames::Renames;
 
-/// The engine's failure as the store answers it: a write the API refuses, a bound crossed, or a
-/// state that does not hold what the engine expected.
 #[cold]
 #[optimize(size)]
 #[inline(never)]

@@ -27,9 +27,6 @@ use crate::types::{
     RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
-/// The folds the device holds in memory, what a rolled-back transaction leaves ahead of the store
-/// dropped; the fields a run met that the device has not landed, which the driver follows; and
-/// the fields whose feed moved since the driver last read them.
 #[derive(Default)]
 pub(crate) struct Residents {
     folds: FxHashMap<Vec<u8>, Fold>,
@@ -152,7 +149,6 @@ impl Residents {
     }
 }
 
-/// One record's rows, as its push carries them.
 #[derive(Default)]
 pub(super) struct Authored {
     pub(super) counter: u64,
@@ -220,8 +216,6 @@ fn exhausted() -> StorageError {
     )
 }
 
-/// The counter and clock a replica stands at after a record at `dot` that names `first` and
-/// mints up to `clock`, each of which crosses as a JavaScript number.
 fn minted(dot: u64, first: u64, clock: u64) -> Result<(u64, u64), StorageError> {
     if dot > SAFE || first.max(clock.saturating_sub(1)) > SAFE {
         return Err(exhausted());
@@ -237,7 +231,6 @@ fn counted(commands: usize, ops: usize) -> Result<usize, StorageError> {
     Ok(commands)
 }
 
-/// A wire counter, clock or count: never negative as the store wrote it.
 fn count(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
@@ -246,7 +239,6 @@ fn wire(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// What `object` holds at the dotted `path`.
 fn at_path<'o>(object: &'o Object, path: &str) -> Option<&'o Value> {
     let (first, rest) = path
         .split_once('.')
@@ -259,7 +251,6 @@ fn at_path<'o>(object: &'o Object, path: &str) -> Option<&'o Value> {
     }
 }
 
-/// The value `row` holds at `path`, decoding only the top-level field it lies in.
 fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, StorageError> {
     let (top, rest) = path
         .split_once('.')
@@ -283,19 +274,14 @@ pub(super) fn stays(value: Value) -> Option<Value> {
     (!matches!(value, Value::Null)).then_some(value)
 }
 
-/// An own row's entry: its ordinal and the answer its record holds, or none where no record of
-/// it is held.
 type Owned = Option<(u64, Option<Deferred>)>;
 
-/// What a page's stop search found ([`Txn::fields_stop`]): the counter of the own row it stops
-/// at, each own row's entry by its index, and the index of the row it would stall at.
 struct Stop {
     at: Option<u64>,
     owned: Vec<Option<Owned>>,
     stall: Option<usize>,
 }
 
-/// What filing a run of rows did ([`Txn::fields_file_rows`]).
 #[derive(Default)]
 struct Filed {
     moved: bool,
@@ -303,11 +289,8 @@ struct Filed {
     answered: bool,
 }
 
-/// A page's rows, each with whether the deployment refused it.
 type Page = Vec<(Row, bool)>;
 
-/// Whose queued record a field is owed the answer to: the current writer's, at its counter, or a
-/// retired writer's.
 enum Debtor {
     Current(u64),
     Retired(Writer),
@@ -319,7 +302,6 @@ struct Tailed {
     field: String,
     up_to: Option<i64>,
     ended: bool,
-    /// The field's state as the write left it, where the write knows it.
     meta: Option<Meta>,
     /// docs/spec/fields/log.yaml, Unrendered: the page's rows, taken unfiled, which file with
     /// the row's render or wait in the field's window.
@@ -472,13 +454,11 @@ impl Txn<'_> {
             })
     }
 
-    /// Forgets every resident fold: a transaction that moved one rolled back.
     pub(crate) fn fields_forget(&self) {
         self.store().fields.lock().clear();
     }
 
-    /// Runs `work` on the field's fold, built from its rows when no resident holds it. A failed
-    /// step leaves the fold out, as it may have moved.
+    /// docs/spec/storage/fields/cost.md, Reopen
     fn fields_fold<T>(
         &self,
         place: &FieldPlace,
@@ -649,7 +629,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Whether a read follows `place`, whose tails a round's bound waits on.
     fn fields_read(&self, place: &FieldPlace) -> Result<bool, StorageError> {
         let key = self.fields_key(place)?;
         Ok(self.store().fields.lock().named.contains(&key))
@@ -1187,7 +1166,6 @@ impl Txn<'_> {
         self.lineage(&runtime, &place.2, value).map(Some)
     }
 
-    /// The work the field's fold has counted since it was built.
     #[cfg(feature = "counters")]
     pub(crate) fn fields_work(
         &self,
@@ -1197,7 +1175,6 @@ impl Txn<'_> {
         self.fields_fold(place, &kind, &mut |fold| Ok(fold.work))
     }
 
-    /// The rows the field's window keeps, and whether its row waits.
     #[cfg(feature = "counters")]
     pub(crate) fn fields_window_held(
         &self,
@@ -1213,14 +1190,12 @@ impl Txn<'_> {
         })
     }
 
-    /// The counter the partition's last record took and the clock its next one mints from.
     #[cfg(feature = "counters")]
     pub(crate) fn fields_counters(&self) -> Result<(u64, u64), StorageError> {
         let (replica, _) = self.fields_writer()?;
         Ok((replica.next, replica.clock))
     }
 
-    /// Stands the partition's replica at `next` and `clock`, as one that minted that many holds it.
     #[cfg(feature = "counters")]
     pub(crate) fn fields_seed(&self, next: u64, clock: u64) -> Result<(), StorageError> {
         let (mut replica, _) = self.fields_writer()?;
@@ -1692,8 +1667,7 @@ impl Txn<'_> {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// A capability the deployment does not take, or an `open` that answered none, ends the wait
-    /// of a field's unlanded writes and spends the grant they stood under.
+    /// docs/spec/sync/reset.md, Unreached
     pub(crate) fn fields_unreached(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let stood = self
@@ -1728,7 +1702,6 @@ impl Txn<'_> {
         self.fields_proved(place, held.clone())
     }
 
-    /// Whether `push` names a field whose log has yet to land: it goes once it has, as a row.
     pub(crate) fn fields_landing(&self, push: &crate::push::Push) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         for image in &push.after_images {
@@ -1811,8 +1784,6 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// What each write's field holds before the commit, as a fold reads it, for a field the device
-    /// has not landed.
     pub(super) fn fields_held_before(
         &self,
         writes: &[FieldWrite],
@@ -1883,8 +1854,7 @@ impl Txn<'_> {
         Ok(held.is_none_or(|doc| doc.get(field).is_none()))
     }
 
-    /// Counts a read that met a field the row lacks: a query that caught the refusal answers
-    /// nothing online until the field lands.
+    /// docs/spec/fields/disclosure.yaml, Manifest
     pub(super) fn fields_met(&self) {
         self.store()
             .met
@@ -1895,8 +1865,6 @@ impl Txn<'_> {
         self.store().met.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Adds to `unheld` each of `fields` that `stored` holds no value of. A scan's visitor calls
-    /// this and refuses once the scan ends, for a visitor holds the driver and cannot read again.
     pub(super) fn fields_unheld(
         runtime: &super::documents::TableRuntime,
         id: &str,
@@ -1920,7 +1888,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// How many writes met a field the device has not landed.
     pub(crate) fn fields_loads(&self) -> u64 {
         self.store()
             .loads
@@ -1933,7 +1900,6 @@ impl Txn<'_> {
         !self.store().fields.lock().wanted.is_empty()
     }
 
-    /// The fields a write waits on, each followed from here on.
     pub(crate) fn fields_follow_wanted(&self) -> Result<(), StorageError> {
         let wanted: Vec<FieldPlace> = {
             let mut residents = self.store().fields.lock();
@@ -2122,7 +2088,6 @@ impl Txn<'_> {
         self.fields_released(place)
     }
 
-    /// The capability and bound the device holds of a field, which a record's row carries.
     pub(super) fn fields_grant(
         &self,
         table: &str,
@@ -2176,7 +2141,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Every field the device follows.
     pub(crate) fn fields_followed(&self) -> Result<Vec<Follow>, StorageError> {
         let identity = self.fields_identity();
         self.driver.keys(&mut |keys| {
@@ -2187,7 +2151,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The followed fields that moved since the last call.
     pub(crate) fn fields_changed(&self) -> Result<Vec<Follow>, StorageError> {
         let changed: Vec<FieldPlace> = {
             let mut residents = self.store().fields.lock();
@@ -2268,7 +2231,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The merge fields of a row whose writes wait unlanded.
     fn fields_waiting(&self, table: &str, hosted: &str) -> Result<Vec<FieldPlace>, StorageError> {
         let runtime = match self.store().runtime(table) {
             Ok(runtime) => runtime,
@@ -2484,8 +2446,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The first queued record the field is owed an answer to: the current writer's, else the
-    /// first retired writer's.
     fn fields_owed_first(
         &self,
         place: &FieldPlace,
@@ -2692,8 +2652,6 @@ impl Txn<'_> {
         let pinned = landed
             .iter()
             .find_map(|(_, meta, ..)| meta.round.map(|round| round.bound));
-        // A field joining the round (its first, or a field that landed through a grant past the
-        // pin) cannot be read back below what it filed, so the pin rises to it.
         let joined = landed
             .iter()
             .filter(|(_, meta, ..)| meta.round.is_none())
@@ -4071,7 +4029,6 @@ impl Txn<'_> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// How many times a fold rendered a field's value.
     pub(crate) fn fields_rendered_count(&self) -> u64 {
         self.store()
             .rendered
@@ -4334,8 +4291,6 @@ impl Txn<'_> {
         Ok(Some(Writer::replica(&Hex::encode(&of))))
     }
 
-    /// Resolves the rows of the queued `push` by its answer: each stands stamped, is replaced by
-    /// a head row, or is refused and spent; the document follows what its fold then renders.
     pub(super) fn fields_settle(
         &self,
         (mutation_id, push): (&str, &crate::push::PushView<'_>),
@@ -4651,7 +4606,6 @@ impl Txn<'_> {
             .unwrap_or_else(|| row.to_owned()))
     }
 
-    /// The resident folds of the row `from` filed under `to`.
     pub(super) fn fields_resident_moved(
         &self,
         table: &str,
@@ -4683,7 +4637,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// A row left the device: nothing of its fields stays unless a queued record's rows stand.
+    /// docs/spec/storage/ids.md, Held
     pub(super) fn fields_row_left(&self, table: &str, row: &str) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let runtime = self.store().runtime(table)?;
@@ -4750,7 +4704,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The mutation id of every queued push, in order.
     fn fields_queued(&self) -> Result<Vec<String>, StorageError> {
         let identity = self.fields_identity();
         Ok(self
@@ -5099,7 +5052,6 @@ fn view(base: &Frontier, writer: Writer, counter: u64) -> Frontier {
     Frontier::new(named)
 }
 
-/// Where a field's unlanded writes sit: a local fold, beside the field's and never its log.
 fn local_place(place: &FieldPlace) -> FieldPlace {
     (
         place.0.clone(),
@@ -5108,7 +5060,6 @@ fn local_place(place: &FieldPlace) -> FieldPlace {
     )
 }
 
-/// What a field's fold renders with no rows.
 pub(super) fn empty(kind: &Kind) -> Result<Value, StorageError> {
     Fold::new(kind.clone(), Fold::TOP)
         .value(None)

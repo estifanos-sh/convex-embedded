@@ -5,7 +5,6 @@ use std::cmp::Ordering;
 
 use super::mutation::{CommitResult, Digest};
 
-/// Durable remote work retained by the local store.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RemoteWork {
     pub mutations: usize,
@@ -14,8 +13,7 @@ pub struct RemoteWork {
     pub uploads: usize,
 }
 
-/// The pushes the device committed and the deployment has not settled: how many, and the wall
-/// time in milliseconds the first by commit sequence was queued at.
+/// docs/spec/sync/push.yaml, Queued
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Queued {
     pub count: usize,
@@ -26,29 +24,21 @@ pub struct Queued {
 pub struct RowHead {
     pub table: String,
     pub local_document_id: String,
-    /// The rev id currently projecting to the visible row.
     pub current_rev_id: String,
     pub server_document_id: String,
-    /// The documents hold the row `server_base` names: a pending write that stood over the row
-    /// when its base moved leaves it unset, so a later delivery of that base is adopted.
+    /// docs/spec/storage/layout.md, Accepted
     pub held: bool,
-    /// The last server-adopted projection hash. `None` means this row was never confirmed by the
-    /// server (locally-created and not yet round-tripped) — the DIRTY/CLEAN deletion guard key.
-    /// While a pending local write stands on the row, the row the server last accepted is kept
-    /// in the row's origin record (`Origin::RemoteProjection`), which a rejection restores
-    /// from; otherwise the documents hold it.
+    /// docs/spec/storage/layout.md, Accepted
     pub server_base: Option<String>,
     pub logical_clock: i64,
     pub updated_time: i64,
 }
 
-/// One row a pull delivered, as the store is asked whether it already holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldRow<'a> {
     pub table: &'a str,
     pub server_document_id: &'a str,
     pub plain_hash: &'a str,
-    /// The delivery carries the row rather than its deletion.
     pub live: bool,
 }
 
@@ -57,50 +47,33 @@ pub struct AuthoritativeRow {
     pub table: String,
     pub local_document_id: Option<String>,
     pub server_document_id: String,
-    /// Stable hash of the app-visible plain fields, excluding ids, creation time, and merge fields.
     pub plain_hash: String,
-    /// The row's object as the deployment holds it, in its encoding: its creation time among its
-    /// fields, its id not, which is `server_document_id`.
     pub row: Option<value::Shared>,
     pub logical_clock: Option<i64>,
     pub received_time: i64,
 }
 
-/// Hosted identity of one row in an authorized query result.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteMember {
     pub table: String,
     pub server_document_id: String,
 }
 
-/// One retained authored-result cache entry, or one page's part of it. `key` is the precomputed
-/// hash; a paginated query's result is held a part per page, under the page's
-/// `position` among its query's pages, and read whole by joining the parts in position order
-/// (`ResultEntry::join`), so a page that lands writes its own part and nothing else. The store
-/// fills the partition column from its active identity, and `skeleton_hash` gates the zero-write
-/// fast path.
+/// docs/spec/storage/layout.md, Parts
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultEntry {
     pub key: String,
-    /// The page's position among its query's pages; empty for a result no page holds and for
-    /// the first page.
+    /// docs/spec/storage/layout.md, Parts
     pub position: String,
-    /// The result with each row it splices in left `null`.
     pub skeleton: value::Value,
-    /// Where each row goes in the skeleton.
     pub rows: Vec<ResultRow>,
-    /// The subscription of the page whose part this is, when that page answered rows: the part
-    /// holds the page's members, which the store holds once, as the page's membership, and the
-    /// part only whether it holds them, so a part read back names none.
+    /// docs/spec/storage/layout.md, Parts
     pub page: Option<String>,
-    /// A digest of the skeleton and the rows it splices in.
     pub skeleton_hash: Digest,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
 }
 
-/// A retained result as its digest, the SHA-256 of the record the store holds, and its entry
-/// unless the digest was the one its reader already held.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultSince {
     pub digest: [u8; 32],
@@ -118,15 +91,14 @@ pub struct ResultRow {
     pub keys: Vec<String>,
 }
 
-/// A retained result's part as the store holds it: its entry, and the rows it splices in that its
-/// page does not hold, which the store indexes under the part itself.
+/// docs/spec/storage/layout.md, Parts
 pub(crate) struct StoredPart {
     pub(crate) entry: ResultEntry,
     pub(crate) unheld: FxHashSet<RemoteMember>,
 }
 
 impl ResultEntry {
-    /// Its `skeleton_hash` covers the rows and values it splices in, so a change to them alone writes.
+    /// docs/spec/storage/layout.md, Parts
     #[must_use]
     pub fn new(
         key: String,
@@ -176,7 +148,6 @@ impl ResultEntry {
         hash.finish()
     }
 
-    /// `value`'s encoding as a length-prefixed part of `hash`, streamed rather than built.
     fn frame(hash: &mut value::Hasher, value: &value::Value) {
         let mut size = value::Writer::measure();
         value.write(&mut size);
@@ -184,8 +155,6 @@ impl ResultEntry {
         hash.fixed(&length.to_be_bytes()).value(value);
     }
 
-    /// The part's record, `held` saying of each row it splices in, in order, whether its page
-    /// holds it.
     pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
         record = record.flag(self.page.is_some()).flag(self.withheld);
         if self.withheld {
@@ -208,12 +177,10 @@ impl ResultEntry {
         record.bytes(&self.skeleton_hash)
     }
 
-    /// Whether the part stored as `bytes` holds its page's members, read from its first byte.
     pub(crate) fn holds(bytes: &[u8]) -> Result<bool, StorageError> {
         Values::new(bytes).flag()
     }
 
-    /// The subscription of the page whose members the part stored as `bytes` withholds.
     pub(crate) fn withheld_page(bytes: &[u8]) -> Result<Option<String>, StorageError> {
         let mut values = Values::new(bytes);
         values.flag()?;
@@ -223,9 +190,7 @@ impl ResultEntry {
         values.text().map(Some)
     }
 
-    /// The rows the part splices in that its page does not hold (`held`, as [`Self::record`]
-    /// takes it): what the store indexes under the part, since the page's membership holds the
-    /// rest.
+    /// docs/spec/storage/layout.md, Parts
     pub(crate) fn unheld(&self, held: &[bool]) -> FxHashSet<RemoteMember> {
         self.rows
             .iter()
@@ -238,13 +203,10 @@ impl ResultEntry {
             .collect()
     }
 
-    /// What the store files this part under where one part stands for another: its key, and its
-    /// page's position after a NUL when it has one.
     pub(crate) fn part(&self) -> String {
         Self::part_of(&self.key, &self.position)
     }
 
-    /// What the store files the part at `key` and `position` under ([`Self::part`]).
     pub(crate) fn part_of(key: &str, position: &str) -> String {
         if position.is_empty() {
             key.to_owned()
@@ -253,12 +215,7 @@ impl ResultEntry {
         }
     }
 
-    /// The result `parts`, in position order, read as one: a paginated result's `page` arrays
-    /// joined, each row path moved past the items of the parts before it, and `isDone` and
-    /// `continueCursor` the last part's; any other result is the first part's. Its digest covers
-    /// every part's. A part that holds no page beside others is a page the deployment has not
-    /// answered yet (pending, or refused until its watch answers again): the parts are then not
-    /// the deployment's copy of the result, and there is none to join.
+    /// docs/spec/storage/layout.md, Parts
     pub(crate) fn join(key: String, parts: Vec<Self>) -> Option<Self> {
         let whole = parts.len() == 1;
         let mut parts = parts.into_iter();
@@ -314,8 +271,6 @@ impl ResultEntry {
         })
     }
 
-    /// A row path under `/page/<index>` moved `offset` items along; any other path has no place
-    /// in a later page.
     fn shifted(path: &str, offset: usize) -> Option<String> {
         let rest = path.strip_prefix("/page/")?;
         let (index, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -389,8 +344,7 @@ impl ResultEntry {
         Ok(StoredPart { entry, unheld })
     }
 
-    /// Every row the result splices in. The rows its page holds are the page's membership,
-    /// which holds them apart from the part.
+    /// docs/spec/storage/layout.md, Parts
     pub(crate) fn disclosed(&self) -> FxHashSet<RemoteMember> {
         self.rows
             .iter()
@@ -402,10 +356,8 @@ impl ResultEntry {
     }
 }
 
-/// The rows a page write names its page as holding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Membership {
-    /// An open or a re-run, which reads the page whole: every row it holds.
     Whole(Vec<RemoteMember>),
     /// A `rows` answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer, and
     /// `over` the page's prints it named its rows against.
@@ -433,10 +385,7 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
-    /// The member digest of the object `{files, merge, plainHash, rowId, table}` a row the page
-    /// holds is named by, streamed from the encodings of its `table` and `id` and of each file it
-    /// names, its id and the hosted `sha256` (`null` once none is held): written as that object's
-    /// encoding is, its five fields in ascending order of names, `merge` empty.
+    /// docs/spec/storage/layout.md, Member
     #[must_use]
     #[inline(never)]
     pub fn new(table: &[u8], id: &[u8], plain: &str, files: &[(&[u8], &[u8])]) -> Self {
@@ -524,7 +473,6 @@ impl Fingerprint {
         }
     }
 
-    /// `text` as an encoding spells a name or a string's text: its length, then itself.
     fn spelled(member: &mut value::Hasher, text: &[u8]) {
         Self::count(member, text.len());
         member.fixed(text);
@@ -539,8 +487,7 @@ impl Fingerprint {
     }
 }
 
-/// One indivisible page write: its projections, its membership and its retained result commit
-/// together or not at all.
+/// docs/spec/storage/layout.md, Parts
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemotePageWrite {
     pub subscription: String,
@@ -548,25 +495,15 @@ pub struct RemotePageWrite {
     /// docs/spec/sync/pages.yaml, Unreturned: none of them among `members` or `projections`.
     pub withheld: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
-    /// What the page holds under each row it carries.
     pub holdings: Vec<PageRow>,
-    /// The files the rows it carries name, as the deployment answered them.
     pub files: Vec<super::RemoteFile>,
     pub received_time: i64,
-    /// The parts of retained results this write lands, each a page's own result with the rows
-    /// its page holds, written inside this page's transaction so they commit atomically with
-    /// membership and projection: a write carries the parts of every page of its query a
-    /// turn answered, so a reader never joins one page's new part beside another's old one.
+    /// docs/spec/storage/layout.md, Parts
     pub results: Vec<ResultEntry>,
-    /// The page keeps the rows and files it holds: an answer the store refused, which changes
-    /// only its record and its part of the result, and carries no members, rows or files.
+    // docs/spec/queries/watches.yaml, StoreRefused
     pub kept: bool,
-    /// The page's part of its query's result stands as it is: a `rows` answer that left it
-    /// unchanged. Every row the part splices in is still a member, so the members this write
-    /// lets go of leave with it rather than being kept by the part.
     pub stands: bool,
-    /// The newest deployment timestamp the session had seen when it prepared the write, at or
-    /// past every `db.vars.commitTs` its rows carry: the store's commit timestamps follow it.
+    /// docs/spec/mutations/commit/timestamps.yaml, Allocate
     pub observed: Option<i64>,
     /// The deployment timestamp the page was read at, the stamp of its part of the result
     /// (docs/spec/queries/pagination.yaml, Complete).
@@ -617,32 +554,19 @@ impl RemotePageReceipt {
     }
 }
 
-/// A page the replica holds through its row-sync inbox, as it opened it: what a restarted replica
-/// knows of the pages it holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteHeldPage {
-    /// The store subscription the page's rows are held under.
     pub subscription: String,
-    /// The scope entry the page was opened for.
     pub scope: String,
     pub function: String,
-    /// The page's query arguments.
     pub args: value::Value,
-    /// Where the page sits among its scope entry's pages, in byte order; the page the entry
-    /// opened is the empty position.
     pub position: String,
-    /// Whether the page holds a result of its own, which is its part of its entry's result.
     pub answered: bool,
-    /// Where a later page continues this one while its result is not done: its continue cursor,
-    /// and the row its last item is.
     pub cursor: Option<String>,
     pub last: Option<String>,
-    /// The retained result the page's query answers into, which leaves with the query's last
-    /// page when the query leaves the scope, even one it left while no driver ran.
     pub result_key: String,
     /// docs/spec/sync/pages.yaml, Fingerprint: each row the page holds, by fingerprint.
     pub prints: std::sync::Arc<[RemotePrint]>,
-    /// The digest of the page's part as the store holds it.
     pub part: Option<String>,
     /// docs/spec/sync/pages.yaml, Owed
     pub owed: bool,
@@ -670,16 +594,10 @@ pub struct RemoteHeldUnit {
 /// which the commit settling it answers, so no store holds the push settled and its records
 /// unanswered.
 pub trait RemoteVerdicts {
-    /// The held fields the verdicts move, under the names the store files them by once
-    /// `refiled`, each held field the store refiled under its row's hosted id since the driver
-    /// last took them, as `(minted, hosted)`, which the driver takes up here.
     fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String>;
-    /// Answers the verdicts over the held fields: those whose view they moved, which the commit
-    /// shows; any other's view stays as it stands for the next pass that names it.
     fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<Vec<String>, StorageError>;
 }
 
-/// The entries a turn takes up, in order, each reached by its place.
 pub trait RemoteHeldUnits {
     fn unit(&mut self, at: usize) -> Option<&mut RemoteHeldUnit>;
 }
@@ -721,10 +639,7 @@ pub struct RemotePageAttempt {
 /// docs/spec/sync/pages.yaml, Attempt
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Attempt {
-    /// Staged by the store instance `by`, whose write may have landed.
-    Staged {
-        by: [u8; 16],
-    },
+    Staged { by: [u8; 16] },
     Repull,
 }
 
@@ -762,8 +677,6 @@ pub enum RemotePageAttemptResolution {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthoritativeApplyResult {
     pub committed: Vec<CommitResult>,
-    /// Documents the server authoritatively re-rooted (a CAS reject): the local edit lost and was
-    /// preserved as an archived rev. Surfaced as a conflict the app can act on.
     pub reroots: Vec<RetainedRevision>,
     /// docs/spec/queries/watches.yaml, Paged
     pub disclosed: FxHashSet<super::doc::RowKey>,
@@ -775,7 +688,6 @@ pub struct AuthoritativeApplyResult {
     pub kept: Vec<super::doc::RowKey>,
 }
 
-/// A server re-root: a local edit lost a compare-and-swap and was archived instead of destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetainedRevision {
     pub table: String,
@@ -787,18 +699,10 @@ pub struct RetainedRevision {
 pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
-    /// The retained-result cache key this page durably rewrote, or `None` when the page
-    /// carried no result or hit the zero-write fast path. Surfaces the membership-free result
-    /// change so the tick can re-emit a watch whose reconstruction changed with no
-    /// member/projection row.
     pub result_changed: Option<String>,
-    /// The page named live a row this replica holds as deleted by the deployment: an answer read
-    /// before that delete, so it wrote nothing and the page is read again.
+    /// docs/spec/sync/pages.yaml, Newer
     pub stale: bool,
-    /// The device's ids of the files the page found the deployment no longer holds, which left
-    /// the device.
     pub files: Vec<String>,
-    /// Whether the page left a file waiting for its bytes.
     pub downloads: bool,
     pub fed: Vec<((String, String, String), crate::fields::Fed)>,
     pub tailed: Vec<CommitResult>,
@@ -806,7 +710,6 @@ pub struct RemotePageWriteResult {
     pub filed: Vec<String>,
 }
 
-/// One hosted/local document-ID binding accepted with an applied push verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteIdMap {
     pub table: String,
@@ -814,15 +717,12 @@ pub struct RemoteIdMap {
     pub local_document_id: String,
 }
 
-/// One local/hosted schedule-ID binding accepted with an applied push verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteScheduleMap {
     pub local_id: String,
     pub server_id: String,
 }
 
-/// The revision a deployment's run made for one create or retain checkpoint of a push, by the
-/// checkpoint's ordinal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteRevisionMap {
     pub ordinal: usize,
@@ -835,23 +735,19 @@ pub struct RemoteRevisionMap {
 /// builds one, so a lookup handed a `Locus` reads the row where it is filed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Locus<'a> {
-    /// Filed under its hosted id, which a push names it by.
     #[non_exhaustive]
     Hosted(String),
-    /// Filed under `id`, an id this device minted, which a push names by `hosted` once its
-    /// settlement answered one and holds back while it is `None`.
+    /// docs/spec/storage/ids.md, Filed
     #[non_exhaustive]
     Minted {
         id: std::borrow::Cow<'a, str>,
         hosted: Option<String>,
     },
-    /// No row a replicated table maps: the id as it was named.
     #[non_exhaustive]
     Unbound(std::borrow::Cow<'a, str>),
 }
 
 impl Locus<'_> {
-    /// The id the store files the row under.
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
@@ -860,7 +756,6 @@ impl Locus<'_> {
         }
     }
 
-    /// [`Self::id`], owned.
     #[must_use]
     pub fn into_id(self) -> String {
         match self {
@@ -869,7 +764,6 @@ impl Locus<'_> {
         }
     }
 
-    /// The same filing, owning the id it borrowed.
     #[must_use]
     pub fn into_owned(self) -> Locus<'static> {
         match self {
@@ -882,7 +776,6 @@ impl Locus<'_> {
         }
     }
 
-    /// The hosted id a push names the row by, once its settlement answered one.
     #[must_use]
     pub fn hosted(self) -> Option<String> {
         match self {
@@ -900,23 +793,18 @@ impl Locus<'_> {
 pub struct RemoteRowTarget<'a> {
     pub table: &'a str,
     pub local_document_id: std::borrow::Cow<'a, str>,
-    /// Whether the rejected local after-image actually diverges and must remain inspectable.
     pub retain: bool,
 }
 
-/// All local state implied by one terminal hosted push verdict.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSettlementWrite<'a> {
     pub mutation_id: &'a str,
     pub expected_commit_seq: i64,
     pub now_ms: i64,
     pub outcome: RemoteSettlementOutcome<'a>,
-    /// How the push's answer resolved the record's rows, in the transaction that settles the
-    /// mutation: a record answered and its mutation not, or the reverse, is never what a crash
-    /// leaves.
+    /// docs/spec/mutations/settlement.yaml, Atomic
     pub rows: Option<SettledRows>,
-    /// The newest deployment timestamp the session had seen when it settled the mutation, at or
-    /// past every `db.vars.commitTs` the rows it lands carry.
+    /// docs/spec/mutations/commit/timestamps.yaml, Allocate
     pub observed: Option<i64>,
 }
 
@@ -944,16 +832,13 @@ pub enum SettledRows {
 pub enum RemoteSettlementOutcome<'a> {
     Applied {
         ids: Vec<RemoteIdMap>,
-        /// The rows this mutation inserted that the deployment's run did not make: the device
-        /// drops each in the settling transaction.
+        /// docs/spec/mutations/settlement.yaml, Atomic
         dropped: Vec<RemoteRowTarget<'a>>,
         schedules: Vec<RemoteScheduleMap>,
         projections: Vec<AuthoritativeRow>,
-        /// The revision the run made for each create and retain checkpoint: a revision this
-        /// device wrote for a checkpoint the run made none or another for leaves the device.
+        /// docs/spec/mutations/revisions.yaml, Made
         revisions: std::sync::Arc<[RemoteRevisionMap]>,
-        /// The deployment's commit timestamp, the clock its rows carry: a page read before it
-        /// never takes back what the push wrote.
+        /// docs/spec/sync/pages.yaml, Newer
         committed_at: Option<i64>,
     },
     Rejected {
@@ -964,16 +849,12 @@ pub enum RemoteSettlementOutcome<'a> {
     },
 }
 
-/// Why an append was refused by a bound it crossed rather than by the application's handler: the
-/// one admission refusal the device and the deployment share (`ADMISSION_CODES`,
-/// `packages/embedded/src/lib/refusal.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     LimitExceeded,
 }
 
 impl Refusal {
-    /// The code the deployment and the device spell this refusal with.
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
@@ -982,15 +863,11 @@ impl Refusal {
     }
 }
 
-/// Why the deployment settled a write without applying it: the closed code a rejected mutation
-/// keeps durably, beside the `ConvexError` data its settlement carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     Rejected,
-    /// The field refused the append, by the admission law it names.
     Inadmissible(Refusal),
-    /// The deployment had already settled and reclaimed it, so its outcome is not known here:
-    /// the next pull carries the authoritative rows.
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
     Reclaimed,
 }
 
@@ -1004,11 +881,7 @@ impl Rejection {
         }
     }
 
-    /// Convex's refusal of the receipt that would keep `data` beside [`Self::Rejected`]'s code,
-    /// measured as Convex measures a stored document holding the two (`error`, `data`): nested
-    /// one level past `data`, and sized with `_creationTime` and the shortest hosted `_id`, which
-    /// never refuses data the deployment's ledger, holding the same settlement deeper and larger
-    /// to the same bounds, accepted.
+    /// docs/spec/mutations/settlement.yaml, Receipted
     #[must_use]
     pub fn refused(data: &value::Value) -> Option<String> {
         if let Some(nested) = super::DocumentSize::nested(1 + data.nesting()) {
@@ -1027,8 +900,7 @@ impl Rejection {
         ))
     }
 
-    /// What the settled mutation keeps as its error: the code, and an inadmissible append's
-    /// refusal after a colon, so a same-id retry answers the refusal too.
+    /// docs/spec/mutations/settlement.yaml, Receipted
     #[must_use]
     pub fn record(self) -> String {
         match self {
@@ -1051,7 +923,6 @@ pub struct RemoteSettlementWriteResult {
 }
 
 impl SettledRows {
-    /// Whether the rows the device wrote keep a revision of what it showed.
     pub(crate) const fn archives(&self) -> bool {
         match self {
             Self::Stamped { archives, .. } => *archives,
@@ -1085,13 +956,10 @@ impl AuthoritativeRow {
         value::Hex::encode(&hasher.finish())
     }
 
-    /// Whether the plain hash covers the field `name`: not the id, the creation time or a
-    /// collaborative field.
     pub(crate) fn kept(name: &str, collaborative: &[&str]) -> bool {
         name != "_id" && name != "_creationTime" && !collaborative.contains(&name)
     }
 
-    /// [`Self::plain`] of a row read off its encoding.
     #[must_use]
     pub fn plain_encoded(row: Option<value::Entries<'_>>, collaborative: &[&str]) -> String {
         let mut hasher = value::Hasher::new(value::Domain::PLAIN);
@@ -1105,7 +973,6 @@ impl AuthoritativeRow {
         value::Hex::encode(&hasher.finish())
     }
 
-    /// The record with `row` in place of its own, every other field copied.
     #[must_use]
     pub(crate) fn with_row(&self, row: Option<value::Shared>) -> Self {
         Self {
@@ -1119,8 +986,6 @@ impl AuthoritativeRow {
         }
     }
 
-    /// The deployment time a projection of this row carries: the row's own, else the existing
-    /// head's, else zero.
     pub(crate) fn clock(&self, existing: Option<&RowHead>) -> i64 {
         self.logical_clock
             .or_else(|| existing.map(|state| state.logical_clock))

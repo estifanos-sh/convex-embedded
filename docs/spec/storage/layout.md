@@ -407,3 +407,127 @@ convex-backend's sort key (`value/src/sorting.rs`), as `sequence::Key` writes it
 an index orders a value by, so `memcmp` over two keys is Convex's order over the values. A
 column keys bytes, an array or an object as this key (`super::ColValue::Compound`), whose
 tags sort above every scalar column tag, as those types sort above every scalar.
+
+## Documents
+
+A table's documents, per generation and identity, are three keyspaces under one prefix
+`[DOCUMENTS][generation][table][identity]`, the table and identity by the ordinals the store
+assigns them (Names):
+
+- rows, by id: `[ROWS][id]` → the creation time's `f64` bits, then, in a table a search index
+  reads, the row's number as a varint (the number its search keys name it by, taken at insert
+  beside the table's row count), then the document's data (Data), so a point read is one read;
+- the default order: `[ORDER][creation time][id]` → empty, so reading a table in creation order is
+  one scan of the entries and a read of each row;
+- index entries: `[INDEX][index][column…]` → empty, the columns the index's physical ones, which
+  end with the creation time and id, so an entry names its row.
+
+A creation time is its real's eight order-key bytes. An id the runtime minted for the table is its
+sixteen bytes after a tag, a deployment's id its table number and sixteen bytes after another, and
+any other id its text after a third. A declared column is its value's order key (SortKey) as a byte
+field, so keys order as the values do; in a column the schema types as ids of one table, an id
+that table's runtime minted is its sixteen bytes there too, and any other text sorts among them as
+its text does. The row keeps no copy of its index keys or search terms: an update or delete
+derives the old ones from the stored data, so an entry the write leaves unchanged is not
+rewritten, and a write of the bytes the row holds, as a collaborative field's edit is, changes no
+entry. An insert names an id the runtime minted in this transaction, which no row holds, so it
+reads nothing. A partition's rows are one range in id order, and a scan of them skips its order
+and index entries with one seek past the partition.
+
+## Tagged
+
+A column's key is a tag byte, the Convex type's ordinal (undefined, null, int64, float64, boolean,
+string), then an order-preserving payload; bytes, an array or an object is Convex's own sort key
+(SortKey), whose tags sort above those. `undefined` is distinct from `null`, since Convex orders a
+missing field before an explicit null. A float is the IEEE-754 big-endian total-order transform:
+exact for every finite value, `±0` (`-0` strictly below `+0`), `±Infinity` and every NaN a JS
+program can produce, all of which share one bit pattern that sorts after every non-NaN number, as
+in Convex. The one divergence is the relative order of distinct same-sign NaN payloads, which
+Convex tie-breaks by little-endian bits and no program reaches without hand-built typed arrays.
+
+## Accepted
+
+A row's server base is the hash of the last projection the store adopted from the deployment, absent
+until an answer confirms a row created locally, which keeps that row from a deletion. The documents
+hold the row the deployment last accepted; while a pending local write stands on the row, the
+row's Origin `RemoteProjection` record holds it instead, and a rejection restores from there. A
+pending write that stood over the row when its base moved leaves the documents' base unset, so a
+later delivery of that base is adopted.
+
+## Parts
+
+A paginated query's retained result (Results) is held a part per page, under the page's position
+among its query's pages, so a page that lands writes its own part and nothing else; the part
+holds a skeleton of the result with each row it splices in left `null`, and its digest covers the
+rows and values it splices in, so a change to them alone writes. The rows its page holds are the
+page's membership (Memberships), which a part holds no copy of but only whether it holds them; it
+lists the rows its page lets go of apart. A result reads whole by joining its parts in position
+order: a paginated result's `page` arrays joined, each row path moved past the items of the parts
+before it, and `isDone` and `continueCursor` the last part's; any other result is the first
+part's. A part that holds no page beside others is a page the deployment has not answered yet, so
+the parts are not the deployment's copy and there is none to join. A page write commits its
+projections, membership and retained result together or not at all, and carries the parts of every
+page of its query a turn answered, so a reader never joins one page's new part beside another's
+old one.
+
+## Member
+
+A row a page holds is named by the digest of the object `{files, merge, plainHash, rowId, table}`:
+its table and id, each file it names by its id and the hosted `sha256` (`null` once none is held),
+and `merge` empty, written as that object's encoding is, its five fields in ascending order of
+names.
+
+## Tables
+
+The store's own tables are each a keyspace `[TABLES][generation][table]` of records under their
+primary key's fields holding the other columns. A secondary index is a table of its own whose keys
+end with the row's primary key and hold no record; the subsystem that writes a table keeps its
+indexes. The bootstrap and origin tables outlive every generation, so they sit under generation 0.
+
+## Cleared
+
+A clear of a prefix that holds no entry deletes nothing: a range deletion left there would be
+painted into the memtable's ranges, and every later scan of its log would merge past it.
+
+## Pages
+
+A held subscription's page is one record, `[page]` under its subscription: its lead, then its held
+page's columns. The lead holds the ordinal its subscription's rows are filed under (Memberships)
+while it holds any, the page applied last (its receipt) and the page staged over it (its attempt),
+so each is read in place without the held page's columns. A held page's scope entry key that is a
+digest in lowercase hex is kept as its thirty-two bytes, as a packed key field keeps one, and any
+other is its text. A record that holds nothing is deleted.
+
+## Queue
+
+A queued push is `[queue][identity][commit sequence]` → its header (the mutation, the wall time it
+was queued at and its record's counter), so the queue's front answers the counter without its
+envelope. Each commit queues at most one push. The queue's last push keeps the commit sequence it
+took in place of the identity's mark, so the mark takes it once the push leaves.
+
+## Landings
+
+A field's rows are filed in arrival order, each under its landing, and a row rewritten stays at the
+landing it was filed at, so the landings stay in the order of the rows.
+
+## Held
+
+The device's held fields (docs/spec/storage/fields/cost.md, Resident), each under
+`[identity][table][row][field]`:
+
+- head: `[FieldHeld]…` → the writer's index and counters;
+- docs: `[FieldHeldDocs]…[container][doc][number]` → each container's router, index and directory,
+  and its chunks, maps, id index chunks and keyed chunks, each in the codec as the deployment sent
+  it;
+- records: `[FieldHeldRecords]…[place][counter]` → a pending record as its row holds it, by its
+  dot: place 0 this device's own, `1 + m` session member `m`'s.
+
+## Numbers
+
+A count a subsystem keeps beside the rows it counts, so reading one is a single key:
+`[Counts][identity][name]` → the count, written in the transaction that adds or removes a counted
+row and living in the generation that holds those rows. A table's documents count in
+`[DocumentCounts][identity][table]`, beside the number its last inserted row took, a table no
+candidate carries, so a candidate's materialization recounts them as it writes the rows. A number
+never starts again, even once the table holds no row, so no number a search key held names a later
+row.
