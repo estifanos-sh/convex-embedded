@@ -601,7 +601,8 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       shared.send(
         open ? .open(links: Int(links), refused: refused.flatMap(PeerRefusal.init(rawValue:))) : .closed)
     case .peers(let report):
-      rooms.send(report.rooms.map(PeerRoom.init))
+      let next = report.rooms.map(PeerRoom.init)
+      if rooms.value != next { rooms.send(next) }
     case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed,
       .listen, .unlisten, .dial, .transmit, .channel, .unlink, .advertise, .keys, .urls:
       return
