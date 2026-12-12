@@ -7,7 +7,7 @@ import { e } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks";
-import { edited, member } from "./lib/access";
+import { edited, kind, member } from "./lib/access";
 import { attach, attachmentPath } from "./lib/attachments";
 import { cut, joined, stripped, written } from "./lib/blocks";
 import { mapped, marked, scalarAt, typed } from "../lib/rich";
@@ -83,7 +83,11 @@ async function editable(ctx: MutationCtx, id: BlockId): Promise<Editable> {
   return { block, edited: await live(ctx, block.space, block.page) };
 }
 
-/** The block of a shared space, whose text a handler reads. */
+/**
+ * The block of a shared space, whose text a handler reads. A private space's block always holds
+ * `sealed`, which `insert` refuses one without, so the row alone decides and a keystroke reads no
+ * space row.
+ */
 async function open(ctx: MutationCtx, id: BlockId): Promise<Editable> {
   const found = await editable(ctx, id);
   if (found.block.sealed !== undefined) throw new ConvexError({ code: "SEALED", id });
@@ -401,6 +405,12 @@ export const insert = replicated.mutation({
   returns: v.id("blocks"),
   handler: async (ctx, { space, page, parent, after, type, props, text, sealed }) => {
     const edited = await live(ctx, space, page);
+    if (
+      (await kind(ctx, space)) === "private"
+        ? sealed === undefined || text !== "" || Object.keys(props).length > 0
+        : sealed !== undefined
+    )
+      throw new ConvexError({ code: "SEALED", field: "text" });
     const order = await level(ctx, page, parent ?? undefined);
     const id = await ctx.db.insert("blocks", {
       space,

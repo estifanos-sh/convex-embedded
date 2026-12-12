@@ -205,7 +205,7 @@ object Drill {
         hold<List<OrderRow>>(workspace, "pages:outline", mapOf("id" to id))
         hold<PageResult<BlockRow>>(workspace, "pages:blocks", mapOf("id" to id, "paginationOpts" to HELD))
         workspace.go(Route.Page(id, space), replace = true)
-        val page = workspace.page(id, space)
+        val page = snapshotFlow { workspace.page(id, space) }.filterNotNull().first()
         until { page.loaded || page.sealed || page.forged || page.unavailable != null }
     }
 

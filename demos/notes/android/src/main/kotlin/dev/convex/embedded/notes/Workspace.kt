@@ -5,8 +5,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import dev.convex.android.EmbeddedErrorCode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -98,7 +100,8 @@ class Workspace(val app: AppModel, val user: String, val name: String) {
     val device: String?
         get() = devices.value?.firstOrNull { it.current }?.device
 
-    fun entry(space: String): SpaceEntry? = spaces.results.firstOrNull { it.space.id == space }
+    /** [space] as the list holds it, else as `spaces:get` answers it, such as a space just made. */
+    fun entry(space: String): SpaceEntry? = spaces.results.firstOrNull { it.space.id == space } ?: space(space).held()
 
     fun space(id: String): SpaceModel = models.getOrPut(id) { SpaceModel(this, id) }
 
@@ -108,8 +111,12 @@ class Workspace(val app: AppModel, val user: String, val name: String) {
      */
     fun name(entry: SpaceEntry): String = entry.name?.shown ?: space(entry.space.id).sealedName().orEmpty()
 
-    fun page(id: String, space: String): PageModel =
-        opened.getOrPut(id) { PageModel(this, id, space, entry(space)?.space?.private ?: false) }
+    /**
+     * The page [id] of [space], null until the space's kind is known: a page writes plain or sealed
+     * by it, and a guess would write a private page in plaintext.
+     */
+    fun page(id: String, space: String): PageModel? =
+        opened[id] ?: entry(space)?.let { entry -> PageModel(this, id, space, entry.space.private).also { opened[id] = it } }
 
     val pinned: Set<String>
         get() = pins.results.mapTo(HashSet()) { it.id }
@@ -157,10 +164,33 @@ class Workspace(val app: AppModel, val user: String, val name: String) {
         creating = true
         try {
             val space = call<String>("spaces:create", mapOf("kind" to if (private) "private" else "shared", "name" to if (private) "" else title)) ?: return null
-            if (private) run("spaces:seal", mapOf("space" to space, "sealed" to title))
+            if (private) seal(space, title)
             return space
         } finally {
             creating = false
+        }
+    }
+
+    /**
+     * Seals [space]'s [name] once this device holds the rows `spaces:seal` reads: the space with its
+     * membership, and its name row. A call with a sealed argument is never handed to the deployment
+     * to decide (docs/spec/fields/sealed.yaml, Unkeyed), so on rows not held it refuses and the name
+     * stays unsealed; a refusal stays on screen until the next notice.
+     */
+    private suspend fun seal(space: String, name: String) {
+        val model = space(space)
+        snapshotFlow { (entry(space) != null && model.nameRow() != null) || model.failure != null }.first { it }
+        val failure = model.failure
+        if (failure != null) {
+            notice = Notice("This space’s name wasn’t sealed. ${failure.told}", lasting = true)
+            return
+        }
+        try {
+            client.mutation("spaces:seal", mapOf("space" to space, "sealed" to name))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            notice = Notice("This space’s name wasn’t sealed. ${explain(error).told}", lasting = true)
         }
     }
 
@@ -300,6 +330,7 @@ fun <Item> Pages<Item>.whole(then: (() -> Unit)? = null): Pages<Item> {
 class SpaceModel(private val workspace: Workspace, val id: String) {
     val pages = workspace.client.pages<PageRow>(workspace.scope, "pages:list", mapOf("space" to id), 64.0) { it.id }.whole()
     private var named: Live<NameRow?>? = null
+    private var got: Live<SpaceEntry>? = null
     val collapsed = mutableStateSetOf<String>()
 
     fun tree(entry: SpaceEntry): PageTree = PageTree(entry.space.pages, pages.results.associateBy { it.id }, collapsed)
@@ -309,19 +340,34 @@ class SpaceModel(private val workspace: Workspace, val id: String) {
     }
 
     /** A private space's sealed name, held from its first read on; null while it loads. */
-    fun sealedName(): String? {
+    fun sealedName(): String? = nameRow()?.shown
+
+    /** This space's name row, held from its first read on; null while it loads. */
+    fun nameRow(): NameRow? {
         val live = named ?: workspace.client.live<NameRow?>(workspace.scope, "spaces:name", mapOf("id" to id)).also { named = it }
-        return live.value?.shown
+        return live.value
     }
+
+    /** This space as `spaces:get` answers it, held from its first read on; null while it loads. */
+    fun held(): SpaceEntry? {
+        val live = got ?: workspace.client.live<SpaceEntry>(workspace.scope, "spaces:get", mapOf("id" to id)).also { got = it }
+        return live.value
+    }
+
+    /** Why this space's own reads stopped, when one did. */
+    val failure: Failure?
+        get() = got?.failure ?: named?.failure
 
     fun reopen() {
         pages.reopen()
         named?.reopen()
+        got?.reopen()
     }
 
     fun close() {
         pages.close()
         named?.close()
+        got?.close()
     }
 }
 

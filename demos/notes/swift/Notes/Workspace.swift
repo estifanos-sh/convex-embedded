@@ -164,19 +164,38 @@ final class Workspace {
 
   /// A new space named `title`, the caller its owner, holding no page: its id, nil when refused.
   /// A private space's name is sealed by a second call, since a call seals only to an audience
-  /// that stands when it is made.
+  /// that stands when it is made, and only once this device holds the rows `spaces:seal` reads,
+  /// the space with its membership and its name row: a call with a sealed argument is never handed
+  /// to the deployment to decide (docs/spec/fields/sealed.yaml, Unkeyed), so on rows not held it
+  /// refuses and the name stays unsealed.
   func create(_ kind: SpaceKind, title: String) async -> String? {
+    let space: String
     do {
-      let space: String = try await client.mutation(
+      space = try await client.mutation(
         "spaces:create", with: ["kind": kind.rawValue, "name": kind == .shared ? title : ""])
-      if kind == .private {
-        try await client.mutation("spaces:seal", with: ["space": space, "sealed": title])
-      }
-      return space
     } catch {
       failure = Failure(error)
       return nil
     }
+    guard kind == .private else { return space }
+    await until { [weak self] in
+      guard let self else { return true }
+      if self.spaces.failed != nil { return true }
+      guard let model = self.models[space] else { return false }
+      if model.row.failed != nil || model.sealedName?.failed != nil { return true }
+      return model.row.value != nil && model.sealedName?.value.flatMap({ $0 }) != nil
+    }
+    let model = models[space]
+    if let failed = spaces.failed ?? model?.row.failed ?? model?.sealedName?.failed {
+      failure = failed
+      return space
+    }
+    do {
+      try await client.mutation("spaces:seal", with: ["space": space, "sealed": title])
+    } catch {
+      failure = Failure(error)
+    }
+    return space
   }
 
   /// A new page in `space` under `parent`, opened.

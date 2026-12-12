@@ -35,6 +35,8 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 
+import { sealName } from "../../lib/name";
+
 import { useLock } from "./keys";
 import { client, router } from "./lib/client";
 import { Banner, decodeFailure, type Attempt } from "./ui";
@@ -51,8 +53,7 @@ async function create(kind: Kind, name: string): Promise<void> {
     kind,
     name: kind === "private" ? "" : named,
   });
-  if (kind === "private" && named !== "")
-    await client.mutation(api.spaces.seal, { space, sealed: named });
+  if (kind === "private" && named !== "") await sealName(client, space, named);
   router.go({ kind: "space", id: space });
 }
 

@@ -3,7 +3,7 @@ import { e } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/comments";
-import { caller, member } from "./lib/access";
+import { caller, kind, member } from "./lib/access";
 import { commentRow } from "./lib/rows";
 import { sealedComment } from "./schema";
 
@@ -65,6 +65,8 @@ export const edit = replicated.mutation({
     if (comment === null) throw new ConvexError({ code: "NOT_FOUND", id });
     const { user } = await caller(ctx);
     if (comment.author !== user) throw new ConvexError({ code: "FORBIDDEN", id });
+    if ((await kind(ctx, comment.space)) === "private")
+      throw new ConvexError({ code: "SEALED", field: "body" });
     await ctx.db.patch(id, { body });
     return null;
   },

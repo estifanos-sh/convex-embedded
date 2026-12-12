@@ -35,12 +35,16 @@ export function CommentsSheet({
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const fail = (error: unknown) => setFailure(decodeFailure(error));
-  const sealed = held?.space.kind === "private";
+  // A comment is plain or sealed by its space's kind, so it waits for the space: a guess would
+  // write a private comment in plaintext.
+  const kind = held?.space.kind;
   const send = () => {
     const body = draft.trim();
-    if (body === "") return;
+    if (body === "" || kind === undefined) return;
     setDraft("");
-    create(sealed ? { space, page, body: "", sealed: body } : { space, page, body }).catch(fail);
+    create(
+      kind === "private" ? { space, page, body: "", sealed: body } : { space, page, body },
+    ).catch(fail);
   };
   const now = Date.now();
   return (
@@ -105,7 +109,7 @@ export function CommentsSheet({
         />
         <Button disabled={draft.trim() === ""} label="Send" onPress={send} />
       </View>
-      {sealed ? (
+      {kind === "private" ? (
         <Footnote>Comments here are sealed: only members’ devices can read them.</Footnote>
       ) : null}
     </Sheet>

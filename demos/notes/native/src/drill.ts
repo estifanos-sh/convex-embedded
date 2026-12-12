@@ -17,6 +17,7 @@ import type { Navigator } from "./navigator";
 import { wideWidth } from "./theme";
 
 import { solid } from "../../lib/kinds";
+import { sealName } from "../../lib/name";
 import { Signal } from "../../lib/signal";
 import { named, spaceName, title, type Space } from "../../lib/workspace";
 
@@ -200,7 +201,7 @@ export class Drill {
         kind: sealed ? "private" : "shared",
         name: sealed ? "" : title,
       });
-      if (sealed) await this.client.mutation(api.spaces.seal, { space, sealed: title });
+      if (sealed) await sealName(this.client, space, title);
       return;
     }
     if (verb === "page") {

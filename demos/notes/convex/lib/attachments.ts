@@ -1,6 +1,6 @@
-import type { GenericId } from "convex/values";
+import { ConvexError, type GenericId } from "convex/values";
 
-import { member } from "./access";
+import { kind, member } from "./access";
 import type { MutationCtx, QueryCtx } from "../_embedded/blocks";
 
 export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
@@ -42,6 +42,8 @@ export function attachmentPath(token: string): string {
  */
 export async function attach(ctx: MutationCtx, args: Attachment): Promise<string> {
   await member(ctx, args.space, "editor");
+  if ((await kind(ctx, args.space)) === "private")
+    throw new ConvexError({ code: "SEALED", field: "file" });
   const page = await ctx.db.get(args.page);
   if (page === null || page.space !== args.space) throw new Error("Page not found.");
   if (!Number.isSafeInteger(args.size) || args.size < 0 || args.size > 8 * 1024 * 1024) {

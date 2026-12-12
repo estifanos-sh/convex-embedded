@@ -4,6 +4,7 @@ import { account, client, menus, navigator } from "./client";
 import { decodeFailure, detail } from "./failure";
 import { explain, spoken, type Stance } from "./stance";
 
+import { sealName } from "../../lib/name";
 import type { Space } from "../../lib/workspace";
 
 /** A page's name as every list shows it. */
@@ -51,7 +52,7 @@ function askName(kind: "shared" | "private"): void {
           kind,
           name: kind === "private" ? "" : shown,
         });
-        if (kind === "private") await client.mutation(api.spaces.seal, { space, sealed: shown });
+        if (kind === "private") await sealName(client, space, shown);
         navigator.push({ kind: "space", space });
       })().catch((error: unknown) =>
         menus.confirm(

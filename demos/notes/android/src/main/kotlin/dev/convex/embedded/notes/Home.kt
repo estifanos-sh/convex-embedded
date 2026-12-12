@@ -128,7 +128,7 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
                     Card(
                         "Your edit to ${refusal.title} wasn’t saved",
                         "${refusal.revision.reason()} It’s kept in the page’s history.",
-                        "Review" to { workspace.page(refusal.page, refusal.space).review(refusal.revision) },
+                        "Review" to { workspace.page(refusal.page, refusal.space)?.review(refusal.revision) },
                         "Later" to { workspace.refusal = null },
                     )
                 }

@@ -7,7 +7,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { replicated, type DataModel, type MutationCtx, type QueryCtx } from "./_embedded/pages";
-import { member } from "./lib/access";
+import { kind, member } from "./lib/access";
 import { blockRow, metaRow, orderRow, pageRow } from "./lib/rows";
 import { added, beneath, dropped, moved } from "./lib/tree";
 import { sealedTitle } from "./schema";
@@ -186,6 +186,8 @@ export const editTitle = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, title, base }) => {
     const { page, writer } = await reached(ctx, id, "editor");
+    if ((await kind(ctx, page.space)) === "private")
+      throw new ConvexError({ code: "SEALED", field: "title" });
     await ctx.db.patch(id, {
       title: rebase(page.title, base, title),
       updatedAt: readTime(),

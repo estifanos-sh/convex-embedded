@@ -184,6 +184,26 @@ private func handlerMessage(_ message: String) -> String {
   return line.trimmingCharacters(in: .whitespaces)
 }
 
+/// Returns once `condition` holds, rechecked each time an observed value it read changes.
+@MainActor
+func until(_ condition: @escaping @MainActor () -> Bool) async {
+  final class Once: @unchecked Sendable {
+    var resume: CheckedContinuation<Void, Never>?
+    func fire() {
+      resume?.resume()
+      resume = nil
+    }
+  }
+  while !condition() {
+    let once = Once()
+    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+      once.resume = resume
+      let held = withObservationTracking(condition) { DispatchQueue.main.async { once.fire() } }
+      if held { once.fire() }
+    }
+  }
+}
+
 /// A query held for as long as this lives: loading until its first answer lands, then each answer
 /// the device's store delivers.
 @MainActor @Observable

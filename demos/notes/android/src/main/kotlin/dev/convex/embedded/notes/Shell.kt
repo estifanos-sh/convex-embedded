@@ -145,8 +145,8 @@ private fun Screen(workspace: Workspace, route: Route, menu: () -> Unit) {
     when (route) {
         Route.Home -> HomeScreen(workspace, menu)
         is Route.Space -> SpaceScreen(workspace, route.id)
-        is Route.Page -> PageScreen(workspace, workspace.page(route.id, route.space))
-        is Route.History -> HistoryScreen(workspace, workspace.page(route.id, route.space))
+        is Route.Page -> workspace.page(route.id, route.space)?.let { PageScreen(workspace, it) } ?: Waiting()
+        is Route.History -> workspace.page(route.id, route.space)?.let { HistoryScreen(workspace, it) } ?: Waiting()
         Route.Search -> SearchScreen(workspace)
         Route.Trash -> TrashScreen(workspace)
         Route.Devices -> DevicesScreen(workspace)

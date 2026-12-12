@@ -579,23 +579,4 @@ final class Drill {
     transaction.disablesAnimations = true
     return withTransaction(transaction, change)
   }
-
-  /// Returns once `condition` holds, rechecked each time an observed value it read changes.
-  private func until(_ condition: @escaping @MainActor () -> Bool) async {
-    final class Once: @unchecked Sendable {
-      var resume: CheckedContinuation<Void, Never>?
-      func fire() {
-        resume?.resume()
-        resume = nil
-      }
-    }
-    while !condition() {
-      let once = Once()
-      await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
-        once.resume = resume
-        let held = withObservationTracking(condition) { DispatchQueue.main.async { once.fire() } }
-        if held { once.fire() }
-      }
-    }
-  }
 }

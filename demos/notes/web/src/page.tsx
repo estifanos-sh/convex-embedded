@@ -138,13 +138,9 @@ export function PageView(props: { id: Id<"pages"> }): ReactElement {
 
 function Load(props: { id: Id<"pages"> }): ReactElement {
   const answer = useQuery(api.pages.get, { id: props.id });
-  if (answer === undefined)
-    return (
-      <div className={canvas}>
-        <TopBar crumbs={[]} />
-        <Loading />
-      </div>
-    );
+  // A page's editor and title write plain or sealed by its space's kind, so they wait for it: a
+  // guess would write a private page in plaintext.
+  const space = useQuery(api.spaces.get, answer ? { id: answer.page.space } : "skip");
   if (answer === null)
     return (
       <div className={canvas}>
@@ -159,7 +155,14 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
         </Empty>
       </div>
     );
-  return <Opened id={props.id} page={answer.page} meta={answer.meta} />;
+  if (answer === undefined || space === undefined)
+    return (
+      <div className={canvas}>
+        <TopBar crumbs={[]} />
+        <Loading />
+      </div>
+    );
+  return <Opened id={props.id} page={answer.page} meta={answer.meta} space={space} />;
 }
 
 /**
@@ -241,16 +244,15 @@ type Meta = { tags: string[]; locked?: boolean } | null;
  * (`docs/spec/storage/ids.md`, Settled), and the id it was minted under still reads it: keyed by
  * the row's own id, the editor and the title would be built again mid-keystroke.
  */
-function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElement {
-  const { id, page, meta } = props;
+function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }): ReactElement {
+  const { id, page, meta, space } = props;
   const shell = useShell();
   useEffect(() => router.settle(id, page._id), [id, page._id]);
   const shown = named(page) || "Untitled";
   useEffect(() => {
     document.title = shown;
   }, [shown]);
-  const space = useQuery(api.spaces.get, { id: page.space });
-  const sealed = space?.space.kind === "private";
+  const sealed = space.space.kind === "private";
   const [viewing, setViewing] = useState<EmbeddedRevision | null>(null);
   const [reopen, setReopen] = useState(0);
   const [status] = useState(() => new Signal<EditorStatus | null>(null));
