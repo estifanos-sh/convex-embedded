@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -59,26 +60,41 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
     val meta: MetaRow?
         get() = entry.value?.meta
 
-    val locked: Boolean
-        get() = meta?.locked == true
-
-    val loaded: Boolean
-        get() = entry.value != null && body.loaded
-
-    /** Whether the page's content waits on a key this device does not hold. */
-    val sealed: Boolean
-        get() = entry.code == EmbeddedErrorCode.UNHELD || body.readCode == EmbeddedErrorCode.UNHELD
-
-    /** Whether a sealed value would not open under any key: forged or of the wrong shape. */
-    val forged: Boolean
-        get() = entry.code == EmbeddedErrorCode.SEALED || body.readCode == EmbeddedErrorCode.SEALED
-
-    val unavailable: Failure?
-        get() = when {
+    // Each derived: `pages:get` answers anew on each keystroke of the title, and the screen reads
+    // these to choose what it shows, so it is told only when one of them changes.
+    private val lockedState = derivedStateOf { meta?.locked == true }
+    private val loadedState = derivedStateOf { entry.value != null && body.loaded }
+    private val sealedState = derivedStateOf { entry.code == EmbeddedErrorCode.UNHELD || body.readCode == EmbeddedErrorCode.UNHELD }
+    private val forgedState = derivedStateOf { entry.code == EmbeddedErrorCode.SEALED || body.readCode == EmbeddedErrorCode.SEALED }
+    private val unavailableState = derivedStateOf {
+        when {
             sealed || forged -> null
             entry.state is Live.State.Ready && entry.value == null -> Failure.Said("This page is no longer available.")
             else -> entry.failure ?: body.readFailure
         }
+    }
+    private val iconState = derivedStateOf { row?.icon }
+
+    val locked: Boolean
+        get() = lockedState.value
+
+    val loaded: Boolean
+        get() = loadedState.value
+
+    /** Whether the page's content waits on a key this device does not hold. */
+    val sealed: Boolean
+        get() = sealedState.value
+
+    /** Whether a sealed value would not open under any key: forged or of the wrong shape. */
+    val forged: Boolean
+        get() = forgedState.value
+
+    val unavailable: Failure?
+        get() = unavailableState.value
+
+    /** The page's icon, when it has one. */
+    val icon: String?
+        get() = iconState.value
 
     val saving: Boolean
         get() = title.saving || body.saving

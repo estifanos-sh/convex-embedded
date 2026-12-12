@@ -139,13 +139,16 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
     val shoot = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         if (taken) scope.launch { picked(context, photo)?.let { page.body.image(it.bytes, it.preview, "Photo ${STAMP.format(Date())}.jpg", it.type) } }
     }
-    val images = Images(
-        pick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-        shoot = { shoot.launch(photo) },
-        // A private space's image is sealed through an upload URL, which needs the deployment;
-        // this demo stores images in shared spaces only.
-        enabled = !page.private,
-    )
+    // Remembered, so the bottom bar, which takes it, skips while the page recomposes around it.
+    val images = remember(pick, shoot, photo, page.private) {
+        Images(
+            pick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            shoot = { shoot.launch(photo) },
+            // A private space's image is sealed through an upload URL, which needs the deployment;
+            // this demo stores images in shared spaces only.
+            enabled = !page.private,
+        )
+    }
     val editor = workspace.entry(page.space)?.member?.role != "viewer" && !page.locked
     val writing = editor && page.loaded
     Column(Modifier.fillMaxSize()) {
@@ -207,7 +210,7 @@ private fun PageBar(workspace: Workspace, page: PageModel) {
                     }
                 }()
                 if (editor) {
-                    item(if (page.row?.icon.isNullOrEmpty()) "Add an icon" else "Change the icon") { dialog = PageDialog.Icon }()
+                    item(if (page.icon.isNullOrEmpty()) "Add an icon" else "Change the icon") { dialog = PageDialog.Icon }()
                     item("Add a tag") { dialog = PageDialog.Tag }()
                     item(if (page.locked) "Unlock page" else "Lock page") { scope.launch { page.lock(!page.locked) } }()
                     item("Move to Trash") { dialog = PageDialog.Trash }()
@@ -252,7 +255,7 @@ private fun PageBar(workspace: Workspace, page: PageModel) {
 @Composable
 private fun IconSheet(page: PageModel, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val icon = page.row?.icon
+    val icon = page.icon
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text("Icon", style = MaterialTheme.typography.titleLarge)
@@ -339,7 +342,7 @@ private fun Editor(page: PageModel, insets: Boolean, together: @Composable () ->
         ) {
             item(key = "head", contentType = "head") {
                 Column(Modifier.padding(horizontal = margin).padding(top = 8.dp)) {
-                    page.row?.icon?.takeIf { it.isNotEmpty() }?.let {
+                    page.icon?.takeIf { it.isNotEmpty() }?.let {
                         PageIcon(it, size = 48.dp)
                         Spacer(Modifier.height(12.dp))
                     }
@@ -782,16 +785,8 @@ private fun PageBottomBar(body: Body, images: Images) {
                         IconButton(onClick = body::remove) { Glyph(Icon.trash, description = "Delete blocks") }
                     }
                     styling && block != null -> {
-                        val selection = block.field.selection
                         IconButton(onClick = { held = Tool.Bar }) { Glyph(Icon.back, description = "Back to the tools") }
-                        for ((key, icon, label) in MARKS) {
-                            IconToggleButton(
-                                checked = !selection.collapsed && body.marked(block, key, selection),
-                                onCheckedChange = { body.mark(block, key, true) },
-                                enabled = !selection.collapsed,
-                            ) { Glyph(icon, description = label) }
-                        }
-                        IconButton(onClick = { held = Tool.Link(block.id) }, enabled = !selection.collapsed) { Glyph(Icon.link, description = "Link") }
+                        MarkTools(body, block) { held = Tool.Link(block.id) }
                         IconButton(onClick = { body.outdentLater(block.id) }) { Glyph(R.drawable.ic_format_indent_decrease, description = "Outdent") }
                         IconButton(onClick = { body.indent(block.id) }) { Glyph(R.drawable.ic_format_indent_increase, description = "Indent") }
                         Box {
@@ -920,6 +915,29 @@ private data class Lift(val from: Int, val size: Int, val above: Int)
 private val STAMP = SimpleDateFormat("MMM d, h.mm.ss a", Locale.getDefault())
 
 private val TIME = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+
+/**
+ * The marks of the focused block's selection, and Link. The selection is read in a derived state,
+ * so a caret moving with nothing selected, or a selection whose marks stay the same, recomposes
+ * neither these nor the bar around them.
+ */
+@Composable
+private fun MarkTools(body: Body, block: Body.Block, link: () -> Unit) {
+    val marked by remember(body, block) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val selection = block.field.selection
+            if (selection.collapsed) null else MARKS.map { (key) -> body.marked(block, key, selection) }
+        }
+    }
+    MARKS.forEachIndexed { index, (key, icon, label) ->
+        IconToggleButton(
+            checked = marked?.get(index) == true,
+            onCheckedChange = { body.mark(block, key, true) },
+            enabled = marked != null,
+        ) { Glyph(icon, description = label) }
+    }
+    IconButton(onClick = link, enabled = marked != null) { Glyph(Icon.link, description = "Link") }
+}
 
 private val MARKS = listOf(
     Triple("bold", R.drawable.ic_format_bold, "Bold"),

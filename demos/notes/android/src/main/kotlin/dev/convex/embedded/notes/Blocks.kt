@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.runtime.derivedStateOf
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -244,14 +245,18 @@ fun BlockItem(
     val block = body.block(entry.id) ?: return
     val row = block.row ?: return
     val colors = MaterialTheme.colorScheme
-    val selected = entry.id in body.selected
+    // Each derived, so a change of focus, selection or drag recomposes the blocks it concerns,
+    // never every visible one.
+    val selected by remember(body, entry.id) { derivedStateOf { entry.id in body.selected } }
+    val focused by remember(body, entry.id) { derivedStateOf { body.focused == entry.id } }
+    val dragged by remember(body, entry.id) { derivedStateOf { body.dragging == entry.id } }
+    val target by remember(body, block) { derivedStateOf { body.focus?.takeIf { it.id == block.id } } }
     val requester = remember { FocusRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val target = body.focus
     LaunchedEffect(target) {
-        if (target?.id != block.id) return@LaunchedEffect
+        val aimed = target ?: return@LaunchedEffect
         val length = block.field.text.length
-        block.field.edit { selection = TextRange(minOf(target.selection.start, length), minOf(target.selection.end, length)) }
+        block.field.edit { selection = TextRange(minOf(aimed.selection.start, length), minOf(aimed.selection.end, length)) }
         requester.requestFocus()
         body.focus = null
     }
@@ -309,7 +314,7 @@ fun BlockItem(
             Icon(
                 painterResource(R.drawable.ic_drag_indicator),
                 contentDescription = null,
-                tint = if (body.focused == entry.id || selected || body.dragging == entry.id) palette.contentTertiary else Color.Transparent,
+                tint = if (focused || selected || dragged) palette.contentTertiary else Color.Transparent,
                 modifier = Modifier.size(16.dp),
             )
         }
@@ -332,7 +337,7 @@ fun BlockItem(
                         decorator = TextFieldDecorator { inner ->
                             Box {
                                 val hint = placeholder(row)
-                                if (hint != null && block.field.text.isEmpty() && body.focused == entry.id) {
+                                if (hint != null && block.field.text.isEmpty() && focused) {
                                     Text(hint, style = prose, color = colors.onSurfaceVariant.copy(alpha = 0.6f))
                                 }
                                 inner()
