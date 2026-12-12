@@ -62,7 +62,7 @@ const KINDS: readonly { kind: Kind; title: string; body: string; glyph: LucideIc
   {
     kind: "shared",
     title: "Shared",
-    body: "Invite people by name. Search reads its text.",
+    body: "Share it with a link. Search reads its text.",
     glyph: Users,
   },
   {
@@ -151,7 +151,12 @@ export function NewSpace(props: {
           </FieldGroup>
           <DialogFooter>
             <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
-            <Button type="submit" disabled={attempt.kind === "running" || lock.kind !== "unlocked"}>
+            <Button
+              type="submit"
+              disabled={
+                attempt.kind === "running" || name.trim() === "" || lock.kind !== "unlocked"
+              }
+            >
               {attempt.kind === "running" ? <Spinner /> : null}
               Create space
             </Button>

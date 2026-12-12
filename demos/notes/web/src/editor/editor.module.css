@@ -124,6 +124,7 @@
 }
 
 .codeBlock {
+  border: 1px solid var(--line-standard);
   border-radius: var(--radius-small);
   background: var(--background-inset);
   padding: 12px 14px;
@@ -187,11 +188,15 @@
   cursor: pointer;
 }
 
+/* The mark is cut out of the filled circle, so it shows the page behind it in either scheme. */
 .check:checked {
   border-color: var(--content-primary);
-  background: var(--content-primary)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.3 2.3 4.7-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-    center / 12px no-repeat;
+  background: var(--content-primary);
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.3 2.3 4.7-5' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      center / 12px no-repeat,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
 }
 
 .chevron {
@@ -352,6 +357,11 @@
 .table {
   border-collapse: collapse;
   font-size: var(--type-label);
+}
+
+.table tr:first-child td {
+  background: var(--background-tertiary);
+  font-weight: 600;
 }
 
 .table td {
@@ -581,10 +591,6 @@
   .editor {
     padding: 18px 16px 0 4px;
     font-size: var(--type-headline);
-  }
-
-  .handle {
-    opacity: 0.6;
   }
 }
 

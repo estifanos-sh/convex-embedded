@@ -41,7 +41,7 @@ export function Line(props: {
         </ItemMedia>
       )}
       <ItemContent className="min-w-0 flex-row items-baseline gap-2 group-data-[size=xs]/item:gap-2">
-        <span className="shrink truncate text-[13px] font-medium">{props.title}</span>
+        <span className="shrink truncate text-[0.8125rem] font-medium">{props.title}</span>
         {props.sub === undefined ? null : (
           <span className="min-w-0 shrink-[1000] truncate text-xs text-muted-foreground">
             {props.sub}

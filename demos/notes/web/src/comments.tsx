@@ -1,10 +1,12 @@
 import { useMutation, usePaginatedQuery } from "convex/react";
+import { ThumbsUp, X } from "lucide-react";
 import { useState, type FormEvent, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
-import { Icon } from "./icon";
+import { Button } from "@/components/ui/button";
+
 import { Person } from "./mark";
 import { ago, Banner, decodeFailure, Empty, Loading, when, type Failure } from "./ui";
 
@@ -50,14 +52,9 @@ export function Comments(props: {
     <aside className="inspector" aria-label="Comments">
       <header className="inspectorHeader">
         <h2>Comments</h2>
-        <button
-          className="iconButton"
-          type="button"
-          aria-label="Close comments"
-          onClick={props.onClose}
-        >
-          <Icon name="close" size={20} />
-        </button>
+        <Button variant="ghost" size="icon-sm" aria-label="Close comments" onClick={props.onClose}>
+          <X />
+        </Button>
       </header>
       <div className="inspectorScroll">
         {status === "LoadingFirstPage" ? (
@@ -84,17 +81,17 @@ export function Comments(props: {
                       aria-label="React"
                       onClick={() => react({ id: comment._id, delta: 1 }).catch(report)}
                     >
-                      <Icon name="reaction" size={16} />
+                      <ThumbsUp className="size-4" />
                       {comment.reactions > 0 ? comment.reactions : null}
                     </button>
                     {comment.author === props.me ? (
-                      <button
-                        className="button quiet small"
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="sm"
                         onClick={() => drop({ id: comment._id }).catch(report)}
                       >
                         Delete
-                      </button>
+                      </Button>
                     ) : null}
                   </div>
                 </div>
@@ -102,9 +99,9 @@ export function Comments(props: {
             ))}
             {status === "CanLoadMore" ? (
               <li>
-                <button className="button quiet small" type="button" onClick={() => loadMore(32)}>
+                <Button variant="ghost" size="sm" onClick={() => loadMore(32)}>
                   Show more
-                </button>
+                </Button>
               </li>
             ) : null}
           </ul>
@@ -123,9 +120,9 @@ export function Comments(props: {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) send(event);
           }}
         />
-        <button className="button primary small" type="submit" disabled={draft.trim() === ""}>
+        <Button type="submit" size="sm" disabled={draft.trim() === ""}>
           Comment
-        </button>
+        </Button>
       </form>
     </aside>
   );

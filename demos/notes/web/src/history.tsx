@@ -27,6 +27,41 @@ export function reason(revision: EmbeddedRevision): string {
   return revision.code === undefined ? "the server turned it down" : REASONS[revision.code];
 }
 
+/**
+ * What a savepoint kept of the page's body, to read before restoring it. A sealed page's kept
+ * blocks open only in the page itself (docs/spec/fields/sealed.yaml, Bound), so it has none.
+ */
+function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
+  const kept = useQuery(api.rev.blocks, { id: props.page, revId: props.revId });
+  if (kept === undefined) return <Loading />;
+  const counts: number[] = [];
+  return (
+    <div className="kept" aria-label="What this version holds">
+      {kept.map(({ block, depth, type, content, props: shape }) => {
+        counts.length = depth + 1;
+        const number = type === "numberedListItem" ? (counts[depth] ?? 0) + 1 : 0;
+        counts[depth] = number;
+        const marker =
+          type === "bulletListItem"
+            ? "•"
+            : type === "numberedListItem"
+              ? `${number}.`
+              : type === "checkListItem"
+                ? shape.checked === true
+                  ? "☑"
+                  : "☐"
+                : null;
+        return (
+          <p key={block} data-type={type} style={{ paddingLeft: `${depth * 20}px` }}>
+            {marker === null ? null : <span className="marker">{marker}</span>}
+            <span>{content.text}</span>
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 const day = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
@@ -72,6 +107,7 @@ function described(revision: EmbeddedRevision): { what: string; why: string; ver
  */
 export function History(props: {
   page: Id<"pages">;
+  sealed: boolean;
   now: number;
   selected: EmbeddedRevision | null;
   onSelect: (revision: EmbeddedRevision | null) => void;
@@ -150,6 +186,12 @@ export function History(props: {
             <span>Now</span>
           </div>
         </>
+      )}
+      {selected === null ||
+      props.sealed ||
+      selected.origin === "rejected" ||
+      selected.deleted ? null : (
+        <Kept page={props.page} revId={selected.revId} />
       )}
       {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
       <div className="scrubActions">

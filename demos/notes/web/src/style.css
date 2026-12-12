@@ -22,24 +22,25 @@
 }
 
 /* The desktop scale, as Linear's: the shared tokens are the phones' type, so a window wider than a
-   phone reads at 13-14px, its lines 28-32px tall. `html:root` outranks the generated theme's
+   phone reads at 13-14px, its lines 28-32px tall. In rem, so the browser's font size scales every
+   token alike, as it does Tailwind's. `html:root` outranks the generated theme's
    `:root` wherever the two sheets land. */
 @media (min-width: 768px) {
   html:root {
-    --scale-large-title-size: 26px;
-    --scale-large-title-line: 32px;
+    --scale-large-title-size: 1.625rem;
+    --scale-large-title-line: 2rem;
     --scale-large-title-tracking: -0.3px;
-    --scale-title-size: 17px;
-    --scale-title-line: 22px;
-    --scale-body-size: 14px;
-    --scale-body-line: 22px;
-    --scale-subhead-size: 13px;
-    --scale-subhead-line: 18px;
-    --scale-footnote-size: 12px;
-    --scale-footnote-line: 16px;
-    --type-heading1: 21px;
-    --type-heading2: 18px;
-    --type-heading3: 16px;
+    --scale-title-size: 1.0625rem;
+    --scale-title-line: 1.375rem;
+    --scale-body-size: 0.875rem;
+    --scale-body-line: 1.375rem;
+    --scale-subhead-size: 0.8125rem;
+    --scale-subhead-line: 1.125rem;
+    --scale-footnote-size: 0.75rem;
+    --scale-footnote-line: 1rem;
+    --type-heading1: 1.3125rem;
+    --type-heading2: 1.125rem;
+    --type-heading3: 1rem;
   }
 }
 
@@ -604,39 +605,6 @@
   }
 
   /* The frame: a porcelain sidebar beside the page. */
-
-  .app {
-    display: flex;
-    height: 100%;
-    background: var(--background-primary);
-  }
-
-  .sidebarFrame {
-    position: relative;
-    display: flex;
-    flex: none;
-    width: var(--layout-sidebar);
-    min-width: 0;
-    height: 100%;
-    background: var(--background-primary);
-  }
-
-  .app[data-compact] .sidebarFrame {
-    position: fixed;
-    z-index: 30;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    width: min(320px, 86vw);
-    box-shadow: var(--sheet-shadow);
-    animation: drawer var(--motion-emphasized) var(--curve-emphasized);
-  }
-
-  @keyframes drawer {
-    from {
-      transform: translateX(-100%);
-    }
-  }
 
   .scrim {
     position: fixed;
@@ -1352,18 +1320,12 @@
 
   /* History: the page's versions as marks along time, in a panel over the page's foot. */
 
+  /* Docked under the page's scroll area, so the blocks it holds stay readable above it. */
   .scrub {
-    position: absolute;
-    z-index: 5;
-    right: 24px;
-    bottom: 24px;
-    left: 24px;
-    max-width: 680px;
-    margin: 0 auto;
-    border-radius: var(--corner-sheet);
+    flex: none;
+    border-top: 1px solid var(--line-standard);
     background: var(--background-secondary);
-    box-shadow: var(--sheet-shadow);
-    padding: 18px 20px 16px;
+    padding: 18px max(20px, calc((100% - 680px) / 2)) 16px;
   }
 
   .scrubHead {
@@ -1390,6 +1352,34 @@
     color: var(--content-secondary);
   }
 
+  .kept {
+    max-height: 30vh;
+    overflow-y: auto;
+    margin-top: 12px;
+    border: 1px solid var(--line-standard);
+    border-radius: 8px;
+    background: var(--background-primary);
+    padding: 12px 16px;
+    color: var(--content-primary);
+  }
+
+  .kept > p {
+    display: flex;
+    gap: 8px;
+    margin: 2px 0;
+  }
+
+  .kept > p[data-type="heading"] {
+    margin-top: 8px;
+    font-weight: 600;
+  }
+
+  .kept .marker {
+    min-width: 1em;
+    color: var(--content-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
   .scrubHead .iconButton {
     margin: -4px -8px 0 0;
   }
@@ -1412,7 +1402,7 @@
     width: 4px;
     height: 24px;
     border-radius: 2px;
-    background: var(--content-primary);
+    background: var(--content-tertiary);
     transform: translateX(-50%);
   }
 
@@ -1429,6 +1419,7 @@
 
   .tick[aria-pressed="true"] {
     height: 40px;
+    background: var(--content-primary);
     box-shadow:
       0 0 0 3px var(--background-secondary),
       0 0 0 4.5px var(--content-primary);
@@ -1469,17 +1460,8 @@
     flex-direction: column;
     width: var(--layout-inspector);
     height: 100%;
-    background: var(--background-primary);
-  }
-
-  .app[data-compact] .inspector {
-    position: fixed;
-    z-index: 25;
-    inset: auto 0 0;
-    width: 100%;
-    height: 70vh;
-    border-radius: var(--corner-sheet) var(--corner-sheet) 0 0;
-    box-shadow: var(--sheet-shadow);
+    border-left: 1px solid var(--line-standard);
+    background: var(--background-secondary);
   }
 
   .inspectorHeader {
@@ -1715,6 +1697,17 @@
   }
 
   @media (max-width: 767px) {
+    .inspector {
+      position: fixed;
+      z-index: 25;
+      inset: auto 0 0;
+      width: 100%;
+      height: 70vh;
+      border-left: none;
+      border-radius: var(--corner-sheet) var(--corner-sheet) 0 0;
+      box-shadow: var(--sheet-shadow);
+    }
+
     .grouped {
       padding: 24px 16px 64px;
     }
@@ -1752,12 +1745,6 @@
 
     .notice > .button {
       margin-left: 30px;
-    }
-
-    .scrub {
-      right: 12px;
-      bottom: 12px;
-      left: 12px;
     }
   }
 

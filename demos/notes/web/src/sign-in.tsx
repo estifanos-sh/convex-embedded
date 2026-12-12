@@ -53,7 +53,6 @@ export function SignIn(): ReactElement {
                 id="username"
                 placeholder="Username"
                 autoComplete="username webauthn"
-                autoFocus
                 required
                 disabled={pending}
                 aria-invalid={message === null ? undefined : true}
@@ -63,7 +62,11 @@ export function SignIn(): ReactElement {
               {message === null ? null : <FieldError>{message}</FieldError>}
               {shown?.error === "OTHER_ERROR" ? <Details code={decodeCode(shown)} /> : null}
             </Field>
-            <Button type="submit" disabled={pending || draft.trim() === ""}>
+            <Button
+              type="submit"
+              className="disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+              disabled={pending || draft.trim() === ""}
+            >
               {pending ? <Spinner data-icon="inline-start" /> : null}
               {pending ? "Waiting for your passkey…" : "Continue with passkey"}
             </Button>

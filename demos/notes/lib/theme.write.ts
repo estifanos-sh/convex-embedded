@@ -59,6 +59,8 @@ const cornersOf = (platform: "ios" | "android" | "web"): [string, number][] =>
     },
   );
 const scales = Object.entries(type.scale);
+/** Type in rem, so the browser's font size scales it as it scales Tailwind's classes. */
+const rem = (px: number): string => `${px / 16}rem`;
 
 const upper = (name: string): string => name[0]?.toUpperCase() + name.slice(1);
 const named = (prefix: string, name: string): string => `${prefix}${upper(name)}`;
@@ -72,14 +74,14 @@ const css = [
   ...tokens.map((token) => `  --${kebab(token.path)}: ${token.light};`),
   ...pairs(space).map(([name, value]) => `  --space-${name}: ${value}px;`),
   ...pairs(radius).map(([name, value]) => `  --radius-${name}: ${value}px;`),
-  ...pairs(type.size).map(([name, value]) => `  --type-${kebab([name])}: ${value}px;`),
+  ...pairs(type.size).map(([name, value]) => `  --type-${kebab([name])}: ${rem(value)};`),
   ...pairs(type.weight).map(([name, value]) => `  --weight-${name}: ${value};`),
   ...pairs(type.leading).map(([name, value]) => `  --leading-${name}: ${value};`),
   `  --font-sans: ${type.stack};`,
   ...cornersOf("web").map(([name, value]) => `  --corner-${name}: ${value}px;`),
   ...scales.flatMap(([name, t]) => [
-    `  --scale-${kebab([name])}-size: ${t.size}px;`,
-    `  --scale-${kebab([name])}-line: ${t.line}px;`,
+    `  --scale-${kebab([name])}-size: ${rem(t.size)};`,
+    `  --scale-${kebab([name])}-line: ${rem(t.line)};`,
     `  --scale-${kebab([name])}-weight: ${t.weight};`,
     `  --scale-${kebab([name])}-tracking: ${t.tracking}px;`,
   ]),

@@ -3,6 +3,7 @@ import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   ChevronRight,
   ChevronsUpDown,
+  FileText,
   House,
   MoreHorizontal,
   Plus,
@@ -52,7 +53,6 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupAction,
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
@@ -241,9 +241,6 @@ function Spaces(props: Routed): ReactElement {
   return (
     <SidebarGroup>
       <SidebarGroupLabel>Spaces</SidebarGroupLabel>
-      <SidebarGroupAction aria-label="New space" title="New space" onClick={shell.newSpace}>
-        <Plus />
-      </SidebarGroupAction>
       <SidebarMenu>
         {status === "LoadingFirstPage" ? (
           <SidebarMenuSkeleton showIcon />
@@ -456,6 +453,14 @@ function carried(text: string): text is Id<"pages"> {
   return text !== "";
 }
 
+/** A favorite toggle's label, read only while the menu that shows it is open. */
+function Favorite(props: { page: Id<"pages"> }): string {
+  const { results } = usePaginatedQuery(pinned, {}, { initialNumItems: 32 });
+  return results.some((pin) => pin._id === props.page)
+    ? "Remove from favorites"
+    : "Add to favorites";
+}
+
 /** One page of a space's tree: a drag moves it, and its context menu holds its actions. */
 const TreeRow = memo(function TreeRow(props: {
   page: Page;
@@ -496,7 +501,11 @@ const TreeRow = memo(function TreeRow(props: {
             />
           }
         >
-          {page.icon === undefined ? null : <span>{page.icon}</span>}
+          {page.icon === undefined ? (
+            <FileText className="text-muted-foreground" />
+          ) : (
+            <span>{page.icon}</span>
+          )}
           <span>{title(page) || "Untitled"}</span>
         </ContextMenuTrigger>
         <ContextMenuContent className="w-48">
@@ -505,7 +514,7 @@ const TreeRow = memo(function TreeRow(props: {
               Add a page inside
             </ContextMenuItem>
             <ContextMenuItem onClick={() => pin({ page: page._id }).catch(shell.report)}>
-              Add to favorites
+              <Favorite page={page._id} />
             </ContextMenuItem>
           </ContextMenuGroup>
           <ContextMenuSeparator />

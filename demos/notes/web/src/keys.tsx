@@ -233,7 +233,7 @@ function AddBrowser(props: { size: number }): ReactElement {
           hint={
             entering === "recovery"
               ? "Type the recovery code you wrote down when you made your first sealed space."
-              : "On a device that has your notes, open Settings, then Add a device, then Show a code."
+              : "On a device that opens your sealed spaces, open Settings, then Add a device, then Show a code."
           }
         />
         <Button variant="ghost" size="sm" className="self-start" onClick={() => setEntering(null)}>
@@ -246,8 +246,8 @@ function AddBrowser(props: { size: number }): ReactElement {
     <>
       <DialogDescription>
         {request === null
-          ? "Use a code from a device that already has your notes, or your recovery code."
-          : "Scan this with a phone or computer that already has your notes."}
+          ? "Use a code from a device that already opens your sealed spaces, or your recovery code."
+          : "Scan this with a phone or computer that already opens your sealed spaces."}
       </DialogDescription>
       {request === null ? null : (
         <div className="flex flex-col items-center gap-2 text-center">
@@ -283,7 +283,7 @@ function NotAdded(): ReactElement {
     <>
       <Group
         label="Devices"
-        foot="Shared spaces work as usual. Sealed ones open once a device that already has your notes adds this browser."
+        foot="Shared spaces work as usual. Sealed ones open once a device that already opens your sealed spaces adds this browser."
         rows={[
           <Item key="add" size="sm">
             <ShieldCheck className="size-4 text-muted-foreground" />

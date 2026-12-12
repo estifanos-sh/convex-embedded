@@ -1,5 +1,5 @@
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { Plus, ShieldCheck, Users } from "lucide-react";
+import { FileText, Plus, ShieldCheck, Users } from "lucide-react";
 import { useEffect, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -68,7 +68,7 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
         >
           <Glyph className="text-muted-foreground" />
           <span className="grid min-w-0 text-left">
-            <span className="truncate text-[13px] font-semibold">
+            <span className="truncate text-[0.8125rem] font-semibold">
               <SpaceName space={answer} />
             </span>
             <span className="truncate text-xs font-normal text-muted-foreground">{detail}</span>
@@ -130,7 +130,13 @@ export function PageLine(props: { page: Page; open: boolean; now: number }): Rea
     <Line
       title={
         <>
-          {page.icon === undefined ? null : <span className="mr-1.5">{page.icon}</span>}
+          <span className="mr-1.5 inline-flex w-4 justify-center align-[-2px]">
+            {page.icon === undefined ? (
+              <FileText className="size-4 text-muted-foreground" />
+            ) : (
+              page.icon
+            )}
+          </span>
           {title(page) || "Untitled"}
         </>
       }

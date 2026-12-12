@@ -1,6 +1,7 @@
 import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
+  FileText,
   History,
   Lock,
   MessageSquare,
@@ -114,7 +115,7 @@ export function PageView(props: { id: Id<"pages"> }): ReactElement {
           <div className={canvas}>
             <TopBar crumbs={[]} />
             <div className={column}>
-              <AddNotice text="This page is sealed. It opens here once a device that has your notes adds this browser." />
+              <AddNotice text="This page is sealed. It opens here once a device that opens your sealed spaces adds this browser." />
             </div>
           </div>
         ) : (
@@ -280,7 +281,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }
   const restore = useMutation(api.pages.restore);
   return (
     <div className="flex h-full min-h-0">
-      {shell.compact ? null : (
+      {shell.compact || shell.inspector === "comments" ? null : (
         <Region fallback={() => null}>
           <SpaceList space={page.space} open={page._id} />
         </Region>
@@ -345,6 +346,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }
         {shell.inspector === "history" ? (
           <HistoryPanel
             page={id}
+            sealed={sealed}
             now={now}
             selected={viewing}
             onSelect={setViewing}
@@ -455,7 +457,7 @@ function TopBar(props: {
           {props.title === undefined ? null : (
             <BreadcrumbItem>
               <BreadcrumbPage>
-                <h1 className="text-[13px] font-medium">{props.title}</h1>
+                <h1 className="text-[0.8125rem] font-medium">{props.title}</h1>
               </BreadcrumbPage>
             </BreadcrumbItem>
           )}
@@ -487,7 +489,7 @@ function TopBar(props: {
         </BreadcrumbList>
       </Breadcrumb>
       <div className="flex shrink-0 items-center gap-1">
-        {shell.compact ? <Badge /> : null}
+        {shell.compact ? <Badge compact /> : null}
         {props.children}
       </div>
     </header>
@@ -779,7 +781,7 @@ export function Home(): ReactElement {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-3 pt-2 pb-24">
       {lock.kind === "locked" ? (
-        <AddNotice text="Sealed spaces open once a device that has your notes adds this browser." />
+        <AddNotice text="Sealed spaces open once a device that opens your sealed spaces adds this browser." />
       ) : null}
       <Region>
         <Start />
@@ -841,9 +843,18 @@ function Start(): ReactElement {
               <Line
                 key={page._id}
                 title={
-                  <Region fallback={() => <>Sealed page</>}>
-                    <Named id={page._id} />
-                  </Region>
+                  <>
+                    <span className="mr-1.5 inline-flex w-4 justify-center align-[-2px]">
+                      {page.icon === undefined ? (
+                        <FileText className="size-4 text-muted-foreground" />
+                      ) : (
+                        page.icon
+                      )}
+                    </span>
+                    <Region fallback={() => <>Sealed page</>}>
+                      <Named id={page._id} />
+                    </Region>
+                  </>
                 }
                 sub={
                   space === undefined ? undefined : (

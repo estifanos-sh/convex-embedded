@@ -64,20 +64,23 @@ export function useSync(): Sync {
  * (Up to date, Offline, Linked to 1 device): muted while all is well, and only a stop reads in the
  * destructive colour.
  */
-export function Badge(): ReactElement {
+export function Badge(props: { compact?: boolean }): ReactElement {
   const sync = useSync();
   const said = phrase(sync);
   const quiet = sync.link === "synced" && sync.links === 0;
   const Glyph = glyph(sync);
+  // A narrow header keeps room for the page's name: all being well is said by the glyph alone.
+  const short = props.compact === true && quiet;
   return (
     <Button
       variant={sync.link === "stopped" ? "destructive" : "ghost"}
-      size="sm"
+      size={short ? "icon-sm" : "sm"}
       className={quiet ? "text-muted-foreground" : undefined}
+      aria-label={short ? said : undefined}
       onClick={() => router.go({ kind: "settings" })}
     >
-      <Glyph data-icon="inline-start" />
-      {said}
+      <Glyph data-icon={short ? undefined : "inline-start"} />
+      {short ? null : said}
     </Button>
   );
 }
@@ -103,9 +106,11 @@ export function phrase(sync: Sync): string {
   const phase =
     sync.link === "unsettled"
       ? `Sending ${edits(sync.unsent)}`
-      : sync.waiting && sync.link !== "stopped"
-        ? "Waiting to sign in"
-        : short[sync.link];
+      : sync.link === "offline" && sync.unsent > 0
+        ? `Offline · ${sync.unsent} waiting`
+        : sync.waiting && sync.link !== "stopped"
+          ? "Waiting to sign in"
+          : short[sync.link];
   if (sync.links === 0) return phase;
   const devices = sync.links === 1 ? "1 device" : `${sync.links} devices`;
   return sync.link === "synced" ? `Linked to ${devices}` : `${phase} · linked to ${devices}`;

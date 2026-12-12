@@ -1,3 +1,4 @@
+import { FileText } from "lucide-react";
 import { usePaginatedQuery, type PaginationStatus } from "convex/react";
 import { useDeferredValue, useState, type ReactElement } from "react";
 
@@ -189,7 +190,9 @@ function Group(props: {
             value={`${id}:${result.page._id}`}
             onSelect={() => go(result)}
           >
-            {result.page.icon === undefined ? null : (
+            {result.page.icon === undefined ? (
+              <FileText className="text-muted-foreground" />
+            ) : (
               <span className="w-4 text-center">{result.page.icon}</span>
             )}
             <span className="truncate">{title(result.page) || "Untitled"}</span>

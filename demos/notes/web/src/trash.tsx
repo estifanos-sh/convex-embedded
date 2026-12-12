@@ -1,3 +1,4 @@
+import { FileText } from "lucide-react";
 import { useMutation, usePaginatedQuery } from "convex/react";
 import { useState, type ReactElement } from "react";
 
@@ -123,12 +124,18 @@ function SpaceTrash(props: {
                   className="flex items-center gap-2 rounded-sm text-left hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
                   onClick={() => router.go({ kind: "page", id: page._id })}
                 >
-                  {page.icon === undefined ? null : <span>{page.icon}</span>}
+                  <span className="inline-flex w-4 justify-center">
+                    {page.icon === undefined ? (
+                      <FileText className="size-4 text-muted-foreground" />
+                    ) : (
+                      page.icon
+                    )}
+                  </span>
                   {title(page) || "Untitled"}
                 </button>
               </ItemTitle>
               {page.trashedAt === undefined ? null : (
-                <ItemDescription title={when(page.trashedAt)}>
+                <ItemDescription className="pl-6" title={when(page.trashedAt)}>
                   Moved to Trash {ago(page.trashedAt, props.now)}
                 </ItemDescription>
               )}

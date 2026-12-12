@@ -159,7 +159,7 @@ export function SealedRow(props: { failure: Failure; locked: boolean }): ReactEl
         {forged
           ? "This was changed by someone outside the space, so it isn't shown."
           : props.locked
-            ? "Sealed. Add this browser from a device that has your notes to read it."
+            ? "Sealed. Add this browser from a device that opens your sealed spaces to read it."
             : "Sealed. It opens here once its key arrives."}
       </AlertDescription>
     </Alert>
@@ -201,9 +201,9 @@ function Keyed(props: { children: ReactNode }): ReactNode {
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 const absolute = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-/** `at` as the person reads it beside `now`: "now" under a minute, "2 minutes ago", "yesterday". */
+/** `at` as the person reads it beside `now`: "just now" under a minute, "2 minutes ago", "yesterday". */
 export function ago(at: number, now: number): string {
-  if (now - at < 60_000) return relative.format(0, "second");
+  if (now - at < 60_000) return "just now";
   const seconds = Math.round((at - now) / 1000);
   const steps: [Intl.RelativeTimeFormatUnit, number][] = [
     ["second", 60],
