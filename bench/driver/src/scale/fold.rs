@@ -826,7 +826,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let dir = args
         .first()
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-    match spent(&dir) {
+    match spent(&dir).and_then(|spent| Ok(refused(&dir)? && spent)) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -853,4 +853,82 @@ fn spent(dir: &Path) -> Result<bool, Failed> {
         )
     );
     Ok(broke == 0)
+}
+
+/// The engine steps each refusal took when the log refuses, one answer each, every one of `h`
+/// queued rows of one field, oldest first: each answer deletes its own entry and seeks the first
+/// one left (docs/spec/storage/lsm.yaml, Buried).
+fn refusals(dir: &Path, h: usize) -> Result<Vec<u64>, Failed> {
+    let mut device = Device::open_on(dir, &format!("refused-{h}"), OUTLINES, NOTE)?;
+    let first = device.put(Object::from([(NOTE.to_owned(), logged("a"))]))?;
+    device.merged(&first)?;
+    let base = first
+        .row
+        .as_ref()
+        .map(|row| stamped(row, 1))
+        .ok_or_else(|| invariant("no first row".to_owned()))?;
+    device.feed(vec![(&base, false)])?;
+    let mut sent = Vec::with_capacity(h);
+    for at in 0..h {
+        sent.push(device.put(Object::from([(NOTE.to_owned(), logged(&format!("a{at}")))]))?);
+    }
+    let mut rows = Vec::with_capacity(h);
+    for (stamp, one) in (2..).zip(&sent) {
+        let row = one
+            .row
+            .as_ref()
+            .ok_or_else(|| invariant("a sent row has none".to_owned()))?;
+        rows.push(stamped(row, stamp));
+        device.merged(one)?;
+    }
+    let mut steps = Vec::with_capacity(h);
+    for row in &rows {
+        let before = device.store.maintenance().counters().steps;
+        device.feed(vec![(row, true)])?;
+        steps.push(device.store.maintenance().counters().steps - before);
+    }
+    Ok(steps)
+}
+
+/// docs/spec/storage/lsm.yaml, Buried: the log refusing all of `h` queued rows, one answer each,
+/// costs each refusal what it touches: the steps a refusal takes, all of them over `h` and the p50
+/// refusal's, stay flat when `h` grows tenfold. The first refusal's view builds the field's shadow
+/// once a run, linear in its log, so the most one refusal takes is printed, not judged.
+fn refused(dir: &Path) -> Result<bool, Failed> {
+    const H: usize = 20;
+    let (small, large) = (refusals(dir, H)?, refusals(dir, 10 * H)?);
+    let each = |steps: &[u64]| steps.iter().sum::<u64>() / (steps.len() as u64).max(1);
+    let p50 = |steps: &[u64]| {
+        let mut sorted = steps.to_vec();
+        sorted.sort_unstable();
+        sorted.get(sorted.len() / 2).copied().unwrap_or(0)
+    };
+    let most = |steps: &[u64]| steps.iter().copied().max().unwrap_or(0);
+    println!(
+        "fold: refusing all of h queued rows, engine steps a refusal: h = {H} mean {} p50 {} max {}, h = {} mean {} p50 {} max {}",
+        each(&small),
+        p50(&small),
+        most(&small),
+        10 * H,
+        each(&large),
+        p50(&large),
+        most(&large)
+    );
+    let mean = super::flat(
+        "Buried",
+        "fold: engine steps a refusal of all h queued rows takes, all of them over h",
+        "steps",
+        H as u64,
+        each(&small),
+        each(&large),
+    );
+    let middle = super::flat(
+        "Buried",
+        "fold: engine steps the p50 refusal of all h queued rows takes",
+        "steps",
+        H as u64,
+        p50(&small),
+        p50(&large),
+    );
+    Ok(mean && middle)
 }
