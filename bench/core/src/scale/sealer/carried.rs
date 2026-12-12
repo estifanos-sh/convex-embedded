@@ -1404,7 +1404,7 @@ fn agreed() -> Result<(bool, bool, bool), String> {
 /// docs/spec/fields/sealed.yaml, Frozen: the sender record a device of seed `[3; 32]` signs
 /// under the stream of seed `[4; 32]`, for the root `[5; 32]` and the writer `[6; 16]`, as this
 /// suite first wrote it.
-const SENDER: &str = "\
+pub(super) const SENDER: &str = "\
     02e00875ba6fa2c5c7aa368e624492ab0e0c544a8ef40fdda7e6a7370e9405fb\
     9f8049c36ef479e6563ea23db58b75eced09fb2845b104f3e7a9ed768c7730d9\
     e5ecc174baa7b30f51723f20ed7f1565e2e18e54ec433bf4dda45a7fe1125cae\
@@ -1499,21 +1499,21 @@ fn vectors() -> Result<[bool; 4], String> {
 /// docs/spec/fields/sealed.yaml, Frozen, Envelope: the envelope the first key of the stream of
 /// seed `[13; 32]` seals in a value's place, at generation 7 under the bound of the root
 /// `[14; 32]`, the table `notes` and the field `body`, as this suite first wrote it.
-const VALUE: &str = "\
+pub(super) const VALUE: &str = "\
     020754f0684daf68e242a3c00fcb22850c5067f42bf282e57586a9bc64d4e3c8\
     82933d98b5596741a13819c46c983fe5621ec924717597e78b22f08cfadbf752\
     bf36772e47ea8db05bfa13d67563";
 
 /// docs/spec/fields/sealed.yaml, Frozen, Envelope: the envelope that key seals under that bound
 /// in a row's place: the row `row-of-the-vector`, the writer `[16; 16]` and the counter 300.
-const ROW: &str = "\
+pub(super) const ROW: &str = "\
     0207d86ebb5791b8b161b311a0b3cbbe2bc86bf16ff96049c19b6e4ba568ca18\
     5855e69ad73e";
 
 /// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Entries: the `Add` of the
 /// account `[20; 32]`, its recipient `[21; 32]`, via `[22; 32]`, that the device of seed
 /// `[17; 32]` signs past the entry `[18; 32]`, anchored at length 5 and the tip `[19; 32]`.
-const ENTRY: &str = "\
+pub(super) const ENTRY: &str = "\
     0212121212121212121212121212121212121212121212121212121212121212\
     12d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c97787\
     3701051313131313131313131313131313131313131313131313131313131313\
@@ -1613,7 +1613,7 @@ fn layouts() -> Result<[bool; 6], String> {
 /// `Key` the device of seed `[23; 32]` signs past the entry `[24; 32]` in the keyring `[26; 32]`:
 /// the second key of the stream of seed `[25; 32]`, its recipient's public, the members
 /// `[27; 32]`, and the link to that stream's first key, the generation before it.
-const KEYED: &str = "\
+pub(super) const KEYED: &str = "\
     0218181818181818181818181818181818181818181818181818181818181818\
     1831debe55d37c722768b137131caa6087080b2e0b60b94bd785d14575cfa498\
     bc0003f29744f4625593e3bf5767b50d65e4db02c009d9e37c4bd286f1743f0f\
@@ -1667,7 +1667,7 @@ const KEYED_DIGEST: &str = "1e6d57d4e3bb7031fa44020c9762c3ef155cd095ebb57334c5c6
 /// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Wrapped: the wrap of the first
 /// key of the stream of seed `[29; 32]`, in the keyring `[30; 32]`, to the recipient of the device
 /// of seed `[28; 32]`, as this suite first wrote it.
-const WRAP: &str = "\
+pub(super) const WRAP: &str = "\
     02e0083a2ffdbe5752d10a519fc8a1d0a618eba6a04f51e065759e511839bceb\
     3966af9b91f6d3c1691e67620e6b802ba504acdeb9de60bf008a42c006d35556\
     42f2de357ac351041c6f778130f102715425d6141ce4080ade8c242f5ed839f5\
@@ -1709,7 +1709,7 @@ const WRAP: &str = "\
 /// docs/spec/fields/sealed.yaml, Frozen, File; docs/spec/sync/seal.yaml, Streamed: the header of
 /// the file the first key of the stream of seed `[31; 32]` seals at generation 300 under the bound
 /// of the root `[33; 32]`, the table `files` and the field `blob`.
-const FILE_HEADER: &str = "02ac022166e5d29a327f2557a3dbebec02992f94dd6428";
+pub(super) const FILE_HEADER: &str = "02ac022166e5d29a327f2557a3dbebec02992f94dd6428";
 
 /// docs/spec/sync/seal.yaml, Streamed: the tags of that file's two chunks, 64 KiB of the bytes
 /// `n % 251` and then `hello`, each a tag AES-256-GCM-SIV derives from its whole chunk.

@@ -20,7 +20,7 @@ const LABEL: &str = "Büro-Mac of the vectors";
 
 /// docs/spec/sync/keys.yaml, Rooted: the `Root` of the account of `user|34`, its member the
 /// device of seed `[34; 32]`, with that device's public.
-const ROOT_ACCOUNT: &str = "\
+pub(super) const ROOT_ACCOUNT: &str = "\
     000007757365727c333400a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be\
     97f864127ff9383455a4f00102c0093bf2babd335b79543cc751780b4908be2b\
     54f7ea6877661456e916570baad24334516acec35c0cfb0c8391187f740a7e5d\
@@ -64,13 +64,13 @@ const ROOT_ACCOUNT: &str = "\
 
 /// docs/spec/sync/keys.yaml, Rooted: the `Root` of the audience `teams`, `row-of-the-vector`, its
 /// member the account `[36; 32]`, with no public.
-const ROOT_AUDIENCE: &str = "\
+pub(super) const ROOT_AUDIENCE: &str = "\
     0001057465616d7311726f772d6f662d7468652d766563746f72032424242424\
     24242424242424242424242424242424242424242424242424242400";
 
 /// docs/spec/sync/seal.yaml, Entries: the `Add` of the device of seed `[37; 32]` with its public,
 /// no recipient and no via.
-const ADD_DEVICE: &str = "\
+pub(super) const ADD_DEVICE: &str = "\
     0100bed7d2ab668da3efad613998f06f7abf7875f3a6b7677a9f3ce947d77d77\
     60a600000102c009bf722149825c69727c4342aa7795900b3a65f9f4235cbb40\
     f3013a884822f9f915f858872c2a4b0b6a3396bb9fa03977b74741f5cc0cd4eb\
@@ -113,38 +113,38 @@ const ADD_DEVICE: &str = "\
     c7f20dbb4b74517b";
 
 /// docs/spec/sync/seal.yaml, Entries: the `Remove` of the member `[38; 32]`, a device.
-const REMOVE_DEVICE: &str = "\
+pub(super) const REMOVE_DEVICE: &str = "\
     0200262626262626262626262626262626262626262626262626262626262626\
     2626";
 
 /// That `Remove`, of a link member.
-const REMOVE_LINK: &str = "\
+pub(super) const REMOVE_LINK: &str = "\
     0201262626262626262626262626262626262626262626262626262626262626\
     2626";
 
 /// That `Remove`, of a recovery member.
-const REMOVE_RECOVERY: &str = "\
+pub(super) const REMOVE_RECOVERY: &str = "\
     0202262626262626262626262626262626262626262626262626262626262626\
     2626";
 
 /// That `Remove`, of an account.
-const REMOVE_ACCOUNT: &str = "\
+pub(super) const REMOVE_ACCOUNT: &str = "\
     0203262626262626262626262626262626262626262626262626262626262626\
     2626";
 
 /// That `Remove`, of a sealer (docs/spec/sync/keys.yaml, Sealer).
-const REMOVE_SEALER: &str = "\
+pub(super) const REMOVE_SEALER: &str = "\
     0204262626262626262626262626262626262626262626262626262626262626\
     2626";
 
 /// docs/spec/sync/keys.yaml, Trusted: the `Pin` of the root `[39; 32]`.
-const PIN: &str = "\
+pub(super) const PIN: &str = "\
     0427272727272727272727272727272727272727272727272727272727272727\
     27";
 
 /// docs/spec/sync/keys.yaml, Recovery: the `Reset` keeping the device of seed `[40; 32]`, with its
 /// public.
-const RESET: &str = "\
+pub(super) const RESET: &str = "\
     05e92eb6054fe9bc682a1bcf3b759f65ab38a4cfbd81c4d1f3342e4cc9cded8b\
     0b02c009d6aa486a41ac32c3a326cb5edc6a54ae6417e947cdd2f74df3a91320\
     24b2d2936c67a56e2d3657bf1cce7e729697c94dbf7481a678a1c00359905399\
@@ -187,13 +187,13 @@ const RESET: &str = "\
     4184b25e";
 
 /// docs/spec/sync/seal.yaml, Entries: the `Named` of the row `row-of-the-vector`.
-const NAMED: &str = "0611726f772d6f662d7468652d766563746f72";
+pub(super) const NAMED: &str = "0611726f772d6f662d7468652d766563746f72";
 
 /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/seal.yaml, Generational: the `Linked` of the
 /// code the stream of seed `[41; 32]` draws second, sealed under the generation it draws first, in
 /// the account `[42; 32]`: the link member the code derives, the sealed code, and that member's
 /// public.
-const LINKED: &str = "\
+pub(super) const LINKED: &str = "\
     079f6439f08fbaaf78a710af12867a5fb0b832ac1add3feaa2e9b9af4033bf6a\
     8f243da7c4cd92abba8f65a64d5cddd9ab7ec26acc6bc758088d36379bc4f1a0\
     6dab5a67ed63f5b2fe2474677302c009e4fb3f76e182a4568e8c62a6235123bd\
@@ -242,13 +242,13 @@ const LINKED_CODE: &str = "206ba53ca82e677a7dfc6ea26de65bd3";
 /// docs/spec/sync/keys.yaml, Labeled; docs/spec/sync/seal.yaml, Generational: the `Labeled` the
 /// device of seed `[34; 32]` signs in the account `[44; 32]`, its label sealed under the generation
 /// the stream of seed `[43; 32]` draws first.
-const LABELED: &str = "\
+pub(super) const LABELED: &str = "\
     08cec4d6fa238769b274ca25242a0c0e5faf381c50244bc469a6d6c53c96c215\
     1d05e89ad7dc0a91422dcdd8c7839a25d317d98e2e122221";
 
 /// docs/spec/sync/keys.yaml, Succeeded: the `Succeeds` of the root `[45; 32]` at length 300 and the
 /// tip `[46; 32]`, 2 successions and 200 generations before it.
-const SUCCEEDS: &str = "\
+pub(super) const SUCCEEDS: &str = "\
     092d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d\
     2dac022e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e\
     2e2e2e02c801";
@@ -256,7 +256,7 @@ const SUCCEEDS: &str = "\
 /// docs/spec/sync/keys.yaml, Approved; docs/spec/sync/seal.yaml, Requested: the `Approved` of the
 /// device of seed `[47; 32]` in the account `[48; 32]`: its key, its request's proof and its
 /// public.
-const APPROVED: &str = "\
+pub(super) const APPROVED: &str = "\
     0a6e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a615\
     3b26a9735c1b6eaf7282d328e02eea08fe0d79429c5af17ef71e7de33c880068\
     8d02c0094d850c14d1c77c79a65471c739234d6ba315f6ec6cddb89fc0b4214d\
@@ -301,7 +301,7 @@ const APPROVED: &str = "\
 
 /// docs/spec/sync/keys.yaml, Invited; docs/spec/sync/seal.yaml, Invitations: the `Invite` of the
 /// invite of seed `[49; 16]`: its key and its escrow's recipient.
-const INVITE: &str = "\
+pub(super) const INVITE: &str = "\
     0b60b5b6a37f4249de3385d2f6c1ac837b437a4915cacd46838b7565f2b7420b\
     3f02c00914219608520496a33f96271aa6189589e40a58502efdc67f896802d4\
     c4b01e5b743c85c9e75bbbd7fb53dde3880d302bfd26ab0aa82f67f4b6b96865\
@@ -349,7 +349,7 @@ const TOKEN: &str = "0011a52f3072e49a2c6667d939c7e8cf";
 /// docs/spec/sync/keys.yaml, Invited: the `Invited` of the account `[50; 32]`, its recipient
 /// `[51; 32]`, by the `Invite` `[52; 32]`, that invite's proof, and the inviter's anchor at length
 /// 7 and the tip `[53; 32]`.
-const INVITED: &str = "\
+pub(super) const INVITED: &str = "\
     0c32323232323232323232323232323232323232323232323232323232323232\
     3233333333333333333333333333333333333333333333333333333333333333\
     3334343434343434343434343434343434343434343434343434343434343434\
@@ -359,12 +359,12 @@ const INVITED: &str = "\
     3535";
 
 /// docs/spec/sync/keys.yaml, Anchored: the `Anchor`.
-const ANCHOR: &str = "0d";
+pub(super) const ANCHOR: &str = "0d";
 
 /// docs/spec/sync/keys.yaml, Invited; docs/spec/sync/seal.yaml, Wrapped: the escrow of the invite
 /// of seed `[49; 16]`: the wrap, in the keyring `[55; 32]`, of the first key of the stream of seed
 /// `[54; 32]` to the invite's recipient.
-const ESCROW: &str = "\
+pub(super) const ESCROW: &str = "\
     02e00844202fb4a3d07034312c13b79db7eafde3928110be1e60baff4cd16238\
     cac08b4f0937671c005dc815e23a6943e0516ac578c2c036eca5af5e0a694c0f\
     c82f1c90ca00e1a3928e21c0910bb0518822ae421d2af0207402cbd98fc91ec4\

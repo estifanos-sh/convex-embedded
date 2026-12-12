@@ -1339,6 +1339,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ],
     ["core keys load", core, ["scale", "keysload", pack, join(stores, "keysload")]],
     ["core handled removals", core, ["scale", "handled", pack, join(stores, "handled")]],
+    ["core frozen layouts", core, ["scale", "layouts", join(stores, "layouts.jsonl")]],
     ["core hosted heavy", core, ["scale", "heavy", pack, socket, join(stores, "heavy")]],
     ["core devtools edit", core, ["scale", "devtools", pack, socket, join(stores, "devtools")]],
     ["core rejected rollback", core, ["scale", "rejected", pack, socket, join(stores, "rejected")]],
@@ -1391,6 +1392,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["walker cuts", "node", ["--no-warnings", walker, "cuts"]],
     ["walker sown", "node", ["--no-warnings", walker, "sown"]],
     ["walker keyrings", "node", ["--no-warnings", walker, "keyrings"]],
+    ["walker layouts", "node", ["--no-warnings", walker, "layouts", join(stores, "layouts.jsonl")]],
   ] as const;
   const runs: readonly (readonly [string, string, readonly string[]])[] = costs
     ? [

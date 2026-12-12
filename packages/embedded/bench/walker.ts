@@ -89,6 +89,9 @@
  *   call, over the component's `append` (`walker/keyrings.ts`); `keyrings rooms` its invite
  *   seeds alone; `keyrings paged [sizes]` counts
  *   the index ranges each call of a paged audience spends at 1,000 and 10,000 members.
+ * - `layouts <path>` reads the frozen sealed vectors `bench-core scale layouts <path>` wrote
+ *   through the TypeScript port of their layout, each as the Rust port read it
+ *   (`walker/layouts.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FoldReplay } from "./walker/fold";
@@ -138,6 +141,7 @@ import { NamedSpell } from "./walker/named";
 import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
 import { KeyringAppends } from "./walker/keyrings";
+import { Layouts } from "./walker/layouts";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "scale") {
@@ -324,6 +328,8 @@ if (command === "scale") {
   const { lines, held } = await SownParts.run(Number(rest[0] ?? 200));
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!held) process.exitCode = 1;
+} else if (command === "layouts") {
+  if (!new Layouts(rest[0] ?? "").check()) process.exitCode = 1;
 } else if (command === "cuts") {
   const { lines, flat } = CutCost.lines(Number(rest[0] ?? 800));
   for (const line of lines) process.stdout.write(`${line}\n`);
