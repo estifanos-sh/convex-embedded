@@ -2,7 +2,7 @@
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench/core/src/scale/heavy.rs`). Its functions are the bench
  * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
- * `papers`, `parts`, `settled`, `spreads`, `structured`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
+ * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
  * `embedded:pull` and `_embedded/keyrings`), the `straddle` stage's component calls (`straddle.ts`) and the
  * `paired` stage's deployment write (`paired.ts`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -95,6 +95,7 @@ import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
 import * as structured from "../linear/convex/structured";
+import * as titles from "../linear/convex/titles";
 import * as vaults from "../linear/convex/vaults";
 import * as watch from "../linear/convex/watch";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
@@ -109,6 +110,7 @@ import * as partsTransport from "../linear/convex/_embedded/transport/parts";
 import * as readsTransport from "../linear/convex/_embedded/transport/reads";
 import * as spreadsTransport from "../linear/convex/_embedded/transport/spreads";
 import * as structuredTransport from "../linear/convex/_embedded/transport/structured";
+import * as titlesTransport from "../linear/convex/_embedded/transport/titles";
 import * as vaultsTransport from "../linear/convex/_embedded/transport/vaults";
 import * as watchTransport from "../linear/convex/_embedded/transport/watch";
 import * as keyrings from "../linear/convex/_embedded/keyrings";
@@ -208,6 +210,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["settled", parented, settledTransport],
       ["spreads", spreads, spreadsTransport],
       ["structured", structured, structuredTransport],
+      ["titles", titles, titlesTransport],
       ["vaults", vaults, vaultsTransport],
       ["watch", watch, watchTransport],
     ],

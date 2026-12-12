@@ -109,6 +109,71 @@ export const fill = replicated.mutation({
   },
 });
 
+/**
+ * `runs` runs under `run`, each one row holding a tree of three items and, in a run of its own, a
+ * control row whose `derived` reads `m` (`bench/core/src/scale/withheld.rs`).
+ */
+export const stand = replicated.mutation({
+  args: { run: v.string(), from: v.number(), runs: v.number() },
+  handler: async (ctx, { run, from, runs }) => {
+    const empty = {
+      text: "",
+      rich: { text: "", marks: [] },
+      count: 0,
+      set: [],
+      order: [],
+      map: {},
+    };
+    for (let at = from; at < from + runs; at += 1) {
+      await ctx.db.insert("kinds", {
+        ...empty,
+        run: `${run}:${at}:ctl`,
+        derived: "m",
+        nested: {},
+        page: {},
+      });
+      await ctx.db.insert("kinds", {
+        ...empty,
+        run: `${run}:${at}`,
+        nested: { tree: [{ v: 0 }, { v: 1 }, { v: 2 }] },
+        page: {},
+      });
+    }
+    return [];
+  },
+});
+
+/** The run's row whole, beside the `derived` alone of its control row, which it returns none of. */
+export const labeled = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const control = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`))
+      .first();
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    return { row, label: control?.derived ?? null };
+  },
+});
+
+/** One more item at the end of the tree of the run's row, as a handler appends a page to its space's tree. */
+export const branch = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no kinds row for ${run}`);
+    const tree = row.nested.tree ?? [];
+    await ctx.db.patch(row._id, { nested: { ...row.nested, tree: [...tree, { v: tree.length }] } });
+    return null;
+  },
+});
+
 /** Two notes and an empty row of every kind: `staff`'s base (`owners` check). */
 export const own = replicated.mutation({
   args: { run: v.string() },

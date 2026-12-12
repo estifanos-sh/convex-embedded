@@ -26,7 +26,10 @@ Deterministic:
   rule: >-
     Online an answer is the deployment's copy, loading until it lands; offline the store is the
     device's whole truth; a page appears whole, a list is the in-order prefix of loaded pages, and
-    nothing renders a stand-in that later swaps.
+    nothing renders a stand-in that later swaps. The store's truth offline is what a run over it
+    answers and, for a query whose run the store cannot answer because it holds none of a row the
+    query read and did not return, the deployment's last answer, which the store holds and the
+    watch keeps (queries/watches.yaml, Holds, Unreturned).
   from: []
 
 NoLoss:

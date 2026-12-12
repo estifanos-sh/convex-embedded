@@ -99,6 +99,7 @@ interface Upgrade {
   refused: number;
   released: boolean;
   pending: boolean;
+  moved: number;
   named: Outcome;
   point: Outcome;
 }
@@ -124,7 +125,8 @@ interface Forward {
  * nor its page's cursors ({@link Stand}), hold that row's `n` or `_id`. Stages `redactions`,
  * `window`, `written` and `wire`: {@link Withheld}, {@link Unreturned}. Stage `upgrade`
  * ({@link Upgraded}, {@link Named}): a projecting watch reruns offline while another query returns
- * its rows whole, and is pending once that query left. Stage `forward` ({@link Refused}): a
+ * its rows whole, and keeps the deployment's answer through a local insert once that query left,
+ * neither refused nor answering again. Stage `forward` ({@link Refused}): a
  * mutation naming a withheld row refuses pending offline, and online the deployment runs it, its
  * answers carrying nothing of the row. Writes `PREFIX.backend.SCALE.disclose.json`.
  */
@@ -257,8 +259,8 @@ export class DiscloseCheck {
       failures.push(`window: the page shows ${windowed.shown ?? "loading"} titles, not 9`);
     if (windowed.answers > 0)
       failures.push(`window: ${windowed.answers} answers offline after the local insert`);
-    if (!windowed.pending)
-      failures.push("window: the watch was not refused EMBEDDED_UNHELD after the insert");
+    if (windowed.pending)
+      failures.push("window: the watch was refused EMBEDDED_UNHELD after the insert");
     if (written.secret > 0)
       failures.push(`written: the frames carried ${written.secret} bytes of the body`);
     if (written.reverted > 0)
@@ -271,8 +273,12 @@ export class DiscloseCheck {
     if (upgraded.refused > 0)
       failures.push(`upgrade: the projecting watch was refused ${upgraded.refused} times`);
     if (!upgraded.released) failures.push("upgrade: the row stayed once its query left");
-    if (!upgraded.pending)
-      failures.push("upgrade: the projecting watch was not pending once the row left");
+    if (upgraded.pending)
+      failures.push("upgrade: the projecting watch was refused once the row left");
+    if (upgraded.moved > 0)
+      failures.push(
+        `upgrade: the projecting watch answered ${upgraded.moved} times offline once the row left`,
+      );
     if (upgraded.named !== "pending")
       failures.push(`upgrade: a mutation naming the released row ended ${upgraded.named}`);
     if (upgraded.point !== "pending")
@@ -450,12 +456,8 @@ export class DiscloseCheck {
     const seen: Window = { shown: page?.length, answers: 0, pending: false, held };
     let inserted = false;
     let stood = (): void => undefined;
-    let refused = (): void => undefined;
     const standing = new Promise<true>((resolve) => {
       stood = () => resolve(true);
-    });
-    const pending = new Promise<true>((resolve) => {
-      refused = () => resolve(true);
     });
     const stop = bob.watch<Titles>(
       open,
@@ -466,13 +468,13 @@ export class DiscloseCheck {
       },
       (error) => {
         if (inserted && error instanceof EmbeddedError && error.code === "EMBEDDED_UNHELD")
-          refused();
+          seen.pending = true;
       },
     );
     await bounded("the window offline", standing);
     inserted = true;
     await bounded("bob's insert", bob.mutation(seed, { run: of, n: -1, title: "local" }));
-    seen.pending = (await bounded("the window's refusal", pending)) === true;
+    await bounded("the window after the insert", bob.idle());
     stop();
     await bob.destroy();
     return seen;
@@ -558,6 +560,7 @@ export class DiscloseCheck {
       refused: 0,
       released: false,
       pending: false,
+      moved: 0,
       named: "unrun",
       point: "unrun",
     };
@@ -565,10 +568,6 @@ export class DiscloseCheck {
     await bob.open(true);
     const args = { run: of, count: 10 };
     let offline = false;
-    let refused = (): void => undefined;
-    const pending = new Promise<true>((resolve) => {
-      refused = () => resolve(true);
-    });
     let reran = (): void => undefined;
     const rerun = new Promise<true>((resolve) => {
       reran = () => resolve(true);
@@ -578,13 +577,14 @@ export class DiscloseCheck {
       ids,
       { run: of },
       (answer) => {
+        if (leaving) seen.moved += 1;
         if (!offline || !answer.some(({ title }) => title.startsWith("bob's "))) return;
         seen.reran += 1;
         reran();
       },
       (error) => {
         if (!(error instanceof EmbeddedError) || error.code !== "EMBEDDED_UNHELD") return;
-        if (leaving) refused();
+        if (leaving) seen.pending = true;
         else if (offline) seen.refused += 1;
       },
     );
@@ -613,7 +613,7 @@ export class DiscloseCheck {
     await bob.online(false);
     leaving = true;
     await bounded("bob's insert", bob.mutation(seed, { run: of, n: -1, title: "local" }));
-    seen.pending = (await bounded("the projecting refusal", pending)) === true;
+    await bounded("the projecting watch after the insert", bob.idle());
     seen.named = await DiscloseCheck.outcome(
       bob.mutation(move, { id: row, run: `${of}:moved` }),
       "committed",

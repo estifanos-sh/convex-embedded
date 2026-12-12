@@ -8,10 +8,12 @@ import * as $app from "../../kinds.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "kinds").register([
+  "branch",
   "edit",
   "fill",
   "get",
   "grow",
+  "labeled",
   "listed",
   "notes",
   "own",
@@ -19,10 +21,26 @@ const $transports = new Transports($app, "kinds").register([
   "slots",
   "spoil",
   "staff",
+  "stand",
   "write",
 ]);
 
-export const { edit, fill, get, grow, listed, notes, own, seed, slots, spoil, staff, write } =
-  $transports;
+export const {
+  branch,
+  edit,
+  fill,
+  get,
+  grow,
+  labeled,
+  listed,
+  notes,
+  own,
+  seed,
+  slots,
+  spoil,
+  staff,
+  stand,
+  write,
+} = $transports;
 
 export const embeddedRun = Runs.of($app, "kinds");

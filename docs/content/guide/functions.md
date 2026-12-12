@@ -207,15 +207,15 @@ export const outline = replicated.query({
 
 Offline:
 
-| What the device holds                                         | A query over the row               | A mutation naming the row           |
-| ------------------------------------------------------------- | ---------------------------------- | ----------------------------------- |
-| The row, returned whole by a query held now                   | runs and shows the device's writes | runs, and replays on the deployment |
-| Only a projection, no write of this device moved what it read | answers its last result            | refused `EMBEDDED_UNHELD`           |
-| Only a projection, a write of this device moved what it read  | refused `EMBEDDED_UNHELD`          | refused `EMBEDDED_UNHELD`           |
+| What the device holds                       | A query over the row                                        | A mutation naming the row           |
+| ------------------------------------------- | ----------------------------------------------------------- | ----------------------------------- |
+| The row, returned whole by a query held now | runs and shows the device's writes                          | runs, and replays on the deployment |
+| Only a projection                           | answers the deployment's last result until it answers again | refused `EMBEDDED_UNHELD`           |
 
 `outline` above needs no list of its own: while `list` or any other held query returns the document,
 it runs offline over the stored row. Drop the last such query and the row leaves the store, and
-`outline` goes pending again after a local write. Online nothing is refused: a watch answers the
+`outline` keeps the deployment's last answer through a local write, showing the write once the
+deployment answers, while a query returning its rows whole shows it at once. Online nothing is refused: a watch answers the
 deployment's copy, and the deployment runs a mutation naming a row the device does not hold. A
 device-only query naming such a row has no copy to answer: it loads until a held query returns the
 row.

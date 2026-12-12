@@ -142,6 +142,9 @@ Holds:
     field the store cannot read yet, Fields; fields/disclosure.yaml, Manifest), and answers once
     that lands, never `undefined` between, as Convex's client keeps a query's result, value or
     error, until the transition that moves it lands whole; one that has answered nothing yet loads.
+    A watch of a result with a withheld member the store lacks keeps its answer offline too, since
+    only the deployment's answer moves it (Unreturned): its run offline answers the copy it last
+    showed, so it is handed nothing.
     Every write it owes an answer for resolves only once it answers at or after the write
     (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
     queries show it in; the session ends that wait by the answer, a refusal, or a move off
@@ -176,18 +179,31 @@ Unreturned:
   rule: >-
     A held result with a withheld member (sync/pages.yaml, Unreturned) that the store does not hold
     (Upgraded) is that query's answer alone: the device's own run sees none of those rows, so such
-    a watch is never covered and no run of it answers. Online it answers the deployment's copy.
-    Offline the result stands until a write of this device moves what it read, a row a run of it
-    reads or a row its page holds withheld that no run reads, and is then refused
-    `EMBEDDED_UNHELD` until the deployment's copy at or after the write lands; online it
-    holds its last answer meanwhile (Holds). A query that projects its rows thus goes pending
-    offline where one returning them whole runs again: the cost of holding only what queries
-    return.
+    a watch is never covered and no run of it answers, a run over the device's own write
+    included: it changes only by the deployment's answer, online and offline alike. A write of
+    this device that moves what it read, a row a run of it reads or a row its page holds withheld
+    that no run reads, leaves its watch the answer it last showed until the deployment's copy at
+    or after the write lands (Holds); offline the write resolves at its commit and waits on no
+    watch. A watch opened meanwhile answers, online, once that copy lands, and offline the copy
+    the store holds, read back as the deployment sent it: every row as its page last carried it,
+    each collaborative field of it included, a row a write of this device stands on read from the
+    row kept under that write (sync/pages.yaml, Rejected), and a row the device deleted still in
+    its place. A copy that cannot be read back so is refused `EMBEDDED_UNHELD` offline. So after
+    a write of the device a query whose rows the store holds whole shows the write while one with
+    a withheld member still shows the deployment's last answer, two queries of one screen reading
+    different moments until the deployment answers. That is what OwnWrites already states
+    online, where such a list holds its last answer until the copy at or after the write lands
+    while every other query reads the write back at once: this rule extends it offline and adds
+    no other semantics. Every value shown is one a run of the handler on the deployment returned,
+    and only another such value replaces it. A query that projects its rows thus shows the
+    device's own write when the deployment answers, where one returning them whole shows it at
+    once: the cost of holding only what queries return.
   from:
     [
       Holds,
       Upgraded,
       sync/pages.Unreturned,
+      sync/pages.Rejected,
       principles.Authorization,
       principles.Deterministic,
       principles.Typed,
@@ -233,7 +249,9 @@ Named:
     mapping is known or was kept past a release, refuses `EMBEDDED_UNHELD` offline and
     answers the deployment's copy online (Throws), a query of the device alone, with no copy to
     show, loading until a held query returns the row: `null` would say the row is gone, and a
-    retained result of another query is no answer for this one. A row this device's own pending
+    retained result of another query is no answer for this one. A query whose own held result
+    withholds the row answers that copy offline, as any result with a withheld member does
+    (Unreturned). A row this device's own pending
     write deleted reads absent. An indexed read over withheld rows names none of them: it runs on what the store
     holds, as it does over rows no page ever listed.
   from: [Unreturned, Throws, principles.Deterministic, principles.Typed]
@@ -242,10 +260,12 @@ Named:
 OwnWrites:
   rule: >-
     A device's own write reads back at once, online and offline, before the deployment's copy lands,
-    as a Convex optimistic update does, but online in a page whose end has not pinned, which loads
-    until the deployment's copy of it lands (queries/pagination.yaml, Unpinned), or whose list holds
-    a withheld member (Unreturned), which holds its last answer until the copy at or after the write
-    lands, its watch keeping its last answer meanwhile (Holds), or whose formed subscription the store
+    as a Convex optimistic update does, but, online and offline, in a result that holds a withheld
+    member (Unreturned), which holds its last answer until the copy at or after the write lands,
+    its watch keeping its last answer meanwhile (Holds), so such a query and one whose rows the
+    store holds whole show different moments until then; and, online, in a page whose end has not
+    pinned, which loads until the deployment's copy of it lands (queries/pagination.yaml,
+    Unpinned), or whose formed subscription the store
     holds no copy of, which loads until that copy lands (Call): its run reads only the rows other
     pages hold and the device's own, as a Convex optimistic update finds no result of a query not
     yet loaded to stand over; once the write settles the deployment's copy holds it, and a

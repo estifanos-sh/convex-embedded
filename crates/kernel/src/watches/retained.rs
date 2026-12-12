@@ -433,10 +433,15 @@ impl Edits {
     }
 }
 
+/// docs/spec/runtime/dispatch.yaml, Localized
+type Rows<'r> = BTreeMap<(&'r str, &'r [String], String), Object>;
+
 pub(super) struct Retained<'a> {
     entry: &'a ResultEntry,
     store: &'a EmbeddedStore,
     reading: &'a Readback,
+    /// docs/spec/queries/watches.yaml, Unreturned
+    sent: bool,
     /// docs/spec/runtime/dispatch.yaml, Readback
     locals: BTreeMap<(String, String), Option<Local>>,
     /// docs/spec/storage/ids.md, Unnamed
@@ -449,11 +454,13 @@ impl<'a> Retained<'a> {
         entry: &'a ResultEntry,
         store: &'a EmbeddedStore,
         reading: &'a Readback,
+        sent: bool,
     ) -> Self {
         Self {
             entry,
             store,
             reading,
+            sent,
             locals: BTreeMap::new(),
             unnamed: Vec::new(),
             copied: Copied::default(),
@@ -503,34 +510,10 @@ impl<'a> Retained<'a> {
             *count += 1;
             locals.push(local);
         }
-        let mut documents: BTreeMap<(&str, &[String], String), Object> = BTreeMap::new();
-        for ((table, keys), ids) in &by_read {
-            let def = self.store.table(table)?;
-            for id in ids {
-                self.copied.row(
-                    table,
-                    id,
-                    def.merge_fields
-                        .iter()
-                        .map(|field| field.field.as_str())
-                        .filter(|field| keys.is_empty() || keys.iter().any(|key| key == field)),
-                );
-            }
-            let read = self.store.doc().returned(table, ids, keys)?;
-            self.unnamed.extend(read.unnamed.into_iter().map(Arc::from));
-            let page = read.page;
-            let names = self.store.doc().names(page.shape)?;
-            for document in rows::documents(&names, &page).map_err(|refusal| {
-                StorageError::Invariant(format!("a page of {table}: {refusal}"))
-            })? {
-                if let Some(id) = document.get("_id").and_then(Value::as_str) {
-                    documents.insert((table, keys, id.to_owned()), document);
-                }
-            }
-        }
+        let mut documents = self.documents(&by_read)?;
         let mut spliced = Spliced::new(&entry.skeleton);
         for (row, local) in entry.rows.iter().zip(locals) {
-            if local.deleted {
+            if local.deleted && !self.sent {
                 if let Some((parent, place)) = element(&entry.skeleton, &row.path) {
                     spliced.gone.entry(parent).or_default().insert(place);
                     continue;
@@ -556,9 +539,12 @@ impl<'a> Retained<'a> {
             } else {
                 documents.get(&at).cloned()
             };
+            let deleted = local.deleted;
             let local = at.2;
             let document = match found {
                 Some(document) => Value::Object(document),
+                // docs/spec/queries/watches.yaml, Unreturned
+                None if deleted => return Ok(None),
                 None => self
                     .store
                     .remote()
@@ -582,6 +568,46 @@ impl<'a> Retained<'a> {
         let mut pointer = String::new();
         self.localize(&mut spliced, &entry.skeleton, (&walks, None), &mut pointer)?;
         Ok(Some(spliced))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Localized; docs/spec/queries/watches.yaml, Unreturned
+    fn documents<'r>(
+        &mut self,
+        by_read: &BTreeMap<(&'r str, &'r [String]), Vec<String>>,
+    ) -> Result<Rows<'r>, StorageError> {
+        let mut documents = BTreeMap::new();
+        for (&(table, keys), ids) in by_read {
+            let def = self.store.table(table)?;
+            for id in ids {
+                self.copied.row(
+                    table,
+                    id,
+                    def.merge_fields
+                        .iter()
+                        .map(|field| field.field.as_str())
+                        .filter(|field| keys.is_empty() || keys.iter().any(|key| key == field)),
+                );
+            }
+            let read = self.store.doc().returned(table, ids, keys)?;
+            self.unnamed.extend(read.unnamed.into_iter().map(Arc::from));
+            let page = read.page;
+            let names = self.store.doc().names(page.shape)?;
+            for document in rows::documents(&names, &page).map_err(|refusal| {
+                StorageError::Invariant(format!("a page of {table}: {refusal}"))
+            })? {
+                if let Some(id) = document.get("_id").and_then(Value::as_str) {
+                    documents.insert((table, keys, id.to_owned()), document);
+                }
+            }
+            if self.sent {
+                for (id, row) in self.store.remote().doc().answered(table, ids)? {
+                    if let Value::Object(row) = row {
+                        documents.insert((table, keys, id), row);
+                    }
+                }
+            }
+        }
+        Ok(documents)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Localized

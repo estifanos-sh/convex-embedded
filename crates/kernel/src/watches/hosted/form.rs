@@ -322,13 +322,8 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
-        if reads.unreturned && !self.online() {
-            let name = self
-                .watched
-                .get(&watch)
-                .map(|entry| entry.request.name.clone());
-            return Err(StorageError::Unheld(name.unwrap_or_default()));
-        }
+        let mut withheld = false;
+        let mut local = false;
         if scoped {
             let key = self.scoping(watch, lens);
             let (own, archived) = if reads.waiting {
@@ -336,11 +331,21 @@ impl Watches {
             } else {
                 self.own(watch, reads, (key.as_deref(), lens))?
             };
-            let mut withheld = false;
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
                 withheld = self.unreturned(watch, (key, lens), own)?;
             }
-            if (own || archived && !withheld) && !reads.unpinned() {
+            local = (own || archived) && !withheld && !reads.unpinned();
+        }
+        // docs/spec/queries/watches.yaml, Named
+        if reads.unreturned && !withheld && !self.online() {
+            let name = self
+                .watched
+                .get(&watch)
+                .map(|entry| entry.request.name.clone());
+            return Err(StorageError::Unheld(name.unwrap_or_default()));
+        }
+        if scoped {
+            if local {
                 return Ok(Ok(Served {
                     cache: None,
                     complete: true,

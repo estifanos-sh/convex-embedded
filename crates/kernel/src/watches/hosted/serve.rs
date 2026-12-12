@@ -48,6 +48,9 @@ impl Watches {
             return Ok(false);
         }
         view.cover = Cover::Uncovered;
+        if !online {
+            return Ok(true);
+        }
         let reading = match &mut kept.reading {
             Some(reading) => reading,
             None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
@@ -164,7 +167,7 @@ impl Watches {
         };
         let (own, _) = self.own(watch, reads, (Some(&key), lens))?;
         let withheld = self.unreturned(watch, (&key, lens), own)?;
-        if own && !reads.unpinned() {
+        if own && !withheld && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
         if let Some(refused) = self.refusal(watch) {
@@ -188,10 +191,16 @@ impl Watches {
             return Ok(Ok(Landed::Run(false)));
         };
         let copy = self.copy(watch, reads, &mut kept, None, lens);
-        if let Some(entry) = self.watched.get_mut(&watch) {
-            entry.view.retained = Some(kept);
+        let unread = withheld && !self.online();
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(Ok(Landed::Run(false)));
+        };
+        entry.view.retained = Some(kept);
+        match copy? {
+            Some(copy) => Ok(Ok(Landed::Copy(copy))),
+            None if unread => Err(StorageError::Unheld(entry.request.name.clone())),
+            None => Ok(Ok(Landed::Run(false))),
         }
-        Ok(Ok(copy?.map_or(Landed::Run(false), Landed::Copy)))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped; docs/spec/queries/watches.yaml, Call

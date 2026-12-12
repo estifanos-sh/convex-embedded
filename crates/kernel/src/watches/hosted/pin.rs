@@ -35,7 +35,7 @@ impl Watches {
         };
         let result = &kept.entry;
         let past = past(result);
-        let mut retained = Retained::new(result, &store, reading);
+        let mut retained = Retained::new(result, &store, reading, kept.withheld);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(None);
         };

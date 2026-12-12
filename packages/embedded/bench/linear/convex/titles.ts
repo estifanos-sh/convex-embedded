@@ -127,6 +127,106 @@ export const open = replicated.query({
   },
 });
 
+/**
+ * `runs` runs under `run`, each three titles carrying the body `n` and, in a run of its own, a
+ * control row carrying `m`, and one more control carrying `shut`: each run's first title and its
+ * control, by id (`bench/core/src/scale/withheld.rs`).
+ */
+export const stand = replicated.mutation({
+  args: { run: v.string(), from: v.number(), runs: v.number() },
+  handler: async (ctx, { run, from, runs }) => {
+    if (from === 0)
+      await ctx.db.insert("titles", { run: `${run}:shut:ctl`, n: 0, title: "ctl", body: "shut" });
+    const stood = [];
+    for (let at = from; at < from + runs; at += 1) {
+      const control = await ctx.db.insert("titles", {
+        run: `${run}:${at}:ctl`,
+        n: 0,
+        title: "ctl",
+        body: "m",
+      });
+      const rows = [];
+      for (let n = 0; n < 3; n += 1)
+        rows.push(
+          await ctx.db.insert("titles", { run: `${run}:${at}`, n, title: `t${n}`, body: "n" }),
+        );
+      stood.push({ row: rows[0], control });
+    }
+    return stood;
+  },
+});
+
+/** The first title of `run` whole, beside the body alone of the run's control row, which it returns none of. */
+export const labeled = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const control = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`))
+      .first();
+    const row = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    return { row, label: control?.body ?? null };
+  },
+});
+
+/** The titles of `run` whose body is no less than its control row's: a list a row it never returns decides. */
+export const above = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const control = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`))
+      .first();
+    const rows = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return rows.filter(({ body }) => (body ?? "") >= (control?.body ?? ""));
+  },
+});
+
+/** The titles of `run` beside their count and the body of the control row: a value derived from the rows returned. */
+export const counted = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const control = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`))
+      .first();
+    const rows = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return { count: rows.length, rows, label: control?.body ?? null };
+  },
+});
+
+/** Title `id` whole while the control row of the run it is in carries `m`, as a check of a row's resource admits it. */
+export const admitted = replicated.query({
+  args: { id: v.id("titles") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    const control = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", `${row.run}:ctl`))
+      .first();
+    return control?.body === "m" ? row : null;
+  },
+});
+
+/** Title `id` whole, beside the body alone of the row `control` names by its id. */
+export const named = replicated.query({
+  args: { id: v.id("titles"), control: v.id("titles") },
+  handler: async (ctx, { id, control }) => {
+    const named = await ctx.db.get(control);
+    return { row: await ctx.db.get(id), label: named?.body ?? null };
+  },
+});
+
 /** `move`, its handler catching what the patch throws: the write stands only if the patch did. */
 export const caught = replicated.mutation({
   args: { id: v.id("titles"), run: v.string() },

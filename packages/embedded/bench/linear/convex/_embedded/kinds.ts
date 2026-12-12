@@ -22,10 +22,12 @@ export const { replicated, revisions } = new Module<typeof schema>({
   contexts,
   manifest: {
     kinds: {
+      branch: "mutation",
       edit: "mutation",
       fill: "mutation",
       get: "query",
       grow: "mutation",
+      labeled: "query",
       listed: "query",
       notes: "query",
       own: "mutation",
@@ -33,6 +35,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       slots: "query",
       spoil: "internal mutation",
       staff: "mutation",
+      stand: "mutation",
       write: "internal mutation",
     },
   },

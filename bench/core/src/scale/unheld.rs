@@ -1,8 +1,10 @@
 //! `unheld <pack> [dir]` (docs/spec/queries/watches.yaml, Unreturned): `n` and `10n` hosted
 //! watches, each of a row the deployment's page returns whole, then one offline write of each
-//! row: the watches that refuse or do not render the write (Principle 1). `watch:labeled` reads the
-//! control row it withholds, as a query projecting its caller's name does; `watch:signed` reads the
-//! caller through `getAuthUserId` (docs/spec/sync/auth/partitions.yaml, Principal).
+//! row: the watches refused, or showing anything but what their rule states. `watch:labeled` reads
+//! the control row it withholds, as a query projecting its caller's name does, so it keeps the
+//! deployment's answer until the deployment answers again; `watch:signed` reads the caller through
+//! `getAuthUserId` (docs/spec/sync/auth/partitions.yaml, Principal), withholds nothing and shows
+//! the write at once.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -321,9 +323,18 @@ fn unheld(pack: &str, dir: &Path, read: Read, n: usize) -> Result<(u64, Option<S
                 .as_ref()
                 .and_then(|value| value.get("row")?.get("body")?.as_str());
             let user = shown.as_ref().and_then(|value| value.get("user")?.as_str());
-            let wrote = body == Some("mine");
-            let caller = read == Read::Labeled || user == Some(USER);
-            (!(wrote && caller)).then(|| format!("shown {body:?} for {user:?}"))
+            // docs/spec/queries/watches.yaml, Unreturned, Upgraded
+            let stands = match read {
+                Read::Labeled => {
+                    body == Some("old")
+                        && shown
+                            .as_ref()
+                            .and_then(|value| value.get("label")?.as_str())
+                            == Some("ctl")
+                }
+                Read::Signed => body == Some("mine") && user == Some(USER),
+            };
+            (!stands).then(|| format!("shown {body:?} for {user:?}"))
         })
         .collect();
     Ok((
@@ -346,7 +357,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     for (read, unit) in [
         (
             Read::Labeled,
-            "watches not answering an offline write of the row they return, their query projecting another row",
+            "watches refused or moved by an offline write of the row they return, their query projecting another row",
         ),
         (
             Read::Signed,

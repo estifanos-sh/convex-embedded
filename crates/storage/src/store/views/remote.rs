@@ -1,5 +1,6 @@
 use super::{scoped, subviews};
 use crate::store::codec::push_seq;
+use crate::store::origin::Projection;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
     AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
@@ -814,6 +815,30 @@ impl RemoteDoc<'_> {
                     && !keys.membership_row_held(&identity, table, &convex_id, None)?)
             })?;
             Ok(held && !txn.row_has_pending_edit(table, local_document_id)?)
+        })
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub fn answered(
+        &self,
+        table: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, value::Value)>, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            let mut answered = Vec::new();
+            for id in ids {
+                if let Some(Projection {
+                    head: Some(_),
+                    row: Some(mut row),
+                    ..
+                }) = txn.origin_projection(table, id)?
+                {
+                    txn.refs_named(&mut row)?;
+                    answered.push((id.clone(), row));
+                }
+            }
+            Ok(answered)
         })
     }
 
