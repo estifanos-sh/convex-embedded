@@ -1460,10 +1460,6 @@ impl History {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one harness step, checked as it builds"
-    )]
     /// The log's folded rows, by writer and counter: their frontiers.
     fn logged(&self) -> BTreeMap<Writer, BTreeMap<u64, &Frontier>> {
         let mut rows: BTreeMap<Writer, BTreeMap<u64, &Frontier>> = BTreeMap::new();
@@ -1496,6 +1492,10 @@ impl History {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one harness step, checked as it builds"
+    )]
     fn seed(&mut self) {
         let mut latest: BTreeMap<Writer, (u64, Frontier)> = BTreeMap::new();
         for entry in self
