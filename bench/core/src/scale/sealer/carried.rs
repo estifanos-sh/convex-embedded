@@ -19,7 +19,7 @@
 use std::path::Path;
 
 use kernel::Sealing;
-use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public, Sender};
+use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public, Sender, Wrap};
 use seal::{Entropy, Invitation, Log, SealError};
 use storage::{KeyringEntry, KeyringStop, KeyringsHeld};
 use value::{Digest, Hex, Object, Value};
@@ -1609,6 +1609,234 @@ fn layouts() -> Result<[bool; 6], String> {
     Ok([wrote[0], read[0], wrote[1], read[1], signed, checked])
 }
 
+/// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Entries, Generational: the
+/// `Key` the device of seed `[23; 32]` signs past the entry `[24; 32]` in the keyring `[26; 32]`:
+/// the second key of the stream of seed `[25; 32]`, its recipient's public, the members
+/// `[27; 32]`, and the link to that stream's first key, the generation before it.
+const KEYED: &str = "\
+    0218181818181818181818181818181818181818181818181818181818181818\
+    1831debe55d37c722768b137131caa6087080b2e0b60b94bd785d14575cfa498\
+    bc0003f29744f4625593e3bf5767b50d65e4db02c009d9e37c4bd286f1743f0f\
+    4342c743c3bdb4717b8c11ec465070805d7db4c9e19a383b8b316c12b99088b9\
+    ba0918e6c644937989682448f7e01a66b3298d096fdb0c9c2e97c9f8566d81a1\
+    4ce9365ce0e96a4302501057c1a897489a921f32b0a8f254283723161d180af3\
+    584cefc028ef4905c8b0887af28c26ab5e5b38308a03645439a3d4a50aa3c9cd\
+    52844ac8870335c48867b9089ef8aaea8ba3150aabee7b42cf5a24a2372ff267\
+    4cd21b9289ec4c16899f9a6c9765939144c2259c64028eb034029a246cd9a464\
+    02a571f69c62dc489fdcadcde87767667f04e4118b5c7c49c37d74e5489ffbb1\
+    f4d090a860bbd92cae4bf99d3692117bf5637c50a1002350aa4038257219f97a\
+    a549358fba3218606a5a8ce3718a17bffdf33a81595266c89735c70535c5853e\
+    dc8fecba59e58b3a23cb3955708f5fb2962d37cb41f65deae4cd812769d4665a\
+    617b5766506f52c01579436d348cad9c187b5812459891aa67f08f1a2c614d45\
+    b16c0182c10121c4342291173d90935ed4984fb4005cef605ffb422c0ca52a4c\
+    068f4d332eb3a18eae60b015226f036c36cdab4a581302f64820cf7323eb2063\
+    ecfab62c83828f88679f799841d56397d56cadd658c9f808e8a8a57f441aa77c\
+    b141415d331c9a644b0a26e966e877c62d22c5b7a4ac20b676a891a845b06fb4\
+    d04c4b96aac2c80599fb16c54cb4ab6c1b5b08a051ac1a651a43cb86b157123c\
+    6040786d4956cb73595ef6905aa595d40008707839a10688f496388792a146b9\
+    1e767922f21b92c4724889b0b563b7cba743abe7055915eb0ad63ac385fc8221\
+    b6b3b842518d6261f66b91b97aaa11a454e3faa9e86872dd7b9ed32b244cb110\
+    30f4c717d9bd402015ab413e75fbc9b60b9603318e203502739b1a86276fd717\
+    7c5d0708d1794874e21106229e28945d61099ee0b02422d67b8cd81b47558427\
+    37076ae95faca07e7b55c087e4443af99ab8eb6644bc06754499d67695c0a424\
+    b1d92f832373a2028c0cf28405f0a0f8f83c9ec8659f1b87d192793fa0c89776\
+    cdea4c83dc49751d569372193d3c41c1458137c0c0513edb5c6deab914222ad7\
+    9b30f135be2a35376f40ac72515001882821e504d1a38440493a604135cd3021\
+    43fa69d25466c9dbad51e0b229f271953aa7e937324b36068df089a934a71f16\
+    761386b72c0a8af1b21b8ee0809574165e89999810584fbc7930b624230980f4\
+    b4030809271ce54d79f742b0204844a111907452b7432cb6c20db40ba26ee12e\
+    8c7654ca9a15318aa870c8bf616b0c648c96bc75130fb963bc49432be0cab9b7\
+    9b9f6c9e4e2721efa92d6c4961f95b49815ab79fe4b61246318cdccc394666cd\
+    9b97580a4af296356fa5402b374985a58b0b42230413683f402283194f68c014\
+    3c95916ce6a4383bc7267ac7e737b91843839ff319956134ce4a24736ace1edc\
+    1681fc96f49823a572c01a2977fd63c965917374b710f00853630218e2394b42\
+    66b186804a58193829bc039b905192f87a510609f7939cde754cc3b96ba70215\
+    53b4a36f868429fb20c006577f256f777399801a818b93cd9f70ab7192acbe5a\
+    91861421c76290125a24adc29633558988e8add59ac32539eabf53334f4d59a1\
+    22ba229d678b953f7e98fcbd1aeaa861c4bd1d6725627a795e83c2aeeebc6699\
+    56fd0625f97a8e1be955b253a3ddd70974dd5fa4da491b1b1b1b1b1b1b1b1b1b\
+    1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b01056a0b4fa48d333079\
+    c6b6fffddb24173d31c4eeedbfa78ea3b362954a69224a1ccdbb9f9e54d4f4dc\
+    0884a3c452c57c0c2c3891c4da8c5ada849db000b02fb4ed1bae73ba2ba4517c\
+    3509f17b985442c86c9f0d5d6d343fd9e839a58e82731ca27141ae69d3feeaa2\
+    b2b1daac3834849ee5f1de05f1311600ecdbdd05";
+
+/// docs/spec/sync/seal.yaml, Entries: that entry's digest.
+const KEYED_DIGEST: &str = "1e6d57d4e3bb7031fa44020c9762c3ef155cd095ebb57334c5c6758a9a62b62b";
+
+/// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Wrapped: the wrap of the first
+/// key of the stream of seed `[29; 32]`, in the keyring `[30; 32]`, to the recipient of the device
+/// of seed `[28; 32]`, as this suite first wrote it.
+const WRAP: &str = "\
+    02e0083a2ffdbe5752d10a519fc8a1d0a618eba6a04f51e065759e511839bceb\
+    3966af9b91f6d3c1691e67620e6b802ba504acdeb9de60bf008a42c006d35556\
+    42f2de357ac351041c6f778130f102715425d6141ce4080ade8c242f5ed839f5\
+    9ff6d68fdf667504193b4e84fe4b7ea0055517736e2b1e8ef79eda85105bc86d\
+    06f8f6aae620ba4faf3507846ce6862813beb8c77c4a5eb74760b17931744b27\
+    3dac3f459f463cd94ac60e630daa535a23d5beb7f2718b1cec68e0ab8d885f0a\
+    5deb4ab893f72d83fa01a8e1066134fc29b8c8f03eb305c523467931edcb96b0\
+    96f93e6fe3818e73f3b26e6d821ba73b91480d7cc1c65b20c5ed40ea167bea1d\
+    114f00ac161a3e1342ae7a1f4e90cbe62213d060f46aebf8072f96054d35797d\
+    6e6d71a909e50aaa28f40d5f6fbdf1fbbb1b2b8f27af41942caa6088a97e1ccd\
+    43a41c87a0bbc1b372bca1602e5370acabbe01226861da503a6753aeeaa5419b\
+    feb53700d3441abf45aae76f7f611e16e5adc0220ca5dcf8a5cfdf66d9f832fb\
+    796fa3fa0c3ed9af25e02542f1f670daa1f6176567df9325591cbc450e3f29bc\
+    d7cf9ea20ffbdcdc7eb29d8ca13290a11f16d54085c428014b96bbd08264216a\
+    4a64b325c4523243d5ad979956c7c412c316f470a1c0d82c0e016ef88504125f\
+    736f84d266b61e80dd11d775a0436b194564260dfe5576f22202c171cffc1727\
+    a0895339c33db772c8dbbca7d8d1e3250c15c244a246fbe1f92baf05b8694dc7\
+    db6b68f2842f95cf521b92fcf6a48c5fea400c9023185ed06d5780da37ed7a17\
+    ef29c8ecbf864816da10554f46ce7c1b9200df2ae099ac6315039f694c70e4fd\
+    ebe6dfba0e500a2dfecc1b1f4ef8b524eea1a9b65877819e87f79e56f55dcc42\
+    68c3397c5e48d8c7b3c5f2d90d3e367d3c7303fcf49f0cca6cf4f8142140d433\
+    91592fe5f9329842148b19ff47a852b77cf442d66f08c61e8c572c25cae2bbe3\
+    d0ef15ad71c9e8eef4785641f4eae779577bacb2abfedecfc8777e601c7303d0\
+    d157c3e377023a603c243c01823d09138188ce330a209bca70a1b37e826d9b9e\
+    5590b5452656e50486017c310808b944002e8b1fdd165154b6052884d2ba48d1\
+    c7df42a63fcc55bb6fed0fa300dc6a7b1a2dfcc96a802e70b1db163f1a60c5d0\
+    dee86a033b92940da499b50b3a3ceb51cf744ac4e28f45022036ddf10821c7fb\
+    81a17f444751785156c29613123ef5ce12bf18ae85b2236d9219a89210ebc297\
+    8262c28339694c0226c0e27403b25e6384a2afb7b2e8d924efc5bb56ee424bd6\
+    909129d96380a0f76154529f6aa47b576b1d08a3d4941fc48d8694dc39ff099d\
+    33174662415406f63182b185af205c6cb33429bf2ff206942beeaa019baf00a5\
+    f5679022ea4c1b53cc94ceca932f05dde274b5c52ecfb6a715d1f08191d54caa\
+    4648d914d369dbd239bc30eeb4fe6156ae7f11b848223d3813f273f7c10c79b2\
+    ee1a71ed6e6c62095d922bb39a2d5ac2eebfaf953b6a592b8ebe0c168977dedf\
+    048eac45fae49c097544216e4b5b0b1512ab5680df34cbec6d897eee126898bc\
+    0c0c5030e5b415f4c44a745f7ddd0248f73e2eb315228b4dd9276ab6c2bc0cf9\
+    a9e25a1cb72840326c85e9989203f6e351edcc8b";
+
+/// docs/spec/fields/sealed.yaml, Frozen, File; docs/spec/sync/seal.yaml, Streamed: the header of
+/// the file the first key of the stream of seed `[31; 32]` seals at generation 300 under the bound
+/// of the root `[33; 32]`, the table `files` and the field `blob`.
+const FILE_HEADER: &str = "02ac022166e5d29a327f2557a3dbebec02992f94dd6428";
+
+/// docs/spec/sync/seal.yaml, Streamed: the tags of that file's two chunks, 64 KiB of the bytes
+/// `n % 251` and then `hello`, each a tag AES-256-GCM-SIV derives from its whole chunk.
+const FILE_TAGS: [&str; 2] = [
+    "b08639714528742a3d6f390b3aea5e96",
+    "252a41a8c5790845c27cb1238ac43cf0",
+];
+
+/// docs/spec/sync/seal.yaml, Streamed: that file's `last`, its 65,541 bytes and `text/plain`.
+const FILE_LAST: &str = "\
+    a974e195d00d04480f711e17c0a72ea224d699ea9ca01c7b303b711bec14417b\
+    4373627a11915ba3ea609a550461a7670a3b5438";
+
+/// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Entries, Generational: a `Key`
+/// entry, written apart from this crate's sealing over OpenSSL. Whether it is signed again byte
+/// for byte, and whether its frozen bytes decode to the one signed, its signature checked, under
+/// its digest, its public named as its generation's recipient and its link opening to the
+/// generation before.
+fn keyed() -> Result<[bool; 2], String> {
+    let mut entropy = Entropy::new([25; 32]);
+    let older = seal::Key::fresh(&mut entropy).map_err(fail)?;
+    let newer = seal::Key::fresh(&mut entropy).map_err(fail)?;
+    let root = [26; 32];
+    let link = seal::link(&mut entropy, &root, &newer, &older).map_err(fail)?;
+    let holder = newer.holder().map_err(fail)?;
+    let entry = Entry::signed(
+        &seal::Device::new(&[23; 32]).map_err(fail)?,
+        [24; 32],
+        None,
+        Op::Key {
+            id: *newer.id(),
+            recipient: holder.published().clone(),
+            members: [27; 32],
+            prev: Some(link),
+        },
+    )
+    .map_err(fail)?;
+    let signed = Hex::encode(&encoded(&entry, Entry::encode)) == KEYED;
+    let read = super::unhex::<1460>(KEYED)
+        .and_then(|frozen| Entry::decode(&mut value::Reader::new(&frozen)).ok())
+        .is_some_and(|frozen| {
+            let Op::Key {
+                id,
+                recipient,
+                prev: Some(link),
+                ..
+            } = &frozen.body.op
+            else {
+                return false;
+            };
+            frozen == entry
+                && frozen.check().is_ok()
+                && frozen
+                    .digest()
+                    .is_ok_and(|digest| Hex::encode(&digest) == KEYED_DIGEST)
+                && id == newer.id()
+                && seal::named(recipient) == *holder.public()
+                && seal::unlink(&root, &newer, link, older.id())
+                    .is_ok_and(|key| key.id() == older.id())
+        });
+    Ok([signed, read])
+}
+
+/// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Wrapped: a wrap outside a
+/// sender record. Whether it is written again byte for byte, and whether its frozen bytes, which
+/// were opened apart from this crate's sealing over OpenSSL, decode and open to the key under the
+/// device's recipient, and under another keyring do not.
+fn wrapped() -> Result<[bool; 2], String> {
+    let device = seal::Device::new(&[28; 32]).map_err(fail)?;
+    let mut entropy = Entropy::new([29; 32]);
+    let key = seal::Key::fresh(&mut entropy).map_err(fail)?;
+    let root = [30; 32];
+    let wrap = seal::wrap(&mut entropy, &root, device.holder().published(), &key).map_err(fail)?;
+    let written = Hex::encode(&encoded(&wrap, Wrap::encode)) == WRAP;
+    let opened = super::unhex::<1172>(WRAP)
+        .and_then(|frozen| Wrap::decode(&mut value::Reader::new(&frozen)).ok())
+        .is_some_and(|frozen| {
+            seal::unwrap(device.holder(), &root, key.id(), &frozen)
+                .is_ok_and(|opened| opened.id() == key.id())
+                && seal::unwrap(device.holder(), &[9; 32], key.id(), &frozen).is_err()
+        });
+    Ok([written, opened])
+}
+
+/// docs/spec/fields/sealed.yaml, Frozen, File; docs/spec/sync/seal.yaml, Streamed: a sealed file
+/// of two chunks, written apart from this crate's sealing over OpenSSL. Whether its header, each
+/// chunk's tag and its `last` are written again byte for byte, and whether the stream its frozen
+/// header opens reads the frozen `last` as the file's size and content type and each chunk as its
+/// plaintext and its padding of zeros.
+fn filed() -> Result<[bool; 2], String> {
+    let mut entropy = Entropy::new([31; 32]);
+    let key = seal::Key::fresh(&mut entropy).map_err(fail)?;
+    let bound = seal::Bound::new(&[33; 32], "files", "blob").map_err(fail)?;
+    let stream = seal::Stream::seal(&bound, &mut entropy, 300, &key).map_err(fail)?;
+    let first: Vec<u8> = (0..seal::Stream::CHUNK)
+        .map(|n| u8::try_from(n % 251).unwrap_or(0))
+        .collect();
+    let (mut one, mut two, mut last) = (Vec::new(), Vec::new(), Vec::new());
+    stream.chunk(0, &first, &mut one).map_err(fail)?;
+    stream.chunk(1, b"hello", &mut two).map_err(fail)?;
+    stream
+        .last(2, 65_541, Some("text/plain"), &mut last)
+        .map_err(fail)?;
+    let tag = |chunk: &[u8]| chunk.last_chunk::<16>().map(|tag| Hex::encode(tag));
+    let written = Hex::encode(stream.header()) == FILE_HEADER
+        && [tag(&one), tag(&two)] == FILE_TAGS.map(|tag| Some(tag.to_owned()))
+        && Hex::encode(&last) == FILE_LAST;
+    let read = super::unhex::<23>(FILE_HEADER)
+        .zip(super::unhex::<52>(FILE_LAST))
+        .and_then(|(header, last)| {
+            let opened = seal::Stream::open(&bound, &key, &header).ok()?;
+            let described = opened.described(2, &last).ok()?;
+            let (mut head, mut tail) = (Vec::new(), Vec::new());
+            opened.opened(0, &one, &mut head).ok()?;
+            opened.opened(1, &two, &mut tail).ok()?;
+            let padding = tail.strip_prefix(b"hello")?;
+            Some(
+                described == (65_541, Some("text/plain".to_owned()))
+                    && head == first
+                    && padding.len() == seal::Stream::CHUNK - 5
+                    && padding.iter().all(|byte| *byte == 0),
+            )
+        })
+        == Some(true);
+    Ok([written, read])
+}
+
 /// docs/spec/fields/sealed.yaml, Suited: what a device does past an envelope, an entry or a
 /// member's account of a suite it does not declare.
 fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
@@ -1711,9 +1939,10 @@ fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
 
 /// docs/spec/fields/sealed.yaml, Frozen: the layouts a later version must still read, held to
 /// vectors.
-fn frozen() -> Result<[(&'static str, u64); 10], String> {
+fn frozen() -> Result<[(&'static str, u64); 16], String> {
     let vectors = vectors()?;
     let layouts = layouts()?;
+    let (keyed, wrapped, filed) = (keyed()?, wrapped()?, filed()?);
     Ok([
         (
             "device's recipient is X-Wing's DeriveKeyPair of its seed's expansion, by its name",
@@ -1754,6 +1983,30 @@ fn frozen() -> Result<[(&'static str, u64); 10], String> {
         (
             "frozen keyring entry decodes to the one signed, its signature checked, under its digest",
             u64::from(layouts[5]),
+        ),
+        (
+            "Key entry is signed as the frozen vector, byte for byte",
+            u64::from(keyed[0]),
+        ),
+        (
+            "frozen Key entry decodes to the one signed, its public named and its link opening to the generation before",
+            u64::from(keyed[1]),
+        ),
+        (
+            "wrap is written as the frozen vector, byte for byte",
+            u64::from(wrapped[0]),
+        ),
+        (
+            "frozen wrap decodes and opens to its key under its recipient, and under another keyring does not",
+            u64::from(wrapped[1]),
+        ),
+        (
+            "file's header, chunk tags and last are written as the frozen vector, byte for byte",
+            u64::from(filed[0]),
+        ),
+        (
+            "frozen file's header opens the stream that reads its last and each chunk",
+            u64::from(filed[1]),
         ),
     ])
 }
