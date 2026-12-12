@@ -1496,6 +1496,119 @@ fn vectors() -> Result<[bool; 4], String> {
     ])
 }
 
+/// docs/spec/fields/sealed.yaml, Frozen, Envelope: the envelope the first key of the stream of
+/// seed `[13; 32]` seals in a value's place, at generation 7 under the bound of the root
+/// `[14; 32]`, the table `notes` and the field `body`, as this suite first wrote it.
+const VALUE: &str = "\
+    020754f0684daf68e242a3c00fcb22850c5067f42bf282e57586a9bc64d4e3c8\
+    82933d98b5596741a13819c46c983fe5621ec924717597e78b22f08cfadbf752\
+    bf36772e47ea8db05bfa13d67563";
+
+/// docs/spec/fields/sealed.yaml, Frozen, Envelope: the envelope that key seals under that bound
+/// in a row's place: the row `row-of-the-vector`, the writer `[16; 16]` and the counter 300.
+const ROW: &str = "\
+    0207d86ebb5791b8b161b311a0b3cbbe2bc86bf16ff96049c19b6e4ba568ca18\
+    5855e69ad73e";
+
+/// docs/spec/fields/sealed.yaml, Frozen; docs/spec/sync/seal.yaml, Entries: the `Add` of the
+/// account `[20; 32]`, its recipient `[21; 32]`, via `[22; 32]`, that the device of seed
+/// `[17; 32]` signs past the entry `[18; 32]`, anchored at length 5 and the tip `[19; 32]`.
+const ENTRY: &str = "\
+    0212121212121212121212121212121212121212121212121212121212121212\
+    12d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c97787\
+    3701051313131313131313131313131313131313131313131313131313131313\
+    1313130103141414141414141414141414141414141414141414141414141414\
+    1414141414011515151515151515151515151515151515151515151515151515\
+    1515151515150116161616161616161616161616161616161616161616161616\
+    1616161616161600009fc17003adbb20845aa23fc8abc7460be390cabfc477ec\
+    53aca731ea64f7beaf7464c5f674896086799cb493027ce1037a13b090ee10ac\
+    2863640a39f7c9c700";
+
+/// docs/spec/sync/seal.yaml, Entries: that entry's digest, which the entry after it names.
+const ENTRY_DIGEST: &str = "309b612a334132c24b9ac19da2b47cd8d12b84000207c5f4dc0fd97e2fb9666a";
+
+/// docs/spec/fields/sealed.yaml, Frozen, Envelope, Padded; docs/spec/sync/seal.yaml, Enveloped,
+/// Entries: an envelope of each place and a keyring entry, each written apart from this crate's
+/// sealing over OpenSSL (AES-256-GCM-SIV held to RFC 8452's vectors, Ed25519). For each, whether
+/// it is written again byte for byte, and whether its frozen bytes read: an envelope opening to
+/// its plaintext and its padding of zeros, under the generation and sender it names; the entry
+/// decoding to the one signed, its signature checked, under its digest.
+fn layouts() -> Result<[bool; 6], String> {
+    let mut entropy = Entropy::new([13; 32]);
+    let key = seal::Key::fresh(&mut entropy).map_err(fail)?;
+    let bound = seal::Bound::new(&[14; 32], "notes", "body").map_err(fail)?;
+    let row = seal::Place::Row {
+        row: "row-of-the-vector",
+        writer: &[16; 16],
+        counter: 300,
+        frontier: b"the frontier it was written at",
+    };
+    let mut written = |place: &seal::Place<'_>, plain: &[u8], frozen: &str| {
+        let mut out = Vec::new();
+        bound
+            .seal(&mut entropy, place, 7, &key, plain, &mut out)
+            .map_err(fail)?;
+        Ok::<bool, String>(Hex::encode(&out) == frozen)
+    };
+    let (value, op) = (
+        b"the plaintext of one frozen envelope.".as_slice(),
+        b"one row's sealed op".as_slice(),
+    );
+    let wrote = [
+        written(&seal::Place::Value, value, VALUE)?,
+        written(&row, op, ROW)?,
+    ];
+    let opened = |place: &seal::Place<'_>, frozen: &[u8], plain: &[u8], padding: usize| {
+        bound
+            .open(place, &key, frozen, &mut Vec::new())
+            .is_ok_and(|opened| {
+                opened
+                    .strip_prefix(plain)
+                    .is_some_and(|pad| pad.len() == padding && pad.iter().all(|byte| *byte == 0))
+            })
+    };
+    let read = [
+        super::unhex::<78>(VALUE).is_some_and(|frozen| {
+            opened(&seal::Place::Value, &frozen, value, 3)
+                && seal::sealed_under(&frozen).is_ok_and(|(generation, sender)| {
+                    generation == 7 && key.id().starts_with(&sender)
+                })
+        }),
+        super::unhex::<38>(ROW).is_some_and(|frozen| {
+            opened(&row, &frozen, op, 1) && seal::generation(&frozen) == Some(7)
+        }),
+    ];
+    let entry = Entry::signed(
+        &seal::Device::new(&[17; 32]).map_err(fail)?,
+        [18; 32],
+        Some(Anchor {
+            length: 5,
+            tip: [19; 32],
+        }),
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: [20; 32],
+            },
+            recipient: Some([21; 32]),
+            via: vec![[22; 32]],
+            public: None,
+        },
+    )
+    .map_err(fail)?;
+    let signed = Hex::encode(&encoded(&entry, Entry::encode)) == ENTRY;
+    let checked = super::unhex::<265>(ENTRY)
+        .and_then(|frozen| Entry::decode(&mut value::Reader::new(&frozen)).ok())
+        .is_some_and(|frozen| {
+            frozen == entry
+                && frozen.check().is_ok()
+                && frozen
+                    .digest()
+                    .is_ok_and(|digest| Hex::encode(&digest) == ENTRY_DIGEST)
+        });
+    Ok([wrote[0], read[0], wrote[1], read[1], signed, checked])
+}
+
 /// docs/spec/fields/sealed.yaml, Suited: what a device does past an envelope, an entry or a
 /// member's account of a suite it does not declare.
 fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
@@ -1598,8 +1711,9 @@ fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
 
 /// docs/spec/fields/sealed.yaml, Frozen: the layouts a later version must still read, held to
 /// vectors.
-fn frozen() -> Result<[(&'static str, u64); 4], String> {
+fn frozen() -> Result<[(&'static str, u64); 10], String> {
     let vectors = vectors()?;
+    let layouts = layouts()?;
     Ok([
         (
             "device's recipient is X-Wing's DeriveKeyPair of its seed's expansion, by its name",
@@ -1616,6 +1730,30 @@ fn frozen() -> Result<[(&'static str, u64); 4], String> {
         (
             "frozen sender record decodes and its wrap opens to the sender key",
             u64::from(vectors[3]),
+        ),
+        (
+            "value's envelope is written as the frozen vector, byte for byte",
+            u64::from(layouts[0]),
+        ),
+        (
+            "frozen value's envelope opens to its plaintext and padding, under its generation and sender",
+            u64::from(layouts[1]),
+        ),
+        (
+            "row's envelope is written as the frozen vector, byte for byte",
+            u64::from(layouts[2]),
+        ),
+        (
+            "frozen row's envelope opens to its plaintext and padding, under its generation",
+            u64::from(layouts[3]),
+        ),
+        (
+            "keyring entry is signed as the frozen vector, byte for byte",
+            u64::from(layouts[4]),
+        ),
+        (
+            "frozen keyring entry decodes to the one signed, its signature checked, under its digest",
+            u64::from(layouts[5]),
         ),
     ])
 }

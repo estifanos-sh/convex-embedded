@@ -88,7 +88,7 @@ Wrapped:
     A wrap is its suite then that suite's shape (fields/sealed.yaml, Suited). Suite 2, `hybrid`,
     seals a key's 32-byte secret to a recipient's public by HPKE base mode, single shot, X-Wing
     (ML-KEM-768 and X25519 under one SHA3-256 combiner, draft-connolly-cfrg-xwing-kem as
-    draft-ietf-hpke-pq-03 registers it, KEM 0x647a), HKDF-SHA256 and ChaCha20-Poly1305, its
+    draft-ietf-hpke-pq-05 registers it, KEM 0x647a), HKDF-SHA256 and ChaCha20-Poly1305, its
     encapsulation's 64 random bytes drawn from the sealing stream (Drawn) and its info the
     `wrapped\0` message of the keyring's root, the key's id and the recipient's name (Published),
     so a wrap moved to another keyring, key or member does not open: 1,172 bytes, the suite, the
