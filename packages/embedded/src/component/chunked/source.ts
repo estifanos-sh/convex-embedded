@@ -93,7 +93,7 @@ export interface Entered {
 }
 
 /** {@link Hold}: what a push's log writes, the markers it forgets as its device names them. */
-export type Logging = Omit<Entry, "trusted" | "forget"> & { readonly forget: readonly string[] };
+export type Logs = Omit<Entry, "trusted" | "forget"> & { readonly forget: readonly string[] };
 
 /** What each record's receipt keeps of the call. */
 export interface Kept {
@@ -124,7 +124,7 @@ export interface Source {
     keep: { bytes: number; documents: number },
   ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }>;
   /** {@link Hold} */
-  log(logging: Logging, verdicts: readonly Kept[]): Promise<void>;
+  log(logs: Logs, verdicts: readonly Kept[]): Promise<void>;
   refuse(error: unknown): Promise<Error | undefined>;
   kind(table: string, name: string): Kind | undefined;
 }

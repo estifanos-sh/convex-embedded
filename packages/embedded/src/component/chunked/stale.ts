@@ -8,7 +8,7 @@ import { Receipts } from "../sequenced/receipts";
 import { Log } from "./log";
 import { ConvexStore, type Chunked, type Fields } from "./store";
 import type { Version } from "./version";
-import type { Ask, Checked, Entered, Holds, Kept, Logging, Row, Source, Stored } from "./source";
+import type { Ask, Checked, Entered, Holds, Kept, Logs, Row, Source, Stored } from "./source";
 import { Unpushed } from "./unpushed";
 
 type Drafted = FunctionReturnType<typeof internal.chunks.drafted>;
@@ -211,20 +211,20 @@ export class Stale implements Source {
   }
 
   /** {@link Hold}: the receipts' verdicts, the writer's marks and the rows no hold folded. */
-  async log(logging: Logging, verdicts: readonly Kept[]): Promise<void> {
-    await new Receipts(this.ctx.db, logging.writer).hold(verdicts);
+  async log(logs: Logs, verdicts: readonly Kept[]): Promise<void> {
+    await new Receipts(this.ctx.db, logs.writer).hold(verdicts);
     const admitted =
       this.#admitted === undefined ? null : await this.ctx.db.get("admissions", this.#admitted);
     await new Log(new ConvexStore(this.ctx)).write(
       {
-        ...logging,
-        forget: logging.forget.flatMap((id) => {
+        ...logs,
+        forget: logs.forget.flatMap((id) => {
           const marker = this.ctx.db.normalizeId("chunkMarkers", id);
           return marker === null ? [] : [marker];
         }),
       },
       true,
-      admitted?.writer === logging.writer ? admitted : undefined,
+      admitted?.writer === logs.writer ? admitted : undefined,
     );
   }
 
