@@ -342,6 +342,10 @@ final class Drill {
       var args: [String: ConvexEncodable?] = ["space": space.id, "parent": nil, "after": nil, "title": sealed ? "" : parts[1]]
       if sealed { args["sealed"] = parts[1] }
       let page: String = try await client.mutation("pages:create", with: args)
+      // The page's `meta` row, which `blocks:insert` reads, stays on the device only while
+      // `pages:get` lists it (docs/spec/sync/pages.yaml, Release).
+      hold(client, page)
+      _ = await answer(client, "pages:get", ["id": page])
       var block: [String: ConvexEncodable?] = [
         "space": space.id, "page": page, "parent": nil, "after": nil, "type": "paragraph",
         "props": JSON.object([:]), "text": sealed ? "" : parts[2],
@@ -352,7 +356,6 @@ final class Drill {
         ])
       }
       let _: String = try await client.mutation("blocks:insert", with: block)
-      hold(client, page)
     } catch {
       log.error("page failed: \(describe(error), privacy: .public)")
     }
