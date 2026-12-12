@@ -5671,8 +5671,9 @@ export class Replay {
     return out;
   }
 
-  /** One push of `records`: how many its answer covers, and each field it answered unstarted, with
-   * the digest of what its row holds. */
+  /** A push of `records`, each record its call left unanswered sent again in the next, as the
+   * device sends it: how many their answers cover, and each field answered unstarted, with the
+   * digest of what its row holds. */
   async #push(
     records: readonly Sent[],
     replica = REPLICA,
@@ -5805,7 +5806,19 @@ export class Replay {
           Values.text(Values.get(Values.get(chunks, "row") ?? null, "digest")),
         );
     }
-    return { answered: answers.length, unstarted };
+    if (answers.length === 0 || answers.length === records.length)
+      return { answered: answers.length, unstarted };
+    // docs/spec/sync/push.yaml, Ordered
+    const rest = await this.#push(
+      await this.#rekey(records.slice(answers.length), unstarted),
+      replica,
+      undefined,
+      stubs,
+    );
+    return {
+      answered: answers.length + rest.answered,
+      unstarted: new Map([...unstarted, ...rest.unstarted]),
+    };
   }
 
   /** docs/spec/fields/log.yaml, Reads: the rows of `notes` its device's run read, past the row it

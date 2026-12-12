@@ -381,7 +381,10 @@ export class Capture implements HostedWriter {
       if (held === undefined) delete patched[field];
       else patched[field] = held;
     if (this.#changes(table, id, current, patched)) this.ledger.track(table, id, true, true);
-    bounded(patched, id.length);
+    bounded(
+      this.#headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
+      id.length,
+    );
     this.#move(table, current, patched);
     await this.writer().patch(table, id, plain);
     this.#wrote(table, id, current === null ? undefined : patched);
@@ -471,7 +474,15 @@ export class Capture implements HostedWriter {
       )
     )
       this.ledger.track(table, id, true, true);
-    bounded(next, id.length);
+    bounded(
+      this.#headed(
+        table,
+        id,
+        next,
+        (field) => presence.has(field) || !Object.hasOwn(next, root(field)),
+      ),
+      id.length,
+    );
     this.#move(table, current, next);
     await this.writer().replace(table, id, next);
     this.#wrote(
@@ -884,6 +895,21 @@ export class Capture implements HostedWriter {
     held.set(field, read);
     this.#heads.set(key, held);
     if (born) this.#born.add(`${key}\u0000${field}`);
+  }
+
+  /** {@link Snapshot}: `row` as the run holds it, each held field an earlier record of the run left
+   * and `written` does not name in its value, which the run's push writes into the row. */
+  #headed(
+    table: string,
+    id: string,
+    row: GenericDocument,
+    written: (field: string) => boolean,
+  ): GenericDocument {
+    const heads = this.#heads.get(memberKey(table, id));
+    if (heads === undefined) return row;
+    const sized: GenericDocument = { ...row };
+    for (const [field, read] of heads) if (!written(field)) assignField(sized, field, read);
+    return sized;
   }
 
   /** A held field of a row a record of the call inserted: the row holds what the run wrote. */

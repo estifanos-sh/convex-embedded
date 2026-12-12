@@ -697,7 +697,7 @@ export class Replays {
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
       writes.push(...(await this.#begun(capture, starts, logged.rendered)));
-      await this.#folds(ctx, capture, unheld, heads === undefined ? [] : (held?.left ?? []));
+      await this.#folds(ctx, capture, unheld, held?.left ?? []);
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     if (heads !== undefined) await held?.enter(heads);
