@@ -141,7 +141,6 @@ pub struct EmbeddedStore {
     /// docs/spec/sync/peers.yaml, Room: each seated room's order (`order::Orders`), which a room's
     /// events borrow in their transactions.
     rooms: Guarded<order::Orders>,
-    gate: Guarded<views::gate::Held>,
     /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,
     spare: Guarded<run::Spare>,

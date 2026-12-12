@@ -172,7 +172,6 @@ impl EmbeddedStore {
                 fields: Guarded::new(super::fields::Residents::default()),
                 rooms: Guarded::new(super::order::Orders::default()),
                 held: Guarded::new(super::held::Holds::default()),
-                gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
                 spare: Guarded::new(super::run::Spare::default()),
                 names: Guarded::new(value::Names::default()),

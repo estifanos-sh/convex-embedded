@@ -757,7 +757,6 @@ impl Txn<'_> {
         if receipt.is_none() {
             let spare = std::mem::take(&mut *self.store().spare.lock());
             *self.store().run.lock() = Some(Run::new(start, time, spare));
-            self.store().gate().write();
         }
         Ok(RunStarted { time, receipt })
     }
@@ -1257,7 +1256,6 @@ impl Txn<'_> {
             }),
         };
         *self.store().spare.lock() = run.spare();
-        self.store().gate().delete();
         finished
     }
 
