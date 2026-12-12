@@ -921,17 +921,17 @@ const reminted = async (): Promise<boolean> => {
 
 /** `unwritten`: a record holding its row's text that reads until its metrics leave no index range,
  * its handler writing the text and not, first in a shared run before a plain edit and alone: each
- * applies ({@link Replay.unwritten}). */
+ * applies ({@link Replay.unwritten}), in a run, a lone record a run of one. */
 const unwritten = async (): Promise<boolean> => {
   let held = true;
   for (const shared of [true, false])
     for (const write of [true, false]) {
       const replay = new Replay(1);
       const ran = await replay.unwritten(write, shared);
-      const formed = ran.runs > 0 === shared;
+      const formed = ran.runs > 0;
       held &&= ran.failure === undefined && formed;
       process.stdout.write(
-        `unwritten ${shared ? "shared" : "alone"} ${write ? "written" : "unwritten"}: ${ran.runs} run(s)${formed ? "" : shared ? " (NO shared run)" : " (a run formed)"}, answers ${ran.answers.join(", ")}, the text ${JSON.stringify(ran.body)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
+        `unwritten ${shared ? "shared" : "alone"} ${write ? "written" : "unwritten"}: ${ran.runs} run(s)${formed ? "" : " (NO run)"}, answers ${ran.answers.join(", ")}, the text ${JSON.stringify(ran.body)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
       );
       if (ran.failure !== undefined)
         for (const line of replay.lines) process.stdout.write(`${line}\n`);
