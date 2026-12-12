@@ -15,12 +15,14 @@ import { Unpushed } from "../component/chunked/unpushed";
 import { Folds } from "./folds";
 import { Paged } from "./paged";
 import { entryOf, Settles, valueOf } from "./settles";
-import type { Born, Hold, Snapshot, Woken } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Hold, Removed, Snapshot, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Place = HeadsArgs["places"][number][number];
 type Sent = HeadsArgs["records"][number];
+/** What a record's handler left of a held field ({@link Removed}). */
+type Left = Sent["held"][number][number]["left"]["kind"];
 /** A record's held entries as its run leaves them, before `fields.push` takes them paged. */
 type Pushed = Omit<Sent, "wrote" | "held"> & {
   readonly wrote: readonly { table: string; rowId: string }[];
@@ -36,7 +38,8 @@ type Pushed = Omit<Sent, "wrote" | "held"> & {
 export class Carry {
   /** Each row read before a record of the run wrote it, by `table\u0000rowId`. */
   readonly #rows = new Map<string, GenericDocument | null>();
-  readonly #places = new Map<string, Omit<Place, "row">>();
+  /** Each held field the run's records name, with what the last of them left of it. */
+  readonly #places = new Map<string, { place: Omit<Place, "row">; left: Left }>();
   readonly #born = new Map<string, { table: string; rowId: string }>();
   /** Rows a record of the run deleted, which hold no fold. */
   readonly #gone = new Set<string>();
@@ -119,10 +122,11 @@ export class Carry {
   }
 
   add(pushed: Pushed): void {
-    for (const { field, table, rowId, name } of pushed.held) {
+    for (const { field, table, rowId, name, left } of pushed.held) {
       const kind = this.installation.kinds.get(table)?.get(name);
-      if (HeldKind.decode(kind) === undefined || this.#places.has(field)) continue;
-      this.#places.set(field, { field, table, rowId, name, kind });
+      if (HeldKind.decode(kind) === undefined) continue;
+      const place = this.#places.get(field)?.place ?? { field, table, rowId, name, kind };
+      this.#places.set(field, { place, left: left.kind });
     }
     this.#records.push({
       ...pushed,
@@ -134,24 +138,26 @@ export class Carry {
   /** What `fields.push` takes of the run, its records then taken. */
   take(after: { bytesWritten: number; documentsWritten: number }): HeadsArgs {
     const places = [...this.#places.values()];
-    const framed = this.#framed(places);
+    const framed = this.#framed(places.map(({ place }) => place));
     const args: HeadsArgs = {
       writer: this.call.writer,
       forget: this.#forget.splice(0),
       whole: this.call.whole,
       ...(this.identity === undefined ? {} : { identity: this.identity }),
-      places: Paged.encode(places.map((place) => ({ ...place, row: this.#row(place, framed) }))),
+      places: Paged.encode(
+        places.map(({ place, left }) => ({ ...place, row: this.#row(place, left, framed) })),
+      ),
       born: Paged.encode([...this.#born.values()]),
       spelled: Paged.encode([...this.#spelled].map(([id, lineage]) => ({ id, lineage }))),
       after,
       records: this.#records.splice(0),
     };
-    this.#places.clear();
     return args;
   }
 
   /** {@link Versioned}: each fold the push answered written into its row, its value where shown,
-   * every other held field the run left back as its row held it before the run, and each settle
+   * every other held field the run left back as its row held it before the run, a field the run
+   * removed whose fold answered that row's value back to it ({@link Removed}), and each settle
    * it leaves woken: a row read before the run holds the version entries it read, for no handler
    * writes them and the patch reads the row in its transaction, so only a row the call inserted is
    * read again. */
@@ -165,6 +171,12 @@ export class Carry {
         versions: Record<string, Value>;
       }
     >();
+    const removed = new Set(
+      [...this.#places.values()].flatMap(({ place, left }) =>
+        left === "removed" ? [`${Carry.#key(place)}\u0000${place.name}`] : [],
+      ),
+    );
+    this.#places.clear();
     for (const { table, rowId, name, value, version, present, kind } of Paged.decode(
       answer.entered,
     )) {
@@ -175,6 +187,11 @@ export class Carry {
       const shown = present || this.#left.has(`${key}\u0000${name}`);
       if (value !== undefined && (shown || !Values.equal(value, Schema.empty(kind) ?? null)))
         held.patch[name] = value;
+      else if (value === undefined && removed.has(`${key}\u0000${name}`)) {
+        const before = this.#rows.get(key);
+        if (!this.#born.has(key) && before !== undefined && before !== null)
+          held.patch[name] = before[name];
+      }
     }
     for (const [at, { table, rowId, name }] of this.#left) {
       const key = Carry.#key({ table, rowId });
@@ -208,8 +225,12 @@ export class Carry {
     await new Settles(this.ctx.scheduler).rows(Paged.decode(answer.woken));
   }
 
+  /** `present`: whether the row as the run's handler left it holds the field's key, so the empty
+   * fold of a field it removed is not written back ({@link Removed}); the value, its digest and
+   * `framed` are the row before the push. */
   #row(
     { table, rowId, name, kind }: Omit<Place, "row">,
+    left: Left,
     framed: ReadonlyMap<string, { base: number; stored: number }>,
   ): Place["row"] {
     const key = Carry.#key({ table, rowId });
@@ -219,7 +240,7 @@ export class Carry {
       held === undefined ? null : valueOf(row ?? this.#rows.get(key) ?? null, name, held);
     const entry = entryOf(row, name);
     const at = framed.get(`${key}\u0000${name}`) ?? { base: 0, stored: 0 };
-    const present = row?.[name] !== undefined;
+    const stood = row?.[name] !== undefined;
     const room = row === null ? undefined : this.installation.room(table, rowId, row);
     return {
       value,
@@ -228,14 +249,14 @@ export class Carry {
       ...(row?.embedded === undefined ? {} : { entries: row.embedded }),
       bytes: row === null ? 0 : DocumentSize.value(row),
       rest: Folds.rest(row, name),
-      present,
+      present: left === "removed" ? false : left === "wrote" || stood,
       ...(typeof room === "string" ? { room } : {}),
       ...(row === null ? { gone: true as const } : {}),
       framed: {
         row: key,
         base: at.base,
         stored: at.stored,
-        ...(present ? {} : { absent: true as const }),
+        ...(stood ? {} : { absent: true as const }),
       },
     };
   }
