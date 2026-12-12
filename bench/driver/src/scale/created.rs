@@ -1,28 +1,98 @@
 //! `created`: docs/spec/sync/push.yaml, Answered, and docs/spec/sync/pages.yaml, Applied: a
 //! record inserting `k` rows offline settles, each row keeping the creation time its device gave
 //! it, then a page answers the rows as the deployment holds them, at the commit's own time and at
-//! a later one, and before the record's answer (docs/spec/sync/pages.yaml, Echo). Counted: the
-//! rows whose creation time is still the device's once both landed, and the rows they applied.
+//! a later one, before the record's answer (docs/spec/sync/pages.yaml, Echo), and once the
+//! settlement released them with no page listing them (docs/spec/sync/remote.yaml, Released).
+//! Counted: the rows whose creation time is still the device's once both landed, and the rows
+//! they applied.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use remote::{Command, Input};
-use storage::{EmbeddedStore, RunFinish, RunPush, RunRoom, RunStart, RunWrite, StoreSchema};
+use storage::{
+    Bound, ColValue, ColumnDef, EmbeddedStore, IndexDef, Order as ReadOrder, ReadSpec, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, StoreSchema,
+};
 use value::{Object, Value};
 
 use super::driver::{Deployment, entered, prepare, report, store};
 
+fn field(validator: Value) -> Value {
+    Value::Object(Object::from([
+        ("fieldType".to_owned(), validator),
+        ("optional".to_owned(), Value::Boolean(true)),
+    ]))
+}
+
 /// The device's table with `body` a plain field, as the `refs` product check's rows hold only
-/// plain fields: the plain hash a page and a settlement name the row by is then one.
+/// plain fields: the plain hash a page and a settlement name the row by is then one. `parent`
+/// is an id of the table, indexed, as the notes demo's `meta` names its page and is read by it
+/// (`by_page`): a row names one the same record inserted, by the id its device minted.
 fn schema() -> StoreSchema {
     let mut schema = crate::fixture::device::schema();
+    let text = Value::Object(Object::from([(
+        "type".to_owned(),
+        Value::String("string".to_owned()),
+    )]));
+    let id = Value::Object(Object::from([
+        ("type".to_owned(), Value::String("id".to_owned())),
+        ("tableName".to_owned(), Value::String("notes".to_owned())),
+    ]));
+    let document = Value::Object(Object::from([
+        ("type".to_owned(), Value::String("object".to_owned())),
+        (
+            "value".to_owned(),
+            Value::Object(Object::from([
+                ("body".to_owned(), field(text)),
+                ("parent".to_owned(), field(id)),
+            ])),
+        ),
+    ]));
     for table in &mut schema.tables {
         let mut def = (**table).clone();
         def.merge_fields.clear();
+        def.document = Some(storage::json::text(&document));
+        def.columns = vec![ColumnDef {
+            name: "parent".to_owned(),
+            field: None,
+        }];
+        def.indexes = vec![IndexDef {
+            name: "by_parent".to_owned(),
+            fields: vec!["parent".to_owned()],
+            columns: None,
+        }];
         *table = Arc::new(def);
     }
     schema
+}
+
+/// How many of the rows naming a parent a read of `by_parent` at that parent's hosted id finds,
+/// as a handler's `withIndex` reads them.
+fn indexed(store: &EmbeddedStore, rows: usize) -> Result<i64, String> {
+    let mut found = 0;
+    for at in 1..rows {
+        let (page, _) = store
+            .doc()
+            .page()
+            .read(&ReadSpec {
+                table: "notes".to_owned(),
+                index: Some("by_parent".to_owned()),
+                bounds: Some(vec![Bound::Eq {
+                    value: ColValue::Text(hosted(at - 1)),
+                }]),
+                order: ReadOrder::Asc,
+                page_size: Some(2),
+                resume_after_key: None,
+            })
+            .map_err(|error| error.to_string())?;
+        for document in page.iter() {
+            if document.id().map_err(|error| error.to_string())? == hosted(at) {
+                found += 1;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The deployment's creation time of row `at`: Convex's, never a whole millisecond.
@@ -54,6 +124,12 @@ fn queued(store: &EmbeddedStore, rows: usize) -> Result<(), storage::StorageErro
     for at in 0..rows {
         let mut row = Object::new();
         row.insert("body", Value::String("x".to_owned()));
+        if let Some(before) = at.checked_sub(1) {
+            row.insert(
+                "parent",
+                Value::String(crate::fixture::minted("notes", before)),
+            );
+        }
         run.write(
             &RunWrite::Insert {
                 table: "notes".to_owned(),
@@ -90,8 +166,11 @@ fn answer(rows: usize) -> String {
 fn page(rows: usize) -> String {
     let changes = (0..rows)
         .map(|at| {
+            let parent = at
+                .checked_sub(1)
+                .map_or_default(|before| format!(r#","parent":"{}""#, hosted(before)));
             format!(
-                r#"{{"table":"notes","rowId":"{}","fields":{{"_creationTime":{},"body":"x"}}}}"#,
+                r#"{{"table":"notes","rowId":"{}","fields":{{"_creationTime":{},"body":"x"{parent}}}}}"#,
                 hosted(at),
                 deployed(at)
             )
@@ -122,13 +201,15 @@ fn stamped(store: &EmbeddedStore, rows: usize) -> Result<[i64; 2], String> {
     Ok([held, device])
 }
 
-/// When the page answers the rows: at the commit's time once the record settled, past it, or at
-/// it before the record's answer arrives (docs/spec/sync/pages.yaml, Echo).
+/// When the page answers the rows: at the commit's time once the record settled, past it, at it
+/// before the record's answer arrives (docs/spec/sync/pages.yaml, Echo), or past it once the
+/// settlement released them, no page listing them (docs/spec/sync/remote.yaml, Released).
 #[derive(Clone, Copy)]
 enum Order {
     Equal,
     Later,
     Echo,
+    Released,
 }
 
 /// What one phase (the record's answer landing, or the page's) cost the device: the commits its
@@ -184,6 +265,8 @@ impl Cost {
 struct Counted {
     first: [i64; 2],
     landed: [i64; 2],
+    /// The rows a read of `by_parent` finds once both landed.
+    found: i64,
     settled: Cost,
     paged: Cost,
 }
@@ -193,6 +276,7 @@ fn created(dir: &Path, rows: usize, order: Order) -> Result<Counted, String> {
         Order::Equal => "equal",
         Order::Later => "later",
         Order::Echo => "echo",
+        Order::Released => "released",
     };
     let (store, mut entropy) = store(dir, &format!("created-{rows}-{label}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
@@ -217,7 +301,7 @@ fn created(dir: &Path, rows: usize, order: Order) -> Result<Counted, String> {
             .insert(crate::fixture::minted("notes", at), hosted(at));
     }
     let commit = deployment.version.1 + 1;
-    let end = if matches!(order, Order::Later) {
+    let end = if matches!(order, Order::Later | Order::Released) {
         commit + 1
     } else {
         commit
@@ -241,6 +325,15 @@ fn created(dir: &Path, rows: usize, order: Order) -> Result<Counted, String> {
         )
     } else {
         let settled = Cost::of(&mut deployment, &store, &mut settle)?;
+        if matches!(order, Order::Released) {
+            let unchanged = r#"{"pageId":"pg0","removed":[],"changes":[],"files":[]}"#;
+            deployment.transition_to(
+                deployment.version.0,
+                &[(query, unchanged.to_owned())],
+                commit,
+            );
+            deployment.drain()?;
+        }
         let first = stamped(&store, rows)?;
         (
             first,
@@ -251,6 +344,7 @@ fn created(dir: &Path, rows: usize, order: Order) -> Result<Counted, String> {
     Ok(Counted {
         first,
         landed: stamped(&store, rows)?,
+        found: indexed(&store, rows)?,
         settled,
         paged,
     })
@@ -269,18 +363,29 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         (Order::Equal, "page at the commit's time"),
         (Order::Later, "page past the commit"),
         (Order::Echo, "page before the record's answer"),
+        (Order::Released, "page past the release"),
     ] {
         let at = created(dir, n, order)?;
         let at_m = created(dir, 10 * n, order)?;
         let rows = [n, 10 * n].map(|rows| i64::try_from(rows).unwrap_or(i64::MAX));
         for (step, small, large, bound, holds) in [
-            (
-                "the first landed: rows held",
-                at.first[0],
-                at_m.first[0],
-                "<= k",
-                at.first[0] <= rows[0] && at_m.first[0] <= rows[1],
-            ),
+            if matches!(order, Order::Released) {
+                (
+                    "released: rows held",
+                    at.first[0],
+                    at_m.first[0],
+                    "= 0",
+                    at.first[0] == 0 && at_m.first[0] == 0,
+                )
+            } else {
+                (
+                    "the first landed: rows held",
+                    at.first[0],
+                    at_m.first[0],
+                    "<= k",
+                    at.first[0] <= rows[0] && at_m.first[0] <= rows[1],
+                )
+            },
             (
                 "the first landed: rows on the device's creation time",
                 at.first[1],
@@ -294,6 +399,13 @@ pub fn run(dir: &Path) -> Result<bool, String> {
                 at_m.landed[0],
                 "= k",
                 at.landed[0] == rows[0] && at_m.landed[0] == rows[1],
+            ),
+            (
+                "both landed: rows a read of their parent's index finds",
+                at.found,
+                at_m.found,
+                "= k - 1",
+                at.found == rows[0] - 1 && at_m.found == rows[1] - 1,
             ),
             (
                 "both landed: rows on the device's creation time",

@@ -1446,6 +1446,185 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
     Ok(failed)
 }
 
+/// This end's record inserting space `space` and note `note`, which names it, as the notes demo's
+/// `pages:create` inserts a page and its `meta`.
+fn created(store: &EmbeddedStore, (space, note): (&str, &str)) -> Ran<(Push, Writes)> {
+    use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
+    store
+        .run()
+        .start(RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: "refiled".to_owned(),
+                function: "pages:create".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+                handed: None,
+                declared: Vec::new(),
+            }),
+        })
+        .map_err(held)?;
+    for (table, id, fields) in [
+        (
+            SPACES,
+            space,
+            Object::from([(TITLE.to_owned(), Value::String("s".to_owned()))]),
+        ),
+        (
+            NOTES,
+            note,
+            Object::from([
+                (TITLE.to_owned(), Value::String("n".to_owned())),
+                ("space".to_owned(), Value::String(space.to_owned())),
+            ]),
+        ),
+    ] {
+        store
+            .run()
+            .write(
+                &RunWrite::Insert {
+                    table: table.to_owned(),
+                    id: id.to_owned(),
+                    root: true,
+                },
+                RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &Value::Object(fields).encode(),
+            )
+            .map_err(held)?;
+    }
+    let mut queued = None;
+    store
+        .run()
+        .projected(
+            RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            },
+            &mut |event, mutation, written| {
+                queued = event.push(mutation, written)?;
+                Ok(())
+            },
+        )
+        .map_err(held)?;
+    queued.ok_or_else(|| "refiled queued no push".to_owned())
+}
+
+/// **refiled**: this end's own record inserts a space and a note naming it by the id the device
+/// minted, as the notes demo's `pages:create` inserts a page and its `meta`; the record frames
+/// into the room, settles, which files both rows under their hosted ids (docs/spec/storage/ids.md,
+/// Settled), and the session opens again and renders the frame. A read of the note by its space's
+/// index at the space's hosted id finds it, as `meta`'s `by_page` read does offline: a render
+/// names a settled row by its hosted id, as a batch's write does, never the id the frame carries.
+fn refiled(dir: &Path) -> Ran<Vec<String>> {
+    use storage::{Bound, ColValue, Order, ReadSpec, RemoteIdMap};
+    let db = dir.join("refiled.db").to_string_lossy().into_owned();
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store = Arc::new(
+        EmbeddedStore::open(&db, "", "identity", [0; 32], bench_trace::KEY, now).map_err(held)?,
+    );
+    let mut indexed = schema();
+    for table in &mut indexed.tables {
+        if table.name == NOTES {
+            let mut def = (**table).clone();
+            def.columns = vec![ColumnDef {
+                name: "space".to_owned(),
+                field: Some("space".to_owned()),
+            }];
+            def.indexes = vec![IndexDef {
+                name: "by_space".to_owned(),
+                fields: vec!["space".to_owned()],
+                columns: None,
+            }];
+            *table = Arc::new(def);
+        }
+    }
+    store.migration().prepare(&indexed).map_err(held)?;
+    let mut room = Room::new(&store, 2);
+    let (space, note) = (bench_trace::fixture::minted(SPACES, 0), row(0));
+    let (hosted_space, hosted_note) = (
+        bench_trace::fixture::convex_id(800_000),
+        bench_trace::fixture::convex_id(800_001),
+    );
+    let (record, wrote) = created(&store, (&space, &note))?;
+    room.committed(0, (&record, &wrote));
+    settle(
+        &store,
+        &record,
+        RemoteSettlementOutcome::Applied {
+            ids: vec![
+                RemoteIdMap {
+                    table: SPACES.to_owned(),
+                    server_document_id: hosted_space.clone(),
+                    local_document_id: space,
+                },
+                RemoteIdMap {
+                    table: NOTES.to_owned(),
+                    server_document_id: hosted_note.clone(),
+                    local_document_id: note.clone(),
+                },
+            ],
+            dropped: Vec::new(),
+            schedules: Vec::new(),
+            projections: Vec::new(),
+            revisions: Arc::from(Vec::new()),
+            committed_at: Some(10),
+        },
+    )?;
+    room.reopen()?;
+    room.show(
+        &BTreeSet::from([
+            (NOTES.to_owned(), note),
+            (NOTES.to_owned(), hosted_note.clone()),
+        ]),
+        &BTreeSet::new(),
+    )?;
+    let (found, _) = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            table: NOTES.to_owned(),
+            index: Some("by_space".to_owned()),
+            bounds: Some(vec![Bound::Eq {
+                value: ColValue::Text(hosted_space.clone()),
+            }]),
+            order: Order::Asc,
+            page_size: Some(4),
+            resume_after_key: None,
+        })
+        .map_err(held)?;
+    let mut ids = Vec::new();
+    for document in found.iter() {
+        ids.push(
+            document
+                .id()
+                .map_err(|error| error.to_string())?
+                .into_owned(),
+        );
+    }
+    let mut failed = Vec::new();
+    expect(
+        &mut failed,
+        "refiled",
+        ids.first().map(String::as_str),
+        Some(hosted_note.as_str()),
+    );
+    expect(
+        &mut failed,
+        "refiled named",
+        read(&store, &hosted_note, "space")?.as_deref(),
+        Some(hosted_space.as_str()),
+    );
+    Ok(failed)
+}
+
 /// **refused own** and **refused foreign**: a refused record leaves the room's order by the real
 /// path alone, its author's settle and the verdict it signs.
 fn refused(dir: &Path) -> Ran<Vec<String>> {
@@ -2344,6 +2523,7 @@ pub(super) fn run() -> bool {
     let ran = history(&dir).and_then(|mut failed| {
         fields(&dir, &mut failed)?;
         failed.extend(written(&dir)?);
+        failed.extend(refiled(&dir)?);
         failed.extend(refused(&dir)?);
         failed.extend(view(&dir)?);
         failed.extend(held_rows(&dir)?);
