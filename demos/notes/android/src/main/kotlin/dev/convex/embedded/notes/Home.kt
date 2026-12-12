@@ -152,6 +152,15 @@ private fun LazyListScope.spaces(workspace: Workspace, create: () -> Unit) {
         spaces.results.isEmpty() && failure != null -> item(key = "spaces-failed") {
             Empty("Your spaces didn’t load", failure, action = "Try again" to spaces::reopen)
         }
+        // A deployment of another wire contract answers no first page until the two match
+        // (docs/spec/sync/replication.yaml, Mismatch), so the wait shows why, with its code.
+        spaces.status == Pages.Status.LoadingFirstPage && workspace.app.connection.outdated -> item(key = "spaces-outdated") {
+            Empty(
+                "Needs an update",
+                "This app and its server are on different versions, so nothing can load yet. It carries on by itself once they match.",
+                failure = Failure.Unsaid("EMBEDDED_PROTOCOL_MISMATCH"),
+            )
+        }
         spaces.status == Pages.Status.LoadingFirstPage -> item(key = "spaces-loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
         spaces.results.isEmpty() -> item(key = "spaces-empty") {
             val context = LocalContext.current

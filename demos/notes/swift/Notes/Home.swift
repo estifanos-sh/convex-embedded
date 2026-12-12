@@ -126,6 +126,17 @@ struct HomeScreen: View {
         } else {
           FailureRow(failure: failed) { workspace.spaces.reopen() }.paper()
         }
+      } else if app.connection.outdated {
+        // A deployment of another wire contract answers no first page until the two match
+        // (docs/spec/sync/replication.yaml, Mismatch), so the wait shows why, with its code.
+        VStack(alignment: .leading, spacing: Theme.spaceSm) {
+          Text("Needs an update").font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+          Text("This app and its server are on different versions, so nothing can load yet. It carries on by itself once they match.")
+            .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+          Details(code: "EMBEDDED_PROTOCOL_MISMATCH")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .paper()
       } else {
         ProgressView().frame(maxWidth: .infinity).paper()
       }

@@ -17,7 +17,7 @@ import { QueryBoundary } from "./boundary";
 import { account, client, navigator } from "./client";
 import { CommentsSheet } from "./comments";
 import { createPage, createSpace } from "./commands";
-import { decodeFailure, decodeStorage } from "./failure";
+import { decodeFailure, decodeStorage, refused } from "./failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
 import {
@@ -42,6 +42,7 @@ import { AddScreen, ApproveSheet, DevicesScreen, RecoveryScreen, SettingsScreen 
 import { ShareSheet } from "./share";
 import { SignInScreen } from "./signin";
 import { SpaceScreen } from "./space";
+import { useStanding } from "./stance";
 import { TrashScreen } from "./trash";
 import {
   ground,
@@ -88,7 +89,7 @@ const secure = {
 function Root() {
   const { isLoading, isAuthenticated } = useConvexAuth();
   const { signOut } = useAuthActions();
-  if (isLoading) return null;
+  if (isLoading) return <Unnamed />;
   if (!isAuthenticated) return <SignInScreen />;
   return (
     <QueryBoundary fallback={(error, retry) => <Failed error={error} onRetry={retry} />}>
@@ -110,8 +111,27 @@ function Named({ signOut }: { signOut: () => Promise<void> }) {
     });
     return () => account.state.write({ kind: "unread" });
   }, [me?.user, me?.name, signOut]);
-  if (me === undefined || me === null) return null;
+  if (me === undefined || me === null) return <Unnamed />;
   return <Signed key={me.user} />;
+}
+
+/**
+ * Before the deployment confirms the session and names its user: nothing while it answers, or,
+ * while the deployment speaks another wire contract, its refusal, since neither answer comes until
+ * the two match (docs/spec/sync/replication.yaml, Mismatch).
+ */
+function Unnamed() {
+  const styles = sheets[useScheme()];
+  if (useStanding().kind !== "outdated") return null;
+  return (
+    <View style={[styles.ground, styles.failed]}>
+      <Empty
+        body="This app and its server are on different versions, so nothing can load yet. It carries on by itself once they match."
+        failure={refused("EMBEDDED_PROTOCOL_MISMATCH")}
+        title="Needs an update"
+      />
+    </View>
+  );
 }
 
 function Signed() {
