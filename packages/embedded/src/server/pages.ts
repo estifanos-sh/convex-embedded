@@ -3,44 +3,26 @@ import type { Complete } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Applied, Known, Owed, Untaken, Watch } from "../../../../docs/spec/sync/pages.yaml";
 
-/**
- * What a `rows` read's run found, in the order the deployment's facts decide ({@link Watch},
- * {@link Owed}, {@link Known}): its tiling held other than one read piece, its run was refused,
- * the read carried an owed count, its run ended past another row than the span's end, it carries
- * nothing the read does not name, it carries rows with its part standing, or its part moved.
- */
+/** {@link Watch}, {@link Owed}, {@link Known} */
 export type Read<R = undefined, A = undefined> =
   | { readonly kind: "pieces" | "owed" | "moved" | "same" }
   | { readonly kind: "refused"; readonly refused: R }
   | { readonly kind: "rows" | "whole"; readonly rows: A };
 
-/** A rows answer's part: standing, or carried whole. */
 export type Part = "stands" | "whole";
 
-/** What the deployment answers a page's watch ({@link Watch}): the refusal and the rows it
- * carries ride with it. */
+/** {@link Watch} */
 export type Answer<R = undefined, A = undefined> =
   | { readonly kind: "split" | "holds" }
   | { readonly kind: "refused"; readonly refused: R }
   | { readonly kind: "rows"; readonly part: Part; readonly rows: A };
 
-/**
- * How a page's watch stands to the page when its latest answer is seen, in the order the device
- * decides ({@link Watch}, {@link Applied}): another span, part, owed count or bound; other rows
- * through the open or an answer it took; no answer it has not taken; an answer before the newest
- * push the results reach; the open naming the page; other rows; the page's rows.
- */
+/** {@link Watch}, {@link Applied} */
 export type Seen = "off" | "drifted" | "taken" | "fenced" | "opened" | "drifts" | "names";
 
-/** Whether the watch an answer was fetched through names the page's rows. */
 export type Rel = "drifts" | "names";
 
-/**
- * What a fetched answer names against the page, in the order the device compares
- * ({@link StoreRefused}, {@link Owed}, {@link Watch}): the rows and part the store refused, other
- * rows the store having refused the page, what the page holds (a refusal it holds owed), or
- * anything else.
- */
+/** {@link StoreRefused}, {@link Owed}, {@link Watch} */
 export type Names = "refused" | "refusal" | "held" | "other";
 
 export type Event =
@@ -74,7 +56,6 @@ export type State =
     }
   | { readonly kind: "fetched"; readonly rel: Rel };
 
-/** How a taken answer finds its page: its part kept standing, or asked, replaced. */
 export type Kept = "stood" | "asked";
 
 export type Effect =
@@ -104,7 +85,6 @@ export type Effect =
         | "refusal";
     };
 
-/** A step: the state it leads to and its effects, in order. */
 export interface Stepped {
   readonly state: State;
   readonly effects: readonly Effect[];
@@ -114,21 +94,10 @@ type Bare = Exclude<Effect["kind"], "answer" | "take">;
 
 const at = (kind: Exclude<State["kind"], "fetched">): State => ({ kind });
 
-/**
- * A page's answer, from the moment the deployment builds it until the device has taken it up,
- * held it, or read the page again: one state union and one total step, the deployment's port of
- * `lean/Embedded/Pages.lean` (the device's is `crates/remote/src/driver/pages.rs`), held to it by
- * `node packages/embedded/bench/run.ts --race trace --domain pages`. The deployment builds a
- * `rows` read's answer ({@link Watch}, {@link Owed}, {@link Known}); the device's sight of it, its
- * take-up and the store's landing ({@link Applied}, {@link StoreRefused}, {@link Untaken},
- * {@link Complete}, {@link Tail}) are the model's, held here so the trace replays the whole machine.
- * A caller performs what a step returns and decides nothing it decided. An event a state does not
- * take changes nothing and does nothing.
- */
+/** {@link Watch}, {@link Owed}, {@link Known}, {@link Applied}, {@link StoreRefused}, {@link Untaken}, {@link Complete}, {@link Tail} */
 export class Pages {
   constructor(readonly state: State) {}
 
-  /** What the deployment answers a watch whose read found `read`. */
   static answer<R, A>(this: void, read: Read<R, A>): Answer<R, A> {
     switch (read.kind) {
       case "pieces":
@@ -227,8 +196,7 @@ export class Pages {
     return { state: this.state, effects: [] };
   }
 
-  /** {@link StoreRefused}: a first refusal clears the page and reads it again, a later one holds
-   * the refused rows. */
+  /** {@link StoreRefused} */
   #refused(event: Event): Stepped {
     switch (event.kind) {
       case "discard":
@@ -271,10 +239,7 @@ export class Pages {
     }
   }
 
-  /** {@link Watch}, {@link Owed}, {@link StoreRefused}: a split reads the page again; an answer
-   * that changes nothing the page holds is held, through a watch naming other rows only when it
-   * carries the rows; a refused page's answer naming its refused rows stands, any other reads it
-   * again. */
+  /** {@link Watch}, {@link Owed}, {@link StoreRefused} */
   static #taken(this: void, rel: Rel, answer: Answer, names: Names): Stepped {
     switch (answer.kind) {
       case "split":
@@ -334,7 +299,6 @@ export class Pages {
     }
   }
 
-  /** The page holds the answer: watched again when its watch names other rows. */
   static #held(this: void, rel: Rel, ...first: Bare[]): Stepped {
     switch (rel) {
       case "drifts":

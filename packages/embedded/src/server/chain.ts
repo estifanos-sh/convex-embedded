@@ -4,14 +4,13 @@ import type { Value } from "convex/values";
 import { Cuts } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
 import { fieldValue } from "../schema/field";
-import type { Bases, Seen } from "./bases";
+import type { Seen } from "./bases";
 import type { RunRequest } from "./batch";
 import type { Walk } from "../../../../docs/spec/fields/log.yaml";
 
 type Entry = RunRequest["records"][number];
 
-/** {@link Walk}: what each chained field's record before it left, which the next record's base is,
- * carried from a run that ended into the next one the same walk's views form. */
+/** {@link Walk} */
 export class Chain {
   readonly #left: Map<string, Value | undefined>;
 
@@ -19,9 +18,6 @@ export class Chain {
     this.#left = new Map(carried.map(({ field, value }) => [field, value]));
   }
 
-  /** The base of each chained field `record` views: what the record before it left, else its
-   * row's stored value, `own` the fields it views, the fields it names and those beside them
-   * ({@link Bases.beside}), each with the row it lies in, met with its views by field. */
   bases(
     record: Entry,
     own: readonly {
@@ -50,7 +46,6 @@ export class Chain {
     });
   }
 
-  /** What `record` left on each chained field, read from the bases `bases` answered it. */
   step(record: Entry, bases: readonly { field: string; value: Value | undefined }[]): void {
     for (const { field, view } of record.seen ?? []) {
       const seen: Seen = view;
@@ -60,7 +55,6 @@ export class Chain {
     }
   }
 
-  /** What the last record stepped on `field` left. */
   left(field: string): Value | undefined {
     return this.#left.get(field);
   }

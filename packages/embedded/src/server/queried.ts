@@ -19,6 +19,9 @@ import { boundaryValidator } from "../component/pages";
 import { Crossed } from "./crossed";
 import { componentIdentity, QueryRun, transportResultValidator } from "./query";
 import { Transport } from "./transport";
+import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Replaced } from "../../../../docs/spec/errors/redaction.yaml";
+import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 
 export type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
 export type QueryTransportResult = Infer<ReturnType<typeof transportResultValidator>>;
@@ -27,22 +30,17 @@ const transportValidator = () =>
   v.object({
     installation: v.string(),
     stack: v.array(v.string()),
-    /** A page's run: a handler that throws answers the reads it made before the throw. */
     page: v.optional(v.boolean()),
-    /** Where the run's first paginated read starts, when no hosted cursor names it. */
+    /** docs/spec/queries/pagination.yaml, Seeked */
     boundary: v.optional(boundaryValidator()),
-    /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
+    /** docs/spec/queries/pagination.yaml, Position */
     measure: v.optional(boundaryValidator()),
     keys: v.optional(keysValidator()),
-    /** {@link Reduced}: a page's own run, never a nested one, answers what its read is built from. */
+    /** docs/spec/sync/pages.yaml, Reduced */
     ask: v.optional(askValidator()),
   });
 
-/**
- * A replicated query's transport: the internal query a page's run calls, which runs the same
- * handler and answers what it read with its result, and which a nested query inside a page's run
- * calls.
- */
+/** {@link TransportLaw} */
 export class Queried {
   constructor(
     private readonly run: QueryRun,
@@ -107,7 +105,6 @@ export class Queried {
     }
     if (ran.kind === "thrown") {
       if (transport.page !== true) throw ran.error;
-      // A query cannot read its request's id, so its redaction names none.
       const disclosed = redacted(ran.error);
       return {
         embeddedResult: "refused",
@@ -145,13 +142,7 @@ export class Queried {
   }
 }
 
-/**
- * A `ConvexError`'s data as Convex hands it from a function to its caller (convex-js
- * `serializeConvexErrorData`, convex-backend `deserialize_udf_custom_error`): its Convex JSON as
- * text, so an answer carrying it nests no deeper than the data itself. Data that is no Convex value
- * within Convex's bounds (64 levels of nesting, 1,024 fields an object, 8,192 items an array)
- * Convex replaces with its own error, which redacts to the same message and carries none.
- */
+/** {@link Replaced} */
 function errorData(data: unknown): { data?: string } {
   try {
     return { data: JSON.stringify(Value.json(data)) };
@@ -160,11 +151,7 @@ function errorData(data: unknown): { data?: string } {
   }
 }
 
-/**
- * `data` as the refused run of `name` carries it ({@link errorData}), or in its place Convex's
- * refusal of a return of `name` it would make too large, `limitExceeded`: a refused run returns
- * its data alone, which the read's answer sizes beside what its runs returned (`Page.carried`).
- */
+/** {@link Results} */
 function carried(name: string, data: unknown): { data?: string } {
   const kept = errorData(data);
   if (kept.data === undefined) return kept;

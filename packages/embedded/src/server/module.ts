@@ -18,18 +18,8 @@ const PLACED = {
   "remote action": { kind: "action", placement: "remote", visibility: "public" },
 } as const;
 
-/**
- * How a module's builders name a function they can reach: a replicated query or mutation by its
- * kind, `internal` before it for an internal one, any other by `remote` and its kind.
- */
 export type Placed = keyof typeof PLACED;
 
-/**
- * A replicated function's context over `Schema`'s replicated tables, and a mutation's over the
- * deployment's own too, as the generated `_embedded/<module>.ts` exports it. Written over the
- * schema, so a data model that is not assignable to Convex's `GenericDataModel` where a table's
- * type recurses (`e.tree`) still names it.
- */
 export type QueryCtxOf<Schema extends EmbeddedSchema> = EmbeddedQueryCtx<
   ReplicatedDataModel<Schema>
 >;
@@ -37,12 +27,6 @@ export type MutationCtxOf<Schema extends EmbeddedSchema> = EmbeddedMutationCtx<
   ReachedDataModel<Schema>
 >;
 
-/**
- * What a module's generated builders pass: the component `defineEmbedded` takes, its schema's
- * analysis as `_embedded/schema.ts` exports it, the functions the module's handlers can reach, by
- * module and name, and the index ranges the context of each module a call of theirs can reach
- * adds to it, as the build counted them, by the module a reference names.
- */
 export type ModuleOptions = {
   component: EmbeddedComponent;
   analysis: SerializedAnalysis;
@@ -50,15 +34,6 @@ export type ModuleOptions = {
   contexts?: Readonly<Record<string, number>>;
 };
 
-/**
- * One application module's replicated builders and revision helpers, as its generated
- * `_embedded/<module>.ts` builds them: over a manifest of that module's own functions and of
- * every function its handlers can reach, and without the endpoints, which `convex/embedded.ts`
- * alone builds with the whole manifest. A change to another module's functions leaves this
- * module's bundle as it was.
- *
- * @typeParam Schema The schema supplied to `defineEmbedded`.
- */
 export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
   constructor({ component, analysis, manifest, contexts }: ModuleOptions) {
     const placements: Placements | undefined =

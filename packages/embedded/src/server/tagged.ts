@@ -4,7 +4,7 @@ import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 const WRITES = ["log", "info", "warn", "error", "debug", "trace"] as const;
 const TIMERS = ["time", "timeLog", "timeEnd"] as const;
 
-/** What a replayed record's run writes to the console, tagged with it ({@link Logs}). */
+/** {@link Logs} */
 export class Tagged {
   static async run<T>(id: string, work: () => Promise<T>): Promise<T> {
     const tag = `${WIRE_SURFACE.recordTag}${id}`;

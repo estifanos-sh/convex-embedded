@@ -37,6 +37,7 @@ import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = () =>
@@ -76,7 +77,7 @@ const pushRequestValidator = () =>
       ),
     }),
     v.object({ kind: v.literal("reset"), contract: contractValidator() }),
-    /** {@link Members}: `proof` is `key`'s signature of its principal and itself. */
+    /** {@link Members} */
     v.object({
       kind: v.literal("directory"),
       contract: contractValidator(),
@@ -86,7 +87,7 @@ const pushRequestValidator = () =>
       proof: v.bytes(),
       published: v.bytes(),
     }),
-    /** {@link Forward}: its root absent where it is the replica. */
+    /** {@link Forward} */
     v.object({
       kind: v.literal("forward"),
       replicaId: v.string(),
@@ -110,7 +111,6 @@ type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
 
 type Request = Infer<ReturnType<typeof pushRequestValidator>>;
 
-/** The endpoint as Convex names it in a refusal of its arguments. */
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 export class Push {
@@ -172,10 +172,7 @@ export class Push {
     return await new Call(ctx, request, this.installation, contractId).run();
   }
 
-  /**
-   * {@link Members}: the caller's device row, once its key proves it holds its private half for
-   * the caller's principal, which a row replayed under another principal's token does not.
-   */
+  /** {@link Members} */
   private async list(ctx: Ctx, request: Extract<Request, { kind: "directory" }>): Promise<null> {
     const { replicaId, key, relay, proof, published } = request;
     if (ReplicaId.decode(replicaId) === undefined) throw replicaRefused();
@@ -209,15 +206,11 @@ export class Push {
       const held = await crypto.subtle.importKey("raw", key, ed25519, false, ["verify"]);
       return await crypto.subtle.verify(ed25519, held, proof, message);
     } catch {
-      // A key that is no point on the curve proves nothing.
       return false;
     }
   }
 
-  /**
-   * {@link CarriedLaw}: a carried batch names no answer or retired writer of the replica and holds no record with
-   * files, uploads or held fields, whose call and fence are its author's device's.
-   */
+  /** {@link CarriedLaw} */
   static #carried(this: void, request: Batch): void {
     if (request.acked >= 0 || request.asked !== undefined || request.retired !== undefined)
       throw hostedError(
@@ -262,14 +255,7 @@ export class Push {
     });
   }
 
-  /**
-   * A replica's upload of a file it stored. `upload` reserves it under the caller's identity and
-   * replica by its local id, digest and size, and answers an upload URL, or the file an earlier
-   * attempt bound. `uploaded` binds the file that URL stored once the digest and size Convex
-   * recorded for it are the ones reserved. Every file the deployment admits through this endpoint
-   * is bound to the replica that reserved it, so it is the deployment's copy of that device's
-   * file, and the replay of the device's own delete removes it.
-   */
+  /** {@link Reserve}, {@link Bind}, {@link Provenance} */
   private async upload(
     ctx: Ctx,
     request: Extract<Request, { kind: "upload" | "uploaded" }>,
@@ -317,7 +303,7 @@ export class Push {
         request: {
           ...key,
           storageId: stored._id,
-          // A `_storage` document carries its digest base64; a reservation keeps it hex.
+          /** docs/spec/files/storage.yaml, Digest */
           sha256: Hex.encode(unbase64(stored.sha256)),
           size: stored.size,
           creationTime: stored._creationTime,

@@ -1,14 +1,9 @@
 import { hostedError } from "../lib/error";
 import type { Fingerprint, Known } from "../../../../docs/spec/sync/pages.yaml";
 
-/**
- * {@link Known}, {@link Fingerprint}: the fingerprints a read names, 8 bytes each, held as their
- * two big-endian words in an open-addressed table, so building it and asking it allocate nothing a
- * fingerprint. A fingerprint's words are already a hash's, so its second word places it.
- */
+/** {@link Known}, {@link Fingerprint} */
 export class KnownPrints {
   readonly #words: Uint32Array;
-  /** Each slot a fingerprint's index plus one, 0 where empty; twice as many slots as fingerprints. */
   readonly #slots: Int32Array;
   readonly #mask: number;
   #size = 0;
@@ -45,12 +40,10 @@ export class KnownPrints {
     }
   }
 
-  /** How many distinct fingerprints it holds. */
   get size(): number {
     return this.#size;
   }
 
-  /** Whether it holds the fingerprint at byte `at` of `prints`. */
   has(prints: DataView, at: number): boolean {
     if (this.#size === 0) return false;
     const high = prints.getUint32(at);

@@ -26,20 +26,12 @@ type MutationHandler = (
   args: Record<string, unknown>,
 ) => unknown;
 
-/**
- * A device's registration: the function as the application defined it, which the device runtime
- * runs. The deployment's registration (`Deployment`) checks the definition when the bundler
- * evaluates the application, and its run of a record or page never ships to a device. Its
- * validators stay as declared: Convex's `exportArgs` builds their JSON when the pack compiler
- * records the functions, and a device never asks.
- */
 export class Device implements Registrar {
   query<Visibility extends FunctionVisibility, Ctx>(
     base: QueryBuilder<GenericDataModel, Visibility>,
     _installation: Installation,
     definition: QueryDefinition<Ctx>,
   ): RegisteredQuery<Visibility, never, unknown> {
-    // The overload typed the handler's context by the application's data model.
     const handler = definition.handler as QueryHandler;
     const registered = base({
       args: definition.args ?? {},
@@ -57,7 +49,6 @@ export class Device implements Registrar {
     _installation: Installation,
     definition: MutationDefinition<Ctx>,
   ): RegisteredMutation<Visibility, never, unknown> {
-    // The overload typed the handler's context by the application's data model.
     const handler = definition.handler as MutationHandler;
     const args = asObjectValidator(definition.args ?? {});
     const sealed = args.kind === "object" ? new SealedArgs(args.fields) : undefined;

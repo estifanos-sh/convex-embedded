@@ -67,9 +67,7 @@ import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-/** `rest`: the rows of the same wake past this job's, which it hands on in place of settling any
- * ({@link Woken}); `code`: the flip a narrowed fold of the row's held fields threw, which the flip
- * it narrows to takes ({@link Settled}). */
+/** {@link Woken}, {@link Settled} */
 const settleArgs = () => ({
   table: v.string(),
   rowId: v.string(),
@@ -110,8 +108,6 @@ const drivingArgs = () => ({
   entered: v.optional(v.literal(true)),
   flip: v.optional(v.literal(true)),
 });
-/** What a settle's stale read decided: an exit, or the term its fold runs at and the row it
- * judged. */
 type Verdict = {
   exit: boolean;
   term?: number;
@@ -131,22 +127,16 @@ const HELD: Partial<Usage> = {
 /** {@link Settled} */
 const NARROWED = 1024;
 const FLIP = 0;
-/** {@link Settled}, {@link Wedged}: the code a held field's record takes when a narrowed fold that
- * named no flip narrows to it, a Convex limit it failed on, and the flip the row's write carrying a
- * held field's value throws where its data is refused, which narrows the row's slice. */
+/** {@link Settled}, {@link Wedged} */
 const LIMIT = "EMBEDDED_INADMISSIBLE";
-/** {@link Wedged}: the wedge pair a failed settle records on its row's control, which every settle
- * under it exits on until a deploy changes it. */
+/** {@link Wedged} */
 const WEDGE = CURRENT_WIRE_CONTRACT_ID;
 
 /** {@link Settled}, {@link Exit} */
 export class Settle {
-  /** {@link Folds.rows} */
   readonly rows: Folds["rows"];
 
-  /** {@link Stale}, {@link Snapshot}, {@link Collected}: of each of `rows`, whether it stands,
-   * read on the stale snapshot alone: a row that snapshot lacks is gone only where it is the
-   * transaction's own. */
+  /** {@link Stale}, {@link Snapshot}, {@link Collected} */
   static async stand(
     ctx: Ctx,
     rows: readonly { table: string; rowId: string }[],
@@ -167,14 +157,12 @@ export class Settle {
   /** {@link Adopted}, {@link Control}, {@link Unmoved} */
   readonly fold: RegisteredMutation<"internal", Asked, Promise<Folded>>;
 
-  /** {@link Exit}, {@link Wedged}, {@link Woken}: one settle of a row's collaborative fields, or
-   * the hand-on of a wake's many rows. */
+  /** {@link Exit}, {@link Wedged}, {@link Woken} */
   readonly run: RegisteredMutation<"internal", SettleArgs, Promise<null>>;
 
-  /** A push's reads of the fields held as chunks. */
   readonly folds: Folds;
 
-  /** {@link Minted}: one step of a reset's minting of the rows again. */
+  /** {@link Minted} */
   readonly remint: RegisteredMutation<"internal", { slice: number }, Promise<null>>;
 
   constructor({ component, analysis, contexts }: Omit<ModuleOptions, "manifest">) {
@@ -533,7 +521,7 @@ export class Settle {
     return code === "EMBEDDED_INVALID_ARGUMENT" || code === "EMBEDDED_INADMISSIBLE";
   }
 
-  /** {@link Settled}: the lines a fold whose flip threw walked. */
+  /** {@link Settled} */
   static #rows(this: void, error: unknown): number | undefined {
     if (!(error instanceof ConvexError)) return undefined;
     const data: unknown = error.data;
@@ -542,8 +530,7 @@ export class Settle {
     return typeof rows === "number" ? rows : undefined;
   }
 
-  /** {@link Settled}: the code of the flip a held field's fold threw, rolling back the fold of
-   * every field of the row; none for any other failure. */
+  /** {@link Settled} */
   static #flipped(this: void, error: unknown): string | undefined {
     if (!(error instanceof ConvexError)) return undefined;
     const data: unknown = error.data;
@@ -554,11 +541,7 @@ export class Settle {
       : undefined;
   }
 
-  /** {@link Wedged}: the row's write carrying a held field's value failed on its data, as the flip
-   * that narrows the row's slice: a typed refusal of the row, or, `judged` where Convex's own write
-   * threw it, the application's validator or a Convex limit refusing it, which Convex throws as a
-   * plain `Error`. A plain `Error` thrown anywhere else is a bug, and goes on as it is with a stale
-   * snapshot, for its retry, and an invariant or any other code, for the row's wedge. */
+  /** {@link Wedged} */
   static #written(this: void, error: unknown, rows: number, judged: boolean): unknown {
     const typed = error instanceof EmbeddedError || error instanceof ConvexError;
     const code = error instanceof EmbeddedError ? error.code : Settle.#code(error);
@@ -568,8 +551,7 @@ export class Settle {
     return refused ? new ConvexError({ code: LIMIT, embeddedFlip: true, rows }) : error;
   }
 
-  /** {@link Ranked}: the room the row `rowId` of `table`, holding `row`, is in, which its fold
-   * ranks each record's held ops by its frame of; none for a row of no room. */
+  /** {@link Ranked} */
   static #room(
     this: void,
     installation: Installation,
@@ -581,7 +563,7 @@ export class Settle {
     return typeof room === "string" ? { room } : {};
   }
 
-  /** {@link Slice}: the logs `table` declares a field of, the only ones its row's walk reads. */
+  /** {@link Slice} */
   static #logs(this: void, installation: Installation, table: string): Logs {
     const kinds = [...(installation.kinds.get(table)?.values() ?? [])];
     return {
@@ -590,7 +572,7 @@ export class Settle {
     };
   }
 
-  /** {@link Slice}: each held field of `row` as its fold takes the row's. */
+  /** {@link Slice} */
   static #holds(
     this: void,
     row: GenericDocument,
@@ -608,8 +590,7 @@ export class Settle {
     });
   }
 
-  /** {@link Versioned}: what the row shows of its held fields' folds, each value that moved and
-   * every fold's version entry, for the row's one patch. */
+  /** {@link Versioned} */
   static #shown(
     this: void,
     row: GenericDocument,
@@ -710,10 +691,7 @@ export class Settle {
     return out;
   }
 
-  /** {@link Settled}, {@link Shown}: the row written once for every field the fold moved; a fold
-   * that leaves a field's value as it is writes nothing of it ({@link Unmoved}). Where the write
-   * carries a held field's value, only the write and its measure may refuse the row's data over
-   * `rows` ({@link Wedged}). */
+  /** {@link Settled}, {@link Shown}, {@link Unmoved}, {@link Wedged} */
   static async #render(
     this: void,
     ctx: Ctx,

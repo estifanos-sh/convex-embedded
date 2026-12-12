@@ -6,7 +6,6 @@ import type {
 import type { TableDef } from "../storage/types";
 import type { Analyzed, Placed } from "./installation";
 
-/** A schema's analysis as the schema itself computes it, at the first read, its tables by name. */
 export class Computed implements Analyzed {
   #analysis: EmbeddedSchemaAnalysis | undefined;
   #tables: ReadonlyMap<string, TableDef> | undefined;

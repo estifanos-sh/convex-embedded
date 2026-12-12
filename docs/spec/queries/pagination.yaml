@@ -314,3 +314,40 @@ Resumed:
     a page may over-approximate, and the caller checks exact order and bounds on the decoded
     documents.
   from: [Cursors, principles.Convex]
+
+Seeked:
+  rule: >-
+    A page's run over an index range seeks its start (the range's own, the position its cursor
+    names, or a device's boundary), reads its stages in order, each lazily, and stops once the page
+    is full, or for a pinned page once a row passes the pin: a full page hands on its last row's
+    key and its successor seeks past that key, so a page's run spends no Convex `paginate` and one
+    call runs as many pages as its limits hold. A search has no index range to seek: it spends its
+    call's one `paginate`, its first run past a boundary skipping the rows Convex ranks before it.
+    A boundary row that still holds the values its cursor read stands at its exact key; one the
+    deployment no longer has there (deleted, or moved by a write) stands before every row holding
+    the values it named, since the key's creation time is the device's, so its page may repeat a
+    row the page before it returned and never skips one.
+  from: [Answered, Single]
+
+Fixed:
+  rule: >-
+    A seek fixes the leading values of the boundary past the range's equality prefix: the row's
+    own, else the boundary's up to the first field it does not name. A device names every field, so
+    a row that still holds them gives the same values whether the boundary stands at them or not,
+    and every run of a chain seeks the same ranges.
+  from: [Seeked]
+
+Staged:
+  rule: >-
+    A seek past a key `(f1..fn, _creationTime, _id)`, a device's boundary or the last row of the
+    page before, reads the union of the index ranges that hold the rows past it, in order, each
+    stage its own Convex index range read lazily: a stage pins a prefix of the key by equality and
+    bounds the next field past the key's value on it, deepest first, so the last stage is the
+    read's own range past the key's first value, and the rows tied with the key are never read
+    before it. A pinned seek ends its stages at the pin the same way, mirrored, so its stream ends
+    at the pin as Convex's read of a page with its `endCursor` does, and a write past the pin runs
+    the page's watch no more than Convex's would. A key that names no value on the read's first
+    field, or lies before the read's range, reads the range whole; one past the range reads
+    nothing. A seek touches the rows it returns and at most `n + 1` range starts, `n` fixed by the
+    schema.
+  from: [Seeked]

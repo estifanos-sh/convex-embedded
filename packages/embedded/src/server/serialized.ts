@@ -11,12 +11,7 @@ import type { TableDef } from "../storage/types";
 import type { Analyzed, Placed } from "./installation";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
 
-/**
- * {@link Analysis}: a schema's analysis as the bundler generates it, the placements and each
- * store table as JSON text apart, each parsed and decoded at its first read: a nested call that
- * writes one table parses the placements and that table alone, and decodes of the placements the
- * tables they place unless it queries an index.
- */
+/** {@link Analysis} */
 export class Serialized implements Analyzed {
   #parsed: unknown;
   #placed: Placed | undefined;
@@ -66,7 +61,6 @@ export class Serialized implements Analyzed {
     return merged;
   }
 
-  /** Table `name`'s JSON, parsed once however many of its parts are decoded. */
   #parse(name: string): unknown {
     const held = this.#json.get(name);
     if (held !== undefined) return held;

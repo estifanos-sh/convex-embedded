@@ -5,7 +5,7 @@ import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Queue = { readonly ordinals: number[]; at: number };
 
-/** {@link Made}: the checkpoints a replay carried that its run has not taken, by their keys. */
+/** {@link Made} */
 export class Checkpoints {
   readonly #carried = new Map<number, Checkpoint>();
   readonly #named = new Map<string, Queue>();
@@ -47,7 +47,6 @@ export class Checkpoints {
     for (const ordinal of ordinals) this.#taken.add(ordinal);
   }
 
-  /** The checkpoints the run's call `key` and its own calls made that the run has not taken. */
   within(key: string): Checkpoint[] {
     return this.#frames.within(key).filter(({ ordinal }) => !this.#taken.has(ordinal));
   }

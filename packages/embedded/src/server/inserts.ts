@@ -2,26 +2,16 @@ import { Minted } from "../lib/minted";
 import { Taken } from "../component/sequenced/taken";
 import type { Inserts as InsertsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 
-/** The device's inserts as the deployment's run settles them. */
 export interface Matched {
-  /** Each device insert the run made a row for, by the device's ordinal. */
   readonly taken: readonly { ordinal: number; table: string; id: string; localId?: string }[];
 }
 
-/**
- * The run wins on inserts ({@link InsertsLaw}): within each table the device's
- * inserts take the run's rows in order; a device insert left over names a row the deployment never
- * made, which its device drops, and a run row left over is the deployment's own, which reaches
- * every device by sync.
- */
+/** {@link InsertsLaw} */
 export class Inserts {
-  /** The ids a record's `inserts` joins, in order. */
   static minted(this: void, text: string): string[] {
     return text.length === 0 ? [] : text.split(",");
   }
 
-  /** A record's inserts, each the id its device minted and its table, which `decodeSent` checked
-   * each id names. */
   static decode(this: void, text: string): { ordinal: number; table: string; localId: string }[] {
     return Inserts.minted(text).map((localId, ordinal) => ({
       ordinal,
@@ -53,12 +43,7 @@ export class Inserts {
     return { taken };
   }
 
-  /**
-   * The rows a record's device inserts took, by `text`, its answer's {@link Taken}: each row by its
-   * table, the hosted id its run made, the id its device minted and its place among the record's
-   * inserts. A replay's answer names these rows as written and their lineage by this alone, never
-   * row by row.
-   */
+  /** {@link InsertsLaw} */
   static taken(
     this: void,
     minted: string,

@@ -9,12 +9,7 @@ import type { Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml"
 
 const TAG = 16;
 
-/**
- * A replicated mutation's sealed arguments ({@link Redacted}): Convex registers each as `v.any()`
- * (`redactedFields`), so its own argument validation never prints a value a plain caller passed,
- * and each is decoded as an envelope before the handler runs, refused without quoting what it
- * held.
- */
+/** {@link Redacted} */
 export class SealedArgs {
   readonly #names: readonly string[];
 
@@ -24,7 +19,7 @@ export class SealedArgs {
       .map(([name]) => name);
   }
 
-  /** {@link Redacted}, {@link Suited}: refuses an argument at a sealed path that is not an envelope. */
+  /** {@link Redacted}, {@link Suited} */
   ensure(authored: Record<string, unknown>): void {
     for (const name of this.#names) {
       const value = authored[name];

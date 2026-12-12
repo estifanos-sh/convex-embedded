@@ -1,7 +1,3 @@
-/**
- * One part of each store table's analysis, by table name, built at the first read of that table:
- * a context pays for the tables it reads, and only a walk of every table builds them all.
- */
 export class Lookup<V> implements ReadonlyMap<string, V> {
   readonly #held = new Map<string, V | undefined>();
   #all: ReadonlyMap<string, V> | undefined;

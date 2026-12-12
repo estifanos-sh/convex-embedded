@@ -12,7 +12,6 @@ import { replicatedMutation, type MutationDefinition } from "./mutation";
 import { replicatedQuery, type QueryDefinition } from "./query";
 import type { Registrar } from "./replicated";
 
-/** The deployment's registration: the hosted function that also runs a device's record or page. */
 export class Deployment implements Registrar {
   query<Visibility extends FunctionVisibility, Ctx>(
     base: QueryBuilder<GenericDataModel, Visibility>,

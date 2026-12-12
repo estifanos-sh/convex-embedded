@@ -5,25 +5,20 @@ import type { Fence, Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted as InsertedLaw } from "../../../../docs/spec/mutations/revisions.yaml";
 
-/** A row a run wrote, by table and id. */
 interface Touched {
   readonly table: string;
   readonly id: string;
   inserted: boolean;
   deleted: boolean;
   plain: boolean;
-  /** {@link Fence}: whether a plain write of it changed it, which Convex writes and the log fences. */
+  /** {@link Fence} */
   changed: boolean;
   order: number;
   insert?: number;
-  /** {@link InsertedLaw}: of the rows of its table the run itself inserted, which this was. */
+  /** {@link InsertedLaw} */
   place?: number;
 }
 
-/**
- * A value the run wrote last: `known` while the run holds it, else its row holds it, a nested
- * call having written it; `seated` once its row holds it.
- */
 interface Entry {
   value: Value | undefined;
   known: boolean;
@@ -31,44 +26,31 @@ interface Entry {
   order: number;
 }
 
-/** The values a run holds of one row, by field. */
 interface Written {
   readonly table: string;
   readonly id: string;
   readonly fields: Map<string, Entry>;
 }
 
-/** The value a field's row holds, `null` for none. */
 type Reader = (table: string, id: string, field: string) => Promise<Value>;
 
 type Counters = { order: number; inserts: number; tables: Record<string, number> };
 
 const key = (table: string, id: string): string => `${table}\u0000${id}`;
 
-/**
- * What a replicated mutation's run wrote through its capture ({@link Seated}): each row it wrote,
- * whether it inserted it (and in which order) and wrote it plainly, and each collaborative value it
- * and its nested calls wrote last, which a row it seated holds. Rows and values keep the order they
- * were first written in, counted across the run and its nested calls.
- */
+/** {@link Seated} */
 export class Ledger {
-  /** Keyed by id alone: a hosted id names a row of one table, a minted one spells its table. */
   readonly #rows = new Map<string, Touched>();
   readonly #values = new Map<string, Written>();
-  /** The rows of `#values` that may hold a value their row does not, which a seat walks alone. */
   readonly #unseated = new Set<string>();
   #order = 0;
   #inserts = 0;
-  /** How many rows of each table the run and its nested calls inserted. */
   #tables: Record<string, number> = {};
-  /** How many rows of each table the run wrote plainly and did not insert. */
   readonly #plain = new Map<string, number>();
-  /** Whether a nested call's rows or values joined these out of their order, which a read restores once. */
   #unsorted = false;
 
   constructor(private readonly reader: Reader) {}
 
-  /** How far the run's rows, values and inserts have counted. */
   get counters(): Counters {
     return { order: this.#order, inserts: this.#inserts, tables: { ...this.#tables } };
   }
@@ -94,8 +76,7 @@ export class Ledger {
     return this.#rows.get(id)?.place;
   }
 
-  /** A write of row `id`, `plain` where it names a plain field and `changed` where it changed the
-   * document ({@link Fence}). */
+  /** {@link Fence} */
   track(table: string, id: string, plain: boolean, changed = plain): void {
     const held = this.#rows.get(id);
     if (held === undefined) {
@@ -119,18 +100,15 @@ export class Ledger {
     }
   }
 
-  /** How many rows of `table` the run and its nested calls wrote plainly and did not insert. */
   plainly(table: string): number {
     return this.#plain.get(table) ?? 0;
   }
 
-  /** Counts `row` by `by` in {@link plainly} where it is a plain write of a row not inserted. */
   #count(row: Touched, by: 1 | -1): void {
     if (row.plain && !row.inserted)
       this.#plain.set(row.table, (this.#plain.get(row.table) ?? 0) + by);
   }
 
-  /** Whether the run wrote row `id`, which it did not insert. */
   wrote(id: string): boolean {
     return this.#rows.get(id)?.inserted === false;
   }
@@ -146,12 +124,10 @@ export class Ledger {
     if (!seated) this.#unseated.add(key(table, id));
   }
 
-  /** The value an insert of row `id` wrote: the row holds it, until `write` replaces it. */
   seed(table: string, id: string, field: string, value: Value): void {
     this.write(table, id, field, value, true);
   }
 
-  /** Row `id` was deleted: the values the run wrote to it are gone with it, as Convex's are. */
   drop(table: string, id: string): void {
     const held = this.#rows.get(id);
     if (held !== undefined) held.deleted = true;
@@ -167,19 +143,15 @@ export class Ledger {
     return written;
   }
 
-  /** Each collaborative value the run holds of the row, which its row may not. */
   *written(table: string, id: string): Generator<[string, unknown]> {
     for (const [field, { value, known }] of this.#values.get(key(table, id))?.fields ?? [])
       if (known) yield [field, value];
   }
 
-  /** Whether the run or a nested call of it wrote the row's field. */
   has(table: string, id: string, field: string): boolean {
     return this.#values.get(key(table, id))?.fields.has(field) === true;
   }
 
-  /** The row's field as the run left it, a nested call's write read from its row; none where
-   * neither the run nor its calls wrote it. */
   async left(
     table: string,
     id: string,
@@ -194,12 +166,10 @@ export class Ledger {
     return { value: entry.value };
   }
 
-  /** Whether the run or a nested call of it inserted row `id`. */
   inserted(id: string): boolean {
     return this.#rows.get(id)?.inserted === true;
   }
 
-  /** Each row the run wrote, in the order it first wrote them. */
   rows(): IterableIterator<Readonly<Touched>> {
     this.#sort();
     return this.#rows.values();
@@ -230,7 +200,6 @@ export class Ledger {
       .sort((a, b) => a.ordinal - b.ordinal);
   }
 
-  /** Each value the run seeded a row it inserted with, by field path. */
   async initializers(): Promise<
     Array<{ table: string; rowId: string; field: string; value: unknown }>
   > {
@@ -242,7 +211,6 @@ export class Ledger {
     }));
   }
 
-  /** Each collaborative field of a row the run did not insert that it wrote, with its last value. */
   async merged(): Promise<Array<{ table: string; id: string; field: string; value: unknown }>> {
     return await this.#entries(false);
   }
@@ -263,8 +231,7 @@ export class Ledger {
     return out;
   }
 
-  /** {@link Inserted}: each row's values its row does not hold (of a row it inserted, when
-   * `inserted`, and each field of another row `born` names by row and field). */
+  /** {@link Inserted} */
   unseated(
     inserted: boolean,
     born: ReadonlySet<string> = new Set(),
@@ -289,14 +256,13 @@ export class Ledger {
     });
   }
 
-  /** Row `id`'s values now stand in it. */
   seated(table: string, id: string): void {
     for (const entry of this.#values.get(key(table, id))?.fields.values() ?? [])
       entry.seated = true;
     this.#unseated.delete(key(table, id));
   }
 
-  /** What a nested call reports up to its caller: each row and each field it and its calls wrote. */
+  /** {@link Seated} */
   get answer(): {
     rows: Row[];
     fields: Array<{ table: string; rowId: string; field: string; order: number }>;
@@ -320,10 +286,7 @@ export class Ledger {
     };
   }
 
-  /**
-   * Takes up what a nested call answered: the rows it wrote, beside those the run wrote, and each
-   * field it wrote, which its row holds now; the run counts on from `counters`.
-   */
+  /** {@link Seated} */
   absorb(
     rows: readonly Row[],
     fields: readonly { table: string; rowId: string; field: string; order: number }[],

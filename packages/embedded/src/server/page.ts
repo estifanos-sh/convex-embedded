@@ -28,7 +28,7 @@ import { Budget } from "./budget";
 import { Paged, pagedValidator } from "./paged";
 import { Pages, type Read } from "./pages";
 import { Principal } from "./principal";
-import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Line, Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
@@ -42,9 +42,10 @@ import type {
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
-import type { Grown, Pass, Spent } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Pass, Spent, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
 import type { Scope } from "../../../../docs/spec/sync/peers.yaml";
+import type { Unplaced } from "../../../../docs/spec/queries/watches.yaml";
 
 /** {@link Watch} */
 export const openValidator = () =>
@@ -58,12 +59,9 @@ export const openValidator = () =>
         order: pageInputValidator().fields.order,
       }),
     ),
-    /** Where a page past the first starts when its cursor was minted on a device, not here. */
+    /** docs/spec/queries/pagination.yaml, Cursors */
     boundary: v.optional(boundaryValidator()),
-    /**
-     * Where the device pinned the page's end: past this row, or at the end of the range (`null`).
-     * The page ends there too, rather than after its first `numItems` rows.
-     */
+    /** docs/spec/queries/pagination.yaml, Sent */
     end: v.optional(v.union(boundaryValidator(), v.null())),
   });
 
@@ -74,22 +72,17 @@ const spanFields = () => {
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
-/** A held page run again over the span the device holds it at ({@link Watch}, {@link Stateless}). */
+/** {@link Watch}, {@link Stateless} */
 export const rerunValidator = () =>
   v.object({
     kind: v.literal("rerun"),
     ...spanFields(),
-    /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
+    /** {@link Fingerprint} */
     known: v.bytes(),
     /** {@link Scope} */
     scoped: v.optional(v.array(rowValidator())),
   });
 
-/**
- * The handler threw: the page holds no rows, and what it read before the throw stays held. An
- * Embedded error keeps its `code` and `refusal`, an application's `ConvexError` its `data` as
- * Convex JSON text, and `refused` its text.
- */
 const refusedValidator = () =>
   v.object({
     refused: v.string(),
@@ -98,7 +91,6 @@ const refusedValidator = () =>
     data: v.optional(v.string()),
   });
 
-/** An open's or a re-run's page: every row it holds is a member, and its result goes whole. */
 export const pageResultValidator = () =>
   v.union(
     v.object({ pending: v.literal(true) }),
@@ -112,16 +104,13 @@ export const pageResultValidator = () =>
     refusedValidator(),
   );
 
-/**
- * A held page's standing read over its span ({@link Watch}, {@link Owed}, {@link Reread}): the
- * rows the device does not hold, and its part unless it is `result`; `follows` ({@link Tail}).
- */
+/** {@link Watch}, {@link Owed}, {@link Reread}, {@link Tail} */
 export const rowsRequestValidator = () =>
   v.object({
     kind: v.literal("rows"),
     ...spanFields(),
     owed: v.optional(v.literal(true)),
-    /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
+    /** {@link Fingerprint} */
     known: v.bytes(),
     /** {@link Withholds} */
     withholds: v.optional(v.bytes()),
@@ -152,7 +141,7 @@ const spanRefusedValidator = () =>
 
 const splitValidator = () => v.object({ split: v.literal(true) });
 
-/** {@link Fingerprint}: each row's, in the page's order; {@link Tail}: the tails it carries. */
+/** {@link Fingerprint}, {@link Tail} */
 const printed = {
   fingerprints: v.bytes(),
   /** {@link Withholds} */
@@ -161,10 +150,7 @@ const printed = {
   tails: v.optional(v.array(tailedValidator())),
 };
 
-/**
- * A `rows` answer, read at its own snapshot: every row's fingerprint, the rows the device does
- * not hold, whole, and the part when its digest moved.
- */
+/** {@link Watch} */
 export const rowsAnsweredValidator = () =>
   v.union(
     v.object({
@@ -173,7 +159,7 @@ export const rowsAnsweredValidator = () =>
       ...resultPartValidator().fields,
     }),
     v.object({ ...printed, ...pageRowsValidator().fields }),
-    /** {@link Watch}: the rows are those the read names, its part standing. */
+    /** {@link Watch} */
     v.object({ holds: v.literal(true) }),
     splitValidator(),
     spanRefusedValidator(),
@@ -208,24 +194,20 @@ type SpanCovered = Pick<
   "query" | "args" | "cursor" | "endCursor" | "order" | "lo" | "hi" | "edge" | "boundary"
 >;
 type Order = "asc" | "desc";
-/** What a `rows` read found ({@link Watch}): its refusal, or the run's reduced rows and tails. */
+/** {@link Watch} */
 type Found = Read<Refused, { answered: Answered; tails: FieldTail[] }>;
 
-/** Where a run of a page's query starts, and where it ends when it is pinned. */
 interface Span {
   query: string;
   args: Record<string, unknown>;
   cursor: string | null;
-  /** The order its paginated read ran in, once some run has seen it. */
   order: Order | undefined;
-  /** The boundary a page after the first starts past: its predecessor's `edge`. */
   near: ArrayBuffer | undefined;
   end: { endCursor: string; far: ArrayBuffer; edge: ArrayBuffer | null } | undefined;
-  /** A device's boundary the span starts past, while no run has resolved it to `cursor`. */
   boundary?: Boundary;
 }
 
-/** One run of a page's handler over its span: its reduced answer ({@link Reduced}) or its error. */
+/** {@link Reduced} */
 type Run = Ran &
   (
     | { answered: Answered; refused?: undefined }
@@ -240,27 +222,23 @@ interface Ran {
   count: number;
   continueCursor: string | null;
   isDone: boolean;
-  /** Where the span's boundary resolved to, when the run resolved one. */
   start?: Start;
-  /** Its rows up to the boundary it measured, when it measured one. */
   measured?: Measured;
-  /** It spent its call's one Convex `paginate` (`Capture.journaled`). */
+  /** {@link Single} */
   journaled?: true;
-  /** {@link Grown}: its answer as Convex sizes a return. */
+  /** {@link Grown} */
   bytes?: number;
 }
 
-/** A piece a tiling holds: its page, and the run that read it, unless pending ({@link Known}). */
+/** {@link Known} */
 type Piece = { input: PageInput; run?: Run; unasked?: true };
 
-/** What is left of a span past a run: where it starts, the rows it owes, and the pin it counts to. */
 interface Rest {
   span: Span;
   rows: number | undefined;
   pin?: Boundary;
 }
 
-/** A piece of a tiling read by one run, ending at `endCursor`. */
 interface Tiled {
   span: Span;
   run: Run;
@@ -269,18 +247,14 @@ interface Tiled {
 
 /** {@link Stateless}, {@link Watch} */
 export class Page {
-  /** {@link Line}: what a read holds back before a later open or piece. */
+  /** {@link Line} */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
   static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true, prints: false };
   static readonly #UNASKED = new ArrayBuffer(0);
 
   constructor(private readonly installation: Installation) {}
 
-  /**
-   * `pages` as one answer carries them beside the `bytes` its runs returned: each refusal's data
-   * spends the same return, and one whose data would carry it past Convex's limit is refused
-   * `limitExceeded` in its place, with Convex's text for this function's result.
-   */
+  /** {@link Results} */
   private static async carried(
     ctx: Reader,
     pages: PageResult[],
@@ -339,7 +313,6 @@ export class Page {
       ...(boundary === undefined ? {} : { boundary }),
     };
     const pin = typeof numItems === "number" ? request.end : undefined;
-    // A page pinned at the range's end reads to it, whatever its count.
     const count = pin === null || typeof numItems !== "number" ? undefined : numItems;
     return await this.tile(ctx, bounds, span, count, Page.#OPENED, pin ?? undefined);
   }
@@ -390,7 +363,7 @@ export class Page {
     };
   }
 
-  /** {@link Stateless}, {@link Withheld}, {@link Reset}: any throw but a typed refusal fails the query. */
+  /** {@link Stateless}, {@link Withheld}, {@link Reset} */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const { bounds, scoped } = await this.keys(ctx, request.kind === "rerun" ? request.scoped : []);
     let pieces: Piece[];
@@ -433,13 +406,7 @@ export class Page {
     };
   }
 
-  /**
-   * The pieces `span` is held in at the call's one snapshot ({@link Pass}): one run asking what the
-   * device asked, and past it only what that run could not take. What the call's transaction no
-   * longer holds back as much as its largest run spent, or what a search's one `paginate` leaves
-   * ({@link Spent}), is one pending page its watch splits, as is what a `rows` read's first piece leaves
-   * ({@link Known}).
-   */
+  /** {@link Pass}, {@link Spent}, {@link Known} */
   private async tile(
     ctx: Reader,
     bounds: Bounds,
@@ -491,7 +458,6 @@ export class Page {
     return pieces;
   }
 
-  /** One run over `span`: the piece it holds, if any, and the rest of the span past it. */
   private async step(
     ctx: Reader,
     bounds: Bounds,
@@ -531,8 +497,6 @@ export class Page {
     if (pinned !== undefined) {
       if (measured === undefined || run.refused !== undefined) pinned = undefined;
       else if (measured.rows === 0) {
-        // The piece before ends at the pin's row: what is left is the empty span to it, which the
-        // next run reads as one piece ending where this one starts.
         if (span.cursor === null || span.near === undefined) pinned = undefined;
         else {
           const end = { endCursor: span.cursor, far: span.near, edge: span.near };
@@ -568,17 +532,11 @@ export class Page {
     };
   }
 
-  /** `span` in the order a run of it read, or the one it already holds. */
   private static ordered(span: Span, run: Run): Span {
     return { ...span, order: run.paged?.order ?? span.order ?? "asc" };
   }
 
-  /**
-   * A held page's span run again ({@link Watch}): every row's fingerprint, each row whose
-   * fingerprint `known` does not hold, whole, and the part unless its digest is `result`; or that
-   * it holds when its rows are those `known` names and its part is `result`. The keys it seals
-   * under read the stamp ({@link Reset}).
-   */
+  /** {@link Watch}, {@link Reset} */
   async rows(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
     const { bounds, scoped } = await this.keys(ctx, request.scoped);
     return await this.answered(ctx, bounds, request, scoped);
@@ -630,7 +588,7 @@ export class Page {
     }
   }
 
-  /** {@link Watch}: what the span's read carries past what `request` names. */
+  /** {@link Watch} */
   private async found(
     ctx: Reader,
     bounds: Bounds,
@@ -653,9 +611,7 @@ export class Page {
       : { kind: "same" };
   }
 
-  /** {@link Watch}: whether a run again carries anything past what the device's `known` names: a
-   * change, a tail, a fingerprint it lacks, or a room's units, whose marks move where nothing else
-   * does (docs/spec/sync/peers.yaml, Ranked). */
+  /** {@link Watch}, docs/spec/sync/peers.yaml, Ranked */
   static carries(this: void, answered: Answered, known: ArrayBuffer, tails: number): boolean {
     return (
       answered.rooms !== undefined ||
@@ -665,12 +621,11 @@ export class Page {
     );
   }
 
-  /** An answer's room part, its units, as the wire carries it (`answer.ts`, `rooms`). */
   static roomed(this: void, { rooms }: Answered): { rooms?: ArrayBuffer } {
     return rooms === undefined ? {} : { rooms };
   }
 
-  /** {@link Withholds}: how many withheld rows the answer leaves out of its fingerprints. */
+  /** {@link Withholds} */
   private static withheld({ withholds }: Answered): number {
     return withholds === undefined ? 0 : new DataView(withholds).getUint32(0);
   }
@@ -734,7 +689,7 @@ export class Page {
     return await ctx.runQuery(this.installation.component.fields.tails, { fields, room });
   }
 
-  /** {@link Reduced}: the span's one piece as its run reduced it, or why it answers none. */
+  /** {@link Reduced} */
   private async spanned(
     ctx: Reader,
     bounds: Bounds,
@@ -766,7 +721,6 @@ export class Page {
     return { kind: "ran", answered: Page.answeredBy(run), bytes: run.bytes ?? 0 };
   }
 
-  /** The span a held page covers. */
   private static covered(page: SpanCovered): Span {
     const order = page.order ?? "asc";
     const far = order === "asc" ? page.hi : page.lo;
@@ -784,15 +738,10 @@ export class Page {
     };
   }
 
-  /** A refused page's answer fields. */
   private static refused({ message, ...typed }: Refused) {
     return { refused: message, ...typed };
   }
 
-  /**
-   * Runs the page's query over `span`, asking `numItems` rows unless the span is pinned, and
-   * counting its rows up to `measure` when one is named.
-   */
   private async run(
     ctx: Reader,
     bounds: Bounds,
@@ -801,8 +750,7 @@ export class Page {
     asking: Ask,
     measure?: Boundary,
   ): Promise<Run> {
-    // A query the deployment does not place as a replicated one (a deployment older or newer than
-    // its device's bundle) refuses its page as a run that threw would, so the call answers.
+    /** {@link Unplaced} */
     const missing = unplaced(this.installation.manifest, span.query, "query");
     if (missing !== undefined)
       return {
@@ -848,7 +796,6 @@ export class Page {
       );
     let paged: Run["paged"];
     let count = 0;
-    // A pinned run that stopped at its last row covers up to it, as an unpinned one does.
     const end = continueCursor === span.end?.endCursor ? span.end : undefined;
     for (const read of reads) {
       const { order } = read.page;
@@ -896,7 +843,6 @@ export class Page {
     };
   }
 
-  /** The rest of a tiling past the runs its call took: held dirty, with nothing read yet. */
   private pending({ span, rows, pin }: Rest): PageInput {
     const order = span.order ?? "asc";
     return {
@@ -912,7 +858,6 @@ export class Page {
     };
   }
 
-  /** The span's pinned coverage, kept by a page whose run did not read it. */
   private bounds(span: Span, order: Order): Pick<PageInput, "order" | "lo" | "hi" | "edge"> {
     const near = span.cursor === null ? undefined : span.near;
     const far = span.end?.far;
@@ -925,7 +870,7 @@ export class Page {
     };
   }
 
-  /** {@link Fingerprint}: the reduced answer's rows, each field the read renders sealed to the caller. */
+  /** {@link Fingerprint} */
   private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
     const fields: string[] = [];
     for (const row of changes)

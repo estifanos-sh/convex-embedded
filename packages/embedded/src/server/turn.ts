@@ -5,7 +5,6 @@ export class Turn {
   #last: Promise<unknown> = Promise.resolve();
   #queued = 0;
 
-  /** Settles once every call queued so far settled; it never rejects. */
   get last(): Promise<unknown> {
     return this.#last;
   }

@@ -1,17 +1,9 @@
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 
-/** What a capture's proxy answers with the value it wraps, counting the read a clone makes. */
 export const PLAIN: unique symbol = Symbol("plain");
 
-/**
- * {@link Projected}: `structuredClone` while a capture's handler runs. Convex's refuses a `Proxy`
- * (`udf-runtime/src/02_structured_clone.ts` hands the value to V8's serializer), so a room row or
- * page array the capture hands clones as the plain value it wraps, the proxy counting the clone a
- * read of all of it; every other value reaches Convex's own clone as the handler passed it. Open
- * while a run's handler is, the global put back at its close.
- */
+/** {@link Projected} */
 export class Clones {
-  /** Convex's own clone while this scope's stands in for it. */
   #held: object | undefined;
 
   open(): void {
@@ -30,8 +22,6 @@ export class Clones {
     this.#held = undefined;
   }
 
-  /** `value` with each capture proxy in it its plain value: an array or plain object holding one
-   * copied, every other value itself, so a value no proxy reaches clones as it would. */
   static #plain(this: void, value: unknown, seen: Map<object, unknown>): unknown {
     if (typeof value !== "object" || value === null) return value;
     const held = seen.get(value);

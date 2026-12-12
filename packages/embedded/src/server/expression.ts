@@ -11,6 +11,8 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
+import type { Filter } from "../../../../docs/engineering/shape.yaml";
+import type { Expressed } from "../../../../docs/spec/runtime/dispatch.yaml";
 
 type Maybe = ConvexValue | undefined;
 type Comparison = (typeof COMPARISONS)[number];
@@ -36,31 +38,21 @@ const ARITHMETIC: Readonly<Record<Arithmetic, string>> = {
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
 const IDENTIFIER = /^[A-Za-z0-9_]$/u;
-/** The characters Rust's `str` `Debug` writes as `\u{...}` (`char::escape_debug_ext`). */
 const ESCAPED =
   /[\p{Cc}\p{Co}\p{Cs}\p{Cf}\p{Cn}\p{White_Space}\p{Grapheme_Extend}\p{Default_Ignorable_Code_Point}]/u;
 
-/**
- * Convex's filter expression as `.filter` serializes it (convex-js `filter_builder_impl.ts`),
- * evaluated as convex-backend evaluates it (`crates/common/src/query.rs` `Expression::eval`): the
- * operations, the value order and the refusals, word for word. The device evaluates the same
- * expression in its store (`crates/storage/src/query/expression.rs`), held equal to this one by
- * parity; this one serves the rows the deployment rebuilds a page from.
- */
+/** {@link Expressed}, {@link Filter} */
 export class Expression {
   private constructor(private readonly node: Node) {}
 
-  /** The expression `json` serializes; a shape `.filter` never writes is refused. */
   static decode(json: JSONValue): Expression {
     return new Expression(parse(json));
   }
 
-  /** Whether `doc` passes: the expression must evaluate to a boolean. */
   passes(doc: GenericDocument): boolean {
     return boolean(evaluate(this.node, doc));
   }
 
-  /** The top-level fields the expression reads, each once. */
   get fields(): string[] {
     const out = new Set<string>();
     const stack = [this.node];
@@ -144,7 +136,6 @@ function refuse(message: string): never {
   throw new EmbeddedInvalidArgumentError(message);
 }
 
-/** convex-backend `FieldPath::from_str`. */
 function fieldPath(path: string): string[] {
   const trimmed = path.replace(/^\.+|\.+$/gu, "");
   if (trimmed === "") refuse(`Empty path ${path}`);
@@ -175,7 +166,6 @@ function fieldPath(path: string): string[] {
   });
 }
 
-/** The first character of `text` whose code point `test` holds for. */
 function first(text: string, test: (code: number) => boolean): string | undefined {
   for (const c of text) if (test(c.codePointAt(0) ?? 0)) return c;
   return undefined;
@@ -289,7 +279,6 @@ function integers(op: Arithmetic, left: bigint, right: bigint): bigint | undefin
           : op === "$div"
             ? left / right
             : left % right;
-  // Rust's `checked_rem` refuses `MIN % -1`, whose quotient overflows.
   if (op === "$mod" && left === MIN_INT64 && right === -1n) return undefined;
   return result < MIN_INT64 || result > MAX_INT64 ? undefined : result;
 }
@@ -311,14 +300,12 @@ function typeName(value: Maybe): string {
   return "Object";
 }
 
-/** An object's fields in UTF-8 order of their names, as Convex holds them. */
 function entries(value: ConvexValue): [string, ConvexValue][] {
   return Object.entries(record(value) ?? {})
     .filter((entry): entry is [string, ConvexValue] => entry[1] !== undefined)
     .sort(([left], [right]) => Value.compare(left, right));
 }
 
-/** A value as convex-backend's `Display` writes it into a refusal. */
 function shown(value: Maybe): string {
   if (value === undefined) return "undefined";
   if (value === null) return "null";
@@ -334,7 +321,6 @@ function shown(value: Maybe): string {
     .join(", ")}}`;
 }
 
-/** A float as Rust's `Debug` writes it: shortest digits, an exponent outside [1e-4, 1e16). */
 function float(value: number): string {
   if (Number.isNaN(value)) return "NaN";
   if (!Number.isFinite(value)) return value > 0 ? "inf" : "-inf";
@@ -345,7 +331,6 @@ function float(value: number): string {
   return text.includes(".") ? text : `${text}.0`;
 }
 
-/** Text as Rust's `Debug` writes a `str` (in `"`) or a `char` (in `'`). */
 function quote(text: string, mark: '"' | "'"): string {
   let out = mark;
   for (const c of text) {

@@ -1,9 +1,4 @@
-/**
- * Type-level checks that Embedded's types are Convex's, compiled by `vp check` and never run: the
- * replicated contexts and Convex's are assignable both ways member by member, a replicated
- * function registers and references as Convex's do, `e.*` validators and `replicatedTable` stand
- * where Convex's validators and `defineTable` do, and the client and its options are Convex's.
- */
+/** {@link Surface} */
 import {
   defineSchema,
   defineTable,
@@ -25,6 +20,7 @@ import { e } from "../schema/values";
 import { defineEmbeddedSchema, type ReplicatedDataModel } from "../schema/define";
 import { replicatedTable } from "../schema/table";
 import type { EmbeddedMutationCtx, EmbeddedQueryCtx, Replicated } from "./replicated";
+import type { Surface } from "../../../../docs/spec/runtime/client.yaml";
 
 const schema = defineEmbeddedSchema({
   notes: replicatedTable({ body: v.string() }),

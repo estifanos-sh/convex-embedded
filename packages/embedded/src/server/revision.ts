@@ -8,12 +8,13 @@ import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { projectRevision } from "./query";
 import { type Checkpoint, Locator } from "../component/viewed";
-import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
+import type {
+  Made,
+  Derived,
+  Replayed as ReplayedLaw,
+  Restore,
+} from "../../../../docs/spec/mutations/revisions.yaml";
 
-/**
- * What a replay carries of the revisions its device's run made: the pending checkpoint a call
- * seeks, taken from the replay itself or, once the run handed its join, from the join.
- */
 type Replayed = {
   readonly take: (sought: Locator) => Promise<Checkpoint | undefined>;
   readonly mutationTime: number;
@@ -28,7 +29,6 @@ export type MutationRef = FunctionReference<
 >;
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "runMutation" | "runQuery">;
 
-/** One row as a revision holds it: its value, collaborative fields included, or its absence. */
 type RevisionRow = {
   table: string;
   rowId: string;
@@ -36,14 +36,8 @@ type RevisionRow = {
   value?: Record<string, unknown>;
 };
 
-/**
- * The revision calls a replicated mutation makes through `ctx.runMutation`: each create and each
- * restore's retain decision takes the replay's pending checkpoint of its operation and row, so the
- * settlement can name the revision the run made for it, and a restore of a refused write takes the
- * revision its replay carried.
- */
+/** {@link Made} */
 export class RevisionCapture {
-  /** The revision named for each checkpoint by the run and its nested calls, in the order named. */
   readonly #named = new Map<number, { ordinal: number; revId: string }>();
   #nextNamed = 0;
 
@@ -54,8 +48,6 @@ export class RevisionCapture {
     private readonly replay: Replayed | null,
   ) {}
 
-  // The component's typed references narrow their arguments; a revision request forwards the
-  // application's, so both hosted calls take the loose signature here.
   private readonly inspect: (
     ref: FunctionReference<"query", "public" | "internal", Record<string, unknown>, unknown>,
     args: Record<string, unknown>,
@@ -69,7 +61,6 @@ export class RevisionCapture {
     }
   };
 
-  /** A call of the embedded component's mutation at `path`, `ref`. */
   async call(path: string, ref: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     const operation = /\/rev\/(\w+)$/.exec(path)?.[1];
     if (operation === "create" || operation === "retain") {
@@ -93,9 +84,7 @@ export class RevisionCapture {
       );
     }
     if (operation !== "restore") return await this.invoked(ref, args);
-    // Every restore keeps the row it overwrites when the two differ, a refused write's included,
-    // so a restore is itself undone by restoring that copy. A replay names that decision first,
-    // then the refused revision it carries.
+    /** {@link Restore} */
     const displaced = await this.current(args);
     const slot = await this.captured("retain", displaced);
     const replay = this.replayed();
@@ -114,14 +103,14 @@ export class RevisionCapture {
         ...(replay ? { replay } : {}),
       });
     }
-    // The device restored a refused write, which the deployment never holds.
+    /** {@link ReplayedLaw} */
     const restored = this.project(carried ?? (await this.invoked(ref, args)));
     if (record(record(restored)?.value) !== undefined)
       this.capture.restore(String(args.table), String(args.rowId));
     return restored;
   }
 
-  /** The revision a replay carried for this restore: its pending restore of this row's revision. */
+  /** {@link ReplayedLaw} */
   private async carried(
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown> | undefined> {
@@ -139,12 +128,10 @@ export class RevisionCapture {
     this.#named.set(this.#nextNamed++, { ordinal, revId });
   }
 
-  /** How far the run's named revisions have counted. */
   get counters(): { named: number } {
     return { named: this.#nextNamed };
   }
 
-  /** The revisions the run and its nested calls named, by the order they were named in. */
   answer(): Array<{ ordinal: number; id: string; checkpoint: number }> {
     return [...this.#named].map(([at, { ordinal, revId }]) => ({
       ordinal: at,
@@ -153,12 +140,10 @@ export class RevisionCapture {
     }));
   }
 
-  /** Counts on from `named`, the revisions named before this run or by its last nested call. */
   hold({ named }: { named: number }): void {
     this.#nextNamed = named;
   }
 
-  /** Takes up the revisions a nested call named. */
   absorb(named: ReadonlyArray<{ ordinal: number; id: string; checkpoint: number }>): void {
     for (const { ordinal, id, checkpoint } of named)
       this.#named.set(ordinal, { ordinal: checkpoint, revId: id });
@@ -185,7 +170,6 @@ export class RevisionCapture {
     };
   }
 
-  /** The row as this transaction sees it, in the shape a revision of it would hold. */
   private async current(args: Record<string, unknown>): Promise<RevisionRow> {
     const table = String(args.table);
     const rowId = String(args.rowId);
@@ -195,18 +179,13 @@ export class RevisionCapture {
     return this.row({ table, rowId, deleted: false, value });
   }
 
-  /** The mutation and time the replay gives the revision a call makes, as its device gave it. */
   private replayed(): { createdAt: number; mutationId: string } | undefined {
     return this.replay
       ? { createdAt: this.replay.mutationTime, mutationId: this.replay.mutationId }
       : undefined;
   }
 
-  /**
-   * The content address a create or retain names its revision by: the row and its values as every
-   * replica names them, hashed by the deployment from what its own run holds, never taken from a
-   * replay, so no device names a revision by what it does not hold.
-   */
+  /** {@link Derived} */
   private async addressed(row: RevisionRow): Promise<string> {
     const named = await this.capture.lineages.row(row.table, row.rowId, row.value);
     return revisionAddress({
@@ -217,15 +196,12 @@ export class RevisionCapture {
     });
   }
 
-  /**
-   * The revision the run made for each create and retain checkpoint of the replay, which the
-   * settlement answers: a device whose own copy the run did not make drops it, as the run wins.
-   */
+  /** {@link Made} */
   named(): Array<{ ordinal: number; revId: string }> {
     return [...this.#named].sort(([a], [b]) => a - b).map(([, named]) => named);
   }
 
-  /** {@link Made}: the replay's pending checkpoint naming this operation on this row, taken. */
+  /** {@link Made} */
   private async captured(
     operation: Checkpoint["operation"],
     { table, rowId }: RevisionRow,

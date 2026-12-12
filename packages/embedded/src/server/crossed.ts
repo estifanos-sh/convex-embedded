@@ -4,20 +4,13 @@ import { record } from "../lib/record";
 import { Paged } from "./paged";
 import type { Transport } from "../../../../docs/spec/mutations/replay.yaml";
 
-/**
- * {@link Transport}: `embeddedTransport` and a transport's answer as they cross a function call,
- * each list their validator declares {@link Paged}, so no count of rows, fields or records a call
- * carries fails it untyped past Convex's 8,192 items an array. What the validator holds as
- * `v.any()` (rows, arguments, a handler's value) goes as it is, its nesting unchanged.
- */
+/** {@link Transport} */
 export class Crossed {
   static encode(this: void, validator: GenericValidator, value: unknown): unknown {
     return Crossed.#walk(validator, value, true);
   }
 
   static decode<V extends GenericValidator>(this: void, validator: V, value: unknown): Infer<V> {
-    // The walk rebuilds, along the same validator, the value its encode paged; both ends are this
-    // deployment's own code (the transport carries no validator Convex checks).
     return Crossed.#walk(validator, value, false) as Infer<V>;
   }
 
@@ -64,7 +57,6 @@ export class Crossed {
     }
   }
 
-  /** Whether `validator` declares no list, so its values go as they are. */
   static #plain(this: void, validator: GenericValidator): boolean {
     switch (validator.kind) {
       case "array":
@@ -80,7 +72,6 @@ export class Crossed {
     }
   }
 
-  /** Whether `value` is one of `validator`'s, judged alike on its paged and its plain form. */
   static #fits(this: void, validator: GenericValidator, value: unknown): boolean {
     switch (validator.kind) {
       case "array":

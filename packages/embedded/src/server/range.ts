@@ -5,7 +5,6 @@ import { hostedError } from "../lib/error";
 
 type Bound = { value: unknown; inclusive: boolean };
 
-/** An index range callback's calls, recorded: the equality prefix and the bounds after it. */
 export class Range {
   constructor(
     readonly equal: readonly unknown[] = [],
@@ -17,7 +16,6 @@ export class Range {
     callback: ((q: IndexRangeBuilder<GenericDocument, string[]>) => IndexRange) | undefined,
   ): Range {
     if (callback === undefined) return new Range();
-    // The callback is typed by Convex's builder; `RangeBuilder` answers the same calls.
     const recorded: unknown = callback(
       new RangeBuilder() as unknown as IndexRangeBuilder<GenericDocument, string[]>,
     );

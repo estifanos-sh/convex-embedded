@@ -29,48 +29,29 @@ import type {
 import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
 import type { Addressed, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
+import type { Uninserted, Row as RowLaw, Carried } from "../../../../docs/spec/fields/lineage.yaml";
 
 type Ctx =
   | Pick<GenericQueryCtx<GenericDataModel>, "db" | "meta" | "runQuery">
   | Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
-/**
- * The ids inside a collaborative value, between the deployment's hosted ids and the lineage ids
- * its groups hold ({@link Lineage}). A row a replica inserted is named by
- * the id that replica minted, before and after the deployment inserts it; any other row by its
- * hosted id. A handler reads and writes hosted ids; the groups it authors or verifies hold lineage
- * ids, so a replica's bytes and the deployment's compile of the same write are the same bytes.
- */
+/** {@link Lineage}, {@link RowLaw}, {@link Rendered} */
 export class Lineages {
-  /**
-   * Hosted id to lineage id for the rows this replay inserted, which no insertion row names yet,
-   * and for each id it handed for a minted one no replay inserted ({@link Behind}): a write naming
-   * it stores the device's bytes, keyed by the hosted id alone, which names a row of one table; and
-   * its reverse, each minted lineage id to the hosted id of the row it names. Read through
-   * `#inserted` and `#minted`, which first take in {@link #took}.
-   */
+  /** {@link Behind} */
   readonly #held = {
     inserted: new Map<string, { readonly table: string; readonly lineage: string }>(),
     minted: new Map<string, string>(),
   };
-  /** The rows a replay's inserts took (`Inserts.match`), which no lookup has asked for yet. */
   #took: readonly { table: string; id: string; localId?: string }[] = [];
-  /**
-   * Hosted id to lineage id for every row a read of a collaborative value named by a lineage id: a
-   * write of that value back names the same rows, so reordering them looks nothing up again. A
-   * hosted id read as it is says nothing of its lineage.
-   */
   readonly #read = new Map<string, string>();
   readonly #found = new Map<string, string | null>();
   readonly #lineaged = new Map<string, string | null>();
-  /** The keys of `#found` and of `#lineaged` that hold `null`, which `clear` forgets. */
   readonly #unfound = new Set<string>();
   readonly #unlineaged = new Set<string>();
   readonly #numbers = new Map<string, number | undefined>();
   readonly #tables = new Map<number, string>();
   readonly #expected: { table: string; id: string }[] = [];
-  /** {@link Calls}: the ids the running record inserts, which no lookup finds before its replay,
-   * kept as its envelope joins them and read as a set only once a lookup asks. */
+  /** {@link Calls} */
   #inserting: { readonly text: string; ids?: ReadonlySet<string> } | undefined;
 
   constructor(
@@ -96,32 +77,25 @@ export class Lineages {
       if (localId !== undefined) this.inserted(table, id, localId);
   }
 
-  /** Names a row this replay inserted by the id its replica minted for it. */
+  /** {@link Carried} */
   inserted(table: string, hosted: string, lineage: string): void {
     this.#take();
     this.#held.inserted.set(hosted, { table, lineage });
     this.#held.minted.set(lineage, hosted);
   }
 
-  /** Names each row a replay's inserts took, its device minted an id for, by that id. */
+  /** {@link Carried} */
   took(rows: readonly { table: string; id: string; localId?: string }[]): void {
     this.#take();
     this.#took = rows;
   }
 
-  /** The lineage of row `id` of `table` this replay inserted, or handed for a minted id. */
   #insertion(table: string, id: string): string | undefined {
     const held = this.#inserted.get(id);
     return held?.table === table ? held.lineage : undefined;
   }
 
-  /**
-   * `args` with each id a replica minted for a replicated table's row, at any position, as the
-   * hosted id of the row a replay inserted for it, all looked up at once ({@link Behind}): a
-   * handler is handed ids this deployment names. An id no replay has inserted goes as an id of
-   * its table naming no row, as Convex answers an id of a row it does not hold. An id of `behind`,
-   * which an earlier record of the run inserts, goes as minted: the run binds it ({@link Runs}).
-   */
+  /** {@link Behind}, {@link Runs} */
   async bind(
     args: Record<string, unknown>,
     behind: ReadonlySet<string> = new Set(),
@@ -181,10 +155,7 @@ export class Lineages {
     };
   }
 
-  /**
-   * A row and its values as every replica names them: the row by its lineage id, and each id its
-   * table's validator types inside the values by its lineage id.
-   */
+  /** {@link RowLaw} */
   async row(
     table: string,
     id: string,
@@ -252,16 +223,12 @@ export class Lineages {
     return end === -1 ? "" : path.slice(end);
   }
 
-  /** {@link Shared}: rows the run will name, looked up with the first lookup it makes at all. */
+  /** {@link Shared} */
   expect(rows: readonly { table: string; id: string }[]): void {
     this.#expected.push(...rows);
   }
 
-  /**
-   * The lineage id of each hosted row `references` names, looking up only those not yet known of
-   * a table whose rows keep their lineage ({@link Filed}): any other row is its own lineage once
-   * no pair of the call names it.
-   */
+  /** {@link Filed} */
   async #named(
     references: readonly { table: string; id: string }[],
   ): Promise<(reference: { table: string; id: string }) => string> {
@@ -289,11 +256,7 @@ export class Lineages {
     };
   }
 
-  /**
-   * `value`, as `table.field`'s groups hold it, with each lineage id as the hosted id it names. A
-   * minted id no replay inserted is the id of its table naming no row ({@link Behind}), as the
-   * handler that wrote it was handed it.
-   */
+  /** {@link Behind} */
   async hosted<T>(table: string, field: string, value: T): Promise<T> {
     const [moved = []] = await this.ids(table, field, [value]);
     if (moved.length === 0) return value;
@@ -303,7 +266,7 @@ export class Lineages {
     return root[field] ?? copy;
   }
 
-  /** Each id of each of `values` whose hosted id is another, by its path from the field ({@link Rendered}). */
+  /** {@link Rendered} */
   async ids(
     table: string,
     field: string,
@@ -311,7 +274,7 @@ export class Lineages {
   ): Promise<{ readonly path: string; readonly id: string }[][]> {
     const references = values.map((value) => this.#references(table, field, value));
     const local = this.#minted;
-    // A hosted id names its own row: only an id a replica minted is looked up, once.
+    /** {@link Shared} */
     const found = await this.#look(
       references
         .flat()
@@ -337,16 +300,14 @@ export class Lineages {
     await this.#look([...this.#mints(values).values()]);
   }
 
-  /** The hosted id of the row a replica minted `id` for, where a lookup or an insert of the call
-   * found it, looking nothing up ({@link Respelled}). */
+  /** {@link Respelled} */
   spelled(id: string): string | undefined {
     const table = Minted.owner(id);
     const found = table === undefined ? undefined : this.#found.get(`${table}\u0000${id}`);
     return typeof found === "string" ? found : this.#minted.get(id);
   }
 
-  /** {@link Runs}: of `inserted`, the pairs of the rows an earlier record of the run inserted,
-   * by lineage, those whose minted id `values` name. */
+  /** {@link Runs} */
   pairs(values: unknown, inserted: ReadonlyMap<string, Named>): Named[] {
     if (inserted.size === 0) return [];
     return [...this.#mints(values).keys()].flatMap((id) => {
@@ -355,16 +316,13 @@ export class Lineages {
     });
   }
 
-  /** Whether `values` name a minted id of `ids`. */
   names(values: unknown, ids: ReadonlySet<string>): boolean {
     if (ids.size === 0) return false;
     for (const id of this.#mints(values).keys()) if (ids.has(id)) return true;
     return false;
   }
 
-  /** The index ranges {@link find} of `values` would read ({@link Minting.spans}), none where it
-   * looks nothing up, the ids of `behind`, which an earlier record of the run inserts, held
-   * ({@link Runs}). */
+  /** {@link Runs} */
   asked(values: unknown, inserting: string, behind: ReadonlySet<string> = new Set()): Span[] {
     const rows = [...this.#mints(values).values()];
     if (
@@ -381,7 +339,7 @@ export class Lineages {
     return pending.length === 0 ? [] : Minting.spans(pending, held);
   }
 
-  /** {@link Shared}: but the rows of `taken`, by hosted id. */
+  /** {@link Shared} */
   known(taken: ReadonlySet<string> = new Set()): Named[] {
     const out = new Map<string, Named>();
     const add = (key: string, lineage: string | null | undefined): void => {
@@ -424,7 +382,7 @@ export class Lineages {
     return learned === number;
   }
 
-  /** {@link Addressed}: the table of `tables` an id named without one addresses, or none. */
+  /** {@link Addressed} */
   address(id: string, tables: ReadonlySet<string>): [table?: string, id?: GenericId<string>] {
     const number = TableNumber.decode(id);
     const named = number === undefined ? undefined : this.#tables.get(number);
@@ -439,7 +397,7 @@ export class Lineages {
     return [];
   }
 
-  /** {@link Addressed}: `table`'s number, as the id of a row of it the deployment read names it. */
+  /** {@link Addressed} */
   learn(table: string, id: string): void {
     if (this.#numbers.get(table) !== undefined) return;
     const number = TableNumber.decode(id);
@@ -458,7 +416,7 @@ export class Lineages {
     );
   }
 
-  /** {@link Rendered}: each minted id `cuts` place is hosted as the component call's `named` pairs it, or not yet. */
+  /** {@link Rendered} */
   answered(cuts: readonly Cut[], named: readonly Named[]): void {
     const pairs = new Map(named.map(({ table, id, lineage }) => [`${table}\u0000${lineage}`, id]));
     for (const { table, lineage } of Minting.minting(Minting.values(cuts)).values()) {
@@ -468,10 +426,7 @@ export class Lineages {
     }
   }
 
-  /**
-   * {@link Shared}: the pairs known of the ids `values` hold, on either side of a pair, which a
-   * nested call and a record's run are handed.
-   */
+  /** {@link Shared} */
   given(values: unknown): Named[] {
     const ids = new Set<string>();
     const walk = (held: unknown): void => {
@@ -486,8 +441,6 @@ export class Lineages {
     };
     for (const id of ids) {
       const owner = Minted.owner(id);
-      // Longer than any hosted id and minted by no device (a record's joined inserts): no pair
-      // names it, and keying every table by it would hash it whole once a table.
       if (owner === undefined && id.length > LIMITS.longestId) continue;
       const hosted = this.#minted.get(id);
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
@@ -503,11 +456,7 @@ export class Lineages {
     return [...out.values()];
   }
 
-  /**
-   * {@link Shared}: the pairs known that `handed` did not give, with each hosted id a lookup found
-   * names itself, which holds while the record runs and {@link clear} forgets after it, but the
-   * rows of `taken`, by hosted id.
-   */
+  /** {@link Shared} */
   learned(handed: readonly Named[], taken: ReadonlySet<string> = new Set()): Named[] {
     const given = new Set(
       handed.map(({ table, id, lineage }) => `${table}\u0000${id}\u0000${lineage}`),
@@ -525,7 +474,7 @@ export class Lineages {
     );
   }
 
-  /** Takes the pairs and table numbers an earlier record's lookups found ({@link Shared}). */
+  /** {@link Shared} */
   hand(pairs: readonly Named[], numbers: readonly { table: string; number: number }[]): void {
     for (const { table, number } of numbers) this.#learn(table, number);
     for (const { table, id, lineage } of pairs) {
@@ -538,7 +487,6 @@ export class Lineages {
     }
   }
 
-  /** The first of `fields` whose row is an id minted for another table than the field's, or for no replicated one. */
   stray(fields: readonly { table: string; rowId: string }[]): string | undefined {
     return fields.find(({ table, rowId }) => {
       const owner = Minted.owner(rowId);
@@ -561,9 +509,7 @@ export class Lineages {
     });
   }
 
-  /** {@link Needed}: `rows` by the ids this deployment names them by, each minted one by the row
-   * a lookup of the call found or its replay inserted, looking nothing up; a minted id none found
-   * goes, and its row is read only by a miss. */
+  /** {@link Needed} */
   found<Row extends { table: string; rowId: string }>(rows: readonly Row[]): Row[] {
     return rows.flatMap((row) => {
       const table = Minted.owner(row.rowId);
@@ -573,7 +519,7 @@ export class Lineages {
     });
   }
 
-  /** Forgets each id no lookup found, which a later insert may name; a found pair never moves. */
+  /** {@link Uninserted} */
   clear(): void {
     this.#inserting = undefined;
     for (const key of this.#unfound) this.#found.delete(key);
@@ -594,7 +540,7 @@ export class Lineages {
     else if (this.#unlineaged.size > 0) this.#unlineaged.delete(key);
   }
 
-  /** {@link Behind}: the hosted spelling of minted `id`, a row of `table` the deployment does not hold. */
+  /** {@link Behind} */
   #missing(table: string, id: string): string | undefined {
     const number = this.number(table);
     if (number === undefined) return undefined;
@@ -649,10 +595,7 @@ export class Lineages {
     return this.#found;
   }
 
-  /**
-   * {@link Shared}: `rows` a lookup asks for, those no lookup of the call found and the record does
-   * not insert (`own`), and the rest, held, whose pages only join its runs.
-   */
+  /** {@link Shared} */
   #split(
     rows: readonly { table: string; lineage: string }[],
     own: (lineage: string) => boolean,
@@ -666,7 +609,6 @@ export class Lineages {
     return { pending: [...pending.values()], held: [...held.values()] };
   }
 
-  /** Whether the running record inserts the row minted `lineage`, whose table the id names. */
   #inserts(lineage: string): boolean {
     const inserting = this.#inserting;
     if (inserting === undefined) return false;
@@ -680,10 +622,6 @@ export class Lineages {
     return this.#typed(walk.references({ [field]: value }));
   }
 
-  /**
-   * Each reference with the one table its id names: the table a replica minted it for, else the
-   * one table its position allows, else the table whose hosted ids it decodes as.
-   */
   #typed(references: readonly IdReference[]): { path: string; table: string; id: string }[] {
     return references.flatMap(({ path, tables, id }) => {
       const minted = Minted.owner(id);
@@ -707,8 +645,6 @@ export class Lineages {
     references: readonly { path: string; table: string; id: string }[],
     mapped: (reference: { table: string; id: string }) => string,
   ): T {
-    // Each reference's path starts at the field, so the copy is wrapped the way it was read; a
-    // cell holding a bare id is the field itself, which the wrapper's slot answers.
     const copy = Value.clone(value);
     const root: Record<string, T> = { [field]: copy };
     for (const reference of references) {

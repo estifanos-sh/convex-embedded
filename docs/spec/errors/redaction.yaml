@@ -29,3 +29,12 @@ Settlement:
     A replay rejected for a thrown `ConvexError` carries its data in its settlement, kept on the
     write's `rejected` revision beside its code.
   from: [Data, principles.NoLoss]
+
+Replaced:
+  rule: >-
+    A `ConvexError`'s data crosses from a function to its caller as Convex hands it (convex-js
+    `serializeConvexErrorData`, convex-backend `deserialize_udf_custom_error`): its Convex JSON as
+    text, so an answer carrying it nests no deeper than the data itself. Data that is no Convex value
+    within Convex's bounds (64 levels of nesting, 1,024 fields an object, 8,192 items an array) is
+    replaced by Convex's own error, which redacts to the same message and carries no data.
+  from: [Data, principles.Convex]

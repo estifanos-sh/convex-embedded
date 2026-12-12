@@ -18,21 +18,13 @@ import type { Opaque } from "../../../../docs/spec/fields/kinds.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-/**
- * {@link Ids}: once a reset cleared the component's state, every list item and tree node `_id` of
- * the application's rows minted again under the deployment's writer at the index the component
- * answers, one past every dictionary index a cleared field held, so none is an `_id` read before
- * the reset (`lean/Embedded/ResetIds.lean`, `remint_fresh`): metered, a table and its rows by
- * creation time at a time, each step scheduled by the component through the handle
- * `Settles.handles` gives, named by its slice so no two run the rows at once ({@link Minted}).
- */
+/** {@link Ids}, {@link Minted} */
 export class Remint {
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Installation,
   ) {}
 
-  /** The step `slice`: nothing where the component names another or none. */
   async run(slice: number): Promise<void> {
     const { ctx } = this;
     const { component } = this.installation;
@@ -77,8 +69,6 @@ export class Remint {
     await ctx.runMutation(component.contracts.reminted, { slice, after: 0 });
   }
 
-  /** Whether the row `id` of `table` stands, created at `after`: where it was deleted since a step
-   * stopped at it, the next goes over every row created then again, each minted as it was. */
   async #holds(table: string, after: number, id: string): Promise<boolean> {
     const normal = this.ctx.db.normalizeId(table, id);
     const row = normal === null ? null : await this.ctx.db.get(table, normal);
@@ -102,8 +92,7 @@ export class Remint {
     if (id !== null && Object.keys(patch).length > 0) await this.ctx.db.patch(table, id, patch);
   }
 
-  /** The tables holding a field whose items carry `_id`s ({@link Opaque}), in name order, so each
-   * step resumes in the order the one before walked. */
+  /** {@link Opaque} */
   #tables(): [string, [string, Kind][]][] {
     const out: [string, [string, Kind][]][] = [];
     for (const [table, kinds] of this.installation.kinds) {
@@ -125,19 +114,14 @@ export class Remint {
     }
   }
 
-  /** {@link Minted}: `value` of a field of `kind` as the reset leaves its row at `index`. */
+  /** {@link Minted} */
   static row(this: void, kind: Kind, value: Value, index: number): Value {
     return HeldKind.decode(kind) === undefined
       ? Remint.bare(kind, value)
       : Remint.value(kind, value, index);
   }
 
-  /**
-   * {@link Ids}: `value` of a field the sequenced log holds with no item naming an `_id`, a tree
-   * node naming its parent by its index among the nodes, as an insert's write names them
-   * (fields/merge.yaml, Assigned): the field's start after the reset mints each item past the
-   * deployment's clock the reset kept, so none takes an `_id` read before it.
-   */
+  /** {@link Ids} */
   static bare(this: void, kind: Kind, value: Value): Value {
     switch (kind.kind) {
       case "map": {
@@ -172,7 +156,6 @@ export class Remint {
     }
   }
 
-  /** A plain object's own keys, copied; none for any other value. */
   static #copy(this: void, value: Value): Record<string, Value> | undefined {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
     if (value instanceof ArrayBuffer) return undefined;
@@ -181,13 +164,7 @@ export class Remint {
     return out;
   }
 
-  /**
-   * `value` of a field of `kind` with every item naming an `_id` not under `index` minted again under
-   * it, past the greatest counter an item of it holds there, in order, a tree node's `parent`
-   * naming its parent's new `_id`; an item naming none keeps naming none, for the field's start
-   * gives it one. A value whose items all hold ids under `index` is unchanged, so a row the rows'
-   * walk passed and a hosted run then wrote keeps every `_id` it read ({@link Minted}).
-   */
+  /** {@link Minted} */
   static value(this: void, kind: Kind, value: Value, index: number): Value {
     let next = 0;
     Remint.#walk(kind, value, (item) => {
@@ -219,8 +196,6 @@ export class Remint {
     return id.author.minter === "deployment" && id.author.who === index;
   }
 
-  /** `value` with each list or tree item `item` maps, a tree node's `parent` then renamed by
-   * `renamed`. */
   static #walk(
     this: void,
     kind: Kind,

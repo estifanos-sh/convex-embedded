@@ -5,13 +5,7 @@ import type { Kind } from "../sequence/schema";
 import type { Prepared } from "../../../../docs/spec/fields/log.yaml";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 
-/**
- * {@link Prepared}: `render(S + ops)` as a handler writes it. The render names each list item and
- * tree node by its `_id`, the ones the record's ops added by the ids they minted, which the
- * handler's run never saw: it wrote those items new, without an `_id` ({@link Diff}), and a new
- * node's parent by its index in the write. `held` is `render(S)`, whose ids are every item the
- * record found.
- */
+/** {@link Prepared}, {@link Diff} */
 export class Unminted {
   readonly #held = new Set<string>();
   #taken = false;
@@ -23,8 +17,6 @@ export class Unminted {
     this.#gather(kind, held);
   }
 
-  /** `expected` with each item `render(S)` does not hold written new; none where it holds none,
-   * so a write is judged by one digest unless a record added an item. */
   written<Held extends Value | undefined>(expected: Held): Held | undefined;
   written(expected: unknown): unknown {
     this.#taken = false;

@@ -62,10 +62,7 @@ const pullRequestValidator = () =>
     v.object({
       kind: v.literal("identity"),
       contractIds: v.array(v.string()),
-      /** The store's writer and the newest counter whose answer it holds, absent while it holds
-       * none ({@link Diverged}), and
-       * each writer a fresh writer at an open retired whose records a field holds yet
-       * ({@link Denied}). */
+      /** {@link Diverged}, {@link Denied} */
       answered: v.optional(
         v.object({
           writer: v.bytes(),
@@ -80,8 +77,7 @@ const pullRequestValidator = () =>
       kind: v.literal("resolve"),
       rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
     }),
-    /** {@link Owed}: `row`, a `held` record's row and the bound its settle passes
-     * ({@link Hold}). */
+    /** {@link Owed}, {@link Hold} */
     v.object({
       kind: v.literal("owed"),
       rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
@@ -123,15 +119,11 @@ const pullRequestValidator = () =>
     }),
     /** {@link Members} */
     v.object({ kind: v.literal("directory") }),
-    /** {@link Homes}: the audience's keyring root and the co-members' device keys its logs name. */
+    /** {@link Homes} */
     v.object({ kind: v.literal("homes"), root: v.string(), keys: v.array(v.string()) }),
   );
 
-/**
- * What `embedded:pull` answers; an identity read answers `reset` ({@link ResetIdentity}), the
- * state's epoch ({@link Epoch}), the asking writer's writes a reset denied ({@link Denied}), and the user the identity's Convex Auth session belongs to
- * ({@link PrincipalRule}).
- */
+/** {@link ResetIdentity}, {@link Epoch}, {@link Denied}, {@link PrincipalRule} */
 const pullReturnsValidator = () =>
   v.union(
     v.object({
@@ -139,20 +131,11 @@ const pullReturnsValidator = () =>
       identityKey: v.string().optional(),
       userId: v.string().optional(),
       contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
-      /**
-       * The component's state is another contract's, or being reset to this one, or holds no secret
-       * yet, `stalled` once the reset's slice ended without scheduling the next.
-       */
+      /** {@link ResetIdentity} */
       reset: v.optional(v.union(v.literal(true), v.literal("stalled"))),
-      /**
-       * The component state's epoch, `first` while no reset began one; `null` before its first stamp
-       * and while a reset runs.
-       */
+      /** {@link Epoch} */
       epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
-      /**
-       * The asking writers' answered records resets cleared untold, by writer (hex), field and
-       * counter, each with its code ({@link Denied}); absent for none.
-       */
+      /** {@link Denied} */
       denied: v.optional(
         v.array(
           v.object({
@@ -172,16 +155,15 @@ const pullReturnsValidator = () =>
     }),
     v.null(),
     v.object({ named: v.array(v.union(v.string(), v.null())) }),
-    /** {@link Members}: the caller's principal, signed out none, and its devices' rows alone. */
+    /** {@link Members} */
     v.object({
       principal: v.union(v.string(), v.null()),
       directory: v.array(listedValidator()),
       relays: v.array(v.string()),
     }),
-    /** {@link Homes}: the asked keys' home relays, of the listed devices the audience seats. */
+    /** {@link Homes} */
     v.object({ homes: v.array(homeValidator()) }),
-    /** {@link Owed}: `row`, where a `held` record's row no longer waits: its settle passed the
-     * bound, the row is gone, or its control records a failure ({@link Hold}). */
+    /** {@link Owed}, {@link Hold} */
     v.object({
       owed: v.array(v.number()),
       wedged: v.optional(v.string()),
@@ -202,11 +184,8 @@ const pullReturnsValidator = () =>
           flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
         }),
       ),
-      /** The push through which the writer's admission is decided and the least clock its next
-       * record may mint from, both absent where the deployment admitted none of its pushes. */
       ready: v.optional(v.number()),
       clock: v.optional(v.number()),
-      /** The deployment sealed the writer, admitting nothing more of it. */
       sealed: v.optional(v.literal(true)),
     }),
   );
@@ -250,11 +229,9 @@ export class Pull {
         });
       }
       const principal = await Principal.open(ctx);
-      // A device answers `ctx.meta.getDeploymentMetadata()` with what its deployment answers here.
       const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
       const standing = await ctx.runQuery(component.contracts.read, {});
-      // Named only once no reset runs: a reset's begin would otherwise move the answer a device
-      // waits on and send it to begin the reset again.
+      /** {@link Epoch} */
       const epoch =
         standing === "current" ? await ctx.runQuery(component.contracts.epoch, {}) : null;
       const denied =
@@ -302,8 +279,7 @@ export class Pull {
       };
     }
     if (args.kind === "homes") {
-      // The keyrings name an account by its user, or its token's identifier, as
-      // `_embedded/keyrings` names its caller: never by the partition's key.
+      /** {@link PrincipalRule} */
       const caller = await Principal.open(ctx);
       if (caller === undefined) return { homes: [] };
       const principal = caller.user ?? caller.identity.tokenIdentifier;
@@ -426,8 +402,7 @@ export class Pull {
     };
   }
 
-  /** {@link Owed}, {@link Hold}: a row the application no longer holds is gone, its
-   * documents collected or about to be ({@link Collected}). */
+  /** {@link Owed}, {@link Hold}, {@link Collected} */
   async #passed(
     ctx: GenericQueryCtx<GenericDataModel>,
     { table, rowId, ts, seq }: { table: string; rowId: string; ts: bigint; seq: number },

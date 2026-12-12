@@ -1,16 +1,8 @@
 import { record } from "../lib/record";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
-/**
- * A revision's value as a restore writes it over its row. A list item or tree node carries its
- * identity under the reserved key `_id`, and a write may name only identities its field holds; an
- * item the field has dropped since the save is written back as a new item at its saved place, so
- * its `_id` is left off and the next read carries the fresh one. Every other value stays as saved.
- */
+/** {@link Patch} */
 export class Restored {
-  /**
-   * `saved`'s collaborative fields, each with every `_id` no collaborative value of `current`
-   * holds left off.
-   */
   static fields(
     saved: Record<string, unknown>,
     current: Record<string, unknown>,

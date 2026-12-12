@@ -57,10 +57,9 @@ type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unkn
 
 export interface Replayed {
   readonly replay: Rerun;
-  /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: readonly Filed[];
   readonly source: (capture: () => Capture) => Bases;
-  /** {@link Replay}: what the record's log spends in its transaction past its handler ({@link Meter.log}). */
+  /** {@link Replay} */
   readonly logging: Partial<Usage>;
 }
 
@@ -74,27 +73,22 @@ export class Run {
   readonly revisions: RevisionCapture;
   readonly #stream: EntropyStream | undefined;
   readonly #time: number | undefined;
-  /** What a joined run's caller carried of its record's clock, which its own nested calls carry. */
   readonly #replay: Omit<JoinReplay, "checkpoints" | "files"> | undefined;
   /** {@link Snapshot} */
   readonly #before: Read;
   #calls: Read = Meter.UNREAD;
   readonly #handed: readonly Named[];
-  /** {@link Replay}: the record's held rows the hold reads again unless its run wrote them: those
-   * it does not insert, which no record of its call before it wrote. */
+  /** {@link Replay} */
   readonly #holds: readonly { table: string; rowId: string }[];
   /** {@link Serial} */
   #state: { kind: "open" } | { kind: "settled" } = { kind: "open" };
   #joined = false;
   /** {@link Made} */
   readonly #checkpoints: Checkpoints;
-  /** {@link Framed}: how many times the run called each application mutation. */
+  /** {@link Framed} */
   readonly #counted = new Map<string, number>();
   #removed = 0;
-  /**
-   * {@link Carried}: the record was pushed by another device than its author's, whose request
-   * metadata is that device's, so the run answers it null ({@link Members}).
-   */
+  /** {@link Carried}, {@link Members} */
   readonly #carried: boolean;
 
   constructor(
@@ -183,12 +177,11 @@ export class Run {
     if (joining !== undefined) this.#hold(joining.counters);
   }
 
-  /** {@link Deferred}: how many scheduled functions the run cancelled and files it deleted. */
+  /** {@link Deferred} */
   get removed(): number {
     return this.#removed;
   }
 
-  /** How far the run and its nested calls have counted what they wrote and made. */
   get counters(): Counters {
     return {
       ...this.capture.ledger.counters,
@@ -200,7 +193,7 @@ export class Run {
     };
   }
 
-  /** Runs `handler` on `authored` with the run's `ctx`, a replay's on its device's clock and draws ({@link Owned}). */
+  /** {@link Owned} */
   async handle(handler: MutationHandler, authored: Record<string, unknown>): Promise<unknown> {
     const args = await this.capture.lineages.bind(Value.clone(authored));
     const run = () => handler(this.#context(), args);
@@ -214,11 +207,7 @@ export class Run {
     }
   }
 
-  /**
-   * {@link Seated}: what a nested call answers its caller as it returns, its writes seated: how far
-   * it counted, the rows and fields it and its calls wrote, what each field held before its first
-   * seat, their effects and the checkpoints they took.
-   */
+  /** {@link Seated} */
   async answer(): Promise<Omit<Joined, "value" | "unmetered" | "refused">> {
     await this.#settled();
     await this.#collect();
@@ -251,20 +240,20 @@ export class Run {
       });
   }
 
-  /** {@link Serial}: the run's handler and every nested call it made have returned. */
+  /** {@link Serial} */
   async settle(): Promise<void> {
     await this.#settled();
     this.#refuse();
   }
 
-  /** Seats what the rows the run inserted do not hold, once its handler and its calls returned. */
+  /** {@link Seated} */
   async close(): Promise<void> {
     await this.capture.seat([], true);
     await this.#collect();
     this.#refuse();
   }
 
-  /** {@link Serial}: a nested call the handler made once its run began to settle fails the run. */
+  /** {@link Serial} */
   #refuse(): void {
     if (this.opened.state.kind === "failed") throw this.opened.state.error;
   }
@@ -284,10 +273,7 @@ export class Run {
     return Meter.more(this.#before, this.unmetered);
   }
 
-  /** {@link Replay}: what the record still spends in its transaction past its handler, which its
-   * handler's metrics leave: its log and the fence of each row its log inserts ({@link Fence}),
-   * unless `logged`, and the hold's read of each held row its run has not written, which a write of
-   * the row spends, Convex counting a document once a transaction. */
+  /** {@link Replay}, {@link Fence} */
   #owing(logged = false): Partial<Usage> {
     const logging = this.replayed?.logging;
     if (logging === undefined) return Meter.fences(this.capture.fences);
@@ -297,10 +283,7 @@ export class Run {
     });
   }
 
-  /** {@link Replay}: refuses the record `limitExceeded`, writing nothing, unless its transaction
-   * holds back what it still spends ({@link #owing}) and, where it renders a field its log may
-   * write back (a written verdict or a row its run started), the component module's second call,
-   * so neither crosses a limit as its module loads, which fails the transaction uncatchably. */
+  /** {@link Replay} */
   async owe(logged: boolean, rendering = false): Promise<void> {
     const rendered = this.installation.loads.of(this.installation.component.fields.rendered);
     Meter.held(
@@ -309,13 +292,7 @@ export class Run {
     );
   }
 
-  /**
-   * {@link Guarded}: each call the handler makes starts only while its metrics hold back what the
-   * module it reaches adds, for every call spends its module's context again as it starts. `called`
-   * is the function the call reaches, a replicated mutation's transport, whose call the context's
-   * own guard then counts checked; a call `handed` `transactionLimits` only while they hold it back
-   * too, for Convex sets them before the call's context runs ({@link Nested}).
-   */
+  /** {@link Guarded}, {@link Nested} */
   async #guard(called: unknown, handed?: TransactionLimits): Promise<TransactionMetrics> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
     const spent = Meter.spent(metrics, this.#standing);
@@ -326,8 +303,7 @@ export class Run {
     return metrics;
   }
 
-  /** {@link Replay}: of what a record still spends, what a nested call's run holds as read, its
-   * metrics leaving it as the record's own do. */
+  /** {@link Replay} */
   static #read(this: void, owing: Partial<Usage>): Read {
     return {
       databaseQueries: owing.databaseQueries ?? 0,
@@ -341,10 +317,7 @@ export class Run {
     return this.source === undefined ? this.#calls : Meter.more(this.source.unmetered, this.#calls);
   }
 
-  /**
-   * {@link Seated}: seats, before a nested call of the application's, what the run wrote since its
-   * last, and at its first a record's views.
-   */
+  /** {@link Seated} */
   async #seat(): Promise<void> {
     const views =
       (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
@@ -352,7 +325,6 @@ export class Run {
     await this.capture.seat(views);
   }
 
-  /** Counts on from `counters`, how far a nested call or the run's caller counted. */
   #hold(counters: Counters): void {
     this.schedules.hold(counters.schedules);
     this.uploads.hold(counters.uploads);
@@ -361,7 +333,7 @@ export class Run {
     this.opened.count = counters.contexts;
   }
 
-  /** The run's mutation context, whose `ctx.storage.delete` forgets the bound upload ({@link Provenance}, {@link Elsewhere}). */
+  /** {@link Provenance}, {@link Elsewhere} */
   #context(): MutationCtx {
     const { ctx, installation } = this;
     const { turn } = this.capture;
@@ -390,7 +362,6 @@ export class Run {
       runQuery: queryCall((reference, args, options) => {
         const application = applicationName(reference) !== undefined;
         if (application) this.#stream?.word();
-        // A query on the stale snapshot reads none of the transaction's writes, a seat among them.
         const reads = application && options?.useStaleSnapshot !== true;
         return this.capture.turn.queue(async () => {
           if (reads) await this.#seat();
@@ -437,12 +408,7 @@ export class Run {
     };
   }
 
-  /**
-   * A nested call of an application mutation, which the manifest places as replicated: Convex runs
-   * it as a subtransaction, joined to this run, on a generator this run's next draw seeds, as the
-   * device runs it ({@link Seated}), once the run's call before it returned ({@link Serial}), under
-   * the `transactionLimits` it was `handed` ({@link Nested}).
-   */
+  /** {@link Seated}, {@link Serial}, {@link Nested} */
   #nested(
     reference: MutationRef,
     args: Record<string, unknown>,
@@ -565,11 +531,7 @@ export class Run {
     return value;
   }
 
-  /**
-   * {@link Seated}: what the run's nested call `key` reads of a device's record: its clock and seed,
-   * and of its files and the checkpoints no call has taken, a restore's revision among them
-   * (fields/log.yaml, Arrays), those the call and its own calls made ({@link Framed}).
-   */
+  /** {@link Seated}, {@link Framed} */
   #snapshot(key: string | undefined): JoinReplay | undefined {
     const pushed = this.replayed?.replay.pushed;
     const clock =

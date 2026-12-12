@@ -18,27 +18,21 @@ import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Folded, Minted } from "../../../../docs/spec/sync/reset.md";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 
 const MODULE = `${Transport.MODULE}/_settle`;
 
-/** A row a call's wake settles. */
 export type Wake = { readonly table: string; readonly rowId: string };
 
-/**
- * The generated `_settle` transport's functions as a call outside it reaches them, by reference,
- * so a mutation that wakes a fold, or a run that reads a record's rows, loads none of a fold's
- * code ({@link Deployment}).
- */
+/** {@link Deployment} */
 export class Settles {
-  /** The rows a record named, in one read; under `standing`, only each row's `_id`. */
   static readonly ROWS = makeFunctionReference<
     "query",
     { rows: { table: string; id: string }[]; standing?: true },
     { rows: (GenericDocument | null)[]; at: bigint }
   >(`${MODULE}:rows`);
 
-  /** {@link Uncharged}: {@link ROWS} of every one of `rows`, read on as each stale read's meter ran
-   * out, on the oldest snapshot any answered. No read is handed more rows than a meter holds. */
+  /** {@link Uncharged} */
   static async read(
     this: void,
     ctx: Pick<GenericMutationCtx<GenericDataModel>, "runQuery">,
@@ -65,8 +59,7 @@ export class Settles {
     return { rows: read, at };
   }
 
-  /** {@link Minted}, {@link Folded}: the handles the component schedules a reset's steps and the
-   * settles its slices wait on through. */
+  /** {@link Minted}, {@link Folded} */
   static async handles(this: void): Promise<Handles> {
     const handle = async (name: keyof Handles): Promise<string> =>
       await createFunctionHandle(makeFunctionReference<"mutation">(`${MODULE}:${name}`));
@@ -75,13 +68,12 @@ export class Settles {
 
   constructor(private readonly scheduler: Scheduler) {}
 
-  /** {@link Woken}: one wake of the settle of a row's collaborative fields. */
+  /** {@link Woken} */
   async logged(table: string, rowId: string): Promise<GenericId<"_scheduled_functions">> {
     return await this.#job({ table, rowId });
   }
 
-  /** {@link Woken}: one wake of every row of `wakes`, none for none, whose job settles its one
-   * row or {@link hand}s its many on. */
+  /** {@link Woken} */
   async rows(wakes: readonly Wake[]): Promise<GenericId<"_scheduled_functions"> | undefined> {
     const [first, ...rest] = wakes;
     if (first === undefined) return undefined;
@@ -95,9 +87,7 @@ export class Settles {
     });
   }
 
-  /** {@link Woken}: the rows a job of many hands on, in two wakes of half each, so a job
-   * schedules at most two, a row's arguments travel once a level of a tree as deep as the
-   * logarithm of the call's rows, and a settle that fails fails its own row alone. */
+  /** {@link Woken} */
   async hand(rest: readonly Wake[]): Promise<void> {
     const half = Math.ceil(rest.length / 2);
     await this.rows(rest.slice(0, half));
@@ -113,7 +103,7 @@ export class Settles {
   }
 }
 
-/** A row's version entry for `name`, as the fold wrote it beside the field. */
+/** {@link Versioned} */
 export function entryOf(row: GenericDocument | null, name: string): Version | undefined {
   const entries: unknown = row?.embedded;
   if (typeof entries !== "object" || entries === null) return undefined;
@@ -124,17 +114,12 @@ export function entryOf(row: GenericDocument | null, name: string): Version | un
   return typeof counter === "number" && typeof nonce === "string" ? { counter, nonce } : undefined;
 }
 
-/** A row's value of a field of `kind`, a missing one its kind's empty value. */
 export function valueOf(row: GenericDocument | null, name: string, kind: Kind): Value {
   const value: Value | undefined = row?.[name];
   return value ?? Schema.empty(kind) ?? null;
 }
 
-/**
- * Whether a render of `value` writes `row`'s key of the held field `name`: its presence is the
- * row's key, so a render of the kind's empty value leaves a row holding none without it
- * ({@link Removed}).
- */
+/** {@link Removed} */
 export function shows(
   row: GenericDocument | null,
   name: string,

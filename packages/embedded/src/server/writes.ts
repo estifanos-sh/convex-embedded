@@ -135,11 +135,7 @@ export class Writes {
     return fieldValue(row, field);
   }
 
-  /** {@link WrittenLaw}, {@link Faithful}: a field of a row the record inserted is bare, the row
-   * its one copy, so it takes no verdict and a row carried for it is refused ({@link Born}). A
-   * field a restore wrote last merges as its record's row where that row is the restore's edit at
-   * its frontier, or where it carries none is not written: the restore's write is its device's
-   * edit applied at head ({@link Patch}). */
+  /** {@link WrittenLaw}, {@link Faithful}, {@link Born}, {@link Patch} */
   async verdicts(
     pushed: readonly PushedField[],
     names: (table: string, rowId: string) => string,

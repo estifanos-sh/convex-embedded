@@ -60,14 +60,16 @@ import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Stands } from "./stands";
 import type { Miss } from "./missed";
+import type { Document, Shortest } from "../../../../docs/spec/runtime/limits/documents.yaml";
+import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
+import type { Page } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
-// Convex does not export its `PatchValue`; this is its definition.
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
 
 export function memberKey(table: string, rowId: string): string {
@@ -78,100 +80,68 @@ export function memberKey(table: string, rowId: string): string {
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
   private readonly tables: ReadonlySet<string>;
-  /** {@link Deployment}: the tables only the deployment holds, which a mutation reaches as Convex does. */
+  /** {@link Deployment} */
   readonly #hosted: ReadonlySet<string>;
-  /** What a mutation wrote through this capture. */
   readonly ledger = new Ledger(async (table, id, field) => {
     const row = await this.known(table, id);
     return (row === null ? undefined : fieldValue(row, field)) ?? null;
   });
-  /** What a read of each field held as chunks answers in a device's record: `render(S)`, by row. */
   readonly #heads = new Map<string, Map<string, ConvexValue>>();
-  /** {@link Seated}: the held fields a nested call answered it wrote, by row and field, which the
-   * run reads from their row from then on, no head nor stand answering them. */
+  /** {@link Seated} */
   readonly #forgotten = new Set<string>();
-  /** {@link Seated}: the held fields the record names whose head a seat wrote to their row. */
+  /** {@link Seated} */
   readonly #lifted = new Set<string>();
-  /** {@link Born}: the held fields the record names of rows a record of its call inserted, by row
-   * and field, which the run stores as it closes as it stores those of rows it inserted. */
+  /** {@link Born} */
   readonly #born = new Set<string>();
-  /** What a read of each field held as chunks the record does not name answers, its run's. */
   #stands: { readonly stands: Stands; readonly rows: ReadonlySet<string> } | undefined;
-  /** {@link Needed}: for a record replayed alone by need, the tables a field named before it
-   * lives in and the rows it was handed besides its own; and each row of those tables it read
-   * outside them, its miss. */
+  /** {@link Needed} */
   #need: { readonly tables: ReadonlySet<string>; readonly rows: ReadonlySet<string> } | undefined;
   readonly #missed = new Map<string, Miss>();
-  /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
+  /** {@link Seated} */
   readonly #before = new Map<string, Map<string, ConvexValue | undefined>>();
-  /** {@link Removed}: what each held field held before the run's first write moved its key, by
-   * row: that write takes or states the key in the row at once. */
+  /** {@link Removed} */
   readonly #keyed = new Map<string, Map<string, ConvexValue | undefined>>();
-  /** The fields `store` wrote, by row and field. */
   readonly #stored = new Set<string>();
-  /** {@link Seated}: the seats `leave` left for the call's hold, by row and field. */
+  /** {@link Seated} */
   readonly #left = new Set<string>();
-  /** The last value of each held field digested, by row and field, with its digest. */
   readonly #digests = new Map<string, { readonly value: unknown; readonly digest: string }>();
   /** {@link Collected}, {@link Gone} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
-  /** The rows nested queries read, each disclosed by its own handler, by id. */
   private readonly nested = new Map<string, QueryRow>();
-  /** {@link Fence}: every row the handler was handed by a read. */
+  /** {@link Fence} */
   readonly #handed = new Set<string>();
   /** {@link Deferred} */
   readonly #transaction = new Set<string>();
-  /**
-   * Every row the query or a nested one read, in the order it was first read: as the query read
-   * it, or else as `nested` holds it. Keyed by id alone: a hosted id names its table's number, so
-   * no two tables' rows share one.
-   */
   readonly #members = new Map<string, QueryRow>();
-  /** The rows a mutation's handler read, by row ({@link Written}). */
+  /** {@link Written} */
   readonly #read = new Set<string>();
-  /** The rows a mutation's handler replaced, by row ({@link Written}). */
+  /** {@link Written} */
   readonly #replaced = new Set<string>();
-  /** The top plain fields each row's writes named, by row ({@link Ranked}). */
+  /** {@link Ranked} */
   readonly #cells = new Map<string, Set<string>>();
-  /** {@link SupersededLaw}: what a mutation's run read of its room rows: each field accessed,
-   * present or not, an index or filter field of a range that met the row, every field of a row
-   * whose keys it listed, every access counted until the run is sealed. */
+  /** {@link SupersededLaw} */
   readonly #watched = new Watched();
-  /** {@link Patch}: the rows a restore is writing back, whose next write is the restore's own. */
+  /** {@link Patch} */
   readonly #restoring = new Set<string>();
-  /** {@link Patch}: the held fields a restore wrote last, by row and field. */
+  /** {@link Patch} */
   readonly #restores = new Set<string>();
-  /** Whether the run wrote a membership row to name another user or audience ({@link Added}). */
+  /** {@link Added} */
   #moved = false;
-  /** The top fields of each row, by id, the handler or its result read ({@link Accessors}). */
+  /** {@link Accessors} */
   readonly #touched = new Map<string, Set<string>>();
   #sealed = false;
   readonly #rows = new Map<string, GenericDocument | null>();
-  /**
-   * Each row this capture inserted while its insert is the last write to it, as the insert wrote
-   * it (a field it held `undefined` stores none), its system fields aside, which its settlement answers it by without reading it
-   * ({@link Answered}), by its hosted id, which names no row of another table.
-   */
+  /** {@link Answered} */
   readonly #inserted = new Map<string, GenericDocument>();
-  /** The rows `#rows` holds as the snapshot read them, outside the transaction's read set. */
   readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
-  /** What a captured query's reads depend on, for the pages that hold it. */
   readonly reads: Reads | undefined;
-  /**
-   * The documents and bytes the run's paginated read yielded, and a search's hits, each a read
-   * range of its own to Convex, which count toward Convex's limits alone, never a page's own
-   * (`PAGE_LIMITS`), as on the device (`Meter::paged`).
-   */
+  /** {@link Page} */
   paged = { documentsRead: 0, bytesRead: 0, databaseQueries: 0 };
-  /** The boundary the run's first paginated read without a cursor starts past, until it does,
-   * then the hosted cursor it resolved to. */
   #seek:
     | { kind: "idle" }
     | { kind: "asked"; boundary: Boundary }
     | { kind: "started"; start: Start };
-  /** The boundary a page's end is pinned past, whose rows the run's paginated read counts, until
-   * it does, then what it counted up to that boundary. */
   #measure:
     | { kind: "idle" }
     | { kind: "asked"; boundary: Boundary }
@@ -181,10 +151,7 @@ export class Capture implements HostedWriter {
   readonly tails: boolean;
   bounds: Bounds;
   minted: Minted[] = [];
-  /**
-   * Whether the run spent its call's one Convex `paginate` (a search, which no index range seeks):
-   * the call runs no other page after it.
-   */
+  /** {@link Single} */
   #journaled = false;
 
   seek(): Boundary | undefined {
@@ -225,9 +192,7 @@ export class Capture implements HostedWriter {
     return this.#journaled;
   }
 
-  /** Whether the run read a page, itself or through a query it called. */
   #paged = false;
-  /** What the run's transaction has spent and may still spend. */
   readonly meter: Meter;
   readonly turn = new Turn();
   constructor(
@@ -235,10 +200,8 @@ export class Capture implements HostedWriter {
     private readonly installation: Installation,
     private readonly source: Bases | undefined,
     private readonly writes?: HostedWriter,
-    /** Whether a query's run records its paginated read: a page's run does. */
     paging = false,
     keys?: Keyring,
-    /** A hosted run's reads of its held fields ({@link Views}). */
     readonly views?: Views,
     asked: {
       boundary?: Boundary;
@@ -304,11 +267,7 @@ export class Capture implements HostedWriter {
     return new ProjectedQuery(this, table, this.real.query(table), () => this.real.query(table));
   }
 
-  /**
-   * The length of the id the deployment will give a row of `table` `shortest` bytes long with the
-   * shortest id, its table number's. Only a row whose size lies between what the shortest and the
-   * longest id make of it depends on which, so only that row asks; every other answer is the same.
-   */
+  /** {@link Shortest} */
   private idLength(table: string, shortest: number): number {
     const longest = shortest - LIMITS.shortestId + LIMITS.longestId;
     if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
@@ -337,9 +296,7 @@ export class Capture implements HostedWriter {
     return id;
   }
 
-  /** {@link Assigned}: `value` of `field` in a row the run inserts, a held field's items its
-   * first state names, so the row holds the `_id`s its commit assigns, as a device's insert of it
-   * holds them. */
+  /** {@link Assigned} */
   async #named(table: string, field: string, value: ConvexValue): Promise<ConvexValue> {
     const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(field));
     return kind === undefined ? value : await Field.named(kind, value);
@@ -390,12 +347,7 @@ export class Capture implements HostedWriter {
     this.#wrote(table, id, current === null ? undefined : patched);
   }
 
-  /**
-   * {@link Fence}: whether a plain write leaving row `id` as `next` changes it: Convex's `patch`
-   * and `replace` write nothing where the document they leave equals the one the transaction
-   * holds (convex-backend `database/src/transaction.rs`, `patch_inner`, `replace_inner`), so only
-   * a row read in the transaction, which `current` is, answers that it does not.
-   */
+  /** {@link Fence} */
   #changes(
     table: string,
     id: string,
@@ -407,10 +359,6 @@ export class Capture implements HostedWriter {
     );
   }
 
-  /**
-   * Keeps the row a write left, as Convex now holds it, so no later read of this transaction (the
-   * settlement's) reads it again; a row whose stored form is unknown is read again.
-   */
   #wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
     const key = memberKey(table, id);
     this.#snapshot.delete(key);
@@ -514,10 +462,7 @@ export class Capture implements HostedWriter {
       });
   }
 
-  /**
-   * {@link Rendered}: stores each of `writes` as its push rendered it, one patch a row of the fields
-   * whose value differs from what the row holds ({@link Seated}).
-   */
+  /** {@link Rendered}, {@link Seated} */
   async render(writes: readonly Render[]): Promise<void> {
     const rows: Rows = new Map();
     const compared = new Map<string, Compared>();
@@ -534,11 +479,6 @@ export class Capture implements HostedWriter {
     await this.#put(rows, false, compared);
   }
 
-  /**
-   * One patch of each row of `rows`, of the top fields whose value differs from what the row
-   * holds, none where nothing differs; first keeping, when `holding`, what each field held. The
-   * rows are read in one turn, which Convex batches into one round trip, before any is patched.
-   */
   async #put(
     rows: Rows,
     holding: boolean,
@@ -594,11 +534,7 @@ export class Capture implements HostedWriter {
     return put;
   }
 
-  /**
-   * {@link Seated}, {@link Inserted}: writes each value the run holds that its row does not (of the
-   * rows it inserted and the held fields of rows its call inserted alone when `inserted`), and each
-   * of `views`, one patch a row, first keeping what each field it writes held.
-   */
+  /** {@link Seated}, {@link Inserted} */
   async seat(
     views: readonly {
       table: string;
@@ -625,12 +561,7 @@ export class Capture implements HostedWriter {
     return inserted ? put : put + (await this.#lift());
   }
 
-  /**
-   * {@link Seated}: each held field the record does not name that its reads answer from a stand,
-   * other than its row holds it, which a nested call reads from the row: seated once for the run,
-   * which stores it back once its records ran, and read from its row from then on. Answers the
-   * fields `rows` gained, by row and field.
-   */
+  /** {@link Seated} */
   #stood(rows: Rows): Set<string> {
     const out = new Set<string>();
     const stands = this.#stands;
@@ -653,11 +584,7 @@ export class Capture implements HostedWriter {
     return out;
   }
 
-  /**
-   * {@link Seated}: seats each held field the record names whose head its row does not hold and
-   * the run did not write, then reads it from its row. Its push stores the field's head once the
-   * record is judged, so nothing keeps what the row held to store back.
-   */
+  /** {@link Seated} */
   async #lift(): Promise<number> {
     const rows: Rows = new Map();
     for (const [key, fields] of this.#heads) {
@@ -674,10 +601,7 @@ export class Capture implements HostedWriter {
     return rows.size === 0 ? 0 : await this.#put(rows, false);
   }
 
-  /**
-   * {@link Seated}: what each field a nested call seated first held, as it answers it; and the
-   * caller's taking it up, its own first seat of a field standing.
-   */
+  /** {@link Seated} */
   get held(): Array<{ table: string; rowId: string; field: string; value?: ConvexValue }> {
     return [...this.#before].flatMap(([key, fields]) => {
       const [table = "", rowId = ""] = key.split("\u0000");
@@ -700,10 +624,7 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /**
-   * Whether the run inserted or deleted a row of any of `tables`, or wrote one to name another
-   * user or audience than it held ({@link Added}).
-   */
+  /** {@link Added} */
   touches(tables: ReadonlyMap<string, unknown>): boolean {
     if (this.#moved) return true;
     for (const { table, inserted, deleted } of this.ledger.rows())
@@ -711,7 +632,7 @@ export class Capture implements HostedWriter {
     return false;
   }
 
-  /** Notes a membership row `current` the run wrote as `next`, if it names another user or audience. */
+  /** {@link Added} */
   #move(table: string, current: GenericDocument | null, next: GenericDocument): void {
     const readers = this.installation.memberships.get(table);
     if (readers === undefined || current === null) return;
@@ -720,11 +641,7 @@ export class Capture implements HostedWriter {
     );
   }
 
-  /**
-   * {@link Seated}: stores back what each field a seat wrote and no verdict stored held, for a row
-   * the run did not insert and a field no record of its call inserted the row of ({@link Born}:
-   * that row is the field's value, which no verdict stores), answering how many it stored.
-   */
+  /** {@link Seated}, {@link Born} */
   async unseat(): Promise<number> {
     const inserted = this.#made;
     const rows: Rows = new Map();
@@ -748,11 +665,7 @@ export class Capture implements HostedWriter {
     );
   }
 
-  /**
-   * {@link Seated}: of the held fields `heads` names, each seat of a row the run did not insert
-   * that still holds a value: left for the call's own write of its row to store over, never stored
-   * back by {@link Capture.unseat}.
-   */
+  /** {@link Seated} */
   leave(heads: readonly { table: string; rowId: string; name: string }[]): void {
     const inserted = this.#made;
     for (const { table, rowId, name } of heads) {
@@ -776,8 +689,6 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** `value`'s digest as `table`'s row `rowId` holds it in `name`, hashed once while the field
-   * holds that same value: a record's judge and its seat digest what the run left once. */
   digest(table: string, rowId: string, name: string, value: unknown): string {
     const at = `${memberKey(table, rowId)}\u0000${name}`;
     const held = this.#digests.get(at);
@@ -787,8 +698,7 @@ export class Capture implements HostedWriter {
     return hashed;
   }
 
-  /** {@link Seated}: each seat {@link Capture.leave} left, by row and field, with its row as the
-   * run leaves it once it stored back the rest. */
+  /** {@link Seated} */
   get seats(): Map<string, Seat> {
     const out = new Map<string, Seat>();
     for (const at of this.#left) {
@@ -821,21 +731,17 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** The fields held as chunks this record does not name read as `stands` holds them, for a record
-   * naming `rows`: every field of its rows, and elsewhere the fields a record of the call named;
-   * any other reads as stored ({@link Prepared}). */
+  /** {@link Prepared} */
   stand(stands: Stands, rows: ReadonlySet<string>): void {
     this.#stands = { stands, rows };
   }
 
-  /** {@link Needed}: a read of a row of `tables` outside `rows`, the rows `stand` names and those
-   * this record inserted is a miss: it reads as the row holds it, and the record's replay throws
-   * once its handler returns. */
+  /** {@link Needed} */
   need(tables: ReadonlySet<string>, rows: ReadonlySet<string>): void {
     this.#need = { tables, rows };
   }
 
-  /** Each row this record read outside the rows it was handed ({@link Needed}). */
+  /** {@link Needed} */
   get missed(): readonly Miss[] {
     return [...this.#missed.values()];
   }
@@ -853,17 +759,17 @@ export class Capture implements HostedWriter {
     this.#missed.set(key, { table, rowId });
   }
 
-  /** {@link Patch}: a restore is writing the row back, its next write of the row its own. */
+  /** {@link Patch} */
   restore(table: string, rowId: string): void {
     this.#restoring.add(memberKey(table, rowId));
   }
 
-  /** {@link Patch}: whether a restore wrote the field last, the run or a nested call of it. */
+  /** {@link Patch} */
   restored(table: string, rowId: string, name: string): boolean {
     return this.#restores.has(`${memberKey(table, rowId)}\u0000${name}`);
   }
 
-  /** {@link Patch}: the fields a restore wrote last, which a nested call answers its caller. */
+  /** {@link Patch} */
   get restores(): Array<{ table: string; rowId: string; field: string }> {
     return [...this.#restores].map((at) => {
       const [table = "", rowId = "", field = ""] = at.split("\u0000");
@@ -871,7 +777,7 @@ export class Capture implements HostedWriter {
     });
   }
 
-  /** {@link Patch}: a nested call wrote `fields`, a restore of it `restored` of them last. */
+  /** {@link Patch} */
   took(
     fields: readonly { table: string; rowId: string; field: string }[],
     restored: readonly { table: string; rowId: string; field: string }[],
@@ -882,13 +788,10 @@ export class Capture implements HostedWriter {
       this.#restores.add(`${memberKey(table, rowId)}\u0000${field}`);
   }
 
-  /** What `stand` holds of a row's fields for this record. */
   stood(table: string, rowId: string): ReadonlyMap<string, ConvexValue> | undefined {
     return this.#stands?.stands.get(table, rowId, this.#stands.rows);
   }
 
-  /** A field held as chunks reads `read` in this record; `born` where a record of the call
-   * inserted its row. */
   head(table: string, rowId: string, field: string, read: ConvexValue, born = false): void {
     const key = memberKey(table, rowId);
     const held = this.#heads.get(key) ?? new Map<string, ConvexValue>();
@@ -897,8 +800,7 @@ export class Capture implements HostedWriter {
     if (born) this.#born.add(`${key}\u0000${field}`);
   }
 
-  /** {@link Snapshot}: `row` as the run holds it, each held field an earlier record of the run left
-   * and `written` does not name in its value, which the run's push writes into the row. */
+  /** {@link Snapshot} */
   #headed(
     table: string,
     id: string,
@@ -912,17 +814,17 @@ export class Capture implements HostedWriter {
     return sized;
   }
 
-  /** A held field of a row a record of the call inserted: the row holds what the run wrote. */
+  /** {@link Born} */
   bear(table: string, rowId: string, field: string): void {
     this.#born.add(`${memberKey(table, rowId)}\u0000${field}`);
   }
 
-  /** {@link Seated}: whether a seat wrote the record's head of the field to its row. */
+  /** {@link Seated} */
   lifted(table: string, rowId: string, field: string): boolean {
     return this.#lifted.has(`${memberKey(table, rowId)}\u0000${field}`);
   }
 
-  /** {@link Seated}: the fields a nested call answered it wrote read from their row from now on. */
+  /** {@link Seated} */
   forget(fields: readonly { table: string; rowId: string; field: string }[]): void {
     for (const { table, rowId, field } of fields) {
       const key = memberKey(table, rowId);
@@ -944,7 +846,7 @@ export class Capture implements HostedWriter {
     return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);
   }
 
-  /** {@link Fence}: how many rows {@link fenced} names, counted as the run writes them. */
+  /** {@link Fence} */
   get fences(): number {
     let rows = 0;
     for (const table of this.installation.mergeFields.keys()) rows += this.ledger.plainly(table);
@@ -960,7 +862,6 @@ export class Capture implements HostedWriter {
     );
   }
 
-  /** {@link Capture.page} */
   async paginated(
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
@@ -974,12 +875,7 @@ export class Capture implements HostedWriter {
     return page;
   }
 
-  /**
-   * Counts a page this query reads, its own or a nested query's: Convex runs one paginated read in
-   * a query, a nested query sharing its caller's (`MultiplePaginatedDatabaseQueries`), and refuses
-   * a second with its text, as the device does (`crates/kernel/src/handlers/query.rs`); a
-   * mutation may read any number.
-   */
+  /** {@link Single} */
   page(): void {
     if (this.#paged)
       throw hostedError(
@@ -989,10 +885,6 @@ export class Capture implements HostedWriter {
     this.#paged = true;
   }
 
-  /**
-   * A hosted row by its string id, or `null` when the id is not one of the table's. A row the run
-   * holds is held under the id the table gave it, so only an id it holds no row of is normalized.
-   */
   async known(table: string, id: string): Promise<GenericDocument | null> {
     const held = this.#rows.get(memberKey(table, id));
     if (held !== undefined) return held;
@@ -1000,8 +892,7 @@ export class Capture implements HostedWriter {
     return found === null ? null : this.row(table, found);
   }
 
-  /** {@link Patch}: the record's rows of `pushed`, fields a restore wrote last, each applied at
-   * its frontier, read in one view before their verdicts ask them. */
+  /** {@link Patch} */
   async frame(
     pushed: readonly {
       readonly table: string;
@@ -1043,9 +934,7 @@ export class Capture implements HostedWriter {
       if (!held.has(field)) held.set(field, fieldValue(current, field));
   }
 
-  /** The row as the run found it ({@link Capture.base}), each held field whose key a write of the
-   * run moved holding what it held before, which a hosted write of the field diffs from
-   * ({@link Removed}). */
+  /** {@link Removed} */
   async found(table: string, id: string): Promise<GenericDocument | null> {
     const row = await this.base(table, id);
     const key = memberKey(table, id);
@@ -1058,7 +947,7 @@ export class Capture implements HostedWriter {
     return out;
   }
 
-  /** The row as the run found it: each field a seat wrote holds what it held before ({@link Seated}). */
+  /** {@link Seated} */
   async base(table: string, id: string): Promise<GenericDocument | null> {
     const row = await this.known(table, id);
     const held = this.#before.get(memberKey(table, id));
@@ -1070,8 +959,7 @@ export class Capture implements HostedWriter {
     return based;
   }
 
-  /** {@link Seated}: `row` with each field the run seated, and no record of it took since, holding
-   * what it held before the seat, as the run stores it back. */
+  /** {@link Seated} */
   #unstood(table: string, id: string, row: GenericDocument): GenericDocument {
     const seats = this.#stands?.stands.seats(table, id);
     if (seats === undefined) return row;
@@ -1080,12 +968,11 @@ export class Capture implements HostedWriter {
     return out;
   }
 
-  /** `known`, projected as the function sees it. */
   async visible(table: string, id: string): Promise<GenericDocument | null> {
     return await this.#held(table, await this.known(table, id));
   }
 
-  /** {@link Owned}: the row as the deployment holds it, read once per transaction until this capture writes it. */
+  /** {@link Owned} */
   async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
     const cached = this.#rows.get(key);
@@ -1104,7 +991,6 @@ export class Capture implements HostedWriter {
     return row === null ? null : ((await this.#projected(table, [row], false))[0] ?? null);
   }
 
-  /** A row a query reached; `met`, the index and filter fields of the range that met it. */
   async project(
     table: string,
     row: GenericDocument | null,
@@ -1121,12 +1007,11 @@ export class Capture implements HostedWriter {
     return await this.#projected(table, values, true, met);
   }
 
-  /** The fields of `table`'s `index`, its key's order. */
   indexed(table: string, index: string): readonly string[] {
     return this.installation.indexes.get(table)?.get(index) ?? [];
   }
 
-  /** `queried`: whether a query read `values` in the transaction ({@link Snapshot}). */
+  /** {@link Snapshot} */
   async #projected(
     table: string,
     values: GenericDocument[],
@@ -1146,7 +1031,6 @@ export class Capture implements HostedWriter {
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
       this.lineages.learn(table, rowId);
-      // A row with no collaborative field is overlaid by nothing, so the read's own value serves.
       const row: GenericDocument = declared === undefined ? value : { ...value };
       if (declared !== undefined) {
         const key = memberKey(table, rowId);
@@ -1185,13 +1069,13 @@ export class Capture implements HostedWriter {
       };
       if (versions !== undefined) captured.embedded = versions;
       this.#members.set(rowId, captured);
-      // A handler may change what it reads in place: what it was handed is its own.
+      /** {@link Owned} */
       out.push(this.#tracked(rowId, declared, Value.clone(row)));
     }
     return out;
   }
 
-  /** A row as a handler reads it: without the version entries its settle writes. */
+  /** {@link Versioned} */
   static #unversioned(
     this: void,
     declared: ReadonlyMap<string, unknown> | undefined,
@@ -1201,7 +1085,6 @@ export class Capture implements HostedWriter {
     return row;
   }
 
-  /** Rows a nested replicated query read, joined to this capture's. */
   add(rows: QueryRow[]): void {
     for (const row of rows) {
       this.#handed.add(memberKey(row.table, row.rowId));
@@ -1211,28 +1094,27 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** {@link Ranked}: the top plain fields each row's writes named, by row. */
+  /** {@link Ranked} */
   get cells(): ReadonlyMap<string, ReadonlySet<string>> {
     return this.#cells;
   }
 
-  /** {@link Ranked}: row `id` as the run's last write left it, where this capture holds it. */
+  /** {@link Ranked} */
   left(table: string, id: string): GenericDocument | undefined {
     return this.#rows.get(memberKey(table, id)) ?? this.#inserted.get(id) ?? undefined;
   }
 
-  /** {@link SupersededLaw}: the rows a mutation's handler read, by row. */
+  /** {@link SupersededLaw} */
   get seen(): ReadonlySet<string> {
     return this.#read;
   }
 
-  /** {@link SupersededLaw}: each top field of a room row the run read, `table\0rowId\0field`. */
+  /** {@link SupersededLaw} */
   get fields(): ReadonlySet<string> {
     return this.#watched.fields;
   }
 
-  /** {@link SupersededLaw}: a room row as a mutation's handler reads it, `met`, the index and
-   * filter fields of the range that met it, counted read at once. */
+  /** {@link SupersededLaw} */
   #watch(
     table: string,
     rowId: string,
@@ -1324,7 +1206,6 @@ export class Capture implements HostedWriter {
       }
       if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;
       const descriptors = Object.getOwnPropertyDescriptors(next);
-      // The capture is sealed, so reading an accessor `_id` counts nothing.
       const id: unknown = descriptors._id?.get?.call(next) ?? descriptors._id?.value;
       const key = typeof id === "string" && this.#members.has(id) ? id : undefined;
       for (const [name, descriptor] of Object.entries(descriptors))
@@ -1352,11 +1233,7 @@ export class Capture implements HostedWriter {
       }
   }
 
-  /**
-   * The rows a mutation's answer carries ({@link Written}), each named by `digests`, which keeps the
-   * places of those its device holds as the run left them; a row the run inserted and wrote no more
-   * is the value its insert wrote, read again by no index range.
-   */
+  /** {@link Written} */
   async changes(digests: Digests): Promise<Change[]> {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
@@ -1405,12 +1282,7 @@ export class Capture implements HostedWriter {
     return [...this.located(tableOrId), owned(idOrValue)];
   }
 
-  /**
-   * Records each collaborative field a write names, the value it leaves, for the replay or the
-   * hosted job that diffs it; a replace names every required one and removes the rest. Later
-   * reads in the mutation return the value written. A row this mutation inserted takes the value
-   * as its seed. {@link Removed}
-   */
+  /** {@link Removed} */
   private collaborative(
     table: string,
     id: string,
@@ -1441,12 +1313,7 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /**
-   * The held fields whose presence a write moves, each to the value the row's key then holds: a
-   * removal takes the key, `undefined`, and a write of the kind's empty value on a row holding no
-   * key states it, for a held field's presence is its row's key, which a render of the empty value
-   * leaves as it stands ({@link Removed}).
-   */
+  /** {@link Removed} */
   #presence(
     table: string,
     value: PatchValue<GenericDocument>,
@@ -1476,10 +1343,6 @@ export class Capture implements HostedWriter {
     return plain;
   }
 
-  /**
-   * The collaborative fields the insert of `id` names: each starts as its own field at seq 0, its
-   * value the seed its first record writes.
-   */
   private recordInitialMerge(
     declared: ReadonlyMap<string, unknown>,
     table: string,
@@ -1495,11 +1358,7 @@ export class Capture implements HostedWriter {
 
 const DELETE_FIELD = Symbol("delete field");
 
-/**
- * Refuses a row past Convex's document size with Convex's own text, typed, as the device refuses
- * it, answering the fields it stores. `id` is the length of the hosted id the row takes, or what
- * decides it from the row's size with the shortest one.
- */
+/** {@link Document} */
 export function bounded(
   row: Record<string, unknown>,
   id: number | ((shortest: number) => number),
@@ -1529,7 +1388,7 @@ export function bounded(
   return stored;
 }
 
-/** {@link Owned}: a write's value as the run keeps it, a patch's removed fields kept as `undefined`. */
+/** {@link Owned} */
 function owned<V extends PatchValue<GenericDocument>>(value: V): V {
   const copy: V = { ...value };
   for (const field of Object.keys(value)) {
@@ -1550,7 +1409,6 @@ function assignField(value: Record<string, unknown>, field: string, written: unk
     });
 }
 
-/** Whether a render's value equals `held`, which a put finding the field holding `held` trusts. */
 export interface Compared {
   readonly held: unknown;
   readonly unmoved: boolean;
@@ -1564,10 +1422,8 @@ export interface Render {
   readonly compared?: Compared;
 }
 
-/** Values to write, by row and field, in the order first named. */
 type Rows = Map<string, { table: string; id: string; fields: Map<string, unknown> }>;
 
-/** The fields of row `id` in `rows`, added empty when absent. */
 function fieldsOf(rows: Rows, table: string, id: string): Map<string, unknown> {
   const held = rows.get(memberKey(table, id));
   if (held !== undefined) return held.fields;

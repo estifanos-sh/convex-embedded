@@ -7,12 +7,7 @@ import type { Capture } from "./capture";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Departed } from "../../../../docs/spec/sync/peers.yaml";
 
-/**
- * {@link Departed}, {@link Audience}: the envelopes a record's device sealed again to a moved row's
- * new audience, swapped in after the handler's replay. A swap whose row holds another envelope than
- * the one its digest names, an edit sealed to the old audience committed after the mover read the row, refuses the
- * record `EMBEDDED_REJECTED` `moved`, its run rolled back whole, so no swap reverts that edit.
- */
+/** {@link Departed}, {@link Audience} */
 export class Swaps {
   constructor(private readonly capture: Capture) {}
 

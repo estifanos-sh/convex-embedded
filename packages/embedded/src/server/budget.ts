@@ -7,10 +7,10 @@ import { DocumentSize } from "../lib/size";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Tail, Walked } from "../../../../docs/spec/fields/feeds.yaml";
 
-/** {@link Grown}: what a page's walk may still read of its transaction and return in its answer. */
+/** {@link Grown} */
 export class Budget {
   static readonly LINE = Math.floor(WARNING * LIMITS.functionResultBytes);
-  /** {@link Tail}, {@link Walked}: what a walk naming `follows` leaves its tails to read and return. */
+  /** {@link Tail}, {@link Walked} */
   static readonly TAILS: Partial<Usage> = Meter.plus(Meter.CALL, {
     documentsRead: Log.PAGE.documents + Log.FIELD.documents,
     databaseQueries: Log.PAGE.ranges + Log.FIELD.ranges,
@@ -45,7 +45,6 @@ export class Budget {
     return new Budget(bytesRead, documentsRead, tails ? line - Budget.TAILED : line, capped);
   }
 
-  /** What the walk predicts its rows return. */
   get returned(): number {
     return this.#returned;
   }

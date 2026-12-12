@@ -9,12 +9,7 @@ import type { Installation } from "./installation";
 import { valueOf } from "./settles";
 import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
 
-/**
- * {@link Hosted}: a hosted run's reads of the fields held as chunks, each the render of the hosted
- * writer's `S` where its earlier runs left rows the settle has not folded, so a mutation reads the
- * collaborative writes of the hosted mutations committed before it, as Convex's do. Read on a
- * stale snapshot, once a row, so it joins no read set and meets no fold.
- */
+/** {@link Hosted} */
 export class Views {
   readonly #viewed = new Map<string, Viewed>();
 
@@ -23,7 +18,6 @@ export class Views {
     private readonly installation: Pick<Installation, "component" | "kinds">,
   ) {}
 
-  /** Each held field of `rows` whose render is not its row's value, by row id. */
   async read(
     table: string,
     rows: readonly GenericDocument[],
@@ -65,7 +59,6 @@ export class Views {
     return out;
   }
 
-  /** The hosted counter the run read `field` at, or none when it never read it. */
   seen(field: string): number | undefined {
     return this.#viewed.get(field)?.counter;
   }

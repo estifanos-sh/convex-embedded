@@ -8,11 +8,7 @@ import type { Validators } from "../../../../docs/engineering/size.yaml";
 
 type Redacted = ReturnType<typeof v.object<PropertyValidators>>;
 
-/**
- * {@link Validators}: what a replicated mutation's registration derives from the validators it
- * declared, each part built at its first read, so a context's load builds none of them and a call
- * builds what its run reads.
- */
+/** {@link Validators} */
 export class Declared {
   #redacted: Redacted | undefined;
   #transport: GenericValidator | undefined;
@@ -27,13 +23,11 @@ export class Declared {
     private readonly declaredReturns: PropertyValidators | GenericValidator | undefined,
   ) {}
 
-  /** The arguments as Convex registers them, each sealed one as `v.any()` (`redactedFields`). */
   get redacted(): Redacted {
     this.#redacted ??= v.object(redactedFields(this.fields));
     return this.#redacted;
   }
 
-  /** The transport's arguments: the redacted ones and the reserved {@link Transport.FIELD}. */
   get transport(): GenericValidator {
     this.#transport ??= this.redacted.extend({ [Transport.FIELD]: v.any() });
     return this.#transport;
@@ -44,7 +38,6 @@ export class Declared {
     return this.#sealed;
   }
 
-  /** Each argument declared a collaborative whole value, by its kind (`declaredKinds`). */
   get kinds(): Readonly<Record<string, string>> {
     this.#kinds ??= declaredKinds(this.fields);
     return this.#kinds;

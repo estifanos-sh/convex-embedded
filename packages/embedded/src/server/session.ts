@@ -2,23 +2,13 @@ import { componentsGeneric, type FunctionReference, type UserIdentity } from "co
 
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 
-/**
- * Convex Auth's query of the user a session belongs to, at the core's one mount, `auth`: the one
- * component function a replicated handler calls, which the device answers for its own session.
- */
+/** {@link Principal} */
 export const GET_SESSION: FunctionReference<"query", "internal"> =
   componentsGeneric().auth.public.getSession;
 
-/**
- * A Convex Auth 2.0 session, the one provider whose token names a session rather than a user
- * ({@link Principal}).
- */
+/** {@link Principal} */
 export class Session {
-  /**
-   * The session `identity`'s token names, when the deployment's own Convex Auth core minted it:
-   * its issuer is that core's one mount, `auth`, under the deployment, as `convexAuthProvider`
-   * accepts it (`@convex-dev/auth` `server/authProvider.ts`); `undefined` for any other provider.
-   */
+  /** {@link Principal} */
   static decode(
     this: void,
     identity: Pick<UserIdentity, "issuer" | "subject">,

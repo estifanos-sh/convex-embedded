@@ -2,6 +2,7 @@ import { CommitTsPlaceholder } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { record } from "../lib/record";
+import type { Sorted } from "../../../../docs/spec/runtime/client.yaml";
 
 const TAG = {
   end: 0x00,
@@ -16,19 +17,11 @@ const TAG = {
   object: 0x09,
 } as const;
 
-/** Above every tag, so a bound built from it sorts after each key that starts with its prefix. */
 const TOP = 0xff;
 const SIGN = 0x8000000000000000n;
 const MASK = 0xffffffffffffffffn;
 
-/**
- * Index sort keys: a tuple of Convex values encoded so that comparing the bytes orders the tuples
- * exactly as Convex's index does (`Value.compare`, and the backend's `values_to_bytes`). A string
- * or bytes element escapes `0x00` as `0x00 0xff` and ends at `0x00`, below every tag, so a tuple
- * sorts before any tuple it prefixes. The id closes every key as a string, as the backend's
- * `IndexKey::to_bytes` writes it (`ConvexValue::String` of the encoded id): within one table every
- * id has one length and base32 keeps byte order, so ties order by internal id.
- */
+/** {@link Sorted} */
 export class IndexKey {
   readonly #bytes: number[] = [];
 
@@ -38,17 +31,14 @@ export class IndexKey {
     return Uint8Array.from(key.#bytes);
   }
 
-  /** The fields an index's keys hold, in order: the declared ones and then the id. */
   static fields(declared: readonly string[]): string[] {
     return declared.at(-1) === "_id" ? [...declared] : [...declared, "_id"];
   }
 
-  /** An exclusive lower bound just below `key`: every key ends in the id's `0x00` terminator. */
   static below(key: Uint8Array): Uint8Array {
     return key.slice(0, -1);
   }
 
-  /** A bound above every key that starts with `prefix`. */
   static above(prefix: Uint8Array): Uint8Array {
     const bound = new Uint8Array(prefix.length + 1);
     bound.set(prefix);
@@ -97,10 +87,7 @@ export class IndexKey {
     }
   }
 
-  /**
-   * A float in IEEE total order (-0 below 0), as `Value.compare` orders it: every NaN is the
-   * positive one the codec writes, above every number.
-   */
+  /** {@link Sorted} */
   #float(value: number): void {
     if (Number.isNaN(value)) {
       this.#bytes.push(TAG.float64, 2);

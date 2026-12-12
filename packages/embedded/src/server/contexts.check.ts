@@ -1,9 +1,4 @@
-/**
- * Type-level checks of the replicated contexts, compiled by `vp check` and never run: a replicated
- * context is refused where a hosted one is expected, a hosted context passes for a helper typed on
- * the replicated tables it reads, a helper generic over a table name reads as in Convex
- * (`docs/content/guide/functions`), and so does one generic over the data model.
- */
+/** {@link ModelsLaw} */
 import { customMutation, customQuery } from "convex-helpers/server/customFunctions";
 import {
   defineTable,
@@ -21,6 +16,7 @@ import { e } from "../schema/values";
 import { defineEmbeddedSchema, type ReplicatedDataModel } from "../schema/define";
 import { replicatedTable } from "../schema/table";
 import type { EmbeddedMutationCtx, EmbeddedQueryCtx, Replicated } from "./replicated";
+import type { Models as ModelsLaw } from "../../../../docs/spec/runtime/schema.yaml";
 
 const schema = defineEmbeddedSchema({
   notes: replicatedTable({ body: v.string() }).index("by_body", ["body"]),
@@ -60,13 +56,13 @@ async function scan<Table extends TableNamesInDataModel<Replica>>(
 }
 
 export async function contexts(): Promise<void> {
-  // @ts-expect-error a replicated query cannot reach a hosted-only table
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   await readFull(query);
-  // @ts-expect-error a replicated mutation cannot reach a hosted-only table
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   await writeFull(mutation);
-  // @ts-expect-error a replicated mutation cannot reach a hosted-only table
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   await readFull(mutation);
-  // @ts-expect-error a query's database does not write
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   await writeShared(query);
   await readShared(query);
   await readShared(mutation);
@@ -75,11 +71,11 @@ export async function contexts(): Promise<void> {
   await readShared(hostedMutation);
   await writeShared(hostedMutation);
   await readPages(query);
-  // @ts-expect-error not a replicated table
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   await mutation.db.insert("secrets", { value: "" });
   const note = await mutation.db.insert("notes", { body: "" });
   await mutation.db.insert("events", { kind: "posted", amount: 1, note });
-  // @ts-expect-error a voided event declares no amount
+  // @ts-expect-error -- docs/spec/runtime/client.yaml, Validated
   await mutation.db.insert("events", { kind: "voided", amount: 1, note });
   const events = await query.db
     .query("events")
@@ -108,7 +104,7 @@ export async function generic<
   const asReplicated: EmbeddedQueryCtx<DataModel> = hostedQuery;
   const asReplicatedMutation: EmbeddedMutationCtx<DataModel> = hostedMutation;
   const asQuery: EmbeddedQueryCtx<DataModel> = mutation;
-  // @ts-expect-error a query's database does not write
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   const asMutation: EmbeddedMutationCtx<DataModel> = query;
   const wrappedQuery = customQuery(replicated.query, {
     args: {},

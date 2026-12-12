@@ -25,8 +25,16 @@ import type { Boundary, Measured } from "./query";
 import { Position } from "./position";
 import { Range } from "./range";
 import { Seek, type RangeCallback } from "./seek";
-import type { Grown, Spent } from "../../../../docs/spec/queries/pagination.yaml";
+import type {
+  Grown,
+  Spent,
+  Fixed,
+  Seeked,
+  Position as PositionLaw,
+  Answered,
+} from "../../../../docs/spec/queries/pagination.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Scanned } from "../../../../docs/spec/runtime/client.yaml";
 
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
@@ -34,21 +42,12 @@ const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
 const FUNCTION_NAME: unique symbol = Symbol.for("functionName");
 const COMPONENT_PREFIX = "_reference/childComponent/embedded/";
 
-/**
- * The path a Convex function reference addresses, or `undefined` for anything else. Convex builds
- * references as proxies with only a `get` trap, so the symbol is read, never tested with `in`.
- */
 export function referencePath(reference: unknown): string | undefined {
   if (typeof reference !== "object" || reference === null) return undefined;
   const path: unknown = Reflect.get(reference, TO_REFERENCE_PATH);
   return typeof path === "string" ? path : undefined;
 }
 
-/**
- * The application function a reference names, as the device's `address` reads it
- * (`runtime/context/scheduler.ts`): a name or a reference carrying one, never a function handle
- * or a component's reference.
- */
 export function applicationName(reference: unknown): string | undefined {
   if (typeof reference === "string")
     return reference.startsWith("function://") ? undefined : reference;
@@ -58,39 +57,26 @@ export function applicationName(reference: unknown): string | undefined {
   return typeof name === "string" ? name : undefined;
 }
 
-/** The path of a reference into the embedded component, or `undefined` for any other target. */
 export function componentPath(reference: unknown): string | undefined {
   const path = referencePath(reference);
   return path?.startsWith(COMPONENT_PREFIX) ? path : undefined;
 }
 
-/** Where a hosted query reads: its index, the range recorded on it, its order, and its filters. */
 interface Source {
   index: string;
   range: Range;
   order: "asc" | "desc";
-  /**
-   * Each `filter` as a row test over the expression convex-js serializes: a seek reads its rows
-   * unfiltered, to count them as Convex does.
-   */
   predicates: readonly ((row: GenericDocument) => boolean)[];
-  /** The top fields each `filter`'s expression reads. */
   read: readonly string[];
 }
 
-/** Builds the query afresh over its index with `range` in place of the one it was given, unfiltered. */
 type Rebuild = (range: RangeCallback) => HostedQuery;
 
-/**
- * The hosted query with every row it yields projected through the capture, and the range it
- * read recorded among the query's reads.
- */
 export class ProjectedQuery implements HostedQuery {
   constructor(
     private readonly capture: Capture,
     private readonly table: string,
     private inner: HostedQuery,
-    /** Builds `inner` afresh: a Convex query reads once, and a seek reads the range again. */
     private make: () => HostedQuery,
     private readonly source: Source = {
       index: "by_creation_time",
@@ -99,7 +85,6 @@ export class ProjectedQuery implements HostedQuery {
       predicates: [],
       read: [],
     },
-    /** `null` for a search, whose order no index range bounds. */
     private rebuild: Rebuild | null = (range) =>
       make().withIndex("by_creation_time", range) as HostedQuery,
   ) {}
@@ -148,7 +133,6 @@ export class ProjectedQuery implements HostedQuery {
     return this;
   }
 
-  /** The fields a range of this query meets each row by: its index's and its filters'. */
   get #met(): string[] {
     return [...this.capture.indexed(this.table, this.source.index), ...this.source.read];
   }
@@ -200,7 +184,6 @@ export class ProjectedQuery implements HostedQuery {
     );
   }
 
-  /** Convex's `unique`, whose error it repeats. */
   async unique(): Promise<GenericDocument | null> {
     const rows = await this.capture.turn.after(() => this.inner.take(2));
     const [first, second] = rows;
@@ -232,20 +215,7 @@ export class ProjectedQuery implements HostedQuery {
     }
   }
 
-  /**
-   * A page's run. An index read seeks its start (`Seek`): the range's own start, the position its
-   * cursor names, or a device's boundary: it reads the stages in order, each lazily, and stops once
-   * the page is full, or for a pinned page once a row passes the pin. A full page hands on its last
-   * row's key, and its successor seeks past that key as this page sought past its start. So a
-   * page's run spends no Convex `paginate`, and one call runs as many pages as its limits hold. A
-   * search has no index range to seek: it spends its call's one `paginate`, its first run past a
-   * boundary skipping the rows Convex ranks before it.
-   *
-   * A boundary row that still holds the values the cursor read stands at its exact key. One the
-   * deployment no longer has there (deleted, or moved by a write) stands before every row holding
-   * the values it named, since the key's creation time is the device's: its page may repeat a
-   * row the page before it returned, and never skips one.
-   */
+  /** {@link Seeked} */
   private async sought(
     boundary: Boundary | undefined,
     options: PaginationOptions,
@@ -271,7 +241,6 @@ export class ProjectedQuery implements HostedQuery {
     if (options.cursor !== null) at = await this.capture.bounds.position(options.cursor);
     else if (boundary === undefined) at = new Position([], false);
     else {
-      // Only a page's first run starts at its boundary; a later one's start is its predecessor's.
       const { near, key, exact } = await this.position(boundary);
       this.capture.start({ cursor: null, near: near.slice().buffer });
       at = new Position(key, exact);
@@ -314,7 +283,7 @@ export class ProjectedQuery implements HostedQuery {
         fields.map((field) => fieldValue(row, field)),
         true,
       );
-    /** {@link Sealed}: the cursor at `at`, beside the rows the page handed up to it. */
+    /** {@link Sealed} */
     const sealed = async (at: Position, handed: readonly GenericDocument[]): Promise<string> => {
       const cursor = await this.capture.bounds.cursor(at);
       this.capture.minted.push({
@@ -366,8 +335,7 @@ export class ProjectedQuery implements HostedQuery {
           if (end === undefined && rows.length >= options.numItems)
             return await page(false, key(row));
         }
-        // Convex reads no further row once a page that is not full spent a limit, whether or not
-        // the range holds one (`IndexRange::start_next`), so neither does its stream here.
+        /** {@link Scanned} */
         if (scan.spent) return await page(false, key(row));
         if (budget.spent) {
           scan.cut = true;
@@ -379,10 +347,7 @@ export class ProjectedQuery implements HostedQuery {
     return await page(true, last === undefined ? seek.at : key(last));
   }
 
-  /**
-   * Convex's refusal of a page size its `queryPage` refuses, as the device words it
-   * (`crates/kernel/src/handlers/query.rs`), or `undefined` for one it reads.
-   */
+  /** {@link Answered} */
   private static sized(numItems: number): string | undefined {
     if (typeof numItems !== "number" || numItems < 0)
       return `\`options.numItems\` must be a positive number. Received \`${String(numItems)}\`.`;
@@ -395,7 +360,6 @@ export class ProjectedQuery implements HostedQuery {
     return undefined;
   }
 
-  /** The rows `query` yields before the one past `near`. */
   private async before(
     query: HostedQuery,
     fields: readonly string[],
@@ -409,10 +373,7 @@ export class ProjectedQuery implements HostedQuery {
     return rows;
   }
 
-  /**
-   * The rows of `page` up to `boundary`, and whether the page reads past it: the rows a page
-   * pinned past the boundary holds, when this read starts where the page does.
-   */
+  /** {@link PositionLaw} */
   private async measured(
     page: PaginationResult<GenericDocument>,
     boundary: Boundary,
@@ -422,10 +383,7 @@ export class ProjectedQuery implements HostedQuery {
     return rows === -1 ? { rows: page.page.length, reached: page.isDone } : { rows, reached: true };
   }
 
-  /**
-   * The index fields this read walks, the key a boundary stands at in its order (a row sorts
-   * after the boundary when `past` holds for it), and the leading values the boundary names.
-   */
+  /** {@link Seeked} */
   private async position(boundary: Boundary): Promise<{
     fields: string[];
     near: Uint8Array;
@@ -438,7 +396,6 @@ export class ProjectedQuery implements HostedQuery {
     return { fields, near, key, exact };
   }
 
-  /** The index fields a page's read walks past its range's equality prefix. */
   private fields(): string[] {
     const fields = this.capture.reads?.fields(this.table, this.source.index, this.source.range);
     if (fields === undefined)
@@ -454,12 +411,7 @@ export class ProjectedQuery implements HostedQuery {
     return this.source.order === "asc" ? order > 0 : order <= 0;
   }
 
-  /**
-   * The key `boundary` stands at past the range's equality prefix, whether it is a row's own, and
-   * the leading values a seek fixes: the row's, else the boundary's up to the first field it does
-   * not name. A device names every field, so a row that still holds them gives the same values
-   * whether it stands at them or not, and every run of a chain seeks the same ranges.
-   */
+  /** {@link Fixed} */
   private async bound(
     fields: readonly string[],
     boundary: Boundary,
@@ -493,7 +445,6 @@ export class ProjectedQuery implements HostedQuery {
     return { at: IndexKey.encode(key), exact: false, key };
   }
 
-  // Hosted queries narrow through one object; the projected one keeps its projection.
   private next(
     step: (query: HostedQuery) => Query<GenericTableInfo> | OrderedQuery<GenericTableInfo>,
     source: Partial<Source> = {},

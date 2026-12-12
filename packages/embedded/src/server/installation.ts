@@ -10,28 +10,18 @@ import { Kinds } from "./kinds";
 import type { Filed } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 
-/** A membership table's `e.readers` field, as the store schema declares it. */
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
 
-/** The tables a schema places replicated and remote, which every call of a replicated function reads. */
 export type Placed = Pick<EmbeddedSchemaPlacements, "replicatedTables" | "remoteTables">;
 
-/** What an installation reads of its schema's analysis: the placements, and each store table by name. */
 export interface Analyzed {
   readonly placements: EmbeddedSchemaPlacements;
-  /** The placements' tables alone, read without the rest of them. */
   readonly placed: Placed;
-  /** Every store table's name. */
   readonly names: readonly string[];
   table(name: string): TableDef | undefined;
-  /** A store table's collaborative fields, read without the rest of it. */
   merged(name: string): Pick<TableDef, "mergeFields"> | undefined;
 }
 
-/**
- * What an installation derives from its schema, each part of a table built the first time a
- * function reads it, so a call pays for the tables its run reads.
- */
 class Derived {
   readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
   readonly mergeFields: MergeFields;
@@ -93,8 +83,7 @@ class Derived {
     return named;
   }
 
-  /** {@link Projected}: the tables some membership table's `e.readers` field names as its
-   * audience, each of whose rows is its own room. */
+  /** {@link Projected} */
   get audienced(): ReadonlySet<string> {
     if (this.#audienced !== undefined) return this.#audienced;
     const audienced = new Set<string>();
@@ -115,23 +104,13 @@ class Derived {
   }
 }
 
-/**
- * What one embedded application's server functions read about it: its component, the bundler's
- * manifest, and what its schema places where. The app's `Embedded` holds it privately and hands
- * it to the builders and transport endpoints it constructs. What it derives from the schema is
- * built at its first read, so a device, whose functions read their schema from the pack, never
- * builds it while its modules evaluate.
- */
 export class Installation {
   readonly component: EmbeddedComponent;
   readonly manifest: Placements | undefined;
-  /** What each nested call holds back as it starts, by the module it reaches. */
   readonly loads: Loads;
   readonly #schema: Analyzed;
   #derived: Derived | undefined;
 
-  /** `contexts`: the index ranges each module's reused context adds to a call, as the generated
-   * `_embedded/` carries the build's counts, by the module a reference names. */
   constructor({
     component,
     manifest,
@@ -158,22 +137,18 @@ export class Installation {
     return this.derived.tableNames;
   }
 
-  /** The tables only the deployment holds. */
   get remoteTables(): string[] {
     return this.derived.remoteTables;
   }
 
-  /** The collaborative fields of each replicated table, by name. */
   get mergeFields(): MergeFields {
     return this.derived.mergeFields;
   }
 
-  /** The membership tables, each by its one `e.readers` field. */
   get memberships(): ReadonlyMap<string, Readers> {
     return this.derived.memberships;
   }
 
-  /** The field naming each room table's audience row, by table. */
   get audiences(): Readonly<Record<string, string>> {
     return this.derived.placements.audiences;
   }
@@ -183,27 +158,22 @@ export class Installation {
     return this.derived.audienced;
   }
 
-  /** {@link Projected}: whether `table`'s rows are in rooms: a table naming an audience, or an
-   * audience table, whose rows are their own rooms. */
+  /** {@link Projected} */
   roomed(table: string): boolean {
     return this.audiences[table] !== undefined || this.derived.audienced.has(table);
   }
 
-  /** {@link Projected}: the room the row `rowId` of `table`, holding `row`, is in, by its audience
-   * row's id: its audience field's value, or its own id for an audience table's row; `undefined`
-   * for a row of no room. */
+  /** {@link Projected} */
   room(table: string, rowId: string, row: Record<string, unknown> | undefined): unknown {
     const field = this.audiences[table];
     if (field !== undefined) return row?.[field];
     return this.derived.audienced.has(table) ? rowId : undefined;
   }
 
-  /** The sealed fields of each table that declares one, each with its audience field. */
   get sealed(): ReadonlyMap<string, readonly SealedFieldDef[]> {
     return this.derived.sealed;
   }
 
-  /** Each collaborative field's kind as the sequenced engine reads it, by table and name. */
   get kinds(): ReadonlyMap<string, ReadonlyMap<string, Kind>> {
     return this.derived.kinds;
   }
@@ -212,20 +182,15 @@ export class Installation {
     return this.derived.placements;
   }
 
-  /** Each replicated table's indexes, by name, with the fields each orders by. */
   get indexes(): ReadonlyMap<string, ReadonlyMap<string, string[]>> {
     return this.derived.indexes;
   }
 
-  /** Where each replicated table's values hold ids, compiled once from its document validator. */
   get walks(): ReadonlyMap<string, Walk> {
     return this.derived.walks;
   }
 
-  /**
-   * The tables a collaborative field of a replicated table types an id of, whose rows a replay
-   * inserts keep the lineage their replica minted them under ({@link Filed}).
-   */
+  /** {@link Filed} */
   get named(): ReadonlySet<string> {
     return this.derived.named;
   }

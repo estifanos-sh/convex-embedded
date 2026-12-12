@@ -2,12 +2,6 @@ import type { MergeField } from "../schema/define";
 import type { Shape } from "../schema/shape";
 import type { Kind } from "../sequence/schema";
 
-/**
- * A collaborative field's kind as the sequenced engine reads it (`sequence/schema.ts`), from what
- * its schema declares: a text, a rich text, a count, a set, or an object, list or tree whose shape
- * names the nested kinds of its keys, each list or tree item a map of its own (a list of plain
- * values when its items are plain). `crates/storage` derives the same from the schema the device holds.
- */
 export class Kinds {
   static of(this: void, definition: MergeField): Kind {
     switch (definition.kind) {

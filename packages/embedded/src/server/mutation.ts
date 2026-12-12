@@ -34,11 +34,8 @@ import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Hosted, Removed, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
+import type { RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 
-/**
- * A replicated mutation as its builder's implementation receives it: the typed overload has
- * already checked the handler against the definition's validators, so only its presence matters.
- */
 export type MutationDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator | void;
   returns?: PropertyValidators | GenericValidator | void;
@@ -48,19 +45,11 @@ export type MutationDefinition<Ctx> = {
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-/**
- * Registers one replicated mutation: the application's function, a hosted run with exactly the
- * arguments and return value it declared. It carries its `Mutation`, from which the generated
- * transport module registers the internal mutation that runs the same handler for a device's
- * record or a nested call inside another replicated mutation's run (`Transports`).
- */
 export function replicatedMutation<Visibility extends FunctionVisibility, Definition>(
   base: MutationBuilder<GenericDataModel, Visibility>,
   installation: Installation,
   definition: MutationDefinition<Definition>,
 ): RegisteredMutation<Visibility, never, unknown> {
-  // The overload typed the handler's context by the application's data model; the projected
-  // context built here is dynamic, so the handler takes it as the generic one.
   const handler = definition.handler as MutationHandler;
   const args = asObjectValidator(definition.args ?? {});
   if (args.kind !== "object") {
@@ -99,18 +88,15 @@ export class Mutation {
     readonly declaration: Declared,
   ) {}
 
-  /** The arguments' validator as Convex registers them. */
   get args(): ValidatorJSON {
     return this.declaration.args;
   }
 
-  /** Each argument declared a collaborative whole value (`e.text()`, `e.rich()`), by its kind:
-   * the argument a record's held field names is one of these. */
   get declared(): Readonly<Record<string, string>> {
     return this.declaration.kinds;
   }
 
-  /** {@link Added}: the deployment's own run never decides membership. */
+  /** {@link Added} */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
     const { result, capture } = await this.run(ctx, authored);
     if (capture.touches(this.installation.memberships))
@@ -193,21 +179,12 @@ export class Mutation {
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });
       return { result, capture: run.capture };
     } catch (error) {
-      // A run past a Convex limit is refused typed, naming the limit, as a device's is.
+      /** {@link RefusalCodes} */
       throw (await new Meter(ctx).refuse(error)) ?? error;
     }
   }
 
-  /**
-   * {@link Write}: each held field of `writes` the run did not insert, written whole at head under
-   * the hosted writer in the run's transaction and folded there by the field's fold, which starts a
-   * field not started ({@link Hosted}), whose value and version entry it answers to render now, or
-   * that refuses the run whole. A removal's write is
-   * diffed from what the row held before the run took its key, and its fold renders only where a
-   * row beside it left a value ({@link Removed}). While a reset runs the row takes what the run
-   * wrote, and the field reads it once the reset ends ({@link HostedReset}), its items minted as the
-   * reset mints the rows once the state is cleared ({@link Minted}).
-   */
+  /** {@link Write}, {@link Hosted}, {@link Removed}, {@link HostedReset}, {@link Minted} */
   async hold(
     ctx: Ctx,
     capture: Capture,

@@ -301,3 +301,9 @@ Validators:
     revision declares as its `returns`. One page of revisions, as `rev.list` returns it. One
     retained revision of a replicated row.
   from: []
+
+Bound:
+  rule: >-
+    A page of a row's revisions binds its cursors to the row as every replica names it, by its
+    lineage id, since a device's cursor is carried to the deployment's run of the same page.
+  from: [Replicas, queries/pagination.Cursors]

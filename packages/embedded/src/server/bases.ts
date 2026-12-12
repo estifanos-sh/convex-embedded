@@ -51,15 +51,12 @@ type Viewer = Installation["component"]["fields"]["view"];
 export type Seen = FunctionReturnType<Viewer>["fields"][number] & { readonly unseeded?: true };
 type Ask = FunctionArgs<Viewer>["fields"][number];
 
-/** {@link Walk}: a walked view, and the render the walk answered a later record of its field as
- * if the records before it rendered, which its run takes once one of them rendered it ({@link
- * Runs}). */
+/** {@link Walk} */
 export type Walked = Seen & { readonly again?: Cut[] };
 
 /** {@link Runs} */
 export interface Prepared {
   readonly rows: readonly { table: string; rowId: string; row: GenericDocument | null }[];
-  /** None where the call walked no view for the record, which then views itself. */
   readonly seen?: readonly { field: string; view: Walked }[];
   readonly behind: boolean;
   /** {@link Walk} */
@@ -74,14 +71,11 @@ export interface RecordField {
   readonly row: ArrayBuffer;
   readonly ranged: boolean;
   readonly tail?: Tailed | undefined;
-  /** {@link Unlanded}: the digest of the value the device seeded the field from at its insert,
-   * which the field's first state must be the seed of for the row to fold. */
+  /** {@link Unlanded} */
   readonly seed?: string | undefined;
 }
 
-/** {@link Reads}: a collaborative field of a row the record names that the record does not name,
- * which its run reads at the head as it reads the ones it names; never one held as chunks, which
- * reads as Prepared states. */
+/** {@link Reads} */
 export interface Beside {
   readonly table: string;
   readonly rowId: string;
@@ -89,7 +83,6 @@ export interface Beside {
   readonly ref: string;
 }
 
-/** A field a view is asked of: one the record names, by its row, or one beside them. */
 type Asked = Pick<RecordField, "table" | "rowId" | "field" | "ref" | "ranged" | "seed"> & {
   readonly row?: ArrayBuffer | undefined;
 };
@@ -106,7 +99,6 @@ export interface Compiled {
 export interface Based {
   readonly started: boolean;
   readonly value: Value | undefined;
-  /** In lineage ids, hosted only at the verdict: the run's own inserts are named once it ran. */
   readonly through: Value | undefined;
   readonly below?: boolean;
 }
@@ -121,7 +113,6 @@ export class Bases {
   /** {@link Patch} */
   readonly #framed = new Map<string, Value | undefined>();
   readonly #written: ReadonlySet<string>;
-  /** The rows the record's held fields name, which no view reads and the snapshot answers. */
   readonly #held: ReadonlyMap<string, { table: string; rowId: string }>;
   readonly #adopted: Compiled[] = [];
   readonly #tails: Map<string, Handed>;
@@ -130,7 +121,7 @@ export class Bases {
   readonly #rendered = new Map<string, Cut[]>();
   readonly #walked = new Map<string, { rendered: Cut[]; tail: Tailed }>();
   readonly #digests = new Map<string, { value: Value | undefined; digest: string }>();
-  /** {@link Unlanded}: the fields whose first state is not the seed their row was keyed on. */
+  /** {@link Unlanded} */
   readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
   #snapped: Promise<ReadonlyMap<string, GenericDocument | null>> | undefined;
@@ -172,7 +163,6 @@ export class Bases {
     this.#held = new Map(held.map(({ table, rowId }) => [key(table, rowId), { table, rowId }]));
   }
 
-  /** A pushed row the codec refuses is the record's invalid argument, never the deployment's fault. */
   static #decode(this: void, row: ArrayBuffer): Row {
     try {
       return Row.decode(new Uint8Array(row));
@@ -208,8 +198,7 @@ export class Bases {
     });
   }
 
-  /** {@link Reads}: each collaborative field, not held as chunks, of each row `fields` name that
-   * they do not name, in the order the rows are first named and the schema declares the fields. */
+  /** {@link Reads} */
   static beside(
     this: void,
     installation: Pick<Installation, "kinds">,
@@ -238,7 +227,7 @@ export class Bases {
     return this.#adopted;
   }
 
-  /** {@link TailLaw}: each by the ref `names` spells its row. */
+  /** {@link TailLaw} */
   tails(names: (table: string, rowId: string) => string): { field: string; tail: Tailed }[] {
     return [...this.#tails].map(([ref, tail]) => ({
       field: this.#spelled(ref, names),
@@ -246,7 +235,7 @@ export class Bases {
     }));
   }
 
-  /** {@link Delta}: what the views and adopts of this run added to the tails it was handed. */
+  /** {@link Delta} */
   fresh(names: (table: string, rowId: string) => string): Map<string, Handed> {
     return new Map([...this.#fresh].map(([ref, held]) => [this.#spelled(ref, names), held]));
   }
@@ -258,11 +247,7 @@ export class Bases {
       : Lineage.ref(named.table, names(named.table, named.rowId), named.field);
   }
 
-  /**
-   * {@link Seated}: views every field the record names of a row that stands, answering the value
-   * each view moves its row's to, which the run seats at its first nested call; from then on the
-   * rows hold them and no read applies a view.
-   */
+  /** {@link Seated} */
   async seat(
     read: (table: string, rowId: string) => Promise<GenericDocument | null>,
   ): Promise<{ table: string; rowId: string; field: string; value: Value | undefined }[]> {
@@ -281,7 +266,7 @@ export class Bases {
     return out;
   }
 
-  /** `value`'s digest, hashed once while `ref`'s row holds that same value ({@link Owned}). */
+  /** {@link Owned} */
   digest(ref: string, value: Value | undefined): string {
     const held = this.#digests.get(ref);
     if (held !== undefined && held.value === value) return held.digest;
@@ -325,7 +310,7 @@ export class Bases {
     return this.#fields.has(key(table, rowId));
   }
 
-  /** {@link Snapshot}, {@link Fence}: a row the record names, of a field it logs or holds. */
+  /** {@link Snapshot}, {@link Fence} */
   snapshots(table: string, rowId: string): boolean {
     const at = key(table, rowId);
     return this.#fields.has(at) || this.#held.has(at);
@@ -351,13 +336,12 @@ export class Bases {
     return { row: id === null ? null : await this.ctx.db.get(table, id), stale: false };
   }
 
-  /** {@link Snapshot}: a row the record names and has not written as the stale snapshot holds it,
-   * none where that snapshot is not the transaction's own. */
+  /** {@link Snapshot} */
   async stood(table: string, rowId: string): Promise<GenericDocument | null | undefined> {
     return (await (this.#snapped ??= this.#snap())).get(key(table, rowId));
   }
 
-  /** {@link Snapshot}, {@link Room}: every row the record names and has not written, in one read. */
+  /** {@link Snapshot} */
   async #snap(): Promise<ReadonlyMap<string, GenericDocument | null>> {
     if (this.prepared?.seen !== undefined)
       return new Map(this.prepared.rows.map(({ table, rowId, row }) => [key(table, rowId), row]));
@@ -404,7 +388,7 @@ export class Bases {
     return this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
   }
 
-  /** {@link Reads}: a field the run reads at the head, named or beside one named. */
+  /** {@link Reads} */
   #viewing(table: string, rowId: string, field: string): Beside | undefined {
     return (
       this.#named(table, rowId, field) ??
@@ -412,7 +396,7 @@ export class Bases {
     );
   }
 
-  /** {@link Calls}, {@link Reads}: the fields the record names and those beside them, in one view. */
+  /** {@link Calls}, {@link Reads} */
   async #ask(): Promise<void> {
     const asked: { named: Asked; value: Value | undefined; row: boolean }[] = [];
     const beside = this.#besides.map((field) => ({ ...field, ranged: false, row: undefined }));
@@ -485,7 +469,7 @@ export class Bases {
     return view;
   }
 
-  /** {@link Rendered}, {@link Calls}: of every field `asked` names, in one view ({@link Room}). */
+  /** {@link Rendered}, {@link Calls} */
   async rendered(
     asked: readonly { table: string; rowId: string; field: string }[],
   ): Promise<Cut[][]> {
@@ -542,9 +526,7 @@ export class Bases {
     );
   }
 
-  /** {@link Reads}: what the record's write of `pushed` renders as authored, its row applied over
-   * the head its run reads, in lineage ids as its device spells the argument; none where the field
-   * passed the record's frontier or of a row the snapshot does not hold, which its call inserts. */
+  /** {@link Reads} */
   async authored(pushed: {
     readonly table: string;
     readonly rowId: string;
@@ -559,9 +541,7 @@ export class Bases {
     return this.#device(table, field, value, through);
   }
 
-  /** {@link Faithful}; `restored`, a field a restore wrote last, is judged by the record's row
-   * applied at its frontier, the view its device built the restore's edit at, so its row merges
-   * only where it is that edit ({@link Patch}). */
+  /** {@link Faithful}, {@link Patch} */
   async faithful(
     pushed: { readonly table: string; readonly rowId: string; readonly field: string },
     rowId: string,
@@ -586,8 +566,7 @@ export class Bases {
     return Same.present(kind, this.#device(table, field, value, through), expected);
   }
 
-  /** {@link Patch}: each of the record's rows of `asked` applied at its frontier, in one view, in
-   * lineage ids; none where a floor passed the frontier, or of a row the snapshot does not hold. */
+  /** {@link Patch} */
   async frame(
     asked: readonly {
       readonly pushed: { readonly table: string; readonly rowId: string; readonly field: string };
@@ -621,8 +600,7 @@ export class Bases {
     }
   }
 
-  /** {@link Reads}: `through` as the device's handler wrote it, each item the record's row
-   * placed written new, without an `_id` ({@link Reads}), over the render `value` holds. */
+  /** {@link Reads} */
   #device(
     table: string,
     field: string,
@@ -688,8 +666,7 @@ export class Bases {
     return out;
   }
 
-  /** {@link Stated}, {@link Adopted}: the view of `named` over `value`, the field as the record's
-   * run found it. */
+  /** {@link Stated}, {@link Adopted} */
   #asking(entered: boolean, named: Asked, value: Value | undefined): Ask {
     const { table, rowId, field, ref, row, seed } = named;
     const tail = this.#tails.get(ref)?.wire;
@@ -715,7 +692,7 @@ export class Bases {
     };
   }
 
-  /** {@link Reads}: the record's writer and counter, which every row it names carries. */
+  /** {@link Reads} */
   get #dot(): { writer: ArrayBuffer; counter: number } | undefined {
     const first = this.fields[0];
     if (first === undefined) return undefined;
@@ -723,7 +700,7 @@ export class Bases {
     return { writer: Bytes.buffer(writer.bytes), counter };
   }
 
-  /** {@link Walk}: a walk's render and tail reach the record only once it renders. */
+  /** {@link Walk} */
   async #settled(
     named: Asked,
     value: Value | undefined,

@@ -1,8 +1,4 @@
-/**
- * The reads a push makes of the application's rows on its stale snapshot, apart from the fold's
- * code ({@link Deployment}), and the size a held field's row takes beside the field
- * ({@link Hold}); the settle folds a row's fields (`settle.ts`, {@link Slice}).
- */
+/** {@link Deployment}, {@link Hold}, {@link Slice} */
 import {
   type GenericDataModel,
   type GenericDocument,
@@ -21,12 +17,10 @@ import type { Deployment } from "../../../../docs/engineering/size.yaml";
 
 type Query = GenericQueryCtx<GenericDataModel>;
 
-/** A version entry as the fold writes one, by its size: a counter and 8 random bytes in hex. */
 const ENTRY: Version = { counter: 0, nonce: "0".repeat(16) };
 
 export class Folds {
-  /** {@link Stale}: the rows a record named, in one read ({@link Room}); under `standing`, only
-   * each row's `_id`, for a caller that asks only whether it stands. */
+  /** {@link Stale}, {@link Room} */
   readonly rows: RegisteredQuery<
     "internal",
     { rows: { table: string; id: string }[]; standing?: true },
@@ -58,8 +52,6 @@ export class Folds {
     });
   }
 
-  /** The bytes of `row` beside its value of `name` once the fold writes it: every other field,
-   * the field's key and its version entry, as Convex measures a document. */
   static rest(this: void, row: GenericDocument | null, name: string): number {
     if (row === null) return 0;
     const entries: unknown = row.embedded;

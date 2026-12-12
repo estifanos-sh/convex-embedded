@@ -48,9 +48,10 @@ import { REPLICA_TABLE } from "../component/revision";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
-import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
+import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
+import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -72,7 +73,6 @@ export type FunctionManifest = Record<
     }
   >
 >;
-/** Where each function a manifest names runs, by module and name: all a refusal reads of it. */
 export type Placements = Readonly<
   Record<
     string,
@@ -85,13 +85,9 @@ export type Boundary = Infer<ReturnType<typeof boundaryValidator>>;
 export type Start = Infer<ReturnType<typeof startValidator>>;
 export type Measured = Infer<ReturnType<typeof measuredValidator>>;
 
-/** A row a run read, which its answer returns or withholds ({@link Unreturned}). */
+/** {@link Unreturned} */
 export type QueryRow = Infer<ReturnType<typeof trackedRowValidator>>;
 
-/**
- * A replicated query as its builder's implementation receives it: the typed overload has already
- * checked the handler against the definition's validators, so only its presence matters here.
- */
 export type QueryDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator | void;
   returns?: PropertyValidators | GenericValidator | void;
@@ -115,11 +111,9 @@ export const mintedValidator = () =>
   });
 export type Minted = Infer<ReturnType<typeof mintedValidator>>;
 
-/** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
 export const startValidator = () =>
   v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
 
-/** The rows a paginated read returned up to a measured boundary, and whether it read past it. */
 export const measuredValidator = () => v.object({ rows: v.number(), reached: v.boolean() });
 
 export const trackedRowValidator = () =>
@@ -131,17 +125,15 @@ export const trackedRowValidator = () =>
     lazy: v.optional(v.array(v.string())),
     /** {@link Unreturned} */
     handed: v.optional(v.any()),
-    /** The row's version entries of its collaborative fields, as its settle's fold wrote them. */
+    /** docs/spec/runtime/schema.yaml, Versioned */
     embedded: v.optional(v.any()),
   });
 
-/** A query transport's answer, each list {@link Crossed} as it crosses the call. */
 export const transportResultValidator = () =>
   v.union(
     v.object({
       embeddedResult: v.literal("answered"),
       answered: v.optional(answeredValidator()),
-      /** `answered` as Convex sizes a return. */
       bytes: v.optional(v.number()),
       continueCursor: v.union(v.string(), v.null()),
       isDone: v.boolean(),
@@ -163,10 +155,9 @@ export const transportResultValidator = () =>
     v.object({
       embeddedResult: v.literal("refused"),
       message: v.string(),
-      /** A `ConvexError`'s data as its Convex JSON text, which its caller rethrows whole. */
       data: v.optional(v.string()),
       reads: v.array(readValidator()),
-      /** The run spent its call's one Convex `paginate` (`Capture.journaled`). */
+      /** docs/spec/queries/pagination.yaml, Single */
       journaled: v.optional(v.literal(true)),
     }),
     v.object({
@@ -175,12 +166,6 @@ export const transportResultValidator = () =>
     }),
   );
 
-/**
- * Registers one replicated query: the application's function, with exactly the arguments and return
- * value it declared. It carries its `QueryRun`, from which the generated transport module registers
- * the internal query a page's run calls, which runs the same handler and answers what it read with
- * its result (`Transports`).
- */
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
   installation: Installation,
@@ -193,8 +178,6 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   if (Object.hasOwn(args.fields, Transport.FIELD)) {
     throw new EmbeddedDefinitionError(`Embedded query argument ${Transport.FIELD} is reserved.`);
   }
-  // The overload typed the handler's context by the application's data model; the projected
-  // context built here is dynamic, so the handler takes it as the generic one.
   const run = new QueryRun(installation, definition.handler as QueryHandler, args);
   const registered = base({
     args,
@@ -212,17 +195,10 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   });
 }
 
-/** How one run of a replicated query ended: its handler's value, or what it threw. */
 export type Ran =
   | { kind: "returned"; value: unknown; capture: Capture }
   | { kind: "thrown"; error: unknown; capture: Capture | undefined };
 
-/**
- * One replicated query's runs on the deployment: the application's own call, which reads through
- * the same projection and returns its handler's bare result, as does any query it runs; and its
- * transport's, which captures what the run read, and runs each replicated query it calls through
- * that query's transport.
- */
 export class QueryRun {
   constructor(
     readonly installation: Installation,
@@ -323,14 +299,14 @@ export class QueryRun {
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paged);
       return { kind: "returned", value, capture };
     } catch (thrown) {
-      // A run past a Convex limit is refused typed, naming the limit, as a write is.
+      /** {@link RefusalCodes} */
       return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
     } finally {
       clones.close();
     }
   }
 
-  /** {@link Reduced}: a run the page's tiling drops answers its cursor and reads alone. */
+  /** {@link Reduced} */
   static discards(this: void, ran: Extract<Ran, { kind: "returned" }>, transport: QueryTransport) {
     const { measured } = ran.capture;
     if (transport.measure === undefined || measured === undefined) return false;
@@ -355,17 +331,8 @@ export class QueryRun {
 
 type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "public" | "internal">;
 
-/**
- * What a handler's nested `runQuery` takes beside its arguments, forwarded to Convex's own, which
- * applies the budget and runs a stale snapshot, or refuses one in a query, as it does for any call.
- */
 type Nested = { transactionLimits?: TransactionLimits | undefined; useStaleSnapshot?: boolean };
 
-/**
- * A `runQuery`/`runMutation` replacement routes on the reference's path and projects the result
- * at runtime, which cannot satisfy Convex's per-reference generic signature; the dynamic call
- * takes that signature here and nowhere else.
- */
 export function queryCall<DataModel extends GenericDataModel>(
   call: (
     reference: Reference<"query">,
@@ -449,31 +416,21 @@ export async function invokeQueryCapture(
   return answer;
 }
 
-/**
- * Why a page's run was refused, as its device reports it: an Embedded error the run threw keeps
- * its code, refusal and text (a run past Convex's limits `EMBEDDED_INADMISSIBLE` `limitExceeded`
- * with Convex's text); any other error reads as Convex's redaction gives it (`redacted`), a
- * `ConvexError` keeping its data.
- */
+/** {@link RefusalCodes} */
 export interface Refused {
   message: string;
   code?: string;
   refusal?: string;
-  /** An application's `ConvexError` data, as its Convex JSON text (`errorData`). */
   data?: string;
 }
 
-/**
- * {@link Arguments}: Convex's validator refusing the query's arguments throws from the call before
- * any handler runs, so no run catches it.
- */
+/** {@link Arguments} */
 function argumentRefused(thrown: unknown): Refused | undefined {
   if (thrown instanceof ConvexError || !(thrown instanceof Error)) return undefined;
   if (!thrown.message.includes("ArgumentValidationError")) return undefined;
   return { message: thrown.message, code: "EMBEDDED_INVALID_ARGUMENT" };
 }
 
-/** The refusal of a run whose redacted error reads `message`, with the `errorData` it kept. */
 function decodeRefused(message: string, data: string | undefined): Refused {
   if (data === undefined) return { message };
   const fields = record(Value.parse(data));
@@ -527,7 +484,6 @@ function ineligibleQuery(message: string) {
   return hostedError("EMBEDDED_DEFINITION", message);
 }
 
-/** A nested query's refusal rethrown as it was thrown: a `ConvexError` whole, else redacted. */
 function nestedRefusal(
   refused: Extract<QueryTransportResult, { embeddedResult: "refused" }>,
 ): Error {
@@ -536,7 +492,6 @@ function nestedRefusal(
     : new ConvexError(Value.convex(Value.parse(refused.data)));
 }
 
-/** A transport's answer, as its {@link Crossed} encoding crossed the call. */
 function transported(value: unknown): QueryTransportResult {
   const answer = record(value);
   if (
@@ -552,10 +507,7 @@ function transported(value: unknown): QueryTransportResult {
   );
 }
 
-/**
- * Refuses a call from a replicated function to an app function the manifest does not place as a
- * replicated one of `kind` (`unplaced`).
- */
+/** {@link Unplaced} */
 export function assertReplicated(
   manifest: Placements | undefined,
   target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
@@ -565,14 +517,7 @@ export function assertReplicated(
   if (refusal !== undefined) throw hostedError(refusal.code, refusal.message);
 }
 
-/**
- * Why the manifest does not place `target` as a replicated function of `kind`, or nothing when it
- * does. As the wire's own target, an internal function is refused as one the deployment lacks, as
- * Convex refuses a client's call of one ({@link Internal}). A name the manifest omits is refused
- * when it arrived as a reference from a handler; as the wire's own target, a device's record or page naming a function this deployment was not deployed
- * with, it is refused with Convex's text for a call of a function a deployment lacks, so the record
- * settles refused and its page is refused, typed.
- */
+/** {@link Internal}, {@link Unplaced} */
 export function unplaced(
   manifest: Placements | undefined,
   target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
@@ -612,11 +557,7 @@ export function unplaced(
   return undefined;
 }
 
-/**
- * A replicated function's `runQuery`: a component read projected to the replicated shape, Convex
- * Auth's `getSession` run as itself ({@link Principal}), or an app query the manifest places as
- * replicated, run through `call`.
- */
+/** {@link Principal} */
 export function replicatedRunQuery<DataModel extends GenericDataModel>(
   { tableNames, manifest }: Installation,
   lineages: Lineages,
@@ -634,8 +575,7 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
   return queryCall(async (reference, args, options = {}) => {
     const component = componentPath(reference);
     if (component !== undefined) {
-      // A page of a row's revisions binds its cursors to the row as every replica names it,
-      // since a device's cursor is carried to the deployment's run of the same page.
+      /** {@link Bound} */
       const where = component.endsWith("/rev/list") ? record(args.where) : undefined;
       const bound =
         where === undefined
@@ -661,11 +601,7 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
   });
 }
 
-/**
- * A page's run of a component query: a read of a row's revisions discloses each one it answers
- * as a row of the replica's revisions table, so every replica whose query reads them holds them as
- * it holds the rows it reads.
- */
+/** {@link Replicas} */
 async function disclosedRevisions(
   read: (
     reference: Reference<"query">,

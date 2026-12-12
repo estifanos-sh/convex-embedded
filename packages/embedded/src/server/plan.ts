@@ -29,16 +29,13 @@ type Walked = {
   held: readonly { table: string; rowId: string }[];
 };
 
-/** A record prepared to run with the records after it: the view its walk answered, the rows it
- * names and, of each field, the record before it in the walk. */
 interface Ready {
   seen: Prepared["seen"];
   names: readonly string[];
   prior: ReadonlyMap<string, number>;
 }
 
-/** The records of one push call prepared ahead to run together ({@link RunsLaw}), the rows they
- * read and the leaves their chained fields left. */
+/** {@link RunsLaw} */
 export class Plan {
   /** {@link RunsLaw} */
   static readonly #RUN = 3;
@@ -77,9 +74,7 @@ export class Plan {
     });
   }
 
-  /** {@link RunsLaw}: whether record `at` joins the run its call begins at `from`: a record of
-   * the run's module that no refusal ends, naming no id but those the call knows or the run's
-   * records before it insert. */
+  /** {@link RunsLaw} */
   joins(at: number, from: number, through: number): boolean {
     const { request } = this;
     const pushed = request.records[at];
@@ -104,7 +99,7 @@ export class Plan {
     const key = ({ table, rowId }: { table: string; rowId: string }): string =>
       `${table}\u0000${rowId}`;
     const inserted = new Set<string>();
-    /** The last record's inserts, which only a later record of the run reads ({@link RunsLaw}). */
+    /** {@link RunsLaw} */
     let behind: readonly string[] = [];
     const scanned = await this.#scan.take(
       from,

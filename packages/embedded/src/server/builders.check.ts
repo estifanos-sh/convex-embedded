@@ -1,11 +1,4 @@
-/**
- * Type-level checks of the replicated builders, compiled by `vp check` and never run: each is
- * assignable to Convex's builder for its kind and visibility, convex-helpers' `customQuery` and
- * `customMutation` wrap it directly and infer the replicated data model, a handler of the wrapped
- * builder or of the builder itself cannot reach a hosted-only table, a bare handler registers as
- * in Convex, an args validator's type reaches the handler of the object form, and a sealed field
- * is `Sealed<T>` to the handler and `T` to the caller and reader.
- */
+/** {@link ModelsLaw}, {@link BlindLaw} */
 import { customMutation, customQuery } from "convex-helpers/server/customFunctions";
 import {
   defineTable,
@@ -23,6 +16,8 @@ import { defineEmbeddedSchema, type ReplicatedDataModel } from "../schema/define
 import { replicatedTable } from "../schema/table";
 import { e, type Sealed } from "../schema/values";
 import type { Replicated } from "./replicated";
+import type { Models as ModelsLaw } from "../../../../docs/spec/runtime/schema.yaml";
+import type { Blind as BlindLaw } from "../../../../docs/spec/fields/sealed.yaml";
 
 const title = e.sealed(v.string(), "team");
 const schema = defineEmbeddedSchema({
@@ -80,25 +75,25 @@ export const customInternalWrite = wrappedInternalMutation({
 });
 export const customHostedRead = wrappedQuery({
   args: {},
-  // @ts-expect-error a wrapped replicated query cannot reach a hosted-only table
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   handler: async (ctx) => ctx.db.query("secrets").collect(),
 });
 export const customHostedWrite = wrappedMutation({
   args: {},
-  // @ts-expect-error a wrapped replicated mutation cannot reach a hosted-only table
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   handler: async (ctx) => ctx.db.insert("secrets", { value: "" }),
 });
 
 export const hostedRead = replicated.query({
   args: {},
-  // @ts-expect-error a replicated query cannot reach a hosted-only table
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   handler: async (ctx) => ctx.db.query("secrets").collect(),
 });
-// @ts-expect-error a handler typed on a hosted context of the wider model is refused
+// @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
 export const hostedQueryCtx = replicated.query(async (ctx: GenericQueryCtx<Full>) =>
   ctx.db.query("secrets").collect(),
 );
-// @ts-expect-error a handler typed on a hosted context of the wider model is refused
+// @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
 export const hostedMutationCtx = replicated.mutation(async (ctx: GenericMutationCtx<Full>) =>
   ctx.db.insert("secrets", { value: "" }),
 );
@@ -114,7 +109,7 @@ export const contextualQuery = replicated.query({
   args: { id: v.id("notes"), limit: v.number() },
   handler: async (ctx, args) => {
     const note = await ctx.db.get(args.id);
-    // @ts-expect-error the args validator types `limit` as a number
+    // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
     const prefix: string = args.limit;
     return note === null ? prefix : note.body.slice(0, args.limit);
   },
@@ -123,7 +118,7 @@ export const contextualMutation = replicated.internalMutation({
   args: { body: v.string() },
   returns: v.id("notes"),
   handler: async (ctx, args) => {
-    // @ts-expect-error the args validator declares no `title`
+    // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
     args.title satisfies unknown;
     return ctx.db.insert("notes", { body: args.body });
   },
@@ -131,14 +126,14 @@ export const contextualMutation = replicated.internalMutation({
 export const contextualReturns = replicated.query({
   args: {},
   returns: v.string(),
-  // @ts-expect-error the returns validator types the handler's value as a string
+  // @ts-expect-error -- docs/spec/runtime/schema.yaml, Models
   handler: async () => 1,
 });
 
 export const sealedWrite = replicated.mutation({
   args: { team: v.id("teams"), title },
   handler: async (ctx, args) => {
-    // @ts-expect-error a handler cannot read a sealed value's plaintext
+    // @ts-expect-error -- docs/spec/fields/sealed.yaml, Blind
     void args.title.trim();
     const kept: Sealed<string> = args.title;
     return ctx.db.insert("sealed", { team: args.team, title: kept });

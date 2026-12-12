@@ -3,16 +3,11 @@ import type {
   Query as QueryRule,
   Terms as TermsRule,
 } from "../../../../docs/spec/search/rank.yaml";
-/**
- * A search query's terms as Convex scores them, and the facts of a text a score reads
- * ({@link TermsRule}, {@link QueryRule}, {@link Bm25}; the device's `crates/storage/src/keyspace/search.rs`).
- * Two texts with equal facts score equal under one query, so a search over versions finds the
- * hits whose order Convex decides by creation time alone.
- */
+/** {@link TermsRule}, {@link QueryRule}, {@link Bm25} */
 export class Terms {
-  /** Convex scores a query's first 16 tokens. */
+  /** {@link QueryRule} */
   static readonly #QUERY_TOKENS = 16;
-  /** A token of this many UTF-8 bytes or more is dropped (Tantivy's `RemoveLongFilter::limit(32)`). */
+  /** {@link TermsRule} */
   static readonly #TERM_BYTES = 32;
   static readonly #ALPHANUMERIC = /^[\p{Alphabetic}\p{N}]$/u;
 
@@ -25,10 +20,7 @@ export class Terms {
     this.#last = tokens.at(-1);
   }
 
-  /**
-   * Convex's `convex_en` tokens: split at every character that is not alphanumeric, a token of 32
-   * UTF-8 bytes or more dropped before lowercasing, each character lowercased alone.
-   */
+  /** {@link TermsRule} */
   static tokens(this: void, text: string): string[] {
     const tokens: string[] = [];
     let token = "";
@@ -44,11 +36,7 @@ export class Terms {
     return tokens;
   }
 
-  /**
-   * What `text`'s score under this query reads: the frequency of each term the query may score
-   * (every spelled term and every term its last token prefixes), and the field norm of its length.
-   * Equal keys score equal; unequal ones may still (an `f32` sum).
-   */
+  /** {@link Bm25} */
   key(text: string): string {
     const tokens = Terms.tokens(text);
     const counted = new Map<string, number>();
@@ -61,10 +49,7 @@ export class Terms {
     return JSON.stringify([terms, Terms.#fieldnorm(tokens.length)]);
   }
 
-  /**
-   * The length Tantivy scores a text at: its token count rounded down to one of the 256 values its
-   * one-byte field norm encodes (`fieldnorm/code.rs`: 24 exact, then 3 mantissa bits).
-   */
+  /** {@link Bm25} */
   static #fieldnorm(this: void, length: number): number {
     const decode = (id: number): number => {
       if (id < 24) return id;

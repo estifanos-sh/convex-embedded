@@ -8,7 +8,6 @@ import { root } from "../schema/disclosure";
 import type { Prepared } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
-/** A held field a record does not name, as its run reads it. */
 interface Stood {
   readonly table: string;
   readonly rowId: string;
@@ -28,8 +27,7 @@ interface Fields {
   readonly entries: Map<string, Entry>;
 }
 
-/** {@link Seated}: a run's seat of a field its records read past its row: what the row held
- * before it, and the value the seat put there. */
+/** {@link Seated} */
 export interface Seat {
   readonly before: Value | undefined;
   readonly value: unknown;
@@ -41,26 +39,18 @@ interface Seats {
   readonly fields: Map<string, Seat>;
 }
 
-/**
- * {@link Prepared}: what a run's records read of the held fields they do not name, by row then
- * field: the entries the run's first record was handed, and past each record those it took since,
- * so a run holds one entry a field, not one a record. A record reads a row's entries where it
- * names the row, and elsewhere only those of fields a record of the call named.
- */
+/** {@link Prepared} */
 export class Stands {
   readonly #rows = new Map<string, Fields>();
-  /** {@link Seated}: the run's seats no record of it took since, by row then field. */
+  /** {@link Seated} */
   readonly #seats = new Map<string, Seats>();
-  /** {@link Seated}: what each field a record of the run left seated for the call's hold held
-   * before it, by row and field: its row's value as the call's check read it, which a later
-   * record reads where no entry stands, its row holding the seat. */
+  /** {@link Seated} */
   readonly #left = new Map<string, Fields>();
 
   constructor(stood: readonly Stood[] = []) {
     this.add(stood);
   }
 
-  /** Entries from the next record on: an entry with no read is back at its row's value. */
   add(stood: readonly Stood[]): void {
     for (const { table, rowId, name, read, named } of stood) {
       const key = memberKey(table, rowId);
@@ -77,7 +67,6 @@ export class Stands {
     }
   }
 
-  /** The row's fields that read other than the row holds them, for a record naming `rows`. */
   get(table: string, rowId: string, rows: ReadonlySet<string>): ReadonlyMap<string, Value> {
     const key = memberKey(table, rowId);
     const out = new Map<string, Value>();
@@ -88,8 +77,7 @@ export class Stands {
     return out;
   }
 
-  /** {@link Seated}: a record of the run left the field seated for the call's hold, its row
-   * holding `before` before it. */
+  /** {@link Seated} */
   leave(table: string, rowId: string, field: string, before: Value): void {
     const key = memberKey(table, rowId);
     const row = this.#left.get(key) ?? { table, rowId, entries: new Map<string, Entry>() };
@@ -97,15 +85,13 @@ export class Stands {
     if (!row.entries.has(field)) row.entries.set(field, { read: before, named: true });
   }
 
-  /** What the field reads in the run, where it reads other than its row holds it. */
   #read(key: string, field: string): Value | undefined {
     return (
       this.#rows.get(key)?.entries.get(field)?.read ?? this.#left.get(key)?.entries.get(field)?.read
     );
   }
 
-  /** Every row's fields that read other than the row holds them, for a record naming `rows`
-   * (mutations/nested.yaml, Seated: what a nested call must find in the rows). */
+  /** {@link Seated} */
   *read(
     rows: ReadonlySet<string>,
   ): Generator<{ table: string; rowId: string; fields: ReadonlyMap<string, Value> }> {
@@ -116,12 +102,12 @@ export class Stands {
     }
   }
 
-  /** {@link Seated}: the run's seats of the row's fields. */
+  /** {@link Seated} */
   seats(table: string, rowId: string): ReadonlyMap<string, Seat> | undefined {
     return this.#seats.size === 0 ? undefined : this.#seats.get(memberKey(table, rowId))?.fields;
   }
 
-  /** {@link Seated}: the run seated `value` in the field, which held `before` before its first seat. */
+  /** {@link Seated} */
   seat(
     table: string,
     rowId: string,
@@ -136,8 +122,7 @@ export class Stands {
     row.fields.set(field, { before: held === undefined ? before : held.before, value });
   }
 
-  /** {@link Seated}: a record of the run writes the field, or stores or keeps it, from now on:
-   * the run's seat of it is its record's, which the run no longer stores back. */
+  /** {@link Seated} */
   take(table: string, rowId: string, field: string): Seat | undefined {
     const key = memberKey(table, rowId);
     const row = this.#seats.get(key);
@@ -148,11 +133,7 @@ export class Stands {
     return held;
   }
 
-  /**
-   * {@link Seated}: stores back each seat whose field no longer reads its value, or every seat
-   * once the run's records ran (`all`), one patch a row, where its row still holds what the seat
-   * put there; answers the patches.
-   */
+  /** {@link Seated} */
   async restore(db: GenericDatabaseWriter<GenericDataModel>, all: boolean): Promise<number> {
     let put = 0;
     for (const [key, { table, rowId, fields }] of this.#seats) {

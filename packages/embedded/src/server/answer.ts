@@ -20,7 +20,7 @@ import { refusal } from "../runtime/context/values";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
-import { type Paged, pagedValidator } from "./paged";
+import { pagedValidator } from "./paged";
 import type { Installation } from "./installation";
 import { KnownPrints } from "./known";
 import { Position } from "./position";
@@ -40,12 +40,9 @@ import type {
   Unreturned,
   Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
+import type { Digest } from "../../../../docs/spec/files/storage.yaml";
+import type { Rows } from "../../../../docs/spec/files/hosted.yaml";
 
-/**
- * A file a row a page's answer carries names, as the deployment holds it where it ran the page:
- * its metadata (the digest lowercase hex, the creation time in whole milliseconds) and the URL its
- * bytes are read from, or `null` once it holds no such file.
- */
 const pageFileValidator = () =>
   v.object({
     storageId: v.string(),
@@ -61,7 +58,7 @@ const pageFileValidator = () =>
     ),
   });
 
-/** {@link Lean}, {@link Unreturned}: a withheld row as its `WithheldRow` text. */
+/** {@link Lean}, {@link Unreturned} */
 const pageChangeValidator = () =>
   v.union(
     v.object({
@@ -75,18 +72,13 @@ const pageChangeValidator = () =>
     v.string(),
   );
 
-/**
- * The rows a page's answer carries, with the files they name (`files`): what changed of the
- * page's members, never the members it leaves alone, each hash of them the device's to name,
- * each list {@link Paged} ({@link Lean}).
- */
+/** {@link Lean} */
 export const pageRowsValidator = () =>
   v.object({
     changes: pagedValidator(pageChangeValidator()),
     files: pagedValidator(pageFileValidator()),
   });
 
-/** A page's part of its query's result (`resultPart`). */
 export const resultPartValidator = () =>
   v.object({
     result: v.any(),
@@ -110,36 +102,28 @@ export const resultPartValidator = () =>
     resultHash: v.string(),
   });
 
-/** {@link Reduced}: the fingerprints and part hash the device names; `whole` for an open or re-run. */
+/** {@link Reduced} */
 export const askValidator = () =>
   v.object({
     known: v.bytes(),
     whole: v.boolean(),
     result: v.optional(v.string()),
-    /** The span starts past a row, so a measured run that read none of the pin's rows is no piece. */
     past: v.optional(v.literal(true)),
-    /** The bytes the run's rows may add to the read's answer (`Budget`). */
     bytes: v.optional(v.number()),
-    /** An open's run: its read compares no fingerprint and answers none, so it hashes no row. */
     prints: v.optional(v.literal(false)),
     follows: v.optional(v.array(v.string())),
-    /** {@link Withholds}: the count and sum of the withheld rows the device holds. */
+    /** {@link Withholds} */
     withholds: v.optional(v.bytes()),
     /** {@link Scope} */
     scoped: v.optional(unitsValidator()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
-/**
- * {@link Reduced}, {@link Tail}: `prints` empty for an open's run, which names none
- * and answers none; a withheld change as its `WithheldRow` text.
- */
+/** {@link Reduced}, {@link Tail} */
 export const answeredValidator = () =>
   v.object({
     prints: v.bytes(),
-    /** {@link Ranked}: an answer returning a room's rows carries each such row's fold units,
-     * marks and cells' sources (`Answer.rooms`), with every answer of them, so a mark that moves
-     * while the rows and result do not still reaches the device. */
+    /** {@link Ranked} */
     rooms: v.optional(v.bytes()),
     members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     changes: v.array(
@@ -159,12 +143,11 @@ export const answeredValidator = () =>
     part: v.optional(resultPartValidator()),
     resultHash: v.string(),
     followed: v.optional(v.array(v.string())),
-    /** {@link Withholds}: `prints` lists the returned rows alone; the withheld rows count and sum so. */
+    /** {@link Withholds} */
     withholds: v.optional(v.bytes()),
   });
 export type Answered = Infer<ReturnType<typeof answeredValidator>>;
 
-/** A file a row names, as the run read it: its id and its `_storage` document. */
 type StoredFile = {
   storageId: GenericId<"_storage">;
   document: DocumentByName<SystemDataModel, "_storage">;
@@ -174,9 +157,7 @@ type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage" | "meta" 
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
-  /** {@link Ranked}: each room row's fold units as the answer's part carries them: a count of
-   * rows, each its table, id and units, each unit its name, marks, sources, each cell's name
-   * and source index, and the row's epoch where its plain unit states one (Departed). */
+  /** {@link Ranked} */
   static rooms(
     this: void,
     rows: readonly {
@@ -213,8 +194,7 @@ export class Answer {
     });
   }
 
-  /** {@link Unreturned}: the rows of `rows` the result `value` returns, which its answer carries
-   * whole; every other is withheld. */
+  /** {@link Unreturned} */
   static disclosed(this: void, value: unknown, rows: readonly QueryRow[]): ReadonlySet<QueryRow> {
     let named: Map<string, QueryRow> | undefined;
     const byName = () => {
@@ -330,12 +310,7 @@ export class Answer {
     return sized.answered;
   }
 
-  /**
-   * {@link Ranked}, {@link Scope}: every answer returning a room's rows, a row of a table with an
-   * audience, sealed or keyless, carries each such row's fold units, whether or not its part moved,
-   * so a moved mark always reaches the device, one component read for them all. An answer of no
-   * room row carries none and costs nothing more.
-   */
+  /** {@link Ranked}, {@link Scope} */
   static async #roomed(
     this: void,
     ctx: Reader,
@@ -357,7 +332,6 @@ export class Answer {
         : await ctx.runQuery(installation.component.rows.units, {
             rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
           });
-    // The encoding's own bytes: `Answer.rooms` answers a view of a buffer with room to spare.
     await sized.set("rooms", Answer.rooms([...units, ...plain]).slice().buffer);
   }
 
@@ -375,7 +349,7 @@ export class Answer {
     };
   }
 
-  /** {@link Withholds}: the fingerprints of the rows `returned` holds, in page order. */
+  /** {@link Withholds} */
   static #returned(
     this: void,
     prints: Uint8Array,
@@ -388,7 +362,7 @@ export class Answer {
     return kept.buffer;
   }
 
-  /** {@link Known}: a re-run's later run, which named no fingerprints, less each row `known` holds. */
+  /** {@link Known} */
   static kept(this: void, answered: Answered, known: KnownPrints): Answered {
     const prints = new DataView(answered.prints);
     const changes = answered.changes.filter(
@@ -432,7 +406,7 @@ export class Answer {
     return files;
   }
 
-  /** {@link Lean}: the run's result part, naming its rows only where they are not its items. */
+  /** {@link Lean} */
   static #part(this: void, value: unknown, rows: readonly QueryRow[], part: Part) {
     const { resultRows, ...rest } = part;
     const path = Array.isArray(value) ? "/" : "/page/";
@@ -462,11 +436,7 @@ export class Answer {
     };
   }
 
-  /**
-   * Each file the rows `sent` name, as the deployment holds it: whole with its URL, or `null`
-   * once it holds no such file, which takes it off every device holding it. A row discloses the
-   * files it names: the device holds a file only while a row a page it holds names it.
-   */
+  /** {@link Rows} */
   static async #files(
     this: void,
     ctx: Reader,
@@ -486,7 +456,6 @@ export class Answer {
             : {
                 sha256: Answer.#sha256(held),
                 size: held.document.size,
-                // Convex answers `null` for a file stored with no content type.
                 ...(typeof held.document.contentType === "string"
                   ? { contentType: held.document.contentType }
                   : {}),
@@ -497,7 +466,7 @@ export class Answer {
     }
   }
 
-  /** A `_storage` document carries its digest base64; the device keeps it hex. */
+  /** {@link Digest} */
   static #sha256(this: void, held: StoredFile): string {
     return Hex.encode(unbase64(held.document.sha256));
   }
@@ -505,7 +474,6 @@ export class Answer {
 
 type Part = ReturnType<typeof resultPart>;
 
-/** A row an answer carries: its body and the files it names, or a withheld row's `text`. */
 type Sent = { row: QueryRow; files: string[]; text?: string };
 
 function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {

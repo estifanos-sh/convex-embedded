@@ -85,3 +85,11 @@ Retention:
     mapping, the get answering `null` and the query omitting it; a pending or running job never
     expires. Expiry is the store's deadline wake, and finding the expired jobs reads only them.
   from: [principles.Convex, principles.Events, principles.Cost]
+
+Allocated:
+  rule: >-
+    A replay allocates the scheduled functions and upload URLs its record carries an ordinal for,
+    one id each, in the order its handler and its nested calls ask, and the count it allocated
+    must equal the ordinals the record carried once the handler returns. A nested call counts on
+    from its caller's ordinal and answers the ids it allocated, which its caller takes up.
+  from: [Once, mutations/nested.Seated]

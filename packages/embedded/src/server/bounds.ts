@@ -17,7 +17,7 @@ interface Bounded {
   edge?: ArrayBuffer | null | undefined;
 }
 
-/** {@link Sealed}: the keys a page's read reads once and hands its runs. */
+/** {@link Sealed} */
 export const keysValidator = () => v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
 export type Keyring = Infer<ReturnType<typeof keysValidator>>;
 
@@ -32,10 +32,7 @@ const ID = 4;
 const NONCE = 12;
 const TAG = 16;
 
-/**
- * {@link Sealed}: one read's seal of its spans' bounds and its pages' cursors, its keys read at
- * the first.
- */
+/** {@link Sealed} */
 export class Bounds {
   #keys: Promise<Keys> | undefined;
   #ring: Promise<Keyring> | undefined;
