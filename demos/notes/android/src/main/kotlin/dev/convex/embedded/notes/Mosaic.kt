@@ -2,6 +2,7 @@ package dev.convex.embedded.notes
 
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,7 +85,7 @@ object Mosaic {
     @Composable
     fun Field(tile: Dp, modifier: Modifier = Modifier) {
         val colors = palette
-        val gutterColor = colors.backgroundPrimary
+        val gutterColor = MaterialTheme.colorScheme.surface
         val resolver = LocalContext.current.contentResolver
         val still = remember { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
         var time by remember { mutableLongStateOf(0L) }

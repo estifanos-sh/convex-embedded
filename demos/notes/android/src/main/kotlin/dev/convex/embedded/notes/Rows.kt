@@ -161,6 +161,20 @@ data class Revision(
     val data: JsonElement? = null,
 )
 
+/** A block a savepoint kept, at its depth in the page, as `rev:blocks` returns it. */
+@Serializable
+data class SavedBlock(
+    val block: String,
+    val depth: Float64,
+    val type: String,
+    val props: Map<String, JsonElement> = emptyMap(),
+    val content: BlockRow.Rich = BlockRow.Rich("", emptyList()),
+    val table: JsonElement? = null,
+) {
+    val row: BlockRow
+        get() = BlockRow(id = block, type = type, plainProps = props, plainContent = content, table = table)
+}
+
 /** One visible row of a space's page tree, as the sidebar draws it. */
 data class TreeRow(val page: String, val row: PageRow?, val depth: Int, val parent: String?, val children: Boolean)
 

@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -256,7 +257,7 @@ fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
 private fun RoleMenu(role: String, roles: List<Pair<String, String>>, remove: (() -> Unit)? = null, change: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(Modifier.padding(end = 4.dp)) {
-        OutlinedButton(onClick = { open = true }, contentPadding = PaddingValues(start = 12.dp, end = 8.dp), modifier = Modifier.height(32.dp)) {
+        OutlinedButton(onClick = { open = true }, contentPadding = PaddingValues(start = 12.dp, end = 8.dp), modifier = Modifier.heightIn(min = 32.dp)) {
             Text(title(role), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             Glyph(Icon.expand, size = 18.dp, tint = MaterialTheme.colorScheme.onSurface)
         }

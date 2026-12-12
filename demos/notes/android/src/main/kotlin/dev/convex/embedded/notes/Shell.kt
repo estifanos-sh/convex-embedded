@@ -1,5 +1,9 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.heightIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -53,7 +57,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
@@ -132,7 +135,9 @@ fun Shell(workspace: Workspace) {
                     label = "route",
                 ) { route -> Screen(workspace, route, menu) }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(bottom = 88.dp)) { data ->
+            // Clear of the pen on a space and the bottom app bar on a page; elsewhere nothing sits there.
+            val clear = if (workspace.route is Route.Space || workspace.route is Route.Page) 88.dp else 16.dp
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(bottom = clear)) { data ->
                 Snackbar(data, actionColor = MaterialTheme.colorScheme.inverseOnSurface)
             }
         }
@@ -200,6 +205,7 @@ private fun Drawer(workspace: Workspace, close: () -> Unit) {
  * Sign-in with a username and a passkey (`convex/auth.ts`): a free username makes an account with a
  * new passkey, a taken one asks for its passkey.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SignInScreen(app: AppModel) {
     val scope = rememberCoroutineScope()
@@ -224,9 +230,9 @@ fun SignInScreen(app: AppModel) {
             )
             Button(
                 onClick = { submit() },
-                enabled = name.isNotBlank(),
+                enabled = name.isNotBlank() && !entered,
                 colors = ButtonDefaults.buttonColors(containerColor = palette.brandBase, contentColor = palette.brandContent),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
                 if (entered) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = palette.brandContent, strokeWidth = 2.dp)
@@ -244,7 +250,12 @@ fun SignInScreen(app: AppModel) {
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                Mosaic.Field(Mosaic.phone, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(28.dp)))
+                // The keyboard leaves no room for the mosaic: the form takes the screen while it is up.
+                if (WindowInsets.isImeVisible) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Mosaic.Field(Mosaic.phone, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(28.dp)))
+                }
                 Box(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 20.dp), contentAlignment = Alignment.Center) { form() }
             }
         }
@@ -268,7 +279,7 @@ fun LockedScreen(workspace: Workspace) {
             Text("Add this phone", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(12.dp))
             Text(
-                "Hold its back against a phone that already has your notes, or scan this code with it.",
+                "Hold its back against a phone that already opens your sealed spaces, or scan this code with it.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -330,18 +341,14 @@ fun CodeDialog(title: String, hint: String, action: String, close: () -> Unit, s
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Bar(navigation: @Composable () -> Unit, title: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    TopAppBar(
+    CenterAlignedTopAppBar(
         title = {
-            if (title != null) {
-                Box(Modifier.fillMaxWidth().padding(end = 48.dp), contentAlignment = Alignment.Center) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            if (title != null) Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         navigationIcon = navigation,
         actions = actions,
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface, scrolledContainerColor = MaterialTheme.colorScheme.surface),
+        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface, scrolledContainerColor = MaterialTheme.colorScheme.surface),
     )
 }
 

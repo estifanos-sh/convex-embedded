@@ -1,5 +1,7 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.heightIn
 import android.content.Context
 import android.icu.text.RelativeDateTimeFormatter
 import android.text.format.DateUtils
@@ -198,11 +200,13 @@ fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -
 
 /** A region with nothing in it yet: what it holds, and the one action that fills it. */
 @Composable
-fun Empty(title: String, line: String, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null, failure: Failure? = null) {
+fun Empty(title: String, line: String?, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null, failure: Failure? = null) {
     Column(modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-        Spacer(Modifier.height(4.dp))
-        Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (line != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (failure is Failure.Unsaid) Details(failure.code)
         action?.let { (label, run) ->
             Spacer(Modifier.height(20.dp))
@@ -231,7 +235,7 @@ fun Primary(label: String, run: () -> Unit, modifier: Modifier = Modifier, icon:
         onClick = run,
         enabled = enabled,
         contentPadding = PaddingValues(horizontal = if (compact) 20.dp else 24.dp),
-        modifier = modifier.height(if (compact) 40.dp else 56.dp),
+        modifier = modifier.heightIn(min = if (compact) 40.dp else 56.dp),
     ) {
         icon?.let {
             Glyph(it, size = 22.dp)
@@ -244,7 +248,7 @@ fun Primary(label: String, run: () -> Unit, modifier: Modifier = Modifier, icon:
 /** The way out beside a [Primary]: Material's outlined pill. */
 @Composable
 fun Secondary(label: String, run: () -> Unit, modifier: Modifier = Modifier) {
-    OutlinedButton(onClick = run, modifier = modifier.height(56.dp)) {
+    OutlinedButton(onClick = run, modifier = modifier.heightIn(min = 56.dp)) {
         Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
     }
 }
@@ -305,8 +309,9 @@ fun Qr(text: String, modifier: Modifier = Modifier, size: Dp = 240.dp, mark: Str
     val matrix = remember(text, level) {
         runCatching { Encoder.encode(text, level, mapOf(EncodeHintType.CHARACTER_SET to "UTF-8")).matrix }.getOrNull()
     }
-    val ink = palette.contentPrimary
-    val paper = palette.backgroundSecondary
+    // Ink on paper in either theme: many cameras fail to read a code with its contrast inverted.
+    val ink = Theme.light.contentPrimary
+    val paper = Theme.light.backgroundSecondary
     Box(modifier.size(size).background(paper, RoundedCornerShape(16.dp)).padding(12.dp), contentAlignment = Alignment.Center) {
         if (matrix == null) return@Box
         Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Code to scan" }) {
@@ -419,7 +424,7 @@ fun relative(at: Double): String {
 @Composable
 fun PageIcon(icon: String?, size: Dp = 24.dp) {
     if (icon.isNullOrEmpty()) return
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+    Box(Modifier.sizeIn(minWidth = size, minHeight = size), contentAlignment = Alignment.Center) {
         Text(icon, style = MaterialTheme.typography.titleMedium.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize * (size.value / 24f)))
     }
 }

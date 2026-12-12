@@ -27,6 +27,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +45,7 @@ import androidx.compose.foundation.text.input.ExpandPolicy
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.material3.Checkbox
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -185,9 +188,9 @@ data class Kind(val label: String, @param:DrawableRes val icon: Int, val type: S
 
 val KINDS = listOf(
     Kind("Text", R.drawable.ic_notes, "paragraph"),
-    Kind("Heading 1", R.drawable.ic_title, "heading", mapOf("level" to 1.0)),
-    Kind("Heading 2", R.drawable.ic_title, "heading", mapOf("level" to 2.0)),
-    Kind("Heading 3", R.drawable.ic_title, "heading", mapOf("level" to 3.0)),
+    Kind("Heading 1", R.drawable.ic_format_h1, "heading", mapOf("level" to 1.0)),
+    Kind("Heading 2", R.drawable.ic_format_h2, "heading", mapOf("level" to 2.0)),
+    Kind("Heading 3", R.drawable.ic_format_h3, "heading", mapOf("level" to 3.0)),
     Kind("Bulleted list", R.drawable.ic_format_list_bulleted, "bulletListItem"),
     Kind("Numbered list", R.drawable.ic_format_list_numbered, "numberedListItem"),
     Kind("To-do list", R.drawable.ic_checklist, "checkListItem"),
@@ -260,7 +263,7 @@ fun BlockItem(
     Row(
         modifier
             .fillMaxWidth()
-            .background(if (selected) palette.backgroundSelected else Color.Transparent, RoundedCornerShape(Theme.radiusSmall))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, RoundedCornerShape(Theme.radiusSmall))
             .padding(start = 24.dp * entry.depth, end = 20.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -328,8 +331,9 @@ fun BlockItem(
                         onTextLayout = { result -> layout = result() },
                         decorator = TextFieldDecorator { inner ->
                             Box {
-                                if (block.field.text.isEmpty() && body.focused == entry.id) {
-                                    Text(placeholder(row), style = prose, color = colors.onSurfaceVariant.copy(alpha = 0.6f))
+                                val hint = placeholder(row)
+                                if (hint != null && block.field.text.isEmpty() && body.focused == entry.id) {
+                                    Text(hint, style = prose, color = colors.onSurfaceVariant.copy(alpha = 0.6f))
                                 }
                                 inner()
                             }
@@ -344,10 +348,10 @@ fun BlockItem(
                     )
                 }
                 when (row.type) {
-                    "codeBlock" -> Surface(content.padding(vertical = 4.dp), color = palette.backgroundInset, shape = RoundedCornerShape(Theme.radiusSmall)) {
+                    "codeBlock" -> Surface(content.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(Theme.radiusSmall)) {
                         field(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp))
                     }
-                    "callout" -> Surface(content.padding(vertical = 4.dp), color = palette.backgroundTertiary, shape = RoundedCornerShape(Theme.radiusSmall)) {
+                    "callout" -> Surface(content.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(Theme.radiusSmall)) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                             Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = palette.contentSecondary, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
                             field(Modifier.weight(1f))
@@ -369,12 +373,14 @@ fun BlockItem(
     }
 }
 
-private fun placeholder(row: BlockRow): String =
+private fun placeholder(row: BlockRow): String? =
     when (row.type) {
         "heading" -> "Heading ${row.number("level") ?: 1}"
-        "paragraph" -> "Type / for commands"
+        "paragraph" -> null
         "codeBlock" -> "Code"
         "quote" -> "Quote"
+        "callout" -> "Callout"
+        "checkListItem" -> "To-do"
         else -> "List"
     }
 
@@ -495,15 +501,69 @@ private fun Table(table: JsonElement, modifier: Modifier) {
     ) {
         rows.forEachIndexed { index, line ->
             val cells = ((line as? JsonObject)?.get("cells") as? JsonArray).orEmpty()
-            Row(Modifier.background(if (index == 0) colors.surfaceContainerHigh else Color.Transparent)) {
+            // Each cell fills the row's tallest, so a wrapped cell's neighbours draw their borders as tall.
+            Row(Modifier.height(IntrinsicSize.Min).background(if (index == 0) colors.surfaceContainerHigh else Color.Transparent)) {
                 for (cell in cells) {
                     Text(
                         cellText(cell),
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.width(140.dp).border(0.5.dp, colors.outlineVariant).padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.width(140.dp).fillMaxHeight().border(0.5.dp, colors.outlineVariant).padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * A block as a savepoint kept it, to read: the editor's look with nothing to press or type. A file
+ * or picture shows nothing, since a savepoint keeps its token, not what the device can show.
+ */
+@Composable
+fun KeptItem(saved: SavedBlock, number: Int) {
+    val row = saved.row
+    val colors = MaterialTheme.colorScheme
+    val prose = proseOf(row)
+    val depth = saved.depth.toInt()
+    val styles = Styles(palette)
+    val words = AnnotatedString(row.content.text, styles.runs(row.content).map { (from, to, style) -> AnnotatedString.Range(style, from, to) })
+    val content = Modifier.padding(start = 24.dp * depth)
+    when {
+        row.type == "divider" -> HorizontalDivider(content.padding(vertical = 18.dp), color = colors.outlineVariant)
+        row.table != null -> Table(row.table, content.padding(vertical = 6.dp))
+        !row.line -> {}
+        row.type == "codeBlock" -> Surface(content.fillMaxWidth().padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(Theme.radiusSmall)) {
+            Text(words, style = prose, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+        }
+        row.type == "callout" -> Surface(content.fillMaxWidth().padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(Theme.radiusSmall)) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = palette.contentSecondary, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
+                Text(words, style = prose)
+            }
+        }
+        row.type == "quote" -> {
+            val rule = palette.contentPrimary
+            Text(
+                words,
+                style = prose,
+                modifier = content
+                    .drawBehind { drawRect(rule, Offset.Zero, Size(3.dp.toPx(), size.height)) }
+                    .padding(start = 14.dp, top = 5.dp, bottom = 5.dp),
+            )
+        }
+        else -> Row(content.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            val marker = Modifier.widthIn(min = 22.dp).padding(top = 5.dp)
+            when (row.type) {
+                "bulletListItem" -> Text(listOf("•", "◦", "▪")[depth % 3], style = prose, color = palette.contentSecondary, modifier = marker)
+                "numberedListItem" -> Text("$number.", style = prose, color = palette.contentSecondary, modifier = marker)
+                "checkListItem" -> Checkbox(checked = row.flag("checked"), onCheckedChange = null, enabled = false, modifier = Modifier.size(36.dp))
+                "toggleListItem" -> Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.rotate(90f))
+                }
+                else -> {}
+            }
+            val top = if (row.type == "heading") (if ((row.number("level") ?: 1) == 1) 14.dp else 10.dp) else 5.dp
+            Text(words, style = prose, modifier = Modifier.weight(1f).padding(top = top, bottom = if (row.type == "heading") 4.dp else 5.dp))
         }
     }
 }

@@ -136,7 +136,7 @@ private fun Results(workspace: Workspace, search: SearchModel) {
                         append(snippet.text.substring(snippet.to))
                     }
                     ListItem(
-                        content = { Text(search.title(found).ifEmpty { "Untitled" }, maxLines = 1) },
+                        content = { Text(search.title(found).ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(line, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         colors = items(),
                         modifier = Modifier.clickable { workspace.go(Route.Page(found.hit.page, found.space)) },
@@ -164,7 +164,7 @@ fun TrashScreen(workspace: Workspace) {
                     val from = workspace.name(entry).ifEmpty { "Untitled space" }
                     ListItem(
                         content = { Text(page.name.ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text("From $from, ${page.trashedAt?.let(::relative)?.replaceFirstChar { it.lowercase() }.orEmpty()}", maxLines = 1) },
+                        supportingContent = { Text("From $from, ${page.trashedAt?.let(::relative)?.replaceFirstChar { it.lowercase() }.orEmpty()}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(onClick = { scope.launch { workspace.restore(page.id) } }) { Text("Restore") }
@@ -229,7 +229,7 @@ fun DevicesScreen(workspace: Workspace) {
                     ListItem(
                         content = { Text(if (device.current) "This phone" else device.name.ifEmpty { "A device with no name yet" }) },
                         supportingContent = if (device.current) {
-                            { Text(if (app.connection.unsent > 0) "${counted(app.connection.unsent, "edit")} waiting to reach your notes" else "Up to date") }
+                            { Text(if (app.connection.unsent > 0) "${counted(app.connection.unsent, "edit")} waiting to send" else "Up to date") }
                         } else {
                             null
                         },

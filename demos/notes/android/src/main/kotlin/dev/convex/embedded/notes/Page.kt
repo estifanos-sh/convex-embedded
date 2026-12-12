@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -68,6 +70,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -488,11 +491,11 @@ private fun Properties(page: PageModel, modifier: Modifier) {
 }
 
 /**
- * The page's history: a version at a time, the page's title as it was and what that version was;
- * and under it, in a standard bottom sheet, the strip of versions to slide along, with Restore.
- * A version's blocks are kept but no query reads them back, so the screen says so rather than
- * show today's text as if it were then; which device wrote a version is not known either, so the
- * strip draws every version in ink.
+ * The page's history: a version at a time, the page's title as it was and, for a savepoint of a
+ * shared space, the blocks it kept; under it, in a standard bottom sheet, the strip of versions to
+ * slide along, with Restore. A private space's savepoint keeps its blocks sealed for the live
+ * blocks alone, so it says what restoring does instead. Which device wrote a version is not known,
+ * so the strip draws every version in ink.
  */
 @Composable
 fun HistoryScreen(workspace: Workspace, page: PageModel) {
@@ -535,15 +538,19 @@ fun HistoryScreen(workspace: Workspace, page: PageModel) {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
                     Text(titled(shown) ?: page.title.draft.ifEmpty { "Untitled" }, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
                     Spacer(Modifier.height(12.dp))
-                    Text(
-                        if (shown.origin == "rejected") {
-                            "This is the edit as you made it. Restoring it writes it again, now."
-                        } else {
-                            "This version keeps the page and its blocks as they were then. Restore it to bring them back; the page as it is now stays in history."
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (shown.origin == "savepoint" && !shown.deleted && !page.private) {
+                        Kept(workspace, page.id, shown.revId)
+                    } else {
+                        Text(
+                            if (shown.origin == "rejected") {
+                                "This is the edit as you made it. Restoring it writes it again, now."
+                            } else {
+                                "This version keeps the page and its blocks as they were then. Restore it to bring them back; the page as it is now stays in history."
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Versions(versions, shown, select = { page.preview = it }) {
                     scope.launch {
@@ -551,6 +558,28 @@ fun HistoryScreen(workspace: Workspace, page: PageModel) {
                         workspace.back()
                     }
                 }
+            }
+        }
+    }
+}
+
+/** What the savepoint [revId] kept of the page's body, held while it is shown. */
+@Composable
+private fun Kept(workspace: Workspace, page: String, revId: String) {
+    val kept = remember(revId) { workspace.client.live<List<SavedBlock>>(workspace.scope, "rev:blocks", mapOf("id" to page, "revId" to revId)) }
+    DisposableEffect(kept) { onDispose { kept.close() } }
+    when (val state = kept.state) {
+        Live.State.Unloaded -> Waiting(Modifier.height(120.dp))
+        is Live.State.Failed -> ErrorText(state.failure)
+        is Live.State.Ready -> Column {
+            // A numbered item's place in its run at one depth, as the editor counts it.
+            val counts = ArrayList<Int>()
+            for (block in state.value) {
+                val depth = block.depth.toInt()
+                while (counts.size > depth + 1) counts.removeAt(counts.size - 1)
+                while (counts.size < depth + 1) counts.add(0)
+                counts[depth] = if (block.type == "numberedListItem") counts[depth] + 1 else 0
+                KeptItem(block, counts[depth])
             }
         }
     }
@@ -598,22 +627,19 @@ private fun Versions(versions: List<Revision>, shown: Revision, select: (Revisio
                 Modifier.fillMaxWidth().height(32.dp)
                     .semantics { contentDescription = "Version ${at + 1} of ${versions.size}" }
                     .pointerInput(versions) {
-                        val pick = { x: Float ->
-                            val index = if (versions.size == 1) 0 else ((x / size.width) * (versions.size - 1) + 0.5f).toInt().coerceIn(0, versions.size - 1)
-                            select(versions[index])
-                        }
-                        detectTapGestures { pick(it.x) }
+                        detectTapGestures { select(versions[nearest(it.x, size.width.toFloat(), 6.dp.toPx(), versions.size)]) }
                     }
                     .pointerInput(versions) {
                         detectHorizontalDragGestures { change, _ ->
-                            val index = if (versions.size == 1) 0 else ((change.position.x / size.width) * (versions.size - 1) + 0.5f).toInt().coerceIn(0, versions.size - 1)
-                            select(versions[index])
+                            select(versions[nearest(change.position.x, size.width.toFloat(), 6.dp.toPx(), versions.size)])
                         }
                     },
             ) {
-                val step = if (versions.size == 1) 0f else size.width / (versions.size - 1)
+                // The ticks run between insets as wide as half the selected pill, so it is whole at either end.
+                val inset = 6.dp.toPx()
+                val step = if (versions.size == 1) 0f else (size.width - 2 * inset) / (versions.size - 1)
                 for (index in versions.indices) {
-                    val x = if (versions.size == 1) size.width / 2 else step * index
+                    val x = if (versions.size == 1) size.width / 2 else inset + step * index
                     if (index == at) {
                         drawRoundRect(ink, topLeft = Offset(x - 5.dp.toPx(), 0f), size = Size(10.dp.toPx(), size.height), cornerRadius = CornerRadius(5.dp.toPx()), style = Stroke(2.dp.toPx()))
                     } else {
@@ -632,6 +658,10 @@ private fun Versions(versions: List<Revision>, shown: Revision, select: (Revisio
     }
 }
 
+/** The version nearest [x] on a strip [width] wide whose [count] ticks run between [inset]s. */
+private fun nearest(x: Float, width: Float, inset: Float, count: Int): Int =
+    if (count == 1) 0 else (((x - inset) / (width - 2 * inset)) * (count - 1) + 0.5f).toInt().coerceIn(0, count - 1)
+
 /** The page's comments in a modal bottom sheet, oldest first, and a field for a new one; a sealed space's sealed. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -640,7 +670,7 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel) {
     var draft by remember { mutableStateOf("") }
     val comments = page.comments
     ModalBottomSheet(onDismissRequest = { page.commenting = false }) {
-        Column(Modifier.fillMaxWidth().height(520.dp)) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.75f).imePadding()) {
             Text("Comments", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
             Box(Modifier.weight(1f)) {
                 when {
@@ -670,7 +700,7 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel) {
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).windowInsetsPadding(WindowInsets.ime), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextField(value = draft, onValueChange = { draft = it }, placeholder = { Text("Add a comment") }, modifier = Modifier.weight(1f), maxLines = 4)
                 TextButton(onClick = {
                     val text = draft

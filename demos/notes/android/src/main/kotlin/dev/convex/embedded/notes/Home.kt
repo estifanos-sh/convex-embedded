@@ -328,10 +328,7 @@ fun SpaceScreen(workspace: Workspace, id: String) {
                     space.pages.failure?.let { Empty("This space didn’t load", it, action = "Try again" to space::reopen) }
                 }
                 rows.isEmpty() -> item(key = "empty") {
-                    Empty(
-                        "No pages yet",
-                        if (editor) "Start the first one with the pen." else "Pages its members write show up here.",
-                    )
+                    Empty("No pages yet", null)
                 }
                 else -> items(rows, key = { "page:" + it.page }) { row -> TreeItem(workspace, entry, space, row) }
             }
