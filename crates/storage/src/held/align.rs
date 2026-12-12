@@ -349,19 +349,36 @@ impl Chars {
                 continue;
             };
             for insert in record.inserts() {
-                for k in 0..insert.len {
-                    let Ok((piece, item)) = self.view.piece(insert.handle + k) else {
+                let (mut handle, end) = (insert.handle, insert.handle + insert.len);
+                while handle < end {
+                    let Ok((piece, item)) = self.view.piece(handle) else {
+                        handle += 1;
                         continue;
                     };
-                    if piece.state() != State::Own {
+                    let n = (piece.len - item).min(end - handle);
+                    handle += n;
+                    let Some((run, off)) =
+                        self.view.key(piece).filter(|_| piece.state() == State::Own)
+                    else {
                         continue;
-                    }
-                    if let Some((run, off)) = self.view.key(piece) {
-                        spans.push(Span {
+                    };
+                    let off = off + i64::from(item);
+                    let len = usize::try_from(n).map_err(|_| lost("length"))?;
+                    match spans.last_mut() {
+                        Some(Span {
+                            run: last,
+                            off: at,
+                            len: held,
+                        }) if *last == *run
+                            && i64::try_from(*held).is_ok_and(|held| *at + held == off) =>
+                        {
+                            *held += len;
+                        }
+                        _ => spans.push(Span {
                             run: Run::clone(run),
-                            off: off + i64::from(item),
-                            len: 1,
-                        });
+                            off,
+                            len,
+                        }),
                     }
                 }
             }

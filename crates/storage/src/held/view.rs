@@ -61,11 +61,8 @@ impl State {
 /// piece can hold the chars of several records typed one after another.
 ///
 /// Its chars lie in its own footprint while they take at most four bytes (a typed char always
-/// does), else in a text its pieces share, ending where `tail` says: a cut copies neither side,
-/// and a text no other piece holds grows in place when a join lands at its end. A local piece
-/// keeps where its chars start in that text, so typing at the end of the device's own text reads
-/// its piece's chars without walking them; a keyed piece, at most a chunk's chars where a fold
-/// cut it, finds its start by walking back from its end.
+/// does), else in a text its pieces share, from `start` to where `tail` says: a cut copies
+/// neither side, and a text no other piece holds grows in place when a join lands at its end.
 #[derive(Clone, Debug)]
 pub struct Piece {
     #[expect(
@@ -77,16 +74,17 @@ pub struct Piece {
     pub len: u32,
     /// The pending records deleting it, and one more for a gap.
     pub hidden: u32,
-    /// A keyed piece's origin; a local's start in its shared text.
+    /// A keyed piece's origin.
     origin: u32,
     /// Its state in the low two bits, whether it is keyed in the next, and a keyed piece's first
     /// cell's offset past its origin's above them.
     word: u32,
     /// Its chars while they lie here, else the end of its chars in the shared text.
     tail: [u8; 4],
+    start: u32,
 }
 
-const _: () = assert!(size_of::<Piece>() <= 32);
+const _: () = assert!(size_of::<Piece>() <= 40);
 
 const KEYED: u32 = 4;
 
@@ -147,6 +145,7 @@ impl Piece {
             origin,
             word,
             tail: [0; 4],
+            start: 0,
         };
         piece.set_text(text);
         piece
@@ -178,7 +177,9 @@ impl Piece {
                     .unwrap_or_default();
                 std::str::from_utf8(bytes).unwrap_or_default()
             }
-            Some(text) => text.get(self.start(text)..self.end()).unwrap_or_default(),
+            Some(text) => text
+                .get(self.start as usize..self.end())
+                .unwrap_or_default(),
         }
     }
 
@@ -191,23 +192,6 @@ impl Piece {
             offset(text, self.len, from + n),
         );
         text.get(at..to).unwrap_or_default()
-    }
-
-    /// Where its chars start in its shared `text`.
-    fn start(&self, text: &str) -> usize {
-        if !self.keyed() {
-            return self.origin as usize;
-        }
-        let head = text.get(..self.end()).unwrap_or_default();
-        walked(self.len);
-        match self.len.checked_sub(1) {
-            None => head.len(),
-            Some(last) => head
-                .char_indices()
-                .rev()
-                .nth(last as usize)
-                .map_or_default(|(at, _)| at),
-        }
     }
 
     /// Its chars become `text`, which holds `len` of them.
@@ -224,9 +208,7 @@ impl Piece {
     fn own(&mut self, text: String) {
         self.tail = u32::try_from(text.len()).unwrap_or(u32::MAX).to_ne_bytes();
         self.shared = Some(Rc::new(text));
-        if !self.keyed() {
-            self.origin = 0;
-        }
+        self.start = 0;
     }
 
     /// The end of its chars in its shared text.
@@ -268,9 +250,8 @@ impl Piece {
 
     /// Local: its cells name their records by their handles.
     fn unkey_to(&mut self) {
-        let start = self.shared.as_ref().map_or_default(|text| self.start(text));
         self.word = self.state().bits();
-        self.origin = u32::try_from(start).unwrap_or(u32::MAX);
+        self.origin = 0;
     }
 
     /// Cuts its chars before char `at`, answering the rest's as a piece holds them and, for a
@@ -479,9 +460,10 @@ impl Unit for Piece {
             first: self.first + at,
             len: self.len - at,
             hidden: self.hidden,
-            origin: if self.keyed() { self.origin } else { start },
+            origin: self.origin,
             word: self.word,
             tail: text,
+            start,
         };
         if let Some((origin, past)) = self.origin() {
             tail.key_to(origin, past.saturating_add_unsigned(at));

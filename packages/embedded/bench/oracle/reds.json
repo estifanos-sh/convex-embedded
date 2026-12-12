@@ -98,5 +98,55 @@
     "seed": 208,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "items",
+    "op": "write",
+    "counter": "chars walked",
+    "growth": 6.6,
+    "owner": "wcharwalk",
+    "cause": "hypothesis, unverified: a local write reads its record's inserted chars from the middle of a large local piece, and Piece::chars finds each end by offset(), which walks from the piece's nearer end"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "items",
+    "op": "write:held",
+    "counter": "chars walked",
+    "growth": 3.3,
+    "owner": "wcharwalk",
+    "cause": "hypothesis, unverified: as write, a held write reading its inserted chars through Piece::chars and offset(), which walks from the piece's nearer end"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "history",
+    "op": "reopen:held",
+    "counter": "keys compared",
+    "growth": 2.1,
+    "owner": "wcharwalk",
+    "cause": "hypothesis, unverified: a reopen rebuilds the held view with one keyed search (View::lower) per record, each searching keys the history grew"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "records",
+    "op": "reopen:held",
+    "counter": "chars walked",
+    "growth": 12.5,
+    "owner": "wcharwalk",
+    "cause": "hypothesis, unverified: a reopen re-reads each record's chars through Piece::chars and offset(), walking from the nearer end of pieces the records grew"
+  },
+  {
+    "side": "device",
+    "kind": "text",
+    "axis": "records",
+    "op": "reopen:held",
+    "counter": "keys compared",
+    "growth": 2.5,
+    "owner": "wcharwalk",
+    "cause": "hypothesis, unverified: a reopen rebuilds the held view with one keyed search (View::lower) per record's span"
   }
 ]
