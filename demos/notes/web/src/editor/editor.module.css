@@ -366,9 +366,7 @@
   width: 100%;
   min-height: 160px;
   padding: 8px 26px;
-  color: var(--content-tertiary);
   cursor: text;
-  text-align: left;
 }
 
 .positioner {

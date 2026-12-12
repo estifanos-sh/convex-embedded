@@ -405,9 +405,7 @@ const EditorPane = memo(
             aria-label="Write at the end"
             tabIndex={-1}
             onClick={() => body.append()}
-          >
-            {entries.length === 0 ? "Start writing, or type '/' for blocks" : null}
-          </button>
+          />
         </div>
         <SlashMenu />
         <FormatBar />
