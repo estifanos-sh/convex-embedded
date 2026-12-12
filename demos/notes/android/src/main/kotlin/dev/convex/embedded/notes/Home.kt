@@ -224,10 +224,10 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry) {
         },
         leadingContent = {
             Box(
-                Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(12.dp)),
+                Modifier.size(40.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Glyph(if (entry.space.private) Icon.sealed else Icon.shared, size = Theme.iconLg)
+                Glyph(if (entry.space.private) Icon.sealed else Icon.shared, size = Theme.iconLg, tint = MaterialTheme.colorScheme.onSecondaryContainer)
             }
         },
         trailingContent = if (count == null && !sealedAway && space.pages.failure == null) {
