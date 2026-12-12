@@ -278,6 +278,23 @@ class Device {
           });
         });
         break;
+      // docs/spec/sync/peers.yaml, Scope, Homes: two users' devices link through the room they
+      // share, which a session's links never count.
+      case "roomed":
+        await new Promise<void>((resolve) => {
+          const roomed = () =>
+            this.session.state().kind === "open" &&
+            (this.client.peers() ?? []).some((room) => room.members.length > 0);
+          if (roomed()) return resolve();
+          const stops: Array<() => void> = [];
+          const check = () => {
+            if (!roomed()) return;
+            for (const stop of stops) stop();
+            resolve();
+          };
+          stops.push(this.session.subscribeToState(check), this.client.subscribeToPeers(check));
+        });
+        break;
       case "offline":
       case "idle":
         await new Promise<void>((resolve) => {

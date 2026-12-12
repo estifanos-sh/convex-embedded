@@ -840,11 +840,14 @@ try {
       const marks = { a: a.lines.all.length, b: b.lines.all.length };
       const exchange = (own: string, theirs: string) =>
         `exchange:${own}|${theirs}|${writes}|${gap}`;
+      // docs/spec/sync/peers.yaml, Scope: a session's links count the user's own devices, so two
+      // users wait for the shared room to seat the other.
+      const link = invited ? "roomed" : "linked";
       const tail = (own: string, theirs: string) => [
         `open:${own}`,
         `open:${theirs}`,
         "idle",
-        "linked",
+        link,
         "offline",
         exchange(own, theirs),
         "idle",
@@ -860,7 +863,7 @@ try {
         result.approveMs = Date.now() - approved;
       }
       const linkedAt = Date.now();
-      await Promise.all([done(a, "linked", marks.a), done(b, "linked", marks.b)]);
+      await Promise.all([done(a, link, marks.a), done(b, link, marks.b)]);
       result.linkMs = Date.now() - linkedAt;
       await Promise.all([a.clock?.(), b.clock?.()]);
       const before = await relay.carried();

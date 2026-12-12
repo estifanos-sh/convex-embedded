@@ -182,6 +182,11 @@ object Drill {
                 // docs/spec/sync/peers.yaml, Keyrings
                 workspace.client.peersFlow.first { it.isNotEmpty() }
             }
+            // docs/spec/sync/peers.yaml, Scope, Homes
+            "roomed" -> {
+                until { app.session is SessionState.Open }
+                workspace.client.peersFlow.first { rooms -> rooms.any { it.members.isNotEmpty() } }
+            }
             "exchange" -> exchange(workspace, rest)
             "newspace" -> {
                 workspace.createSpace(private = false, title = rest)

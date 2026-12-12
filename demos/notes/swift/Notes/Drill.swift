@@ -28,7 +28,7 @@ import SwiftUI
 /// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does;
 /// `-drill invite:<space>` logs `drill invite <text>`, the text of an editor's link to that space,
 /// and `-drill accept:<text>` opens such a text and joins, logging `drill accept ok`;
-/// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device and the logs seat this one in a room, `-drill offline` until the socket
+/// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device and the logs seat this one in a room, `-drill roomed` until a room seats another user, `-drill offline` until the socket
 /// to the deployment is lost, `-drill idle` until it is open with no write unsettled; `-drill exchange:<mine>|<theirs>|<n>|<ms>`
 /// shows the page `theirs`, appends `n` letters to the first block of the page `mine`, one write each
 /// `ms` apart, logging `drill wrote <i>`, logs `drill saw <length>` each time the first block of
@@ -64,6 +64,11 @@ final class Drill {
       await until { if case .open(let links, _) = app.session { links > 0 } else { false } }
       // docs/spec/sync/peers.yaml, Keyrings
       for await report in workspace.client.watchPeers().values where !report.isEmpty { break }
+    } else if step == "roomed" {
+      // docs/spec/sync/peers.yaml, Scope, Homes
+      await until { if case .open = app.session { true } else { false } }
+      for await report in workspace.client.watchPeers().values
+      where report.contains(where: { !$0.members.isEmpty }) { break }
     } else if step == "unlocked" {
       await until { workspace.keys.value?.kind == .unlocked }
     } else if step == "offline" {
