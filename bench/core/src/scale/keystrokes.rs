@@ -705,6 +705,72 @@ fn outboxed() -> Result<bool, String> {
     Ok(pass)
 }
 
+/// The bytes the store's commit allocates a keystroke typed into a note whose plain text is
+/// `size` bytes, by `notes:edit`, which writes the row whole (the `rows` phase, its own).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a note's char offset, far below 2^52"
+)]
+fn rewritten(pack: &str, dir: &Path, size: usize) -> Result<u64, String> {
+    let keystrokes = 20;
+    let mut driven = Driven::open(pack, &dir.join(format!("rewritten-{size}")))?;
+    let id = driven.note()?;
+    let call = driven.next_call();
+    let set = object(vec![
+        ("id", id.clone()),
+        ("plain", Value::String("a".repeat(size))),
+    ]);
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(CallKind::Mutation, "notes:set", &set),
+    }])?;
+    driven.drive(Vec::new())?;
+    let mut bytes = 0;
+    for k in 0..keystrokes {
+        let edit = object(vec![
+            ("id", id.clone()),
+            ("pos", Value::Float64((size / 2 + k) as f64)),
+            ("remove", Value::Float64(0.0)),
+            ("text", Value::String("z".to_owned())),
+            ("plain", Value::Boolean(true)),
+        ]);
+        let call = driven.next_call();
+        phases::clear();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "notes:edit", &edit),
+        }])?;
+        bytes += phases::take()
+            .iter()
+            .find(|(phase, _)| *phase == "rows")
+            .map_or(0, |(_, [_, _, bytes])| *bytes);
+        driven.drive(Vec::new())?;
+    }
+    Ok(bytes / keystrokes as u64)
+}
+
+/// A keystroke's commit of a row it rewrites whole allocates the row it writes, encoded once and
+/// staged once, and the row it stands on, read once: each byte the row grows by costs it at most
+/// three, whatever its keys cost apart from the row (docs/spec/principles.yaml, Cost).
+fn rewrites(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 16 * 1024;
+    let (small, large) = (rewritten(pack, dir, n)?, rewritten(pack, dir, 10 * n)?);
+    let held = large.saturating_sub(small) <= 3 * 9 * n as u64;
+    println!(
+        "{}",
+        super::gate(
+            "Typing",
+            "bytes a keystroke's commit allocates rewriting its row whole (3 a byte the row grows by)",
+            "bytes",
+            (n as u64, 10 * n as u64),
+            (small, large),
+            "grows <= 3x the row's growth",
+            held,
+        )
+    );
+    Ok(held)
+}
+
 const SEED: &str = "watch:seed";
 
 fn seeded(pack: &str, dir: &Path) -> Result<(), String> {
@@ -845,6 +911,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         many,
     );
     pass &= outboxed()?;
+    pass &= rewrites(pack, dir)?;
     let rows = 1_000;
     pass &= super::flat(
         "Typing",
