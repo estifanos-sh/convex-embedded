@@ -4,7 +4,11 @@
 //! - `replace`: another writer's record deleting every char and inserting `n` new ones after
 //!   them, landed and flushed, as the deployment's answer to a whole `notes:set` lands;
 //! - `keystroke`: twenty chars typed one at a time in the middle of the text, each flushed, as a
-//!   device's `notes:edit` commits them.
+//!   device's `notes:edit` commits them;
+//! - `pasted` and `landed`: twenty chars typed at spread places inside `n` three-byte chars, the
+//!   device's own paste not yet sent or another writer's whole insert landed, from 4,096 chars,
+//!   three chunks' bytes, so the piece a keystroke splits is a chunk's at both sizes
+//!   (`growth.ts`, `AXES`).
 //!
 //! Counted a char replaced, and a keystroke: the chars walked to find a byte offset in a piece's
 //! text (`storage::held::WALKED`) and the key comparisons the view's searches made
@@ -21,6 +25,8 @@ use sequence::chunk::text::Span;
 use storage::held::Chars;
 
 const SIZES: [u64; 2] = [1_024, 10_240];
+const SPREAD: [u64; 2] = [32_768, 327_680];
+const WIDE: &str = "\u{6c49}";
 const TYPED: u64 = 20;
 const TIE: u64 = 0x7a1c_ed00_0000_0009;
 
@@ -48,6 +54,24 @@ fn seeded(n: u64) -> Result<Chars, String> {
 fn replace(n: u64) -> Result<[u64; 2], String> {
     let mut chars = seeded(n)?;
     let len = usize::try_from(n).map_err(failed)?;
+    let ops = replaced(&chars, len, "b")?;
+    let before = counted();
+    let router = chars.view.router.clone();
+    chars
+        .apply(&[(9, None, &ops)], Vec::new(), router, None)
+        .map_err(failed)?;
+    chars.flush().map_err(failed)?;
+    let after = counted();
+    let counts = [0, 1].map(|at| after[at] - before[at]);
+    if chars.render() != "b".repeat(len) {
+        return Err(format!("a replace of {n} chars rendered other chars"));
+    }
+    Ok(counts.map(|count| count.div_ceil(n)))
+}
+
+/// Another writer's record deleting every char of `chars` and inserting `len` of `fill` after
+/// them.
+fn replaced(chars: &Chars, len: usize, fill: &str) -> Result<[Op; 2], String> {
     let mut spans: Vec<Span> = Vec::new();
     for piece in chars.view.pieces() {
         let (run, off) = chars.view.key(piece).ok_or("an unkeyed seed")?;
@@ -81,7 +105,7 @@ fn replace(n: u64) -> Result<[u64; 2], String> {
         &chars.view.router,
     )
     .map_err(failed)?;
-    let ops = [
+    Ok([
         Op::Delete { spans },
         Op::Insert {
             spans: vec![Span {
@@ -89,21 +113,9 @@ fn replace(n: u64) -> Result<[u64; 2], String> {
                 off: minted.off,
                 len,
             }],
-            text: "b".repeat(len),
+            text: fill.repeat(len),
         },
-    ];
-    let before = counted();
-    let router = chars.view.router.clone();
-    chars
-        .apply(&[(9, None, &ops)], Vec::new(), router, None)
-        .map_err(failed)?;
-    chars.flush().map_err(failed)?;
-    let after = counted();
-    let counts = [0, 1].map(|at| after[at] - before[at]);
-    if chars.render() != "b".repeat(len) {
-        return Err(format!("a replace of {n} chars rendered other chars"));
-    }
-    Ok(counts.map(|count| count.div_ceil(n)))
+    ])
 }
 
 /// The chars walked and keys compared a char where the deployment folded the device's own whole
@@ -164,14 +176,54 @@ fn keystroke(n: u64) -> Result<[u64; 2], String> {
     Ok(counts.map(|count| count.div_ceil(TYPED)))
 }
 
+/// The chars walked and keys compared a keystroke typed at spread places inside the device's own
+/// paste of `n` chars, not yet sent.
+fn pasted(n: u64) -> Result<[u64; 2], String> {
+    let mut chars = seeded(2)?;
+    let len = usize::try_from(n).map_err(failed)?;
+    chars.insert(1, &WIDE.repeat(len)).map_err(failed)?;
+    chars.flush().map_err(failed)?;
+    spread(&mut chars, 1, n)
+}
+
+/// The chars walked and keys compared a keystroke typed at spread places inside another writer's
+/// whole insert of `n` chars, landed.
+fn landed(n: u64) -> Result<[u64; 2], String> {
+    let mut chars = seeded(2)?;
+    let len = usize::try_from(n).map_err(failed)?;
+    let ops = replaced(&chars, len, WIDE)?;
+    let router = chars.view.router.clone();
+    chars
+        .apply(&[(9, None, &ops)], Vec::new(), router, None)
+        .map_err(failed)?;
+    chars.flush().map_err(failed)?;
+    spread(&mut chars, 0, n)
+}
+
+/// Twenty keystrokes at spread places among the `n` chars from `from`, each flushed.
+fn spread(chars: &mut Chars, from: u64, n: u64) -> Result<[u64; 2], String> {
+    let before = counted();
+    for k in 0..TYPED {
+        chars.insert(from + (k * 7_919) % n, "z").map_err(failed)?;
+        chars.flush().map_err(failed)?;
+    }
+    let after = counted();
+    Ok([0, 1].map(|at| (after[at] - before[at]).div_ceil(TYPED)))
+}
+
 /// Answers whether every count a unit stayed within twice as `n` grew tenfold.
 pub(super) fn walked_rows() -> bool {
-    let [small, big] = SIZES;
     let mut held = true;
-    for (row, of) in [
-        ("replace", replace as fn(u64) -> Result<[u64; 2], String>),
-        ("own", own),
-        ("keystroke", keystroke),
+    for (row, of, [small, big]) in [
+        (
+            "replace",
+            replace as fn(u64) -> Result<[u64; 2], String>,
+            SIZES,
+        ),
+        ("own", own, SIZES),
+        ("keystroke", keystroke, SIZES),
+        ("pasted", pasted, SPREAD),
+        ("landed", landed, SPREAD),
     ] {
         let (at_small, at_big) = match of(small).and_then(|a| Ok((a, of(big)?))) {
             Ok(counts) => counts,
@@ -187,10 +239,10 @@ pub(super) fn walked_rows() -> bool {
             println!(
                 "walked {row}: {}{small} -> {big} chars: {a} -> {b} {unit} a {}",
                 if red { "RED " } else { "" },
-                if row == "keystroke" {
-                    "keystroke"
-                } else {
+                if matches!(row, "replace" | "own") {
                     "char"
+                } else {
+                    "keystroke"
                 },
             );
         }
