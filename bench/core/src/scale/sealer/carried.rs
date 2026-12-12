@@ -789,7 +789,7 @@ fn outdated() -> Result<(bool, bool, bool), String> {
 }
 
 /// The digest of the last entry a store holds of a keyring, and the length it holds.
-fn tip(held: &KeyringsHeld, root: &Digest) -> Result<(Digest, usize), String> {
+pub(super) fn tip(held: &KeyringsHeld, root: &Digest) -> Result<(Digest, usize), String> {
     held.logs
         .iter()
         .find(|(each, _)| each == root)

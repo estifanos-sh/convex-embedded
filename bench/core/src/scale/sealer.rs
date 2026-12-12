@@ -30,6 +30,7 @@ use value::{Digest, Hex, Value, Writer};
 mod attacks;
 mod carried;
 mod delayed;
+pub(super) mod handled;
 mod invites;
 mod linked;
 mod moved;

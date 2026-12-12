@@ -1338,6 +1338,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
       ["scale", "reversed", pack, socket, join(stores, "reversed")],
     ],
     ["core keys load", core, ["scale", "keysload", pack, join(stores, "keysload")]],
+    ["core handled removals", core, ["scale", "handled", pack, join(stores, "handled")]],
     ["core hosted heavy", core, ["scale", "heavy", pack, socket, join(stores, "heavy")]],
     ["core devtools edit", core, ["scale", "devtools", pack, socket, join(stores, "devtools")]],
     ["core rejected rollback", core, ["scale", "rejected", pack, socket, join(stores, "rejected")]],

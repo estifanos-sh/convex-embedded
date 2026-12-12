@@ -98,6 +98,14 @@ export const touch = replicated.mutation({
   },
 });
 
+/** Hands `member`'s membership row to `user`: a move, which takes its first user out of the vault. */
+export const hand = replicated.mutation({
+  args: { member: v.id("vaultMembers"), user: v.string() },
+  handler: async (ctx, { member, user }) => {
+    await ctx.db.patch(member, { user });
+  },
+});
+
 /**
  * The deployment's own insert of a membership row through the replicated builders, which no
  * member's device wrote: refused `EMBEDDED_UNHELD`, writing nothing (docs/spec/sync/keys.yaml,
