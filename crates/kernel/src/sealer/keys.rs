@@ -154,7 +154,7 @@ struct Ring {
     condition: Condition,
 }
 
-/// docs/spec/sync/keys.yaml, Split
+/// docs/spec/sync/keys.yaml, Condition
 #[derive(Default)]
 enum Condition {
     #[default]

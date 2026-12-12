@@ -1385,6 +1385,47 @@ Keyed:
       Keyed: { Linked: Keyed, Voided: Keyed, Reset: Reset }
       Reset: { Linked: Keyed, Voided: Keyed, Reset: Reset }
 
+Condition:
+  rule: >-
+    A keyring's condition as its device holds it, one value: active; split, holding each device
+    its entries are held against (Succeeded); or stopped, holding the suite its stop names (Split).
+    An answer apart from the kept log, or an entry the log refuses on its verified tip, splits an
+    active keyring and leaves a split or a stopped one as it is; a device held against a split
+    joins the ones it holds; an answer that agrees ends an account log's split and no audience's
+    (Added, Succeeded); an entry of an undeclared suite stops an active keyring and leaves a split
+    or a stopped one as it is. An open holds the condition its store kept (Held), but that a
+    version declaring the suite a kept stop names drops the stop, the keyring active. Only an
+    active keyring is settled (Ordered), so a split or a stopped one is signed nothing, added no
+    member and re-keyed by no input but the answer that agrees or that open
+    (`lean/Embedded/Condition.lean`, `unsettled_stands`, `reopened_keeps`, `declared_alone`), and
+    an answer's entries at or below the kept tip are one input in every order they come in
+    (`judged_order_free`, `looped_order_free`).
+  from: [Split, Succeeded, Added, Held, Ordered, fields/sealed.Suited, principles.Explicit]
+  machine:
+    states:
+      Active: {}
+      Split: { holds: { apart: opaque } }
+      Unsuited: { holds: { suite: u32 } }
+    inputs:
+      Apart: {}
+      Convicted: { holds: { signer: opaque } }
+      Agreed: {}
+      Stopped: { holds: { suite: u32 } }
+      Reopened: {}
+      Declared: {}
+    transitions:
+      Active:
+        { Apart: Split, Convicted: Active, Agreed: Active, Stopped: Unsuited, Reopened: Active }
+      Split:
+        { Apart: Split, Convicted: Split, Agreed: [Active, Split], Stopped: Split, Reopened: Split }
+      Unsuited:
+        Apart: Unsuited
+        Convicted: Unsuited
+        Agreed: Unsuited
+        Stopped: Unsuited
+        Reopened: Unsuited
+        Declared: Active
+
 Module:
   rule: >-
     `_embedded/keyrings`, the module the bundler generates, makes a keyring's appends and reads one
