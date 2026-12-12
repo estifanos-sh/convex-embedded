@@ -80,7 +80,7 @@ export interface Holds {
 }
 
 /** {@link Versioned}: a fold's answer the run writes into its row, its version entry and, where
- * the fold shows it, its value. */
+ * the fold shows it, its value; or the fresh entry of a field the hold left with ordered ops. */
 export interface Entered {
   readonly table: string;
   readonly rowId: string;

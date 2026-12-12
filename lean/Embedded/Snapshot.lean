@@ -990,7 +990,10 @@ digests to the control's `digest`. Every commit keeps it (`fold_entered`, `plain
 reader judging an outside write by digest adopts exactly when a plain write moved the row since the
 last fold (`adopts_iff`). Every fold writes the row's entry (`fold_writes_entry`), so two folds of
 one field both write its row and conflict there, as two plain patches of one row do
-(`docs/spec/fields/merge.yaml, Versioned`). Lane wrowhold's red (history seeds 10, 27, 185) was the oracle's stand-in
+(`docs/spec/fields/merge.yaml, Versioned`). A push that leaves ordered ops logged writes the row's
+entry alone, a fresh version the control never wrote (`logged_writes_entry`): its value and what a
+reader adopts stand (`logged_adopts`), and the next fold enters the row again (`logged_folds`).
+Lane wrowhold's red (history seeds 10, 27, 185) was the oracle's stand-in
 reading no row at the versions its key-by-key folds committed (`bench/oracle/system.ts`), not this.
 
 **The closed cursor** (`docs/spec/fields/log.yaml, Cursor`). A cursor `(T, K)` whose `K` passes
@@ -1034,6 +1037,17 @@ theorem plain_entered (e : Entry) (h : Entered e) (value : Nat) (same : value = 
 theorem adopts_iff (e : Entry) (h : Entered e) (value : Nat) :
     (e.plain value).adopts = true ↔ value ≠ e.value := by
   unfold Entry.plain Entry.adopts; obtain ⟨_, hd⟩ := h; simp [hd]
+
+/-- A push that leaves ordered ops logged: the row's entry alone, a fresh version. -/
+def Entry.logged (e : Entry) (fresh : Nat) : Entry := { e with entry := fresh }
+
+theorem logged_writes_entry (e : Entry) (fresh : Nat) (h : fresh ≠ e.entry) :
+    (e.logged fresh).entry ≠ e.entry ∧ (e.logged fresh).value = e.value := ⟨h, rfl⟩
+
+theorem logged_adopts (e : Entry) (fresh : Nat) : (e.logged fresh).adopts = e.adopts := rfl
+
+theorem logged_folds (e : Entry) (fresh next : Nat) : Entered ((e.logged fresh).fold next) :=
+  fold_entered _ next
 
 /-- Every fold writes the row's entry, one that leaves the row's value as it stands too: the
 entry, never past the control's version, moves to the fold's. -/

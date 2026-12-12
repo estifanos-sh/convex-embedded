@@ -409,7 +409,7 @@ export class Folder {
       );
       changed = true;
     }
-    const ordered = own.some((row) => !Folder.#commutes(field.kind, row));
+    const ordered = own.some((row) => !Folder.commutes(field.kind, row));
     const rows =
       asked.slice === undefined
         ? await this.store.rows(
@@ -642,10 +642,9 @@ export class Folder {
     );
   }
 
-  /** Whether every op of `row` folds to one state whatever rows fold before or after it. A row
-   * holding another folds after every row committed before it ({@link Last}): its slice reads
-   * the log past the snapshot, so a row a concurrent push commits there conflicts this one. */
-  static #commutes(this: void, kind: Kind, row: Owned): boolean {
+  /** Whether every op of `row` folds to one state whatever rows fold before or after it
+   * ({@link Last}, {@link Versioned}). */
+  static commutes(this: void, kind: Kind, row: Owned): boolean {
     return Records.decode(row.records, row.writer).records.every((record) =>
       Records.folded(record).every((edited) =>
         edited.ops.every((op) => Folder.#commuting(kind, op)),

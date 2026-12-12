@@ -913,7 +913,8 @@ Hold:
     an op whose outcome hangs on the order rows fold in (a move, a hang, an item's set, a mark, any
     keyed op but a count field's difference), that fold reads the field's log to its end on the
     push's stale snapshot, so the call's records fold after every row that snapshot holds, in
-    commit order (fields/merge.yaml, Last). The cursor stays
+    commit order (fields/merge.yaml, Last), and a push that logged such an op past that snapshot
+    wrote the row, which orders the two (fields/merge.yaml, Versioned). The cursor stays
     at the last row at or below the snapshot, so a row committed after the snapshot stays ahead of
     it for its wake (Woken); the call's own rows reach the fold in its arguments and are never
     logged, the log writing the rows of only the fields the fold left, and counting the folded
@@ -960,8 +961,9 @@ Hold:
     faster than its settle folds refuses the record, a refusal plain Convex does not make, which the
     common case (a backlog within one slice and no narrowing) never takes. The device holds the
     wait in memory: a driver restarted sends the record at once and is answered `held` afresh.
-    `fields:push` answers each fold that entered a version: its version, and its folded value only
-    where the fold shows it, its digest differing from what the row holds (the value the run's stale
+    `fields:push` answers each fold that entered a version, and each field it left whose rows hold
+    an ordered op under the fresh entry the row takes (fields/merge.yaml, Versioned): its version,
+    and its folded value only where the fold shows it, its digest differing from what the row holds (the value the run's stale
     read took, or what a seat left there, mutations/nested.yaml, Seated), so a value the row holds
     already crosses no call. In the same transaction, the run patches each such row once: the value
     where shown, the version entry where entered, from the row as its stale read took it, which
@@ -972,8 +974,9 @@ Hold:
     transaction reads the writer's admission row, which it writes, and each control a fold patches,
     by its id, so two pushes folding one field conflict on its control and on its row, as two plain
     patches of one row do, and a push that folds nothing of a row meets it only where its run wrote
-    it. The fold reads each control alone, never in its row's range: a fold of a sibling field
-    patches only its own control. The push answers no field's chunks: its answer stamps and refuses
+    it or it left the row's ordered ops logged (fields/merge.yaml, Versioned). The fold reads each
+    control alone, never in its row's range: a fold of a sibling field patches only its own
+    control. The push answers no field's chunks: its answer stamps and refuses
     (fields/merge.yaml, Answered), the device's own record shows pending, as authored, until the
     field's chunks read answers the transition holding it, and the row renders it there with its
     other fields (fields/merge.yaml, Holds, Cut), so the hold reads no chunk, map or status range

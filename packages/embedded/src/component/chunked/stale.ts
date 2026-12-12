@@ -5,6 +5,7 @@ import type { Doc, Id, MutationCtx } from "../server";
 import { Meter } from "../meter";
 import { Room } from "../room";
 import { Receipts } from "../sequenced/receipts";
+import { Folder } from "./fold";
 import { Log } from "./log";
 import { ConvexStore, type Chunked, type Fields } from "./store";
 import type { Version } from "./version";
@@ -18,6 +19,7 @@ import { Paged } from "../../server/paged";
 import type { Kind } from "../../sequence/schema";
 import type { Behind, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Stale as StaleLaw } from "../../../../../docs/spec/runtime/meta.yaml";
+import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 
 const CHUNKED: readonly Chunked[] = [
   "chunkHeads",
@@ -165,7 +167,7 @@ export class Stale implements Source {
         { fields: Paged.encode(page.map(({ each, row }) => Stale.#asked(each, row))), room },
         { useStaleSnapshot: true },
       );
-      if (drafted.full) return { held, entered };
+      if (drafted.full) return { held, entered: Stale.#unfolded(holding) };
       const answered = Paged.decode(drafted.answers).length;
       if (answered === 0)
         throw hostedError("EMBEDDED_INVARIANT", "a push's hold answered no field");
@@ -208,6 +210,16 @@ export class Stale implements Source {
       Meter.plus(reserve, { bytesWritten: kept.bytes, documentsWritten: kept.documents }),
     );
     return { held, entered };
+  }
+
+  /** {@link Versioned} */
+  static #unfolded(this: void, holding: readonly { each: Holds; row: Row }[]): Entered[] {
+    return holding.flatMap(({ each, row }) => {
+      if (Folder.commutes(each.kind, each.own)) return [];
+      const { table, rowId, name } = each.place;
+      const version = { counter: row.entry?.counter ?? 0, nonce: ConvexStore.nonce() };
+      return [{ table, rowId, name, version, present: row.present, kind: each.kind }];
+    });
   }
 
   /** {@link Hold}: the receipts' verdicts, the writer's marks and the rows no hold folded. */

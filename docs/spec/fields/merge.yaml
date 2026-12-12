@@ -469,16 +469,23 @@ Versioned:
     folds of one field both write its row and conflict there, as two plain patches of one row do,
     and a component document two folds write is never written by one the row does not order (owner
     ruling 12-11). A holding push writes the row with the fold (fields/log.yaml, Hold), and its
-    settle finds nothing to patch. A call is refused as a restored pair against the row version the
-    control keeps. So after every commit the row's entry is the control's row version and the row's
-    value is what the control's state renders, or, for a first state whose row holds items without
-    `_id`s, what it renders less the `_id`s it derives (Assigned); a reader judges an outside write
+    settle finds nothing to patch. Every push that leaves a row's ordered ops unfolded (Last: a
+    move, a hang, an item's set, a mark, any keyed op but a count field's difference), logged for
+    the settle, writes the row as a plain patch would, its entry a fresh version the control never
+    wrote: a push folding or leaving ordered ops of the field beside it meets it on the row and
+    Convex orders them, the conflict on the row alone, never on component state, at one row write,
+    and the next fold, finding the entry other than the control's, writes the row
+    (`lean/Embedded/Snapshot.lean`, `logged_writes_entry`, `logged_folds`). A call is refused as a
+    restored pair against the row version the control keeps. So after every commit the row's entry
+    is the control's row version, or the one a push left ordered ops under, and the row's value is
+    what the control's state renders, or, for a first state whose row holds items without `_id`s,
+    what it renders less the `_id`s it derives (Assigned); a reader judges an outside write
     by the value against the control's digest and lays the field again from the row
     (fields/log.yaml, Reseeded), never by the entry, which a first state leaves unwritten. A re-seed
     issues counter plus one under a nonce every reader derives alike, and the control names it as
     `seeded`, which a chunk answer carries so a device realigns its head on every answer naming
     another (fields/log.yaml, Rekeyed).
-  from: [principles.Cost, principles.NoLoss]
+  from: [Last, principles.Cost, principles.NoLoss]
 
 Behind:
   rule: >-

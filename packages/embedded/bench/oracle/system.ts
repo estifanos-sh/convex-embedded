@@ -252,9 +252,10 @@ export class System {
   /** The version a push that logged began on, while the step after it has not run: a settle
    * next folds first on that snapshot, as a fold that began beside the push. */
   #beside: number | undefined;
-  /** The row a push's hold stored, its field's value and version entry: the application's row
-   * lives in {@link System.#rows} alone, so the hold's patch of it is taken here and committed as
-   * the push's row (docs/spec/fields/log.yaml, Hold). */
+  /** The row a push's run patched, its field's value and version entry: the application's row
+   * lives in {@link System.#rows} alone, so the run's patch of it, a hold's fold or the entry of
+   * ordered rows it left logged, is taken here and committed as the push's row
+   * (docs/spec/fields/log.yaml, Hold; docs/spec/fields/merge.yaml, Versioned). */
   #stored: Row | undefined;
   readonly #tokens: Tokens;
   readonly #rows: Row[] = [];
@@ -984,7 +985,17 @@ export class System {
       this.#change((model) => model.ahead(effect, ahead), record);
     }
     device.answered = this.#store.now;
-    const held = this.#taken();
+    // docs/spec/fields/merge.yaml, Versioned
+    const stored = this.#taken();
+    const committed = Versions.ts(this.#store.now);
+    const unfolded =
+      logged &&
+      (await this.#store.read(this.#store.now, async (ctx) =>
+        (await ctx.db.query("chunkRows").collect()).some(
+          (row) => row.writer === device.writer && row.ts === committed,
+        ),
+      ));
+    const held = unfolded ? undefined : stored;
     if (
       logged &&
       (await this.#store.read(
@@ -997,7 +1008,7 @@ export class System {
     // which its answer's chunks land on the device (docs/spec/fields/log.yaml, Unlanded).
     if (outcomes.some((outcome) => "moved" in outcome)) device.at = now;
     this.#commit(
-      held ?? before,
+      stored ?? before,
       (held !== undefined || !logged) && this.#settled[this.#settled.length - 1] === true,
     );
     if (held !== undefined) {
