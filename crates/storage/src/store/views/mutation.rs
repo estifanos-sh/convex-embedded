@@ -17,8 +17,7 @@ impl Receipt<'_> {
             .read(|txn| txn.mutation_record(owner, mutation_id))
     }
 
-    /// Records, for `owner` that may replay it, that the deployment's mutation `mutation_id` was
-    /// handed to the session (docs/spec/runtime/tabs.yaml, Hosted).
+    /// docs/spec/runtime/tabs.yaml, Hosted
     pub fn send(&self, owner: &str, mutation_id: &str) -> Result<(), StorageError> {
         self.write(
             owner,
@@ -71,7 +70,7 @@ impl Receipt<'_> {
         })
     }
 
-    /// docs/spec/runtime/tabs.yaml, Receipt.
+    /// docs/spec/runtime/tabs.yaml, Receipt
     pub fn ack(&self, owner: &str, mutation_ids: &[String]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.store().acks.lock().extend(
@@ -92,7 +91,7 @@ impl Receipt<'_> {
         })
     }
 
-    /// docs/spec/runtime/tabs.yaml, Receipt.
+    /// docs/spec/runtime/tabs.yaml, Receipt
     pub fn keep(&self, owner: &str, mutation_ids: &[String]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {

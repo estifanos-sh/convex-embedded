@@ -8,8 +8,6 @@ impl Results<'_> {
         self.store.read(|txn| txn.result_read(key))
     }
 
-    /// The result at `key` as its digest, and its entry unless the digest is `known`: a caller
-    /// holding the entry under `known` decodes nothing while the stored result is unchanged.
     pub fn since(
         &self,
         key: &str,

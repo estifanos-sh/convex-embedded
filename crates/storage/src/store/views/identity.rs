@@ -7,13 +7,11 @@ use crate::types::IdentityState;
 scoped! { Identity }
 
 impl Identity<'_> {
-    /// The active partition's key: what every partition-scoped read and write addresses.
     #[must_use]
     pub fn key(&self) -> String {
         self.store.identity_key.read().as_ref().to_owned()
     }
 
-    /// Whether the active partition's key is `key`, read without a copy.
     #[must_use]
     pub fn named(&self, key: &str) -> bool {
         self.store.identity_key.read().as_ref() == key
@@ -24,9 +22,7 @@ impl Identity<'_> {
         Ok((identity_key, state.and_then(|state| state.identity)))
     }
 
-    /// The user the active partition's Convex Auth session belongs to, as the deployment last
-    /// answered it: what the device answers its own session's `getSession` with
-    /// (docs/spec/sync/auth/partitions.yaml, Principal).
+    /// docs/spec/sync/auth/partitions.yaml, Principal
     pub fn user(&self) -> Result<Option<String>, StorageError> {
         Ok(self.state()?.1.and_then(|state| state.user))
     }
@@ -73,7 +69,6 @@ impl Identity<'_> {
             }
             .encode();
             let bootstrapped = txn.store().layout()? == Layout::Bootstrapped;
-            // The state the store already holds, as an open finds it, is not written again.
             let held = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
                 .is_some_and(|held| held == state);
@@ -113,14 +108,8 @@ impl Identity<'_> {
         })
     }
 
-    /// Deletes everything under the active identity partition and mints it a new replica, but
-    /// for its unsent writes, which its outbox keeps for a carry to replay.
-    /// docs/spec/storage/outbox.md, Stale. A partition whose queue holds pushes keeps the queue
-    /// and its replica instead, which takes a new one once they are answered
-    /// (docs/spec/sync/auth/partitions.yaml, Clear). Each room of `rooms` keeps the frame records
-    /// of the device's room author there, read from the store in the clear's commit, so its chain
-    /// resumes past its last and a queued push's frame is still held (docs/spec/sync/peers.yaml,
-    /// Forked).
+    /// docs/spec/storage/outbox.md, Stale; docs/spec/sync/auth/partitions.yaml, Clear;
+    /// docs/spec/sync/peers.yaml, Forked
     pub fn clear(&self, rooms: &[(String, sequence::room::Author)]) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
@@ -138,8 +127,6 @@ impl Identity<'_> {
                 (Some(left), Some(_)) => left,
                 (left, _) => {
                     let id = txn.store().entropy.lock().uuid();
-                    // The partition keeps its root, so the prefixes its runtime mints under stay
-                    // its own.
                     ReplicaRecord::new(id, left.map_or(id, |left| left.root))
                 }
             };
@@ -149,8 +136,7 @@ impl Identity<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_replica_read(&identity_key))?;
             numbered.redraw();
-            // docs/spec/sync/peers.yaml, Stamp: the directory keeps the author's index across a
-            // clear, so its fresh writer frames under a draw no frame of it went under before.
+            // docs/spec/sync/peers.yaml, Stamp
             let numbered = crate::fields::Replica {
                 base: numbered.base,
                 draw: numbered.draw,

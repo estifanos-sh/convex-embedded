@@ -1,8 +1,6 @@
 use super::scoped;
 
 scoped! {
-    /// A mutation holds the gate from its first read until its commit or failure. The core
-    /// queues replication inputs and runs no maintenance while it is held.
     Gate
 }
 

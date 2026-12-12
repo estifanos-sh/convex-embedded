@@ -4,7 +4,6 @@ use super::scoped;
 use crate::arena::Arenas;
 use crate::store::{FileMetadata, FileStoreInput, StorageError};
 
-/// The bytes one digest names: their content id, size, and the bytes a chunk holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileBody {
     pub content: u64,
@@ -15,8 +14,6 @@ use crate::types::Walk;
 
 scoped! { File }
 
-/// The bytes `out` holds before a chunk [`File::read_chunk`] reads in place: the record's nonce
-/// lands there while it is opened.
 pub const CHUNK_ROOM: usize = crate::arena::ROOM;
 
 impl File<'_> {
@@ -28,7 +25,6 @@ impl File<'_> {
         })
     }
 
-    /// The files `page` walks.
     pub fn page(&self, page: &Walk<'_>) -> Result<Vec<FileMetadata>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -36,8 +32,6 @@ impl File<'_> {
         })
     }
 
-    /// The bytes the hex digest `sha256` names: their content id, size, and the bytes a chunk
-    /// holds; `None` when the store holds none.
     pub fn body(&self, sha256: &str) -> Result<Option<FileBody>, StorageError> {
         let Some(sha256) = value::Hex::array::<32>(sha256) else {
             return Ok(None);
@@ -53,10 +47,6 @@ impl File<'_> {
         })
     }
 
-    /// Appends chunk `index` of `content` to `out`, read in place once its record's tag
-    /// holds, after `head` has written what goes before it for its length, at least
-    /// [`CHUNK_ROOM`] bytes; `false` once the bytes are gone: a body read across calls whose file
-    /// was deleted between them reads as absent.
     pub fn read_chunk(
         &self,
         content: u64,
@@ -77,7 +67,6 @@ impl File<'_> {
         })
     }
 
-    /// Where chunk `index` of `content` lies: its arena, its record's offset and its length.
     fn record(
         txn: &crate::store::Txn<'_>,
         content: u64,
@@ -92,26 +81,19 @@ impl File<'_> {
             .map(|at| (body.arena, at, Arenas::chunk(body.size, index))))
     }
 
-    /// Stores the file whose bytes `stage` holds: one commit publishes them with the file's
-    /// metadata, id mapping, pending upload and hold. A digest other than the one `input`
-    /// expects refuses the file and drops the stage.
     pub fn write(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
         self.stored(stage, input, true)
     }
 
-    /// [`Self::write`] with no upload, which the first call naming the file writes
-    /// (docs/spec/fields/sealed.yaml, Attached).
+    /// docs/spec/fields/sealed.yaml, Attached
     pub fn keep(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
         self.stored(stage, input, false)
     }
 
-    /// Whether the file this device stored as `storage_id` waits for a call to name it.
     pub fn unnamed(&self, storage_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.file_unnamed(storage_id))
     }
 
-    /// Writes the upload of the unnamed file `storage_id`, which a call names plain; answers
-    /// whether it was unnamed.
     pub fn name(&self, storage_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -131,9 +113,6 @@ impl File<'_> {
         })
     }
 
-    /// Refiles the unnamed file `storage_id` under the envelope `stage` holds, sealed from its
-    /// bytes, and writes its upload, in one commit; a file named since is refused and the stage
-    /// dropped.
     pub fn seal(&self, storage_id: &str, stage: u64) -> Result<FileMetadata, StorageError> {
         self.store.read(|txn| {
             let sealed = txn.atomic(|| {
@@ -163,7 +142,6 @@ impl File<'_> {
         })
     }
 
-    /// The first row a held page names the deployment's file `file` in.
     pub fn holder(&self, file: &str) -> Result<Option<crate::RemoteMember>, StorageError> {
         self.store.read(|txn| txn.file_holder(file))
     }

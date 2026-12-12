@@ -3,11 +3,8 @@ use super::{scoped, subviews};
 use crate::store::{IdMap, Ident, StorageError};
 use crate::types::Locus;
 
-/// The meta key a table's deployment table number is kept under, with the snapshot that showed
-/// it.
 pub(crate) const HOSTED_TABLE_META: &str = "hosted_table:";
 
-/// The meta key the table a deployment table number names is kept under.
 pub(crate) const HOSTED_NUMBER_META: &str = "hosted_number:";
 
 scoped! { Id, Local, Hosted }
@@ -18,10 +15,7 @@ subviews!(Id {
 });
 
 impl Id<'_> {
-    /// The row `id` names in `table`: the id the store files it under and what a push names it
-    /// by, a minted id followed through its lineage once its settlement filed the row under its
-    /// hosted id (docs/spec/storage/ids.md, Decoded). Every lookup of a row by an id a caller
-    /// was handed goes through here.
+    /// docs/spec/storage/ids.md, Decoded
     pub fn resolve<'a>(
         &self,
         table: &str,
@@ -30,8 +24,6 @@ impl Id<'_> {
         self.store.snapshot(|txn| txn.id_resolve(table, id))
     }
 
-    /// The mapping of the row `id` names in `table`, as [`Self::resolve`] finds it: a minted id's
-    /// own while the row is filed under it, else the hosted id's its lineage names.
     pub fn mapping(
         &self,
         table: &str,
@@ -40,8 +32,6 @@ impl Id<'_> {
         self.store.snapshot(|txn| txn.id_mapping(table, id))
     }
 
-    /// The table the row id `id` belongs to: the one a minted id names, else the one a hosted
-    /// id's table number names once a page or settlement carried one of its rows.
     pub fn owner(&self, id: value::RowId<'_>) -> Result<Option<String>, StorageError> {
         match id {
             value::RowId::Minted { table, .. } => Ok(Some(table.to_owned())),
@@ -51,12 +41,8 @@ impl Id<'_> {
         }
     }
 
-    /// Files each lineage pair a feed entry or snapshot introduced (docs/spec/storage/ids.md,
-    /// Named): the hosted id of a row another replica minted, so a value naming it renders that
-    /// id whether or not the store holds the row. A lineage this replica minted names the row it
-    /// holds under it (docs/spec/fields/lineage.yaml, Pair), so its pair is never filed. Answers
-    /// the lineage of each pair it filed, and the commit that wrote the rows naming one
-    /// (docs/spec/storage/ids.md, Unnamed).
+    /// docs/spec/storage/ids.md, Named; docs/spec/fields/lineage.yaml, Pair;
+    /// docs/spec/storage/ids.md, Unnamed
     pub fn name(
         &self,
         named: &[crate::types::RemoteIdMap],
@@ -67,9 +53,7 @@ impl Id<'_> {
         self.store.read(|txn| txn.atomic(|| txn.id_name(named)))
     }
 
-    /// The id every replica names `table`'s row `id` by, its lineage id: the id another replica
-    /// minted for a row it inserted offline, which the store files under its hosted id, else the
-    /// id the store holds it under (docs/spec/fields/lineage.yaml, Row).
+    /// docs/spec/fields/lineage.yaml, Row
     pub fn lineage(&self, table: &str, id: value::RowId<'_>) -> Result<String, StorageError> {
         let value::RowId::Hosted { text, .. } = id else {
             return Ok(id.text().to_owned());
@@ -82,9 +66,6 @@ impl Id<'_> {
         })
     }
 
-    /// Whether a write still pending may give the row `filing` resolved its hosted id: a file's
-    /// held upload, or a row's unsettled local write. Once neither stands, the id maps as it is
-    /// now or never.
     pub fn pending(&self, table: &str, filing: &Locus<'_>) -> Result<bool, StorageError> {
         let local_id = filing.id();
         self.store.read(|txn| {
@@ -101,7 +82,6 @@ impl Id<'_> {
         })
     }
 
-    /// Up to `limit` of `table`'s mappings past the local id `after`, by local id.
     pub fn page(
         &self,
         table: &str,
@@ -119,8 +99,6 @@ impl Id<'_> {
 }
 
 impl Local<'_> {
-    /// The id the row `id` of `table` is filed under while a live mapping names `id` its hosted
-    /// id, as a settlement asks it of the ids an answer carries.
     pub fn read(&self, table: &str, id: value::RowId<'_>) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
@@ -131,12 +109,6 @@ impl Local<'_> {
 }
 
 impl Hosted<'_> {
-    /// The length of the hosted ids `table`'s rows hold or will hold: every id of one deployment
-    /// table has the same length, its table number's (convex-backend `crates/value/src/id_v6.rs`),
-    /// so it is the length of the id of the row the deployment answered at the latest snapshot,
-    /// which the first page or settlement carrying one of its rows leaves. Before that, for a
-    /// table still empty, and for a device table, which the deployment never holds, it is the
-    /// shortest, so a bound measured with it never refuses what the deployment accepts.
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;
@@ -144,9 +116,7 @@ impl Hosted<'_> {
         })
     }
 
-    /// The hosted spelling of the minted id `minted` of `table`, the id the deployment answers for
-    /// a row no replay inserted (docs/spec/storage/ids.md, Normalize), or `None` while `table`'s
-    /// number is unlearned.
+    /// docs/spec/storage/ids.md, Normalize
     pub fn behind(
         &self,
         table: &str,
@@ -161,7 +131,6 @@ impl Hosted<'_> {
         }))
     }
 
-    /// `table`'s deployment table number, once a page or settlement carried one of its rows.
     pub fn number(&self, table: &str) -> Result<Option<u32>, StorageError> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;

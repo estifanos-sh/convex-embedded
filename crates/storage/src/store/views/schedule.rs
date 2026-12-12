@@ -6,8 +6,6 @@ scoped! { Schedule, Lease }
 
 subviews!(Schedule { lease: Lease });
 
-/// convex-backend's failure of an action whose run ended before it settled
-/// (`application/src/scheduled_jobs/mod.rs`): it ran at most once, so it is not run again.
 const TRANSIENT: &str = "Transient error while executing action";
 
 impl Schedule<'_> {
@@ -16,8 +14,6 @@ impl Schedule<'_> {
             .read(|txn| txn.atomic(|| txn.schedule_write(job)))
     }
 
-    /// When the next lease with `local` takes a job: the earliest due time of a pending job or of
-    /// a running one an ended stay leased. A job this stay runs wakes nothing.
     pub fn wake(&self, local: bool) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -30,7 +26,6 @@ impl Schedule<'_> {
         })
     }
 
-    /// When the earliest finished job expires.
     pub fn expiry(&self) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -39,8 +34,6 @@ impl Schedule<'_> {
         })
     }
 
-    /// Deletes the finished jobs Convex's retention has ended by `now_ms`, a batch to a commit,
-    /// and answers their ids.
     pub fn expire(&self, now_ms: i64) -> Result<Vec<String>, StorageError> {
         let mut gone = Vec::new();
         loop {
@@ -62,7 +55,6 @@ impl Schedule<'_> {
         self.store.read(|txn| txn.schedule_read(job_id))
     }
 
-    /// The jobs `page` walks.
     pub fn page(&self, page: &Walk<'_>) -> Result<Vec<ScheduledJob>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -71,7 +63,6 @@ impl Schedule<'_> {
         })
     }
 
-    /// Completes a job this stay holds leased; any other is left as it is.
     pub fn complete(
         &self,
         job_id: &str,
@@ -81,7 +72,6 @@ impl Schedule<'_> {
             .read(|txn| txn.schedule_settle(job_id, ScheduledState::Complete, now_ms, None))
     }
 
-    /// Fails a job this stay holds leased; any other is left as it is.
     pub fn fail(
         &self,
         job_id: &str,
@@ -92,7 +82,6 @@ impl Schedule<'_> {
             .read(|txn| txn.schedule_settle(job_id, ScheduledState::Failed, now_ms, Some(error)))
     }
 
-    /// Cancels a job before it runs; with `local`, for a device-only function, only a job of one.
     pub fn cancel(
         &self,
         job_id: &str,
@@ -110,11 +99,6 @@ impl Schedule<'_> {
 }
 
 impl Lease<'_> {
-    /// Leases the next due job at `now_ms`, of the device's own functions with `local`, to this
-    /// stay (`Lease`). An action an ended stay leased may have run its side effects, and a
-    /// scheduled action runs at most once (docs.convex.dev/scheduling/scheduled-functions, "Error
-    /// handling"), so it fails rather than runs again. Answers the job leased and the ids of the
-    /// actions it failed.
     pub fn write(
         &self,
         now_ms: i64,

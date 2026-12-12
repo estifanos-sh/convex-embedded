@@ -5,8 +5,6 @@ use crate::store::StorageError;
 scoped! { Deployment }
 
 impl Deployment<'_> {
-    /// What the deployment answered `ctx.meta.getDeploymentMetadata()` with when the store last
-    /// connected to it, or `None` before it has.
     pub fn read(&self) -> Result<Option<value::Value>, StorageError> {
         self.store.snapshot(|txn| {
             txn.bootstrap_read(DEPLOYMENT_KEY)?
@@ -33,8 +31,7 @@ impl Deployment<'_> {
         })
     }
 
-    /// The epoch of the deployment's state this store replicated (docs/spec/sync/reset.md,
-    /// Epoch), or `None` before an identity read named one.
+    /// docs/spec/sync/reset.md, Epoch
     pub fn epoch(&self) -> Result<Option<Epoch>, StorageError> {
         self.store.snapshot(|txn| {
             txn.bootstrap_kept(EPOCH_KEY)?
@@ -56,8 +53,7 @@ impl Deployment<'_> {
     }
 }
 
-/// The epoch of the deployment's state an identity read named (docs/spec/sync/reset.md, Epoch):
-/// the one before the state's first stamp, or the stamp or reset that began it.
+/// docs/spec/sync/reset.md, Epoch
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Epoch {
     Before,

@@ -18,11 +18,9 @@ subviews!(Doc {
     search: Search,
 });
 
-/// One row's key as a handler's first read of it builds it.
 pub enum Built {
     Held(value::Value),
     Absent,
-    /// A field under it the device does not hold, in a row the handler did not read.
     Unheld,
 }
 
@@ -39,9 +37,7 @@ pub struct Documents {
 }
 
 impl Doc<'_> {
-    /// The documents of `table` that `ids` names, in that order, as a result the deployment
-    /// returned holds them under their top-level `keys` (every key when `keys` is empty); an id
-    /// no row holds is left out (docs/spec/fields/disclosure.yaml, Manifest).
+    /// docs/spec/fields/disclosure.yaml, Manifest
     pub fn returned(
         &self,
         table: &str,
@@ -56,9 +52,6 @@ impl Doc<'_> {
         })
     }
 
-    /// The value of the top-level key `root` of each row `rows` names by id and creation time,
-    /// in that order: what a query's handler reads on its first read of the key. The row `read` names is the one the handler read: a field it
-    /// lacks refuses the read; another row's leaves that row `Unheld`.
     pub fn built(
         &self,
         table: &str,
@@ -75,28 +68,20 @@ impl Doc<'_> {
         })
     }
 
-    /// The document `id` of `table` as a handler receives it, encoded, and the size of its fields
-    /// as Convex counts them, `_id` and `_creationTime` aside; `None` when the table holds no such
-    /// row. A point read builds no document: the row goes from its stored bytes to the answer.
     pub fn row(&self, table: &str, id: &str) -> Result<Option<(Vec<u8>, usize)>, StorageError> {
         self.store.snapshot(|txn| txn.doc_row(table, id))
     }
 
-    /// The plain fields of the document `id` of `table`, its id and creation time among them;
-    /// `None` when the table holds no such row.
     pub fn image(&self, table: &str, id: &str) -> Result<Option<value::Value>, StorageError> {
         self.store.snapshot(|txn| txn.doc_image(table, id))
     }
 
-    /// The names of the shape a page named by `shape`, in the order its rows hold them.
     pub fn names(&self, shape: u32) -> Result<std::sync::Arc<[String]>, StorageError> {
         self.store.shape_names(shape)
     }
 }
 
 impl DocPage<'_> {
-    /// The documents of one page `spec` reads, and the key past which the next page starts, one
-    /// value per physical order column, when more rows follow.
     pub fn read(&self, spec: &ReadSpec) -> Result<(Objects, Option<Vec<ColValue>>), StorageError> {
         self.store.read(|txn| txn.read_page(spec))
     }
@@ -116,7 +101,6 @@ impl DocPlan<'_> {
 }
 
 impl Count<'_> {
-    /// The rows `table` holds, from its counter.
     pub fn read(&self, table: &str) -> Result<i64, StorageError> {
         self.store.read(|txn| {
             let runtime = txn.store().runtime(table)?;

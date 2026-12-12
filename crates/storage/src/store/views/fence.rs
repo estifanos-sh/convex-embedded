@@ -4,8 +4,6 @@ use crate::store::StorageError;
 scoped! { Fence }
 
 impl Fence<'_> {
-    /// Writes the next leader fence and answers it: one past the stored fence, or past `floor`
-    /// when that is higher, as it is for a reset store whose last term every worker still knows.
     pub fn write(&self, floor: Option<&str>) -> Result<String, StorageError> {
         let floor = floor
             .map(|floor| {

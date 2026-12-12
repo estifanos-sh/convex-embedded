@@ -27,7 +27,6 @@ pub(crate) mod stage;
 pub(crate) mod upload;
 pub(crate) mod wal;
 
-/// One collaborative field, addressed by table, row, and field path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldAt<'a> {
     pub(crate) table: &'a str,
@@ -46,7 +45,6 @@ impl<'a> FieldAt<'a> {
     }
 }
 
-/// Every view, reachable from the store; each call takes the operation lock.
 macro_rules! receivers {
     ($($name:ident: $module:ident::$view:ident),* $(,)?) => {
         impl EmbeddedStore {
@@ -89,7 +87,6 @@ receivers! {
     rooms: rooms::Rooms,
 }
 
-/// Views over one store, each a borrowing handle with no state of its own.
 macro_rules! scoped {
     ($($(#[$attr:meta])* $view:ident),* $(,)?) => {
         $(
@@ -101,7 +98,6 @@ macro_rules! scoped {
     };
 }
 
-/// The views one view composes, reached by name: `store.remote().page()`.
 macro_rules! subviews {
     ($parent:ident { $($(#[$attr:meta])* $name:ident: $view:ident),* $(,)? }) => {
         impl<'a> $parent<'a> {

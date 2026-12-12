@@ -1,6 +1,4 @@
-//! The store's side of the outbox (docs/spec/storage/outbox.md, Reconcile): what the current
-//! partition's queue and its outbox each hold that the other does not, and the commit that queues
-//! a carried call again.
+//! docs/spec/storage/outbox.md, Reconcile
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -19,13 +17,9 @@ use crate::types::{CommitChanges, CommitPush, OriginKind, TablePlacement};
 use value::Value;
 
 scoped! {
-    /// The store's side of the unsent-writes outbox (`crates/storage/src/outbox.rs`), not the core's
-    /// queue of answers.
     Outbox
 }
 
-/// A carried call as this version queues it: the push fields this version names, and the ids
-/// minted now for the rows its call recorded inserting, in the same order.
 pub struct Replayed {
     pub id: String,
     pub id_paths: Vec<String>,
@@ -52,11 +46,6 @@ impl Outbox<'_> {
         })
     }
 
-    /// Makes the outbox hold every push the partition's queue holds, settles each live call of
-    /// the partition whose push a migration cut, its held records leaving their fields, and
-    /// answers its other live calls of the
-    /// partition the queue does not hold, in the order they were written: the calls a store that
-    /// was reset, or a commit that did not reach the store, left to replay.
     pub fn carry(&self) -> Result<Vec<Carried>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -117,8 +106,7 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/storage/outbox.md, Index: the current partition's carry has queued all it
-    /// answered, so the outbox holds its rows no longer.
+    /// docs/spec/storage/outbox.md, Index
     pub fn carried(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.driver.outbox_read(&mut crate::outbox::Outbox::release);
@@ -126,14 +114,7 @@ impl Outbox<'_> {
         })
     }
 
-    /// Queues `replayed` as a push of no device run: the deployment's run decides what it
-    /// writes, as it does for a record of no field. Its arguments are the call's as the outbox
-    /// holds them, read through every rename an earlier replay made, and its rows' recorded ids
-    /// are renamed to the ones minted now, an insert into a table the schema no longer replicates
-    /// left to the deployment's run alone, and each id the call's run minted reaches the row by
-    /// the id minted now (docs/spec/storage/ids.md, Renamed). Its after-images are the plain values the call's run
-    /// left, which only a refusal reads, to list them as the write's revisions. A call the queue
-    /// holds, or the outbox no longer does, is left as it is.
+    /// docs/spec/storage/ids.md, Renamed
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -231,7 +212,6 @@ impl Outbox<'_> {
     }
 }
 
-/// A replay's batch: a local mapping of each id it minted, made at `now_ms`.
 fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'static> {
     WriteBatch {
         id_mappings: inserts
@@ -264,9 +244,6 @@ fn replayed_receipt(
 }
 
 impl Txn<'_> {
-    /// A carried call's images as this store names them: a row the call inserted under the id
-    /// minted for it now, a hosted row under the id this store gives it (`local_for`), and each
-    /// id a value names alike. An image of a table the schema no longer replicates is dropped.
     fn replayed_images(
         &self,
         images: Vec<Image>,
@@ -306,7 +283,7 @@ impl Txn<'_> {
 struct Restore<'a> {
     device: WriteBatch<'a>,
     remote: WriteBatch<'a>,
-    /// docs/spec/storage/ids.md, Reset: `(table, from, to)`.
+    /// docs/spec/storage/ids.md, Reset
     pairs: Vec<(String, String, String)>,
     restored: Vec<(u64, u64)>,
     bytes: usize,
@@ -332,8 +309,7 @@ impl Txn<'_> {
         Ok(kept)
     }
 
-    /// docs/spec/storage/ids.md, Reset: each id of `identity`'s partition minted on a device that
-    /// the store files under or reaches by another, read in one walk of its lineage entries.
+    /// docs/spec/storage/ids.md, Reset
     fn keep_pairs(&self, identity: &str) -> Result<usize, StorageError> {
         let mut after: Option<Vec<u8>> = None;
         let mut kept = 0;

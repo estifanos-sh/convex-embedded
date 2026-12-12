@@ -4,8 +4,6 @@ use crate::store::{PendingDownload, StorageError};
 scoped! { Download }
 
 impl Download<'_> {
-    /// The download the file `storage_id` waits as: a held row names it and its bytes are not
-    /// installed.
     pub fn read(&self, storage_id: &str) -> Result<Option<PendingDownload>, StorageError> {
         self.store.snapshot(|txn| {
             let identity = txn.identity_key.read();
@@ -14,7 +12,6 @@ impl Download<'_> {
         })
     }
 
-    /// Up to `limit` waiting downloads past the download `after`, by local storage id.
     pub fn page(
         &self,
         after: Option<&str>,
@@ -27,10 +24,6 @@ impl Download<'_> {
         })
     }
 
-    /// Installs the file `download` names while the download still waits as it names it;
-    /// answers whether it did. With `stage`, from the bytes the stage holds, which must be the
-    /// digest and size the download names, else nothing installs and the stage is dropped; with
-    /// none, by reference to bytes the store already holds under its digest, when it does.
     pub fn install(
         &self,
         download: &PendingDownload,

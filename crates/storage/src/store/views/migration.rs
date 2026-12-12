@@ -23,17 +23,14 @@ subviews!(Migration {
     policy: Policy,
 });
 
-/// The meta key holding the digest of the pack whose engine opened over this store.
 const PACK_KEY: &str = "pack_opened";
 
 impl Migration<'_> {
-    /// The digest of the last pack whose engine opened over this store
-    /// (docs/spec/runtime/handlers.yaml, Touched).
+    /// docs/spec/runtime/handlers.yaml, Touched
     pub fn pack(&self) -> Result<Option<Vec<u8>>, StorageError> {
         self.store.read(|txn| txn.read_meta(PACK_KEY))
     }
 
-    /// Records `digest` as the pack whose engine opened over this store.
     pub fn pack_write(&self, digest: &[u8]) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.write_meta(PACK_KEY, digest)))
@@ -44,8 +41,6 @@ impl Migration<'_> {
         self.store.read(|txn| txn.migration_prepare(schema))
     }
 
-    /// The generation the store stands on, which only a cutover moves; `None` for a store nothing
-    /// laid out.
     pub fn active(&self) -> Result<Option<i64>, StorageError> {
         self.store
             .read(|txn| txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY))
@@ -155,8 +150,6 @@ impl Migration<'_> {
         })
     }
 
-    /// One page of the check that every row the bound candidate `generation` hydrates holds
-    /// `target`, resuming where the last page left it.
     #[inline(never)]
     pub fn check(&self, target: &Target, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store.read(|txn| {
@@ -288,8 +281,6 @@ impl DeletePhase<'_> {
                     "live candidate generation cannot be deleted".to_owned(),
                 ));
             }
-            // The generation's holds go first, a step's bytes of them at a time: releasing a hold
-            // costs a few keys and one range deletion, whatever the file's size.
             let (released, _) = txn.atomic(|| txn.holds_release_step(generation))?;
             if released > 0 {
                 return Ok(MigrationStep {
@@ -338,7 +329,6 @@ impl DeletePhase<'_> {
 }
 
 impl Policy<'_> {
-    /// One bounded step of the candidate's queue policy against `target`.
     #[inline(never)]
     pub fn step(&self, target: &Target, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store
@@ -347,9 +337,6 @@ impl Policy<'_> {
 }
 
 impl Txn<'_> {
-    /// The candidate for a store already active at `schema`, judged on the stored contract's
-    /// bytes, or `None` when anything differs and the full preparation must decide. The stored
-    /// schema manifest is not read: the contract names the schema by its hash.
     fn migration_current(
         &self,
         schema: &StoreSchema,
