@@ -192,9 +192,9 @@ impl Keys<'_> {
         Ok(true)
     }
 
-    pub(crate) fn book_clear(&mut self) {
+    pub(crate) fn book_clear(&mut self) -> Result<(), StorageError> {
         let addresses = self.table(Table::Book).tag(ADDRESSES);
-        self.clear(&addresses);
+        self.clear_held(&addresses)
     }
 
     pub(crate) fn book_wanted(

@@ -163,6 +163,12 @@ impl StorageError {
         }
     }
 
+    /// docs/spec/storage/end.md, Failed
+    #[must_use]
+    pub const fn rereads(&self) -> bool {
+        matches!(self, Self::Engine(lsm::Error::Io { .. }))
+    }
+
     /// The refusal this error names, in the vocabulary the device and the deployment share.
     #[must_use]
     pub const fn refusal(&self) -> Option<&'static str> {

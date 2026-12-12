@@ -19,12 +19,8 @@ impl Book<'_> {
     }
 
     pub fn browsed(&self) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.driver.keys(&mut |keys| {
-                keys.book_clear();
-                Ok(())
-            })
-        })
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.book_clear()))
     }
 
     /// docs/spec/sync/peers.yaml, Members

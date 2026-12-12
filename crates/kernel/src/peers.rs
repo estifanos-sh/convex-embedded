@@ -1,7 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Listened; docs/spec/sync/peers.yaml, Scope, Room, Book
 
-use std::collections::BTreeSet;
-use std::net::IpAddr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -98,6 +98,17 @@ pub(crate) struct Peers {
     seated: Option<([u8; 32], u64, bool)>,
     /// docs/spec/sync/peers.yaml, Book
     browsing: BTreeSet<[u8; 32]>,
+    /// docs/spec/sync/peers.yaml, Book
+    unwritten: Unwritten,
+    /// docs/spec/sync/peers.yaml, Released
+    unrendered: Moved,
+}
+
+/// docs/spec/sync/peers.yaml, Book
+#[derive(Default)]
+struct Unwritten {
+    started: bool,
+    found: BTreeMap<[u8; 32], Vec<SocketAddr>>,
 }
 
 impl Peers {
@@ -168,10 +179,30 @@ impl Peers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
-    pub(crate) fn found(&mut self, key: &[u8; 32]) {
+    pub(crate) fn found(&mut self, key: &[u8; 32], addresses: Vec<SocketAddr>) {
         if self.rooms.seats(key) {
             self.rooms.reach();
         }
+        self.unwritten.found.insert(*key, addresses);
+    }
+
+    /// docs/spec/sync/peers.yaml, Book
+    pub(crate) fn browsed(&mut self) {
+        self.unwritten.found.clear();
+        self.unwritten.started = true;
+    }
+
+    /// docs/spec/sync/peers.yaml, Book; docs/spec/storage/end.md, Failed
+    pub(crate) fn book(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        if self.unwritten.started {
+            store.book().browsed()?;
+            self.unwritten.started = false;
+        }
+        while let Some((key, addresses)) = self.unwritten.found.first_key_value() {
+            store.book().found(key, addresses)?;
+            self.unwritten.found.pop_first();
+        }
+        Ok(())
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
@@ -405,17 +436,30 @@ impl Peers {
         slot: &Slot,
         runtime: Option<(&str, &str)>,
         (outbox, online): (&mut Outbox, bool),
-    ) -> Result<(bool, Moved), StorageError> {
+    ) -> Result<bool, StorageError> {
         let moved = self.list(slot);
-        let derived = std::mem::take(&mut self.stale) || self.opened;
+        let derived = self.stale || self.opened;
         if derived {
             self.rooms.principal = self.listing.as_ref().map(|card| card.principal.clone());
             self.rooms.rehome(store)?;
         }
         self.stand(store, slot, runtime, outbox)?;
-        let mut rendered = self.seat(store, slot, (outbox, online))?;
-        self.browse(store, derived, outbox)?;
-        rendered.join(self.rooms.drain(store, self.endpoint.reach(), outbox)?);
+        let seated = self.seat(store, slot, (outbox, online))?;
+        self.unrendered.join(seated);
+        self.browse(store, outbox)?;
+        self.book(store)?;
+        Ok(moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    #[inline(never)]
+    pub(crate) fn drain(
+        &mut self,
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+    ) -> Result<Moved, StorageError> {
+        let drained = self.rooms.drain(store, self.endpoint.reach(), outbox)?;
+        self.unrendered.join(drained);
         outbox
             .sealer
             .convicted(self.rooms.reported().convicted.clone());
@@ -439,7 +483,7 @@ impl Peers {
                 refused: told.refused.map(str::to_owned),
             });
         }
-        Ok((moved, rendered))
+        Ok(std::mem::take(&mut self.unrendered))
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Clear
@@ -545,13 +589,9 @@ impl Peers {
     }
 
     /// docs/spec/sync/peers.yaml, Book
-    fn browse(
-        &mut self,
-        store: &EmbeddedStore,
-        derived: bool,
-        outbox: &mut Outbox,
-    ) -> Result<(), StorageError> {
-        if !self.rooms.moved() && !derived {
+    fn browse(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) -> Result<(), StorageError> {
+        self.stale |= self.rooms.moved();
+        if !self.stale && !self.opened {
             return Ok(());
         }
         let after: BTreeSet<[u8; 32]> = match &self.listing {
@@ -567,12 +607,13 @@ impl Peers {
         };
         let opened = std::mem::take(&mut self.opened);
         let before = std::mem::take(&mut self.browsing);
+        self.stale = false;
         if before == after && !opened {
             self.browsing = after;
             return Ok(());
         }
         for left in before.difference(&after) {
-            store.book().found(left, &[])?;
+            self.unwritten.found.insert(*left, Vec::new());
         }
         let (add, drop) = if opened {
             (after.iter().flatten().copied().collect(), Vec::new())

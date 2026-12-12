@@ -7,9 +7,14 @@
 //! take ends the store (docs/spec/storage/end.md, Turn), so a call it carried never hangs. Then H8: a
 //! resolve the core refuses by its form (a key that is not 32 bytes, an address cut short) is
 //! refused alone and traced, the store serving the flushes after it
-//! (docs/spec/runtime/kernel.yaml, Broken).
+//! (docs/spec/runtime/kernel.yaml, Broken). Then H9: a read the platform fails once, in each
+//! transaction in turn that a browse and two flushes begin, ends no store: the step it failed is
+//! owed again, read once more, and both flushes settle; failed in the owed turn too, it ends the
+//! store `EMBEDDED_STORAGE` (docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml,
+//! Broken).
 
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
@@ -409,6 +414,111 @@ fn resolved(
     Ok(pass)
 }
 
+/// What a store came to that was handed two flushes, the transaction `at` begun after its open's
+/// turns failing once as a read the platform failed: the flushes settled, the failure that ended
+/// it, and the transactions it began.
+fn unread(
+    dir: &std::path::Path,
+    at: Option<(u64, u64)>,
+) -> Result<(usize, Option<Failure>, u64), String> {
+    let (heard, hearing) = mpsc::channel();
+    let host = open(&dir.join("unread.store"), Box::new(Taken { heard }))?;
+    turned(host);
+    turned(host);
+    let arm = |armed| {
+        *storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = armed;
+    };
+    let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
+    arm(at);
+    let mut settled = 0;
+    let mut failed = None;
+    let mut browse = Some(CoreInput::Browsed);
+    'flushes: for call in FLUSHES {
+        let inputs = browse
+            .take()
+            .into_iter()
+            .chain([CoreInput::Flush { call }])
+            .collect();
+        if host.give(inputs).is_err() {
+            break;
+        }
+        loop {
+            match hearing.recv_timeout(UNREAD_HANG) {
+                Ok(Served::Settled(done)) if done == call => {
+                    settled += 1;
+                    break;
+                }
+                Ok(Served::Settled(_) | Served::Traced(_)) => {}
+                Ok(Served::Failed(failure)) => {
+                    failed = Some(failure);
+                    break 'flushes;
+                }
+                Err(_) => break 'flushes,
+            }
+        }
+    }
+    arm(None);
+    turned(host);
+    turned(host);
+    let began = storage::TRANSACTIONS.load(Ordering::Relaxed) - before;
+    close(host);
+    for heard in hearing.try_iter() {
+        if let Served::Failed(failure) = heard {
+            failed = Some(failure);
+        }
+    }
+    Ok((settled, failed, began))
+}
+
+const UNREAD_HANG: Duration = Duration::from_secs(2);
+
+/// Whether a store whose browse fails its one read serves on, both flushes settled, and reads
+/// for that browse once more, and ends only where the read fails in the turn it was owed to too.
+fn unreads(dir: &std::path::Path) -> Result<bool, String> {
+    let (settled, failed, began) = unread(dir, None)?;
+    if settled != FLUSHES.len() || failed.is_some() || began == 0 {
+        return Err(format!(
+            "a browse and two flushes with no read failed began {began} transactions, settled {settled} and ended {}",
+            failed
+                .and_then(|failure| failure.code)
+                .as_deref()
+                .unwrap_or("no store")
+        ));
+    }
+    let mut ended = Vec::new();
+    let mut hung = Vec::new();
+    let mut unowed = Vec::new();
+    for at in 0..began {
+        let (settled, failed, again) = unread(dir, Some((at, 1)))?;
+        match failed {
+            Some(failure) => ended.push(format!(
+                "{at} {}",
+                failure.code.as_deref().unwrap_or("untyped")
+            )),
+            None if settled != FLUSHES.len() => hung.push(at.to_string()),
+            None if again != began + 1 => unowed.push(format!("{at} began {again}")),
+            None => {}
+        }
+    }
+    let (_, every, _) = unread(dir, Some((0, u64::MAX)))?;
+    let every = every.and_then(|failure| failure.code);
+    let pass = ended.is_empty()
+        && hung.is_empty()
+        && unowed.is_empty()
+        && every.as_deref() == Some("EMBEDDED_STORAGE");
+    println!(
+        "H9 host: one failed read in each of {began} transactions of a browse and two flushes: the store ended at [{}], a flush never settled at [{}], the read was not owed once more at [{}]; every read failed: {}: {}",
+        ended.join(", "),
+        hung.join(", "),
+        unowed.join(", "),
+        every.as_deref().unwrap_or("the store served on"),
+        if pass { "pass" } else { "RED" },
+    );
+    Ok(pass)
+}
+
 /// Whether each malformed resolve is refused alone, and a whole one of an unwanted key ignored.
 fn resolves(dir: &std::path::Path) -> Result<bool, String> {
     let mut held = true;
@@ -511,14 +621,14 @@ pub(crate) fn run() -> ExitCode {
             "H7 host: a dropped turn was answered, so the refused case is no longer the only way out"
         );
     }
-    let by_resolved = match resolves(&dir) {
+    let by_served = match resolves(&dir).and_then(|held| Ok(unreads(&dir)? && held)) {
         Ok(held) => held,
         Err(error) => {
-            eprintln!("the store handed a resolve: {error}");
+            eprintln!("the store handed a resolve or failed a read: {error}");
             return ExitCode::FAILURE;
         }
     };
-    if by_effects && by_rows && by_piece && by_reply && by_crossing && by_untaken && by_resolved {
+    if by_effects && by_rows && by_piece && by_reply && by_crossing && by_untaken && by_served {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

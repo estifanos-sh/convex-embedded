@@ -118,6 +118,32 @@ pub static STRANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
+/// docs/spec/storage/end.md, Failed
+#[cfg(feature = "counters")]
+pub static TRANSACTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// docs/spec/storage/end.md, Failed
+#[cfg(feature = "counters")]
+pub static UNREAD: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+
+/// docs/spec/storage/end.md, Failed
+#[cfg(feature = "counters")]
+pub(crate) fn unread() -> bool {
+    TRANSACTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut left = UNREAD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match *left {
+        Some((0, failures)) => {
+            *left = (failures > 1).then(|| (0, failures - 1));
+            true
+        }
+        Some((more, failures)) => {
+            *left = Some((more - 1, failures));
+            false
+        }
+        None => false,
+    }
+}
 /// The two hooks the bench installs to count the work inside a named phase of the store: entering
 /// it and leaving it.
 #[cfg(feature = "counters")]

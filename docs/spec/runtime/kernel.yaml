@@ -27,7 +27,9 @@ Owes:
   rule: >-
     A turn owes the next (`Busy`) while a watch owes a run or a scope write, the store's maintenance
     or close owes a unit, the driver has a moved listing to take, an answer this turn took leaves
-    work the next must sign, or the turn noticed its instance end, which the next stops; else it is
+    work the next must sign, a step's read failed, which the next reads again, a step broke beside
+    effects the turn released, which the next answers (Broken), or the turn noticed its instance
+    end, which the next stops; else it is
     `Idle` until an input or its wake (Woken). A move with no work owes none, so no exchange comes
     back to find nothing (storage/maintenance.md, Unit). An ending instance runs no watch, its queue
     the reopened instance's, and a halted stop waits only on the run in flight, so a sleeping
@@ -38,8 +40,15 @@ Broken:
   rule: >-
     A turn's reply is a failure only for what broke of the device's own: a step of the turn whose
     store failed it, kept as the core's one state from the first step that failed, written only
-    where a step hands its store's error on, until a reply that releases no effect carries it and
-    ends the store on its host (storage/end.md, Turn). An instance's end is the reopen's instead
+    where a step hands its store's error on, and answered by the event alone: the reply of its own
+    turn where that releases no effect, else the turn it owes (Owes), which takes no input and
+    replies the failure; either ends the store on its host (storage/end.md, Turn). A read the
+    platform failed breaks nothing the first time (storage/end.md, Failed): a step whose owner
+    still holds the work it owes hands the error on as unread, the turn traces it `store.read`
+    and owes the next, and that turn's step reads again; a read that fails in that turn too is the
+    store's failure, the first one's, so no step is retried without end (principles.NoLoss). A
+    step that took its work before its store failed it breaks as before, the reopen its retry.
+    An instance's end is the reopen's instead
     (Reopened), and a stopping core's own refusal breaks nothing (storage/close.md, Steps). What
     the core is handed from outside it refuses where it arrives and for that alone, by the code its
     call settles with, or traced in its span where no call carries it (runtime/calls.yaml, Trace),
@@ -49,7 +58,9 @@ Broken:
     [
       Turn,
       Reopened,
+      Owes,
       storage/end.Turn,
+      storage/end.Failed,
       storage/close.Steps,
       runtime/calls.Trace,
       sync/peers.Book,

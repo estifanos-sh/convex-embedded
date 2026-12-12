@@ -556,7 +556,7 @@ impl Core {
             return;
         }
         if let Err(error) = self.schedule.expire(now, &self.store, &self.calls) {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
         self.jobs_written();
     }
@@ -584,7 +584,7 @@ impl Core {
         let leased = match self.schedule.serve(now, &self.store, &self.calls) {
             Ok(leased) => leased,
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
                 return;
             }
         };

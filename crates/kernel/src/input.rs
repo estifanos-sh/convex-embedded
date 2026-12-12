@@ -150,8 +150,8 @@ impl Core {
                     (Ok(key), Some(mut addresses)) => {
                         addresses.sort_unstable();
                         addresses.dedup();
-                        self.peers.found(key);
-                        self.store.book().found(key, &addresses).map(|_| ())
+                        self.peers.found(key, addresses);
+                        self.peers.book(&self.store)
                     }
                     _ => {
                         self.outbox.effect(&CoreEffect::Trace {
@@ -162,7 +162,10 @@ impl Core {
                     }
                 }
             }
-            CoreInput::Browsed => self.store.book().browsed(),
+            CoreInput::Browsed => {
+                self.peers.browsed();
+                self.peers.book(&self.store)
+            }
             CoreInput::Endpoint {
                 open,
                 relay,
@@ -175,7 +178,7 @@ impl Core {
             _ => Ok(()),
         };
         if let Err(error) = written {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
     }
 

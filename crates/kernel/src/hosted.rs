@@ -543,7 +543,7 @@ impl Core {
         let owed = match self.store.fields().unshown(1) {
             Ok(rows) => !rows.is_empty(),
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
                 return;
             }
         };

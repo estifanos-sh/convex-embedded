@@ -40,7 +40,8 @@ a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_
 (errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
 on, and the next call that needs those bytes reads them again, as the outbox leaves a range it
 cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag
-or a structure check refuses are Corrupt.
+or a structure check refuses are Corrupt. A step of the core's turn is such a call with no caller:
+its owner keeps the work owed and the next turn reads again (runtime/kernel.yaml, Broken).
 
 ## Torn
 

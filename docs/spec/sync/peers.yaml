@@ -271,7 +271,10 @@ Book:
     (the endpoint opening, or the network changing) drops every local address the book held, which
     the browse reports again from what answers; a member's entry stays with no address and goes when
     the directory drops it, nothing in the book expires by time and nothing is browsed again on an
-    interval. The book is a cache that browsing and the directory rebuild, so it is a table of the
+    interval. A local address the store failed to write or drop stays owed, the latest for its
+    key and a browse's start before them, and is written at the next turn
+    (runtime/kernel.yaml, Broken), and a start drops only where the book holds a local address.
+    The book is a cache that browsing and the directory rebuild, so it is a table of the
     store's generation like any other: a schema change carries it, and a layout's rotation empties
     it with the rest of the store.
   from: [Members, Link, principles.Events, principles.OnePath, principles.Cost, principles.NoCompat]

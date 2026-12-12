@@ -1155,6 +1155,13 @@ impl Driver {
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         self.live()?;
+        #[cfg(feature = "counters")]
+        if crate::unread() {
+            return Err(self.failed(lsm::Error::Io {
+                file: "segment".to_owned(),
+                detail: "the bench failed this read".to_owned(),
+            }));
+        }
         let mut open = self.open.lock();
         let generation = self.generation();
         let writable = self.writable();

@@ -19,6 +19,10 @@ impl Core {
         self.slot.sealed = false;
         self.store.clock().write(now);
         self.outbox.spans.at(now);
+        self.spare();
+        if let Some(failure) = self.broken.answer(false) {
+            return Reply::failed(&failure);
+        }
         let mut frames = Vec::new();
         for input in decoded {
             self.input(now, input, &mut frames);
@@ -48,7 +52,7 @@ impl Core {
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
         if let Err(error) = self.admit() {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
         self.stand_keys();
         self.hold();
@@ -117,7 +121,7 @@ impl Core {
                 Some(withheld)
             }
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
                 None
             }
         };
@@ -125,7 +129,7 @@ impl Core {
             Ok(true) => client.wanted(now),
             Ok(false) => {}
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
             }
         }
         let (reads, appends, reloaded) = self.outbox.sealer.wanted();
@@ -143,7 +147,7 @@ impl Core {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.broken.fail(error.into());
+                    self.broken.unread(error);
                 }
             }
         }
@@ -198,7 +202,7 @@ impl Core {
     #[inline(never)]
     fn conclude(&mut self, now: Time) -> Step {
         if let Err(error) = self.admit() {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
         self.settled_turn(now);
         self.serve();
@@ -314,10 +318,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn, Slotted
     #[inline(never)]
     pub(super) fn reply(&mut self, now: Time, mut step: Step) -> Vec<u8> {
-        // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/close.md, Steps
-        if self.ending() || !self.is_open() && self.broken.is(&self.refused().into()) {
-            self.broken.clear();
-        }
+        self.spare();
         self.outbox.flush(&self.store);
         self.release_firsts();
         self.coordinate();
@@ -339,11 +340,22 @@ impl Core {
                 self.replication.runtime(),
                 (&mut self.outbox, online),
             );
+            // docs/spec/runtime/kernel.yaml, Broken
+            let turned = match turned {
+                Ok(listed) => self
+                    .peers
+                    .drain(&self.store, &mut self.outbox)
+                    .map(|moved| (listed, moved)),
+                Err(error) => {
+                    self.broken.unread(error);
+                    Ok((false, Moved::default()))
+                }
+            };
             if let Err(error) = self
                 .reports
                 .turn(&self.store, &mut self.peers, &mut self.outbox)
             {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
             }
             let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
             match turned {
@@ -358,6 +370,14 @@ impl Core {
                 }
             }
         }
+        // docs/spec/runtime/kernel.yaml, Broken, Owes
+        if let Some(unread) = self.broken.turned() {
+            self.outbox.effect(&CoreEffect::Trace {
+                span: "store.read".to_owned(),
+                error: unread.message,
+            });
+            step = Step::Busy;
+        }
         self.peers.answer(&mut self.outbox);
         self.outbox.flush(&self.store);
         #[cfg(feature = "counters")]
@@ -367,10 +387,12 @@ impl Core {
         drop(released);
         #[cfg(feature = "counters")]
         let _encode = storage::Phase::enter("reply encode");
-        if effects.is_empty()
-            && let Some(error) = self.broken.take()
-        {
+        if let Some(error) = self.broken.answer(!effects.is_empty()) {
             return Reply::failed(&error);
+        }
+        // docs/spec/runtime/kernel.yaml, Owes
+        if self.broken.owed() {
+            step = Step::Busy;
         }
         let mut out = Reply::ok(10 + effects.len() + self.slot.owed());
         match step {
@@ -389,6 +411,13 @@ impl Core {
         out.raw(&effects);
         self.slot.release(&mut out);
         out.finish()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/close.md, Steps
+    fn spare(&mut self) {
+        if self.ending() || !self.is_open() && self.broken.is(&self.refused().into()) {
+            self.broken.clear();
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot
@@ -413,7 +442,7 @@ impl Core {
             Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
                 Ok(wake) => Step::Idle { wake },
                 Err(error) => {
-                    self.broken.fail(error.into());
+                    self.broken.unread(error);
                     IDLE
                 }
             },
