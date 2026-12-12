@@ -949,11 +949,13 @@ export class EmbeddedClient implements QuerySource {
     this.reporting = undefined;
     this.held = undefined;
     const { runner } = this.settings;
+    const opened = this.opened;
+    if (!opened) this.start().catch(() => undefined);
     if (runner !== undefined) {
       this.installing = this.hand(runner, source);
       return;
     }
-    if (!this.opened) return;
+    if (!opened) return;
     const installed = this.installing
       .catch(() => undefined)
       .then(async () => {

@@ -49,7 +49,9 @@ Signed:
     naming the user the store already holds is admitted offline at once; any other waits for the
     deployment. The core fetches a token when the deployment asks for one and never pauses the
     session to refresh it, so `onRefreshChange` is never told it is refreshing. `clearAuth` signs out
-    at once, without the deployment, and does not call `onChange`. Until the application first calls
+    at once, without the deployment, and does not call `onChange`. Either opens the client, as
+    Convex's builds and connects its sync client, so a source set before any query or mutation
+    reaches the core and `onChange` reports with no other call. Until the application first calls
     either, the client runs as the identity the store last accepted, and a runtime launched later is
     handed the source set before it, so a new store has been told none. A token answer reaches the
     provider that asked, from the source set now: a request the core made of a replaced source is

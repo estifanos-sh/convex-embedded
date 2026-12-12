@@ -62,6 +62,7 @@ import { AXES, Growth, KINDS } from "./growth";
 import { Behind } from "./behind";
 import { Admission } from "./admitted";
 import { Roomed } from "./roomed";
+import { Signed } from "./signed";
 import { Successors } from "./succeeded";
 import { FIELDED } from "./fielded";
 import { Hashed } from "./hashed";
@@ -667,6 +668,16 @@ const apart = async (): Promise<boolean> => {
       `apart ${name}: reads a push ${one.toFixed(2)} at 1 round, ${ten.toFixed(2)} at 10 (${(ten / Math.max(one, 1)).toFixed(2)}x, bound 2x)\n`,
     );
   }
+  return held;
+};
+
+/** {@link Signed}: `setAuth` alone opens the client and reports once. */
+const signed = async (): Promise<boolean> => {
+  const { opens, reads, reports } = await Signed.run();
+  const held = opens === 1 && reads === 1 && reports.length === 1 && reports[0] === true;
+  process.stdout.write(
+    `signed: setAuth alone: ${opens} runner opens (want 1), ${reads} token reads (want 1), reported [${reports.join(", ")}] (want [true]): ${held ? "held" : "RED"}\n`,
+  );
   return held;
 };
 
@@ -1478,6 +1489,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const unwrote = await unwritten();
   const skip = await asFound();
   const children = await child();
+  const signedIn = await signed();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
@@ -1517,6 +1529,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ["unwritten", unwrote],
     ["found", skip],
     ["child", children],
+    ["signed", signedIn],
     ["growth", grown],
   ];
   const failing = checks.filter(([, held]) => !held).map(([name]) => name);
