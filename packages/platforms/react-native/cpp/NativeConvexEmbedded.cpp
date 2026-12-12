@@ -739,6 +739,25 @@ jsi::Value NativeConvexEmbedded::exportBlob(jsi::Runtime &rt, double handle, std
   });
 }
 
+jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
+  return guarded(rt, [&] {
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      uint32_t id = whole<uint32_t>(handle);
+      uint64_t store = 0;
+      {
+        std::lock_guard<std::mutex> guard(stores_->mutex);
+        auto found = stores_->open.find(id);
+        if (found != stores_->open.end()) {
+          store = found->second;
+          stores_->open.erase(found);
+        }
+      }
+      Withdrawn withdrawn = withdraw(*platform_, store);
+      cem_close(store, handOver(Closer{settle, std::move(withdrawn)}), closed);
+    });
+  });
+}
+
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
 jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
   convex_embedded::Memory memory = platform_->memory();
