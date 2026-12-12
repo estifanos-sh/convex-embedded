@@ -1,6 +1,4 @@
-//! The device's side of the field log (docs/spec/fields/log.yaml): a landed field's document holds
-//! what its fold renders, the rows it holds in arrival order, and a mutation's write of it authors
-//! a row in the transaction that commits the document.
+//! docs/spec/fields/log.yaml
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -34,12 +32,11 @@ pub(crate) struct Residents {
     written: FxHashSet<Vec<u8>>,
     answering: FxHashSet<Vec<u8>>,
     wanted: FxHashSet<FieldPlace>,
-    /// docs/spec/sync/peers.yaml, Released: the field-log rows a room offered that have not filed,
-    /// by field.
+    /// docs/spec/sync/peers.yaml, Released
     roomed: FxHashMap<FieldPlace, placed::Offers>,
     changed: FxHashSet<FieldPlace>,
     left: FxHashSet<FieldPlace>,
-    /// docs/spec/fields/log.yaml, Unlisted: each named row at its latest naming, and in that order.
+    /// docs/spec/fields/log.yaml, Unlisted
     unlisted: FxHashMap<RemoteMember, i64>,
     unlisting: BTreeSet<(i64, RemoteMember)>,
     /// docs/spec/storage/fields/cost.md, Resident
@@ -179,8 +176,7 @@ fn corrupt(what: &'static str) -> StorageError {
     }
 }
 
-/// docs/spec/fields/merge.yaml, Unheld: the feed hands only rows the deployment showed, and a row
-/// flips only before it is shown, so the log refusing a row filed settled is no path a store holds.
+/// docs/spec/fields/merge.yaml, Unheld
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -296,15 +292,13 @@ enum Debtor {
     Retired(Writer),
 }
 
-/// One field's tail a write filed, as its row's round reads it (docs/spec/fields/log.yaml,
-/// Unrendered): the bound it was read through, and whether it ended there.
+/// docs/spec/fields/log.yaml, Unrendered
 struct Tailed {
     field: String,
     up_to: Option<i64>,
     ended: bool,
     meta: Option<Meta>,
-    /// docs/spec/fields/log.yaml, Unrendered: the page's rows, taken unfiled, which file with
-    /// the row's render or wait in the field's window.
+    /// docs/spec/fields/log.yaml, Unrendered
     taken: Option<Page>,
 }
 
@@ -324,8 +318,7 @@ impl Txn<'_> {
         counter: u64,
         deferred: &Deferred,
     ) -> Result<(), StorageError> {
-        // docs/spec/sync/reclaim.yaml, Fresh: a retired writer's record is owed under its own
-        // replica, which the owed watch asks the deployment by.
+        // docs/spec/sync/reclaim.yaml, Fresh
         let Some(replica) = self.replica_named(writer)? else {
             return Err(StorageError::Invariant(
                 "an answered record's writer is none of the store's".to_owned(),
@@ -370,13 +363,12 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.field_replica_write(&identity, replica))
     }
 
-    /// docs/spec/fields/base.yaml, Landed: the landing a transition the core releases now stands
-    /// at.
+    /// docs/spec/fields/base.yaml, Landed
     pub(crate) fn fields_landed(&self) -> Result<u64, StorageError> {
         Ok(self.fields_replica()?.landed)
     }
 
-    /// docs/spec/fields/base.yaml, Landed: the next landing, taken by a row filed now.
+    /// docs/spec/fields/base.yaml, Landed
     pub(super) fn fields_landed_next(&self) -> Result<u64, StorageError> {
         let mut replica = self.fields_replica()?;
         replica.landed += 1;
@@ -391,8 +383,7 @@ impl Txn<'_> {
         self.fields_replica_write(&replica)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Ahead: `row` is the replica writer's, and no record of that
-    /// writer is held, as the page's stop search found ([`Txn::fields_stop`]).
+    /// docs/spec/sync/reclaim.yaml, Ahead
     fn fields_ahead(&self, row: &Row) -> Result<(), StorageError> {
         let replica = self.fields_replica()?;
         if row.counter <= replica.next {
@@ -408,10 +399,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Ahead: a counter of the replica's writer the deployment holds
-    /// past its last is a copy's, so the replica's counter and clock move past it, a write made
-    /// meanwhile authoring no second row there, and it is reclaimed through it. Whether it was
-    /// past.
+    /// docs/spec/sync/reclaim.yaml, Ahead
     pub(crate) fn fields_past(
         &self,
         mut replica: crate::fields::Replica,
@@ -663,12 +651,7 @@ impl Txn<'_> {
         self.store().held.lock().unfollow(None);
     }
 
-    /// The record of a pushed mutation: every field it wrote is one row under its dot, authored
-    /// against the field's fold (docs/spec/fields/log.yaml, Dot). A row the commit inserts lays
-    /// each field on the seed of its value and authors no row of it
-    /// (docs/spec/fields/log.yaml, Born); a field its row holds no value of starts empty
-    /// (docs/spec/fields/disclosure.yaml, Absent); any other field the device has not landed
-    /// refuses, which a run waits on while the deployment is reachable.
+    /// docs/spec/fields/log.yaml, Dot, Born; docs/spec/fields/disclosure.yaml, Absent
     #[expect(
         clippy::too_many_lines,
         reason = "one record's fields, each authored in the order the commit wrote them"
@@ -744,8 +727,7 @@ impl Txn<'_> {
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
             let (argument, handed) = declared(client, &value, meta.shown);
-            // docs/spec/fields/log.yaml, Unrendered: the document shows every row of the
-            // device's writers, a retired one's too (docs/spec/sync/reclaim.yaml, Fresh).
+            // docs/spec/fields/log.yaml, Unrendered; docs/spec/sync/reclaim.yaml, Fresh
             let shown = match &meta.rendered {
                 Some(stood) => {
                     let mut shown = stood.clone();
@@ -814,15 +796,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Born: a field of a row the commit inserts holds, as its first
-    /// landed row, the seed every start of the unmoved row writes, the deployment's first row
-    /// taking the empty value to `value` (docs/spec/fields/log.yaml, Seeded), so the record that
-    /// inserts it carries no row of it and every later record is an ordinary row on that seed.
-    /// A value whose row would author only presence seeds none, as no start on the deployment
-    /// logs one, so no later record names a seed never logged (docs/spec/fields/log.yaml, Stated).
-    /// The seed's digest is of what that row renders, which names each item the value left
-    /// unnamed as the deployment's start at the insert does (docs/spec/fields/merge.yaml,
-    /// Assigned). Answers what the field renders.
+    /// docs/spec/fields/log.yaml, Born, Seeded, Stated; docs/spec/fields/merge.yaml, Assigned
     #[inline(never)]
     fn fields_born(
         &self,
@@ -878,8 +852,7 @@ impl Txn<'_> {
         self.fields_landed_render(place, kind, value, (false, None))
     }
 
-    /// docs/spec/fields/log.yaml, Born: the seed digest a record of the field carries, none once
-    /// the device holds the field's log as the deployment's.
+    /// docs/spec/fields/log.yaml, Born
     pub(crate) fn fields_seeded(&self, place: &FieldPlace) -> Result<Option<String>, StorageError> {
         let identity = self.fields_identity();
         Ok(self
@@ -888,8 +861,7 @@ impl Txn<'_> {
             .and_then(|meta| meta.seed))
     }
 
-    /// docs/spec/fields/log.yaml, Born: whether the deployment's first row of the field is the
-    /// seed the device laid at its insert.
+    /// docs/spec/fields/log.yaml, Born
     fn fields_sown(&self, at: Place<'_>, row: &Row) -> Result<bool, StorageError> {
         let laid = self.driver.keys(&mut |keys| keys.field_row_read(at, 0))?;
         Ok(
@@ -899,9 +871,7 @@ impl Txn<'_> {
         )
     }
 
-    /// docs/spec/fields/log.yaml, Born: another start's seed is not the one the device laid, a
-    /// plain write having moved the row first, so its records run at head: each unsent one goes
-    /// carrying no row of the field, and the field is let go (Unlanded).
+    /// docs/spec/fields/log.yaml, Born
     fn fields_unsown(&self, place: &FieldPlace) -> Result<(), StorageError> {
         for mutation_id in self.fields_queued()? {
             let Some(mut push) = self.queued_push_held(&mutation_id)? else {
@@ -923,13 +893,7 @@ impl Txn<'_> {
         self.fields_let_go(place)
     }
 
-    /// docs/spec/mutations/scheduler.yaml, Unreplicated: a job's writes of field-log fields on a
-    /// device that does not replicate, each folded at once as the deployment folds a record, the
-    /// device its own deployment. The row is the deployment writer's next in its field, so it
-    /// takes no record counter a later push would (the deployment admits a writer's counters
-    /// only in turn), and its ids are minted from this device's clock, so they are final: nothing
-    /// adopts them, and every later row reads them from this log. A field whose log the device
-    /// does not hold has no head here to fold into, and is refused.
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated
     pub(super) fn fields_folded(
         &self,
         fresh: &[RowKey],
@@ -1005,10 +969,7 @@ impl Txn<'_> {
         Ok(rendered)
     }
 
-    /// docs/spec/fields/kinds.yaml, Opaque; docs/spec/fields/base.yaml, Shown: the document
-    /// shows what the fold renders, at `at` while the field's rows wait unrendered
-    /// (docs/spec/fields/log.yaml, Unrendered), which is the written value itself unless it names
-    /// unnamed items or was diffed, as `based` says, against a base short of that at a landing.
+    /// docs/spec/fields/kinds.yaml, Opaque; docs/spec/fields/base.yaml, Shown; docs/spec/fields/log.yaml, Unrendered
     #[inline(never)]
     fn fields_landed_render(
         &self,
@@ -1086,11 +1047,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/base.yaml, Device: a write of the call's argument is diffed against the
-    /// field as the caller's client was handed it at the landing `handed`, with this writer's own
-    /// rows; any other against the field as its document shows it, the frontier `rendered` it
-    /// last rendered while rows wait unrendered (docs/spec/fields/log.yaml, Unrendered). Answers
-    /// the row and whether its base fell short of that at a landing.
+    /// docs/spec/fields/base.yaml, Device; docs/spec/fields/log.yaml, Unrendered
     #[inline(never)]
     fn fields_landed_row(
         &self,
@@ -1153,8 +1110,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the field's value as its document shows it, under
-    /// the ids its fold names, or none where the document holds none.
+    /// docs/spec/fields/log.yaml, Unrendered
     fn fields_document(&self, place: &FieldPlace) -> Result<Option<Value>, StorageError> {
         let Some(doc) = self.doc_before(&place.0, &place.1)? else {
             return Ok(None);
@@ -1204,10 +1160,7 @@ impl Txn<'_> {
         self.fields_replica_write(&replica)
     }
 
-    /// docs/spec/fields/base.yaml, Landed: each other writer that filed a row of the field after
-    /// the landing `handed`, with its counter at `handed`: walked back from the newest row, a
-    /// settled or held row naming its writer's row before it (docs/spec/fields/merge.yaml,
-    /// Frontier), a spent one read back to its writer's row before it.
+    /// docs/spec/fields/base.yaml, Landed; docs/spec/fields/merge.yaml, Frontier
     fn fields_since(
         &self,
         place: &FieldPlace,
@@ -1248,9 +1201,7 @@ impl Txn<'_> {
         Ok(since)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: a write of a field whose log the device does not hold
-    /// stands in the row at once and is kept as a row of a local fold, which holds its value at a
-    /// cost of what it changed, until the log lands.
+    /// docs/spec/fields/log.yaml, Unlanded
     #[inline(never)]
     fn fields_typed(
         &self,
@@ -1369,9 +1320,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the frontier whose value is the one the writes were
-    /// made on: the log as far as the grant reaches, or the seed that started the log, which a
-    /// bound later than its own page's reads past. `None` when neither holds it.
+    /// docs/spec/fields/log.yaml, Unlanded
     fn fields_stand(
         &self,
         place: &FieldPlace,
@@ -1412,16 +1361,14 @@ impl Txn<'_> {
         Ok((self.fields_proved(place, seeded)? == base).then_some(seed))
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the digest of `value` as the row shows it.
+    /// docs/spec/fields/log.yaml, Unlanded
     fn fields_proved(&self, place: &FieldPlace, mut value: Value) -> Result<String, StorageError> {
         let runtime = self.store().runtime(&place.0)?;
         self.localize_ids(&runtime.def, &place.2, &mut value)?;
         Ok(digest_of(&value))
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the field's log landed, so each write made before it
-    /// becomes the row it would have been, in its record, on the frontier its value stands on.
-    /// Answers whether they did; otherwise the field is let go and its records run at head.
+    /// docs/spec/fields/log.yaml, Unlanded
     fn fields_compile(
         &self,
         place: &FieldPlace,
@@ -1559,8 +1506,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: no log reaches the value the writes were made on, so
-    /// the field is no longer followed and its records run at head as plain Convex.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub(crate) fn fields_let_go(&self, place: &FieldPlace) -> Result<(), StorageError> {
         self.fields_shown(place)?;
         let identity = self.fields_identity();
@@ -1584,9 +1530,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: no frontier under the bound renders what the writes
-    /// stood on, so a later write under it could only fold the same answer again. A page's grant
-    /// since names a later bound, which stands.
+    /// docs/spec/fields/log.yaml, Unlanded
     fn fields_spend(&self, place: &FieldPlace, stood: &Grant) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -1598,8 +1542,7 @@ impl Txn<'_> {
             })
     }
 
-    /// docs/spec/mutations/revisions.yaml, Named: each record a let-go field's writes stand for
-    /// keeps what its write showed in its after-image, the local log that rendered it going.
+    /// docs/spec/mutations/revisions.yaml, Named
     fn fields_shown(&self, place: &FieldPlace) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let local = local_place(place);
@@ -1682,8 +1625,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Seeded: the digest of the value the device holds of `place`
-    /// as the deployment rendered it, before any write of its own.
+    /// docs/spec/fields/log.yaml, Seeded
     pub(crate) fn fields_proof(&self, place: &FieldPlace) -> Result<String, StorageError> {
         let identity = self.fields_identity();
         let base = self
@@ -1814,8 +1756,7 @@ impl Txn<'_> {
             .collect()
     }
 
-    /// docs/spec/fields/disclosure.yaml, Absent: each write's row held none of its field before
-    /// the commit that writes it.
+    /// docs/spec/fields/disclosure.yaml, Absent
     pub(super) fn fields_absent_before(
         &self,
         writes: &[FieldWrite],
@@ -1894,8 +1835,7 @@ impl Txn<'_> {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Whether a write, or a member's frame placed, waits on a field the device follows from the
-    /// driver's next turn (docs/spec/fields/log.yaml, Followed).
+    /// docs/spec/fields/log.yaml, Followed
     pub(crate) fn fields_wanting(&self) -> bool {
         !self.store().fields.lock().wanted.is_empty()
     }
@@ -2006,7 +1946,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.field_kept_clear(&identity, table, row))
     }
 
-    /// docs/spec/fields/log.yaml, Feed: what the page's row carried of each of its fields.
+    /// docs/spec/fields/log.yaml, Feed
     pub(crate) fn fields_grants(
         &self,
         table: &str,
@@ -2049,7 +1989,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Seeded: an `open`'s bound, which unlanded writes wait on too.
+    /// docs/spec/fields/log.yaml, Seeded
     pub(crate) fn fields_opened(
         &self,
         table: &str,
@@ -2348,8 +2288,7 @@ impl Txn<'_> {
     fn fields_recorded(&self, place: &FieldPlace) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        // docs/spec/sync/reclaim.yaml, Fresh: a retired writer's queued records are the store's
-        // own as the current writer's are.
+        // docs/spec/sync/reclaim.yaml, Fresh
         let mut writers: Vec<Writer> = self.fields_replica()?.writer.into_iter().collect();
         if let Some(record) = self.read_replica_for_identity(&identity)? {
             writers.extend(
@@ -2468,8 +2407,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Reread: the replica of the writer the field is owed rows of,
-    /// the current one first, else a retired one's (docs/spec/sync/reclaim.yaml, Fresh).
+    /// docs/spec/fields/log.yaml, Reread; docs/spec/sync/reclaim.yaml, Fresh
     pub(crate) fn fields_own(&self, place: &FieldPlace) -> Result<Option<String>, StorageError> {
         let Some(current) = self.fields_replica()?.writer else {
             return Ok(None);
@@ -2594,14 +2532,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the landed fields of `row` render together, once
-    /// each has read its tail to the row's bound: the bound the row holds while it waits, or else
-    /// the one `tailed`, the tails this write filed, were read through. A tail short of it, or
-    /// rows to show beside a landed field no tail of this write read, makes the row wait: each
-    /// of its landed fields holds the round, so the driver reads every one through the bound and
-    /// no page or push answer renders a field with rows the round holds back
-    /// (docs/spec/fields/merge.yaml, Cut). Answers each field it rendered and the commits that
-    /// showed it.
+    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/merge.yaml, Cut
     #[expect(
         clippy::too_many_lines,
         reason = "one row's round: its fields' reach, then each field's window, meta and render"
@@ -2615,8 +2546,7 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let runtime = self.store().runtime(table)?;
         let mut landed = Vec::with_capacity(runtime.def.merge_fields.len());
-        // A later tail of the row can file another member's rows in a field tailed before it
-        // (docs/spec/sync/peers.yaml, Placed), so only the last tail's state is current.
+        // docs/spec/sync/peers.yaml, Placed
         let last = tailed.len().saturating_sub(1);
         for def in &runtime.def.merge_fields {
             let tail = tailed
@@ -2676,8 +2606,7 @@ impl Txn<'_> {
                 },
             })
             .collect();
-        // docs/spec/fields/log.yaml, Unrendered: a window files with the feed answer that ends
-        // its round.
+        // docs/spec/fields/log.yaml, Unrendered
         let all = reach.iter().all(|reach| *reach == Reach::Reached)
             && (filing.is_some() || landed.iter().all(|(_, meta, ..)| meta.window.is_none()));
         let ended = all && pinned.is_some();
@@ -2749,9 +2678,7 @@ impl Txn<'_> {
         Ok(shown)
     }
 
-    /// docs/spec/fields/merge.yaml, Holds: the round of `row` ended, so its held fields, whose
-    /// views the round kept filed unrendered, render with it. Answers the commits that showed
-    /// them.
+    /// docs/spec/fields/merge.yaml, Holds
     fn fields_unpinned(&self, table: &str, row: &str) -> Result<Vec<CommitResult>, StorageError> {
         let runtime = self.store().runtime(table)?;
         let mut names = Vec::new();
@@ -2774,12 +2701,7 @@ impl Txn<'_> {
         Ok(written.committed)
     }
 
-    /// docs/spec/fields/merge.yaml, Holds: whether `row` keeps its held fields' moved views
-    /// filed unrendered: a landed field of it a read follows holds a round, or chunk answers
-    /// taken at the transition `at`, past the one the row last rendered through, pin one there,
-    /// every such field read through it before the row renders at one transition. A row with no
-    /// landed field a read follows, or rendered through `at`, renders them at once: no tail would
-    /// end a round pinned for it (principles.Events).
+    /// docs/spec/fields/merge.yaml, Holds
     pub(super) fn fields_holding(
         &self,
         table: &str,
@@ -2825,9 +2747,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: whether `row` waits at a bound below `ts`: a landed
-    /// field of it holds a round that began before the transition at `ts`, so a held field's
-    /// answer there would show the row past the state its other fields render at.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(super) fn fields_pinned(
         &self,
         table: &str,
@@ -2854,8 +2774,7 @@ impl Txn<'_> {
         Ok(false)
     }
 
-    /// One field's feed answer: its rows filed in arrival order and folded, its document moved to
-    /// what the fold renders once the field has landed (docs/spec/fields/log.yaml, Feed).
+    /// docs/spec/fields/log.yaml, Feed
     pub(crate) fn fields_feed(
         &self,
         place: &FieldPlace,
@@ -2888,18 +2807,7 @@ impl Txn<'_> {
         Ok((fed, committed))
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the own row `page` stops at, found before any of
-    /// its rows files, so a page that stops files none and the document keeps the rows it shows:
-    /// a queued record whose answer has not landed, a retired writer's as the current writer's
-    /// (docs/spec/sync/reclaim.yaml, Wait, Fresh), or a row past the replica's last while one is
-    /// queued (docs/spec/sync/reclaim.yaml, Ahead). Filing reaches no row past the one this
-    /// search stops at: its `known` never runs behind the filing's, so it ends no later. Answers
-    /// that row's counter, each own row's entry read on the way by its index in `page`, and the
-    /// index of the row the page would stall at. `known` follows the page as it would file, from
-    /// the field's known rows and its window's, so the rows it answers, and the window's own rows,
-    /// settle the queued records `fields_ahead` waits on; a row the page would stall at ends the
-    /// search, as filing ends there. A page holding no row of the device's writers, of a field
-    /// keeping no window, reads and keeps nothing here.
+    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/sync/reclaim.yaml, Wait, Fresh, Ahead
     fn fields_stop(
         &self,
         at: Place<'_>,
@@ -3052,8 +2960,7 @@ impl Txn<'_> {
             self.fields_risen(place, &before, &meta)?;
             return Ok((Fed::Wait(counter), committed));
         }
-        // docs/spec/fields/log.yaml, Unrendered: from the page holding a row the device holds
-        // pending, the field's pages file with the row's render.
+        // docs/spec/fields/log.yaml, Unrendered
         if meta.landed()
             && (meta.window.is_some()
                 || stop
@@ -3073,8 +2980,7 @@ impl Txn<'_> {
                         committed,
                     ));
                 }
-                // docs/spec/sync/reclaim.yaml, Ahead: the replica moves past a copy's row when
-                // the page is kept, so no write made while the row waits takes its counter.
+                // docs/spec/sync/reclaim.yaml, Ahead
                 for ((row, _), entry) in page.iter().zip(&stop.owned) {
                     if matches!(entry, Some(None)) && Some(row.writer) == writer {
                         self.fields_ahead(row)?;
@@ -3195,10 +3101,7 @@ impl Txn<'_> {
         ))
     }
 
-    /// Files `rows`, a page's or a window's, in the order they came, each own row's entry where
-    /// the page's stop search read it (`owned`), passing each row as the next is filed and the
-    /// last once all are. Answers what filing them did, none where the deployment's first row
-    /// is not the seed the field stands on (docs/spec/fields/log.yaml, Born).
+    /// docs/spec/fields/log.yaml, Born
     fn fields_file_rows(
         &self,
         place: &FieldPlace,
@@ -3302,9 +3205,7 @@ impl Txn<'_> {
         Ok(Some(filed))
     }
 
-    /// docs/spec/fields/log.yaml, Born: whether the field still stands on the seed the device
-    /// laid, checked as a page holding the deployment's first row is kept, so the window never
-    /// holds a seed the render would find is another start's.
+    /// docs/spec/fields/log.yaml, Born
     fn fields_window_sown(
         &self,
         at: Place<'_>,
@@ -3330,11 +3231,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the pages the field's window kept and the page
-    /// `taken` this answer brought, filed at once as the row renders, a page decoded at a time.
-    /// Answers whether a row of the device's own settled, its row then let go of where nothing
-    /// else keeps it; none where the deployment's first row is not the seed the field stands on,
-    /// the field then let go (docs/spec/fields/log.yaml, Born).
+    /// docs/spec/fields/log.yaml, Unrendered, Born
     fn fields_window_file(
         &self,
         place: &FieldPlace,
@@ -3389,8 +3286,7 @@ impl Txn<'_> {
         Ok(Some(answered))
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the page `taken` kept in the field's window, after
-    /// the pages it keeps, until the row renders.
+    /// docs/spec/fields/log.yaml, Unrendered
     fn fields_window_keep(
         &self,
         place: &FieldPlace,
@@ -3416,8 +3312,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Files one row a feed brought: the row, or the bare counter of one the deployment refused
-    /// (docs/spec/fields/merge.yaml, Ready).
+    /// docs/spec/fields/merge.yaml, Ready
     fn fields_take(
         &self,
         place: &FieldPlace,
@@ -3478,10 +3373,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/merge.yaml, Ready: a row of a writer files below that writer's rows the
-    /// device holds above it, which fold again after it: a record's run can write at head a field
-    /// the record carried no row of, while the device has written that field since
-    /// (docs/spec/fields/log.yaml, Written), and below a spend (docs/spec/sync/reclaim.yaml, Spent).
+    /// docs/spec/fields/merge.yaml, Ready; docs/spec/fields/log.yaml, Written; docs/spec/sync/reclaim.yaml, Spent
     fn fields_below(
         &self,
         place: &FieldPlace,
@@ -3548,12 +3440,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Denied: each of `denied`, a record of one of this replica's
-    /// writers, the current one or one a fresh writer at an open retired, by its writer, its
-    /// field's reference and counter, which the deployment answered merged and a reset cleared
-    /// untold, refused as its log refusing it would refuse it where the store holds its deferred
-    /// row, its write kept as a `rejected` revision under its rejection. The places are those the
-    /// store holds a deferred row of, so what it reads is what it holds unsettled.
+    /// docs/spec/sync/reset.md, Denied
     pub(crate) fn fields_denied(
         &self,
         denied: &[(Writer, String, u64, crate::types::Rejection)],
@@ -3612,10 +3499,7 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// docs/spec/fields/merge.yaml, Unsettled: the log answers a row the device holds. Settled, it
-    /// is the log's row at the log's stamp; refused, it leaves the fold, and a write the device
-    /// was told merged keeps a `rejected` revision under the refusal (docs/spec/fields/log.yaml,
-    /// Flipped).
+    /// docs/spec/fields/merge.yaml, Unsettled; docs/spec/fields/log.yaml, Flipped
     fn fields_answered(
         &self,
         place: &FieldPlace,
@@ -3710,9 +3594,6 @@ impl Txn<'_> {
         self.fields_refused_archive(place, stays(value), deferred, Some(rejection), flipped)
     }
 
-    /// The refused write `deferred` of the row `place` names kept as its `rejected` revision: the
-    /// row as held, its field `place` names as the write rendered it (`value`), or the revision an
-    /// earlier archive of the write and row kept with that field written over it.
     /// docs/spec/mutations/revisions.yaml, Denial
     #[cold]
     #[optimize(size)]
@@ -3893,8 +3774,7 @@ impl Txn<'_> {
                 .or_insert(was.version);
         }
         let named = |writer: &Writer, counter: u64| cover.get(writer) >= counter;
-        // docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/merge.yaml, Ready: no
-        // settled row folds above a pending one of its writer.
+        // docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/merge.yaml, Ready
         let pending = versions
             .iter()
             .filter(|((writer, counter), version)| {
@@ -4076,7 +3956,7 @@ impl Txn<'_> {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// How many merged writes the feed later refused (docs/spec/fields/log.yaml, Flipped).
+    /// docs/spec/fields/log.yaml, Flipped
     pub(crate) fn fields_flipped_count(&self) -> u64 {
         self.store()
             .flipped
@@ -4101,8 +3981,7 @@ impl Txn<'_> {
         Ok(value)
     }
 
-    /// docs/spec/fields/base.yaml, Landed: the document shows what the fold renders at the landing
-    /// the store stands at.
+    /// docs/spec/fields/base.yaml, Landed
     fn fields_showing(&self, at: Place<'_>) -> Result<(), StorageError> {
         let landed = self.fields_landed()?;
         self.driver.keys(&mut |keys| {
@@ -4116,12 +3995,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Moves the document's value of a landed field to what its fold renders, writing nothing
-    /// where it already holds that. A field with rows its row's round holds back renders at the
-    /// frontier it last rendered, which a record leaving the fold took below it (`Meta::fall`),
-    /// with the device's own rows: the record leaves every field of the row at once and nothing
-    /// filed past that frontier shows (docs/spec/fields/log.yaml, Unrendered;
-    /// `lean/Embedded/Snapshot.lean`, `removal_whole`).
+    /// docs/spec/fields/log.yaml, Unrendered
     fn fields_render(
         &self,
         place: &FieldPlace,
@@ -4215,11 +4089,7 @@ impl Txn<'_> {
         }))
     }
 
-    /// The landed collaborative fields of the row `id` keep what the device's document holds of
-    /// them: the fold renders them, and a page's value of one only trails it
-    /// (docs/spec/fields/log.yaml, Feed). A held field holding records the deployment has not
-    /// folded keeps its view, those records with it, and one holding none its head's render where
-    /// the page's value is that head's (docs/spec/fields/base.yaml, Device).
+    /// docs/spec/fields/log.yaml, Feed; docs/spec/fields/base.yaml, Device
     pub(super) fn fields_overlay(
         &self,
         table: &str,
@@ -4276,8 +4146,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The writer the queued `push` was written under: a retired one's while the replica holds it
-    /// retired, else the current one (docs/spec/sync/reclaim.yaml, Fresh).
+    /// docs/spec/sync/reclaim.yaml, Fresh
     fn fields_pushed(&self, commit_seq: i64) -> Result<Option<Writer>, StorageError> {
         let identity = self.fields_identity();
         let current = self.fields_replica()?.writer;
@@ -4422,10 +4291,7 @@ impl Txn<'_> {
         Ok(moved)
     }
 
-    /// docs/spec/fields/log.yaml, Spent, Lowered: a push answer refused the device's own row
-    /// `held`, which the log never holds, so the field falls below it as it does below another
-    /// writer's; a retired writer's is another writer's to the deployment (Stated), so each row of
-    /// the current writer standing on it is lowered first.
+    /// docs/spec/fields/log.yaml, Spent, Lowered
     fn fields_unlogged_own(
         &self,
         place: &FieldPlace,
@@ -4467,8 +4333,7 @@ impl Txn<'_> {
         self.fields_unstood(at, meta, (writer, dot))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Reclaimed: `stood` stands while a held row of the writer stands
-    /// above it, and the known frontier falls no lower than the rows the feed filed (Filed).
+    /// docs/spec/sync/reclaim.yaml, Reclaimed
     fn fields_unstood(
         &self,
         at: Place<'_>,
@@ -4526,9 +4391,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// What each row of `push` shows of its fields, the value its device showed: read before the
-    /// answer resolves them, for the revisions of a refused or headed write
-    /// (docs/spec/mutations/revisions.yaml, Named).
+    /// docs/spec/mutations/revisions.yaml, Named
     pub(super) fn fields_images(
         &self,
         push: &crate::push::Push,
@@ -4594,9 +4457,7 @@ impl Txn<'_> {
         self.fields_view(place, kind, authored)?.map_err(engine)
     }
 
-    /// The id the store files `row` under now: a minted id while its row's mapping is filed under
-    /// it, else the hosted id its lineage names once the insert's settlement moved the row
-    /// (docs/spec/storage/ids.md, Settled).
+    /// docs/spec/storage/ids.md, Settled
     pub(super) fn fields_row_now(&self, table: &str, row: &str) -> Result<String, StorageError> {
         if value::Minted::decode(row).is_none() || self.id_read(table, row)?.is_some() {
             return Ok(row.to_owned());
@@ -4691,9 +4552,7 @@ impl Txn<'_> {
         self.fields_row_left(table, row)
     }
 
-    /// The counter of the oldest queued record of the current writer: a retired writer's queued
-    /// records, which a fresh writer at an unclean open leaves under their own counters
-    /// (docs/spec/sync/reclaim.yaml, Fresh), count none of its answers.
+    /// docs/spec/sync/reclaim.yaml, Fresh
     pub(crate) fn fields_front(&self) -> Result<Option<u64>, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
@@ -4714,8 +4573,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the highest of `from`'s rows in (`floor`, `named`] a
-    /// receipt answered, else `floor`.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     fn fields_stamped(
         &self,
         at: Place<'_>,
@@ -4783,8 +4641,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: a fresh writer, every queued record moved to it,
-    /// counted from zero, its rows renamed.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let mut replica = self.fields_replica()?;
@@ -4875,8 +4732,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// A `clock` answer (docs/spec/mutations/admission.yaml, Clock): the records from `counter`
-    /// on mint from `clock` instead, every id they mint or name moved with them.
+    /// docs/spec/mutations/admission.yaml, Clock
     pub(crate) fn fields_reclock(&self, counter: u64, clock: u64) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let mut replica = self.fields_replica()?;
@@ -5013,8 +4869,7 @@ impl Parked {
     }
 }
 
-/// docs/spec/fields/base.yaml, Declared: the argument a write of `value` took as the field's
-/// whole value, and the landing its client was handed where it took one.
+/// docs/spec/fields/base.yaml, Declared
 fn declared(
     client: Option<(Option<u64>, &Value)>,
     value: &Value,
@@ -5028,8 +4883,7 @@ fn declared(
     (argument, handed)
 }
 
-/// docs/spec/fields/base.yaml, Declared: the argument a write took as the field's whole value,
-/// the first whose value `written` holds.
+/// docs/spec/fields/base.yaml, Declared
 fn argument(args: &Value, written: &dyn Fn(&Value) -> bool) -> Option<String> {
     let Value::Object(args) = args else {
         return None;
@@ -5066,8 +4920,7 @@ pub(super) fn empty(kind: &Kind) -> Result<Value, StorageError> {
         .map_err(engine)
 }
 
-/// docs/spec/fields/log.yaml, Seeded: whether taking the empty value to `value` writes a row.
-/// Whether `value` seeds a log, `None` when it names items of a log already started.
+/// docs/spec/fields/log.yaml, Seeded
 fn seeds(kind: &Kind, value: &Value) -> Result<Option<bool>, StorageError> {
     let deployment = Writer::deployment();
     match Fold::new(kind.clone(), Fold::TOP).write(None, (&deployment, 1), (&deployment, 1), value)

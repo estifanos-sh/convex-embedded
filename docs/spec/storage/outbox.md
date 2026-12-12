@@ -10,6 +10,7 @@ rides in the frame of the calls it committed (Batch).
 The outbox is one of Principle 9's two exceptions, sealed data the other (`docs/spec/fields/sealed.yaml`, Frozen): every later version reads each of its versions, a change
 to what it holds is a new version, and no layout, engine, wire, pack or contract change can make it
 unreadable.
+One module of the store crate reads and writes the format, and it reads nothing of the store.
 
 ## Key
 
@@ -177,6 +178,9 @@ ordered before every manifest naming the batches after it (Recycled). An open wh
 file's frames end at a read that failed, or that left a file of calls whose header does not hold or
 names a later epoch than the current's, refuses the store's open `EMBEDDED_STORAGE`, every byte
 left, since the batches past it may be the store's; the next open reads again (Left).
+A batch's operations are packed behind themselves with their size after them, the size the count the
+packer appended and never the one it declared, so the frame names the bytes it packs whatever the
+two say.
 
 ## Recycled
 
@@ -213,6 +217,7 @@ upgrade could not read one of its runs, so its items keep their order. A compact
 of the partition first, moves a left partition and then its runs in kept file `F` to the end of
 `F`, each frame sealed; one that cannot read it leaves it where it lies, the next copy writing over
 what it copied of it, and a restore of it then fails. The other kept file is emptied (Compact) only once no index names a run left in it.
+A copy of a frame that failed drops what it staged, so it leaves no dead bytes for the next to pass.
 
 ## Damaged
 
@@ -229,6 +234,8 @@ the upgrade's move of a partition), which leaves those runs where they lie and n
 Shelved), what called it going on, and the next one reads them again. Its bytes stay named, a compaction and a copy carrying them, and each restore of the
 partition reports them on the core's trace, as its `store.restore` span: a report, refusing
 nothing, so no code a call answers names it.
+A run never joins another, since it may end in bytes whose length cannot be trusted, which never
+reach into the next.
 
 ## Args
 
@@ -259,6 +266,8 @@ it outlives every call that stands on it. A compaction lays each base before the
 standing on it and every other live one after the calls, so each call stands where it lies on the
 base it stood on; one of a format before 9 it lays none of, since it lays each call of that format
 whole. A base rot took (Rot) takes the image of each call standing on it, which reads as no image.
+A partition that holds no live call holds no queued push, so the store keeps none of its bases and
+no later call stands on one. The revisions table's images reach no call, so neither do their bases.
 
 ## Index
 
@@ -288,6 +297,8 @@ files' headers and then, a window at a time, only the files from the newest down
 region holds, so the file a compaction left behind costs no open. It writes again a copy of the
 current file's header that does not hold, before the first sync covers it, since a crash between the
 copies or rot would otherwise leave one for as long as the file stays current. A read of a header copy that fails at an open is a copy that does not hold; a file of calls neither of whose copies holds, one for a read that failed, or a read of whose region or frames fails, is left (Left), never a file that does not hold or a torn tail.
+Once a read of a window of frames has failed at an open, each read takes only what the next frame
+needs, so the frames end at the one the failure lies in.
 
 ## Tail
 
@@ -351,6 +362,8 @@ The current file holds zeros past its last frame, at least 64 KiB ahead, so an a
 (storage/maintenance.md, Growth): the store's maintenance step writes 64 KiB once fewer lie ahead,
 and a header or a region 128 KiB, so the first append after it calls for no step; a zero length ends
 the reading (Tail).
+The reserve is one WebAssembly page, 64 KiB, which bounds what an open reads past the frames and the
+dead bytes a compaction waits for. Zeros never read as a frame, so writing them needs no sync.
 
 ## Live
 
@@ -409,6 +422,7 @@ cannot run, or fails, leaves the runs where they lie, and what it wrote, or what
 then failed left of its copy, goes at the next fence, since no index names it. A kept file is emptied once a synced index names
 none of its bytes and no file of calls is left, and an open's first sync, of all its current file holds, header too, empties the
 one its index does not name.
+A compaction runs only once a sync has made the current file the one a power cut keeps.
 
 ## Withdrawn
 

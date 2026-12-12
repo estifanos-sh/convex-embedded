@@ -12,9 +12,7 @@ use crate::types::{IdMap, IdMappingContent, OriginKind};
 use super::views::remote::missing_envelope;
 use super::{StorageError, Txn};
 
-/// What a clear keeps of a partition whose queue holds pushes: the queue, what its records are
-/// sent and settled from, and the last counter it holds, which the replica answers under before
-/// it rotates (docs/spec/sync/auth/partitions.yaml, Clear).
+/// docs/spec/sync/auth/partitions.yaml, Clear
 pub(super) struct Deferred {
     entries: Entries,
     mappings: Vec<IdMap>,
@@ -42,9 +40,7 @@ impl Txn<'_> {
         })
     }
 
-    /// This identity's replica, minted at its first need; with `open`, the store's first reading
-    /// of it since it opened or moved to the identity, a fresh writer drawn where it holds its
-    /// marker (docs/spec/sync/reclaim.yaml, Fresh).
+    /// docs/spec/sync/reclaim.yaml, Fresh
     pub(super) fn ensure_replica_for_identity(
         &self,
         identity_key: &str,
@@ -70,12 +66,7 @@ impl Txn<'_> {
         Ok(replica)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh: the replica opened with its marker set, so records it
-    /// sent a power cut may have taken back, and it takes a fresh writer under its root before
-    /// anything is written, landed or sent under it. Its queued records keep the writer they were
-    /// minted under, which retires through the last of them; the fresh writer counts from 0 and
-    /// nothing is moved. Nothing was sent under it, so the draw needs no fence: a cut that takes
-    /// it back leaves the marker set and the next open draws another.
+    /// docs/spec/sync/reclaim.yaml, Fresh
     fn replica_fresh(
         &self,
         identity: &str,
@@ -117,8 +108,7 @@ impl Txn<'_> {
         Ok(Some(self.replica_fresh(&identity, replica)?.id))
     }
 
-    /// docs/spec/storage/durability.md, Marker: the first send of a stretch sets the marker and
-    /// counts the send, in a commit its caller fences before the send; the count where it set it.
+    /// docs/spec/storage/durability.md, Marker
     pub(super) fn replica_arm(&self) -> Result<Option<u32>, StorageError> {
         self.replica_id()?;
         let identity = self.identity_key.read();
@@ -131,8 +121,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| keys.sends_add()).map(Some)
     }
 
-    /// docs/spec/storage/durability.md, Marker: an edge's fence or a close clears the marker in the
-    /// commit it syncs; whether it was set.
+    /// docs/spec/storage/durability.md, Marker
     pub(super) fn replica_disarm(&self) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let Some(mut replica) = self.read_replica_for_identity(&identity)? else {
@@ -151,8 +140,7 @@ impl Txn<'_> {
         self.ensure_replica_for_identity(&self.identity_key.read(), false)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed: the replica `writer` derives from, the current
-    /// one or a retired one the replica still names; none for any other writer.
+    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
     pub(super) fn replica_named(&self, writer: &Writer) -> Result<Option<[u8; 16]>, StorageError> {
         let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
             return Ok(None);
@@ -162,8 +150,7 @@ impl Txn<'_> {
             .find(|id| Writer::replica(&Hex::encode(id)) == *writer))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed: the store's own writers, the current one and
-    /// each retired one, at an open or a rotation, the replica still names.
+    /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
     #[cfg(feature = "counters")]
     pub(crate) fn replica_writers_count(&self) -> u64 {
         self.store()
@@ -185,9 +172,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Sealed: each retired writer `sealed` names is sealed, a call
-    /// naming it answered, and named no more; a cut that takes this commit back keeps it unsealed,
-    /// and the next call names it again, which changes nothing.
+    /// docs/spec/sync/reclaim.yaml, Sealed
     pub(super) fn replica_sealed(&self, sealed: &[[u8; 16]]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let Some(mut replica) = self.read_replica_for_identity(&identity)? else {
@@ -207,11 +192,7 @@ impl Txn<'_> {
         self.write_replica_for_identity(&identity, &replica)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Sealed: a sealed writer leaves `replica` once no field holds a
-    /// row or record of it: a log's row of it owed, unlanded or deferred, or a held field's
-    /// pending record; whether any left. One walk of each, the rows no log has answered and the
-    /// held fields' pending records, at a seal's answer and an open, and none while no writer is
-    /// sealed.
+    /// docs/spec/sync/reclaim.yaml, Sealed
     fn replica_left(
         &self,
         identity: &str,
@@ -245,10 +226,7 @@ impl Txn<'_> {
         Ok(replica.retired.len() != before)
     }
 
-    /// A fresh id for this identity's replica, under the root it keeps, in one transaction with
-    /// the replica's records going again under the fresh id's writer (`fields_rotate`) and its held
-    /// fields taking that writer over (`held_retake`); the id it leaves retires sealed, named while
-    /// a field holds a row of it (docs/spec/sync/reclaim.yaml, Sealed).
+    /// docs/spec/sync/reclaim.yaml, Sealed
     pub(super) fn replica_rotate(&self) -> Result<super::views::replica::Rotated, StorageError> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
@@ -289,8 +267,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the held fields take the current writer over from every
-    /// writer a rotation retired ([`Txn::held_retake`]), in one transaction.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub(super) fn replica_retake(&self) -> Result<super::held::Retaken, StorageError> {
         let own = Writer::replica(&Hex::encode(&self.replica_id()?));
         self.atomic(|| self.held_retake(own))
@@ -378,9 +355,7 @@ impl Txn<'_> {
         }))
     }
 
-    /// Writes back what [`Self::replica_deferred`] kept, once the clear took the partition, and
-    /// marks the replica reclaimed through the queue's last counter, so its records go under it
-    /// until answered and then it rotates (docs/spec/sync/reclaim.yaml, Settled, Rotate).
+    /// docs/spec/sync/reclaim.yaml, Settled, Rotate
     pub(super) fn replica_defer(
         &self,
         identity: &str,

@@ -13,7 +13,7 @@
     "crates/runtime": 0,
     "crates/seal": 0,
     "crates/sequence": 0,
-    "crates/storage": 2229,
+    "crates/storage": 1028,
     "crates/value": 0,
     "packages/embedded/src": 0,
     "packages/embedded/src/browser": 0,

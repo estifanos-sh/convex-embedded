@@ -2315,6 +2315,10 @@ Unrendered:
     answer that files a page being the event that asks the next, and a row that begins or ends
     waiting has every page holding it read again under its bound or without it, so a field reads to its
     last page whatever else moves or leaves.
+    A later tail of a row can file another member's rows in a field tailed before it
+    (sync/peers.yaml, Placed), so only the last tail's state is current. The search for the own row
+    a page stops at runs ahead of the filing with a known set that never runs behind the filing's,
+    so filing reaches no row past the one the search stops at.
   from:
     [
       Feed,

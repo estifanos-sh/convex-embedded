@@ -306,6 +306,9 @@ Untaken:
     (queries/watches.yaml, StoreRefused). A write another replaces in the queue before it is
     applied is one the store took nothing of. No answer is taken up while a page write is queued,
     so the page an answer replaces is always the page as the store holds it.
+    Ids are never reused, so a row the deployment told this replica it deleted, named live by a
+    page, is an answer read before that delete, and a write of the row still pending stands over it
+    (mutations/replay.yaml, Based).
   from: [Unchanged, Watch, principles.Deterministic]
 
 Attempt:

@@ -5,8 +5,7 @@ scoped! { Rooms }
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Marker
 impl Rooms<'_> {
-    /// docs/spec/sync/peers.yaml, Room: `room` seated among the store's residents; answers the
-    /// handle its events borrow it by.
+    /// docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn seat(&self, room: crate::room::Room) -> u64 {
         self.store.rooms.lock().seat(room)
@@ -22,8 +21,7 @@ impl Rooms<'_> {
         self.store.rooms.lock().seated(handle)
     }
 
-    /// docs/spec/sync/peers.yaml, Room: this device's room author in the order under `handle`,
-    /// seated or dropped by a failed event; none where none is.
+    /// docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn me(&self, handle: u64) -> Option<sequence::room::Author> {
         self.store.rooms.lock().me(handle)
@@ -34,9 +32,7 @@ impl Rooms<'_> {
         self.store.rooms.lock().len()
     }
 
-    /// docs/spec/storage/durability.md, Savepoint: `work` given one event's store transaction of
-    /// its own ([`crate::room::Event`]), which commits what it wrote; the room orders it lends
-    /// are each a savepoint of it.
+    /// docs/spec/storage/durability.md, Savepoint
     pub fn event<T>(
         &self,
         work: impl FnOnce(&crate::room::Event<'_, '_>) -> Result<T, StorageError>,
@@ -73,15 +69,12 @@ impl Rooms<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the room frames and claims the push
-    /// `mutation_id` carries, none once it settled.
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded
     pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {
         self.store.read(|txn| txn.queued_frames(mutation_id))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the record whose push carried `author`'s frame at
-    /// `turn` in `room` was answered: the frame's record owes its answer no more, as the settle of
-    /// that push writes it in its commit.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn answered(
         &self,
         room: &str,
@@ -106,9 +99,7 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_projected(rows))
     }
 
-    /// What the store holds of each row of `rows`, by table and whichever id names it: the id it
-    /// files the row under, whether the row shows this device's own writes alone, and its value;
-    /// none for a row it files under no id (docs/spec/sync/peers.yaml, Released).
+    /// docs/spec/sync/peers.yaml, Released
     pub fn states(
         &self,
         rows: &[(String, String)],
@@ -116,24 +107,18 @@ impl Rooms<'_> {
         self.store.snapshot(|txn| txn.room_states(rows))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row landed; where a
-    /// room's render stands on it, or a room holds a frame of it (`holds`), it shows this
-    /// device's own writes alone over that answer until the device is offline again, rendered
-    /// again over it; answers whether it does.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn landed(&self, table: &str, id: &str, holds: bool) -> Result<bool, StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.room_landed(table, id, holds)))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the device went offline: every row that showed its own
-    /// writes alone over its answer shows its room's frames again; answers those rows.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn unswitch(&self) -> Result<Vec<(String, String)>, StorageError> {
         self.store.read(|txn| txn.atomic(|| txn.room_rows()))
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Forked: the device left `room`: all the partition kept of
-    /// it goes but the frame records of `me`, this device's room author, which the store reads in
-    /// the same commit ([`crate::keyspace::Keys::room_clear_but`]).
+    /// docs/spec/sync/peers.yaml, Room, Forked
     pub fn clear(
         &self,
         room: &str,

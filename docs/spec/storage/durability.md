@@ -109,6 +109,10 @@ nothing; one opened over an empty transaction, under no savepoint that notes, ta
 it, so the writes staged under it note nothing; under any other, a write notes its key in an undo
 log the transaction keeps until its commit. Taking a savepoint back costs what its unit staged, so a unit refused costs only its
 own work and no other unit's.
+A room's order an event lent to a transaction is returned to the store's residents seated only where
+the event's work and every store call it made held, and dropped where not, as it is when the
+transaction rolls back after the lend, as a rolled-back transaction drops the folds it touched: the
+order is never ahead of a store that refused what moved it.
 
 ## Cached
 

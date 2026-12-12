@@ -11,8 +11,7 @@ impl Keyrings<'_> {
             .read(|txn| txn.driver.keys(&mut |keys| keys.keyrings_held(principal)))
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered: whether `principal`'s partition holds a sender record of
-    /// this device's the deployment has not answered.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub fn unsent(&self, principal: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             txn.driver

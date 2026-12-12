@@ -322,6 +322,8 @@ Unsettled:
     last answer while its last run loads (Holds), or its run answers over a refusal; one whose last
     answer is a value of its own run does not run again when a release keeps the row unchanged,
     since nothing it read moved.
+    A row the device neither changed since the deployment last answered it nor holds without a page
+    having projected it, such as one a release took or one never disclosed, is no write of its own.
   from: [OwnWrites, Holds, fields/base.Device, principles.Convex]
 
 Overlay:

@@ -113,9 +113,7 @@ pub struct EmbeddedStore {
     entropy: Guarded<value::Entropy>,
     lease: Guarded<[u8; 16]>,
     session: Guarded<([u8; 16], u32)>,
-    /// docs/spec/sync/peers.yaml, Released: whether a room's render stands on any row of the
-    /// partition it stands in, once read, so a device that holds no room reads no row's room
-    /// state.
+    /// docs/spec/sync/peers.yaml, Released
     rowed: Guarded<Option<bool>>,
     driver: Driver,
     identity_key: Guarded<std::sync::Arc<str>>,
@@ -132,22 +130,20 @@ pub struct EmbeddedStore {
     acks: Guarded<Vec<(String, String)>>,
     fields: Guarded<fields::Residents>,
     held: Guarded<held::Holds>,
-    /// docs/spec/sync/peers.yaml, Room: each seated room's order (`order::Orders`), which a room's
-    /// events borrow in their transactions.
+    /// docs/spec/sync/peers.yaml, Room
     rooms: Guarded<order::Orders>,
     run: Guarded<Option<run::Run>>,
     spare: Guarded<run::Spare>,
     names: Guarded<value::Names>,
     loads: AtomicU64,
     met: AtomicU64,
-    /// Fields whose unlanded writes ran at head (docs/spec/fields/log.yaml, Unlanded).
+    /// docs/spec/fields/log.yaml, Unlanded
     let_go: AtomicU64,
-    /// How many merged writes a feed later refused (docs/spec/fields/log.yaml, Flipped).
+    /// docs/spec/fields/log.yaml, Flipped
     flipped: AtomicU64,
-    /// How many seeds a device laid at an insert the feed brought back byte for byte
-    /// (docs/spec/fields/log.yaml, Born).
+    /// docs/spec/fields/log.yaml, Born
     sown: AtomicU64,
-    /// Changes to the rows the deployment may not show yet (docs/spec/mutations/online.yaml, Barrier).
+    /// docs/spec/mutations/online.yaml, Barrier
     owed: AtomicU64,
     rendered: AtomicU64,
     replayed: AtomicU64,
@@ -157,8 +153,7 @@ pub struct EmbeddedStore {
     writers: AtomicU64,
     stages: Guarded<content::Stages>,
     shapes: Guarded<FxHashMap<u32, Arc<[String]>>>,
-    /// The commit sequence the push lane sends no queued push past, while a call the
-    /// deployment answers in its place is unanswered (docs/spec/mutations/online.yaml, Barrier).
+    /// docs/spec/mutations/online.yaml, Barrier
     barrier: Guarded<Option<i64>>,
 }
 

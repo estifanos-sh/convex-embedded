@@ -7,6 +7,9 @@ Session:
     its reopening takes over; a mutation whose driver ended before its answer is resent under the same
     session and request id, which the deployment runs once. The session outlives a protocol mismatch
     (sync/replication.yaml, Mismatch).
+    The deployment knows a mutation by its session and request id and answers a second request under
+    them with the first's outcome without running it, so a mutation sent again by any driver of the
+    core runs once and no request id is numbered twice under the session.
   from: [principles.Convex]
 
 Unwritten:

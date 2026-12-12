@@ -38,6 +38,8 @@ Named:
   rule: >-
     A push names the collaborative fields its write changed, carrying none of their values: the
     device's field store renders each at the write's record while it is pending.
+    A field let go keeps, in the after-image of each record its writes stand for, what its write
+    showed, the local log that rendered it going.
   from: [AfterImage, principles.Cost]
 
 Shown:

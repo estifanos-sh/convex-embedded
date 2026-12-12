@@ -43,6 +43,8 @@ Lag:
     nothing, a value the chain's last adoption already shows written again, or written and then
     written back with no row's view between, reads as no write and the row keeps the device's;
     and rows past a slice that ends inside the window fold after the outside writes.
+    The held fields of a row that are not read in are noted none: a driver counts every field at its
+    first count, and a settlement's refile names them by the row's filing at their first read.
   from:
     [
       fields/log.Exit,

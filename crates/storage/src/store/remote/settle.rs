@@ -407,11 +407,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Archives the after-image of each row whose collaborative fields the queued push wrote. An
-    /// inserted row's collaborative values no row of the record names (an empty value, nothing to
-    /// log) are its plain write, which the run applied as written
-    /// (docs/spec/mutations/admission.yaml, Empty); a row the push did not insert keeps its
-    /// archive though its rows went with a let-go field (docs/spec/fields/log.yaml, Unlisted).
+    /// docs/spec/mutations/admission.yaml, Empty; docs/spec/fields/log.yaml, Unlisted
     pub(super) fn remote_push_archive(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -530,9 +526,7 @@ impl Txn<'_> {
         self.queued_drain()
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the room frames the push `op_id` carried go with it,
-    /// and each frame's record owes its answer no more, in this commit; one read, as the held
-    /// check of a push that carried none reads.
+    /// docs/spec/sync/peers.yaml, Released
     fn push_frames_settle(&self, op_id: &str) -> Result<(), StorageError> {
         let frames = self.queued_frames(op_id)?;
         if frames.is_empty() {
@@ -637,11 +631,7 @@ impl Txn<'_> {
         Ok((reroot, restored))
     }
 
-    /// docs/spec/mutations/revisions.yaml, Archive: a rejected record's revision of a row a room's
-    /// render stands on, `accepted`, its landed copy, with what the record's run wrote of the row
-    /// (its write set) over it: never a value another account's write rendered into the row. The
-    /// device's earlier records of the row are settled by then, so the landed copy holds those it
-    /// applied (docs/spec/sync/pages.yaml, Applied).
+    /// docs/spec/mutations/revisions.yaml, Archive; docs/spec/sync/pages.yaml, Applied
     pub(in super::super) fn room_archive(
         &self,
         mutation_id: &str,

@@ -1,11 +1,4 @@
-//! A room's render of the rows the store holds (docs/spec/sync/peers.yaml, Released, Ranked,
-//! Departed): a row a room write stands on is its landed copy with each standing write folded
-//! over it, whoever wrote it, written into the row the device's reads see. The landed copy is the
-//! deployment's last answer for the row, kept in its Origin `RemoteProjection` record while any
-//! write stands on the row; the document is a cache of that copy and the room's frames, so a render
-//! reads nothing it wrote before. A row another account inserted appears whole; a collaborative
-//! field's rows file into its field log as a member's frame's rows do (Placed), and a count adds
-//! the sums standing there over its landed value.
+//! docs/spec/sync/peers.yaml, Released, Ranked, Departed
 
 use std::borrow::Cow;
 
@@ -27,9 +20,7 @@ const CREATED: &str = "_creationTime";
 type Landed = Option<(Object, f64)>;
 
 impl Txn<'_> {
-    /// docs/spec/sync/peers.yaml, Released: each row of `rows` rendered ([`Self::room_show`]) in
-    /// the caller's transaction, the rows whose documents moved written as one commit: the rows
-    /// that moved, and the room records their held fields took and let go.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn room_render(
         &self,
         rows: &[crate::room::Render],
@@ -83,11 +74,7 @@ impl Txn<'_> {
         Ok(states)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: `cells`, what a room shows at each cell of the row
-    /// `id` of `table` (the id the store files it under), rendered over the row's landed copy,
-    /// its document noted in `written` where it moved, then its collaborative fields' rows filed
-    /// and rendered: whether the row moved, and the room records its held fields took and let go.
-    /// A row no write stands on and no render left a state on is not read.
+    /// docs/spec/sync/peers.yaml, Released
     fn room_show(
         &self,
         table: &str,
@@ -296,13 +283,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the row's landed copy. Its record's where it keeps
-    /// one; else, for a row the deployment answered that no pending write stands on, the row the
-    /// documents hold, which is then the deployment's copy, kept as the record where a write now
-    /// stands (`layered`), beside what the render leaves on the row (`standing`). A row no answer
-    /// brought holds none once a render stood on it or an insert stands (`brought`): another
-    /// account's insert, or this device's own; one it never stood on is the row the documents
-    /// hold. Answers whether it kept the record.
+    /// docs/spec/sync/peers.yaml, Released
     fn room_landed_copy(
         &self,
         (table, id): (&str, &str),
@@ -336,9 +317,7 @@ impl Txn<'_> {
         Ok((document.cloned(), false))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: whether a room's render left a write standing on the
-    /// row, which then differs from the deployment's copy its hash names: a page carrying that copy
-    /// is not held, but lands, and the row keeps its landed copy past every own write.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn room_rowed(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         Ok(self.origin_standing(table, id)?.rowed.is_some())
     }
@@ -372,17 +351,12 @@ impl Txn<'_> {
         Ok(rowed)
     }
 
-    /// docs/spec/fields/disclosure.yaml, Withheld: whether a room's departure withholds the row.
+    /// docs/spec/fields/disclosure.yaml, Withheld
     pub(super) fn room_withheld(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         Ok(self.origin_standing(table, id)?.rowed == Some(Rowed::Withheld))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment's answer for the row `id` of `table`
-    /// landed: where a room's render stands on it, or `holds` (a room holds a frame of it), it
-    /// shows this device's own writes alone over that answer until the device is offline again;
-    /// answers whether it does. The switch keeps the row's landed copy, which a pending own
-    /// write's rejection reverts to (docs/spec/sync/pages.yaml, Rejected), so a row a room holds
-    /// a frame of reads its record whether or not any render stands in the partition.
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/pages.yaml, Rejected
     pub(super) fn room_landed(
         &self,
         table: &str,
@@ -511,8 +485,7 @@ fn imaged(image: &Object, created: f64) -> (Object, f64) {
     (fields, at)
 }
 
-/// docs/spec/fields/conflicts.yaml, Exact: a count `held` with `sum` added, read as the float
-/// the count is read as; a count the row holds none of is the sum alone.
+/// docs/spec/fields/conflicts.yaml, Exact
 fn added(held: Option<&Value>, sum: i64) -> Value {
     #[expect(
         clippy::cast_precision_loss,

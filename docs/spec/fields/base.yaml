@@ -116,6 +116,8 @@ Restart:
     it would diff the write at the head and take out what the filed transition added
     (`lean/Embedded/Snapshot.lean`, `based_keeps`, `forgotten_drops`, `reopen_kept`,
     `resolve_exact`, `resolve_older`, `reopened_drops`).
+    Every held landing takes the store's next landing token, as a field log's row does, and each
+    field maps those tokens to its own sequence.
   from: [Landed, Trailed, principles.Deterministic, principles.NoLoss]
 
 Shown:

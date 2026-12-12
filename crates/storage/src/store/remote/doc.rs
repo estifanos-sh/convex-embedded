@@ -69,9 +69,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.projection_by_server(&identity, table, server_document_id))
     }
 
-    /// Whether the store holds one delivered row as delivered: one projection read and, for a
-    /// live row whose held head's adopted hash still matches, one document probe and one of the
-    /// row's room state (docs/spec/sync/peers.yaml, Released).
+    /// docs/spec/sync/peers.yaml, Released
     pub(in super::super) fn remote_projection_held(
         &self,
         held: &HeldRow<'_>,

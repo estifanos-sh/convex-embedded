@@ -221,6 +221,7 @@ Fresh:
     and no field holds a row of it (Sealed). Its room frames go on under the store's room author,
     whose turns a fresh writer continues, for a room frame is sent only once durable
     (storage/durability.md, Marker; sync/peers.yaml, Forked).
+    A cut that takes a fresh writer back leaves the marker set, and the next open draws another.
   from:
     [
       Owners,

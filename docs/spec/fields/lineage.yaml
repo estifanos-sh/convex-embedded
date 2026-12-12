@@ -89,6 +89,8 @@ Filed:
     insert writes the row alone. Within the call that inserted it, and in a call that binds its
     minted id from an argument, the call's pairs name it by that id, as the device that minted it
     does while the row is filed under it.
+    Whether a collaborative field of any replicated table types an id of a table is read from each
+    replicated table's declared validator, so no table's runtime is built for the answer.
   from: [Row, Carried, principles.Convex, principles.Cost]
   checked: [inserts]
 

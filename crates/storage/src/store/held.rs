@@ -1,10 +1,4 @@
-//! The held fields this store owns: each collaborative field of a kind the held store holds, by
-//! its wire reference, as `held::Field` keeps it, with the place it renders into. A pushed
-//! mutation's write of one is a record of the field in the commit that queues the push
-//! (`Push.held`); the driver mints, sends and lands them through [`Holds`]. Every held landing
-//! takes the store's next landing token, as a field log's row does, and each field maps those
-//! tokens to its own sequence, so a declared write diffs against the field as its client was
-//! handed it (docs/spec/fields/base.yaml, Device).
+//! docs/spec/fields/base.yaml, Device
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::MutexGuard;
@@ -25,9 +19,7 @@ use crate::types::{
     OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
 };
 
-/// A held record a room's render placed: its field's reference, its dot in the field (its
-/// writer's slot and its counter) and the writer its author pushes it under
-/// (docs/spec/sync/peers.yaml, Ranked).
+/// docs/spec/sync/peers.yaml, Ranked
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedHeld {
     pub field: String,
@@ -35,10 +27,7 @@ pub struct PlacedHeld {
     pub writer: sequence::Writer,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: a room record its room decided at its held field's cell:
-/// its field's reference and its dot, and whether a landing's marks decided it, or a switched row
-/// held it out, so it leaves once the field's chunks read at or past that landing land, or a
-/// verdict, a `Remove`, a conviction or a cut took it back, so it left at once.
+/// docs/spec/sync/peers.yaml, Ranked
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftHeld {
     pub field: String,
@@ -46,9 +35,7 @@ pub struct LeftHeld {
     pub landed: bool,
 }
 
-/// docs/spec/sync/peers.yaml, Released, Ranked: what a room's render of a row did: whether the
-/// row moved, the room records it placed in held fields and those it saw leave, which the
-/// driver's held state takes.
+/// docs/spec/sync/peers.yaml, Released, Ranked
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rendered {
     pub moved: bool,
@@ -79,10 +66,7 @@ pub struct Moved {
     pub keyed: Option<bool>,
 }
 
-/// A held record the deployment refused, or replaced as Head, which its transaction keeps as a
-/// `rejected` revision of its row (docs/spec/fields/log.yaml, Settled;
-/// docs/spec/mutations/revisions.yaml, Archive): its field, the field's view while it held the
-/// record, the mutation that wrote it, and the refusal, none for a replaced one.
+/// docs/spec/fields/log.yaml, Settled; docs/spec/mutations/revisions.yaml, Archive
 #[derive(Clone, Debug)]
 pub struct Rejected {
     pub field: String,
@@ -117,9 +101,7 @@ pub struct Holds {
     renderings: BTreeMap<String, Rendition>,
     /// docs/spec/storage/fields/cost.md, Resident
     followed: BTreeSet<String>,
-    /// Each field's landings as (the store's landing token, the field's own sequence), in order,
-    /// a field read in from the store first at token 0 with the sequence it reopened at
-    /// (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart
     landings: BTreeMap<String, Vec<(u64, u64)>>,
     /// docs/spec/fields/floor.yaml, Retained
     pub floor: Option<u64>,
@@ -127,23 +109,17 @@ pub struct Holds {
     trailing: BTreeSet<String>,
     cache: Cache,
     rejected: Vec<Rejected>,
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
-    /// put back, since the driver last took them.
+    /// docs/spec/fields/sequencer.yaml, Lag
     fallen: BTreeSet<String>,
-    /// docs/spec/storage/ids.md, Settled: each field a settlement refiled, as `(minted, hosted)`
-    /// references, since the driver last took them.
+    /// docs/spec/storage/ids.md, Settled
     renamed: Vec<(String, String)>,
     /// docs/spec/fields/feeds.yaml, Reasked
     pub(super) granted: Vec<(String, String)>,
-    /// docs/spec/fields/merge.yaml, Assigned: each unsent record a settlement's respelling refused,
-    /// as its field's reference and counter, kept as a `rejected` revision in that settlement and
-    /// left the order unsent once the driver takes it.
+    /// docs/spec/fields/merge.yaml, Assigned
     unkeyed: Vec<(String, i64)>,
-    /// docs/spec/storage/durability.md, Cached: the fields a rollback took back, each read again
-    /// from the store at the next touch.
+    /// docs/spec/storage/durability.md, Cached
     unread: BTreeSet<String>,
-    /// docs/spec/storage/durability.md, Cached: what the transaction under way moved, from where
-    /// it began; none outside one.
+    /// docs/spec/storage/durability.md, Cached
     journal: Option<(Mark, Vec<Undo>)>,
 }
 
@@ -188,8 +164,7 @@ impl Holds {
         };
     }
 
-    /// docs/spec/storage/durability.md, Cached: a transaction began, whose rollback takes back
-    /// what it moves here.
+    /// docs/spec/storage/durability.md, Cached
     pub(super) fn begin(&mut self) {
         let begun = Mark {
             undone: 0,
@@ -239,9 +214,7 @@ impl Holds {
         }
     }
 
-    /// docs/spec/storage/durability.md, Cached: the transaction under way rolled back to `to`, a
-    /// savepoint of it, or whole: what it moved since is taken back, each field it touched read
-    /// again from the store at the next touch, as the store holds it once the rollback stands.
+    /// docs/spec/storage/durability.md, Cached
     pub(super) fn undo(&mut self, to: Option<Mark>) {
         let Some((begun, mut undone)) = self.journal.take() else {
             return;
@@ -398,10 +371,7 @@ impl Holds {
         Ok(())
     }
 
-    /// The field's own sequence at the store's token `handed`: none of its landings past it, and
-    /// the one it reopened at for a token before its first landing since; none for a token before
-    /// the last landing its store held when it was read in, a state the field no longer holds
-    /// (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub fn version(&self, name: &str, handed: Option<u64>) -> Option<u64> {
         let older = self
@@ -431,10 +401,7 @@ impl Holds {
             .map_or_default(|(_, sequence)| *sequence)
     }
 
-    /// The sequence a write of the field `name` is diffed at, its own at the store's token
-    /// `handed` or as its document shows it, whichever is earlier
-    /// (docs/spec/fields/base.yaml, Landed), and the sequence its document shows while its view
-    /// waits filed unrendered; none for a token [`Holds::version`] reads none at.
+    /// docs/spec/fields/base.yaml, Landed
     #[must_use]
     pub fn based(&self, name: &str, handed: Option<u64>) -> Option<(u64, Option<u64>)> {
         let version = self.version(name, handed)?;
@@ -480,10 +447,7 @@ impl Holds {
         });
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: each of the fields `before` names keeps its
-    /// landings past the sequence its document shows, its own now unless its row already keeps it
-    /// filed unrendered, while the pass under way decides whether it files
-    /// ([`Txn::held_filed`]).
+    /// docs/spec/fields/log.yaml, Unrendered
     fn showing(&mut self, before: &BTreeMap<String, u64>) -> Result<(), StorageError> {
         for (name, sequence) in before {
             if let Some(field) = self.fields.get_mut(name) {
@@ -521,7 +485,7 @@ impl Holds {
     }
 }
 
-/// Whether the held store holds a field of `kind` (docs/spec/fields/merge.yaml, Holds).
+/// docs/spec/fields/merge.yaml, Holds
 #[must_use]
 pub(super) fn holds(kind: &Kind) -> bool {
     !matches!(kind, Kind::Cell | Kind::Value) && keyed(kind)
@@ -571,8 +535,7 @@ impl Txn<'_> {
         self.held_spelled(held, (table, field), value)
     }
 
-    /// docs/spec/fields/lineage.yaml, Held: `value` with each id its validator types that the view
-    /// does not hold, and whose lineage pair it does, named by that pair.
+    /// docs/spec/fields/lineage.yaml, Held
     fn held_spelled(
         &self,
         held: &mut Field,
@@ -597,8 +560,7 @@ impl Txn<'_> {
         Ok(value)
     }
 
-    /// The other id of the lineage pair `id` is one of, in one of `tables`
-    /// (docs/spec/fields/lineage.yaml, Pair).
+    /// docs/spec/fields/lineage.yaml, Pair
     fn held_pair(&self, tables: &[String], id: &str) -> Result<Option<String>, StorageError> {
         if let Some(minted) = value::Minted::decode(id) {
             if !tables.iter().any(|table| table == minted.table) {
@@ -633,9 +595,7 @@ impl Txn<'_> {
         Ok((held, logged))
     }
 
-    /// Each held field of `before` whose sequence moved takes the store's next landing token,
-    /// which it keeps as its last landing's where the move is `head`'s, not only its own calls'
-    /// (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart
     fn held_landed(
         &self,
         holds: &mut Holds,
@@ -663,9 +623,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// A held field of a row the batch inserts, which records nothing of its fields: one holding
-    /// an item its first state names shows that state's render, each such item under the `_id` it
-    /// gives (docs/spec/fields/merge.yaml, Assigned).
+    /// docs/spec/fields/merge.yaml, Assigned
     fn held_born(
         &self,
         rendered: &mut Vec<(FieldPlace, Value)>,
@@ -706,15 +664,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// A pushed `mutation`'s writes of held fields: a record of each against its base, the field
-    /// as its client was handed it at `handed` with this device's own calls when the write is a
-    /// declared argument's, its document showing the view after it. With no pushed mutation, a
-    /// job's run on a device that does not replicate, each record folds into its field's head
-    /// at once (docs/spec/mutations/scheduler.yaml, Unreplicated). A row the batch inserts writes
-    /// its value plainly: its field's first state is the seed of that value on both sides, so the
-    /// insert records nothing (`arch/writers/wcutover-wire.md`, Inserts), its document holding the
-    /// value as that seed renders it, each item it names no `_id` of under the one the seed
-    /// gives it (docs/spec/fields/merge.yaml, Assigned).
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated; docs/spec/fields/merge.yaml, Assigned
     pub(super) fn held_commit(
         &self,
         batch: &mut WriteBatch<'_>,
@@ -821,9 +771,7 @@ impl Txn<'_> {
     }
 }
 
-/// docs/spec/fields/base.yaml, Declared: the declared argument whose value a write of `written`
-/// took whole, else none, though the function declares only one: its handler may write another
-/// held field of the row with a value it made (`blocks:edit` writes `children` beside `content`).
+/// docs/spec/fields/base.yaml, Declared
 fn argument<'a>(
     args: &Value,
     declared: &'a [(String, String)],
@@ -858,9 +806,7 @@ fn unheld() -> StorageError {
 }
 
 impl Txn<'_> {
-    /// `work` over the held fields `names` (each it may move), in one store transaction: each it
-    /// moved takes the store's next landing token, and the document of each whose view moved
-    /// shows it (docs/spec/fields/log.yaml, Unrendered). Answers the commits that showed them.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) fn held_with(
         &self,
         names: &[String],
@@ -872,9 +818,7 @@ impl Txn<'_> {
         })
     }
 
-    /// [`Self::held_with`] for the chunk answers a transition at `ts` took up: a moved view of a
-    /// row with a landed field pins the row's round at `ts` and stays filed unrendered until the
-    /// row renders (docs/spec/fields/merge.yaml, Holds).
+    /// docs/spec/fields/merge.yaml, Holds
     pub(crate) fn held_taken(
         &self,
         names: &[String],
@@ -991,12 +935,7 @@ impl Txn<'_> {
         Ok(written)
     }
 
-    /// The held fields `filed`, whose views moved while their row kept them unrendered, render
-    /// at the next pass that names them, each keeping the sequence its document shows, its own
-    /// in `before` where it first files ([`Holds::showing`]); each of `rendered` shows its view,
-    /// which needs no landing kept. The fields `names` are then written to the store as the
-    /// pass leaves them, so it keeps the sequence each document shows with every landing past it
-    /// and nothing a pass that files none kept for it (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart
     fn held_filed(
         &self,
         names: &[String],
@@ -1046,9 +985,7 @@ impl Txn<'_> {
 }
 
 impl Txn<'_> {
-    /// The held records the calls `cut` wrote leave their fields, so no row shows them: a
-    /// migration cut each call, which stays a `rejected` revision (docs/spec/storage/migration.md,
-    /// Policy). A field the schema no longer holds shows nothing to leave.
+    /// docs/spec/storage/migration.md, Policy
     pub(crate) fn held_cut(&self, cut: &[String]) -> Result<Written, StorageError> {
         let cut: rustc_hash::FxHashSet<&str> = cut.iter().map(String::as_str).collect();
         let holding: Vec<(String, HeldPlace)> = {
@@ -1092,10 +1029,7 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: notes the held fields of each row `deletes` removes,
-    /// the device's own delete or one an answer of the deployment applies, for the driver to
-    /// count again; none while the fields are not read in, for a driver counts every field at its
-    /// first count.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub(super) fn held_fell(&self, deletes: &[DeleteIn]) -> Result<(), StorageError> {
         self.held_moved(
             &mut deletes
@@ -1104,9 +1038,7 @@ impl Txn<'_> {
         )
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: notes the held fields of each row a refused record
-    /// wrote, which its refusal puts back as the device held it before, a row its delete removed
-    /// standing again, for the driver to count again.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub(super) fn held_stood(
         &self,
         targets: &[crate::types::RemoteRowTarget],
@@ -1143,9 +1075,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Prepared: each held field of `rows` that holds a record of this
-    /// device no fold folded, as (table, row, name), which the push names beside the rows its run
-    /// read so the deployment reads it as `S`.
+    /// docs/spec/fields/log.yaml, Prepared
     pub(crate) fn held_unfolded(
         &self,
         rows: &[(String, String)],
@@ -1171,11 +1101,7 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
-    /// put back, since this last answered.
-    /// docs/spec/storage/ids.md, Settled: the held fields of `table`'s row `minted`, refiled with
-    /// the row under `hosted` in the settlement's transaction, as its keyspace already is; none
-    /// while the fields are not read in, for their first read names them by the row's filing.
+    /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/storage/ids.md, Settled
     pub(super) fn held_rekeyed(
         &self,
         table: &str,
@@ -1228,13 +1154,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned: the held fields of the rows `settled` filed under
-    /// their hosted ids, each still this device's own seed of a value naming a row the settlement
-    /// filed, seeded again from that value as the deployment's row spells it
-    /// ([`crate::held::Containers::respelled`]).
-    /// Each record the re-key refuses is kept as a `rejected` revision in the settlement's
-    /// transaction, as a landing's re-key keeps one (docs/spec/fields/log.yaml, Unlanded),
-    /// answered beside what it wrote.
+    /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/log.yaml, Unlanded
     pub(super) fn held_respelled(
         &self,
         settled: &[super::refs::Settled<'_>],
@@ -1282,10 +1202,7 @@ impl Txn<'_> {
         Ok((written, refused))
     }
 
-    /// docs/spec/fields/log.yaml, Prepared: `verdicts` answered in the transaction under way, the
-    /// one settling the push that carried their records, each held field it refiled taken up by
-    /// them first, which are the store's again if the transaction rolls back
-    /// (docs/spec/storage/durability.md, Cached).
+    /// docs/spec/fields/log.yaml, Prepared; docs/spec/storage/durability.md, Cached
     pub(crate) fn held_verdicts(
         &self,
         verdicts: &mut dyn crate::types::RemoteVerdicts,
@@ -1300,8 +1217,7 @@ impl Txn<'_> {
         self.held_pass(&names, None, &mut |holds| verdicts.answer(holds).map(Some))
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned: each unsent record a respelling refused since this
-    /// last answered, as its field's reference and counter.
+    /// docs/spec/fields/merge.yaml, Assigned
     pub(crate) fn held_refused(&self) -> Vec<(String, i64)> {
         std::mem::take(&mut self.store().held.lock().unkeyed)
     }
@@ -1321,8 +1237,7 @@ impl Txn<'_> {
             .collect()
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: whether each of the held fields `names` renders into
-    /// a row the store still holds.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub(crate) fn held_standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         let places: Vec<Option<HeldPlace>> = {
             let holds = self.holds()?;
@@ -1341,8 +1256,7 @@ impl Txn<'_> {
         Ok(standing)
     }
 
-    /// docs/spec/fields/merge.yaml, Holds: of the held fields `names`, those whose row waits at a
-    /// bound below `ts`, whose chunk answers at `ts` stay untaken until the row renders.
+    /// docs/spec/fields/merge.yaml, Holds
     pub(crate) fn held_waiting(
         &self,
         names: &[String],
@@ -1451,11 +1365,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The held field `place` as the store holds it, none where it holds none: a sent record whose
-    /// push the outbox queues no more was answered, the deployment having run it
-    /// (docs/spec/fields/log.yaml, Removed). It takes the writer the store writes as before any
-    /// frame spells its own records against that writer's tie (docs/spec/sync/peers.yaml,
-    /// Indexed), but from a writer a rotation retired.
+    /// docs/spec/fields/log.yaml, Removed; docs/spec/sync/peers.yaml, Indexed
     fn held_opened(
         &self,
         identity: &str,
@@ -1496,8 +1406,7 @@ impl Txn<'_> {
         }
         let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         if let Some(own) = own {
-            // docs/spec/sync/reclaim.yaml, Rotate: a field still writing under a writer a
-            // rotation retired is taken over by `held_retake`, never succeeded here.
+            // docs/spec/sync/reclaim.yaml, Rotate
             let sealed = match field.owners().writer {
                 Some(writer) if writer != own => {
                     Some(self.held_sealed()?).filter(|sealed| sealed.binary_search(&writer).is_ok())
@@ -1515,8 +1424,7 @@ impl Txn<'_> {
         Ok(Some(field))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the writers the replica retired sealed, whose
-    /// replica the deployment holds no more, sorted.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     fn held_sealed(&self) -> Result<Vec<sequence::Writer>, StorageError> {
         let mut sealed: Vec<sequence::Writer> = self
             .replica_record()?
@@ -1529,18 +1437,7 @@ impl Txn<'_> {
         Ok(sealed)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: every held field takes `own`, the replica's current
-    /// writer, over from each writer the replica retired sealed, in the transaction under way (a
-    /// rotation's, or the first send's of a driver), so no record a queued push carries stands
-    /// under a writer whose replica the deployment holds no more: a field still writing under one
-    /// rotates to `own`, and one whose retired writer still holds records no answer reached (a
-    /// store before the rotation took its fields over retired them so as it opened) moves them
-    /// to `own` as the rotation would have. A field's take-over that refuses leaves the store's
-    /// rotation standing: each record it was to move leaves the field refused, kept as a
-    /// `rejected` revision, and its push goes as its stub, as a re-key's refusal does
-    /// (docs/spec/fields/log.yaml, Unlanded). A record no queued push names was answered
-    /// ([`retaken`]). Each field's released records, by name, and what the take-over wrote: the
-    /// commits that showed the views it moved and the revisions it kept, which the caller reports.
+    /// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/fields/log.yaml, Unlanded
     // docs/spec/principles.yaml, NoLoss
     pub(crate) fn held_retake(&self, own: sequence::Writer) -> Result<Retaken, StorageError> {
         let sealed = self.held_sealed()?;
@@ -1607,8 +1504,7 @@ impl Txn<'_> {
         Ok(queued)
     }
 
-    /// Each of `rows`, the held records a room frame names, as the frame carries it: none of a
-    /// text's, which no frame carries (docs/spec/sync/peers.yaml, Ranked).
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(super) fn held_framed(&self, rows: &[HeldRow]) -> Result<Vec<Vec<u8>>, StorageError> {
         let mut holds = self.holds()?;
         self.held_open(&mut holds, rows.iter().map(|row| &row.field))?;
@@ -1631,7 +1527,7 @@ impl Txn<'_> {
         Ok(framed)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: [`super::views::rooms::Rooms::ranked`].
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(super) fn held_room_ranked(
         &self,
         held: &[HeldRow],
@@ -1661,7 +1557,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: [`super::views::rooms::Rooms::held`].
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(super) fn held_roomed(
         &self,
         held: &[HeldRow],
@@ -1680,16 +1576,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Placed: the room records other accounts' frames stand
-    /// placed with at the held field `field` of the row `id` of `table`, each filed as a room
-    /// record under the room's `principal` and folded over the field's view. Each record so held
-    /// is handed to the replication driver's held state, which reads the field's chunks and its
-    /// writer's index (Indexed) as it does a session member's. Each the room took back since (`dropped`: a
-    /// verdict, a `Remove`, a conviction or a cut) leaves at once; each a landing's marks decided
-    /// or a switched row held out (`taken`) is handed to the held state, which takes it out in the
-    /// transition its field's chunks read at or past that landing land (Released); both join
-    /// `rendered`, which the driver's held state takes. Answers whether a commit showed the view
-    /// it moved.
+    /// docs/spec/sync/peers.yaml, Ranked, Placed
     pub(super) fn held_room(
         &self,
         (table, id, field): (&str, &str, &str),
@@ -1825,8 +1712,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/base.yaml, Trailed: whether the stored row `row` of `table` shows a value
-    /// of the held field `name` that `held`'s head trails.
+    /// docs/spec/fields/base.yaml, Trailed
     fn held_trails(
         &self,
         held: &mut Field,
@@ -1849,10 +1735,7 @@ impl Txn<'_> {
             .is_some_and(|doc| doc.get(name).is_some()))
     }
 
-    /// docs/spec/fields/log.yaml, Removed: a held field's presence is its row's key, so a view no
-    /// pending record states the key of leaves a row holding none without one, whatever it
-    /// renders: the key is the deployment's, whose page may land the removal before the chunks
-    /// that empty the head (docs/spec/fields/base.yaml, Device).
+    /// docs/spec/fields/log.yaml, Removed; docs/spec/fields/base.yaml, Device
     fn held_unkeyed(&self, place: &HeldPlace) -> Result<bool, StorageError> {
         Ok(self
             .doc_before(&place.table, &place.row)?

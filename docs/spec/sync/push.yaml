@@ -155,6 +155,8 @@ Answered:
     counter of the record it answers, and its rows and `same` runs where they name none. Its rows,
     its `same` runs, the answers of its fields and held fields, its inserts, and the chunks a call
     folded go as pages of at most 8,192 items an array, as the lists a record goes with do (Sent).
+    A settled row the deployment never answered a page with holds the creation time its device gave
+    it, so the first page naming it is adopted.
   from: [Sent, sync/pages.Lean, sync/pages.Applied, principles.Convex, principles.Cost]
 
 Stub:

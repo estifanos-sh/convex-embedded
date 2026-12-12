@@ -1,12 +1,4 @@
-//! Each seated room's order, held among the store's residents and lent to one event's transaction
-//! at a time (docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/storage/durability.md,
-//! Savepoint): a room's takes, landings and renders run inside the store transaction of the event
-//! that causes them ([`Event`]: its own, or the commit of the write a frame projects), number
-//! their cells by `Names` ordinals minted in it, read the landings they need from it and keep the
-//! records they changed in it. An event that fails is a savepoint of its transaction rolled back,
-//! and drops the order, as does a transaction that rolls back after an event lent it, as a
-//! rolled-back transaction drops the folds it touched: the order is never ahead of a store that
-//! refused what moved it.
+//! docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/storage/durability.md, Savepoint
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -52,8 +44,7 @@ impl Orders {
         self.lent.len()
     }
 
-    /// docs/spec/storage/durability.md, Savepoint: the transaction rolled back to `to`, or whole:
-    /// every order an event lent since is dropped.
+    /// docs/spec/storage/durability.md, Savepoint
     pub(super) fn undo(&mut self, to: usize) {
         for handle in self.lent.drain(to.min(self.lent.len())..) {
             if let Some(seat) = self.held.get_mut(&handle)
@@ -120,7 +111,7 @@ impl Facts<'_, '_> {
         }
     }
 
-    /// docs/spec/storage/durability.md, Marker: this end's own frame written in this transaction.
+    /// docs/spec/storage/durability.md, Marker
     pub fn framed(&self) {
         let done = self.txn.driver.keys(&mut |keys| keys.sends_add().map(drop));
         self.held(done);
@@ -246,8 +237,7 @@ impl Facts<'_, '_> {
         );
     }
 
-    /// docs/spec/storage/durability.md, Marker: the frame records and facts the event changed,
-    /// kept in its transaction.
+    /// docs/spec/storage/durability.md, Marker
     pub fn keep(&self, keep: &Keep) {
         if keep.is_empty() {
             return;
@@ -278,9 +268,7 @@ impl Facts<'_, '_> {
         self.held(self.txn.room_states(rows))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: what the room shows at the cells of each row of
-    /// `rows`, written into the rows the device's reads see in this transaction: the rows that
-    /// moved, and the room records their held fields took and let go.
+    /// docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn render(&self, rows: &[Render]) -> Option<(Vec<(String, String)>, super::Rendered)> {
         if rows.is_empty() {
@@ -290,9 +278,7 @@ impl Facts<'_, '_> {
     }
 }
 
-/// docs/spec/storage/durability.md, Savepoint: one event's store transaction, its own or the
-/// commit of the write whose frames it builds, which the room orders it touches are lent to, each
-/// as a savepoint of it.
+/// docs/spec/storage/durability.md, Savepoint
 pub struct Event<'e, 't> {
     txn: &'e Txn<'t>,
 }
@@ -323,12 +309,7 @@ impl<'e, 't> Event<'e, 't> {
         self.lent(at, false, work)
     }
 
-    /// docs/spec/storage/durability.md, Savepoint: `work` seating again the order under `handle`
-    /// that an event dropped, given what no event moves of it, as one savepoint of the event's
-    /// transaction: the room's records taken again; seated where it held, dropped still where not.
-    ///
-    /// # Errors
-    /// The failure of the work, or the store's.
+    /// docs/spec/storage/durability.md, Savepoint
     pub fn reseat<T>(
         &self,
         at: (u64, &str),
@@ -370,11 +351,7 @@ impl<'e, 't> Event<'e, 't> {
         failed.map_or(Ok(()), Err)
     }
 
-    /// docs/spec/sync/peers.yaml, Room: every frame record and fact kept of `room`, which a
-    /// reseat takes again, read in the event's transaction; no landing.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Room
     pub fn stored(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         let identity = self.txn.identity_key.read();
         self.txn
@@ -387,11 +364,7 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.room_landed(table, id, holds)
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Forked: the device left `room`: all the partition kept of
-    /// it goes but the frame records of `me`, and the landed units of `rows`.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Room, Forked
     pub fn clear(
         &self,
         room: &str,
@@ -415,21 +388,12 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.room_rows()
     }
 
-    /// docs/spec/sync/peers.yaml, Superseded: each queued push whose commit built a room frame,
-    /// with the frames and claims it carries, read in the event's transaction.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Superseded
     pub fn pushes(&self) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
         self.txn.queued_framed()
     }
 
-    /// docs/spec/sync/peers.yaml, Effects: the queued push `mutation_id` as its commit wrote it,
-    /// each image rebuilt whole, and `written`, what its run wrote, its ids named as the push's
-    /// are; none for a push the queue does not hold.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Effects
     pub fn push(
         &self,
         mutation_id: &str,
@@ -445,11 +409,7 @@ impl<'e, 't> Event<'e, 't> {
         Ok(self.txn.replica_record()?.writer_of(commit_seq))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: each of `held`'s records as a room frame spells it
-    /// ([`crate::store::views::rooms::Rooms::held`]).
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn held(
         &self,
         held: &[crate::push::HeldRow],
@@ -460,12 +420,7 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.held_roomed(held)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: this device's own records `held` rank by the frame the
-    /// room `room` built of them in this commit, `rank`, each field's view folded again at it;
-    /// answers the rows whose views moved.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn ranked(
         &self,
         held: &[crate::push::HeldRow],
@@ -479,11 +434,7 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.held_room_ranked(held, roomed)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room frames the commit of the push `mutation_id`
-    /// built, which its push carries; its settle drops them.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn framed(
         &self,
         mutation_id: &str,
@@ -505,10 +456,7 @@ fn unrun() -> StorageError {
 }
 
 impl Txn<'_> {
-    /// Runs `work` on the order under `handle`, the room `room`'s, seated, or dropped where
-    /// `dropped`, lent out of the store's residents for the call and returned to them seated only
-    /// where it and every store call it made held, dropped where not
-    /// (docs/spec/storage/durability.md, Savepoint).
+    /// docs/spec/storage/durability.md, Savepoint
     fn room_order(
         &self,
         (handle, room): (u64, &str),

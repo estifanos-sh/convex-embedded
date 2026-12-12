@@ -120,15 +120,7 @@ impl Txn<'_> {
         )
     }
 
-    /// The outbox's record of the queued `push`: the call as Convex receives it, the plain
-    /// values its run left in each row it wrote, and the receipt its commit keeps, each id they
-    /// name bound to the hosted id the store maps it to, so it reads the same once the store is
-    /// gone; an id no hosted id maps yet is a row a write still queued inserts, which the outbox
-    /// binds when that write settles. docs/spec/storage/outbox.md, Call
-    ///
-    /// With `based`, `push` is as [`Self::queued_hold`] left it: each image of a row it does not
-    /// insert what its write changed against the row's queued base, which the outbox holds by the
-    /// row's id in the store (docs/spec/storage/outbox.md, Coded).
+    /// docs/spec/storage/outbox.md, Call, Coded
     pub(in super::super) fn carried(
         &self,
         push: &Push,
@@ -220,10 +212,7 @@ impl Txn<'_> {
         ))
     }
 
-    /// The outbox's record of the base [`Self::queued_hold`] kept for image `at` of `push`: the
-    /// row's plain fields, each id they name bound to its hosted id, by the row's id in the store,
-    /// which each later image of the row names (docs/spec/storage/outbox.md, Base). The revisions
-    /// table's images reach no call, so neither do their bases.
+    /// docs/spec/storage/outbox.md, Base
     fn carried_base(
         &self,
         push: &Push,
@@ -341,7 +330,7 @@ impl Txn<'_> {
         Ok(Some(push))
     }
 
-    /// docs/spec/fields/log.yaml, Reads: the rows the run of the push `mutation_id` queued read.
+    /// docs/spec/fields/log.yaml, Reads
     pub(in super::super) fn queued_reads(
         &self,
         mutation_id: &str,
@@ -364,8 +353,7 @@ impl Txn<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room frames the commit of the push `mutation_id`
-    /// built, none where it wrote no room's rows.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(in super::super) fn queued_frames(
         &self,
         mutation_id: &str,
@@ -388,9 +376,7 @@ impl Txn<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Superseded: every queued push whose commit built a
-    /// room frame, by mutation id, with the frames and claims it carries: one range over those
-    /// records, never the queue.
+    /// docs/spec/sync/peers.yaml, Released, Superseded
     pub(in super::super) fn queued_framed(
         &self,
     ) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
@@ -413,8 +399,7 @@ impl Txn<'_> {
         Ok(framed)
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: the sealed fields the run of the push `mutation_id`
-    /// sealed again, none where it moved no sealed row.
+    /// docs/spec/sync/peers.yaml, Departed
     pub(in super::super) fn queued_swaps(
         &self,
         mutation_id: &str,
@@ -437,8 +422,7 @@ impl Txn<'_> {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Effects: `written`, what the run of a queued push wrote as its
-    /// commit answered it, each id it names read through its lineage as the push's are.
+    /// docs/spec/sync/peers.yaml, Effects
     pub(in super::super) fn queued_writes(
         &self,
         mut written: crate::types::Writes,
@@ -453,9 +437,7 @@ impl Txn<'_> {
         Ok(written)
     }
 
-    /// docs/spec/sync/peers.yaml, Effects: what the run of the push `mutation_id` queued wrote,
-    /// each id it names read through its lineage as the push's are; none where the store kept
-    /// none, no room's render standing on a row of the partition at its commit.
+    /// docs/spec/sync/peers.yaml, Effects
     pub(in super::super) fn queued_written(
         &self,
         mutation_id: &str,

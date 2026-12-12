@@ -289,6 +289,8 @@ Unheld:
     of that refusal, never applied later, and its record refused so in one field of its row is
     refused in every field of the row it wrote (Cut), and a row settled applied that a device cannot hold or
     fold is refused `EMBEDDED_INVARIANT`.
+    The feed hands a device only rows the deployment showed, and a row flips only before it is
+    shown, so the log never refuses a row a device filed settled.
   from: [Refused, Ready, Unsettled]
 
 Positioned:

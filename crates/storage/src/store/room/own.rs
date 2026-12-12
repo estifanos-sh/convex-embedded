@@ -166,12 +166,7 @@ impl Named {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Superseded: one room frame a queued push carries to the
-/// deployment (`y`): its room's id, the audience row's, which its signature covers, its header's
-/// bytes and the device key's signature of its digest; the claims its record makes in that
-/// room (`z`), kept with it until the push settles; and the rows the frame arrives, each by its
-/// table and the id the frame names it by, so the deployment states a moved row's epoch from an
-/// arrival alone (Departed).
+/// docs/spec/sync/peers.yaml, Ranked, Superseded
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pushed {
     pub room: String,
@@ -181,9 +176,7 @@ pub struct Pushed {
     pub arrivals: Vec<(String, String)>,
 }
 
-/// docs/spec/sync/peers.yaml, Superseded: a foreign record a push claims: the writer and counter
-/// its signed header states, that header's bytes and signature, and the cells it overwrote in
-/// plain, each `(table, row, field)`.
+/// docs/spec/sync/peers.yaml, Superseded
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claimed {
     pub writer: [u8; 17],

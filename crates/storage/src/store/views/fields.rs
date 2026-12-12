@@ -78,8 +78,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_followed())
     }
 
-    /// docs/spec/fields/log.yaml, Followed: whether a write, or a member's frame placed, waits on
-    /// a field the device follows from the driver's next turn.
+    /// docs/spec/fields/log.yaml, Followed
     pub fn wanting(&self) -> Result<bool, StorageError> {
         self.store.read(|txn| Ok(txn.fields_wanting()))
     }
@@ -121,13 +120,12 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }
 
-    /// docs/spec/fields/log.yaml, Spent: the rows to ask the deployment's log of, at most `limit`.
+    /// docs/spec/fields/log.yaml, Spent
     pub fn asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
         self.store.read(|txn| txn.fields_asking(limit))
     }
 
-    /// docs/spec/fields/log.yaml, Spent: the deployment decided the records of `rows` with no
-    /// row logged.
+    /// docs/spec/fields/log.yaml, Spent
     pub fn unlogged(&self, rows: &[Asked]) -> Result<Unlogged, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -138,10 +136,7 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/sync/reset.md, Denied: this replica's answered records of logged fields a reset
-    /// cleared untold, each by its writer, its field's reference and counter, refused with its
-    /// rejection and kept as a `rejected` revision; one the store holds no deferred row of names
-    /// nothing.
+    /// docs/spec/sync/reset.md, Denied
     pub fn denied(
         &self,
         denied: &[(Writer, String, u64, crate::types::Rejection)],
@@ -163,20 +158,18 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_hosted(table, row))
     }
 
-    /// docs/spec/mutations/online.yaml, Barrier: the first `limit` rows the deployment may not
-    /// show yet, in key order.
+    /// docs/spec/mutations/online.yaml, Barrier
     pub fn unshown(&self, limit: usize) -> Result<Vec<Unshown>, StorageError> {
         self.store.read(|txn| txn.fields_unshown(limit))
     }
 
-    /// docs/spec/mutations/online.yaml, Barrier: a count that moves whenever [`Self::unshown`]
-    /// may answer otherwise.
+    /// docs/spec/mutations/online.yaml, Barrier
     pub fn owed_changes(&self) -> Result<u64, StorageError> {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.fields_owed_changes()))
     }
 
-    /// docs/spec/mutations/online.yaml, Barrier: the deployment shows `rows`.
+    /// docs/spec/mutations/online.yaml, Barrier
     pub fn confirmed(&self, rows: &[Unshown]) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_confirmed(rows)))
@@ -186,7 +179,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_owed(place))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Spent: each spend the field holds, its writer and counter.
+    /// docs/spec/sync/reclaim.yaml, Spent
     #[cfg(feature = "counters")]
     pub fn spent(&self, place: &FieldPlace) -> Result<Vec<(Writer, u64)>, StorageError> {
         self.store.read(|txn| txn.fields_spent(place))
@@ -218,7 +211,7 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Feed: one field's feed answer, at the bound it was asked under.
+    /// docs/spec/fields/log.yaml, Feed
     pub fn feed(
         &self,
         place: &FieldPlace,
@@ -239,8 +232,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_work(place))
     }
 
-    /// The rows the field's window keeps, and whether its row waits
-    /// (docs/spec/fields/log.yaml, Unrendered).
+    /// docs/spec/fields/log.yaml, Unrendered
     #[cfg(feature = "counters")]
     pub fn window(&self, place: &FieldPlace) -> Result<(u64, bool), StorageError> {
         self.store.read(|txn| txn.fields_window_held(place))
@@ -255,8 +247,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_counters())
     }
 
-    /// Stands this partition's replica at `next` and `clock`
-    /// (docs/spec/runtime/limits/fields.yaml, Counter).
+    /// docs/spec/runtime/limits/fields.yaml, Counter
     #[cfg(feature = "counters")]
     pub fn seed(&self, next: u64, clock: u64) -> Result<(), StorageError> {
         self.store
@@ -267,8 +258,7 @@ impl Fields<'_> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
     }
 
-    /// docs/spec/fields/log.yaml, Reread: the replica a field's watch entry names, the one whose
-    /// writer the field is owed rows of.
+    /// docs/spec/fields/log.yaml, Reread
     pub fn own(&self, place: &FieldPlace) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| txn.fields_own(place))
     }
@@ -291,8 +281,7 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Born: the digest of the seed a record's row of a field is keyed
-    /// on, which it carries while the device has not seen the deployment hold that seed.
+    /// docs/spec/fields/log.yaml, Born
     pub fn born(
         &self,
         table: &str,
@@ -330,8 +319,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_proof(place))
     }
 
-    /// docs/spec/fields/base.yaml, Landed: the landing the store stands at, which a transition the
-    /// core releases now is stamped with.
+    /// docs/spec/fields/base.yaml, Landed
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
@@ -340,14 +328,12 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_landed())
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: whether each of the held fields `names` renders into
-    /// a row the store still holds.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub fn standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         self.store.read(|txn| txn.held_standing(names))
     }
 
-    /// docs/spec/storage/ids.md, Settled: each held field a settlement refiled since this last
-    /// answered, as `(minted, hosted)` references.
+    /// docs/spec/storage/ids.md, Settled
     pub fn renamed(&self) -> Result<Vec<(String, String)>, StorageError> {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.held_renamed()))
@@ -359,16 +345,13 @@ impl Fields<'_> {
             .read(|txn| Ok::<_, StorageError>(txn.held_granted()))
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned: each unsent record a settlement's respelling
-    /// refused since this last answered, as its field's reference and counter, which the
-    /// settlement kept as a `rejected` revision.
+    /// docs/spec/fields/merge.yaml, Assigned
     pub fn refused(&self) -> Result<Vec<(String, i64)>, StorageError> {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.held_refused()))
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: the held fields whose row a commit deleted, or a
-    /// refusal put back, since this last answered.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub fn fallen(&self) -> Result<Vec<String>, StorageError> {
         self.store
             .read(|txn| Ok::<_, StorageError>(txn.held_fallen()))
@@ -386,8 +369,7 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/fields/merge.yaml, Holds: of the held fields `names`, those whose row waits at a
-    /// bound below the transition `ts`, whose answers there stay untaken until the row renders.
+    /// docs/spec/fields/merge.yaml, Holds
     pub fn waiting(
         &self,
         names: &[String],
@@ -417,9 +399,7 @@ impl Fields<'_> {
         Ok((out, committed))
     }
 
-    /// [`Self::held`] for the chunk answers a transition at `ts` took up: a moved view of a row
-    /// with a landed field pins the row's round at `ts` and renders with the row
-    /// (docs/spec/fields/merge.yaml, Holds).
+    /// docs/spec/fields/merge.yaml, Holds
     pub fn transition<T>(
         &self,
         names: &[String],
@@ -475,8 +455,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_stall())
     }
 
-    /// docs/spec/fields/log.yaml, Born: how many seeds laid at an insert the feed brought back
-    /// byte for byte.
+    /// docs/spec/fields/log.yaml, Born
     #[must_use]
     pub fn sown(&self) -> u64 {
         self.store
@@ -484,7 +463,7 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: how many fields let their unlanded writes run at head.
+    /// docs/spec/fields/log.yaml, Unlanded
     #[must_use]
     pub fn let_go(&self) -> u64 {
         self.store
@@ -511,9 +490,7 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Wait: the replica's writer and how many of its pushes the
-    /// device holds answers for, each before its oldest queued record or, none queued, every one
-    /// it authored; none before it authored any.
+    /// docs/spec/sync/reclaim.yaml, Wait
     pub fn heard(&self) -> Result<Option<(Writer, u64)>, StorageError> {
         self.store.read(|txn| {
             let replica = txn.fields_replica()?;
@@ -524,10 +501,7 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Ahead: the deployment admitted the replica's writer through
-    /// `counter`, a push, and its next record mints from `clock`; past every push the store
-    /// authored, a copy's: the replica's next push moves past it, its clock past every id the
-    /// copy minted, and it is reclaimed through it. Whether it was past.
+    /// docs/spec/sync/reclaim.yaml, Ahead
     pub fn ahead(&self, counter: u64, clock: u64) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| txn.fields_past(txn.fields_replica()?, counter.saturating_add(1), clock))
@@ -538,8 +512,7 @@ impl Fields<'_> {
         self.store.read(|txn| Ok(txn.fields_replica()?.reclaimed))
     }
 
-    /// docs/spec/sync/peers.yaml, Moved: the retired writer's counter the writer's push 0 is,
-    /// where its rotation moved records to it, which its push 0 states.
+    /// docs/spec/sync/peers.yaml, Moved
     pub fn succeeded(&self) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.from))
     }

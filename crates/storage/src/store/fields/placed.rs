@@ -1,6 +1,4 @@
-//! Other accounts' field-log rows a room's render offers (docs/spec/sync/peers.yaml, Released):
-//! each is filed as a pending row of its writer once every row its frontier names is known, or
-//! waits on the one it lacks, and the arrival of that row wakes it alone.
+//! docs/spec/sync/peers.yaml, Released
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Bound;
@@ -22,8 +20,7 @@ enum Judged {
     Files(Box<Meta>),
 }
 
-/// What a field-log row waits on before it files (docs/spec/fields/merge.yaml, Ready): the field's
-/// landing, or a dot its frontier names that the field does not know.
+/// docs/spec/fields/merge.yaml, Ready
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wait {
     Unlanded,
@@ -32,11 +29,7 @@ enum Wait {
 
 type Dot = (Writer, u64);
 
-/// docs/spec/sync/peers.yaml, Released: the field-log rows a room offered one field that have not
-/// filed, each by its dot with whether its frame inserted the row: those offered while the
-/// application row did not show, and those waiting, by what each waits on, so what moves wakes
-/// the rows waiting on it alone. An index entry whose row left (a verdict took it back, or it woke
-/// by another) is passed over.
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Default)]
 pub(in crate::store) struct Offers {
     rows: FxHashMap<Dot, (Vec<u8>, bool)>,
@@ -123,14 +116,7 @@ impl Offers {
 pub(in crate::store) type Roomed<'a> = (&'a str, &'a [Vec<u8>], &'a [Vec<u8>]);
 
 impl Txn<'_> {
-    /// One frame's row of `place`: it files as its writer's pending row, as an own pending row
-    /// is (docs/spec/fields/merge.yaml, Unsettled), once every entry of its frontier is known, its
-    /// own writer's among them (Ready); else it waits on the first it lacks, or, where that is a
-    /// row the log never holds (docs/spec/fields/log.yaml, Spent), on its own row, which only the
-    /// feed brings. A field the member
-    /// has not landed waits for its landing, unless the frame inserts its row or the member's row
-    /// holds none of it (docs/spec/fields/disclosure.yaml, Absent); one it does not follow it
-    /// follows from here on, as a write waiting on it does.
+    /// docs/spec/fields/merge.yaml, Unsettled; docs/spec/fields/log.yaml, Spent; docs/spec/fields/disclosure.yaml, Absent
     fn fields_judge(
         &self,
         place: &FieldPlace,
@@ -169,8 +155,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Files `row` in `place` as its writer's pending row over `meta`, which a judge found it may
-    /// file over (docs/spec/fields/merge.yaml, Unsettled, Ready).
+    /// docs/spec/fields/merge.yaml, Unsettled, Ready
     fn fields_hold(
         &self,
         place: &FieldPlace,
@@ -181,20 +166,14 @@ impl Txn<'_> {
         let at = at_place(&identity, place);
         let (writer, dot) = (row.writer, row.counter);
         let kind = self.fields_kind(&place.0, &place.2)?;
-        // docs/spec/sync/peers.yaml, Placed: it shows only when the application row renders.
+        // docs/spec/sync/peers.yaml, Placed
         meta.rendered.get_or_insert_with(|| meta.known.clone());
         self.fields_file(place, &kind, meta, &Logged::Held(row), writer, dot)?;
         self.driver
             .keys(&mut |keys| keys.field_meta_write(at, meta))
     }
 
-    /// docs/spec/sync/peers.yaml, Placed, Released: the field-log rows other accounts' room frames
-    /// placed at the collaborative fields of the row `(table, row)` since its last render, each
-    /// `(field, rows, taken)`, filed as a member's frame's rows are, as its writer's pending rows,
-    /// once the field knows every row its frontier names; a row that cannot file yet is kept by
-    /// what it waits on and offered again when that moves ([`Txn::fields_offered`]), a row already
-    /// held is known and skipped. A row a verdict took back leaves what is kept, and is asked of
-    /// the deployment's log (fields/log.yaml, Spent). Answers whether the row rendered.
+    /// docs/spec/sync/peers.yaml, Placed, Released
     pub(in crate::store) fn fields_logged(
         &self,
         (table, row): (&str, &str),
@@ -236,9 +215,7 @@ impl Txn<'_> {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the field-log rows a room placed at the collaborative
-    /// fields of a row that does not show, each `(field, rows, taken)`, kept until a render of it
-    /// shows it ([`Txn::fields_logged`]), those a verdict took back leaving what is kept.
+    /// docs/spec/sync/peers.yaml, Released
     pub(in crate::store) fn fields_hidden(
         &self,
         (table, row): (&str, &str),
@@ -267,13 +244,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released: a room's field-log rows of `place`, each with whether
-    /// its frame inserted the row, with the rows kept of it that what the field holds now answers
-    /// (and, where its row shows, those kept while it did not, their frames inserting it where
-    /// `shown` says), filed as their writers' pending rows where they may file; each row filed
-    /// wakes the rows kept waiting on it, so a row standing on another writer's row offered after
-    /// it files with it. Those that still wait are kept by what they wait on, so a render costs the
-    /// rows it offers and those its moves wake, never every row kept. Answers whether any filed.
+    /// docs/spec/sync/peers.yaml, Released
     fn fields_offered(
         &self,
         place: &FieldPlace,
@@ -338,10 +309,7 @@ impl Txn<'_> {
                 .is_some_and(|doc| doc.get(place.2.as_str()).is_none()))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: a feed moved `place` from `before` to `meta`; the
-    /// rows a room offered that wait on what it brought are offered again over it, the field's
-    /// meta first written as the feed left it, so the rows that file stand over it. Answers
-    /// whether any filed, `meta` then written and read again by the caller.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn fields_risen(
         &self,
         place: &FieldPlace,
@@ -394,9 +362,7 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// docs/spec/fields/log.yaml, Spent: the deployment decided the record of each of `rows`
-    /// without logging its row, on the snapshot that moved both, so each still held pending is
-    /// answered refused, as a feed's refusal answers it, and its field renders.
+    /// docs/spec/fields/log.yaml, Spent
     pub(in crate::store) fn fields_unlogged(
         &self,
         rows: &[Asked],
@@ -436,8 +402,7 @@ impl Txn<'_> {
                 Some(crate::types::Rejection::Rejected),
                 deferred.as_ref(),
             )?;
-            // docs/spec/fields/log.yaml, Spent: the log never holds the row, so the field falls
-            // below it as a dropped frame's does (docs/spec/sync/peers.yaml, Scope).
+            // docs/spec/fields/log.yaml, Spent; docs/spec/sync/peers.yaml, Scope
             meta.unlog(asked.dot, asked.counter, below);
             self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;
             self.fields_unretire(at, own, &mut meta)?;
@@ -484,13 +449,7 @@ impl Txn<'_> {
         Ok(standing)
     }
 
-    /// docs/spec/fields/log.yaml, Lowered: before another writer's held rows of `place` leave the
-    /// fold unanswered as written, each of `low` the least counter of a writer's that leaves, a
-    /// retired own writer's among them, every own row, of the current writer or a retired one,
-    /// standing on one has its queued push's row lowered below every other writer's held rows, to
-    /// the highest row of that writer the log holds ([`Meta::below`]), with the argument its write
-    /// took as the field's whole value as that view renders it. Where `held`, the fold being
-    /// rebuilt from the log, the held row is lowered too, so it stands on no row that went.
+    /// docs/spec/fields/log.yaml, Lowered
     pub(super) fn fields_lowered(
         &self,
         place: &FieldPlace,
@@ -580,10 +539,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Lowered: `writer`'s first row `at` holds pending and the
-    /// highest row of the writer below it the log holds, kept in `falls`: the first row's
-    /// frontier names the writer's row before it, a field's counters being record dots, and that
-    /// row is passed where the log never holds it ([`Meta::below`]).
+    /// docs/spec/fields/log.yaml, Lowered
     fn fields_fall(
         &self,
         at: Place<'_>,
@@ -615,9 +571,7 @@ impl Txn<'_> {
     }
 }
 
-/// The first entry of `row`'s frontier the member does not know, its own writer's included
-/// (docs/spec/fields/merge.yaml, Ready): a frame's row can arrive before the frame of its
-/// writer's last row in the field, which its frontier names.
+/// docs/spec/fields/merge.yaml, Ready
 fn lacked(known: &Frontier, row: &Row) -> Option<(Writer, u64)> {
     row.frontier
         .entries()

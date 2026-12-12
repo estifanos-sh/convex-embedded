@@ -117,9 +117,7 @@ impl Txn<'_> {
                 kept.push(record);
                 continue;
             }
-            // Ids are never reused, so a row the deployment told this replica it deleted, named
-            // live, is an answer read before that delete (docs/spec/sync/pages.yaml, Untaken); one
-            // still pending stands over it (docs/spec/mutations/replay.yaml, Based).
+            // docs/spec/sync/pages.yaml, Untaken; docs/spec/mutations/replay.yaml, Based
             if held.live
                 && self.deletion(&record.table, &record.server_document_id)? == Deletion::Settled
             {
@@ -294,8 +292,7 @@ impl Txn<'_> {
         Ok(changed)
     }
 
-    /// docs/spec/sync/pages.yaml, Adopt: each disclosed row the store holds under a mapping it
-    /// lost, from the row the page carries; one the page does not carry stays a desync.
+    /// docs/spec/sync/pages.yaml, Adopt
     pub(super) fn remote_page_adopt(
         &self,
         carried: &[(String, String)],
@@ -330,13 +327,7 @@ impl Txn<'_> {
         }
     }
 
-    // Every row the page discloses anew must have a live mapping, a projection head, and either a
-    // document, a pending local edit or a session's delete over it (docs/spec/sync/peers.yaml,
-    // Released): the members that entered and the rows the page carries. A
-    // member that stayed was checked when it entered, and a row a membership names keeps its
-    // projection, so a page costs what it changed. One prepared point seek per check, not an `IN`
-    // list per page. The disclosed rows with no live mapping, but those whose delete is pending,
-    // are returned for the caller to adopt.
+    // docs/spec/sync/peers.yaml, Released
     pub(in super::super) fn remote_page_disclosure_verify(
         &self,
         carried: &[(String, String)],
@@ -383,12 +374,7 @@ impl Txn<'_> {
         expected_commit_seq: i64,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut applicable = Vec::with_capacity(projections.len());
-        // The rows this mutation's optimistic write still stands on that the settlement's own
-        // row does not replace: one a newer pull already answered, or one the deployment's run
-        // left as the device last pulled it. Each is written as the deployment holds it, read
-        // before the settlement's own row moves its head: a row it knows forgets the base, which
-        // alone holds the creation time the deployment gave an insert
-        // (docs/spec/sync/push.yaml, Answered).
+        // docs/spec/sync/push.yaml, Answered
         let mut settled = Vec::new();
         let mut cleared = Vec::new();
         for projection in projections {

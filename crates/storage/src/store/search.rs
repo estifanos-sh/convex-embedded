@@ -149,9 +149,7 @@ impl Txn<'_> {
         })
     }
 
-    /// The value of the top-level key `root` of each row `rows` names by id and creation time, in
-    /// that order. A row lacking a required one of `fields` is `Unheld`, and only the row `read`
-    /// names refuses it (docs/spec/fields/disclosure.yaml, Absent).
+    /// docs/spec/fields/disclosure.yaml, Absent
     pub(super) fn doc_built(
         &self,
         table: &str,

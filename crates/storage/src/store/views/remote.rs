@@ -113,9 +113,7 @@ impl Subscription<'_> {
 }
 
 impl HeldPage<'_> {
-    /// docs/spec/sync/pages.yaml, Untaken: the entries a turn takes up, `units`, land in one
-    /// commit, each entry's pages whole or not at all, the last page of each carrying every part;
-    /// each unit is answered what its write came to.
+    /// docs/spec/sync/pages.yaml, Untaken
     pub fn write(&self, units: &mut dyn RemoteHeldUnits) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let mut clock = None;
@@ -162,7 +160,7 @@ impl HeldPage<'_> {
         })
     }
 
-    /// Every page the store holds, without its prints (docs/spec/sync/pages.yaml, `CatchUp`).
+    /// docs/spec/sync/pages.yaml, `CatchUp`
     pub fn list(&self) -> Result<Vec<RemoteHeldPage>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -189,8 +187,7 @@ impl HeldPage<'_> {
         })
     }
 
-    /// What `subscription`'s page discloses and holds of `members` (docs/spec/fields/feeds.yaml,
-    /// Piece).
+    /// docs/spec/fields/feeds.yaml, Piece
     pub fn took(
         &self,
         subscription: &str,
@@ -215,14 +212,12 @@ impl HeldPage<'_> {
         })
     }
 
-    /// Marks the record of each page of `subscriptions` the store still holds as one its device
-    /// closes (docs/spec/sync/pages.yaml, Held).
+    /// docs/spec/sync/pages.yaml, Held
     pub fn close(&self, subscriptions: &[String]) -> Result<RemotePageWriteResult, StorageError> {
         self.closing(subscriptions, true)
     }
 
-    /// Unmarks the pages of `subscriptions` the app holds again before they were let go
-    /// (docs/spec/sync/pages.yaml, Held).
+    /// docs/spec/sync/pages.yaml, Held
     pub fn reopen(&self, subscriptions: &[String]) -> Result<RemotePageWriteResult, StorageError> {
         self.closing(subscriptions, false)
     }
@@ -276,10 +271,7 @@ impl HeldPage<'_> {
 }
 
 impl Envelope<'_> {
-    /// The queued push after the one `previous` names by its commit sequence and mutation id, or
-    /// the front when it names none, as the push lane sends it: each image what its write changed
-    /// against its row's queued base, never rebuilt whole. None past the barrier: those wait for
-    /// the call the deployment answers in its place (docs/spec/mutations/online.yaml, Barrier).
+    /// docs/spec/mutations/online.yaml, Barrier
     pub fn after(
         &self,
         previous: Option<(i64, &str)>,
@@ -393,9 +385,7 @@ impl Envelope<'_> {
 }
 
 impl Txn<'_> {
-    /// docs/spec/sync/pages.yaml, Attempt: the attempt a write of `page_id` under `subscription`
-    /// stands for, refused while another stands unresolved, and whether the store already holds
-    /// the page under its receipt or the attempt itself, so nothing need record it.
+    /// docs/spec/sync/pages.yaml, Attempt
     fn page_attempt(
         &self,
         subscription: &str,
@@ -443,10 +433,7 @@ impl Txn<'_> {
         Ok((attempt, held))
     }
 
-    /// docs/spec/sync/pages.yaml, Untaken: one entry's pages, landed under a savepoint of the
-    /// turn's transaction, or taken back alone and recorded as attempts. A page write whose
-    /// receipt names a page other than the one the store holds clears its attempt in the same
-    /// commit (docs/spec/sync/pages.yaml, Attempt).
+    /// docs/spec/sync/pages.yaml, Untaken, Attempt
     fn held_unit(
         &self,
         pages: &mut [RemoteHeldWrite],
@@ -662,8 +649,7 @@ impl Settlement<'_> {
         Ok(self.settle(settlement, None)?.0)
     }
 
-    /// [`Self::write`], with `verdicts`, those of the held records the push carried, answered in
-    /// its commit (docs/spec/fields/log.yaml, Prepared): what the verdicts wrote beside.
+    /// docs/spec/fields/log.yaml, Prepared
     pub fn answer(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -714,9 +700,7 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// Whether the device changed the row since the deployment last answered it, or holds it
-    /// though no page projected it (docs/spec/queries/watches.yaml, Unsettled). A row it holds
-    /// neither way, one a release took or none ever disclosed, is no write of its own.
+    /// docs/spec/queries/watches.yaml, Unsettled
     pub fn changed(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
@@ -726,8 +710,7 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned: the rows a write of this device left pending
-    /// that a page of the result at `key` withholds.
+    /// docs/spec/queries/watches.yaml, Unreturned
     pub fn withheld(&self, key: &str) -> Result<Vec<RowKey>, StorageError> {
         self.store.read(|txn| {
             let mut withheld = Vec::new();
@@ -771,9 +754,7 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Named: whether the row a mapping names is withheld, no page
-    /// returns it and no write of this device stands on it; or a room's departure withholds it
-    /// (docs/spec/fields/disclosure.yaml, Withheld).
+    /// docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld
     pub fn unstored(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             if txn.room_withheld(table, local_document_id)? {
@@ -942,15 +923,7 @@ impl PageAttempt<'_> {
     }
 }
 
-/// The core's Convex session, one for its life as Convex's client keeps one for its own: its id,
-/// and the request id the next request is numbered from, held by the store instance the core
-/// opens and taken over by the one it reopens (`follow`). The deployment knows a mutation by the
-/// two together (convex-backend `crates/model/src/session_requests`) and answers a second request
-/// under them with the first's outcome without running it, so a mutation sent again under them,
-/// by any driver of the core, runs once, and no request id is numbered twice under the id. The id
-/// is minted at the open and never written: a copy of the store's files, restored and opened again,
-/// holds none of it, so it never numbers a request its original numbered
-/// (docs/spec/sync/hosted.yaml, Unwritten).
+/// docs/spec/sync/hosted.yaml, Unwritten
 impl Session<'_> {
     #[must_use]
     pub fn open(&self) -> ([u8; 16], u32) {
@@ -988,8 +961,7 @@ impl Settled<'_> {
         })
     }
 
-    /// The commit of the newest applied write of this device holding the row `hosted`
-    /// (docs/spec/sync/pages.yaml, Applied).
+    /// docs/spec/sync/pages.yaml, Applied
     pub fn at(&self, table: &str, hosted: &str) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;

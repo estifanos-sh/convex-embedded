@@ -678,6 +678,8 @@ Released:
     writes and its chunk answer carries, and the signed facts alone (Ranked), so a record the fold
     has not taken in places and one it took in is in the chunks, one snapshot, and it waits on no
     status offline.
+    Whether a room's render stands on any row of a partition is read once, so a device that holds no
+    room reads no row's room state.
   from:
     [
       Placed,

@@ -12,7 +12,7 @@ use super::adopt_batch;
 #[derive(Clone, Copy)]
 pub(in super::super) enum Delivered {
     Page,
-    /// Rows a page holds under a mapping the store lost (docs/spec/sync/pages.yaml, Adopt).
+    /// docs/spec/sync/pages.yaml, Adopt
     Adopted,
     Settled,
 }
@@ -108,9 +108,7 @@ impl Txn<'_> {
         Ok(restored)
     }
 
-    /// Archive the row as the rejected push `mutation_id` left it, read from its queued
-    /// after-image, without touching the row's current rev; a row a room's render stands on, its
-    /// landed copy under what the push's run wrote (docs/spec/mutations/revisions.yaml, Archive).
+    /// docs/spec/mutations/revisions.yaml, Archive
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -273,9 +271,7 @@ impl Txn<'_> {
                     let previous = if deleted { None } else { existing.as_ref() };
                     let mut head =
                         Self::projection_head(&record, &local_id, previous, "main".to_owned());
-                    // docs/spec/sync/push.yaml, Answered: a settled row the deployment never
-                    // answered a page with holds the creation time its device gave it, so the
-                    // first page naming it is adopted.
+                    // docs/spec/sync/push.yaml, Answered
                     head.held &= !matches!(from, Delivered::Settled)
                         || existing
                             .as_ref()

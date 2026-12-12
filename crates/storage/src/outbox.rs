@@ -1,21 +1,4 @@
-//! The outbox: every replicated write the deployment has not answered, as the plain Convex call
-//! it was, in a format frozen for good (docs/spec/storage/outbox.md, Frozen). It lives in files
-//! beside the store's pool and never in the engine, so no change to the store's layout, the
-//! engine's files, the wire or the pack can make it unreadable: a version that cannot read the
-//! store reads its outbox, resets the store and replays each call. Only this module reads or
-//! writes the format, and it reads nothing of the store. It is the store's outbox of unsent
-//! writes, not the core's queue of answers (`crates/kernel/src/outbox.rs`).
-//!
-//! A file of calls is two headers, then frames. The header names the format's version, the file's
-//! epoch, the outbox's id and the region of frames a compaction wrote; the frames after the region
-//! are appends, each one AES-256-GCM message under the store's key, read until the first whose tag
-//! does not hold (docs/spec/storage/outbox.md, Key). The current file is the one with the highest
-//! epoch whose header and region hold. What an emptying keeps lies in the two kept files, reached
-//! only through the kept index the current file holds, so an open reads none of it. Each commit's
-//! batch of the store's engine rides in the frame of the calls it committed, so the outbox is the
-//! store's log too (docs/spec/storage/outbox.md, Batch). A file of an earlier format is read as it
-//! lies and written again in this one once the store opened (docs/spec/storage/outbox.md,
-//! Version).
+//! docs/spec/storage/outbox.md, Frozen, Key, Batch, Version
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
@@ -31,27 +14,24 @@ use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
 const VERSION: u8 = 10;
-/// docs/spec/storage/outbox.md, Version: the format before it, laid as this one but holding no
-/// kept pair, read as it lies and written again as this one.
+/// docs/spec/storage/outbox.md, Version
 const RECORDED: u8 = 9;
-/// docs/spec/storage/outbox.md, Version: the sealed format before it, each frame one JSON record.
+/// docs/spec/storage/outbox.md, Version
 const SEALED: u8 = 8;
-/// docs/spec/storage/outbox.md, Version: the summed formats before it, read and written again as
-/// this one.
+/// docs/spec/storage/outbox.md, Version
 const SUMMED: [u8; 2] = [6, 7];
-/// docs/spec/storage/outbox.md, Records: the kinds of record a frame of this format holds.
+/// docs/spec/storage/outbox.md, Records
 const CALL: u8 = 1;
 const BASE: u8 = 2;
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
 const BOUND: u8 = 4;
 const KEPT: u8 = 5;
-/// docs/spec/storage/outbox.md, Coded: a committed write, its body the value codec's.
+/// docs/spec/storage/outbox.md, Coded
 const CODED: u8 = 7;
-/// docs/spec/storage/outbox.md, Base: a row's base, its body the value codec's.
+/// docs/spec/storage/outbox.md, Base
 const BASED: u8 = 8;
-/// docs/spec/storage/outbox.md, Batch: a batch's operations, from the record's body past its
-/// marks: their one LZ4 block, then their length.
+/// docs/spec/storage/outbox.md, Batch
 fn unpacked(packed: &[u8]) -> Result<Vec<u8>, StorageError> {
     let (block, size) = packed
         .split_last_chunk::<4>()
@@ -61,7 +41,7 @@ fn unpacked(packed: &[u8]) -> Result<Vec<u8>, StorageError> {
 
 /// docs/spec/storage/outbox.md, Records
 const PRIVATE: u8 = 0x80;
-/// The store a file's batches after it are of (docs/spec/storage/outbox.md, Batch).
+/// docs/spec/storage/outbox.md, Batch
 const STORE: u8 = 0x80;
 const BATCH: u8 = 0x81;
 /// docs/spec/storage/outbox.md, Records
@@ -83,9 +63,7 @@ pub const FRAMES: usize = COPY + SEALED_HEADER;
 const HEAD: usize = 4 + NONCE;
 /// docs/spec/storage/outbox.md, Frame
 const AROUND: usize = HEAD + TAG;
-/// Bytes of zeros the current file holds past its last frame, so an append grows no file
-/// (docs/spec/storage/maintenance.md, Growth): one WebAssembly page, bounding what an open reads
-/// past the frames and the dead bytes a compaction waits for.
+/// docs/spec/storage/maintenance.md, Growth
 #[cfg_attr(
     not(feature = "counters"),
     expect(unreachable_pub, reason = "the bench alone reads it")
@@ -99,13 +77,11 @@ const PIECE: usize = 64 * 1024;
 enum Place {
     Calls(u64),
     Kept(u8),
-    /// A frame a move carried into this kept file that did not read where it lay
-    /// (docs/spec/storage/outbox.md, Damaged).
+    /// docs/spec/storage/outbox.md, Damaged
     Carried(u8),
 }
 
-/// The outbox's key and id, and the file a unit lies in: what each frame is sealed and opened
-/// under (docs/spec/storage/outbox.md, Frame).
+/// docs/spec/storage/outbox.md, Frame
 #[derive(Clone)]
 struct Seal {
     cipher: Arc<Cipher>,
@@ -214,8 +190,7 @@ fn io(error: lsm::Error) -> StorageError {
     })
 }
 
-/// docs/spec/storage/outbox.md, Batch: an open whose current file's frames end at a read that
-/// failed, or that left a file of calls which may hold later batches.
+/// docs/spec/storage/outbox.md, Batch
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -227,8 +202,7 @@ fn unreplayed() -> StorageError {
     })
 }
 
-/// docs/spec/storage/outbox.md, Left: an open that can lay nothing without writing over a file of
-/// calls a read of which failed.
+/// docs/spec/storage/outbox.md, Left
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -240,7 +214,7 @@ fn unrenewed() -> StorageError {
     })
 }
 
-/// docs/spec/storage/end.md, Torn: rot the open passed may have held a batch the store replays.
+/// docs/spec/storage/end.md, Torn
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -266,8 +240,7 @@ fn indeterminate() -> StorageError {
     crate::keyspace::engine(lsm::Error::Indeterminate)
 }
 
-/// docs/spec/storage/outbox.md, Key: an upgrade that fails refuses the open `EMBEDDED_STORAGE`,
-/// whatever failed, where no commit is in doubt.
+/// docs/spec/storage/outbox.md, Key
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -284,8 +257,7 @@ fn aborted(error: StorageError) -> StorageError {
 /// docs/spec/storage/outbox.md, Batch
 #[derive(Clone)]
 pub(crate) enum Frame {
-    /// A replicated write the store committed, its mutation id, its identity partition and its
-    /// record's body as [`Frame::call`] lays it (docs/spec/storage/outbox.md, Coded).
+    /// docs/spec/storage/outbox.md, Coded
     Call {
         id: String,
         identity: String,
@@ -293,19 +265,16 @@ pub(crate) enum Frame {
     },
     /// docs/spec/storage/outbox.md, Live
     Settled(String),
-    /// Renames bound in `identity`'s partition (docs/spec/storage/outbox.md, Renames).
+    /// docs/spec/storage/outbox.md, Renames
     Bound {
         identity: String,
         pairs: Vec<(String, String)>,
     },
-    /// A row's base, its record's body as [`Frame::based`] lays it (docs/spec/storage/outbox.md,
-    /// Base).
+    /// docs/spec/storage/outbox.md, Base
     Based(Vec<u8>),
 }
 
-/// docs/spec/storage/outbox.md, Coded: what an image of a call stands on when it is what its
-/// write changed against its row's base: the row's key, as the base names it, and the fields its
-/// write removed. The image's value is the fields it set.
+/// docs/spec/storage/outbox.md, Coded
 #[derive(Clone)]
 pub(crate) struct Patch {
     pub key: String,
@@ -334,11 +303,7 @@ impl Frame {
         }
     }
 
-    /// A replicated write the store committed: its mutation id, the identity partition it was
-    /// written in, the function's path, its arguments, the ids of the rows its run inserted, by
-    /// table, in order, the plain values its run left in each row it wrote, whole, and the
-    /// receipt its client awaits, its body laid in the codec once (docs/spec/storage/outbox.md,
-    /// Coded).
+    /// docs/spec/storage/outbox.md, Coded
     #[cfg(feature = "counters")]
     pub(crate) fn call(
         id: String,
@@ -357,8 +322,7 @@ impl Frame {
         Self::patched(id, identity, path, args, &inserts, &images, &[], receipt)
     }
 
-    /// A call, each image `patches` names at its place what its write changed against
-    /// its row's base, which an earlier frame laid (docs/spec/storage/outbox.md, Coded).
+    /// docs/spec/storage/outbox.md, Coded
     #[expect(
         clippy::too_many_arguments,
         reason = "a call's record is its parts, laid once"
@@ -379,14 +343,13 @@ impl Frame {
         Self::Call { id, identity, body }
     }
 
-    /// The base of `table`'s row `key` in `identity`'s partition: its plain fields `value`, which
-    /// each later image of the row stands on (docs/spec/storage/outbox.md, Base).
+    /// docs/spec/storage/outbox.md, Base
     pub(crate) fn based(identity: &str, table: &str, key: &str, value: &Value) -> Self {
         Self::Based(based(identity, table, key, value))
     }
 }
 
-/// docs/spec/storage/outbox.md, Base: the body of a base's record, in the value codec.
+/// docs/spec/storage/outbox.md, Base
 fn based(identity: &str, table: &str, key: &str, value: &Value) -> Vec<u8> {
     let write = |out: &mut value::Writer| {
         out.str(identity);
@@ -401,7 +364,7 @@ fn based(identity: &str, table: &str, key: &str, value: &Value) -> Vec<u8> {
     out.finish()
 }
 
-/// docs/spec/storage/outbox.md, Base: a base's record read whole.
+/// docs/spec/storage/outbox.md, Base
 struct Based {
     identity: String,
     table: String,
@@ -446,8 +409,7 @@ fn unbased() -> StorageError {
     unreadable("a coded base is not its partition, table, key and fields")
 }
 
-/// docs/spec/storage/outbox.md, Coded: the body of a call's record. The value codec spells the
-/// arguments, each image's value and the receipt's result; a row's id is the codec's id.
+/// docs/spec/storage/outbox.md, Coded
 #[expect(
     clippy::too_many_arguments,
     reason = "a call's record is its parts, laid once"
@@ -536,8 +498,7 @@ fn coded(
     out.finish()
 }
 
-/// A call's coded record read whole (docs/spec/storage/outbox.md, Coded): each image a patch names
-/// at its place what its write changed against its row's base.
+/// docs/spec/storage/outbox.md, Coded
 struct Called {
     id: String,
     identity: String,
@@ -671,9 +632,7 @@ impl Called {
         )
     }
 
-    /// Each image of a row a patch names rebuilt whole from the base `base` answers for the nth
-    /// patch, `None` once rot took it, when the image goes with it (docs/spec/storage/outbox.md,
-    /// Rot).
+    /// docs/spec/storage/outbox.md, Rot
     fn whole(
         &mut self,
         base: &mut dyn FnMut(usize) -> Result<Option<Object>, StorageError>,
@@ -708,8 +667,7 @@ impl Called {
         Ok(())
     }
 
-    /// The call read through `names` (docs/spec/storage/outbox.md, Renames): every row it names
-    /// and every id its values spell. Answers whether a rename reached it.
+    /// docs/spec/storage/outbox.md, Renames
     fn rename(&mut self, names: &FxHashMap<String, String>) -> bool {
         if names.is_empty() {
             return false;
@@ -741,7 +699,7 @@ fn uncoded() -> StorageError {
     )
 }
 
-/// One record of a frame's payload (docs/spec/storage/outbox.md, Records).
+/// docs/spec/storage/outbox.md, Records
 enum Record<'a> {
     Written(Written<'a>),
     /// docs/spec/storage/outbox.md, Coded
@@ -839,8 +797,7 @@ struct Spot {
     weight: u64,
 }
 
-/// The receipt a call's client awaits (docs/spec/runtime/tabs.yaml, Receipt): the client, its
-/// mutation id, and the value the run returned.
+/// docs/spec/runtime/tabs.yaml, Receipt
 #[derive(Clone)]
 pub(crate) struct Receipt {
     pub(crate) owner: String,
@@ -857,8 +814,7 @@ struct Run {
     length: u64,
 }
 
-/// docs/spec/storage/outbox.md, Shelved: the runs of kept file `file`, and those `left` of format
-/// 6 or 7 in the other.
+/// docs/spec/storage/outbox.md, Shelved
 #[derive(Clone, Default)]
 struct Kept {
     file: usize,
@@ -936,7 +892,7 @@ enum Written<'a> {
     Plain(Plain<'a>),
 }
 
-/// A record this version lays as JSON text (docs/spec/storage/outbox.md, Records).
+/// docs/spec/storage/outbox.md, Records
 enum Plain<'a> {
     Settled(Cow<'a, [String]>),
     Bound {
@@ -1087,8 +1043,7 @@ pub(crate) enum Keep {
         created: i64,
         size: u64,
     },
-    /// docs/spec/storage/outbox.md, Items: a device id of `table` and the id its row is filed
-    /// under or reached by, a hosted id or one minted again (docs/spec/storage/ids.md, Reset).
+    /// docs/spec/storage/outbox.md, Items; docs/spec/storage/ids.md, Reset
     Pair {
         table: String,
         from: String,
@@ -1314,7 +1269,7 @@ struct Header {
     epoch: u64,
     region: u64,
     sum: u32,
-    /// docs/spec/storage/outbox.md, Left: whether the other file of calls is left.
+    /// docs/spec/storage/outbox.md, Left
     left: bool,
     id: [u8; 16],
     /// docs/spec/storage/outbox.md, Current
@@ -1390,8 +1345,7 @@ impl Header {
         file.write(0, &bytes)
     }
 
-    /// docs/spec/storage/outbox.md, Current and Left: a copy whose read fails holds nothing, and a
-    /// file neither of whose copies holds, one for a read that failed, is unread.
+    /// docs/spec/storage/outbox.md, Current
     fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Headed, StorageError> {
         let mut unread = false;
         for at in [0, COPY as u64] {
@@ -1430,9 +1384,7 @@ impl Header {
         }
     }
 
-    /// The header `bytes` begin with: `None` for a copy that holds none (empty, torn, never
-    /// written, or sealed under another key: docs/spec/storage/outbox.md, Key), and a refusal for
-    /// one of a version this build does not read.
+    /// docs/spec/storage/outbox.md, Key
     fn decode(bytes: &[u8], cipher: &Cipher) -> Result<Option<Self>, StorageError> {
         let Some(head) = bytes.get(..HEADER) else {
             return Ok(None);
@@ -1513,14 +1465,11 @@ struct Reader {
     start: usize,
     limit: u64,
     opened: u64,
-    /// docs/spec/storage/outbox.md, Current: at an open, a read that fails ends the frames as one
-    /// that does not hold, and is recorded in `unread`. Once a window's read failed, each read
-    /// takes only what the next frame needs, so the frames end at the one the failure lies in.
+    /// docs/spec/storage/outbox.md, Current
     scanning: bool,
     narrow: bool,
     unread: bool,
-    /// docs/spec/storage/outbox.md, Version: the region's checksum, over each frame as it lies
-    /// that ends by `summing`.
+    /// docs/spec/storage/outbox.md, Version
     sum: Option<lsm::Accumulator>,
     summing: u64,
 }
@@ -1760,13 +1709,12 @@ impl<'f> Pieces<'f> {
     }
 }
 
-/// Frames written forward from `at` a piece at a time, each sealed as it is copied into the piece
-/// (docs/spec/storage/outbox.md, Append).
+/// docs/spec/storage/outbox.md, Append
 struct Writer<'f> {
     pieces: Pieces<'f>,
     text: String,
     sealing: Seal,
-    /// docs/spec/storage/outbox.md, Version: the region's checksum, over its frames as written.
+    /// docs/spec/storage/outbox.md, Version
     sum: Option<lsm::Accumulator>,
 }
 
@@ -1875,9 +1823,7 @@ impl<'f> Writer<'f> {
         Ok((at, (AROUND + size) as u64))
     }
 
-    /// Lays one frame of `length` bytes read from `source` at `at` a piece at a time, sealed as
-    /// carried into kept `file`, where no reader opens it, so it reads as damage of that length at
-    /// its place (docs/spec/storage/outbox.md, Damaged). A read that fails answers `Ok(Err)`.
+    /// docs/spec/storage/outbox.md, Damaged
     fn carried(
         &mut self,
         file: u8,
@@ -1914,8 +1860,7 @@ impl<'f> Writer<'f> {
         pieces.push(&stream.finish()).map_err(io).map(Ok)
     }
 
-    /// Writes the next frame at `at`, dropping what is staged past it: a copy that failed leaves
-    /// no dead bytes for the next to pass (docs/spec/storage/outbox.md, Shelved).
+    /// docs/spec/storage/outbox.md, Shelved
     fn rewind(&mut self, at: u64) {
         self.pieces.buffer.clear();
         self.pieces.at = at;
@@ -2063,9 +2008,7 @@ struct Base {
     uses: usize,
 }
 
-/// Where a coded base lies (docs/spec/storage/outbox.md, Base): its row, how many live calls
-/// stand on it, whether it is the newest of its row's, which the store's next write of the row
-/// stands on while its partition holds a live call, and whether its bytes count live.
+/// docs/spec/storage/outbox.md, Base
 struct Stood {
     spot: Spot,
     row: Row,
@@ -2081,7 +2024,7 @@ struct Part {
     bases: Vec<usize>,
 }
 
-/// Each live call and base of the current file: docs/spec/storage/outbox.md, Index.
+/// docs/spec/storage/outbox.md, Index
 #[derive(Default)]
 struct Rows {
     calls: Vec<Option<Call>>,
@@ -2095,9 +2038,7 @@ struct Rows {
 }
 
 impl Rows {
-    /// docs/spec/storage/outbox.md, Live: coded base `base` lives while a live call stands on it,
-    /// or while it is its row's newest and its partition holds a live call; moves its bytes to
-    /// what it now weighs.
+    /// docs/spec/storage/outbox.md, Live
     fn weigh(&mut self, base: usize, live: &mut u64, dead: &mut u64) {
         let calls = |identity: &str| self.parts.get(identity).map_or_default(|part| part.calls);
         let Some(stood) = self.stood.get(base) else {
@@ -2122,7 +2063,7 @@ impl Rows {
     }
 }
 
-/// docs/spec/storage/outbox.md, Batch: a batch of the store the file names last, where it lies.
+/// docs/spec/storage/outbox.md, Batch
 #[derive(Clone, Copy)]
 struct Batch {
     sequence: u64,
@@ -2139,23 +2080,19 @@ struct Index {
     rewrites: u64,
     kept: Kept,
     listed: u64,
-    /// Bytes of the live calls' records, the bases they stand on, a kept index naming any run and
-    /// the batches no fold has made durable, and of everything else past the header; without
-    /// `rows`, a settled call's are its share of `live` (docs/spec/storage/outbox.md, Compact).
+    /// docs/spec/storage/outbox.md, Compact
     live: u64,
     dead: u64,
     calls: u64,
     /// docs/spec/storage/outbox.md, Compact
     waits: u64,
-    /// docs/spec/storage/outbox.md, Batch: the store the file names last, the first of its
-    /// batches a replay still reads, and its batches from there on, in order.
+    /// docs/spec/storage/outbox.md, Batch
     store: Option<[u8; 16]>,
     floor: Option<([u8; 16], u64)>,
     batches: std::collections::VecDeque<Batch>,
-    /// docs/spec/storage/outbox.md, Rot: where the last rot passed since a record named that store
-    /// lies.
+    /// docs/spec/storage/outbox.md, Rot
     rot: Option<u64>,
-    /// docs/spec/storage/outbox.md, Rot: where each rot the open passed in the current file lies.
+    /// docs/spec/storage/outbox.md, Rot
     passed: Vec<u64>,
 }
 
@@ -2326,10 +2263,7 @@ impl Index {
         self.take_call(id, identity, &mut std::iter::empty(), &stands, spot, true)
     }
 
-    /// Takes call `id` of `identity`'s partition into the index, standing on the newest base of
-    /// each row `rows` names it wrote as what it changed against that base, by table and id, and
-    /// on the newest coded base of each row `stands` names, by table and key; `coded` when its
-    /// record is the codec's (docs/spec/storage/outbox.md, Coded).
+    /// docs/spec/storage/outbox.md, Coded
     fn take_call(
         &mut self,
         id: &str,
@@ -2404,8 +2338,7 @@ impl Index {
         Ok(())
     }
 
-    /// Takes the coded base of `row` (its partition, table and key) into the index, its row's
-    /// newest, which the base before it is no longer (docs/spec/storage/outbox.md, Base).
+    /// docs/spec/storage/outbox.md, Base
     fn take_based(&mut self, row: Row, spot: Spot) {
         let Some(held) = self.rows.rows_mut() else {
             self.live += spot.weight;
@@ -2482,8 +2415,7 @@ impl Index {
                 }
                 held.weigh(base, &mut self.live, &mut self.dead);
             }
-            // docs/spec/storage/outbox.md, Base: a partition that holds no live call holds no
-            // queued push, so the store keeps none of its bases and no later call stands on one.
+            // docs/spec/storage/outbox.md, Base
             let Some(part) = held.parts.get_mut(&call.identity) else {
                 continue;
             };
@@ -2538,8 +2470,7 @@ impl Index {
         self.listed = weight;
     }
 
-    /// docs/spec/storage/outbox.md, Batch: the batches before a record naming another store are
-    /// dead, and so is the record itself, which a compaction lays again before the batches.
+    /// docs/spec/storage/outbox.md, Batch
     fn take_store(&mut self, store: [u8; 16], weight: u64) {
         self.dead += weight;
         if self.store == Some(store) {
@@ -2553,15 +2484,14 @@ impl Index {
         self.rot = None;
     }
 
-    /// docs/spec/storage/outbox.md, Rot: rot of `weight` bytes at `at` was passed, its bytes dead.
+    /// docs/spec/storage/outbox.md, Rot
     fn take_rot(&mut self, at: u64, weight: u64) {
         self.dead += weight;
         self.rot = Some(at);
         self.passed.push(at);
     }
 
-    /// docs/spec/storage/end.md, Torn: whether rot passed may have held a batch of `store` a replay
-    /// reads, no batch it replays having been read past it.
+    /// docs/spec/storage/end.md, Torn
     fn lost(&self, store: &[u8; 16]) -> bool {
         self.rot.is_some_and(|rot| {
             self.store != Some(*store)
@@ -2581,7 +2511,7 @@ impl Index {
         self.batches.push_back(Batch { sequence, spot });
     }
 
-    /// docs/spec/storage/outbox.md, Recycled: store `store`'s batches below `floor` are dead.
+    /// docs/spec/storage/outbox.md, Recycled
     fn retire(&mut self, store: [u8; 16], floor: u64) {
         let floor = match self.floor {
             Some((of, before)) if of == store => before.max(floor),
@@ -2616,7 +2546,7 @@ struct Scanned {
     index: Index,
     end: u64,
     last: Option<u64>,
-    /// docs/spec/storage/outbox.md, Left: whether the frames end at a read that failed.
+    /// docs/spec/storage/outbox.md, Left
     unread: bool,
     known: FxHashSet<String>,
 }
@@ -2679,8 +2609,7 @@ fn scan(
     };
     let mut index = Index::scanning();
     let mut known = FxHashSet::default();
-    // docs/spec/storage/outbox.md, Rot: a frame that does not hold, passed by its length, is rot
-    // once the frame after it holds, and else the torn tail the frames end at.
+    // docs/spec/storage/outbox.md, Rot
     let mut passing = None;
     let mut refused = None;
     let mut checked = false;
@@ -2771,8 +2700,7 @@ pub(crate) struct Outbox {
     files: [Arc<dyn lsm::File>; 2],
     shelves: [Arc<dyn lsm::File>; 2],
     cipher: Arc<Cipher>,
-    /// docs/spec/storage/outbox.md, Version: the outbox's id, and the formats the current file and
-    /// the runs its kept index names are in.
+    /// docs/spec/storage/outbox.md, Version
     id: [u8; 16],
     version: u8,
     shelved: u8,
@@ -2813,7 +2741,7 @@ pub(crate) struct Outbox {
     records: Vec<(usize, usize, Taken<'static>)>,
 }
 
-/// docs/spec/storage/outbox.md, Left: what the open leaves for the store's to write.
+/// docs/spec/storage/outbox.md, Left
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Renew {
     Nothing,
@@ -3013,17 +2941,13 @@ struct Rejoin {
 }
 
 impl Outbox {
-    /// The bytes its index of the batches no fold has made durable holds, as made: a place for
-    /// each commit since the engine's last fold, which that fold's retire lets go of
-    /// (docs/spec/storage/outbox.md, Batch, Recycled), for the bench's resident count.
+    /// docs/spec/storage/outbox.md, Batch, Recycled
     #[cfg(feature = "counters")]
     pub(crate) fn batched(&self) -> u64 {
         (self.index.batches.capacity() * size_of::<Batch>()) as u64
     }
 
-    /// Reads the outbox `files` hold under `cipher`: the current file's live calls, bindings and
-    /// kept index. A current file of an earlier format is read as it lies until
-    /// [`Self::upgrade`] writes it again in this one (docs/spec/storage/outbox.md, Key).
+    /// docs/spec/storage/outbox.md, Key
     pub(crate) fn open(
         files: [Arc<dyn lsm::File>; 4],
         cipher: Arc<Cipher>,
@@ -3198,8 +3122,7 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Left: reads the left file of calls `file` again, under its
-    /// header `header` when one holds, for what a rejoin takes: `None` while a read of it fails.
+    /// docs/spec/storage/outbox.md, Left
     fn reread(
         &self,
         file: usize,
@@ -3234,11 +3157,7 @@ impl Outbox {
         Ok(Some(rejoin))
     }
 
-    /// docs/spec/storage/outbox.md, Key and Left: once the store opened, writes a current file of
-    /// an earlier format again in this one, or lays one
-    /// whose frames end at a read that failed as the other file, or names the other file left in
-    /// the current one's header; answers whether it laid a file. One that fails refuses the open, every file of calls and the kept file its index
-    /// names left for the next open to write again.
+    /// docs/spec/storage/outbox.md, Key
     pub(crate) fn upgrade(&mut self) -> Result<bool, StorageError> {
         if self.renew == Renew::Mark {
             self.mark(true).map_err(aborted)?;
@@ -3253,14 +3172,10 @@ impl Outbox {
         Ok(true)
     }
 
-    /// Syncs the current file, and when it is of an earlier format moves the runs its kept index
-    /// names, sealed, to the other kept file under a fresh id, then compacts: the sync that makes
-    /// it durable empties the earlier files. One whose frames end at a read that failed is left
-    /// whole instead, named by the file laid (docs/spec/storage/outbox.md, Left).
+    /// docs/spec/storage/outbox.md, Left
     fn rewrite(&mut self) -> Result<(), StorageError> {
         let relaying = self.renew == Renew::Relay;
-        // docs/spec/storage/outbox.md, Version: the sealed format before this one keeps its id and
-        // its kept runs, which this one reads as they lie.
+        // docs/spec/storage/outbox.md, Version
         let upgrading = !seals(self.version);
         if upgrading {
             self.id = self.cipher.id();
@@ -3289,8 +3204,7 @@ impl Outbox {
         self.sync()
     }
 
-    /// Writes the current file's header again, both copies, naming the other file of calls left
-    /// or not, and syncs it (docs/spec/storage/outbox.md, Left).
+    /// docs/spec/storage/outbox.md, Left
     fn mark(&mut self, left: bool) -> Result<(), StorageError> {
         let header = Header::new(&self.cipher, self.id, self.epoch, self.region, left);
         let file = self.files[self.current].as_ref();
@@ -3311,9 +3225,7 @@ impl Outbox {
         )
     }
 
-    /// docs/spec/storage/outbox.md, Left: appends each live call of the left file the current one
-    /// names none of, after its bases, and the renames it bound that the current file lacks; then syncs it, empties the left file and writes the current one's
-    /// header again naming none. One that fails refuses the open, the left file left whole.
+    /// docs/spec/storage/outbox.md, Left
     pub(crate) fn rejoin(&mut self) -> Result<(), StorageError> {
         let Other::Left { rejoin, .. } = &mut self.other else {
             return Ok(());
@@ -3388,9 +3300,7 @@ impl Outbox {
             if named || rejoin.known.contains(&call.id) {
                 continue;
             }
-            // docs/spec/storage/outbox.md, Left: a call standing on a base of a row the current
-            // file holds a base of goes whole, as the newer base stays its row's newest; any other
-            // goes after the bases it stands on.
+            // docs/spec/storage/outbox.md, Left
             let held = |base: &usize| {
                 left.stood.get(*base).is_some_and(|stood| {
                     index
@@ -3421,8 +3331,7 @@ impl Outbox {
         Ok(())
     }
 
-    /// Coded base `base` of `rows`, its row and its body as `source` holds it, read through
-    /// `bound` (docs/spec/storage/outbox.md, Base).
+    /// docs/spec/storage/outbox.md, Base
     fn based_body(
         source: &(Arc<dyn lsm::File>, Form),
         rows: &Rows,
@@ -3509,9 +3418,7 @@ impl Outbox {
             }) as u64
     }
 
-    /// Zeroes what the current file holds past its last frame through `last`, ordered before any
-    /// later write, so an append never lands in front of a stale frame that would read as its
-    /// successor (docs/spec/storage/outbox.md, Cut).
+    /// docs/spec/storage/outbox.md, Cut
     fn cut(&self, last: Option<u64>) -> Result<(), StorageError> {
         let Some(last) = last.filter(|&last| last >= self.end) else {
             return Ok(());
@@ -3521,16 +3428,12 @@ impl Outbox {
         file.order().map_err(io)
     }
 
-    /// Appends `frames` at the current file's end as one frame (docs/spec/storage/outbox.md,
-    /// Append), and answers where it begins.
+    /// docs/spec/storage/outbox.md, Append
     pub(crate) fn append(&mut self, frames: &[Frame]) -> Result<u64, StorageError> {
         self.lay_frames(frames, None)
     }
 
-    /// docs/spec/storage/outbox.md, Batch: appends the frames carried for the commit whose batch
-    /// is store `store`'s `sequence`, recording `synced`, and the batch, its operations `ops`, as
-    /// one frame. A failure answers `Withdrawn` once what it laid is cut, `Indeterminate` when
-    /// the cut failed, and keeps the outbox's own error for the store to answer.
+    /// docs/spec/storage/outbox.md, Batch
     pub(crate) fn batch(
         &mut self,
         store: &[u8; 16],
@@ -3574,10 +3477,7 @@ impl Outbox {
         answer
     }
 
-    /// `packed`, emptied, holding the `size` bytes `encode` appends, packed behind themselves,
-    /// their size after them (docs/spec/storage/outbox.md, Batch). The size written is the count
-    /// `encode` appended, never the one declared, so the frame names the bytes it packs whatever
-    /// the two say.
+    /// docs/spec/storage/outbox.md, Batch
     fn pack(
         &mut self,
         packed: &mut Vec<u8>,
@@ -3626,10 +3526,7 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Batch: hands each batch of store `store` from `from` on to
-    /// `apply`, in the order written, the ones below it dead (Recycled). One read forward from
-    /// the first. An open whose frames end at a read that failed, or that left a file of calls a
-    /// later epoch may name, refuses, the batches past it unread (Left).
+    /// docs/spec/storage/outbox.md, Batch
     pub(crate) fn replay(
         &mut self,
         store: &[u8; 16],
@@ -3677,19 +3574,13 @@ impl Outbox {
         self.index.retire(*store, floor);
     }
 
-    /// Makes every frame written so far durable, as the engine's sync of its log asks
-    /// (docs/spec/storage/durability.md, Fence).
+    /// docs/spec/storage/durability.md, Fence
     pub(crate) fn synced(&mut self) -> Result<(), StorageError> {
         self.written = true;
         self.sync()
     }
 
-    /// Lays `frames`, then `batch` with the store's record when the file names another store
-    /// last, as one frame at the current file's end, after compacting the file once its dead bytes
-    /// weigh as much as its live ones and a sync has made it the one a power cut keeps; a kept index
-    /// waiting to be written goes first, a frame of its own. The write is its last step that can
-    /// fail, so a failed append takes nothing into the index (docs/spec/storage/outbox.md,
-    /// Withdrawn); what it answers lies past a kept index (Order).
+    /// docs/spec/storage/outbox.md, Withdrawn
     fn lay_frames(
         &mut self,
         frames: &[Frame],
@@ -3947,8 +3838,7 @@ impl Outbox {
         self.index.rot = index.rot;
     }
 
-    /// Cuts what a failed write meant to lay from the current file's end to `to`
-    /// (docs/spec/storage/outbox.md, Withdrawn): answers `error`, or an indeterminate outcome.
+    /// docs/spec/storage/outbox.md, Withdrawn
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -3969,8 +3859,7 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Order: the index keeps the frames, which only an open reads
-    /// again.
+    /// docs/spec/storage/outbox.md, Order
     pub(crate) fn retract(&mut self, from: u64) -> Result<(), StorageError> {
         let file = self.files[self.current].as_ref();
         zero(file, from, self.end.saturating_sub(from))
@@ -3978,8 +3867,7 @@ impl Outbox {
             .map_err(|_| indeterminate())
     }
 
-    /// `frames` staged as one frame's records, each call's body as it was coded
-    /// (docs/spec/storage/outbox.md, Coded).
+    /// docs/spec/storage/outbox.md, Coded
     fn staging<'a>(
         frames: &'a [Frame],
         pieces: Vec<(usize, Piece<'a>)>,
@@ -4076,9 +3964,7 @@ impl Outbox {
         self.end > 0 && self.held - self.end < RESERVE as u64
     }
 
-    /// Writes [`RESERVE`] bytes of zeros past what the current file holds, in one write, as the
-    /// log's step writes its own (docs/spec/storage/maintenance.md, Growth). Zeros never read as
-    /// a frame, so they need no sync. Answers the bytes it wrote.
+    /// docs/spec/storage/maintenance.md, Growth
     pub(crate) fn reserve(&mut self) -> Result<u64, StorageError> {
         if !self.reserving() {
             return Ok(0);
@@ -4551,9 +4437,7 @@ impl Outbox {
         }
     }
 
-    /// The body of `call`, as `source` holds it among `rows`, read through `bound`: a coded
-    /// call no rename reaches as it lies, any other read whole and coded, each image rebuilt from
-    /// the base it stands on (docs/spec/storage/outbox.md, Coded).
+    /// docs/spec/storage/outbox.md, Coded
     fn call_body(
         source: &(Arc<dyn lsm::File>, Form),
         rows: &Rows,
@@ -4617,10 +4501,7 @@ impl Outbox {
         })
     }
 
-    /// The kept index `kept` with the rows of each partition renames were bound in since the
-    /// region written again at the end of its kept file, read through them, and the partitions
-    /// whose rows no read could make, which keep their runs and their renames; `None` when no
-    /// partition holds any (docs/spec/storage/outbox.md, Renames).
+    /// docs/spec/storage/outbox.md, Renames
     fn rebind(&mut self, kept: &Kept) -> Result<Option<(Kept, Vec<String>)>, StorageError> {
         let bound = &self.index.bound;
         let renamed = &self.index.renamed;
@@ -4682,9 +4563,7 @@ impl Outbox {
         )))
     }
 
-    /// Writes the rows `items` reads again at `writer`'s end through `bound`, and pushes to `runs`
-    /// the run they make, each file's extent and each damaged extent, none joined to another
-    /// (docs/spec/storage/outbox.md, Damaged); answers false, pushing nothing, once a read fails.
+    /// docs/spec/storage/outbox.md, Damaged
     fn rewritten(
         mut items: Items,
         bound: &FxHashMap<String, String>,
@@ -4837,8 +4716,7 @@ impl Outbox {
         Ok(())
     }
 
-    /// Writes each pair of `identity`'s partition, `(table, from, to)`, at the end of the kept file
-    /// (docs/spec/storage/outbox.md, Kept).
+    /// docs/spec/storage/outbox.md, Kept
     pub(crate) fn keep_pairs(
         &mut self,
         identity: &str,
@@ -4959,8 +4837,7 @@ impl Outbox {
         }
     }
 
-    /// docs/spec/storage/outbox.md, Restored and Compact: the extents `restored` leave the kept
-    /// index of `identity`'s partition, which waits to be written.
+    /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn shelve(&mut self, identity: &str, restored: &[(u64, u64)]) {
         self.abandon();
         let kept = self.kept_now().clone();
@@ -4996,8 +4873,7 @@ impl Outbox {
         self.naming = Some(kept);
     }
 
-    /// docs/spec/storage/outbox.md, Compact: a partition left of format 6 or 7 keeps the other
-    /// kept file, so no move overwrites it.
+    /// docs/spec/storage/outbox.md, Compact
     fn reclaim(&mut self, kept: Kept) -> (Kept, Option<usize>) {
         let live: u64 = kept.runs.iter().map(|run| run.length).sum();
         let from = kept.file;
@@ -5016,10 +4892,7 @@ impl Outbox {
         }
     }
 
-    /// Copies the runs `kept` names to the other kept file, each partition's together, each frame
-    /// sealed again at its new place (docs/spec/storage/outbox.md, Frame, Damaged). A read that
-    /// fails fails the move, which leaves the runs where they lie, or when `leaving` leaves that
-    /// partition's runs where they lie, named left (Shelved).
+    /// docs/spec/storage/outbox.md, Frame, Damaged
     fn move_runs(&mut self, kept: &Kept, leaving: bool) -> Result<Kept, StorageError> {
         let from = kept.file;
         let to = 1 - from;
@@ -5067,10 +4940,7 @@ impl Outbox {
         })
     }
 
-    /// docs/spec/storage/outbox.md, Shelved: moves each partition `kept` leaves of format 6 or 7,
-    /// or only `identity`'s, then its runs in the kept file the index names, to that file's end,
-    /// each frame sealed again; a partition a read fails in stays left, and the first such failure
-    /// is answered beside the index.
+    /// docs/spec/storage/outbox.md, Shelved
     fn unleave(
         &mut self,
         mut kept: Kept,
@@ -5149,9 +5019,7 @@ impl Outbox {
         Ok((kept, unread))
     }
 
-    /// docs/spec/storage/outbox.md, Shelved: moves `identity`'s partition, when left of format 6
-    /// or 7, before its restore reads it, the index naming it waiting to be written; one whose
-    /// read fails fails the restore.
+    /// docs/spec/storage/outbox.md, Shelved
     pub(crate) fn unleft(&mut self, identity: &str) -> Result<(), StorageError> {
         let kept = self.kept_now();
         if !kept.left.iter().any(|run| run.identity == identity) {
@@ -5187,9 +5055,7 @@ impl Outbox {
         Ok(())
     }
 
-    /// Empties the kept files retired and the earlier file of calls, which `durable` makes so
-    /// once the current file is (docs/spec/storage/outbox.md, Key); one that fails waits for the
-    /// next.
+    /// docs/spec/storage/outbox.md, Key
     fn empty(&mut self, durable: fn(&dyn lsm::File) -> Result<(), lsm::Error>) {
         let left = self.other.left();
         for (file, shelf) in self.retire.iter_mut().enumerate() {
@@ -5405,16 +5271,12 @@ fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {
     });
 }
 
-/// Orders `runs` by partition, then place, joining none: a run may end in bytes whose length
-/// cannot be trusted, which never reach into the next (docs/spec/storage/outbox.md, Damaged).
+/// docs/spec/storage/outbox.md, Damaged
 fn sorted(runs: &mut [Run]) {
     runs.sort_unstable_by(|one, two| (&one.identity, one.at).cmp(&(&two.identity, two.at)));
 }
 
-/// Copies `runs` of `source`, read through `reader`, to `writer` in kept file `into`, each frame
-/// sealed again, each that does not hold carried at its length, and the rest of a run whose length
-/// cannot be trusted in frames of at most a piece, extending `moved` by what it wrote of each run
-/// (docs/spec/storage/outbox.md, Frame, Damaged). A read that fails answers `Ok(Err)`.
+/// docs/spec/storage/outbox.md, Frame, Damaged
 fn copy(
     reader: &mut Reader,
     source: &dyn lsm::File,
@@ -5742,11 +5604,7 @@ pub(crate) fn keyed() -> Arc<Cipher> {
     Arc::new(Cipher::beside(&lsm::bench_key()))
 }
 
-/// The torn-tail probe (docs/spec/storage/outbox.md, Cut): calls `a` and `b` and then `stale`
-/// more are appended, unsynced; a power cut keeps the stale ones and loses `b`, its bytes zeros;
-/// an open appends `d`, exactly as long as `b`, over `b`'s place; a second open reads the file.
-/// Answers how many of the stale calls that second open reads as live: each one a call the cut
-/// lost the frame before, read again after a later write.
+/// docs/spec/storage/outbox.md, Cut
 #[cfg(feature = "counters")]
 pub fn torn(stale: usize) -> Result<usize, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -5834,11 +5692,7 @@ impl lsm::File for Full {
     }
 }
 
-/// The full-disk probe (docs/spec/storage/outbox.md, Invariant): writes churn until a compaction
-/// is near, the disk fills, and writes go on until `tries` appends answered failure, as the store
-/// answers their commits `EMBEDDED_STORAGE`, or with `grow` two calls a write until one fails at
-/// its own write. Answers the appends that landed on the full disk and the failed calls a reopen
-/// reads live.
+/// docs/spec/storage/outbox.md, Invariant
 #[cfg(feature = "counters")]
 pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -6318,12 +6172,7 @@ pub struct Typed {
     pub written: u64,
 }
 
-/// The typing probe: a row whose `body` is `size` bytes, written once as a call's base, then
-/// `keystrokes` calls each writing it again with one character more in its body, or in its
-/// title when `title`, each image what its write changed against the base, as the store lays it
-/// (docs/spec/storage/outbox.md, Coded). `measure` runs the keystrokes' appends, every frame built
-/// before it and the memory file's pages allocated before it.
-/// Answers the bytes the appends read back and wrote.
+/// docs/spec/storage/outbox.md, Coded
 #[cfg(feature = "counters")]
 pub fn typed(
     size: usize,
@@ -6389,8 +6238,7 @@ pub fn typed(
         Ok(())
     })?;
     let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
-    // The last keystroke reads back whole from the base and its patch, and again once a
-    // compaction laid them (docs/spec/storage/outbox.md, Base).
+    // docs/spec/storage/outbox.md, Base
     let last = format!("call{keystrokes:08}");
     for compacted in [false, true] {
         if compacted {
@@ -6900,10 +6748,7 @@ pub fn resynced(n: usize) -> Result<(u64, u64, u64), StorageError> {
     Ok((reached, found, scanned))
 }
 
-/// docs/spec/storage/outbox.md, Renames and Damaged: M4 of review-wsealoutbox3. `n` kept rows
-/// naming a device id a rename binds, every read of the kept file failing through 256 round trips,
-/// then reading again. Answers the appends refused, the kept rows unread, and those a reopen does
-/// not read through the rename.
+/// docs/spec/storage/outbox.md, Renames
 #[cfg(feature = "counters")]
 pub fn unread_page(n: usize) -> Result<(u64, u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -6990,8 +6835,7 @@ fn replayed(outbox: &mut Outbox) -> Result<u64, StorageError> {
     Ok(read)
 }
 
-/// docs/spec/storage/outbox.md, Key, Frame: an outbox of `n` calls, each writing its own row,
-/// and `n` kept rows, every one naming [`MARK`].
+/// docs/spec/storage/outbox.md, Key, Frame
 #[cfg(feature = "counters")]
 #[derive(Default)]
 pub struct Sealed {
@@ -7005,8 +6849,7 @@ pub struct Sealed {
     pub rows: u64,
     pub foreign: u64,
     pub owned: u64,
-    /// Calls a reopen reads with one byte of call `n / 2`'s frame flipped, which it passes as rot
-    /// (docs/spec/storage/outbox.md, Rot), and with both header copies' tags flipped.
+    /// docs/spec/storage/outbox.md, Rot
     pub rotted: u64,
     pub headless: u64,
 }
@@ -7092,9 +6935,7 @@ fn summed_header(epoch: u64) -> Vec<u8> {
     bytes
 }
 
-/// docs/spec/storage/outbox.md, Version: an outbox of format 7 in `files`, as a build before this
-/// one wrote it, its `calls` calls each on its own base and `rows` kept rows, every one naming
-/// [`MARK`]. Answers its file of calls and where each kept row's frame begins.
+/// docs/spec/storage/outbox.md, Version
 #[cfg(feature = "counters")]
 fn earlier(
     files: &[Arc<dyn lsm::File>; 4],
@@ -7234,9 +7075,7 @@ impl lsm::File for Unread {
     }
 }
 
-/// docs/spec/storage/outbox.md, Key: a format 7 outbox of `n` calls whose call `n / 2` a byte of
-/// rot reached after the open read it, written again in this one, then again once the byte is
-/// back. Answers the code the refused upgrade answered, and the calls the retry read back.
+/// docs/spec/storage/outbox.md, Key
 #[cfg(feature = "counters")]
 pub fn misread(n: usize) -> Result<(&'static str, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7253,9 +7092,7 @@ pub fn misread(n: usize) -> Result<(&'static str, u64), StorageError> {
     Ok((code, replayed(&mut outbox)?))
 }
 
-/// docs/spec/storage/outbox.md, Renames and Damaged: `n` kept rows naming a device id a rename
-/// binds, the read of the kept file failing once while the compaction after it writes them again.
-/// Answers the appends refused, and the rows a reopen reads through the rename.
+/// docs/spec/storage/outbox.md, Renames
 #[cfg(feature = "counters")]
 pub fn misbound(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7290,10 +7127,7 @@ pub fn misbound(n: usize) -> Result<(u64, u64), StorageError> {
     Ok((refused, readable(&outbox).1))
 }
 
-/// docs/spec/storage/outbox.md, Damaged: `n` kept rows of one partition, a row of another, then
-/// `n` more of the first, in one keep, the length of the first run's row `n / 2` gone bad, then
-/// moved to the other kept file. Answers the rows of the first partition read before the move,
-/// and after it.
+/// docs/spec/storage/outbox.md, Damaged
 #[cfg(feature = "counters")]
 pub fn misjoined(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7324,8 +7158,7 @@ pub fn misjoined(n: usize) -> Result<(u64, u64), StorageError> {
     Ok((before, readable(&outbox).0))
 }
 
-/// docs/spec/storage/outbox.md, Version: `n` calls compacted into a region. Answers whether the
-/// header's region checksum confirms a guess of the region's payloads, taken as they open.
+/// docs/spec/storage/outbox.md, Version
 #[cfg(feature = "counters")]
 pub fn guessed(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7373,9 +7206,7 @@ fn compacted_once(outbox: &mut Outbox) -> Result<u64, StorageError> {
     Ok(refused)
 }
 
-/// docs/spec/storage/outbox.md, Renames and Damaged: M1 of review-wsealoutbox3. `n` kept rows
-/// naming a device id a rename binds, row `n / 2`'s length gone bad, then a compaction that
-/// writes them again. Answers the appends refused, and the rows a reopen reads through the rename.
+/// docs/spec/storage/outbox.md, Renames
 #[cfg(feature = "counters")]
 pub fn rejoined(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7399,8 +7230,7 @@ pub fn rejoined(n: usize) -> Result<(u64, u64), StorageError> {
     Ok((refused, readable(&outbox).1))
 }
 
-/// docs/spec/storage/outbox.md, Kept and Damaged: M2 of review-wsealoutbox3. `n` kept rows, row
-/// 1's length gone bad, row 0 restored, then `n` more kept. Answers the rows a reopen reads.
+/// docs/spec/storage/outbox.md, Kept
 #[cfg(feature = "counters")]
 pub fn rekept(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7431,7 +7261,7 @@ pub fn rekept(n: usize) -> Result<u64, StorageError> {
     Ok(readable(&outbox).0)
 }
 
-/// docs/spec/storage/outbox.md, Current and Tail: M3 of review-wsealoutbox3.
+/// docs/spec/storage/outbox.md, Current
 #[cfg(feature = "counters")]
 #[derive(Default)]
 pub struct Unopened {
@@ -7440,9 +7270,7 @@ pub struct Unopened {
     pub revived: u64,
 }
 
-/// docs/spec/storage/outbox.md, Current and Tail: `n` calls in the current file of calls, a read
-/// of it failing at an open: in its region (`place` 0, the calls compacted there and still in the
-/// other file), past it (1, at call `n / 2`), or in its first header copy (2).
+/// docs/spec/storage/outbox.md, Current
 #[cfg(feature = "counters")]
 pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7496,8 +7324,7 @@ fn trust(outbox: &mut Outbox) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// docs/spec/storage/outbox.md, Left: what a probe of a file of calls a read of which fails finds,
-/// over an open while it fails, another, then two once it reads.
+/// docs/spec/storage/outbox.md, Left
 #[cfg(feature = "counters")]
 #[derive(Default)]
 pub struct Unjoined {
@@ -7509,10 +7336,7 @@ pub struct Unjoined {
     pub again: u64,
 }
 
-/// docs/spec/storage/outbox.md, Left: `n` calls in a file of calls, a read of it failing at two
-/// opens, then reading: past the region of the current file at call `n / 2` (`place` 0), or once
-/// a compaction laid `n` more into a newer file, in that file's region (1) or both its header
-/// copies (2).
+/// docs/spec/storage/outbox.md, Left
 #[cfg(feature = "counters")]
 pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7595,8 +7419,7 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
     Ok(report)
 }
 
-/// docs/spec/storage/outbox.md, Compact: L5 of review-wsealoutbox3. `n` kept rows, all restored,
-/// the index naming none landed, then a fence. Answers the bytes the kept files hold after it.
+/// docs/spec/storage/outbox.md, Compact
 #[cfg(feature = "counters")]
 pub fn unretired(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7618,8 +7441,7 @@ pub fn unretired(n: usize) -> Result<u64, StorageError> {
     Ok(outbox.shelves[0].size().map_err(io)? + outbox.shelves[1].size().map_err(io)?)
 }
 
-/// docs/spec/storage/outbox.md, Damaged: L7 of review-wsealoutbox3. A format 7 outbox of `n` kept
-/// rows, the read of row `n / 2` failing through its upgrade. Answers the reads that failed.
+/// docs/spec/storage/outbox.md, Damaged
 #[cfg(feature = "counters")]
 pub fn missed(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7636,9 +7458,7 @@ pub fn missed(n: usize) -> Result<u64, StorageError> {
     Ok(unread.failed())
 }
 
-/// docs/spec/storage/outbox.md, Key: I2 of review-wsealoutbox3. A format 7 outbox of `n` calls and
-/// `n` kept rows opened, then a tidy, a keep and a compaction before its upgrade. Answers those
-/// taken, and the calls and rows a reopen after the upgrade reads back.
+/// docs/spec/storage/outbox.md, Key
 #[cfg(feature = "counters")]
 pub fn unguarded(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -7682,10 +7502,7 @@ impl Faults {
     }
 }
 
-/// docs/spec/storage/outbox.md, Current: a compaction's lay of calls `a`, `b` and `c` a power cut
-/// undid, then one of `a`, `c` and `d` into the same file under the same epoch once `b` settled,
-/// a power cut keeping the first lay's frame where the second laid its second. Answers the
-/// settled calls a reopen reads live and the live calls it lacks.
+/// docs/spec/storage/outbox.md, Current
 #[cfg(feature = "counters")]
 pub fn mixed() -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();

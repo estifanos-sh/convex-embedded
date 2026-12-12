@@ -13,7 +13,7 @@ use crate::keyspace::documents::{Bodies, Documents, Found, Layout, Path, Scan};
 use crate::objects::Objects;
 use crate::types::{Bound, CommitChanges, IdMap, IdMappingContent, RowKey};
 
-/// Made only here, so [`Txn::rows_write`] is a document row's one writer (docs/spec/principles.yaml, Explicit).
+/// docs/spec/principles.yaml, Explicit
 pub(crate) struct Token(());
 
 #[cfg(feature = "counters")]
@@ -33,20 +33,16 @@ pub(super) struct TableRuntime {
     pub(super) layout: Layout,
     pub(super) walk: Option<Arc<Walk>>,
     pub(super) validator: Option<value::Validator>,
-    /// docs/spec/fields/disclosure.yaml, Accessors: [`Self::validator`], collaborative fields optional.
-    /// Each collaborative field's member validator, beside `def.merge_fields`: a set's.
+    /// docs/spec/fields/disclosure.yaml, Accessors
     pub(super) members: Vec<Option<value::Validator>>,
     pub(super) kinds: Vec<Kind>,
 }
 
-/// The active schema's tables, each one's runtime made at its first touch (a read, a write, an
-/// index or its validator) and kept for the instance's life: a table nobody touches never builds
-/// (docs/spec/runtime/handlers.yaml, Touched).
+/// docs/spec/runtime/handlers.yaml, Touched
 #[derive(Clone, Default)]
 pub(super) struct Tables {
     declared: FxHashMap<String, Table>,
-    /// docs/spec/fields/lineage.yaml, Filed: the tables a collaborative field of a replicated table
-    /// types an id of, read from their declared validators at the first question.
+    /// docs/spec/fields/lineage.yaml, Filed
     named: Option<FxHashSet<String>>,
 }
 
@@ -114,9 +110,7 @@ impl Tables {
         Ok(out)
     }
 
-    /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative field of any replicated table
-    /// types an id of `table`, read from each such table's declared validator, so no table's
-    /// runtime is built for the answer.
+    /// docs/spec/fields/lineage.yaml, Filed
     pub(super) fn named(&mut self, table: &str) -> Result<bool, StorageError> {
         if !self.declared.contains_key(table) {
             return Ok(false);
@@ -153,12 +147,7 @@ impl Tables {
 }
 
 impl crate::types::StoreSchema {
-    /// Builds every table's runtime once and drops it, so a schema whose validators do not build
-    /// is refused before it is set up rather than at its first touch
-    /// (docs/spec/runtime/handlers.yaml, Touched).
-    ///
-    /// # Errors
-    /// The refusal the first table that does not build answers.
+    /// docs/spec/runtime/handlers.yaml, Touched
     pub fn touch(&self) -> Result<(), StorageError> {
         #[cfg(feature = "counters")]
         let _phase = crate::Phase::enter("table runtimes");

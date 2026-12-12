@@ -18,21 +18,7 @@ pub struct Rendered {
     pub sum: i64,
 }
 
-/// docs/spec/sync/peers.yaml, Released: what a room shows at one cell of a row, which the row's
-/// render folds over the row's landed copy. A plain field's cell shows the value of the
-/// write standing there, whoever wrote it (`Value`, none for an unset), or none (`Landed`: the
-/// landed copy's value). The row's own cell (the field `""`) shows a standing insert (`Value`, the
-/// row's image: the row is present where the landed copy holds none), a standing delete
-/// (`Deleted`), a departure standing in the row's epoch (`Withheld`: fields/disclosure.yaml,
-/// Withheld), or none (`Landed`). A collaborative field's cell shows the field-log rows other
-/// accounts' records stand placed with there (`Logged`), each filed as its writer's pending row and
-/// folded with the field (Placed), with the rows a verdict took back since its last render; or, for
-/// a count, the sum the standing records add over the landed copy's value (`Summed`, 0 where none
-/// stands; Ranked). A held field's cell shows the room records other accounts' frames stand
-/// placed with there (`Held`), each filed in the field's held engine as a room record (Placed) and
-/// ranked by its frame's room rank, with the records a landing's marks decided or a switch held
-/// out since its last render (`taken`) and those a verdict, a `Remove`, a conviction or a cut took
-/// back (`dropped`).
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     Landed,
@@ -52,8 +38,7 @@ pub enum Shown {
     },
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Placed: a room record of a held field as its frame carries
-/// it: its writer, counter, room rank, rows, its writer's index (Indexed) and seed digest.
+/// docs/spec/sync/peers.yaml, Ranked, Placed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub writer: sequence::Writer,
@@ -64,15 +49,10 @@ pub struct Placed {
     pub seed: Option<u128>,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Indexed, Placed: an own held record as a room frame carries
-/// it.
+/// docs/spec/sync/peers.yaml, Ranked, Indexed, Placed
 pub type Framed = (sequence::Writer, Option<u32>, Vec<u8>, Option<u128>);
 
-/// docs/spec/sync/peers.yaml, Released: how a write moved at its cell since the last render:
-/// placed, or taken out, then with whether its frame still stood (a landing's marks decided it)
-/// or not (a verdict, a `Remove` or a cut took it back), and the collaborative value it set
-/// (a field-log row's bytes, a held record), which the render that takes it out reads whatever
-/// was pruned since.
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Placed,
@@ -97,8 +77,7 @@ pub(super) fn note(
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id the store files
-/// it under, and what the room shows at each of its cells.
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Debug, PartialEq)]
 pub struct Render {
     pub table: String,
@@ -107,9 +86,7 @@ pub struct Render {
     pub cells: Vec<(String, Shown)>,
 }
 
-/// What the store holds of a row a frame names: the id it files the row under, whether the row
-/// shows this device's own writes alone over its landed answer, and its value, none where it
-/// holds no row (docs/spec/sync/peers.yaml, Released).
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowState {
     pub id: String,
@@ -118,9 +95,7 @@ pub struct RowState {
 }
 
 impl Room {
-    /// docs/spec/sync/peers.yaml, Released: the cells a placement, a landing, a verdict, a removal,
-    /// a cut or a floor's move touched since the last render, each once, so a render of the
-    /// device's rows costs what moved and never the room.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn changed(&self) -> impl Iterator<Item = &CellKey> + '_ {
         self.moved.iter()
     }
@@ -149,10 +124,7 @@ impl Room {
         !self.moved.is_empty()
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the writes placed at `cell` (`true`) or taken out of
-    /// it (`false`) since the last render, or, where its last render reached no store or took
-    /// back what it offered ([`Room::unoffer`]), none: its render then offers every write
-    /// standing there.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn took(&mut self, cell: &CellKey) -> Option<BTreeMap<(Author, u32, u32), Change>> {
         let changes = self.changes.remove(cell).unwrap_or_default();
         if self.unoffered.remove(cell) {
@@ -173,18 +145,14 @@ impl Room {
         self.moved.clear();
     }
 
-    /// docs/spec/sync/peers.yaml, Released: this end's own write `key` stands at `cell`, which the
-    /// row's document holds already from its commit: the cell renders again only where another
-    /// write stands there.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn own(&mut self, cell: &CellKey, key: (Author, u32, u32)) {
         if self.render(cell).standing == Some(key) {
             self.moved.remove(cell);
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Projected: the writes standing placed and undecided at `cell`,
-    /// each by its record and op index, every one whatever its rank: a collaborative field's rows
-    /// fold together (fields/conflicts.yaml, Siblings, Exact).
+    /// docs/spec/sync/peers.yaml, Projected
     pub fn writes(&self, cell: &CellKey) -> impl Iterator<Item = (Author, u32, u32)> + '_ {
         self.cells
             .get(cell)
@@ -192,8 +160,7 @@ impl Room {
             .into_iter()
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: what the sums of the authors `counted` answers add at
-    /// `cell`: those ranked above its standing reset, every placed one where none stands.
+    /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
     pub fn summed(&self, cell: &CellKey, counted: &dyn Fn(Author) -> bool) -> i64 {
         let Some(held) = self.cells.get(cell) else {
@@ -214,8 +181,7 @@ impl Room {
         saturate(sum)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the records with a write placed at a cell, in order:
-    /// those whose cells this end shows.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn shown(&self) -> impl Iterator<Item = (Author, u32)> + '_ {
         self.frames
             .iter()
@@ -223,10 +189,7 @@ impl Room {
             .map(|(key, _)| *key)
     }
 
-    /// What `cell` renders over its landed content (docs/spec/sync/peers.yaml, Ranked; the record
-    /// floor): its standing reset and the sums ranked above it, every placed sum where none
-    /// stands, which the cell's total holds with no walk. A record the floor absorbs keeps no reset
-    /// in a cell's live set, so the standing reset is the greatest live one above the floor.
+    /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
     pub fn render(&self, cell: &CellKey) -> Rendered {
         let Some(held) = self.cells.get(cell) else {
@@ -255,9 +218,7 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the greatest undecided write `by` answers for at
-    /// `cell` above its landed floor, by its author, turn and op index: a switched row's render
-    /// takes this device's own alone.
+    /// docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn standing(
         &self,

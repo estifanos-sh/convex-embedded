@@ -71,6 +71,8 @@ Absent:
     has no key for it, on the deployment and the device, online, offline and reopened. A field the
     device holds nothing of is absent there. A write of a value starts an absent field as any field
     starts, offline too, under no capability; a required field is never absent.
+    A row a search reads that lacks a required field is unheld, and only the row the read itself
+    names refuses it.
   from: [principles.Convex, principles.Deterministic]
   checked: [unread]
 
