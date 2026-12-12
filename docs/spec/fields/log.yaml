@@ -741,9 +741,9 @@ Containers:
   rule: >-
     An op's path routes it by its schema: a text or rich slot to pages, a map's key, a set's member and
     a cell to their own documents, a count to the exact sum, a list or tree to its whole fold. A list or
-    tree view costs the list's live items, a mark for each item dropped and the rows past its seed
-    (Listed); a tree's rows at or below the floor are the places they folded to (fields/merge.yaml,
-    Purged).
+    tree view costs the list's live items, the positions its hidden items and moves left, and the
+    rows past its seed (Listed); a tree's covered moves leave its log of moves and its places stand
+    as they folded (fields/merge.yaml, Purged).
   from: [principles.OnePath, Paged, Keyed, Exact]
 
 Keyed:

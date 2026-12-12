@@ -121,8 +121,8 @@ Reflowed:
     stands above the change: a row entering or leaving the log decides again its own moves and, one
     sweep per changed place, the later moves of that place's old and new parents and their ancestors
     in log order, up to the changed item's next placement no cycle skipped. What it decides equals a
-    replay of the whole log, whose prefix at or below the floor stands as the places it folded to
-    (fields/merge.yaml, Purged).
+    replay of the whole log, whose prefix at or below the floor stands as
+    the places it folded to, its positions kept (fields/merge.yaml, Purged).
   from: [Cycle, principles.Cost]
 
 Fix:
