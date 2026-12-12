@@ -1571,6 +1571,20 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("split", split);
+      // A fresh sign-in's first writes, a vault and the nodes planted in its tree
+      // (`bench/core/src/scale/signed.rs`).
+      const signed = await workspace.run(
+        join(workspace.target, "trace/bench-core"),
+        [
+          "scale",
+          "signed",
+          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
+          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
+          mkdtempSync(join(workspace.scratch, "signed-")),
+        ],
+        { cwd: workspace.package },
+      );
+      judge("signed", signed);
       // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
       // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
       const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [

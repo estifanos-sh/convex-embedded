@@ -224,6 +224,7 @@ mod seeded;
 mod shared;
 mod siblings;
 mod sign;
+mod signed;
 mod slid;
 mod slotted;
 mod split;
@@ -379,6 +380,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("collected") => collected::run(&args[1..]),
         Some("retitled") => retitled::run(&args[1..]),
         Some("seeded") => seeded::run(&args[1..]),
+        Some("signed") => signed::run(&args[1..]),
         Some("archived") => archived::run(&args[1..]),
         Some("restored") => restored::run(&args[1..]),
         Some("spread") => spread::run(&args[1..]),
