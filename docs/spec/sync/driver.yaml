@@ -225,7 +225,10 @@ Follow:
     goes offline; unheld once offline refused it (fields/feeds.yaml, Reasked), until a page
     carrying the row hands a capability. An answer or refusal for another
     query is stale. A field the device holds no version of, or one below the field's floor, is
-    answered with its chunks whole, which land as records past a version do (`collect_same`).
+    answered with its chunks whole, which land as records past a version do (`collect_same`). A
+    chunk answer waits unread while its writer's markers read stands failed, and is lifted on the
+    first transition where that read stands answered; a subscriber holding such a blocked want
+    holds back all its wants, so its one payload is never lifted for a want that cannot take it.
   from: [fields/merge.Holds, fields/disclosure.Capability, Ends, principles.Explicit]
   machine:
     states:
