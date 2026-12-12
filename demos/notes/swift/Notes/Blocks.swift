@@ -251,8 +251,10 @@ final class Body {
   @ObservationIgnored private(set) var collapsed: Set<String> = []
   @ObservationIgnored private var queue: [Intent] = []
   @ObservationIgnored private var running: Intent?
-  /// The block of each keystroke handed to the client and still to resolve, by the order it was typed.
-  @ObservationIgnored private var keyed: [Int: String] = [:]
+  /// Each keystroke handed to the client and still to resolve, by the order it was typed: held here,
+  /// never captured by its task, so a refile moves it with every other intent and it returns under
+  /// the id its block has when it does.
+  @ObservationIgnored private var keyed: [Int: Intent] = [:]
   @ObservationIgnored private var strokes = 0
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
@@ -330,7 +332,7 @@ final class Body {
 
   /// Whether a keystroke into `id` is still to be written: its input is ahead of its row.
   func typing(_ id: String) -> Bool {
-    keyed.values.contains(id) || running?.typed == id || queue.contains { $0.typed == id }
+    keyed.values.contains { $0.typed == id } || running?.typed == id || queue.contains { $0.typed == id }
   }
 
   /// A keystroke: the block's input changed from `base` to `text`.
@@ -415,24 +417,23 @@ final class Body {
     sent?(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
     strokes += 1
     let order = strokes
-    keyed[order] = id
-    let since = ContinuousClock.now
+    keyed[order] = Intent(name: name, args: args, typed: id, since: .now, done: nil)
     let call = Task { [client] in try await client.mutation(name, with: args) }
     let before: Task<Void, Never>? = if case .keys(let task) = pipeline { task } else { nil }
     pipeline = .keys(Task { [weak self] in
       let outcome = await call.result
       await before?.value
-      guard let self else { return }
-      keyed[order] = nil
+      guard let self, let landed = keyed.removeValue(forKey: order) else { return }
+      let block = landed.typed ?? ""
       switch outcome {
       case .success:
-        release(name, args, applied: true)
-        if failures[id] != nil { failures[id] = nil }
-        committed?(since)
+        release(landed.name, landed.args, applied: true)
+        if failures[block] != nil { failures[block] = nil }
+        committed?(landed.since)
       case .failure(let error):
-        release(name, args, applied: false)
+        release(landed.name, landed.args, applied: false)
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[id] = failed }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[block] = failed }
       }
       guard keyed.isEmpty, case .keys = pipeline else { return }
       pipeline = .idle
@@ -482,16 +483,20 @@ final class Body {
           try await client.mutation(name, with: send)
         }
         applied = true
-        if failures[intent.typed ?? ""] != nil { failures[intent.typed ?? ""] = nil }
-        if intent.typed != nil { committed?(intent.since) }
       } catch {
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[intent.typed ?? ""] = failed }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[(running ?? intent).typed ?? ""] = failed }
       }
+      // A refile while the call ran moved `running`, never `intent`: it returns under the new id.
+      let landed = running ?? intent
       running = nil
-      release(name, send, applied: applied)
+      if applied {
+        if failures[landed.typed ?? ""] != nil { failures[landed.typed ?? ""] = nil }
+        if landed.typed != nil { committed?(landed.since) }
+      }
+      release(landed.name, landed.args, applied: applied)
       if let made {
-        if sealed { adopt(made, name, send) }
+        if sealed { adopt(made, landed.name, landed.args) }
         follow(made)
       }
       intent.done?(made)
@@ -695,7 +700,11 @@ final class Body {
       for (key, value) in intent.args where value == .string(old) { intent.args[key] = .string(new) }
     }
     for index in queue.indices { moved(&queue[index]) }
-    for (order, id) in keyed where id == old { keyed[order] = new }
+    keyed = keyed.mapValues { intent in
+      var intent = intent
+      moved(&intent)
+      return intent
+    }
     if var current = running {
       moved(&current)
       running = current

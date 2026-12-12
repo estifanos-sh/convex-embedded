@@ -82,6 +82,8 @@ final class Drill {
       await write(String(step.dropFirst("write:".count)), workspace)
     } else if step.hasPrefix("type:") {
       await type(String(step.dropFirst("type:".count)), workspace)
+    } else if step.hasPrefix("refile:") {
+      await refile(String(step.dropFirst("refile:".count)), workspace)
     } else if step.hasPrefix("burst:") {
       await burst(String(step.dropFirst("burst:".count)), workspace)
     } else if step.hasPrefix("enter:") {
@@ -279,6 +281,55 @@ final class Drill {
       await turn()
     }
     log.notice("drill burst typed \(parts[1].count, privacy: .public)")
+  }
+
+  /// Writes a page in the space named `name` as Write does and types `text` into its first line, a
+  /// key a turn, while that line's insert refiles it under its hosted id; then another device's
+  /// write sets the block's text color, and one more key is typed. The key builds on the block's row
+  /// once every write before it returned, so the color stays (logged as `drill refile color`).
+  private func refile(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
+    guard parts.count == 2 else { return }
+    await loaded(workspace)
+    await until { workspace.ordered.contains { $0.name == parts[0] } }
+    guard let space = workspace.ordered.first(where: { $0.name == parts[0] }) else { return }
+    still { workspace.show(.space(space.id)) }
+    await workspace.create(in: space, under: nil)
+    guard case .page(let id)? = workspace.detail ?? workspace.path.last else {
+      return log.notice("drill refile refused: Write opened no page")
+    }
+    let page = workspace.page(id, in: space)
+    await until { page.body.loaded && page.body.lead != nil }
+    page.body.lead?("\n", nil)
+    for character in parts[1] {
+      page.body.lead?(String(character), nil)
+      await turn()
+    }
+    await page.settle()
+    let client = workspace.client
+    let all: [String: ConvexEncodable?] = ["numItems": 8.0, "cursor": nil]
+    guard case .array(let rows)? = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"],
+      case .string(let block)? = rows.first?["_id"], let value = rows.first?["sealed"],
+      case .object(var props)? = value["props"]
+    else { return log.notice("drill refile refused: the page holds no private block") }
+    props["textColor"] = .string("red")
+    let sealed = JSON.object(["content": value["content"] ?? .null, "props": .object(props)])
+    do {
+      try await client.mutation(
+        "blocks:sealedWrite", with: ["space": space.id, "id": block, "type": "paragraph", "sealed": sealed])
+    } catch {
+      return log.error("drill refile write failed: \(describe(error), privacy: .public)")
+    }
+    while page.body.rows[block]?.props["textColor"] != .string("red") { await turn() }
+    page.body.lead?("!", nil)
+    await page.settle()
+    let after = await answer(client, "pages:blocks", ["id": id, "paginationOpts": all])?["page"]
+    guard case .array(let read)? = after, let row = read.first?["sealed"] else { return }
+    log.notice(
+      """
+      drill refile color \(row["props"]?["textColor"]?.shown ?? "none", privacy: .public) \
+      text \(row["content"]?["text"]?.shown ?? "none", privacy: .public)
+      """)
   }
 
   /// Presses Enter at the end of the title of the page titled `title` and types `text` after it, a

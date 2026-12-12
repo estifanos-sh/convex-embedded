@@ -450,7 +450,8 @@ class Body(
         while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
         var reshaped = orders !== top
         var grown = false
-        written.entries.removeAll { entry -> entry.value.none { it.running } && rows.containsKey(entry.key) }
+        val listed = rows.keys.mapTo(HashSet()) { key(it) }
+        written.entries.removeAll { entry -> entry.value.none { it.running } && entry.key in listed }
         for ((id, live) in made.entries.toList()) {
             val now = (live.state as? Live.State.Ready)?.value
             if (live.state !is Live.State.Ready || now == id) continue
