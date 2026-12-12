@@ -816,13 +816,19 @@ fn second_cuts(
         .map(|at| at + from)
         .collect();
     cuts.push(ops.len());
+    let mut verified = FxHashSet::default();
     for at in cuts {
+        let marked = marks.iter().filter(|(when, _)| *when <= at).count();
         for seed in 0..SEEDS {
             let fates = landed(&ops[..at], seed);
-            let images = image(base, &ops[..at], &fates);
+            let cut = (image(base, &ops[..at], &fates), marked);
             tally.second += 1;
-            check(&images, marks, at, tally);
-            damaged(&images, marks, at, tally);
+            if verified.contains(&cut) {
+                continue;
+            }
+            check(&cut.0, marks, at, tally);
+            damaged(&cut.0, marks, at, tally);
+            verified.insert(cut);
         }
     }
 }
