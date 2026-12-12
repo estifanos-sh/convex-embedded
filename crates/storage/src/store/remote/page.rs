@@ -187,7 +187,7 @@ impl Txn<'_> {
                 pull.received_time,
             )?
         };
-        self.remote_page_grants(pull)?;
+        let granted = self.remote_page_grants(pull)?;
         let result_changed = self.remote_results_write(results, &dropped, pull.read_at)?;
         let mut written = RemotePageWriteResult {
             projection,
@@ -200,19 +200,29 @@ impl Txn<'_> {
             tailed: Vec::new(),
             flipped: Vec::new(),
             filed: Vec::new(),
+            granted,
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)
     }
 
-    pub(super) fn remote_page_grants(&self, pull: &RemotePageWrite) -> Result<(), StorageError> {
+    pub(super) fn remote_page_grants(
+        &self,
+        pull: &RemotePageWrite,
+    ) -> Result<Vec<(String, String, String)>, StorageError> {
+        let mut granted = Vec::new();
         for holding in pull.holdings.iter().filter(|held| !held.grants.is_empty()) {
             let member = &holding.member;
             if let Some(row) = self.id_hosted(&member.table, &member.server_document_id)? {
                 self.fields_page_grants(&member.table, &row.local_id, &holding.grants)?;
+                granted.push((
+                    member.table.clone(),
+                    row.local_id,
+                    member.server_document_id.clone(),
+                ));
             }
         }
-        Ok(())
+        Ok(granted)
     }
 
     /// What the result parts a page write lands and drops disclose, before and after: the parts

@@ -626,6 +626,13 @@ struct Stall {
 }
 
 impl PushLane {
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub(crate) fn handed(&mut self, granted: Vec<(String, String, String)>) {
+        if !granted.is_empty() {
+            self.watch.handed(granted);
+        }
+    }
+
     /// docs/spec/fields/log.yaml, Owed
     pub(crate) fn waits(&self) -> Option<&crate::push::Wait> {
         self.waiting

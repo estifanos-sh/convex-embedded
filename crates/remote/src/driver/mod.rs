@@ -2287,6 +2287,7 @@ impl RemoteDriver {
     ) -> RemoteResult<(RemoteTick, bool, bool)> {
         let downloads = written.downloads;
         let fed = std::mem::take(&mut written.fed);
+        self.pushes.handed(std::mem::take(&mut written.granted));
         let mut tick = PullLane::written(written, pull_changes);
         let mut landed = false;
         let stood = fed.iter().any(|(_, fed)| {

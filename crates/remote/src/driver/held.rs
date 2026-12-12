@@ -199,6 +199,8 @@ pub(crate) struct Watch {
     follows: BTreeMap<Row, Follow>,
     /// docs/spec/fields/feeds.yaml, Reasked
     waiting: BTreeSet<Row>,
+    /// docs/spec/fields/feeds.yaml, Reasked
+    reasked: BTreeSet<Row>,
     /// docs/spec/sync/remote.yaml, Transited
     seen: u64,
     unread: BTreeSet<QueryId>,
@@ -549,6 +551,18 @@ impl Watch {
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
+    pub(crate) fn handed(&mut self, granted: Vec<(String, String, String)>) {
+        for (table, local, hosted) in granted {
+            for row in [(table.clone(), local), (table, hosted)] {
+                let unheld = matches!(self.follows.get(&row), Some(Follow::Unheld { .. }));
+                if self.waiting.remove(&row) || unheld {
+                    self.reasked.insert(row);
+                }
+            }
+        }
+    }
+
+    /// docs/spec/fields/feeds.yaml, Reasked
     fn unheld(&mut self, session: &Session, transition: &mut Transition) -> bool {
         if !session.offline() || self.waiting.is_empty() {
             return false;
@@ -638,7 +652,8 @@ impl Watch {
                 _ => None,
             }));
         }
-        let mut refollow = BTreeSet::new();
+        // docs/spec/fields/feeds.yaml, Reasked
+        let mut refollow = std::mem::take(&mut self.reasked);
         for name in names {
             let mut next = held.wants(&name);
             let (asker, last) = self
