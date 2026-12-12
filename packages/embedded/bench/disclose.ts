@@ -474,7 +474,6 @@ export class DiscloseCheck {
     await bounded("the window offline", standing);
     inserted = true;
     await bounded("bob's insert", bob.mutation(seed, { run: of, n: -1, title: "local" }));
-    await bounded("the window after the insert", bob.idle());
     stop();
     await bob.destroy();
     return seen;
@@ -613,7 +612,6 @@ export class DiscloseCheck {
     await bob.online(false);
     leaving = true;
     await bounded("bob's insert", bob.mutation(seed, { run: of, n: -1, title: "local" }));
-    await bounded("the projecting watch after the insert", bob.idle());
     seen.named = await DiscloseCheck.outcome(
       bob.mutation(move, { id: row, run: `${of}:moved` }),
       "committed",
