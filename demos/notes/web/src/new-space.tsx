@@ -42,18 +42,18 @@ import { Banner, decodeFailure, type Attempt } from "./ui";
 type Kind = "shared" | "private";
 
 /**
- * Creates a space and opens its home. A sealed space's name is sealed, so it is created untitled
- * and its home page's title sealed after: the deployment never holds the name.
+ * Creates a space and opens its empty page list. A sealed space's name is sealed, so it is
+ * created unnamed and its name sealed after: the deployment never holds it.
  */
 async function create(kind: Kind, name: string): Promise<void> {
-  const title = name.trim();
-  const made = await client.mutation(api.spaces.create, {
+  const named = name.trim();
+  const space = await client.mutation(api.spaces.create, {
     kind,
-    title: kind === "private" ? "" : title,
+    name: kind === "private" ? "" : named,
   });
-  if (kind === "private" && title !== "")
-    await client.mutation(api.pages.sealTitle, { space: made.space, id: made.home, sealed: title });
-  router.go({ kind: "page", id: made.home });
+  if (kind === "private" && named !== "")
+    await client.mutation(api.spaces.seal, { space, sealed: named });
+  router.go({ kind: "space", id: space });
 }
 
 /** The two kinds of space, as the dialog offers them: Swift's labels and the sidebar's glyphs. */

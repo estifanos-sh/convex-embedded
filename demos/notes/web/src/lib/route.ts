@@ -1,11 +1,13 @@
 import type { Id } from "~convex/_generated/dataModel";
 
 /**
- * What the canvas shows: nothing chosen, a page, the trash, settings, or an invite link opened,
- * its `text` the fragment no server receives (docs/spec/sync/keys.yaml, Invited).
+ * What the canvas shows: nothing chosen, a space's pages, a page, the trash, settings, or an
+ * invite link opened, its `text` the fragment no server receives
+ * (docs/spec/sync/keys.yaml, Invited).
  */
 export type Route =
   | { readonly kind: "home" }
+  | { readonly kind: "space"; readonly id: Id<"spaces"> }
   | { readonly kind: "page"; readonly id: Id<"pages"> }
   | { readonly kind: "trash" }
   | { readonly kind: "settings" }
@@ -18,9 +20,14 @@ function page(text: string): text is Id<"pages"> {
   return /^[\w|-]+$/.test(text);
 }
 
+/** A space id as the address names it; the device answers whether it stands. */
+function space(text: string): text is Id<"spaces"> {
+  return /^[\w|-]+$/.test(text);
+}
+
 /**
- * The route an address names: an invite link's `/join#<text>`, else its hash's `#/page/<id>`,
- * `#/trash` or `#/settings`.
+ * The route an address names: an invite link's `/join#<text>`, else its hash's `#/space/<id>`,
+ * `#/page/<id>`, `#/trash` or `#/settings`.
  */
 export function decodeRoute(path: string, hash: string): Route {
   if (/^\/join\/?$/.test(path)) return { kind: "join", text: hash.slice(1) };
@@ -29,12 +36,13 @@ export function decodeRoute(path: string, hash: string): Route {
   if (kind === "settings") return { kind: "settings" };
   const decoded = decodeURIComponent(id ?? "");
   if (kind === "page" && page(decoded)) return { kind: "page", id: decoded };
+  if (kind === "space" && space(decoded)) return { kind: "space", id: decoded };
   return HOME;
 }
 
 function encodeRoute(route: Exclude<Route, { kind: "join" }>): string {
-  return route.kind === "page"
-    ? `#/page/${encodeURIComponent(route.id)}`
+  return route.kind === "page" || route.kind === "space"
+    ? `#/${route.kind}/${encodeURIComponent(route.id)}`
     : route.kind === "home"
       ? "#/"
       : `#/${route.kind}`;
@@ -87,6 +95,7 @@ export class Router {
     if (
       now.kind === route.kind &&
       (now.kind !== "page" || route.kind !== "page" || now.id === route.id) &&
+      (now.kind !== "space" || route.kind !== "space" || now.id === route.id) &&
       (now.kind !== "join" || route.kind !== "join" || now.text === route.text)
     )
       return;

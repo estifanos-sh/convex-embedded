@@ -333,16 +333,16 @@ object Drill {
         until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
         if (workspace.spaces.results.any { it.space.private }) return
         val client = workspace.client
-        val journal = client.mutation<Space>("spaces:create", mapOf("kind" to "private", "title" to ""))
-        client.mutation<Unit?>("pages:sealTitle", mapOf("space" to journal.space, "id" to journal.home, "sealed" to "Journal"))
+        val journal = client.mutation<String>("spaces:create", mapOf("kind" to "private", "name" to ""))
+        client.mutation<Unit?>("spaces:seal", mapOf("space" to journal, "sealed" to "Journal"))
         val entry = client.mutation<String>(
             "pages:create",
-            mapOf("space" to journal.space, "parent" to null, "after" to null, "title" to "", "sealed" to "Morning pages", "icon" to "🌱"),
+            mapOf("space" to journal, "parent" to null, "after" to null, "title" to "", "sealed" to "Morning pages", "icon" to "🌱"),
         )
         client.mutation<String>(
             "blocks:insert",
             mapOf(
-                "space" to journal.space, "page" to entry, "parent" to null, "after" to null, "type" to "paragraph",
+                "space" to journal, "page" to entry, "parent" to null, "after" to null, "type" to "paragraph",
                 "props" to emptyMap<String, Any?>(), "text" to "",
                 "sealed" to mapOf(
                     "content" to mapOf("text" to "Only my devices can read this.", "marks" to emptyList<Any?>()),
@@ -358,9 +358,6 @@ object Drill {
             }
         }
     }
-
-    @kotlinx.serialization.Serializable
-    private data class Space(val space: String, val home: String)
 
     /** Types a sentence at the end of the open page's last block of text, a keystroke at a time, each written before the next. */
     private suspend fun type(workspace: Workspace) {

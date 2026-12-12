@@ -160,41 +160,15 @@ function Account(): ReactElement {
   );
 }
 
-/** New, as the mobile apps' compose menu: a page in one of the spaces, a space, or joining one. */
+/** New: a space, or joining one by its code; a page is made inside its space. */
 function Compose(): ReactElement {
   const shell = useShell();
-  const { results } = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
-  const create = useMutation(api.pages.create);
-  const add = (space: Space): void => {
-    create({
-      space: space.space._id,
-      parent: null,
-      after: null,
-      title: "",
-      ...(space.space.kind === "private" ? { sealed: "" } : {}),
-    }).then((page) => router.go({ kind: "page", id: page }), shell.report);
-  };
-  const writable = results.filter((space) => space.member.role !== "viewer");
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="New" />}>
         <Plus />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        {writable.length === 0 ? null : (
-          <>
-            <DropdownMenuGroup>
-              {writable.map((space) => (
-                <DropdownMenuItem key={space.space._id} onClick={() => add(space)}>
-                  <span className="truncate">
-                    New page in <SpaceName space={space} />
-                  </span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-          </>
-        )}
+      <DropdownMenuContent align="end" className="w-44">
         <DropdownMenuGroup>
           <DropdownMenuItem onClick={shell.newSpace}>New space</DropdownMenuItem>
           <DropdownMenuItem onClick={shell.scanJoin}>Scan to join</DropdownMenuItem>
@@ -309,7 +283,7 @@ function LockedSpace(): ReactElement {
   );
 }
 
-/** One space: its row opens its home page and shows its pages under it. */
+/** One space: its row opens its pages, and shows them under it. */
 function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const { space, route } = props;
   const shell = useShell();
@@ -327,13 +301,13 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     [pages.results],
   );
   const tree = useMemo(() => new Tree(space.space.pages, byId, shown), [space.space.pages, byId]);
-  const home = space.space.home;
-  const inside = route.kind === "page" && (route.id === home || byId.has(route.id));
+  const here = route.kind === "space" && route.id === id;
+  const inside = here || (route.kind === "page" && byId.has(route.id));
   const [open, setOpen] = useState(inside);
   useEffect(() => {
     if (inside) setOpen(true);
   }, [inside]);
-  const count = pages.results.filter((page) => page._id !== home).length;
+  const count = pages.results.length;
   const add = (parent: Id<"pages"> | null): void => {
     create({
       space: id,
@@ -351,12 +325,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const Glyph = sealed ? ShieldCheck : Users;
   return (
     <Collapsible open={open} onOpenChange={setOpen} render={<SidebarMenuItem />}>
-      <SidebarMenuButton
-        isActive={home !== undefined && active(route, home)}
-        onClick={() => {
-          if (home !== undefined) router.go({ kind: "page", id: home });
-        }}
-      >
+      <SidebarMenuButton isActive={here} onClick={() => router.go({ kind: "space", id })}>
         <Glyph aria-label={sealed ? "Sealed" : "Shared"} />
         <span>
           <SpaceName space={space} />

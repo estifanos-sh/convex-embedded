@@ -82,7 +82,7 @@ const at = (answers: unknown[], step: number, field: string): unknown => {
  * `UNAUTHENTICATED`, in both engines alike.
  */
 export const scenario: Step[] = [
-  { name: "spaces:create", kind: "mutation", args: () => ({ kind: "shared", title: "Notes" }) },
+  { name: "spaces:create", kind: "mutation", args: () => ({ kind: "shared", name: "Notes" }) },
   {
     name: "pages:create",
     kind: "mutation",

@@ -11,7 +11,7 @@ import { decodeFailure, said, saying, type Failure } from "./failure";
 import { decodeInvite } from "./links";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
-import { palettes, space, text, useScheme, useWide, ios, type Palette } from "./theme";
+import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
 import { listed } from "./together";
 import { Banner, Button, Empty, Loading } from "./ui";
 
@@ -106,7 +106,6 @@ function Invited({ token, onClose }: { token: string; onClose: () => void }) {
     );
   return (
     <Invitation
-      home={answer.home}
       inviter={answer.invite.name}
       member={answer.member}
       onClose={onClose}
@@ -122,14 +121,12 @@ function Invitation(props: {
   token: string;
   space: Id<"spaces">;
   title: string | null;
-  home: Id<"pages"> | null;
   inviter: string;
   role: "editor" | "viewer";
   member: boolean;
   onClose: () => void;
 }) {
   const styles = sheets[useScheme()];
-  const wide = useWide();
   const members = usePaginatedQuery(
     api.invites.members,
     { token: props.token },
@@ -137,10 +134,7 @@ function Invitation(props: {
   );
   const join = useMutation(api.spaces.join);
   const [joining, setJoining] = useState<JoinState>({ kind: "idle" });
-  const enter = (space: Id<"spaces">) => {
-    navigator.reset([]);
-    if (props.home !== null) navigator.open(space, props.home, wide);
-  };
+  const enter = (space: Id<"spaces">) => navigator.reset([{ kind: "space", space }]);
   const run = () => {
     setJoining({ kind: "asked" });
     join({ token: props.token }).then(enter, (error: unknown) =>

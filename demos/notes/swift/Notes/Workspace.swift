@@ -162,25 +162,21 @@ final class Workspace {
     }
   }
 
-  /// A new space, the caller its owner, its home page named `title`. A private space's name is
-  /// sealed by a second call, since a call seals only to an audience that stands when it is made.
-  func create(_ kind: SpaceKind, title: String) async -> Bool {
+  /// A new space named `title`, the caller its owner, holding no page: its id, nil when refused.
+  /// A private space's name is sealed by a second call, since a call seals only to an audience
+  /// that stands when it is made.
+  func create(_ kind: SpaceKind, title: String) async -> String? {
     do {
-      let made: Made = try await client.mutation(
-        "spaces:create", with: ["kind": kind.rawValue, "title": kind == .shared ? title : ""])
+      let space: String = try await client.mutation(
+        "spaces:create", with: ["kind": kind.rawValue, "name": kind == .shared ? title : ""])
       if kind == .private {
-        try await client.mutation("pages:sealTitle", with: ["space": made.space, "id": made.home, "sealed": title])
+        try await client.mutation("spaces:seal", with: ["space": space, "sealed": title])
       }
-      return true
+      return space
     } catch {
       failure = Failure(error)
-      return false
+      return nil
     }
-  }
-
-  private struct Made: Decodable {
-    let space: String
-    let home: String
   }
 
   /// A new page in `space` under `parent`, opened.
@@ -329,6 +325,8 @@ final class SpaceModel: Identifiable {
   private(set) var entry: SpaceEntry
   let row: Live<SpaceRead>
   let pages: Pages<PageRow>
+  /// A private space's sealed name, which `spaces:list` leaves out; nil for a shared space.
+  let sealedName: Live<NameRow?>?
   var collapsed: Set<String> = [] {
     didSet { if collapsed != oldValue { build() } }
   }
@@ -341,6 +339,7 @@ final class SpaceModel: Identifiable {
     self.workspace = workspace
     row = Live(workspace.client, "spaces:get", ["id": entry.id])
     pages = Pages(workspace.client, "pages:list", ["space": entry.id], numItems: 64)
+    sealedName = entry.space.kind == .private ? Live(workspace.client, "spaces:name", ["id": entry.id]) : nil
     row.changed = { [weak self] in self?.build() }
     pages.changed = { [weak self] in
       self?.pages.loadAll()
@@ -356,29 +355,28 @@ final class SpaceModel: Identifiable {
   /// This account's membership of the space.
   var membership: MemberRow { row.value?.member ?? entry.member }
   var role: Role { membership.role }
-  var home: String? { entry.space.home }
-  /// A shared space's name comes with `spaces:list`; a private one's sealed home title, which that
-  /// list leaves out, comes with this space's `pages:list`, waiting for this space alone.
-  var name: String { homeRow.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled space" }
-  private var homeRow: PageRow? { entry.home ?? home.flatMap { id in pages.results.first { $0.id == id } } }
+  /// A shared space's name comes with `spaces:list`; a private one's sealed name, which that list
+  /// leaves out, with `spaces:name`, waiting for this space alone.
+  var name: String {
+    let shown = (entry.name ?? sealedName?.value.flatMap { $0 })?.shown ?? ""
+    return shown.isEmpty ? "Untitled space" : shown
+  }
   var editable: Bool { role.rank >= Role.editor.rank }
 
-  /// Why this account can't move `page` to Trash, nil when it can: a space's home page goes only
-  /// with its space (`pages:trash` refuses it `HOME`), and a viewer changes nothing.
+  /// Why this account can't move `page` to Trash, nil when it can: a viewer changes nothing.
   func trashRefusal(_ page: String) -> String? {
-    if page == home { return "This is \(name)'s home page. It stays as long as the space does." }
     if !editable { return "You can read \(name) but not change it. Ask its owner to make you an editor." }
     return nil
   }
 
   /// Whether the page is this space's, as far as the loaded rows and the tree tell.
   func holds(_ page: String) -> Bool {
-    page == home || byId[page] != nil || tree.rows.contains { $0.page == page }
+    byId[page] != nil || tree.rows.contains { $0.page == page }
   }
 
   @ObservationIgnored private var byId: [String: PageRow] = [:]
 
-  func row(_ page: String) -> PageRow? { page == home ? homeRow : byId[page] }
+  func row(_ page: String) -> PageRow? { byId[page] }
 
   /// The pages above `page`, the top first.
   func ancestors(_ page: String) -> [String] { tree.ancestors(page) }
@@ -392,11 +390,13 @@ final class SpaceModel: Identifiable {
   func reopen() {
     row.reopen()
     pages.reopen()
+    sealedName?.reopen()
   }
 
   func close() {
     row.close()
     pages.close()
+    sealedName?.close()
   }
 }
 

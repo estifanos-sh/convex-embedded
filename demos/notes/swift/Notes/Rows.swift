@@ -104,15 +104,23 @@ enum SpaceKind: String, Decodable {
 struct SpaceRow: Decodable, Equatable {
   let _id: String
   let kind: SpaceKind
-  let home: String?
   let pages: [TreeNode]
+}
+
+/// A space's name row: a shared space's `name`, a private one's `sealed`, opened.
+struct NameRow: Decodable, Equatable {
+  let name: String
+  let sealed: String?
+
+  var shown: String { sealed ?? name }
 }
 
 /// One of the caller's spaces as `spaces:list` answers it.
 struct SpaceEntry: Decodable, Equatable, Identifiable {
   let member: MemberRow
   let space: SpaceRow
-  let home: PageRow?
+  /// A shared space's name; null for a private one's, which is sealed and read alone.
+  let name: NameRow?
 
   var id: String { space._id }
 }
@@ -218,11 +226,10 @@ struct InviteRow: Decodable, Equatable, Identifiable {
 }
 
 /// The invite a token names, as `invites:get` answers it: a private space's title is sealed, so
-/// null, as is the home of a space with none.
+/// null.
 struct InviteRead: Decodable, Equatable {
   let invite: InviteRow
   let title: String?
-  let home: String?
   let member: Bool
 }
 

@@ -167,7 +167,7 @@ function Invited(props: { token: string }): ReactElement {
     <Invitation
       token={props.token}
       title={answer.title}
-      home={answer.home}
+      space={answer.invite.space}
       inviter={answer.invite.name}
       role={answer.invite.role}
       member={answer.member}
@@ -178,7 +178,7 @@ function Invited(props: { token: string }): ReactElement {
 function Invitation(props: {
   token: string;
   title: string | null;
-  home: Id<"pages"> | null;
+  space: Id<"spaces">;
   inviter: string;
   role: "editor" | "viewer";
   member: boolean;
@@ -190,8 +190,7 @@ function Invitation(props: {
   );
   const join = useMutation(api.spaces.join);
   const [joining, setJoining] = useState<JoinState>({ kind: "idle" });
-  const open = (): void =>
-    router.go(props.home === null ? { kind: "home" } : { kind: "page", id: props.home });
+  const open = (): void => router.go({ kind: "space", id: props.space });
   const run = (): void => {
     setJoining({ kind: "asked" });
     join({ token: props.token }).then(open, (error: unknown) =>

@@ -143,7 +143,6 @@ enum Failure: Equatable, Error {
     case "NOT_FOUND": "It's no longer here."
     case "ALREADY_MEMBER": "They're already a member."
     case "LAST_OWNER": "A space keeps at least one owner."
-    case "HOME": "A space's home page can't be trashed."
     case "INVALID_TAG": "A tag is 1 to 32 characters."
     case "INVALID_NAME": "Type a name."
     case "INVALID_CODE": "That link couldn't be made. Try again."

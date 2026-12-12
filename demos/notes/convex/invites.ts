@@ -58,8 +58,7 @@ export const remove = replicated.mutation({
 /**
  * The invite `token` names, for whoever opened its link (`keys.unlock` of its text answers the
  * token): the row itself, which `spaces.join` reads on the joiner's device, the space's name (a
- * private space's is sealed, so `null`), its home page, and whether the caller is a member
- * already. A link another person joined by, one turned off, or one whose row the inviter's device
+ * private space's is sealed, so `null`), and whether the caller is a member already. A link another person joined by, one turned off, or one whose row the inviter's device
  * has not yet written answers `null`.
  */
 export const get = replicated.query({
@@ -68,7 +67,6 @@ export const get = replicated.query({
     v.object({
       invite: inviteRow,
       title: v.union(v.string(), v.null()),
-      home: v.union(v.id("pages"), v.null()),
       member: v.boolean(),
     }),
     v.null(),
@@ -82,11 +80,13 @@ export const get = replicated.query({
     if (invite === null || (invite.joined !== undefined && invite.joined !== user)) return null;
     const space = await ctx.db.get(invite.space);
     if (space === null) return null;
-    const home = space.home === undefined ? null : await ctx.db.get(space.home);
+    const name = await ctx.db
+      .query("names")
+      .withIndex("by_space", (q) => q.eq("space", invite.space))
+      .unique();
     return {
       invite,
-      title: space.kind === "private" || home === null ? null : home.title,
-      home: space.home ?? null,
+      title: space.kind === "private" || name === null ? null : name.name,
       member: (await membership(ctx, invite.space)) !== null,
     };
   },

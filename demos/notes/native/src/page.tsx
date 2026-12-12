@@ -242,19 +242,15 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
                   .mutation(api.pages.lock, { id: page._id, locked: meta?.locked !== true })
                   .catch(fail),
             },
-            ...(space.space.home === page._id
-              ? []
-              : [
-                  {
-                    label: "Move to trash",
-                    glyph: "trash" as const,
-                    destructive: true,
-                    run: () => {
-                      navigator.closed(page._id);
-                      client.mutation(api.pages.trash, { id: page._id }).catch(fail);
-                    },
-                  },
-                ]),
+            {
+              label: "Move to trash",
+              glyph: "trash" as const,
+              destructive: true,
+              run: () => {
+                navigator.closed(page._id);
+                client.mutation(api.pages.trash, { id: page._id }).catch(fail);
+              },
+            },
           ]
         : []),
     ]);

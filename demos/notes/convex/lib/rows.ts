@@ -7,6 +7,7 @@ import {
   sealedBlock,
   sealedComment,
   sealedFile,
+  sealedName,
   sealedTitle,
 } from "../schema";
 
@@ -19,7 +20,6 @@ export const spaceRow = v.object({
   _id: v.id("spaces"),
   _creationTime: v.number(),
   kind: v.union(v.literal("shared"), v.literal("private")),
-  home: v.optional(v.id("pages")),
   pages: v.array(
     v.object({
       _id: v.optional(v.string()),
@@ -27,6 +27,14 @@ export const spaceRow = v.object({
       page: v.id("pages"),
     }),
   ),
+});
+
+export const nameRow = v.object({
+  _id: v.id("names"),
+  _creationTime: v.number(),
+  space: v.id("spaces"),
+  name: v.string(),
+  sealed: v.optional(sealedName),
 });
 
 export const personRow = v.object({

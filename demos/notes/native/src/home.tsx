@@ -12,7 +12,7 @@ import { account, menus, navigator } from "./client";
 import { Icon } from "./icon";
 import { Person } from "./mark";
 import { why } from "./refusal";
-import { createPage, createSpace, named, openMenu } from "./commands";
+import { createSpace, named, openMenu } from "./commands";
 import { SpaceBoundary, useSpaceName } from "./space-name";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
@@ -30,7 +30,7 @@ import {
 import { Button, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
 
-import { spaceName, type Space } from "../../lib/workspace";
+import type { Space } from "../../lib/workspace";
 
 /** Spaces a page of the list asks for; the deployment serves 64. */
 const PAGE = 32;
@@ -91,7 +91,7 @@ export function HomeList() {
         </Group>
       )}
       <Favorites />
-      <Recent homes={new Set(spaces.results.map((each) => each.space.home))} />
+      <Recent />
     </View>
   );
 }
@@ -120,10 +120,10 @@ function PageRow({
   );
 }
 
-/** The pages this device opened last, leaving out a space's own home, which its row opens. */
-function Recent({ homes }: { homes: ReadonlySet<Id<"pages"> | undefined> }) {
+/** The pages this device opened last. */
+function Recent() {
   const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
-  const shown = (visits?.page ?? []).filter(({ page }) => !homes.has(page._id));
+  const shown = visits?.page ?? [];
   if (shown.length === 0) return null;
   return (
     <>
@@ -172,7 +172,7 @@ function SpaceRow({ space }: { space: Space }) {
 }
 
 /**
- * How many pages `space` holds outside Trash, its home page aside, once every page has arrived;
+ * How many pages `space` holds outside Trash, once every page has arrived;
  * `undefined` until then, as Swift's and Android's Home count.
  */
 function usePageCount(space: Space): number | undefined {
@@ -186,7 +186,7 @@ function usePageCount(space: Space): number | undefined {
     if (status === "CanLoadMore") loadMore(64);
   }, [status, loadMore]);
   if (status !== "Exhausted") return undefined;
-  return pages.results.filter((page) => page._id !== space.space.home).length;
+  return pages.results.length;
 }
 
 /** A private space this device cannot open yet: its name is sealed with its pages. */
@@ -286,21 +286,16 @@ function Refused({
 }
 
 /**
- * A new page in one of the spaces this account edits, or a new space; none until the account
+ * A new space, or joining one by its code: a page is made inside its space. None until the account
  * holds a space, when Home's first-space card is the one way on.
  */
-export function useCompose(wide: boolean): (() => void) | null {
+export function useCompose(): (() => void) | null {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
-  const editable = spaces.results.filter((each) => each.member.role !== "viewer");
   if (spaces.results.length === 0) return null;
   return () =>
-    menus.show("New page in", [
-      ...editable.map((each) => ({
-        label: spaceName(each) ?? "Your sealed space",
-        run: () => void createPage(each, null, wide),
-      })),
-      { label: "A new space", run: createSpace },
-      { label: "Scan to join", run: () => navigator.push({ kind: "scan" }) },
+    menus.show(undefined, [
+      { label: "New space", glyph: "space", run: createSpace },
+      { label: "Scan to join", glyph: "scanCode", run: () => navigator.push({ kind: "scan" }) },
     ]);
 }
 
@@ -312,7 +307,7 @@ export function GlassBar() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
-  const compose = useCompose(false);
+  const compose = useCompose();
   return (
     <View pointerEvents="box-none" style={[styles.glassBar, { bottom: insets.bottom + 4 }]}>
       <GlassView isInteractive style={[styles.glass, styles.pill]}>
@@ -328,12 +323,12 @@ export function GlassBar() {
       {compose === null ? null : (
         <GlassView isInteractive style={[styles.glass, styles.round]}>
           <Pressable
-            accessibilityLabel="New page"
+            accessibilityLabel="New"
             accessibilityRole="button"
             onPress={compose}
             style={styles.fill}
           >
-            <Icon color={colors.content.primary} name="compose" size={icon.lg} />
+            <Icon color={colors.content.primary} name="new" size={icon.lg} />
           </Pressable>
         </GlassView>
       )}
@@ -443,23 +438,23 @@ export function MoreButton() {
   );
 }
 
-/** Android's floating action button: a new page, above the navigation bar. */
+/** Android's floating action button: a new space or joining one, above the navigation bar. */
 export function ComposeFab() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
-  const compose = useCompose(false);
+  const compose = useCompose();
   if (compose === null) return null;
   return (
     <View style={[styles.fab, { bottom: insets.bottom + space.lg }]}>
       <Pressable
-        accessibilityLabel="New page"
+        accessibilityLabel="New"
         accessibilityRole="button"
         android_ripple={{ color: colors.background.hover }}
         onPress={compose}
         style={styles.fabButton}
       >
-        <Icon color={colors.content.onAccent} name="compose" size={icon.xl} />
+        <Icon color={colors.content.onAccent} name="new" size={icon.xl} />
       </Pressable>
     </View>
   );

@@ -29,13 +29,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -43,8 +41,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,7 +67,8 @@ import kotlinx.coroutines.launch
 fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
     val scope = rememberCoroutineScope()
     var creating by remember { mutableStateOf(false) }
-    var choosing by remember { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val app = workspace.app
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -79,11 +76,31 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
         topBar = {
             Bar(
                 navigation = { IconButton(onClick = menu) { Glyph(R.drawable.ic_menu, description = "Menu") } },
-                actions = { IconButton(onClick = { workspace.go(Route.Search) }) { Glyph(Icon.search, description = "Search") } },
+                actions = {
+                    IconButton(onClick = { workspace.go(Route.Search) }) { Glyph(Icon.search, description = "Search") }
+                    Box {
+                        IconButton(onClick = { adding = true }) { Glyph(Icon.new, description = "New") }
+                        DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
+                            DropdownMenuItem(
+                                text = { Text("New space") },
+                                leadingIcon = { Glyph(Icon.space, size = 20.dp) },
+                                onClick = {
+                                    adding = false
+                                    creating = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Scan to join") },
+                                leadingIcon = { Glyph(Icon.scanCode, size = 20.dp) },
+                                onClick = {
+                                    adding = false
+                                    scan(context, { text -> scanned(workspace, text) }) { workspace.notice = it }
+                                },
+                            )
+                        }
+                    }
+                },
             )
-        },
-        floatingActionButton = {
-            if (workspace.spaces.results.isNotEmpty()) Pen(Modifier.navigationBarsPadding(), "New page") { choosing = true }
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 120.dp)) {
@@ -129,17 +146,11 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
             }
         }
     }
-    if (choosing) {
-        NewPageSheet(workspace, close = { choosing = false }) {
-            choosing = false
-            creating = true
-        }
-    }
     if (creating) {
         NewSpace(workspace, close = { creating = false }) { private, title ->
             scope.launch {
-                workspace.createSpace(private, title)
                 creating = false
+                workspace.createSpace(private, title)?.let { workspace.go(Route.Space(it)) }
             }
         }
     }
@@ -194,7 +205,7 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry) {
     val space = workspace.space(entry.space.id)
     val name = workspace.name(entry)
     val arrived = space.pages.status == Pages.Status.Exhausted
-    val count = if (arrived) space.pages.results.count { it.trashedAt == null && it.id != entry.space.home } else null
+    val count = if (arrived) space.pages.results.count { it.trashedAt == null } else null
     val sealedAway = entry.space.private && workspace.locked
     ListItem(
         content = { Text(name.ifEmpty { if (entry.space.private) "Sealed space" else "Untitled space" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -273,41 +284,6 @@ fun Pen(modifier: Modifier, description: String, run: () -> Unit) {
     ) { Glyph(R.drawable.ic_edit, description = description) }
 }
 
-/** Where a new page goes: a modal bottom sheet of the spaces this person can write in, and a new space. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NewPageSheet(workspace: Workspace, close: () -> Unit, space: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
-        Text("New page in", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
-        for (entry in workspace.spaces.results.filter { it.member.role != "viewer" && !(it.space.private && workspace.locked) }) {
-            ListItem(
-                content = { Text(workspace.name(entry).ifEmpty { if (entry.space.private) "Sealed space" else "Untitled space" }) },
-                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                modifier = Modifier.clickable {
-                    close()
-                    scope.launch { workspace.createPage(entry.space.id, null, replace = false) }
-                }.padding(horizontal = 8.dp),
-            )
-        }
-        ListItem(
-            content = { Text("A new space") },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            modifier = Modifier.clickable(onClick = space).padding(horizontal = 8.dp),
-        )
-        ListItem(
-            content = { Text("Scan to join") },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            modifier = Modifier.clickable {
-                close()
-                scan(context, { text -> scanned(workspace, text) }) { workspace.notice = it }
-            }.padding(horizontal = 8.dp),
-        )
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
 /**
  * A scanned invite link, `<origin>/join#<text>`, opened as the system opens one (`docs/spec/sync/keys.yaml`, Invited).
  */
@@ -323,12 +299,11 @@ private fun scanned(workspace: Workspace, text: String) {
 
 /**
  * One space: its pages as their tree, a level 16 deeper each, a subtree folding at its chevron.
- * Share opens the members; the menu opens the space's own page, where its name is written.
+ * Share opens the members; the pen writes a new Untitled page.
  */
 @Composable
 fun SpaceScreen(workspace: Workspace, id: String) {
     val scope = rememberCoroutineScope()
-    var menu by remember { mutableStateOf(false) }
     val entry = workspace.entry(id)
     val space = workspace.space(id)
     val editor = entry?.member?.role != "viewer"
@@ -338,17 +313,6 @@ fun SpaceScreen(workspace: Workspace, id: String) {
         topBar = {
             Bar(navigation = { Back(workspace) }) {
                 IconButton(onClick = { workspace.sharing = id }) { Glyph(Icon.shared, description = "Members") }
-                Box {
-                    IconButton(onClick = { menu = true }) { Glyph(Icon.more, description = "More") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        entry?.space?.home?.let { home ->
-                            DropdownMenuItem(text = { Text("Open the space’s own page") }, onClick = {
-                                menu = false
-                                workspace.go(Route.Page(home, id))
-                            })
-                        }
-                    }
-                }
             }
         },
         floatingActionButton = {
@@ -363,7 +327,7 @@ fun SpaceScreen(workspace: Workspace, id: String) {
                 )
             }
             val tree = entry?.let { space.tree(it) }
-            val rows = tree?.rows?.filter { it.page != entry.space.home && it.row != null }.orEmpty()
+            val rows = tree?.rows?.filter { it.row != null }.orEmpty()
             when {
                 entry == null || space.pages.status == Pages.Status.LoadingFirstPage -> item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
                 space.pages.failure != null && rows.isEmpty() -> item(key = "failed") {

@@ -128,14 +128,14 @@ class Device {
     return this.until(name, args, (answer) => ({ answer })).then(({ answer }) => answer);
   }
 
-  /** The shared and private spaces `answer` lists, each named by its home page's title. */
+  /** The shared and private spaces `answer` lists, each named by its `names` row. */
   static listed(answer: unknown): Array<{ id: string; name: string; kind: string }> {
     const page = record(answer)?.page;
     return (Array.isArray(page) ? page : []).flatMap((row: unknown) => {
       const space = record(record(row)?.space);
       const id = text(space?._id);
       const kind = text(space?.kind);
-      const name = text(record(record(row)?.home)?.title) ?? "";
+      const name = text(record(record(row)?.name)?.name) ?? "";
       return id === undefined || kind === undefined ? [] : [{ id, name, kind }];
     });
   }
@@ -198,7 +198,7 @@ class Device {
       case "made": {
         const [kind = "shared", name = ""] = parts;
         if (!(await this.spaces()).some((space) => space.name === name))
-          await this.mutation("spaces:create", { kind, title: name });
+          await this.mutation("spaces:create", { kind, name });
         break;
       }
       case "page": {

@@ -103,11 +103,10 @@ class Workspace(val app: AppModel, val user: String, val name: String) {
     fun space(id: String): SpaceModel = models.getOrPut(id) { SpaceModel(this, id) }
 
     /**
-     * A space's name: a shared space's comes with `spaces:list`; a private one's sealed home title,
-     * which that list leaves out, with the space's own `pages:list`, waiting for that space alone.
+     * A space's name: a shared space's comes with `spaces:list`; a private one's sealed name, which
+     * that list leaves out, with `spaces:name`, waiting for that space alone.
      */
-    fun name(entry: SpaceEntry): String =
-        entry.home?.name ?: entry.space.home?.let { home -> space(entry.space.id).pages.results.firstOrNull { it.id == home }?.name }.orEmpty()
+    fun name(entry: SpaceEntry): String = entry.name?.shown ?: space(entry.space.id).sealedName().orEmpty()
 
     fun page(id: String, space: String): PageModel =
         opened.getOrPut(id) { PageModel(this, id, space, entry(space)?.space?.private ?: false) }
@@ -149,22 +148,21 @@ class Workspace(val app: AppModel, val user: String, val name: String) {
     }
 
     /**
-     * A new space named [title], the caller its owner. A private space's name is sealed, so it is
-     * created unnamed and named by the call after, once its keyring stands.
+     * A new space named [title], the caller its owner, holding no page: its id, null when refused.
+     * A private space's name is sealed, so it is created unnamed and named by the call after, once
+     * its keyring stands.
      */
-    suspend fun createSpace(private: Boolean, title: String) {
-        if (creating) return
+    suspend fun createSpace(private: Boolean, title: String): String? {
+        if (creating) return null
         creating = true
         try {
-            val made = call<Created>("spaces:create", mapOf("kind" to if (private) "private" else "shared", "title" to if (private) "" else title)) ?: return
-            if (private) run("pages:sealTitle", mapOf("space" to made.space, "id" to made.home, "sealed" to title))
+            val space = call<String>("spaces:create", mapOf("kind" to if (private) "private" else "shared", "name" to if (private) "" else title)) ?: return null
+            if (private) run("spaces:seal", mapOf("space" to space, "sealed" to title))
+            return space
         } finally {
             creating = false
         }
     }
-
-    @kotlinx.serialization.Serializable
-    private data class Created(val space: String, val home: String)
 
     suspend fun pin(page: String) {
         call<Boolean>("local/pins:toggle", mapOf("page" to page))
@@ -274,7 +272,6 @@ fun explain(error: Throwable): Failure =
         "NOT_FOUND" -> Failure.Said("This was deleted on another device.")
         "ALREADY_MEMBER" -> Failure.Said("They’re already a member of this space.")
         "LAST_OWNER" -> Failure.Said("A space needs an owner. Make someone else an owner first.")
-        "HOME" -> Failure.Said("A space’s own page stays with the space, so it can’t go to Trash.")
         "INVALID_TAG" -> Failure.Said("A tag is 1 to 32 characters. Shorten it and try again.")
         "INVALID_NAME" -> Failure.Said("Type a name.")
         "INVALID_CODE" -> Failure.Said("That link couldn’t be made. Try again.")
@@ -300,8 +297,9 @@ fun <Item> Pages<Item>.whole(then: (() -> Unit)? = null): Pages<Item> {
 }
 
 /** One space as the sidebar holds it: every page of it, and which subtrees are folded. */
-class SpaceModel(workspace: Workspace, val id: String) {
+class SpaceModel(private val workspace: Workspace, val id: String) {
     val pages = workspace.client.pages<PageRow>(workspace.scope, "pages:list", mapOf("space" to id), 64.0) { it.id }.whole()
+    private var named: Live<NameRow?>? = null
     val collapsed = mutableStateSetOf<String>()
 
     fun tree(entry: SpaceEntry): PageTree = PageTree(entry.space.pages, pages.results.associateBy { it.id }, collapsed)
@@ -310,9 +308,21 @@ class SpaceModel(workspace: Workspace, val id: String) {
         if (!collapsed.remove(page)) collapsed.add(page)
     }
 
-    fun reopen() = pages.reopen()
+    /** A private space's sealed name, held from its first read on; null while it loads. */
+    fun sealedName(): String? {
+        val live = named ?: workspace.client.live<NameRow?>(workspace.scope, "spaces:name", mapOf("id" to id)).also { named = it }
+        return live.value?.shown
+    }
 
-    fun close() = pages.close()
+    fun reopen() {
+        pages.reopen()
+        named?.reopen()
+    }
+
+    fun close() {
+        pages.close()
+        named?.close()
+    }
 }
 
 /**

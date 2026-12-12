@@ -294,7 +294,6 @@ export const trash = replicated.mutation({
     if (page.trashedAt !== undefined) return null;
     const space = await ctx.db.get(page.space);
     if (space === null) throw new ConvexError({ code: "NOT_FOUND", id: page.space });
-    if (space.home === id) throw new ConvexError({ code: "HOME", id });
     const trashedAt = readTime();
     for (const under of beneath(space.pages, id)) {
       const row = await ctx.db.get(under);

@@ -25,9 +25,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
-import { title } from "../../lib/workspace";
 import { Group } from "./group";
 import { Verify } from "./keys";
+import { SpaceName } from "./space-name";
 import { Person } from "./mark";
 import { QrCode } from "./qr-code";
 import { Banner, decodeFailure, Loading, Region, when, type Failure } from "./ui";
@@ -144,11 +144,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
     <>
       <DialogHeader>
         <DialogTitle>
-          {space.space.home === undefined ? (
-            "Share this space"
-          ) : (
-            <HomeTitle id={space.space.home} />
-          )}
+          <SpaceName space={space} />
         </DialogTitle>
         <DialogDescription>
           {sealed
@@ -356,10 +352,4 @@ function RoleMenu<R extends Role>(props: {
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-/** A space's name: its home page's title. */
-function HomeTitle(props: { id: Id<"pages"> }): ReactElement {
-  const answer = useQuery(api.pages.get, { id: props.id });
-  return <>{answer === undefined || answer === null ? "" : title(answer.page) || "This space"}</>;
 }

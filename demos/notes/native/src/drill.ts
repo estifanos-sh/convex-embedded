@@ -18,13 +18,13 @@ import { wideWidth } from "./theme";
 
 import { solid } from "../../lib/kinds";
 import { Signal } from "../../lib/signal";
-import { spaceName, title, type Space } from "../../lib/workspace";
+import { named, spaceName, title, type Space } from "../../lib/workspace";
 
 /**
  * What a `convex-embedded-demo://drill/<steps>` link asks the app to do by itself, through the
  * owners a person's keys drive, so a simulator or emulator run with no hand on it shows the
  * editor's writes, as the Swift and Android apps' drills do (`demos/notes/swift/Notes/Drill.swift`):
- * `name:<name>` signs in; `space:<kind>` makes a `shared` or `private` space, its home page blank;
+ * `name:<name>` signs in; `space:<kind>` makes a `shared` or `private` space, unnamed and empty;
  * `join:<text>` opens an invite link's text, as its link would; `request` logs the text a locked
  * device asks one of its account's devices to scan, and `unlock:<text>` gives a text to
  * `keys.unlock`, as a scan does; `invite:<space>` logs `drill invite <text>`, the text of an
@@ -189,23 +189,18 @@ export class Drill {
       const names = await Promise.all(
         held.page.map(async (each) => {
           const listed = spaceName(each);
-          if (listed !== undefined || each.space.home === undefined) return listed;
-          const home = await this.client.query(api.pages.get, { id: each.space.home });
-          return home === null ? undefined : (home.page.sealed ?? home.page.title);
+          if (listed !== undefined) return listed;
+          const row = await this.client.query(api.spaces.name, { id: each.space._id });
+          return row === null ? undefined : named(row);
         }),
       );
       if (names.includes(title)) return;
       const sealed = kind === "private";
-      const made = await this.client.mutation(api.spaces.create, {
+      const space = await this.client.mutation(api.spaces.create, {
         kind: sealed ? "private" : "shared",
-        title: sealed ? "" : title,
+        name: sealed ? "" : title,
       });
-      if (sealed)
-        await this.client.mutation(api.pages.sealTitle, {
-          space: made.space,
-          id: made.home,
-          sealed: title,
-        });
+      if (sealed) await this.client.mutation(api.spaces.seal, { space, sealed: title });
       return;
     }
     if (verb === "page") {
@@ -291,17 +286,13 @@ export class Drill {
     }
     if (verb === "space") {
       const kind = id === "private" ? "private" : "shared";
-      await this.client.mutation(api.spaces.create, { kind, title: "" });
+      await this.client.mutation(api.spaces.create, { kind, name: "" });
       return;
     }
-    const holds = (held: Space) =>
-      held.space.home === id || held.space.pages.some((node) => node.page === id);
+    const holds = (held: Space) => held.space.pages.some((node) => node.page === id);
     await until(this.spaces, (spaces) => spaces.some(holds));
     const space = this.spaces.get().find(holds);
-    const page =
-      space?.space.home === id
-        ? space.space.home
-        : space?.space.pages.find((node) => node.page === id)?.page;
+    const page = space?.space.pages.find((node) => node.page === id)?.page;
     if (space === undefined || page === undefined) return;
     if (verb === "enter") this.navigator.open(space.space._id, page, wide());
     const body = bodies.open(space.space._id, page, space.space.kind === "private");

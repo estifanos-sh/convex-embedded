@@ -193,7 +193,7 @@ private struct InviteCard: View {
 
   private func open() {
     app.invitation = nil
-    if let home = answer.home { workspace.show(.page(home)) } else { workspace.show(.space(answer.invite.space)) }
+    workspace.show(.space(answer.invite.space))
   }
 }
 

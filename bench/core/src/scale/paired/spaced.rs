@@ -1,17 +1,17 @@
 //! `spaced <notes pack> <socket> [dir]`: what one keystroke costs the deployment in the notes
-//! demo's own workload, where every page table names its space's audience (rooms, held text,
-//! sealed rows): real kernel cores over the demo's pack, its deployment's own functions in process
+//! demo's own workload, where every page table names its space's audience (rooms, held text, sealed
+//! rows): real kernel cores over the demo's pack, its deployment's own functions in process
 //! (`socket.mjs notes`, `packages/embedded/bench/oracle/socket.ts`, `APPLICATIONS`), and links
-//! played in process as `paired.rs` plays them. Alice signs in and creates a shared space
-//! (`spaces:create`) and invites to it by link (`_embedded/keys:invite`); Bob unlocks the link, and
-//! Alice adds him (`members:create`), which the link pins. The demo's own link row
-//! (`invites:create`, `spaces:join`) is not taken: the oracle's store holds the application's
-//! tables and the component's under one name each, and the component's `invites` row of the token
-//! reads as the link already taken. Each watches the home page as the demo's page view
-//! does and inserts a block of their own (`blocks:insert`). Both go offline, each types `depth`
-//! keystrokes into their own block as the demo's editor sends them (`blocks:type`, its whole input
-//! with the text it showed), and both return together, their pushes interleaved on one
-//! deployment. At depths 1, 19 and 1,000, each in a fresh world.
+//! played in process as `paired.rs` plays them. Alice signs in, creates a shared space
+//! (`spaces:create`) with a page (`pages:create`) and invites to it by link
+//! (`_embedded/keys:invite`); Bob unlocks the link, and Alice adds him (`members:create`), which
+//! the link pins. The demo's own link row (`invites:create`, `spaces:join`) is not taken: the
+//! oracle's store holds the application's tables and the component's under one name each, and the
+//! component's `invites` row of the token reads as the link already taken. Each watches the page as
+//! the demo's page view does and inserts a block of their own (`blocks:insert`). Both go offline,
+//! each types `depth` keystrokes into their own block as the demo's editor sends them
+//! (`blocks:type`, its whole input with the text it showed), and both return together, their pushes
+//! interleaved on one deployment. At depths 1, 19 and 1,000, each in a fresh world.
 //!
 //! Per push and per settle (the `_settle` jobs a push schedules): the component calls by name, the
 //! documents read and written by table, the conflicts Convex's OCC check would find, by pair and
@@ -173,8 +173,8 @@ fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<()
     world.settle()
 }
 
-/// Alice's shared space with Bob joined by link, each holding the home page and a block of their
-/// own: the world and each member's block.
+/// Alice's shared space with Bob joined by link, each holding its page and a block of their own:
+/// the world and each member's block.
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario: the space, its invite, its member and their blocks"
@@ -207,10 +207,21 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
         "spaces:create",
         &object(&[
             ("kind", Value::String("shared".to_owned())),
-            ("title", Value::String("Room".to_owned())),
+            ("name", Value::String("Room".to_owned())),
         ]),
     )?;
     let space = id(&mut world.socket, "spaces", 0)?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "pages:create",
+        &object(&[
+            ("space", space.clone()),
+            ("parent", Value::Null),
+            ("after", Value::Null),
+            ("title", Value::String(String::new())),
+        ]),
+    )?;
     let page = id(&mut world.socket, "pages", 0)?;
     let invited = world.call(
         0,
@@ -600,10 +611,10 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         "spaces:create",
         &object(&[
             ("kind", Value::String("private".to_owned())),
-            ("title", Value::String(String::new())),
+            ("name", Value::String(String::new())),
         ]),
     )?;
-    if created.get("space").is_none() {
+    if created.as_str().is_none() {
         return Err("spaces:create answered no space".to_owned());
     }
     let space = id(&mut world.socket, "spaces", 0)?;

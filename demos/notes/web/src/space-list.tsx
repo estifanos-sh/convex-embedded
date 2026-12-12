@@ -1,4 +1,4 @@
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { Plus, ShieldCheck, Users } from "lucide-react";
 import { useEffect, type ReactElement } from "react";
 
@@ -9,9 +9,10 @@ import { title, type Page } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
-import { router } from "./lib/client";
+import { client, router } from "./lib/client";
 import { Line } from "./line";
 import { useShell } from "./shell";
+import { SpaceName } from "./space-name";
 import { Loading, Region } from "./ui";
 
 /** How many of a space's pages one page of `pages:list` loads. */
@@ -33,17 +34,15 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
   useEffect(() => {
     if (status === "CanLoadMore") loadMore(PAGE);
   }, [status, loadMore]);
-  const create = useMutation(api.pages.create);
   if (answer === undefined)
     return (
       <aside className="w-75 shrink-0 border-r max-[1099px]:hidden" aria-label="Pages">
         <Loading />
       </aside>
     );
-  const home = answer.space.home;
   const sealed = answer.space.kind === "private";
   const editable = answer.member.role !== "viewer";
-  const rows = pages.results.filter((page) => page._id !== home);
+  const rows = pages.results;
   const detail = [
     sealed ? "Sealed" : "Shared",
     ...(editable ? [] : ["View only"]),
@@ -52,13 +51,7 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
       : []),
   ].join(" · ");
   const add = (): void => {
-    create({
-      space: props.space,
-      parent: null,
-      after: null,
-      title: "",
-      ...(sealed ? { sealed: "" } : {}),
-    }).then((page) => router.go({ kind: "page", id: page }), shell.report);
+    write(props.space, sealed).catch(shell.report);
   };
   const now = Date.now();
   const Glyph = sealed ? ShieldCheck : Users;
@@ -70,15 +63,13 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
       <header className="flex h-12 shrink-0 items-center gap-1 px-2">
         <Button
           variant="ghost"
-          className="h-10 min-w-0 flex-1 justify-start gap-2 px-2 aria-[current=page]:bg-muted"
-          disabled={home === undefined}
-          aria-current={home === props.open ? "page" : undefined}
-          onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
+          className="h-10 min-w-0 flex-1 justify-start gap-2 px-2"
+          onClick={() => router.go({ kind: "space", id: props.space })}
         >
           <Glyph className="text-muted-foreground" />
           <span className="grid min-w-0 text-left">
             <span className="truncate text-[13px] font-semibold">
-              {home === undefined ? null : <HomeTitle id={home} />}
+              <SpaceName space={answer} />
             </span>
             <span className="truncate text-xs font-normal text-muted-foreground">{detail}</span>
           </span>
@@ -116,14 +107,23 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
   );
 }
 
-function HomeTitle(props: { id: Id<"pages"> }): ReactElement | null {
-  const answer = useQuery(api.pages.get, { id: props.id });
-  if (answer === undefined) return null;
-  return <>{answer === null ? "Untitled space" : title(answer.page) || "Untitled space"}</>;
+/**
+ * Write: a new Untitled page at the top of `space`, opened. A sealed space's title is sealed, so
+ * it starts as an empty sealed one.
+ */
+export async function write(space: Id<"spaces">, sealed: boolean): Promise<void> {
+  const page = await client.mutation(api.pages.create, {
+    space,
+    parent: null,
+    after: null,
+    title: "",
+    ...(sealed ? { sealed: "" } : {}),
+  });
+  router.go({ kind: "page", id: page });
 }
 
 /** One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right. */
-function PageLine(props: { page: Page; open: boolean; now: number }): ReactElement {
+export function PageLine(props: { page: Page; open: boolean; now: number }): ReactElement {
   const { page } = props;
   const last = useQuery(api.pages.edited, { id: page._id });
   return (

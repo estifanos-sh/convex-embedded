@@ -34,6 +34,7 @@ const blockValue = v.object({ content: richValidator, props: v.record(v.string()
 // (docs/spec/fields/sealed.yaml). A sealed value holds plain values only, so a private block's
 // text is one value the head run decides, where a shared block's merges per character.
 export const sealedTitle = e.sealed(v.string(), "space");
+export const sealedName = e.sealed(v.string(), "space");
 export const sealedBlock = e.sealed(blockValue, "space");
 export const sealedFile = e.sealed(v.id("_storage"), "space");
 export const sealedComment = e.sealed(v.string(), "space");
@@ -42,13 +43,20 @@ const attached = { space: e.audience(v.id("spaces")), page: v.id("pages"), token
 
 const schema = defineEmbeddedSchema({
   // A space is a workspace of pages: shared (its members read it plain) or private (sealed to its
-  // `readers`). Its name is its home page's title, so a private space's name is sealed with its
-  // pages. `home` is written by the mutation that creates the space, once the page it names exists.
+  // `readers`). Its name is its `names` row.
   spaces: replicatedTable({
     kind: v.union(v.literal("shared"), v.literal("private")),
-    home: v.optional(v.id("pages")),
     pages: e.tree(v.object({ page: v.id("pages") })),
   }),
+  // A space's name, one row a space. Apart from `spaces`, since a sealed field names its audience
+  // by a required field of its own row (docs/spec/fields/sealed.yaml, Audience), which a space's
+  // row, inserted before its id exists, cannot hold.
+  names: replicatedTable({
+    space: e.audience(v.id("spaces")),
+    // A shared space's name; `""` in a private one, whose name is `sealed`.
+    name: v.string(),
+    sealed: v.optional(sealedName),
+  }).index("by_space", ["space"]),
   // Convex Auth's users (`auth.ts`): one a passkey account, which the deployment alone reads.
   users: defineTable({}),
   // Each user's name, the username they signed up with (`people.ts`), held on their own device so

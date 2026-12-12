@@ -29,6 +29,8 @@ struct HomeScreen: View {
         }
         .accessibilityHint(Phase.words(app.connection, linked: links(app.session)) ?? "")
       }
+      ToolbarItem(placement: .topBarTrailing) { NewMenu(workspace: workspace) }
+      ToolbarSpacer(.fixed, placement: .topBarTrailing)
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           workspace.show(.settings)
@@ -40,8 +42,6 @@ struct HomeScreen: View {
       }
       .sharedBackgroundVisibility(.hidden)
       DefaultToolbarItem(kind: .search, placement: .bottomBar)
-      ToolbarSpacer(.fixed, placement: .bottomBar)
-      ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace) }
     }
     .onAppear {
       if search == nil { search = Search(workspace: workspace) }
@@ -62,7 +62,7 @@ struct HomeScreen: View {
           Header("Favorites")
         }
       }
-      let recent = workspace.recent.results.filter { workspace.space($0.page.space)?.home != $0.page.id }
+      let recent = workspace.recent.results
       if !recent.isEmpty {
         Section {
           ForEach(recent) { visit in
@@ -218,8 +218,8 @@ private struct SpaceLine: View {
 }
 
 extension SpaceModel {
-  /// The pages the space holds outside Trash, its home page aside.
-  var count: Int { pages.results.count { $0.trashedAt == nil && $0.id != home } }
+  /// The pages the space holds outside Trash.
+  var count: Int { pages.results.count { $0.trashedAt == nil } }
 }
 
 extension PageRow {
@@ -292,34 +292,33 @@ extension SpaceModel {
   var endingIcon: Icon { role == .owner ? .trash : .signOut }
 }
 
-/// Compose: a new page in a space this account edits, or a new space.
-struct ComposeMenu: View {
+/// The space list's +: a new space, or joining one by its code. A page is made inside its space.
+struct NewMenu: View {
   let workspace: Workspace
-  var space: SpaceModel?
 
   var body: some View {
-    if let space {
-      Button("New page", systemImage: Icon.compose.symbol) {
-        Task { await workspace.create(in: space, under: nil) }
-      }
-      .disabled(!space.editable)
-    } else {
-      Menu("New", systemImage: Icon.compose.symbol) {
-        ForEach(workspace.ordered.filter(\.editable)) { space in
-          Button("Page in \(space.name)") {
-            Task { await workspace.create(in: space, under: nil) }
-          }
-        }
-        Divider()
-        Button("New space") { workspace.sheet = .newSpace }
-        Button("Scan to join", systemImage: Icon.scanCode.symbol) { workspace.sheet = .scan(.join) }
-      }
+    Menu("New", systemImage: Icon.new.symbol) {
+      Button("New space", systemImage: Icon.space.symbol) { workspace.sheet = .newSpace }
+      Button("Scan to join", systemImage: Icon.scanCode.symbol) { workspace.sheet = .scan(.join) }
     }
   }
 }
 
-/// One space: its home page, then its page tree, each row indented under its parent. A tap opens a
-/// page; dropping one page on another moves it inside.
+/// Write: a new Untitled page in the space, opened.
+struct WriteButton: View {
+  let workspace: Workspace
+  let space: SpaceModel
+
+  var body: some View {
+    Button("New page", systemImage: Icon.compose.symbol) {
+      Task { await workspace.create(in: space, under: nil) }
+    }
+    .disabled(!space.editable)
+  }
+}
+
+/// One space: its page tree, each row indented under its parent, or a word that it holds none yet.
+/// A tap opens a page; dropping one page on another moves it inside.
 struct SpaceScreen: View {
   let workspace: Workspace
   let space: SpaceModel
@@ -350,7 +349,7 @@ struct SpaceScreen: View {
         }
       }
       ToolbarSpacer(.flexible, placement: .bottomBar)
-      ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: space) }
+      ToolbarItem(placement: .bottomBar) { WriteButton(workspace: workspace, space: space) }
     }
     .endingSpace(workspace, asking: $ending)
   }
@@ -365,22 +364,16 @@ struct SpaceScreen: View {
     } else if space.pages.status != .exhausted {
       ProgressView().frame(maxWidth: .infinity).paper()
     } else {
-      if let home = space.home {
-        Button {
-          workspace.push(.page(home))
-        } label: {
-          HStack {
-            Text("Home").foregroundStyle(Theme.contentPrimary)
-            Spacer()
-            Chevron()
-          }
-          .contentShape(.rect)
+      let rows = space.tree.rows.filter { $0.row != nil }
+      if rows.isEmpty {
+        ContentUnavailableView {
+          Label("No pages yet", systemImage: Icon.page.symbol)
+        } description: {
+          Text(space.editable ? "New page starts one, and everyone in the space sees it." : "Pages appear here once a member writes one.")
         }
-        .buttonStyle(.plain)
         .paper()
-        .trashable(workspace: workspace, space: space, page: home)
       }
-      ForEach(space.tree.rows.filter { $0.row != nil }) { row in
+      ForEach(rows) { row in
         TreeLine(workspace: workspace, space: space, row: row)
       }
     }

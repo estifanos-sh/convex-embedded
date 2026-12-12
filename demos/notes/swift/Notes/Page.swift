@@ -54,7 +54,7 @@ struct PageScreen: View {
       } else {
         ToolbarItem(placement: .bottomBar) { TrashButton(workspace: workspace, page: page) }
         ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: page.space) }
+        ToolbarItem(placement: .bottomBar) { WriteButton(workspace: workspace, space: page.space) }
       }
     }
     .sheet(isPresented: $page.discussing, onDismiss: page.closeComments) {

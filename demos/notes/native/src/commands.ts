@@ -47,16 +47,12 @@ function askName(kind: "shared" | "private"): void {
     answer: (name) => {
       const shown = name.trim() || "Untitled space";
       void (async () => {
-        const made = await client.mutation(api.spaces.create, {
+        const space = await client.mutation(api.spaces.create, {
           kind,
-          title: kind === "private" ? "" : shown,
+          name: kind === "private" ? "" : shown,
         });
-        if (kind === "private")
-          await client.mutation(api.pages.sealTitle, {
-            space: made.space,
-            id: made.home,
-            sealed: shown,
-          });
+        if (kind === "private") await client.mutation(api.spaces.seal, { space, sealed: shown });
+        navigator.push({ kind: "space", space });
       })().catch((error: unknown) =>
         menus.confirm(
           "The space wasn’t created",

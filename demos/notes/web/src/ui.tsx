@@ -75,8 +75,6 @@ function sentence(code: string): string | undefined {
       return "They're already a member.";
     case "LAST_OWNER":
       return "A space keeps at least one owner.";
-    case "HOME":
-      return "A space's home page can't be trashed.";
     case "INVALID_TAG":
       return "A tag is 1 to 32 characters.";
     case "INVALID_NAME":

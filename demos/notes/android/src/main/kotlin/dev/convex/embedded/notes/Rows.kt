@@ -28,7 +28,6 @@ data class TreeNode(
 data class SpaceRow(
     @SerialName("_id") val id: String,
     val kind: String,
-    val home: String? = null,
     val pages: List<TreeNode> = emptyList(),
 ) {
     val private: Boolean
@@ -51,9 +50,16 @@ data class PageRow(
         get() = sealed ?: title
 }
 
-/** One of the caller's spaces as `spaces:list` answers it. */
+/** A space's name row: a shared space's `name`, a private one's `sealed`, opened. */
 @Serializable
-data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val home: PageRow? = null)
+data class NameRow(val name: String, val sealed: String? = null) {
+    val shown: String
+        get() = sealed ?: name
+}
+
+/** One of the caller's spaces as `spaces:list` answers it: a private space's name is left out. */
+@Serializable
+data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val name: NameRow? = null)
 
 @Serializable
 data class MetaRow(val tags: List<String> = emptyList(), val locked: Boolean? = null)
@@ -130,9 +136,9 @@ data class InviteRow(
     val name: String,
 )
 
-/** `invites:get`'s answer: the row, the space's name (null for a private space's, which is sealed), its home page, and whether the caller is in it. */
+/** `invites:get`'s answer: the row, the space's name (null for a private space's, which is sealed), and whether the caller is in it. */
 @Serializable
-data class Invited(val invite: InviteRow, val title: String? = null, val home: String? = null, val member: Boolean)
+data class Invited(val invite: InviteRow, val title: String? = null, val member: Boolean)
 
 /** One person in the space an invite names, as `invites:members` lists them. */
 @Serializable

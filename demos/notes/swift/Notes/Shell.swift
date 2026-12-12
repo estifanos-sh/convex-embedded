@@ -230,7 +230,10 @@ private struct NewSpaceSheet: View {
           Button("Create") {
             busy = true
             Task {
-              if await workspace.create(kind, title: title.trimmingCharacters(in: .whitespaces)) { dismiss() }
+              if let space = await workspace.create(kind, title: title.trimmingCharacters(in: .whitespaces)) {
+                dismiss()
+                workspace.show(.space(space))
+              }
               busy = false
             }
           }

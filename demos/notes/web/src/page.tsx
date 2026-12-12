@@ -71,7 +71,7 @@ import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { held, router, titles } from "./lib/client";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
-import { SpaceList } from "./space-list";
+import { PageLine, SpaceList, write } from "./space-list";
 import { SpaceName } from "./space-name";
 import { Badge } from "./status";
 import { Together } from "./together";
@@ -162,6 +162,77 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
   return <Opened id={props.id} page={answer.page} meta={answer.meta} />;
 }
 
+/**
+ * A space's pages, the last edited first, under its name with Share and New page; a space with
+ * none yet, as a new one, says so and offers New page.
+ */
+export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
+  const shell = useShell();
+  const answer = useQuery(api.spaces.get, { id: props.id });
+  const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: 64 });
+  const { status, loadMore } = pages;
+  useEffect(() => {
+    if (status === "CanLoadMore") loadMore(64);
+  }, [status, loadMore]);
+  if (answer === undefined)
+    return (
+      <div className={canvas}>
+        <TopBar crumbs={[]} />
+        <Loading />
+      </div>
+    );
+  const editable = answer.member.role !== "viewer";
+  const add = (): void => {
+    write(props.id, answer.space.kind === "private").catch(shell.report);
+  };
+  const now = Date.now();
+  return (
+    <div className={canvas}>
+      <TopBar crumbs={[]} title={<SpaceName space={answer} />}>
+        <>
+          <Button variant="ghost" size="sm" onClick={() => shell.share(props.id)}>
+            Share
+          </Button>
+          {editable ? (
+            <Button size="sm" onClick={add}>
+              <Plus />
+              New page
+            </Button>
+          ) : null}
+        </>
+      </TopBar>
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="mx-auto flex w-full max-w-3xl flex-col px-3 pt-2 pb-24">
+          {status === "LoadingFirstPage" ? (
+            <Loading />
+          ) : pages.results.length === 0 ? (
+            <Empty
+              title="No pages yet"
+              body={
+                editable
+                  ? "New page starts one, and everyone in the space sees it."
+                  : "Pages appear here once a member writes one."
+              }
+            >
+              {editable ? (
+                <Button variant="outline" onClick={add}>
+                  New page
+                </Button>
+              ) : undefined}
+            </Empty>
+          ) : (
+            pages.results.map((page) => (
+              <Region key={page._id} fallback={() => null}>
+                <PageLine page={page} open={false} now={now} />
+              </Region>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 type Meta = { tags: string[]; locked?: boolean } | null;
 
 /**
@@ -191,7 +262,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
   }, [id, record]);
   useRefusals(id, named(page));
   const now = Date.now();
-  const crumbs = useCrumbs(page, space?.space);
+  const crumbs = useCrumbs(page, space);
   const onUpload = useCallback(
     (notice: UploadNotice) => {
       if (notice.phase === "failed")
@@ -339,26 +410,18 @@ function useRefusals(page: Id<"pages">, title: string): void {
 
 type Crumb = { readonly id: Id<"pages">; readonly icon?: string; readonly title: string };
 
-function useCrumbs(
-  page: Page,
-  space:
-    | {
-        kind: string;
-        home?: Id<"pages">;
-        pages: { _id?: string; parent?: string | number; page: Id<"pages"> }[];
-      }
-    | undefined,
-): { space: { sealed: boolean } | null; pages: Crumb[] } {
+type Crumbs = { space: Space | null; pages: Crumb[] };
+
+function useCrumbs(page: Page, space: Space | undefined): Crumbs {
+  const nodes = space?.space.pages;
   const chain = useMemo(
-    () => (space === undefined ? [] : ancestors(space.pages, page._id)),
-    [space, page._id],
+    () => (nodes === undefined ? [] : ancestors(nodes, page._id)),
+    [nodes, page._id],
   );
-  const home = space?.home;
-  const ids = [...(home === undefined || home === page._id ? [] : [home]), ...chain];
   return {
-    space: space === undefined ? null : { sealed: space.kind === "private" },
+    space: space ?? null,
     pages: [
-      ...ids.map((id) => ({ id, title: "" })),
+      ...chain.map((id) => ({ id, title: "" })),
       { id: page._id, ...(page.icon === undefined ? {} : { icon: page.icon }), title: named(page) },
     ],
   };
@@ -366,13 +429,14 @@ function useCrumbs(
 
 /** The bar over the canvas: the sidebar's toggle, the way back up or the screen's name, the actions. */
 function TopBar(props: {
-  crumbs: { space: { sealed: boolean } | null; pages: Crumb[] } | readonly [];
+  crumbs: Crumbs | readonly [];
   /** The screen's name, where no page is open. */
-  title?: string;
+  title?: ReactNode;
   children?: ReactElement;
 }): ReactElement {
   const shell = useShell();
   const above = "pages" in props.crumbs ? props.crumbs.pages.slice(0, -1) : [];
+  const space = "pages" in props.crumbs ? props.crumbs.space : null;
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 px-3">
       <Tooltip>
@@ -381,7 +445,7 @@ function TopBar(props: {
           {shell.sidebar ? "Hide sidebar" : "Show sidebar"} <Kbd>⌘\</Kbd>
         </TooltipContent>
       </Tooltip>
-      {props.title === undefined && above.length === 0 ? null : (
+      {props.title === undefined && space === null && above.length === 0 ? null : (
         <Separator orientation="vertical" className="my-auto data-vertical:h-4" />
       )}
       <Breadcrumb className="min-w-0 flex-1">
@@ -393,9 +457,20 @@ function TopBar(props: {
               </BreadcrumbPage>
             </BreadcrumbItem>
           )}
+          {space === null ? null : (
+            <BreadcrumbItem className="min-w-0">
+              <BreadcrumbLink
+                className="truncate"
+                render={<button type="button" />}
+                onClick={() => router.go({ kind: "space", id: space.space._id })}
+              >
+                <SpaceName space={space} />
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+          )}
           {above.map((crumb, at) => (
             <Fragment key={crumb.id}>
-              {at === 0 ? null : <BreadcrumbSeparator />}
+              {at === 0 && space === null ? null : <BreadcrumbSeparator />}
               <BreadcrumbItem className="min-w-0">
                 <BreadcrumbLink
                   className="truncate"
@@ -695,7 +770,7 @@ function Properties(props: {
 
 /**
  * Home, as Linear's lists: a locked browser's way in as one line, what needs you, the pages this
- * device opened last (each space's home aside), and the spaces, each a dense line.
+ * device opened last, and the spaces, each a dense line.
  */
 export function Home(): ReactElement {
   const lock = useLock();
@@ -747,9 +822,6 @@ function Start(): ReactElement {
   if (results.length === 0)
     return status === "Exhausted" ? <FirstSpace onMore={shell.newSpace} /> : <Loading />;
   const now = Date.now();
-  const opened = recent.results.filter(
-    ({ page }) => spaces.get(page.space)?.space.home !== page._id,
-  );
   return (
     <>
       <div className="flex flex-col empty:hidden">
@@ -759,9 +831,9 @@ function Start(): ReactElement {
           </Region>
         ))}
       </div>
-      {opened.length === 0 ? null : (
+      {recent.results.length === 0 ? null : (
         <Section label="Recent">
-          {opened.map(({ page }) => {
+          {recent.results.map(({ page }) => {
             const space = spaces.get(page.space);
             return (
               <Line
@@ -824,14 +896,13 @@ function Start(): ReactElement {
 
 /**
  * One space on Home: sealed or shared, its name, and the mobile apps' detail line ("Sealed · View
- * only · 3 pages"); its home page one click away.
+ * only · 3 pages"); its pages one click away.
  */
 function SpaceLine(props: { space: Space }): ReactElement {
   const { space, member } = props.space;
-  const home = space.home;
   const sealed = space.kind === "private";
   const pages = usePaginatedQuery(api.pages.list, { space: space._id }, { initialNumItems: 64 });
-  const count = pages.results.filter((page) => page._id !== home).length;
+  const count = pages.results.length;
   const detail = [
     sealed ? "Sealed" : "Shared",
     ...(member.role === "viewer" ? ["View only"] : []),
@@ -844,7 +915,7 @@ function SpaceLine(props: { space: Space }): ReactElement {
       glyph={sealed ? ShieldCheck : Users}
       title={<SpaceName space={props.space} />}
       sub={detail}
-      {...(home === undefined ? {} : { onOpen: () => router.go({ kind: "page", id: home }) })}
+      onOpen={() => router.go({ kind: "space", id: space._id })}
     />
   );
 }

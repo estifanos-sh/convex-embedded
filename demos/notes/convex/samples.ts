@@ -133,11 +133,9 @@ type Outline = {
   trashed?: true;
 };
 
-const SPACES: { title: string; icon: string; blocks: Draft[]; pages: Outline[] }[] = [
+const SPACES: { name: string; pages: Outline[] }[] = [
   {
-    title: "Product",
-    icon: "🚀",
-    blocks: [paragraph("Everything the product team plans, writes and ships.")],
+    name: "Product",
     pages: [
       {
         icon: "🧭",
@@ -186,9 +184,7 @@ const SPACES: { title: string; icon: string; blocks: Draft[]; pages: Outline[] }
     ],
   },
   {
-    title: "Engineering",
-    icon: "🛠️",
-    blocks: [paragraph("How the system works and how we run it.")],
+    name: "Engineering",
     pages: [
       {
         icon: "🏛️",
@@ -255,10 +251,10 @@ class Writer {
         name: person.name,
         role: person.role,
       });
-    const home = await this.page(space, { icon: seed.icon, title: seed.title }, at, seed.blocks);
+    await ctx.db.insert("names", { space, name: seed.name });
     const nodes: { page: PageId; parent?: number }[] = [];
     await this.pages(space, undefined, seed.pages, at, nodes);
-    await ctx.db.patch(space, { home, pages: nodes });
+    await ctx.db.patch(space, { pages: nodes });
   }
 
   private async pages(

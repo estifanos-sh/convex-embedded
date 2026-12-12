@@ -146,19 +146,15 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
             ...(row.parent === null
               ? []
               : [{ label: "Move out", run: () => move(row, row.parent ?? row.page, "after") }]),
-            ...(row.page === space.space.home
-              ? []
-              : [
-                  {
-                    label: "Move to trash",
-                    glyph: "trash" as const,
-                    destructive: true,
-                    run: () => {
-                      navigator.closed(row.page);
-                      client.mutation(api.pages.trash, { id: row.page }).catch(fail);
-                    },
-                  },
-                ]),
+            {
+              label: "Move to trash",
+              glyph: "trash" as const,
+              destructive: true,
+              run: () => {
+                navigator.closed(row.page);
+                client.mutation(api.pages.trash, { id: row.page }).catch(fail);
+              },
+            },
           ]
         : []),
     ]);

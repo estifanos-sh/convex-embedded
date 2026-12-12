@@ -21,7 +21,7 @@ import type { Route } from "./lib/route";
 import { Viewport } from "./lib/viewport";
 import { NewSpace } from "./new-space";
 import { Join, ScanJoin } from "./join";
-import { Home, PageView, TopBar } from "./page";
+import { Home, PageView, SpaceView, TopBar } from "./page";
 import { SearchPalette } from "./search";
 import { Settings } from "./settings";
 import { ShareDialog } from "./share";
@@ -62,7 +62,7 @@ const screens = {
   trash: "Trash",
   settings: "Settings",
   join: "Invitation",
-} satisfies Record<Exclude<Route["kind"], "page">, string>;
+} satisfies Record<Exclude<Route["kind"], "page" | "space">, string>;
 
 function Workspace(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
   return (
@@ -135,7 +135,7 @@ function Frame(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
   useEffect(() => router.subscribe(() => setOpenMobile(false)), [setOpenMobile]);
 
   useEffect(() => {
-    if (route.kind !== "page") document.title = screens[route.kind];
+    if (route.kind !== "page" && route.kind !== "space") document.title = screens[route.kind];
   }, [route.kind]);
 
   useEffect(() => () => titles.clear(), []);
@@ -158,6 +158,10 @@ function Frame(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
       <SidebarInset className="min-w-0 overflow-hidden">
         {route.kind === "page" ? (
           <PageView id={route.id} />
+        ) : route.kind === "space" ? (
+          <Region key={route.id}>
+            <SpaceView id={route.id} />
+          </Region>
         ) : (
           <>
             <TopBar

@@ -361,8 +361,8 @@ class JoinModel(private val workspace: Workspace, val text: String) {
     }
 
     /**
-     * Joins the space, then opens its home page once the spaces list holds it, so the page opens
-     * knowing whether the space is private. Nothing opens once the screen has closed.
+     * Joins the space, then opens it once the spaces list holds it, so it opens knowing whether
+     * the space is private. Nothing opens once the screen has closed.
      */
     fun join() {
         val opened = state as? State.Opened ?: return
@@ -376,7 +376,7 @@ class JoinModel(private val workspace: Workspace, val text: String) {
                 val now = state as? State.Opened
                 if (now?.join === asked) {
                     state = now.copy(join = Join.Idle)
-                    enter(space, now.invite.value?.home)
+                    enter(space)
                 }
                 return@launch
             } catch (error: CancellationException) {
@@ -389,11 +389,11 @@ class JoinModel(private val workspace: Workspace, val text: String) {
         }
     }
 
-    /** Leaves this screen for [space]'s [home] page, or the space when it has none. */
-    fun enter(space: String, home: String?) {
+    /** Leaves this screen for [space]. */
+    fun enter(space: String) {
         if (state !is State.Opened) return
         if (workspace.route == Route.Join(text)) workspace.back()
-        workspace.go(if (home == null) Route.Space(space) else Route.Page(home, space))
+        workspace.go(Route.Space(space))
     }
 
     fun reopen() {
@@ -465,7 +465,7 @@ private fun Invitation(workspace: Workspace, join: JoinModel, invited: Invited, 
             join.failure?.let { ErrorText(it, Modifier.padding(top = 16.dp)) }
             Spacer(Modifier.height(36.dp))
             if (invited.member) {
-                Primary("Open", { join.enter(invited.invite.space, invited.home) }, Modifier.fillMaxWidth())
+                Primary("Open", { join.enter(invited.invite.space) }, Modifier.fillMaxWidth())
             } else {
                 Primary(if (join.joining) "Joining" else "Join", join::join, Modifier.fillMaxWidth(), enabled = !join.joining)
                 Spacer(Modifier.height(12.dp))

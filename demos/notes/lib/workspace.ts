@@ -4,7 +4,7 @@ import type { FunctionReturnType } from "convex/server";
 import type { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
 
-/** One of the caller's spaces as `spaces:list` answers it: the membership, the space, its home. */
+/** One of the caller's spaces as `spaces:list` answers it: the membership, the space, its name. */
 export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>["page"][number];
 
 /** A page row as `pages:list`, `pages:search` and `pages:get` answer it, a private title opened. */
@@ -19,11 +19,16 @@ export function title(page: Pick<Page, "title" | "sealed">): string {
 }
 
 /**
- * A space's name where `spaces:list` carries it, its home page's title; `undefined` for a private
- * space, whose sealed name is read with `pages:get` of `space.space.home`.
+ * A space's name where `spaces:list` carries it; `undefined` for a private space, whose sealed
+ * name is read with `spaces:name`.
  */
 export function spaceName(space: Space): string | undefined {
-  return space.home === null ? undefined : title(space.home);
+  return space.name === null ? undefined : named(space.name);
+}
+
+/** A space's name row's name: a shared space's plain one, a private one's opened `sealed`. */
+export function named(row: { readonly name: string; readonly sealed?: string }): string {
+  return row.sealed ?? row.name;
 }
 
 /** One visible row of a space's page tree, as the sidebar draws it. */

@@ -207,7 +207,7 @@ private fun PageBar(workspace: Workspace, page: PageModel) {
                     item(if (page.row?.icon.isNullOrEmpty()) "Add an icon" else "Change the icon") { dialog = PageDialog.Icon }()
                     item("Add a tag") { dialog = PageDialog.Tag }()
                     item(if (page.locked) "Unlock page" else "Lock page") { scope.launch { page.lock(!page.locked) } }()
-                    if (entry?.space?.home != page.id) item("Move to Trash") { dialog = PageDialog.Trash }()
+                    item("Move to Trash") { dialog = PageDialog.Trash }()
                 }
             }
         }

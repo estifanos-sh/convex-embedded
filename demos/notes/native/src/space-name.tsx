@@ -5,22 +5,18 @@ import type { ReactNode } from "react";
 import { QueryBoundary } from "./boundary";
 import { decodeUnheld } from "./failure";
 
-import { spaceName, title, type Space } from "../../lib/workspace";
+import { named, spaceName, type Space } from "../../lib/workspace";
 
 /**
- * A space's name: a shared space's from `spaces:list`, a private one's read with `pages:get` of
- * its home, whose sealed title waits for this space alone; `undefined` while it loads.
+ * A space's name: a shared space's from `spaces:list`, a private one's read with `spaces:name`,
+ * whose sealed name waits for this space alone; `undefined` while it loads.
  */
 export function useSpaceName(space: Space): string | undefined {
   const listed = spaceName(space);
-  const home = space.space.home;
-  const answer = useQuery(
-    api.pages.get,
-    listed === undefined && home !== undefined ? { id: home } : "skip",
-  );
+  const answer = useQuery(api.spaces.name, listed === undefined ? { id: space.space._id } : "skip");
   if (listed !== undefined) return listed || "Untitled space";
   if (answer === undefined) return undefined;
-  return (answer === null ? "" : title(answer.page)) || "Untitled space";
+  return (answer === null ? "" : named(answer)) || "Untitled space";
 }
 
 /**

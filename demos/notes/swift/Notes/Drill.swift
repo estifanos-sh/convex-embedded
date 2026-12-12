@@ -121,7 +121,6 @@ final class Drill {
     await loaded(workspace)
     for space in workspace.ordered {
       await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
-      if space.name == title, let home = space.home { return (space, home) }
       if let page = space.pages.results.first(where: { $0.name == title }) { return (space, page.id) }
     }
     return nil
