@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use kernel::Sealing;
-use seal::layout::{Entry, Op};
+use seal::layout::{Anchor, Entry, Kind, Member, Op};
 use storage::{KeyringEntry, KeyringSplit, KeyringStop, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
@@ -444,14 +444,63 @@ fn unreplaced() -> Result<[bool; 2], String> {
 /// entries and the wraps of that keyring kept, the stops kept, and the refusal of its next seal.
 type Outlasted = (usize, usize, usize, usize, Vec<KeyringStop>, Option<String>);
 
+/// The read an append's answer comes beside in one answer: before it with `first`, or after; an
+/// entry of suite 3 ending it with `stops`; and, with `awaits`, holding past the append an `Add`
+/// the first member's device signed of an account the owner holds no log of, that account's log
+/// answered only afterwards.
+#[derive(Clone, Copy)]
+struct Beside {
+    first: bool,
+    stops: bool,
+    awaits: bool,
+}
+
+/// An `Add` of `account` the first member's device signed on the audience log's `last` entry,
+/// anchored at the tip `vault` holds of that member's account log.
+fn added(
+    vault: &super::attacks::Vault,
+    last: &KeyringEntry,
+    account: &super::Account,
+) -> Result<KeyringEntry, String> {
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let (anchored, length) = tip(&vault.held, &other.root().map_err(fail)?)?;
+    let prev = seal::read(&last.bytes, Entry::decode)
+        .and_then(|entry| entry.digest())
+        .map_err(fail)?;
+    let entry = Entry::signed(
+        &other.device,
+        prev,
+        Some(Anchor {
+            length: u32::try_from(length).map_err(|error| error.to_string())?,
+            tip: anchored,
+        }),
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: account.root().map_err(fail)?,
+            },
+            recipient: Some(account.public),
+            via: Vec::new(),
+            public: None,
+        },
+    )
+    .map_err(fail)?;
+    Ok(KeyringEntry {
+        bytes: encoded(&entry, Entry::encode),
+        recipients: Vec::new(),
+    })
+}
+
 /// docs/spec/sync/keys.yaml, Ordered, Split: an owner that removed the second of two members,
-/// its `Remove` and `Key` answered in order: alone with `stop` none; and in one answer with a read
-/// of the keyring holding them and an entry of suite 3 past them, the read after the append's
-/// answer with `stop` false and before it with true, so the keyring stops before its log verifies
-/// through the append. What the answer came to, and the deployment's length of the log.
-fn ordered(stop: Option<bool>) -> Result<(Outlasted, usize), String> {
+/// its `Remove` and `Key` answered in order: alone with `beside` none, or in one answer with the
+/// read `beside` names, of the keyring holding them and what that read holds past them, so a
+/// keyring it stops is stopped before its log verifies through the append. What the answers came
+/// to, and the length of the log the owner was answered.
+fn ordered(beside: Option<Beside>) -> Result<(Outlasted, usize), String> {
     let mut vault = super::attacks::vault([113; 32], "outlasted", 2)?;
     let root = vault.deployment.root;
+    let late = super::Account::new(&mut vault.entropy, "late").map_err(fail)?;
+    let mut answered_length = 0;
     let mut owning = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
     if !owning.remove((TABLE, "outlasted"), "member1")? {
         return Err("a removal that re-keys nothing".to_owned());
@@ -473,18 +522,30 @@ fn ordered(stop: Option<bool>) -> Result<(Outlasted, usize), String> {
             });
         }
         let length = vault.deployment.entries.len();
-        if let Some(first) = stop
+        answered_length = answered_length.max(length);
+        if let Some(beside) = beside
             && length > before
         {
-            let past = later(3);
+            let last = vault.deployment.entries.last().ok_or("an empty log")?;
+            let past = [added(&vault, last, &late)?, later(3)];
             let mut read: Vec<(usize, &KeyringEntry)> = (before..length)
                 .zip(vault.deployment.entries.iter().skip(before))
                 .collect();
-            read.push((length, &past));
-            let read = answered(&root, length + 1, &read);
-            answers.insert(if first { 0 } else { answers.len() }, read);
+            let held = [beside.awaits, beside.stops];
+            for (entry, _) in past.iter().zip(held).filter(|(_, held)| *held) {
+                read.push((read.len() + before, entry));
+            }
+            answered_length = before + read.len() - usize::from(beside.stops);
+            let read = answered(&root, before + read.len(), &read);
+            answers.insert(if beside.first { 0 } else { answers.len() }, read);
         }
         owning.answer(answers);
+    }
+    if beside.is_some_and(|beside| beside.awaits) {
+        owning.answer(vec![remote::KeyringAnswer::Read {
+            key: format!("entries:{}", Hex::encode(&late.root().map_err(fail)?)),
+            result: Ok(super::log_answer(&late.log)),
+        }]);
     }
     let verified = owning.log((TABLE, "outlasted")).len();
     let owed = owning.owed();
@@ -501,7 +562,7 @@ fn ordered(stop: Option<bool>) -> Result<(Outlasted, usize), String> {
         .err();
     Ok((
         (verified, owed, logged, wraps, kept.stops, refusal),
-        vault.deployment.entries.len(),
+        answered_length,
     ))
 }
 
@@ -512,6 +573,13 @@ fn ordered(stop: Option<bool>) -> Result<(Outlasted, usize), String> {
 /// log goes on to verify leaves a removal the deployment ordered owed for good and drops the
 /// generation it opened.
 fn outlasted() -> Result<[bool; 3], String> {
+    let stopped = |first| {
+        Some(Beside {
+            first,
+            stops: true,
+            awaits: false,
+        })
+    };
     let ((verified, owed, logged, wraps, stops, refusal), length) = ordered(None)?;
     let root = super::attacks::vault([113; 32], "outlasted", 2)?
         .deployment
@@ -531,8 +599,45 @@ fn outlasted() -> Result<[bool; 3], String> {
             && wraps > 0
             && stops.is_empty()
             && refusal.is_none(),
-        ordered(Some(false))?.0 == stood,
-        ordered(Some(true))?.0 == stood,
+        ordered(stopped(false))?.0 == stood,
+        ordered(stopped(true))?.0 == stood,
+    ])
+}
+
+/// docs/spec/sync/keys.yaml, Ordered, Split: an owner's removal answered in order and then a read
+/// holding, past it, an `Add` of an account the owner holds no log of, that account's log answered
+/// afterwards: whether the removal is verified, paid and its generation's wrap kept once the log
+/// arrives; and whether one the read also stops comes to the same log, owes and wraps, the stop
+/// kept and the next seal refused unsuited, where a stopped keyring that owes its append again
+/// while its log waits on an account leaves a removal that log goes on to verify owed for good.
+fn awaited() -> Result<[bool; 2], String> {
+    let beside = |stops| {
+        Some(Beside {
+            first: false,
+            stops,
+            awaits: true,
+        })
+    };
+    let ((verified, owed, logged, wraps, stops, refusal), length) = ordered(beside(false))?;
+    let root = super::attacks::vault([113; 32], "outlasted", 2)?
+        .deployment
+        .root;
+    let stood = (
+        verified,
+        owed,
+        logged,
+        wraps,
+        vec![KeyringStop { root, suite: 3 }],
+        Some("unsuited".to_owned()),
+    );
+    Ok([
+        verified == length
+            && owed == 0
+            && logged > 0
+            && wraps > 0
+            && stops.is_empty()
+            && refusal.is_none(),
+        ordered(beside(true))?.0 == stood,
     ])
 }
 
@@ -586,7 +691,7 @@ fn exclusive(dir: &Path) -> Result<[bool; 4], String> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one gate after another")]
-pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 27], String> {
+pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 29], String> {
     let unrooted = unrooted()?;
     let unagreed = unagreed()?;
     let reparted = reparted(dir)?;
@@ -597,6 +702,7 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 27], String
     let unappended = unappended()?;
     let unreplaced = unreplaced()?;
     let outlasted = outlasted()?;
+    let awaited = awaited()?;
     let exclusive = exclusive(dir)?;
     Ok([
         (
@@ -690,6 +796,14 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 27], String
         (
             "audience keyring stopped past a removal its device signed, and then answered it in order in the same answer, verifies it, pays it and keeps its generation's wrap as one not stopped does",
             u64::from(outlasted[2]),
+        ),
+        (
+            "audience keyring answered in order a removal its device signed, its log waiting on an account's, verifies it, pays it and keeps its generation's wrap once that log is answered",
+            u64::from(awaited[0]),
+        ),
+        (
+            "audience keyring answered in order a removal its device signed and then stopped past it, its log waiting on an account's, verifies it, pays it and keeps its generation's wrap once that log is answered",
+            u64::from(awaited[1]),
         ),
         (
             "store that holds a stop under a root refuses a split under it and writes nothing",

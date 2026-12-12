@@ -562,12 +562,12 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn verify_audience(&mut self, name: &(String, String)) {
         self.pruning.insert(name.clone());
-        self.verify_ring(name, false);
+        let awaits = self.verify_ring(name, false);
         self.verify_ring(name, true);
         // docs/spec/sync/keys.yaml, Ordered
         let unreached = self.audiences.get_mut(name).and_then(|audience| {
             let verified = audience.ring.log.as_ref().map_or_default(Log::length);
-            audience.ring.unsuited()?;
+            audience.ring.unsuited().filter(|_| !awaits)?;
             audience
                 .ring
                 .ordered
@@ -686,7 +686,7 @@ impl Keys {
         clippy::too_many_lines,
         reason = "one log's verification and the admissions its verified entries carry"
     )]
-    pub(super) fn verify_ring(&mut self, name: &(String, String), successor: bool) {
+    pub(super) fn verify_ring(&mut self, name: &(String, String), successor: bool) -> bool {
         let Some(Audience {
             ring: outer,
             next,
@@ -694,19 +694,19 @@ impl Keys {
             ..
         }) = self.audiences.get_mut(name)
         else {
-            return;
+            return false;
         };
         // docs/spec/sync/keys.yaml, Reappended
         let (ring, old) = if successor {
             let Some(next) = next.as_deref_mut() else {
-                return;
+                return false;
             };
             (&mut next.ring, Some(&*outer))
         } else {
             (outer, prior.as_deref().map(|prior| &prior.ring))
         };
         if ring.entries.is_empty() || ring.split() {
-            return;
+            return false;
         }
         for (id, recipients) in ring.filed.drain(..) {
             self.holdings.recipients.insert(id, recipients);
@@ -722,7 +722,7 @@ impl Keys {
             }
         }
         if waits {
-            return;
+            return true;
         }
         let before = ring.log.as_ref().map_or_default(Log::length);
         let keyed = ring.log.as_ref().and_then(Log::newest).is_some();
@@ -735,6 +735,7 @@ impl Keys {
             .as_ref()
             .map_or_default(Log::length)
             .saturating_sub(before);
+        let mut awaits = false;
         match verified {
             // docs/spec/sync/keys.yaml, Staged
             Ok(()) | Err(seal::SealError::Unread(_)) => {}
@@ -744,14 +745,14 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Anchored
             Err(seal::SealError::Behind(account)) => {
                 // docs/spec/fields/sealed.yaml, Suited
-                match self.rings.get(&account).and_then(Ring::unsuited) {
-                    Some(suite) => ring.stopped(suite, &mut self.unkept),
-                    None => {
-                        self.waiting
-                            .entry(account)
-                            .or_default()
-                            .insert(name.clone());
-                    }
+                if let Some(suite) = self.rings.get(&account).and_then(Ring::unsuited) {
+                    ring.stopped(suite, &mut self.unkept);
+                } else {
+                    self.waiting
+                        .entry(account)
+                        .or_default()
+                        .insert(name.clone());
+                    awaits = true;
                 }
             }
             Err(_) => {
@@ -810,6 +811,7 @@ impl Keys {
                 ring.keep(root, length, &mut self.unkept);
             }
         }
+        awaits
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded

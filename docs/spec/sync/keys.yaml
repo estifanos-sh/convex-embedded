@@ -1267,7 +1267,9 @@ Ordered:
     a keyring stopped past an ordered append, before its log verifies through the append, verifies
     through it as an active one does, its memberships paid and its generation taken, in whichever
     order the append's answer and the stop come, and owes them again only where its log, verified
-    again, ends short of the append (Split). The length an
+    again, ends short of the append (Split) with no account's log awaited: while its verification
+    waits on an account's log (Anchored) it holds the append as an active keyring does, and pays or
+    owes it once that log is answered. The length an
     append's answer names bounds signing only until a read of the log answers a shorter one. A root
     the deployment refuses is not signed again until a `find` answer of its name moves, and a
     refused read of the device's own account roots nothing until an answer of it arrives. Each
