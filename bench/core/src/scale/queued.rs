@@ -6,8 +6,18 @@
 //! author who stops; and `typing`, which hands the next call in the next turn while the core is
 //! still busy, so the steps owed share the calls' turns and a commit past the room pays at once
 //! (Backpressure). For the turn that settles each call: its wall ns, its allocations and the bytes
-//! it wrote to segments, p50, p99, p999 and max, apart for turns that wrote segments and those that
-//! did not; and how many calls settled after their own turn.
+//! it wrote to segments and the chars it walked to find a byte offset in a held text's piece, p50,
+//! p99, p999 and max, apart for turns that wrote segments and those that did not; and how many calls
+//! settled after their own turn.
+//!
+//! `queued <pack> <socket> [dir]` runs `ONLINE` of the same calls online, into a note the device holds by a
+//! hosted `notes:whole` watch on the bench application's deployment in process (`heavy.rs`), so
+//! the turns also carry the driver's pushes, the deployment's answers and the watch's updates.
+//! Each deployment frame is handed in a turn of its own: `paused online` hands every frame and
+//! idles before the next call; `typing online` hands one frame between calls, as frames arrive
+//! while the author types. The frame turns are reported beside the call turns, by the frame's
+//! type, since a call handed meanwhile waits behind them. Wall ns, allocations and bytes count
+//! only the core's turn, never the deployment's exchange.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -17,14 +27,19 @@ use binding::{CallKind, CoreInput};
 use lsm::counted::Class;
 use value::{Object, Value};
 
+use super::answered::held;
 use super::device::{Driven, request};
+use super::heavy::Socket;
 use crate::HEAP;
 
 const CALLS: usize = 6_000;
 const BYTES: usize = 4096;
+/// The calls online, fewer than offline: the deployment in process keeps every version it wrote.
+const ONLINE: usize = 2_000;
 
-/// One settling turn: wall ns, allocations, segment bytes written.
-type Turn = [u64; 3];
+/// One turn: wall ns, allocations, segment bytes written, chars walked to find a byte offset in a
+/// held text's piece (`storage::held::WALKED`).
+type Turn = [u64; 4];
 
 fn segments() -> u64 {
     let at = Class::ALL
@@ -32,6 +47,100 @@ fn segments() -> u64 {
         .position(|class| *class == Class::Segment)
         .unwrap_or(0);
     storage::FILES.read().get(at).map_or(0, |tally| tally.bytes)
+}
+
+fn walked() -> u64 {
+    storage::held::WALKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn turn(driven: &mut Driven, inputs: Vec<CoreInput>) -> Result<(Turn, bool), String> {
+    let (before, chars) = (segments(), walked());
+    let began = Instant::now();
+    let (usage, busy) = HEAP.measure(|| driven.once(inputs));
+    let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    Ok((
+        [ns, usage.blocks, segments() - before, walked() - chars],
+        busy?,
+    ))
+}
+
+fn set(id: &Value, at: usize) -> Value {
+    let mut args = Object::new();
+    args.insert("id", id.clone());
+    let fill = char::from(b'a' + u8::try_from(at % 26).unwrap_or(0));
+    args.insert("plain", Value::String(fill.to_string().repeat(BYTES)));
+    Value::Object(args)
+}
+
+/// The call turns, the frame turns by the frame's type, and the calls that settled late.
+type Online = (Vec<Turn>, Vec<(String, Turn)>, u64);
+
+fn kind(input: Option<&CoreInput>) -> String {
+    match input {
+        Some(CoreInput::Frame { text, .. }) => text
+            .strip_prefix(r#"{"type":""#)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("frame")
+            .to_owned(),
+        Some(_) => "socket".to_owned(),
+        None => "none".to_owned(),
+    }
+}
+
+fn frame(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    frames: &mut Vec<(String, Turn)>,
+) -> Result<bool, String> {
+    let Some(input) = socket.next(driven)? else {
+        return Ok(false);
+    };
+    let label = kind(input.first());
+    let (counted, _) = turn(driven, input)?;
+    frames.push((label, counted));
+    Ok(true)
+}
+
+fn online(pack: &str, program: &str, dir: &Path, paused: bool) -> Result<Online, String> {
+    let name = if paused {
+        "queued-paused-online"
+    } else {
+        "queued-typing-online"
+    };
+    let mut driven = Driven::opened(pack, &dir.join(name), true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<Online, String> {
+        let id = Value::String(held(&mut driven, &mut socket)?);
+        let (mut calls, mut frames, mut waited) = (Vec::with_capacity(ONLINE), Vec::new(), 0);
+        for at in 0..ONLINE {
+            let call = driven.next_call();
+            let input = CoreInput::Call {
+                call,
+                request: request(CallKind::Mutation, "notes:set", &set(&id, at)),
+            };
+            let (counted, _) = turn(&mut driven, vec![input])?;
+            calls.push(counted);
+            if driven.settled(call).is_none() {
+                waited += 1;
+            }
+            if paused {
+                loop {
+                    if !frame(&mut driven, &mut socket, &mut frames)? {
+                        driven.drive(Vec::new())?;
+                        if driven.wire.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                frame(&mut driven, &mut socket, &mut frames)?;
+            }
+        }
+        socket.answer(&mut driven)?;
+        Ok((calls, frames, waited))
+    })();
+    socket.close();
+    ran
 }
 
 fn queued(pack: &str, dir: &Path, paused: bool) -> Result<(Vec<Turn>, u64), String> {
@@ -45,21 +154,13 @@ fn queued(pack: &str, dir: &Path, paused: bool) -> Result<(Vec<Turn>, u64), Stri
     let mut turns = Vec::with_capacity(CALLS);
     let mut waited = 0;
     for at in 0..CALLS {
-        let mut args = Object::new();
-        args.insert("id", id.clone());
-        let fill = char::from(b'a' + u8::try_from(at % 26).unwrap_or(0));
-        args.insert("plain", Value::String(fill.to_string().repeat(BYTES)));
         let call = driven.next_call();
         let input = CoreInput::Call {
             call,
-            request: request(CallKind::Mutation, "notes:set", &Value::Object(args)),
+            request: request(CallKind::Mutation, "notes:set", &set(&id, at)),
         };
-        let before = segments();
-        let began = Instant::now();
-        let (usage, busy) = HEAP.measure(|| driven.once(vec![input]));
-        let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let busy = busy?;
-        turns.push([ns, usage.blocks, segments() - before]);
+        let (counted, busy) = turn(&mut driven, vec![input])?;
+        turns.push(counted);
         if driven.settled(call).is_none() {
             waited += 1;
         }
@@ -71,8 +172,15 @@ fn queued(pack: &str, dir: &Path, paused: bool) -> Result<(Vec<Turn>, u64), Stri
     Ok((turns, waited))
 }
 
+fn split(label: &str, turns: &[&Turn]) {
+    let (wrote, buffered): (Vec<&Turn>, Vec<&Turn>) = turns.iter().partition(|turn| turn[2] > 0);
+    print(&format!("{label} turn"), turns);
+    print(&format!("{label} wrote segments"), &wrote);
+    print(&format!("{label} wrote none"), &buffered);
+}
+
 fn print(label: &str, turns: &[&Turn]) {
-    for (at, counter) in ["wall ns", "allocations", "segment bytes"]
+    for (at, counter) in ["wall ns", "allocations", "segment bytes", "chars walked"]
         .iter()
         .enumerate()
     {
@@ -97,23 +205,56 @@ fn print(label: &str, turns: &[&Turn]) {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale queued <pack> [dir]");
+        eprintln!("usage: bench-core scale queued <pack> [socket.mjs] [dir]");
         return ExitCode::FAILURE;
     };
-    let dir = args.get(1).map_or_else(
+    let program = args.get(1).filter(|arg| {
+        Path::new(arg)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mjs"))
+    });
+    let dir = args.get(1 + usize::from(program.is_some())).map_or_else(
         || std::env::temp_dir().join("device-harness"),
         std::path::PathBuf::from,
     );
     for (paused, host) in [(true, "paused"), (false, "typing")] {
         match queued(pack, &dir, paused) {
             Ok((turns, waited)) => {
-                let all: Vec<&Turn> = turns.iter().collect();
-                let (wrote, buffered): (Vec<&Turn>, Vec<&Turn>) =
-                    turns.iter().partition(|turn| turn[2] > 0);
-                print(&format!("{host} settling turn"), &all);
-                print(&format!("{host} wrote segments"), &wrote);
-                print(&format!("{host} wrote none"), &buffered);
+                split(
+                    &format!("{host} settling"),
+                    &turns.iter().collect::<Vec<_>>(),
+                );
                 println!("queued {host}: {waited} of {CALLS} calls settled after their turn");
+            }
+            Err(error) => {
+                eprintln!("queued {host}: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let Some(program) = program else {
+        return ExitCode::SUCCESS;
+    };
+    for (paused, host) in [(true, "paused online"), (false, "typing online")] {
+        match online(pack, program, &dir, paused) {
+            Ok((calls, frames, waited)) => {
+                split(&format!("{host} call"), &calls.iter().collect::<Vec<_>>());
+                split(
+                    &format!("{host} frame"),
+                    &frames.iter().map(|(_, turn)| turn).collect::<Vec<_>>(),
+                );
+                let mut kinds: Vec<&str> = frames.iter().map(|(kind, _)| kind.as_str()).collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                for kind in kinds {
+                    let of: Vec<&Turn> = frames
+                        .iter()
+                        .filter(|(each, _)| each == kind)
+                        .map(|(_, turn)| turn)
+                        .collect();
+                    split(&format!("{host} {kind}"), &of);
+                }
+                println!("queued {host}: {waited} of {ONLINE} calls settled after their turn");
             }
             Err(error) => {
                 eprintln!("queued {host}: {error}");

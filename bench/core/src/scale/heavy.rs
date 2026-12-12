@@ -586,22 +586,36 @@ impl Socket {
     /// messages arrive apart, answering the first socket or frame the core asked for once none is
     /// left: whether there was anything to hand.
     pub(super) fn framed(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        let Some(next) = self.next(driven)? else {
+            return Ok(false);
+        };
+        if !next.is_empty() {
+            driven.drive(next)?;
+        }
+        Ok(true)
+    }
+
+    /// The next frame [`Self::framed`] would hand the core, unhanded, the deployment's exchange
+    /// for it already run: `None` once nothing is left, and no input where the core's effect
+    /// asked for no answer.
+    pub(super) fn next(
+        &mut self,
+        driven: &mut Driven,
+    ) -> Result<Option<Vec<CoreInput<'static>>>, String> {
         if self.queued.is_empty() {
             if driven.wire.is_empty() {
-                return Ok(false);
+                return Ok(None);
             }
             let effect = driven.wire.remove(0);
             let mut replies = Vec::new();
             self.reply(effect, &|_| false, None, &mut replies)?;
             self.queued.extend(replies);
         }
-        if let Some(input) = self.queued.pop_front() {
-            if let CoreInput::Frame { text, .. } = &input {
-                self.responded = text.starts_with(r#"{"type":"MutationResponse""#);
-            }
-            driven.drive(vec![input])?;
+        let input = self.queued.pop_front();
+        if let Some(CoreInput::Frame { text, .. }) = &input {
+            self.responded = text.starts_with(r#"{"type":"MutationResponse""#);
         }
-        Ok(true)
+        Ok(Some(input.into_iter().collect()))
     }
 
     /// Hands the core one frame at a time ([`Self::framed`]) until a mutation's response was the
