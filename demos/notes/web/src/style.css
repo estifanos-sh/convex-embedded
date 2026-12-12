@@ -1712,12 +1712,18 @@
       z-index: 25;
       inset: auto 0 0;
       width: 100%;
-      height: 70vh;
+      height: auto;
+      max-height: 85vh;
       padding-top: 10px;
       border-top: 1px solid var(--line-standard);
       border-left: none;
       border-radius: var(--corner-sheet) var(--corner-sheet) 0 0;
       box-shadow: var(--sheet-shadow);
+    }
+
+    /* The sheet is as tall as its comments, up to its cap; past it they scroll above the composer. */
+    .inspector .inspectorScroll {
+      flex: 0 1 auto;
     }
 
     .inspector::before {
