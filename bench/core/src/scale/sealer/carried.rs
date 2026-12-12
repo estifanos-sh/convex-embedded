@@ -1299,16 +1299,60 @@ fn forked(
 
 /// The deployment's answer to a read of a keyring from its tip, holding `tip` there.
 fn tipped(root: &Digest, length: usize, tip: &KeyringEntry) -> remote::KeyringAnswer {
+    answered(root, length, &[(length - 1, tip)])
+}
+
+/// The deployment's answer to a read of a keyring of `length` entries, holding `entries` at their
+/// places in the order given.
+fn answered(
+    root: &Digest,
+    length: usize,
+    entries: &[(usize, &KeyringEntry)],
+) -> remote::KeyringAnswer {
     let mut answer = Object::with_capacity(2);
     answer.insert("length", super::number(length));
     answer.insert(
         "entries",
-        Value::Array(vec![super::entry_answer(length - 1, tip)]),
+        Value::Array(
+            entries
+                .iter()
+                .map(|(at, entry)| super::entry_answer(*at, entry))
+                .collect(),
+        ),
     );
     remote::KeyringAnswer::Read {
         key: format!("entries:{}", Hex::encode(root)),
         result: Ok(Value::Object(answer)),
     }
+}
+
+/// docs/spec/sync/keys.yaml, Added, Split: an owner removing the second of two members, the
+/// first's account log answered once: an entry the kept log does not hold below its tip, then
+/// that entry beside the kept tip at the kept length, the tip last and the tip first. Whether the
+/// removal re-keys nothing after the first, and re-keys after each of the other two.
+fn whole() -> Result<[bool; 3], String> {
+    let mut outcomes = [false; 3];
+    for (case, outcome) in outcomes.iter_mut().enumerate() {
+        let vault = super::attacks::vault([84; 32], "whole", 2)?;
+        let other = vault.others.first().ok_or("an audience of no members")?;
+        let account = other.root().map_err(fail)?;
+        let held = super::copied(&vault.held);
+        let (kept, apart, length) = forked(&held, &account, &other.device)?;
+        let below = length.checked_sub(2).ok_or("an account log of one entry")?;
+        let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+        owning
+            .seal((TABLE, "whole"), super::FIELD, b"before")
+            .map_err(|refusal| format!("an owner that seals nothing to its audience: {refusal}"))?;
+        let entries: &[(usize, &KeyringEntry)] = match case {
+            0 => &[(below, &apart)],
+            1 => &[(below, &apart), (length - 1, &kept)],
+            _ => &[(length - 1, &kept), (below, &apart)],
+        };
+        owning.answer(vec![answered(&account, length, entries)]);
+        let rekeyed = owning.remove((TABLE, "whole"), "member1")?;
+        *outcome = if case == 0 { !rekeyed } else { rekeyed };
+    }
+    Ok(outcomes)
 }
 
 /// docs/spec/sync/keys.yaml, Added, Split, Succeeded: an owner removing the second of two members,
@@ -1550,10 +1594,11 @@ fn stops(dir: &Path) -> Result<[(&'static str, u64); 10], String> {
     ])
 }
 
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 12], String> {
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 15], String> {
     let adopted = adopted()?;
     let misdirected = misdirected()?;
     let agreed = agreed()?;
+    let whole = whole()?;
     let seconded = super::rotated::seconded(dir)?;
     let unkept = unkept()?;
     Ok([
@@ -1604,6 +1649,18 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 12], String> {
         (
             "audience whose log is answered apart stays split past an answer that agrees",
             u64::from(agreed.2),
+        ),
+        (
+            "account log answered apart below its kept tip, the tip unanswered, is split",
+            u64::from(whole[0]),
+        ),
+        (
+            "account log answered apart below its kept tip and then holding that tip is not split",
+            u64::from(whole[1]),
+        ),
+        (
+            "account log answered holding its kept tip and then apart below it is not split",
+            u64::from(whole[2]),
         ),
     ])
 }

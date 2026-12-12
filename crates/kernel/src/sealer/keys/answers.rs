@@ -3,8 +3,8 @@
 use super::{
     Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, KEY_ID, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, StorageError, Value, Wraps,
-    bytes_of, diverged, fixed, kind_byte, kind_named, number, refused, sender_of, unordered,
-    unrootable, walk,
+    agrees, bytes_of, diverged, fixed, kind_byte, kind_named, number, refused, sender_of,
+    unordered, unrootable, walk,
 };
 
 impl Keys {
@@ -183,6 +183,11 @@ impl Keys {
         let mut kept = 0_usize;
         let mut stopped = false;
         let mut branch = None;
+        let agrees = account && agrees(ring, entries);
+        if agrees && ring.split() {
+            ring.agree();
+            kept += 1;
+        }
         for entry in entries {
             let Some(at) = number(entry.get("at")) else {
                 continue;
@@ -192,16 +197,12 @@ impl Keys {
             };
             if at < ring.length() {
                 let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
-                if held.is_some_and(|held| held.bytes != bytes) {
+                if !agrees && held.is_some_and(|held| held.bytes != bytes) {
                     if !ring.split() {
                         ring.part();
                         kept += 1;
                     }
                     diverged(ring, &mut branch, at, bytes);
-                } else if account && ring.split() && held.is_some() && at + 1 == ring.length() {
-                    // docs/spec/sync/keys.yaml, Added
-                    ring.agree();
-                    kept += 1;
                 }
                 continue;
             }

@@ -1347,6 +1347,16 @@ impl Keys {
 /// docs/spec/sync/keys.yaml, Succeeded
 type Branch = (u64, Digest, [u8; 32]);
 
+/// docs/spec/sync/keys.yaml, Added
+fn agrees(ring: &Ring, entries: &[Value]) -> bool {
+    entries.iter().any(|entry| {
+        let at = number(entry.get("at")).filter(|at| at + 1 == ring.length());
+        let held = at.and_then(|at| ring.stored.get(usize::try_from(at).ok()?));
+        held.zip(entry.get("bytes").and_then(bytes_of))
+            .is_some_and(|(held, bytes)| held.bytes == bytes)
+    })
+}
+
 /// docs/spec/sync/keys.yaml, Succeeded
 fn diverged(ring: &mut Ring, branch: &mut Option<Branch>, at: u64, bytes: &[u8]) {
     let first = branch.is_none();
