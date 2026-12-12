@@ -17,8 +17,12 @@ final class Provider: ASCredentialProviderViewController {
     guard let request = registrationRequest as? ASPasskeyCredentialRequest,
       let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
     else { return refuse(.failed) }
-    let key = P256.Signing.PrivateKey()
-    let credential = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+    // iOS can hand one ceremony to the provider several times (three within 15 ms on iOS 27.3), and
+    // only one answer reaches the app: so the passkey is the ceremony's, derived from its client
+    // data hash, and every call writes the same one the deployment stores.
+    let seed = { (label: String) in Data(SHA256.hash(data: request.clientDataHash + Data(label.utf8))) }
+    guard let key = try? P256.Signing.PrivateKey(rawRepresentation: seed("key")) else { return refuse(.failed) }
+    let credential = seed("credential").prefix(16)
     let point = key.publicKey.rawRepresentation
     let held = Passkeys.Held(
       id: Base64URL.encode(credential), user: Base64URL.encode(identity.userHandle),
