@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.runtime.derivedStateOf
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.animateFloatAsState
@@ -70,6 +71,8 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
     var adding by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val app = workspace.app
+    // Read in the list's content, the line recomposes the list only when it changes, never on a write's count alone.
+    val said by remember(app) { derivedStateOf { standing(app.connection, app.session) } }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0),
@@ -104,7 +107,7 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 120.dp)) {
-            standing(app.connection, app.session)?.let { line ->
+            said?.let { line ->
                 item(key = "standing") {
                     Text(
                         line,

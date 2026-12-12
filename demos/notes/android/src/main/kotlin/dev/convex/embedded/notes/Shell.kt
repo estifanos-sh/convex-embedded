@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.isImeVisible
@@ -167,12 +168,14 @@ private fun Drawer(workspace: Workspace, close: () -> Unit) {
     val app = workspace.app
     var why by remember { mutableStateOf(false) }
     val failure = app.connection.failure
+    // The drawer is composed while closed: it recomposes when the line changes, never on a write's count alone.
+    val line by remember(app) { derivedStateOf { standing(app.connection, app.session) } }
     ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(horizontal = 28.dp).padding(top = 28.dp, bottom = 16.dp)) {
             Text(workspace.name, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(4.dp))
             Text(
-                standing(app.connection, app.session) ?: "Up to date",
+                line ?: "Up to date",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

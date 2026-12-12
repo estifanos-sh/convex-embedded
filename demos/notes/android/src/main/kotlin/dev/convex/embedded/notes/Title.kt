@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import androidx.compose.runtime.derivedStateOf
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,8 +53,13 @@ class Title(
             is Write.Sent -> true
             is Write.Failed -> now.writes > 0
         }
+    /**
+     * Derived, so a reader is told only when the failure itself changes: each keystroke moves
+     * [write] from settled to sent and back, and a page reads every block's failure.
+     */
+    private val failed = derivedStateOf { (write as? Write.Failed)?.failure }
     val failure: Failure?
-        get() = (write as? Write.Failed)?.failure
+        get() = failed.value
     var committed: ((Long) -> Unit)? = null
 
     /** Told once every keystroke typed so far is committed or has failed. */

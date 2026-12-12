@@ -1300,7 +1300,9 @@ class Body(
     }
 
     private suspend inline fun <reified T> call(name: String, args: Map<String, Any?>): T {
-        Perf.bytes(name, args)
+        // Encoding the arguments to count their bytes is a log line's work: off the main thread,
+        // which an undispatched keystroke's write runs on up to its first suspension.
+        scope.launch(Dispatchers.Default) { Perf.bytes(name, args) }
         return if (name.startsWith("local/")) client.action<T>(name, args) else client.mutation<T>(name, args)
     }
 
