@@ -10,13 +10,14 @@
  */
 import { Hex } from "../../src/lib/digest";
 import { LIMITS } from "../../src/lib/limits";
-import type { Op } from "../../src/lib/sealed";
+import type { Op, Public } from "../../src/lib/sealed";
 import { append, entries, escrow, join } from "../../src/component/keyrings";
 import { Keyrings } from "../../src/component/keyring";
 import { Versions, type Ctx } from "../oracle/store";
 import { Ring, type Wrapped, published, wrapping } from "../ring";
 import { Signer } from "../signer";
 import type { Appended, Attributed, Invited, Paged } from "../../../../docs/spec/sync/keys.yaml";
+import type { Suited } from "../../../../docs/spec/fields/sealed.yaml";
 
 const ZERO = new Uint8Array(32);
 const MEMBERS = 200;
@@ -490,6 +491,86 @@ export class KeyringAppends {
       false,
     );
     await this.#voided(audience, alice, bob, carol);
+    await this.#unsuited(alice);
+  }
+
+  /**
+   * {@link Suited}: the deployment files no entry naming a public of a suite it does not declare,
+   * nor one that is not its suite's length, a `Key`'s or an `Invite`'s alike.
+   */
+  async #unsuited(owner: Account): Promise<void> {
+    const audience = new Ring();
+    audience.signer = owner.signer;
+    audience.anchor = { length: owner.ring.length, tip: owner.ring.tip };
+    const device = Hex.encode(owner.signer.key);
+    this.#expect(
+      "a second audience rooted",
+      await this.#append(owner.user, {
+        entries: await audience.chain({
+          op: "root",
+          name: { kind: "audience", table: "teams", row: "suites" },
+          member: { kind: "account", key: Hex.decode(owner.ring.root) ?? ZERO },
+        }),
+      }),
+      true,
+    );
+    const keyed = async (recipient: Public): Promise<Outcome> => {
+      const { tip, length, key } = audience;
+      const op = audience.rekey();
+      const filed = {
+        ...audience.wrap("account", owner.ring.root, owner.public),
+        filed: true as const,
+      };
+      const outcome = await this.#append(owner.user, {
+        root: audience.root,
+        entries: await audience.chain(op.op === "key" ? { ...op, recipient } : op),
+        wraps: [filed],
+        stage: { key: Hex.encode(audience.key ?? ZERO), device, entries: [] },
+      });
+      if (!outcome.admitted) {
+        audience.tip = tip;
+        audience.length = length;
+        audience.key = key;
+      }
+      return outcome;
+    };
+    const refused = (outcome: Outcome): Outcome => ({
+      ...outcome,
+      admitted: !outcome.admitted && (outcome.refusal ?? "").includes("unsuited"),
+    });
+    this.#expect(
+      "a Key naming a public of an undeclared suite: refused unsuited",
+      refused(await keyed({ suite: 3, key: random(1216) })),
+      true,
+    );
+    this.#expect(
+      "a Key naming a public that is not its suite's length: refused unsuited",
+      refused(await keyed({ suite: 2, key: random(32) })),
+      true,
+    );
+    this.#expect("a Key naming a public of the declared suite", await keyed(published()), true);
+    const { tip, length } = audience;
+    const invited = await this.#append(owner.user, {
+      root: audience.root,
+      entries: await audience.chain({
+        op: "invite",
+        key: (await Invitation.open()).key,
+        recipient: { suite: 3, key: random(1216) },
+      }),
+      invite: {
+        token: Hex.encode(random(16)),
+        escrow: { key: Hex.encode(audience.key ?? ZERO), bytes: wrapping() },
+      },
+    });
+    if (!invited.admitted) {
+      audience.tip = tip;
+      audience.length = length;
+    }
+    this.#expect(
+      "an Invite naming a public of an undeclared suite: refused unsuited",
+      refused(invited),
+      true,
+    );
   }
 
   /**

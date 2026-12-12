@@ -4,7 +4,7 @@ import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, removedRefused, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
-import { Suite } from "../lib/suite";
+import { Suite, SUITES } from "../lib/suite";
 import { Joined } from "./joined";
 import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
@@ -19,6 +19,7 @@ import {
   readWrap,
 } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type { Suited } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Homes } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Anchored,
@@ -1665,12 +1666,28 @@ export class Keyrings {
     return SMALL.includes(hex);
   }
 
+  /** {@link Suited} */
   static #entry(
     this: void,
     buffer: ArrayBuffer,
   ): { entry: Entry; bytes: ArrayBuffer; digest: string } {
     const bytes = new Uint8Array(buffer);
     const entry = Keyrings.#decoded(buffer, readEntry, "an entry");
+    const { op } = entry.body;
+    const named =
+      op.op === "key" || op.op === "invite"
+        ? op.recipient
+        : op.op === "root" ||
+            op.op === "add" ||
+            op.op === "reset" ||
+            op.op === "linked" ||
+            op.op === "approved"
+          ? op.public
+          : undefined;
+    if (named !== undefined && SUITES.get(named.suite) !== named.key.length)
+      throw unsuited(
+        `an entry names a public of suite ${named.suite} this version does not read, or not of its length.`,
+      );
     return {
       entry,
       bytes: buffer,
