@@ -405,7 +405,7 @@ function sheet(colors: Palette) {
       borderCurve: "continuous",
     },
     primary: { backgroundColor: colors.accent.base },
-    brand: { backgroundColor: colors.brand.base },
+    brand: { backgroundColor: colors.brand.base, borderRadius: 999 },
     secondary: ios
       ? { backgroundColor: colors.background.secondary }
       : { borderWidth: 1, borderColor: colors.line.emphasis },

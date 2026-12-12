@@ -458,7 +458,7 @@ function LeadField({ body, editable }: { body: Body; editable: boolean }) {
         underlineColorAndroid="transparent"
       >
         <Text style={[text.page, styles.ink]}>{shown === null ? title : `${title}\n`}</Text>
-        {shown === null ? null : <Text style={[text.prose, styles.ink]}>{shown}</Text>}
+        {shown === null ? null : <Text style={[styles.lead, text.prose, styles.ink]}>{shown}</Text>}
       </TextInput>
       {failed ? (
         <Banner
@@ -484,6 +484,8 @@ function sheet(colors: Palette) {
   return StyleSheet.create({
     flex: { flex: 1 },
     ink: { color: colors.content.primary },
+    /** The line under the title, which would take the title's weight and tracking from the field. */
+    lead: { fontWeight: "400", letterSpacing: 0 },
     page: { flex: 1, backgroundColor: colors.background.secondary },
     pane: { flex: 1, backgroundColor: colors.background.secondary },
     bar: {

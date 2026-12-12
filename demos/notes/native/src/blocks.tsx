@@ -74,6 +74,8 @@ const heading: Readonly<Record<"h1" | "h2" | "h3", TextStyle>> = ios
     };
 const small = text.footnote.fontSize ?? 13;
 const radius = { small: 8 };
+/** The keyboard bar's pill height, as Swift's (`Bars.swift`, `KeyStrip.pill`). */
+const PILL = 36;
 
 import { matching, solid } from "../../lib/kinds";
 import { utf16, type Rich } from "../../lib/rich";
@@ -620,14 +622,62 @@ const SYMBOLS: Record<string, Glyph> = {
   image: { ios: "photo", android: "image" },
 };
 
+/**
+ * The slash command's kinds as the keyboard bar's one row, as Swift's (`Bars.swift`): an icon and
+ * label pill a kind, the first match tinted, the row fading at its trailing edge.
+ */
+function SlashChips({ body, query }: { body: Body; query: string }) {
+  const styles = sheets[useScheme()];
+  const colors = usePalette();
+  return (
+    <View style={styles.strip}>
+      <ScrollView
+        contentContainerStyle={styles.tools}
+        horizontal
+        keyboardShouldPersistTaps="always"
+        showsHorizontalScrollIndicator={false}
+      >
+        {matching(query).map((kind, index) => (
+          <Pressable
+            accessibilityLabel={kind.label}
+            accessibilityRole="button"
+            accessibilityState={{ selected: index === 0 }}
+            android_ripple={{ color: colors.background.hover }}
+            key={kind.id}
+            onPress={() => body.choose(kind)}
+            style={({ pressed }) => [
+              styles.pill,
+              index === 0 && styles.pillOn,
+              ios && pressed && styles.pressed,
+            ]}
+          >
+            <Symbol
+              color={colors.content.primary}
+              name={SYMBOLS[kind.id] ?? { ios: "square", android: "check_box_outline_blank" }}
+              size={15}
+            />
+            <Text style={styles.pillLabel}>{kind.label}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <View pointerEvents="none" style={styles.fade}>
+        {FADE.map((opacity) => (
+          <View key={opacity} style={[styles.fadeStep, { opacity }]} />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** The trailing fade's strips, clear to the bar's background. */
+const FADE = [0.15, 0.35, 0.55, 0.75, 0.9, 1];
+
 function KindMenu({ body }: { body: Body }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const menu = useSignal(body.menu);
-  if (menu === null) return null;
-  const shown = matching(menu.mode === "slash" ? menu.query : "").filter(
-    (kind) => menu.mode === "slash" || kind.type !== "image",
-  );
+  if (menu === null || menu.mode === "slash") return null;
+  const shown = matching("").filter((kind) => kind.type !== "image");
   if (shown.length === 0) return null;
   return (
     <ScrollView keyboardShouldPersistTaps="always" style={styles.menu}>
@@ -738,6 +788,13 @@ function Tools({ body, onLink }: { body: Body; onLink: () => void }) {
   const ranged = useSignal(body.range) !== null;
   const focused = useSignal(body.focused);
   const block = focused === null ? undefined : body.block(focused);
+  const menu = useSignal(body.menu);
+  if (menu?.mode === "slash" && matching(menu.query).length > 0)
+    return (
+      <View style={styles.bar}>
+        <SlashChips body={body} query={menu.query} />
+      </View>
+    );
   return (
     <View style={styles.bar}>
       <KindMenu body={body} />
@@ -838,6 +895,8 @@ function LinkPrompt({
 
 function Toolbar({ body }: { body: Body }) {
   const focused = useSignal(body.focused);
+  // The line under the title is no block, but its slash command shows the same bar.
+  const slashing = useSignal(body.menu)?.mode === "slash";
   const [linking, setLinking] = useState<Block | undefined>(undefined);
   const [keyboard, setKeyboard] = useState(0);
   const insets = useSafeAreaInsets();
@@ -860,7 +919,7 @@ function Toolbar({ body }: { body: Body }) {
   // Android's keyboard height leaves out the navigation bar under it.
   return (
     <>
-      {focused !== null && keyboard > 0 ? <Tools body={body} onLink={link} /> : null}
+      {(focused !== null || slashing) && keyboard > 0 ? <Tools body={body} onLink={link} /> : null}
       <View style={{ height: keyboard > 0 && !ios ? keyboard + insets.bottom : keyboard }} />
       {prompt}
     </>
@@ -1289,21 +1348,60 @@ function sheet(colors: Palette) {
     tools: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 2,
-      paddingHorizontal: space.sm,
-      paddingVertical: 6,
+      gap: space.sm,
+      paddingHorizontal: space.md,
+      paddingVertical: space.sm,
       flexGrow: 1,
     },
     tool: {
-      width: 40,
-      height: 36,
+      width: PILL + space.sm,
+      height: PILL,
       alignItems: "center",
       justifyContent: "center",
-      borderRadius: radius.small,
-      borderCurve: "continuous",
+      borderRadius: PILL / 2,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line.standard,
+      backgroundColor: colors.background.secondary,
     },
     toolActive: {
-      backgroundColor: colors.background.tertiary,
+      backgroundColor: colors.background.selected,
+    },
+    strip: {
+      flexDirection: "row",
+    },
+    pill: {
+      height: PILL,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.sm - 2,
+      paddingLeft: space.md,
+      paddingRight: space.lg - 2,
+      borderRadius: PILL / 2,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line.standard,
+      backgroundColor: colors.background.secondary,
+    },
+    // Swift's tinted pill: the accent at about a fifth, in either scheme.
+    pillOn: {
+      backgroundColor: `${colors.accent.base}2e`,
+      borderColor: "transparent",
+    },
+    pillLabel: {
+      color: colors.content.primary,
+      fontSize: 15,
+      fontWeight: "500",
+    },
+    fade: {
+      position: "absolute",
+      top: 0,
+      bottom: 0,
+      right: 0,
+      width: space.xxxl,
+      flexDirection: "row",
+    },
+    fadeStep: {
+      flex: 1,
+      backgroundColor: colors.background.primary,
     },
     spacer: {
       flex: 1,

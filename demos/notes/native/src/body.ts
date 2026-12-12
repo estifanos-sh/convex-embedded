@@ -1019,7 +1019,13 @@ export class Body {
       return;
     }
     if (strip !== "") void this.#track(block.type(text.slice(0, from) + text.slice(end)));
-    this.set(block.id, kind.type, kind.props);
+    if (!this.lead.holds(block.id) || kind.type === "paragraph")
+      return this.set(block.id, kind.type, kind.props);
+    // A kind other than a paragraph takes the line under the title into the body: the caret follows.
+    void this.#intent(async () => {
+      await this.#setNow(block.id, kind.type, kind.props);
+      this.focus(block.id, from);
+    });
   }
 
   #props(id: BlockId, type: string, props: Props): Props {
