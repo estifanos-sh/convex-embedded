@@ -192,6 +192,10 @@ final class Workspace {
     do {
       let made: String = try await client.mutation("pages:create", with: args)
       if let parent { space.collapsed.remove(parent) }
+      // The id answered is the one this device minted; by now its row may be listed under its
+      // hosted id, which `page(_:)` would never find, so the page opens in the space it was made in
+      // (docs/spec/storage/ids.md, Reached).
+      _ = page(made, in: space)
       show(.page(made))
     } catch {
       failure = Failure(error)
