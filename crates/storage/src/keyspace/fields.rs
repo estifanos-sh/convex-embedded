@@ -414,13 +414,19 @@ impl Keys<'_> {
         own: &Writer,
     ) -> Result<bool, StorageError> {
         let prefix = self.place(Table::FieldUnanswered, place)?;
+        let below = self.place(Table::FieldUnanswered, place)?.fixed(&own.0);
         let past = self
             .place(Table::FieldUnanswered, place)?
             .fixed(&own.0)
             .fixed(&[0xFF; 8]);
         let mut other = false;
-        for after in [None, Some(past.as_bytes())] {
-            self.range(&prefix, after, lsm::Order::Asc, 1, &mut |mut key, _| {
+        // Each side of `own`'s rows read away from them, so no entry an answer of `own` deleted
+        // is walked (docs/spec/principles.yaml, Cost).
+        for (after, order) in [
+            (below.as_bytes(), lsm::Order::Desc),
+            (past.as_bytes(), lsm::Order::Asc),
+        ] {
+            self.range(&prefix, Some(after), order, 1, &mut |mut key, _| {
                 other |= key.fixed(sequence::WRITER)? != own.0.as_slice();
                 Ok(false)
             })?;
