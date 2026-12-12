@@ -15,12 +15,11 @@ pub struct Dead {
     least: BTreeSet<(u64, Handle)>,
 }
 
+/// docs/spec/principles.yaml, Cost
 fn least(removals: &Removals) -> u64 {
-    removals
-        .iter()
-        .map(|(sequence, _)| *sequence)
-        .min()
-        .unwrap_or(u64::MAX)
+    #[cfg(feature = "counters")]
+    crate::GAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    removals.first().map_or(u64::MAX, |(sequence, _)| *sequence)
 }
 
 impl Dead {
@@ -39,8 +38,11 @@ impl Dead {
         self.cells.contains_key(&handle)
     }
 
-    pub fn insert(&mut self, handle: Handle, removals: Removals) {
+    pub fn insert(&mut self, handle: Handle, mut removals: Removals) {
         self.remove(handle);
+        if let Some(at) = (0..removals.len()).min_by_key(|at| removals[*at].0) {
+            removals.swap(0, at);
+        }
         self.least.insert((least(&removals), handle));
         self.cells.insert(handle, removals);
     }
@@ -58,6 +60,8 @@ impl Dead {
         let was = least(removals);
         removals.push(removal);
         if removal.0 < was {
+            let last = removals.len() - 1;
+            removals.swap(0, last);
             self.least.remove(&(was, handle));
             self.least.insert((removal.0, handle));
         }

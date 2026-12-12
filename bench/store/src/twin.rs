@@ -56,6 +56,7 @@ mod declared;
 mod deployment;
 mod drain;
 mod followed;
+mod gaps;
 mod growth;
 mod history;
 mod ids;
@@ -2795,6 +2796,13 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("gaps") {
+        return if gaps::gaps() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("scanned") {
         return if scanned::scanned() {
             ExitCode::SUCCESS
@@ -3094,6 +3102,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let renamed = followed::followed();
     let unraw = raw::raw();
     let scans = scanned::scanned();
+    let gapped = gaps::gaps();
     let repointed = match pairs::repointed() {
         Ok(line) => {
             println!("repointed: {line}");
@@ -3115,6 +3124,7 @@ pub fn run(args: &[String]) -> ExitCode {
         && renamed
         && unraw
         && scans
+        && gapped
         && repointed
         && roomed
     {
