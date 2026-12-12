@@ -737,9 +737,10 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             value::Value::String("Stored records".to_owned()),
         ),
     ]);
+    let document = value::Value::Object(fields).encode();
     let doc = layout
         .data
-        .doc(&value::Value::Object(fields).encode(), 1.5, &[])?;
+        .keyed(layout.data.stored(&document, 1.5, &[])?, &document)?;
     super::documents::sample(keys, &layout, doc)
 }
 

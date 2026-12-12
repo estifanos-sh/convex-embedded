@@ -261,13 +261,10 @@ impl Data {
         Ok((out.finish(), size))
     }
 
-    pub(crate) fn doc(
-        &self,
-        document: &[u8],
-        creation_time: f64,
-        skip: &[Arc<str>],
-    ) -> Result<Doc, StorageError> {
-        self.keyed(self.stored(document, creation_time, skip)?, document)
+    /// Refuses `document` as [`Self::keyed`] does, building no row.
+    pub(crate) fn fits(&self, document: &[u8]) -> Result<(), StorageError> {
+        let mut fields = Entries::new(document).map_err(refused)?;
+        self.cols(&mut fields, &mut Vec::new())
     }
 
     pub(crate) fn keyed(&self, mut doc: Doc, document: &[u8]) -> Result<Doc, StorageError> {

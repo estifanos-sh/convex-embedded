@@ -22,7 +22,7 @@ pub(super) struct Settled<'a> {
     pub(super) hosted: &'a str,
 }
 
-type Rekeyed = (Option<DocWrite<'static>>, Vec<(String, String)>);
+type Rekeyed = (Option<(DeleteIn, DocWrite<'static>)>, Vec<(String, String)>);
 
 pub(crate) type Moved = Option<CommitResult>;
 
@@ -315,7 +315,10 @@ impl Txn<'_> {
             let Some((doc, held)) = rekeyed else {
                 continue;
             };
-            moved.doc_writes.extend(doc);
+            if let Some((minted, hosted)) = doc {
+                moved.deletes.push(minted);
+                moved.doc_writes.push(hosted);
+            }
             named.extend(held);
             renamed.insert(row.minted.to_owned(), row.hosted.to_owned());
             for id in [row.minted, row.hosted] {
@@ -329,7 +332,7 @@ impl Txn<'_> {
             return Ok(None);
         }
         if !moved.doc_writes.is_empty() {
-            // docs/spec/storage/ids.md, Reached
+            // docs/spec/storage/ids.md, Reached, Unnamed
             self.rows_write(&mut moved, CommitSource::Remote)?;
         }
         self.refs_renamed(named, &renamed, &mut rows)?;
@@ -420,7 +423,6 @@ impl Txn<'_> {
             if fielded {
                 owed = keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
             }
-            keys.refs_rehold(&identity, row.table, row.minted, row.hosted)?;
             Ok(Some(doc))
         })?;
         if owed {
@@ -430,18 +432,6 @@ impl Txn<'_> {
             return Ok(None);
         };
         drop(identity);
-        if doc.is_some() {
-            self.rows_write(
-                &mut WriteBatch {
-                    deletes: vec![DeleteIn {
-                        table: row.table.to_owned(),
-                        id: row.minted.to_owned(),
-                    }],
-                    ..WriteBatch::default()
-                },
-                CommitSource::Remote,
-            )?;
-        }
         if fielded {
             self.fields_resident_moved(row.table, row.minted, row.hosted)?;
             self.held_rekeyed(row.table, row.minted, row.hosted)?;
@@ -449,15 +439,22 @@ impl Txn<'_> {
         self.origin_rekey(row)?;
         let held = self.refs_take(row.table, row.minted)?;
         let moved = doc
-            .map(|doc| -> Result<DocWrite<'static>, StorageError> {
-                Ok(DocWrite {
-                    table: row.table.to_owned(),
-                    id: row.hosted.to_owned(),
-                    data: Cow::Owned(runtime.layout.data.document(doc.data())?),
-                    creation_time: doc.creation_time(),
-                    insert: false,
-                })
-            })
+            .map(
+                |doc| -> Result<(DeleteIn, DocWrite<'static>), StorageError> {
+                    let minted = DeleteIn {
+                        table: row.table.to_owned(),
+                        id: row.minted.to_owned(),
+                    };
+                    let hosted = DocWrite {
+                        table: row.table.to_owned(),
+                        id: row.hosted.to_owned(),
+                        data: Cow::Owned(runtime.layout.data.document(doc.data())?),
+                        creation_time: doc.creation_time(),
+                        insert: false,
+                    };
+                    Ok((minted, hosted))
+                },
+            )
             .transpose()?;
         Ok(Some((moved, held)))
     }

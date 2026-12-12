@@ -65,20 +65,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    pub(crate) fn refs_rehold(
-        &mut self,
-        identity: &str,
-        holder: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        for (table, id) in self.refs_held(identity, holder, from)? {
-            self.ref_delete(identity, &table, &id, holder, from)?;
-            self.ref_write(identity, &table, &id, holder, to, true)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn refs_take(
         &mut self,
         identity: &str,

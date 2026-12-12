@@ -335,7 +335,7 @@ impl Txn<'_> {
                         return Err(json_decode("push after-image value"));
                     }
                     let data = value.encode();
-                    if table.layout.data.doc(&data, *creation_time, &[]).is_err() {
+                    if table.layout.data.fits(&data).is_err() {
                         continue;
                     }
                     self.rows_write(
