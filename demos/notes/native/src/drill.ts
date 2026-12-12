@@ -3,7 +3,7 @@ import type { Id } from "$convex/_generated/dataModel";
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import type { ConnectionState } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
-import { Linking, Platform } from "react-native";
+import { Dimensions, Linking, Platform } from "react-native";
 
 import type { Account } from "./account";
 import type { Bodies } from "./bodies";
@@ -14,6 +14,7 @@ import { decodeRequest, state, unlock } from "./keys";
 import type { Joins } from "./joins";
 import type { Linked } from "./linked";
 import type { Navigator } from "./navigator";
+import { wideWidth } from "./theme";
 
 import { solid } from "../../lib/kinds";
 import { Signal } from "../../lib/signal";
@@ -94,7 +95,16 @@ export class Drill {
 
   async #step([verb, id = "", text = ""]: string[], bodies: Bodies): Promise<void> {
     if (verb === "name") {
+      // A sign-in starts once the root has read the session this device holds, and the next
+      // step runs once it is signed in (or refused), as the Swift app's waits for its workspace.
+      await until(this.account.state, (state) => state.kind !== "unread");
       if (this.account.name !== id) this.account.signIn(id);
+      await until(
+        this.account.state,
+        (state) =>
+          state.kind === "signedIn" ||
+          (state.kind === "signedOut" && !state.pending && state.refused !== null),
+      );
       return;
     }
     if (verb === "join") {
@@ -194,7 +204,7 @@ export class Drill {
     if (verb === "open") {
       const found = await this.#titled(id);
       await this.#open(found.page);
-      this.navigator.open(found.space, found.page, false);
+      this.navigator.open(found.space, found.page, wide());
       return;
     }
     if (verb === "exchange") {
@@ -264,7 +274,7 @@ export class Drill {
         ? space.space.home
         : space?.space.pages.find((node) => node.page === id)?.page;
     if (space === undefined || page === undefined) return;
-    if (verb === "enter") this.navigator.open(space.space._id, page, false);
+    if (verb === "enter") this.navigator.open(space.space._id, page, wide());
     const body = bodies.open(space.space._id, page, space.space.kind === "private");
     await until(body.loaded, (loaded) => loaded);
     if (verb === "burst") {
@@ -488,6 +498,11 @@ async function merged(body: Body, at: number): Promise<void> {
 }
 
 /** Resolves once `signal` holds a value `done` accepts. */
+/** Whether the window is wide now, as the shell's `useWide` reads it, so a page opens beside the sidebar. */
+function wide(): boolean {
+  return Dimensions.get("window").width >= wideWidth;
+}
+
 function until<T>(signal: Signal<T>, done: (value: T) => boolean): Promise<void> {
   if (done(signal.get())) return Promise.resolve();
   return new Promise((resolve) => {

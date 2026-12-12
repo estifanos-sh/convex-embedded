@@ -31,12 +31,12 @@ export const mono = ios ? "Menlo" : "monospace";
 /** The smallest touch target the platform asks for. */
 export const touch = ios ? layout.touchIos : layout.touchAndroid;
 
-/**
- * Whether the window is wide (iPad regular width, Android expanded at 840 dp): the sidebar stands
- * beside the page instead of a stack.
- */
+/** The least window width that is wide (iPad regular width, Android expanded at 840 dp). */
+export const wideWidth = ios ? 700 : 840;
+
+/** Whether the window is wide: the sidebar stands beside the page instead of a stack. */
 export function useWide(): boolean {
-  return useWindowDimensions().width >= (ios ? 700 : 840);
+  return useWindowDimensions().width >= wideWidth;
 }
 
 /** Corner radii by element, per platform (iOS's continuous corners, Material 3's shapes). */
