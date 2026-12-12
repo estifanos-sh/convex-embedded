@@ -364,7 +364,7 @@ fn followed(records: usize, leave: Leave) -> Out<(Value, Vec<String>)> {
     let sent: Vec<i64> = field.records.iter().map(|(counter, _)| counter).collect();
     let (router, chunks, _) =
         Chars::first(&format!(",{}", &seed[1..]), &storage::held::BOUND).map_err(held)?;
-    field.realign(&router, &chunks).map_err(held)?;
+    field.realign(&router, &chunks, None).map_err(held)?;
     typed(&mut field, &mut random, "z")?;
     let (walked, steps0) = (field.work.walked, steps(&field));
     let mut field = storage::held::Field::Text(Box::new(field));

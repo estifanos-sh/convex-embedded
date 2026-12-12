@@ -2003,7 +2003,7 @@ fn land(
                 } => {
                     unkeyed = match field {
                         Field::Text(chars) => {
-                            land_text(chars, own, (containers, &docs), maps, foreign)?;
+                            land_text(chars, own, (containers, &docs), maps, (foreign, seeded))?;
                             Vec::new()
                         }
                         Field::Kinds(held) => land_containers(
@@ -2179,7 +2179,7 @@ fn follow(
         Field::Text(chars) => {
             let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
             if foreign {
-                chars.realign(&router, &chunks)?;
+                chars.realign(&router, &chunks, seeded)?;
             }
             if next != kept.next {
                 return Err(broken("a followed fold that numbered a document"));
@@ -2371,7 +2371,7 @@ fn land_text(
     own: Option<u32>,
     (containers, docs): (Vec<Shape>, &[(u32, Vec<u8>)]),
     maps: Vec<Map>,
-    foreign: bool,
+    (foreign, seeded): (bool, Option<Version>),
 ) -> Out<()> {
     let [root] =
         <[Shape; 1]>::try_from(containers).map_err(|_| broken("a text answered as containers"))?;
@@ -2380,7 +2380,7 @@ fn land_text(
         chunks.push(Chunk::decode(bytes, *inc).map_err(|_| broken("a chunk"))?);
     }
     if foreign {
-        field.realign(&root.router, &chunks)?;
+        field.realign(&root.router, &chunks, seeded)?;
     }
     lay_text(field, own, root.router, &chunks, maps)
 }
@@ -2388,7 +2388,7 @@ fn land_text(
 /// docs/spec/fields/log.yaml, Born
 fn seed_text(field: &mut Chars, own: Option<u32>, text: &str, digest: u128) -> Out<()> {
     let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
-    field.realign(&router, &chunks)?;
+    field.realign(&router, &chunks, None)?;
     lay_text(field, own, router, &chunks, maps)?;
     field.origin = Some(digest);
     Ok(())

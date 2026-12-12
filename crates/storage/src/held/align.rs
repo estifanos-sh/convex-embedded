@@ -10,7 +10,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::count;
 
 use super::Chars;
-use super::record::{Delete, Phase, Target};
+use super::record::{Answer, Delete, Phase, Target, Version};
 use super::view::{Handle, State, lost};
 use crate::error::StorageError;
 
@@ -207,19 +207,32 @@ impl Chars {
     /// key and a log key can be one key naming different chars, so every record's row is written
     /// again with the head, its anchors and deletes naming the log's keys: a reopen places them on
     /// the chars the view held (docs/spec/principles.yaml, `NoLoss`). The answer then lands as on a
-    /// seed of its own value.
-    pub fn realign(&mut self, router: &Router, chunks: &[Chunk]) -> Result<(), StorageError> {
-        let minted: Vec<(i64, Phase)> = self
+    /// seed of its own value (docs/spec/fields/log.yaml, Reseeded).
+    #[expect(clippy::too_many_lines, reason = "docs/spec/fields/log.yaml, Reseeded")]
+    pub fn realign(
+        &mut self,
+        router: &Router,
+        chunks: &[Chunk],
+        seeded: Option<Version>,
+    ) -> Result<(), StorageError> {
+        let minted: Vec<(i64, Phase, bool, Answer)> = self
             .records
             .iter()
             .filter(|(_, record)| record.stage.phase() != Phase::Local)
-            .map(|(counter, record)| (counter, record.stage.phase()))
+            .map(|(counter, record)| {
+                (
+                    counter,
+                    record.stage.phase(),
+                    record.pair().replaced(seeded),
+                    record.stage.answer(),
+                )
+            })
             .collect();
-        for (counter, phase) in minted {
-            if phase == Phase::Sent {
-                self.unkey(counter)?;
-            } else {
-                self.release(counter)?;
+        for (counter, phase, replaced, answer) in minted {
+            match (phase, replaced, answer) {
+                (Phase::Sent, true, Answer::Answered) => self.fold(counter)?,
+                (Phase::Sent, false, _) => self.unkey(counter)?,
+                _ => self.release(counter)?,
             }
         }
         let mut cells: Vec<Handle> = Vec::new();

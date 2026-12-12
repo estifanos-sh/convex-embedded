@@ -521,7 +521,13 @@ Reseeded:
     replaced, deleting that state's bodies and maps, and folds the rows logged since on it: a row
     keyed against a control version the re-seed replaced (one below `seeded`, or another
     derivation at its counter) folds to nothing, for the outside write committed after it and
-    overwrote what it wrote. A push never logs such a row: it is re-keyed (Rekeyed).
+    overwrote what it wrote. A push never logs such a row: it is re-keyed (Rekeyed). A record keyed
+    on a seed is keyed against the first state, counter 0, which every re-seed replaced. The first
+    state of the row's value at `seeded` holds every write the deployment applied at or before
+    it, so a device's record keyed against a state the re-seed replaced whose push answered it
+    applied is in that value already: it lands as applied, its chars and items the head's the
+    device's realignment finds in the re-seeded value, never keyed or sent again; one no answer
+    applied is re-keyed (Rekeyed).
   from: [Named, Hold, Unlanded, principles.Convex, principles.OnePath, principles.Deterministic]
 
 Rekeyed:
