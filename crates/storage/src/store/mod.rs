@@ -33,6 +33,7 @@ mod content;
 mod core;
 mod dirty;
 mod documents;
+pub(crate) use documents::Token;
 mod fields;
 mod file;
 pub use file::SEALED;

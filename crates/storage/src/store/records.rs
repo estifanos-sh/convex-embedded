@@ -43,9 +43,9 @@ use crate::types::{
     UploadReceipt,
 };
 
-const IDENTITY: &str = "identity";
-const TABLE: &str = "issues";
-const ROW: &str = "issues|row";
+pub(super) const IDENTITY: &str = "identity";
+pub(super) const TABLE: &str = "issues";
+pub(super) const ROW: &str = "issues|row";
 const OWNER: [u8; 16] = [7; 16];
 /// Each sample with every optional field present, and again with every one absent.
 const BRANCHES: [bool; 2] = [true, false];
@@ -740,8 +740,7 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let doc = layout
         .data
         .doc(&value::Value::Object(fields).encode(), 1.5, &[])?;
-    keys.documents(TABLE, IDENTITY, &layout)
-        .write(ROW, doc, false)
+    super::documents::sample(keys, &layout, doc)
 }
 
 /// Writes one record of `table` through its keyspace writer. A table its writer fills beside

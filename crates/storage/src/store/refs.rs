@@ -1,16 +1,18 @@
 //! docs/spec/storage/ids.md, Settled, Unnamed
 //! docs/spec/storage/layout.md, Refs
 
+use std::borrow::Cow;
+
 use value::{Minted, Value};
 
 use super::documents::TableRuntime;
 use super::{
-    Arc, CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, OriginKind, StorageError,
-    Txn, WriteBatch, origin_key,
+    CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, OriginKind, StorageError, Txn,
+    WriteBatch, origin_key,
 };
 use crate::keyspace::documents::Doc;
 use crate::push::{Image, Push};
-use crate::types::{FileMetadata, Origin, RowKey};
+use crate::types::{DeleteIn, DocWrite, FileMetadata, Origin, RowKey};
 
 const STORAGE: &str = "_storage";
 
@@ -20,7 +22,7 @@ pub(super) struct Settled<'a> {
     pub(super) hosted: &'a str,
 }
 
-type Rekeyed = (Option<(Arc<TableRuntime>, Doc)>, Vec<(String, String)>);
+type Rekeyed = (Option<DocWrite<'static>>, Vec<(String, String)>);
 
 pub(crate) type Moved = Option<CommitResult>;
 
@@ -301,7 +303,7 @@ impl Txn<'_> {
 
     pub(super) fn rekey(&self, settled: &[Settled<'_>]) -> Result<Moved, StorageError> {
         let mut renamed: FxHashMap<String, String> = FxHashMap::default();
-        let mut moved = Vec::new();
+        let mut moved = WriteBatch::default();
         let mut named = FxHashSet::default();
         let mut rows = Vec::new();
         for row in settled {
@@ -313,7 +315,7 @@ impl Txn<'_> {
             let Some((doc, held)) = rekeyed else {
                 continue;
             };
-            moved.extend(doc.map(|(runtime, doc)| (runtime, row.hosted, doc)));
+            moved.doc_writes.extend(doc);
             named.extend(held);
             renamed.insert(row.minted.to_owned(), row.hosted.to_owned());
             for id in [row.minted, row.hosted] {
@@ -326,9 +328,9 @@ impl Txn<'_> {
         if renamed.is_empty() {
             return Ok(None);
         }
-        let rename = |value: &mut Value| value.rename(&|text| renamed.get(text).cloned());
-        for (runtime, id, doc) in moved {
-            self.doc_renamed(&runtime, id, &doc, &rename, true)?;
+        if !moved.doc_writes.is_empty() {
+            // docs/spec/storage/ids.md, Reached
+            self.rows_write(&mut moved, CommitSource::Remote)?;
         }
         self.refs_renamed(named, &renamed, &mut rows)?;
         self.refs_commit(rows).map(Some)
@@ -382,7 +384,7 @@ impl Txn<'_> {
             let Some(doc) = self.documents(&runtime, |documents| documents.read(&id))? else {
                 continue;
             };
-            if self.doc_renamed(&runtime, &id, &doc, &rename, false)? {
+            if self.doc_renamed(&runtime, &id, &doc, &rename)? {
                 rows.push(RowKey {
                     table,
                     document_id: id,
@@ -411,12 +413,9 @@ impl Txn<'_> {
             if !keys.id_mapping_rekey(&identity, row.table, row.minted, row.hosted)? {
                 return Ok(None);
             }
-            let mut documents = keys.documents(row.table, &identity, &runtime.layout);
-            let doc = documents.read(row.minted)?;
-            if doc.is_some() {
-                documents.delete(row.minted)?;
-            }
-            drop(documents);
+            let doc = keys
+                .documents(row.table, &identity, &runtime.layout)
+                .read(row.minted)?;
             keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
             if fielded {
                 owed = keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
@@ -431,13 +430,36 @@ impl Txn<'_> {
             return Ok(None);
         };
         drop(identity);
+        if doc.is_some() {
+            self.rows_write(
+                &mut WriteBatch {
+                    deletes: vec![DeleteIn {
+                        table: row.table.to_owned(),
+                        id: row.minted.to_owned(),
+                    }],
+                    ..WriteBatch::default()
+                },
+                CommitSource::Remote,
+            )?;
+        }
         if fielded {
             self.fields_resident_moved(row.table, row.minted, row.hosted)?;
             self.held_rekeyed(row.table, row.minted, row.hosted)?;
         }
         self.origin_rekey(row)?;
         let held = self.refs_take(row.table, row.minted)?;
-        Ok(Some((doc.map(|doc| (runtime, doc)), held)))
+        let moved = doc
+            .map(|doc| -> Result<DocWrite<'static>, StorageError> {
+                Ok(DocWrite {
+                    table: row.table.to_owned(),
+                    id: row.hosted.to_owned(),
+                    data: Cow::Owned(runtime.layout.data.document(doc.data())?),
+                    creation_time: doc.creation_time(),
+                    insert: false,
+                })
+            })
+            .transpose()?;
+        Ok(Some((moved, held)))
     }
 
     fn rekey_file(&self, file: &Settled<'_>) -> Result<Option<Rekeyed>, StorageError> {
@@ -476,24 +498,24 @@ impl Txn<'_> {
         id: &str,
         doc: &Doc,
         rename: &dyn Fn(&mut Value) -> bool,
-        moved: bool,
     ) -> Result<bool, StorageError> {
         let mut fields = Value::Object(runtime.layout.data.decode(doc.data())?);
-        let data = if held_renamed(&runtime.def.name, &mut fields, rename)? {
-            runtime
-                .layout
-                .data
-                .doc(&fields.encode(), doc.creation_time(), &[])?
-        } else if moved {
-            runtime.layout.data.restored(&doc.bytes)?
-        } else {
+        if !held_renamed(&runtime.def.name, &mut fields, rename)? {
             return Ok(false);
-        };
-        let mut data = Some(data);
-        self.documents(runtime, |documents| match data.take() {
-            Some(data) => documents.write(id, data, false),
-            None => Ok(()),
-        })?;
+        }
+        self.rows_write(
+            &mut WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: runtime.def.name.clone(),
+                    id: id.to_owned(),
+                    data: Cow::Owned(fields.encode()),
+                    creation_time: doc.creation_time(),
+                    insert: false,
+                }],
+                ..WriteBatch::default()
+            },
+            CommitSource::Remote,
+        )?;
         Ok(true)
     }
 

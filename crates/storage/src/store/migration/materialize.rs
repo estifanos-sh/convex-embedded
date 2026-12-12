@@ -7,7 +7,8 @@ use crate::store::{
     OriginCursor, OriginRecord, RowChangeOp, RowHead, StorageError, TablePlacement, Txn,
     json_decode, millis, origin_disposition_decode, push_decode, record_mutation,
 };
-use crate::types::Origin;
+use crate::types::{CommitSource, Origin, WriteBatch};
+use std::borrow::Cow;
 use value::Value;
 
 type DevicePage = (String, String, Vec<Stored>, crate::data::Data);
@@ -265,14 +266,20 @@ impl Txn<'_> {
             return Ok(());
         }
         let fields = source.decode(row.doc.data())?;
-        let doc = table.layout.data.doc(
-            &Value::Object(fields).encode(),
-            row.doc.creation_time(),
-            &[],
+        self.rows_write(
+            &mut WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: table_name.to_owned(),
+                    id: row.id.clone(),
+                    data: Cow::Owned(Value::Object(fields).encode()),
+                    creation_time: row.doc.creation_time(),
+                    insert: false,
+                }],
+                ..WriteBatch::default()
+            },
+            CommitSource::Remote,
         )?;
-        let held = doc.clone();
-        self.doc_put(&table, &row.id, doc, false)?;
-        self.documents(&table, |documents| documents.index(&row.id, &held))
+        Ok(())
     }
 
     fn document_carried(&self, table: &str, id: &str) -> Result<bool, StorageError> {
@@ -327,11 +334,23 @@ impl Txn<'_> {
                     if !matches!(value, Value::Object(_)) {
                         return Err(json_decode("push after-image value"));
                     }
-                    let Ok(doc) = table.layout.data.doc(&value.encode(), *creation_time, &[])
-                    else {
+                    let data = value.encode();
+                    if table.layout.data.doc(&data, *creation_time, &[]).is_err() {
                         continue;
-                    };
-                    self.doc_put(&table, document_id, doc, false)?;
+                    }
+                    self.rows_write(
+                        &mut WriteBatch {
+                            doc_writes: vec![DocWrite {
+                                table: table_name.clone(),
+                                id: document_id.clone(),
+                                data: Cow::Owned(data),
+                                creation_time: *creation_time,
+                                insert: false,
+                            }],
+                            ..WriteBatch::default()
+                        },
+                        CommitSource::Remote,
+                    )?;
                     RowChangeOp::Write
                 }
                 Image::Deleted { .. } => RowChangeOp::Delete,
@@ -358,7 +377,7 @@ impl Txn<'_> {
         row: Option<value::Value>,
     ) -> Result<(), StorageError> {
         let definition = self.store().replicated_def(&head.table)?;
-        let table = self.store().runtime(&head.table)?;
+        self.store().runtime(&head.table)?;
         if self
             .read_dirty_head(&head.table, &head.local_document_id)?
             .is_none()
@@ -370,7 +389,13 @@ impl Txn<'_> {
                 &row.encode(),
                 head.updated_time,
             )?;
-            self.doc_write(&write, &table, false)?;
+            self.rows_write(
+                &mut WriteBatch {
+                    doc_writes: vec![write],
+                    ..WriteBatch::default()
+                },
+                CommitSource::Remote,
+            )?;
         }
         self.remote_doc_write(head)
     }

@@ -9,9 +9,23 @@ use super::{
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
-use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
+use crate::keyspace::documents::{Bodies, Documents, Found, Layout, Path, Scan};
 use crate::objects::Objects;
 use crate::types::{Bound, CommitChanges, IdMap, IdMappingContent, RowKey};
+
+/// Made only here, so [`Txn::rows_write`] is a document row's one writer (docs/spec/principles.yaml, Explicit).
+pub(crate) struct Token(());
+
+/// The layout samples' one document (`records.rs`), under their own table, partition and row.
+#[cfg(feature = "counters")]
+pub(super) fn sample(
+    keys: &mut crate::keyspace::Keys<'_>,
+    layout: &Layout,
+    doc: crate::keyspace::documents::Doc,
+) -> Result<(), StorageError> {
+    keys.documents(super::records::TABLE, super::records::IDENTITY, layout)
+        .write(&Token(()), super::records::ROW, doc, false)
+}
 
 pub(super) struct TableRuntime {
     /// Every collaborative field, each a top-level one, in ascending order: a queued image of a
@@ -777,7 +791,7 @@ impl Txn<'_> {
             let table = self.store().runtime(&first.table)?;
             self.documents(&table, |documents| {
                 run.iter()
-                    .try_for_each(|delete| documents.delete(&delete.id).map(drop))
+                    .try_for_each(|delete| documents.delete(&Token(()), &delete.id).map(drop))
             })?;
         }
         Ok(())
@@ -884,20 +898,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn doc_write(
-        &self,
-        doc_write: &DocWrite<'_>,
-        table: &TableRuntime,
-        data_only: bool,
-    ) -> Result<(), StorageError> {
-        if !data_only {
-            self.creation_time_note(doc_write.creation_time);
-        }
-        self.documents(table, |documents| {
-            Self::doc_written(documents, doc_write, table, data_only)
-        })
-    }
-
     fn doc_written(
         documents: &mut Documents<'_, '_>,
         doc_write: &DocWrite<'_>,
@@ -907,7 +907,7 @@ impl Txn<'_> {
         let data = &table.layout.data;
         let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
         if data_only {
-            if !documents.update_data(&doc_write.id, doc)? {
+            if !documents.update_data(&Token(()), &doc_write.id, doc)? {
                 return Err(StorageError::Invariant(format!(
                     "data-only update target was missing: {} {}",
                     doc_write.table, doc_write.id
@@ -916,18 +916,6 @@ impl Txn<'_> {
             return Ok(());
         }
         let doc = data.keyed(doc, &doc_write.data)?;
-        documents.write(&doc_write.id, doc, doc_write.insert)
-    }
-
-    /// Writes `doc` under `id`; an `insert` names a row no stored row holds.
-    pub(super) fn doc_put(
-        &self,
-        table: &TableRuntime,
-        id: &str,
-        doc: Doc,
-        insert: bool,
-    ) -> Result<(), StorageError> {
-        self.creation_time_note(doc.creation_time());
-        self.documents(table, |documents| documents.write(id, doc, insert))
+        documents.write(&Token(()), &doc_write.id, doc, doc_write.insert)
     }
 }

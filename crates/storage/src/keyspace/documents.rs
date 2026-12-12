@@ -30,6 +30,7 @@ use super::key::{Fields, Key};
 use super::names::Kind;
 use crate::data::Data;
 use crate::error::StorageError;
+use crate::store::Token;
 
 /// The terms each search index held of a row, as its stored bytes give them: `None` for an index
 /// the write leaves as it stands.
@@ -1040,17 +1041,6 @@ impl Documents<'_, '_> {
         doc.transpose()
     }
 
-    /// The number the row `id` carries, when the store holds it.
-    fn number(&mut self, prefix: &Key, id: &str) -> Result<Option<u64>, StorageError> {
-        let key = self.row_key(prefix, id);
-        let codec = &self.layout.data;
-        let mut number = Ok(None);
-        self.keys.read_with(key, &mut |value| {
-            number = codec.split(value).map(|(number, _)| number);
-        })?;
-        number
-    }
-
     /// The creation time and declared columns' order keys of the row at `key`, read from the
     /// stored bytes where the engine keeps them, never copied out whole. With `unless`, `None`
     /// when the row holds exactly those bytes, and `Some(None)` when it holds none.
@@ -1125,7 +1115,13 @@ impl Documents<'_, '_> {
     /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only
     /// those whose keys change are deleted and written. An insert names an id the runtime minted
     /// in this transaction, which no row holds, so nothing is read.
-    pub(crate) fn write(&mut self, id: &str, doc: Doc, insert: bool) -> Result<(), StorageError> {
+    pub(crate) fn write(
+        &mut self,
+        _: &Token,
+        id: &str,
+        doc: Doc,
+        insert: bool,
+    ) -> Result<(), StorageError> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
@@ -1198,35 +1194,14 @@ impl Documents<'_, '_> {
         self.keys.write(key, Vec::new());
     }
 
-    /// Writes every index entry of `doc`, which the row holds, for a partition whose entries were
-    /// dropped.
-    pub(crate) fn index(&mut self, id: &str, doc: &Doc) -> Result<(), StorageError> {
-        let prefix = self
-            .partition(true)?
-            .ok_or_else(|| decoded("a partition"))?;
-        let row = self.row_key(&prefix, id);
-        for index in &self.layout.indexes {
-            let base = self
-                .index_prefix(&prefix, index, true)?
-                .ok_or_else(|| decoded("an index"))?;
-            let entry = Self::index_key(base, index, Self::spelled(&prefix, &row), doc);
-            self.keys.write(entry, Vec::new());
-        }
-        self.keys.done(row.into());
-        let terms = self.layout.held(doc.creation_time(), doc.data(), &[])?;
-        let written = Written {
-            number: self.number(&prefix, id)?,
-            doc: Some(doc),
-            terms: &terms,
-            kept: &[],
-            insert: false,
-        };
-        self.search_write(&prefix, id, &written)
-    }
-
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
     /// none.
-    pub(crate) fn update_data(&mut self, id: &str, mut doc: Doc) -> Result<bool, StorageError> {
+    pub(crate) fn update_data(
+        &mut self,
+        _: &Token,
+        id: &str,
+        mut doc: Doc,
+    ) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
@@ -1257,7 +1232,7 @@ impl Documents<'_, '_> {
 
     /// Deletes the document `id` holds with its index and order entries; `false` when it holds
     /// none.
-    pub(crate) fn delete(&mut self, id: &str) -> Result<bool, StorageError> {
+    pub(crate) fn delete(&mut self, _: &Token, id: &str) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };

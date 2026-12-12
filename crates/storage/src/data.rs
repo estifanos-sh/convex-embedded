@@ -297,18 +297,6 @@ impl Data {
         })
     }
 
-    pub(crate) fn restored(&self, value: &[u8]) -> Result<Doc, StorageError> {
-        let data = value.get(8..).ok_or_else(decoded_time)?;
-        let mut bytes = Vec::with_capacity(value.len() + 17 * self.columns.len());
-        bytes.extend_from_slice(value);
-        self.cols(&mut self.entries(data)?, &mut bytes)?;
-        Ok(Doc {
-            bytes,
-            stored: value.len(),
-            number: None,
-        })
-    }
-
     pub(crate) fn keys(&self, value: &[u8]) -> Result<Doc, StorageError> {
         let (number, data) = self.split(value)?;
         let mut bytes = Vec::with_capacity(8 + 17 * self.columns.len());
@@ -440,6 +428,25 @@ impl Data {
             }
         }
         Ok((picked, size))
+    }
+
+    /// The document `data` stores, each field copied as its own encoding.
+    pub(crate) fn document(&self, data: &[u8]) -> Result<Vec<u8>, StorageError> {
+        let mut fields: Vec<(&str, &[u8])> = self.entries(data)?.collect();
+        fields.sort_unstable_by_key(|(name, _)| *name);
+        let write = |out: &mut Writer| {
+            out.byte(Tag::OBJECT);
+            out.count(fields.len());
+            for (name, bytes) in &fields {
+                out.str(name);
+                out.raw(bytes);
+            }
+        };
+        let mut measured = Writer::measure();
+        write(&mut measured);
+        let mut out = Writer::with_capacity(measured.size());
+        write(&mut out);
+        Ok(out.finish())
     }
 
     pub(crate) fn patched(
