@@ -25,7 +25,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
-import org.json.JSONObject
 
 /// docs/spec/runtime/native.yaml, Platform, Once, Answered; docs/spec/runtime/host.yaml, Attached
 class ConvexEmbeddedPlatform(private val context: ReactContext) {
@@ -55,8 +54,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
         Platform.key(Slot(store, context.noBackupFilesDir), EmbeddedStore.named(File(store), directory))
       } catch (error: Exception) {
         val code = (error as? Slot.Refused)?.code ?: Slot.STORAGE
-        val record = JSONObject().put("code", code).put("message", error.message ?: error.javaClass.simpleName)
-        return@execute Library.slotted(token, record.toString(), null)
+        return@execute Library.slotted(
+          token, failed(code, error.message ?: error.javaClass.simpleName), null)
       }
       try {
         Library.slotted(token, null, key)
@@ -68,7 +67,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   /// docs/spec/runtime/native.yaml, Platform
   fun opened(handle: Long, store: String) {
-    stores[handle] = Store(handle, store, Files.open(files), context).also { it.watch() }
+    stores[handle] = Store(store, Files.open(files), context, handle).also { it.watch() }
   }
 
   /// docs/spec/runtime/native.yaml, Turn; docs/spec/runtime/host.yaml, Direct
@@ -155,7 +154,12 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private fun refuse(token: Long, refusal: String) =
     Library.settle(token, true, refusal, -1.0)
 
-  private fun fail(token: Long, message: String) = Library.settle(token, false, message, 0.0)
+  private fun fail(token: Long, message: String) =
+    Library.settle(token, false, failed("EMBEDDED_RUNTIME", message), 0.0)
+
+  /// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/calls.yaml, Coded
+  private fun failed(code: String, message: String): String =
+    Library.failure(code, message) ?: message
 
   /// docs/spec/files/reads.yaml, Heap; docs/spec/runtime/native.yaml, Failure
   private fun heapRefusal(size: Long): String =
@@ -174,13 +178,27 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     return blobs()
   }
 
-  /// docs/spec/runtime/native.yaml, Platform; docs/spec/runtime/kotlin.yaml, Serial
+  /// docs/spec/runtime/native.yaml, Platform, Closed; docs/spec/runtime/kotlin.yaml, Serial
   private class Store(
-    override val handle: Long,
     path: String,
     val files: Files,
     context: ReactContext,
+    handle: Long,
   ) : Owner {
+    /// docs/spec/runtime/native.yaml, Closed
+    private sealed interface State {
+      data class Open(val handle: Long) : State
+
+      data object Closed : State
+    }
+
+    @Volatile private var state: State = State.Open(handle)
+
+    /// docs/spec/runtime/native.yaml, Closed
+    override val handle: Long
+      get() = (state as? State.Open)?.handle
+        ?: throw IllegalStateException("Native store is closed.")
+
     override val executor = Executors.newSingleThreadExecutor { Thread(it, "convex-embedded-platform") }
     override val host = executor.asCoroutineDispatcher()
     override val scope = CoroutineScope(SupervisorJob() + host)
@@ -194,8 +212,6 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       val buffer = ByteBuffer.allocateDirect(bytes.size).put(bytes)
       try {
         return Host.give(handle, buffer, bytes.size)
-      } catch (error: IllegalStateException) {
-        return 0L
       } finally {
         if (input is CoreInput.Slotted && input.secret != null) {
           out.wipe()
@@ -230,7 +246,9 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       Library.fileImport(handle, op, data, offset.toInt(), size.toInt(), chunk)
     }
 
+    /// docs/spec/runtime/native.yaml, Closed
     fun close() {
+      state = State.Closed
       network.stop()
       executor.execute {
         platform.close()

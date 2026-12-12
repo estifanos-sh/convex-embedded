@@ -738,6 +738,31 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_attach<'local>(
     });
 }
 
+/// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/calls.yaml, Coded
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_rn_Native_failure<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    code: JString<'local>,
+    message: JString<'local>,
+) -> jstring {
+    bridge(&mut env, "failure", &mut |env| {
+        let code = android::java_text(env, &code)
+            .map_err(|error| host_error(format!("the code is invalid: {error}")).marker())?;
+        let message = android::java_text(env, &message)
+            .map_err(|error| host_error(format!("the message is invalid: {error}")).marker())?;
+        let failure = match (code.as_deref(), message.as_deref()) {
+            (Some(code), Some(message)) => binding::Failure::coded(code, message),
+            (_, Some(message)) => binding::Failure::coded("EMBEDDED_RUNTIME", message),
+            _ => binding::Failure::coded("EMBEDDED_RUNTIME", "the failure carried no message"),
+        };
+        Ok(env
+            .new_string(failure.bridge())
+            .map_err(|error| host_error(format!("the failure text: {error}")).marker())?
+            .into_raw())
+    })
+}
+
 /// docs/spec/runtime/host.yaml, Attached
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_rn_Native_settle<'local>(

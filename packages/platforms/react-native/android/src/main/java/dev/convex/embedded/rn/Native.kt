@@ -17,6 +17,9 @@ object Native {
   /// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/host.yaml, Wiped
   external fun slotted(token: Long, error: String?, secret: ByteArray?)
 
+  /// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/calls.yaml, Coded
+  external fun failure(code: String, message: String): String?
+
   external fun exportFile(handle: Long, op: Int, size: Long, path: String): Boolean
 
   external fun fileImport(handle: Long, op: Int, data: ByteArray, offset: Int, size: Int, chunk: Int)

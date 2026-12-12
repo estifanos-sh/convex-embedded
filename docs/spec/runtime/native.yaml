@@ -91,8 +91,9 @@ Closed:
   rule: >-
     A store's close lets its downloads, sockets and files go before the library closes it, and
     keeps what the platform answered as it let go, iOS's background time, until the library closed
-    it; a turn of a store already closing performs nothing.
-  from: [Platform, storage/owner.Suspended]
+    it; a turn of a store already closing performs nothing. The store is one value, open with its
+    core or closed, so a turn reads the core it performs on rather than a flag beside it.
+  from: [Platform, storage/owner.Suspended, principles.Explicit]
 
 Cleared:
   rule: >-

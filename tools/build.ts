@@ -1831,7 +1831,7 @@ const JNI_SYMBOLS = [
     "jsonRead",
     "close",
   ].map((name) => `Java_dev_convex_embedded_host_Native_${name}`),
-  ...["attach", "settle", "slotted", "exportFile", "fileImport", "fileFill"].map(
+  ...["attach", "settle", "slotted", "failure", "exportFile", "fileImport", "fileFill"].map(
     (name) => `Java_dev_convex_embedded_rn_Native_${name}`,
   ),
 ];

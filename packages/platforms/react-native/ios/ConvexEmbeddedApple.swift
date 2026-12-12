@@ -72,12 +72,18 @@ public final class ConvexEmbeddedApple: NSObject {
   /// docs/spec/runtime/native.yaml, Failure
   private static func refused(_ error: Error) -> String {
     let entitled = (error as? Slot.Refused)?.status != errSecMissingEntitlement
-    let record = [
-      "code": entitled ? "EMBEDDED_STORAGE" : "EMBEDDED_INVALID_ARGUMENT",
-      "message": String(describing: error),
-    ]
-    guard let data = try? JSONSerialization.data(withJSONObject: record) else { return text(error) }
-    return String(decoding: data, as: UTF8.self)
+    return failed(
+      entitled ? "EMBEDDED_STORAGE" : "EMBEDDED_INVALID_ARGUMENT", String(describing: error))
+  }
+
+  /// docs/spec/runtime/native.yaml, Failure
+  private static func failed(_ code: String, _ message: String) -> String {
+    message.withCString { messagePointer in
+      code.withCString { codePointer in
+        var record = cem_failure(codePointer, messagePointer)
+        return consume(&record, fallback: message)
+      }
+    }
   }
 
   /// docs/spec/runtime/native.yaml, Platform
@@ -110,7 +116,7 @@ public final class ConvexEmbeddedApple: NSObject {
       do {
         done(nil, try self.find(handle).exportFile(key, op: op, size: size, contentType: contentType))
       } catch {
-        done(Self.text(error), nil)
+        done(Self.failed("EMBEDDED_RUNTIME", Self.text(error)), nil)
       }
     }
   }
@@ -133,7 +139,7 @@ public final class ConvexEmbeddedApple: NSObject {
         )
         done(nil)
       } catch {
-        done(Self.text(error))
+        done(Self.failed("EMBEDDED_RUNTIME", Self.text(error)))
       }
     }
   }
@@ -151,7 +157,7 @@ public final class ConvexEmbeddedApple: NSObject {
         let answer = try self.find(handle).exportBlob(blobs, key: key, op: op, size: size)
         done(nil, answer?.blobId, answer?.size ?? 0)
       } catch {
-        done(Self.text(error), nil, 0)
+        done(Self.failed("EMBEDDED_RUNTIME", Self.text(error)), nil, 0)
       }
     }
   }
@@ -165,7 +171,7 @@ public final class ConvexEmbeddedApple: NSObject {
         try Slot(group: group, store: store).empty(name)
         done(nil)
       } catch {
-        done(String(describing: error))
+        done(Self.failed("EMBEDDED_STORAGE", String(describing: error)))
       }
     }
   }
@@ -222,14 +228,20 @@ final class Store: Owner {
   let queue = DispatchQueue(label: "dev.convex.embedded.platform", qos: .userInitiated)
   let files: Files
   private let lock = NSLock()
-  private let open: Core
-  private var closed = false
+  /// docs/spec/runtime/native.yaml, Closed
+  private var state: State
   private let group: String?
   private let path: String
   private lazy var platform = Platform(owner: self, group: group, store: path)
 
+  /// docs/spec/runtime/native.yaml, Closed
+  private enum State {
+    case open(Core)
+    case closed
+  }
+
   init(handle: UInt64, files: Files, group: String?, path: String) {
-    self.open = Core(handle: handle)
+    self.state = .open(Core(handle: handle))
     self.files = files
     self.group = group
     self.path = path
@@ -239,7 +251,8 @@ final class Store: Owner {
   var core: Core? {
     lock.lock()
     defer { lock.unlock() }
-    return closed ? nil : open
+    if case .open(let core) = state { return core }
+    return nil
   }
 
   func give(_ input: Wire.CoreInput) {
@@ -360,10 +373,10 @@ final class Store: Owner {
   /// docs/spec/runtime/native.yaml, Closed
   func release() {
     lock.lock()
-    let was = closed
-    closed = true
+    let open = state
+    state = .closed
     lock.unlock()
-    guard !was else { return }
+    guard case .open = open else { return }
     run { self.platform.close() }
     files.clear()
   }
