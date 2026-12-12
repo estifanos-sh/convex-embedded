@@ -80,10 +80,11 @@ export const save = replicated.mutation({
 
 A value whose envelope is not one, or names no generation of its keyring, refuses the answer
 `EMBEDDED_SEALED` with `data.reason` `forged`. A plaintext its validator refuses gives `shape`. A
-value whose key the device does not hold, or that no sender record it holds opens, loads until
-the deployment answers for it, since its writer's record may still be on its way. Once the
-deployment says no key is held for this device, the value is `EMBEDDED_UNHELD`, online and
-offline alike.
+value of a suite this version does not read, as one a later version sealed, gives `unsuited`, and a
+write stopped at a keyring entry of such a suite is refused with it too, writing nothing. A value
+whose key the device does not hold, or that no sender record it holds opens, loads until the
+deployment answers for it, since its writer's record may still be on its way. Once the deployment
+says no key is held for this device, the value is `EMBEDDED_UNHELD`, online and offline alike.
 
 ## What a sealed field cannot be
 

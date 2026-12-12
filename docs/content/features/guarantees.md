@@ -254,9 +254,10 @@ deployment is reachable it waits in memory and runs again at each event that can
 needs; it is refused `EMBEDDED_UNHELD` once the device is unreachable, or once the deployment has
 answered for good that the key will not come (`docs/spec/fields/sealed.yaml, Unkeyed`). A read of a
 sealed value whose key the device lacks loads, and refuses `EMBEDDED_UNHELD` once the deployment
-answered so; a value that does not open is `EMBEDDED_SEALED` (`forged` or `shape`), and nothing
-stands in for it. Envelopes, wraps, sender records and keyring entries are frozen layouts every
-later version reads.
+answered so; a value that does not open is `EMBEDDED_SEALED` (`forged`, `shape` or `unsuited`), and
+nothing stands in for it. A write stopped at a keyring entry of a suite this version does not read
+is refused `EMBEDDED_SEALED` `unsuited` and commits nothing. Envelopes, wraps, sender records and
+keyring entries are frozen layouts every later version reads.
 
 ## Per-call contract
 
