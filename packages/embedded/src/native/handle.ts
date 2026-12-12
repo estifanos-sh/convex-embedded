@@ -10,6 +10,7 @@ import { Performer } from "../storage/performer";
 import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 import type { Closed, Handle, Read, Urls, Viewed } from "../../../../docs/spec/runtime/hermes.yaml";
+import type { Unwind } from "../../../../docs/spec/storage/end.md";
 
 export type BlobAnswer = { blobId: string; size: number } | { refused: string } | null;
 
@@ -59,6 +60,11 @@ export class StoreHandle implements Transport {
     if (!(reply instanceof ArrayBuffer))
       throw new EmbeddedInvariantError("the module replied no bytes");
     return new Uint8Array(reply);
+  }
+
+  /** {@link Unwind} */
+  fail(error: Error): void {
+    this.client.fail(error);
   }
 
   give(input: CoreInput): void {

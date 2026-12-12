@@ -2,6 +2,7 @@
 
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use bytes::BytesMut;
@@ -19,12 +20,17 @@ pub struct Resolve {
 
 impl Resolve {
     /// docs/spec/runtime/host.yaml, Apart
+    /// docs/spec/storage/end.md, Unwind
+    #[must_use]
     pub fn run(&self) -> Resolved {
+        let looked = catch_unwind(AssertUnwindSafe(|| {
+            (self.host.as_str(), self.port)
+                .to_socket_addrs()
+                .map(Iterator::collect)
+        }));
         Resolved {
             op: self.op,
-            addrs: (self.host.as_str(), self.port)
-                .to_socket_addrs()
-                .map(Iterator::collect),
+            addrs: looked.unwrap_or_else(|_| Err(io::Error::other("the resolve panicked"))),
         }
     }
 }

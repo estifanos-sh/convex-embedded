@@ -50,6 +50,7 @@
     "packages/embedded/bench/p2p/device.ts",
     "packages/embedded/bench/p2p/hook.ts",
     "packages/embedded/bench/panicked.ts",
+    "packages/embedded/bench/panicked-endpoint.ts",
     "packages/embedded/bench/walker.config.ts",
     "packages/embedded/bench/oracle/main.ts",
     "packages/embedded/bench/oracle/oracle.config.ts",

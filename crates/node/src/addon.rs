@@ -196,7 +196,7 @@ impl Drop for Store {
 }
 
 /// docs/spec/storage/end.md, Unwind
-fn caught<T>(work: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> {
+pub(crate) fn caught<T>(work: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> {
     catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(panicked()))
 }
 

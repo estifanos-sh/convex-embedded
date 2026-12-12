@@ -1,10 +1,11 @@
-import { errorMessage } from "../lib/error";
+import { EmbeddedInvariantError, errorMessage } from "../lib/error";
 import { record } from "../lib/record";
 import type { CoreInput, PeersReport } from "./call";
 import type { Host } from "./host";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
 import type { Session } from "../../../../docs/spec/runtime/calls.yaml";
+import type { Unwind } from "../../../../docs/spec/storage/end.md";
 
 /** {@link Linked} */
 export interface NativeEndpoint {
@@ -62,6 +63,8 @@ type PeerState = { kind: "closed" } | { kind: "open"; endpoint: NativeEndpoint }
 
 interface Inputs {
   give(input: CoreInput): void;
+  /** {@link Unwind} */
+  fail(error: Error): void;
 }
 
 const bytes = (field: unknown): Uint8Array | undefined =>
@@ -140,8 +143,15 @@ export class Peer {
     if (this.state.kind === "open" || this.endpoints === undefined) return;
     try {
       const endpoint = this.endpoints.open(this.store, contract, schema, relay, (heard) => {
+        if (this.state.kind !== "open") return;
+        // {@link Unwind}
+        if (record(heard)?.kind === "panicked") {
+          this.state = { kind: "closed" };
+          this.inputs.fail(new EmbeddedInvariantError("the peer endpoint's thread panicked"));
+          return;
+        }
         const input = decodeHeard(heard);
-        if (input !== undefined && this.state.kind === "open") this.inputs.give(input);
+        if (input !== undefined) this.inputs.give(input);
       });
       this.state = { kind: "open", endpoint };
       this.inputs.give({ kind: "endpoint", open: true, ...(relay === undefined ? {} : { relay }) });

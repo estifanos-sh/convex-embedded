@@ -46,7 +46,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             module's allocations a relayed frame (bench/runner/nearby.ts),
                             or a panic in the addon's core inside an exchange on --host node
                             or bun (bench/panicked.ts: the call answers EMBEDDED_INVARIANT,
-                            later ones EMBEDDED_STORE_ENDED, the store opens again),
+                            later ones EMBEDDED_STORE_ENDED, the store opens again; and
+                            bench/panicked-endpoint.ts: a panic on the endpoint's thread
+                            reports "panicked" and fails the store EMBEDDED_INVARIANT),
                             or the device key's secret slot on --host node, bun or browser
                             (bench/slot: an open, a clear, a reopen, a second principal
                             and two deployments),
@@ -397,6 +399,36 @@ const panickedRace = async (): Promise<void> => {
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+  const bundle = join(mkdtempSync(join(tmpdir(), "bench-panicked-endpoint-")), "endpoint.mjs");
+  await workspace.must(workspace.bin("esbuild"), [
+    join(workspace.package, "bench/panicked-endpoint.ts"),
+    "--bundle",
+    "--platform=node",
+    "--format=esm",
+    `--outfile=${bundle}`,
+  ]);
+  const peerDir = mkdtempSync(join(tmpdir(), "bench-panicked-"));
+  try {
+    const child = spawnSync(runtime, [bundle, library, peerDir], { encoding: "utf8" });
+    const line = child.stdout.trim().split("\n").at(-1) ?? "";
+    const answered: unknown = line === "" ? null : JSON.parse(line);
+    const heard: unknown = Reflect.get(Object(answered), "heard");
+    const pass =
+      child.status === 0 &&
+      Array.isArray(heard) &&
+      heard.includes("panicked") &&
+      Reflect.get(Object(answered), "storeFailed") === "EMBEDDED_INVARIANT";
+    process.stdout.write(
+      `gate ${JSON.stringify({ item: "panicked endpoint", runtime, status: child.status, signal: child.signal, answered, pass })}\n`,
+    );
+    if (!pass) {
+      process.stdout.write(child.stderr.split("\n").slice(0, 6).join("\n") + "\n");
+      process.exitCode = 1;
+    }
+  } finally {
+    rmSync(peerDir, { recursive: true, force: true });
+    rmSync(dirname(bundle), { recursive: true, force: true });
   }
 };
 

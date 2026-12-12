@@ -15,7 +15,9 @@ use napi::bindgen_prelude::Uint8Array;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 
-use crate::addon::Store;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::addon::{Store, caught};
 
 const WAKE: mio::Token = mio::Token(0);
 const SOCKETS: mio::Token = mio::Token(1);
@@ -79,6 +81,8 @@ enum Order {
         drop: Vec<Key>,
     },
     Resolved(host::endpoint::Resolved),
+    #[cfg(feature = "heap")]
+    Panic,
     Stop,
 }
 
@@ -102,68 +106,70 @@ impl Endpoint {
         relay: Option<String>,
         reports: Reports,
     ) -> napi::Result<Self> {
-        let seed = store
-            .seed()
-            .ok_or_else(|| refused("the store holds no device key yet"))?;
-        let relay = match relay {
-            Some(url) => Some((
-                Url::decode(&url).ok_or_else(|| refused("the relay is not a URL"))?,
-                None,
-            )),
-            None => None,
-        };
-        let endpoint = Vendored::new(
-            seed,
-            Config {
-                protocol: Protocol { contract, schema },
-                relay,
-                roots: None,
-            },
-        )
-        .ok_or_else(|| refused("the endpoint's key or TLS did not open"))?;
-        let key = endpoint.key();
-        let poll = mio::Poll::new().map_err(failed)?;
-        let waker = Arc::new(mio::Waker::new(poll.registry(), WAKE).map_err(failed)?);
-        let (orders, inbox) = mpsc::channel();
-        let (bound, port) = mpsc::sync_channel(1);
-        let thread_orders = orders.clone();
-        let thread_waker = Arc::clone(&waker);
-        std::thread::Builder::new()
-            .name("convex-embedded-endpoint".to_owned())
-            .spawn(move || {
-                let station = match Station::open(poll.registry(), SOCKETS, endpoint) {
-                    Ok(station) => station,
-                    Err(error) => {
-                        #[expect(
-                            clippy::unused_result_ok,
-                            reason = "the opener waits on this answer"
-                        )]
-                        bound.send(Err(error)).ok();
-                        return;
+        caught(|| {
+            let seed = store
+                .seed()
+                .ok_or_else(|| refused("the store holds no device key yet"))?;
+            let relay = match relay {
+                Some(url) => Some((
+                    Url::decode(&url).ok_or_else(|| refused("the relay is not a URL"))?,
+                    None,
+                )),
+                None => None,
+            };
+            let endpoint = Vendored::new(
+                seed,
+                Config {
+                    protocol: Protocol { contract, schema },
+                    relay,
+                    roots: None,
+                },
+            )
+            .ok_or_else(|| refused("the endpoint's key or TLS did not open"))?;
+            let key = endpoint.key();
+            let poll = mio::Poll::new().map_err(failed)?;
+            let waker = Arc::new(mio::Waker::new(poll.registry(), WAKE).map_err(failed)?);
+            let (orders, inbox) = mpsc::channel();
+            let (bound, port) = mpsc::sync_channel(1);
+            let thread_orders = orders.clone();
+            let thread_waker = Arc::clone(&waker);
+            std::thread::Builder::new()
+                .name("convex-embedded-endpoint".to_owned())
+                .spawn(move || {
+                    let station = match Station::open(poll.registry(), SOCKETS, endpoint) {
+                        Ok(station) => station,
+                        Err(error) => {
+                            #[expect(
+                                clippy::unused_result_ok,
+                                reason = "the opener waits on this answer"
+                            )]
+                            bound.send(Err(error)).ok();
+                            return;
+                        }
+                    };
+                    #[expect(clippy::unused_result_ok, reason = "the opener waits on this answer")]
+                    bound.send(Ok(station.port())).ok();
+                    Thread {
+                        poll,
+                        station,
+                        inbox,
+                        orders: thread_orders,
+                        waker: thread_waker,
+                        reports,
                     }
-                };
-                #[expect(clippy::unused_result_ok, reason = "the opener waits on this answer")]
-                bound.send(Ok(station.port())).ok();
-                Thread {
-                    poll,
-                    station,
-                    inbox,
-                    orders: thread_orders,
-                    waker: thread_waker,
-                    reports,
-                }
-                .serve();
+                    .serve();
+                })
+                .map_err(failed)?;
+            let port = port
+                .recv()
+                .map_err(|_| refused("the endpoint's thread ended before it opened"))?
+                .map_err(failed)?;
+            Ok(Self {
+                key,
+                port,
+                orders,
+                waker,
             })
-            .map_err(failed)?;
-        let port = port
-            .recv()
-            .map_err(|_| refused("the endpoint's thread ended before it opened"))?
-            .map_err(failed)?;
-        Ok(Self {
-            key,
-            port,
-            orders,
-            waker,
         })
     }
 
@@ -183,21 +189,25 @@ impl Endpoint {
     /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn dial(&self, key: Uint8Array, addresses: Uint8Array, relay: bool) -> napi::Result<()> {
-        let key = Key(key
-            .as_ref()
-            .try_into()
-            .map_err(|_| refused("a key is 32 bytes"))?);
-        let direct = storage::Addresses::decode(&addresses)
-            .ok_or_else(|| refused("the addresses end inside one"))?;
-        self.order(Order::Dial { key, direct, relay })
+        caught(|| {
+            let key = Key(key
+                .as_ref()
+                .try_into()
+                .map_err(|_| refused("a key is 32 bytes"))?);
+            let direct = storage::Addresses::decode(&addresses)
+                .ok_or_else(|| refused("the addresses end inside one"))?;
+            self.order(Order::Dial { key, direct, relay })
+        })
     }
 
     #[napi]
     pub fn send(&self, link: u32, channel: u32, bytes: Uint8Array) -> napi::Result<()> {
-        self.order(Order::Send {
-            link,
-            stream: channel,
-            bytes: bytes.to_vec(),
+        caught(|| {
+            self.order(Order::Send {
+                link,
+                stream: channel,
+                bytes: bytes.to_vec(),
+            })
         })
     }
 
@@ -215,16 +225,20 @@ impl Endpoint {
     /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn refuse(&self, link: u32, reason: String) -> napi::Result<()> {
-        let refusal = Refusal::decode(&reason).ok_or_else(|| refused("no such refusal"))?;
-        self.order(Order::Refuse { link, refusal })
+        caught(|| {
+            let refusal = Refusal::decode(&reason).ok_or_else(|| refused("no such refusal"))?;
+            self.order(Order::Refuse { link, refusal })
+        })
     }
 
     /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn browse(&self, add: Uint8Array, drop: Uint8Array) -> napi::Result<()> {
-        self.order(Order::Browse {
-            add: keys(&add)?,
-            drop: keys(&drop)?,
+        caught(|| {
+            self.order(Order::Browse {
+                add: keys(&add)?,
+                drop: keys(&drop)?,
+            })
         })
     }
 
@@ -241,10 +255,22 @@ impl Endpoint {
     }
 
     fn order(&self, order: Order) -> napi::Result<()> {
-        self.orders
-            .send(order)
-            .map_err(|_| refused("the endpoint is closed"))?;
-        self.waker.wake().map_err(failed)
+        caught(|| {
+            self.orders
+                .send(order)
+                .map_err(|_| refused("the endpoint is closed"))?;
+            self.waker.wake().map_err(failed)
+        })
+    }
+}
+
+#[cfg(feature = "heap")]
+#[napi]
+impl Endpoint {
+    /// docs/spec/storage/end.md, Unwind
+    #[napi(js_name = "panicNext")]
+    pub fn panic_next(&self) -> napi::Result<()> {
+        self.order(Order::Panic)
     }
 }
 
@@ -258,7 +284,15 @@ struct Thread {
 }
 
 impl Thread {
+    /// docs/spec/storage/end.md, Unwind
     fn serve(mut self) {
+        if catch_unwind(AssertUnwindSafe(|| self.passes())).is_err() {
+            self.reports
+                .call(Heard::new("panicked"), ThreadsafeFunctionCallMode::Blocking);
+        }
+    }
+
+    fn passes(&mut self) {
         let mut events = mio::Events::with_capacity(4);
         loop {
             let timeout = self
@@ -290,6 +324,8 @@ impl Thread {
                     Order::Network => network = true,
                     Order::Browse { add, drop } => self.station.browse(registry, &add, &drop),
                     Order::Resolved(resolved) => self.station.resolved(registry, now, resolved),
+                    #[cfg(feature = "heap")]
+                    Order::Panic => panic_now(),
                     Order::Stop => return,
                 }
             }
@@ -315,6 +351,16 @@ impl Thread {
             }
         }
     }
+}
+
+/// docs/spec/storage/end.md, Unwind
+#[cfg(feature = "heap")]
+#[expect(
+    clippy::panic,
+    reason = "the bench's panic, which no shipped build compiles"
+)]
+fn panic_now() -> ! {
+    panic!("the bench's panic on the endpoint's thread")
 }
 
 /// docs/spec/runtime/addon.yaml, Station

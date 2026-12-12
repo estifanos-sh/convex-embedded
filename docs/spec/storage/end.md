@@ -86,7 +86,11 @@ Native artifacts unwind: the Node addon's and host library's core catch a job's 
 the host library's pass fails its store (runtime/host.yaml, Failed), and the Node addon drops the
 core, as a trap abandons the browser module: that call answers `EMBEDDED_INVARIANT`, the host's
 writes in flight `EMBEDDED_COMMIT_INDETERMINATE` (Unknown), and every later call
-`EMBEDDED_STORE_ENDED` until the store is opened again. No panic ends the host's process.
+`EMBEDDED_STORE_ENDED` until the store is opened again. A panic on the Node addon's endpoint
+thread ends that endpoint: it reports `panicked` and its store fails `EMBEDDED_INVARIANT`. A Bonjour
+callback's panic is caught at its C boundary and raised again in the host library's pass once the
+callback returned, which fails its store; a resolve thread's panic answers its lookup failed, as a
+host it cannot find does. No panic ends the host's process.
 
 ## Trap
 

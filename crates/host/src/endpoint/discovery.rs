@@ -1,10 +1,12 @@
 //! docs/spec/runtime/host.yaml, Bonjour
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::RawFd;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use mio::unix::SourceFd;
 use mio::{Interest, Registry, Token};
@@ -164,6 +166,8 @@ struct Shared {
     /// docs/spec/runtime/host.yaml, Bonjour
     doomed: Vec<Ref>,
     seen: Vec<Seen>,
+    /// docs/spec/storage/end.md, Unwind
+    panic: Option<Box<dyn Any + Send>>,
 }
 
 impl Shared {
@@ -394,9 +398,14 @@ fn text<'a>(at: *const c_char) -> Option<&'a CStr> {
 }
 
 /// docs/spec/runtime/host.yaml, Bonjour
-fn shared<'a>(context: *mut c_void) -> &'a mut Shared {
+/// docs/spec/storage/end.md, Unwind
+fn caught(context: *mut c_void, work: impl FnOnce(&mut Shared)) {
     // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
-    unsafe { &mut *context.cast::<Shared>() }
+    let shared = unsafe { &mut *context.cast::<Shared>() };
+    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(&mut *shared))) {
+        shared.fail();
+        shared.panic.get_or_insert(panic);
+    }
 }
 
 extern "C" fn registered(
@@ -409,7 +418,7 @@ extern "C" fn registered(
     context: *mut c_void,
 ) {
     if error != 0 {
-        shared(context).fail();
+        caught(context, Shared::fail);
     }
 }
 
@@ -423,14 +432,15 @@ extern "C" fn browsed(
     domain: *const c_char,
     context: *mut c_void,
 ) {
-    let shared = shared(context);
-    if error != 0 {
-        shared.fail();
-        return;
-    }
-    if let (Some(name), Some(domain)) = (text(name), text(domain)) {
-        shared.browsed(flags, interface, name, domain);
-    }
+    caught(context, |shared| {
+        if error != 0 {
+            shared.fail();
+            return;
+        }
+        if let (Some(name), Some(domain)) = (text(name), text(domain)) {
+            shared.browsed(flags, interface, name, domain);
+        }
+    });
 }
 
 extern "C" fn resolved(
@@ -445,15 +455,16 @@ extern "C" fn resolved(
     txt: *const u8,
     context: *mut c_void,
 ) {
-    let shared = shared(context);
-    let txt = if txt.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
-        unsafe { std::slice::from_raw_parts(txt, usize::from(txt_len)) }
-    };
-    let host = if error == 0 { text(host) } else { None };
-    shared.resolved(op, host, port, txt);
+    caught(context, |shared| {
+        let txt = if txt.is_null() {
+            &[][..]
+        } else {
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
+            unsafe { std::slice::from_raw_parts(txt, usize::from(txt_len)) }
+        };
+        let host = if error == 0 { text(host) } else { None };
+        shared.resolved(op, host, port, txt);
+    });
 }
 
 extern "C" fn addressed(
@@ -467,9 +478,11 @@ extern "C" fn addressed(
     context: *mut c_void,
 ) {
     if error == 0 {
-        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
-        let address = unsafe { ip(address) };
-        shared(context).addressed(op, flags, address);
+        caught(context, |shared| {
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
+            let address = unsafe { ip(address) };
+            shared.addressed(op, flags, address);
+        });
     }
 }
 
@@ -498,6 +511,7 @@ impl Discovery {
             dirty: BTreeSet::new(),
             doomed: Vec::new(),
             seen: Vec::new(),
+            panic: None,
         }));
         // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         unsafe { (*shared).context = shared.cast() };
@@ -612,6 +626,9 @@ impl Discovery {
             for doomed in shared.doomed.drain(..) {
                 // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
                 unsafe { DNSServiceRefDeallocate(doomed) };
+            }
+            if let Some(panic) = shared.panic.take() {
+                resume_unwind(panic);
             }
             if !readable(fd) {
                 break;
