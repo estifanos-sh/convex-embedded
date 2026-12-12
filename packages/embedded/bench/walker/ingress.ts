@@ -17,9 +17,12 @@ import { Session } from "../../src/peer/session";
 import { Host } from "../../src/storage/host";
 import { Loop, type CoreAddon } from "../../src/storage/loop";
 import type { Shared } from "../../src/storage/peer";
+import type { Line, LineEvents } from "../../src/storage/socket";
+import { PrimedDialer } from "../../src/worker/dialer";
 import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import type { Closed } from "../../../../docs/spec/runtime/hermes.yaml";
 import type { Settled } from "../../../../docs/spec/storage/close.md";
+import type { Early } from "../../../../docs/spec/sync/driver.yaml";
 import type { Handle } from "../../../../docs/spec/sync/peers.yaml";
 
 interface Counts {
@@ -196,6 +199,52 @@ export class IngressCost {
     return failures;
   }
 
+  /** {@link Early} */
+  static async earlyAdopt(): Promise<number> {
+    let early: LineEvents | undefined;
+    const line: Line = { send: () => undefined, close: () => undefined };
+    const dialer = new PrimedDialer({
+      dial: (_socket, _url, _headers, events) => {
+        early = events;
+        return line;
+      },
+    });
+    dialer.prime("wss://example.test", { "Convex-Client": "test" });
+    if (early === undefined) return 1;
+    const events = early;
+    events.open();
+    const log: string[] = [];
+    let settledTrailing = false;
+    dialer.dial(
+      1,
+      "wss://example.test",
+      { "Convex-Client": "test" },
+      {
+        open: () => {
+          log.push("open");
+          events.gone("dropped-during-open", 1006);
+          void events.message("after-gone").then(() => {
+            settledTrailing = true;
+          });
+        },
+        message: async (text) => {
+          log.push(`msg:${text}`);
+        },
+        gone: (reason, code) => {
+          log.push(`gone:${reason}:${code}`);
+        },
+      },
+    );
+    const sync = log.join(",");
+    await Promise.resolve();
+    await Promise.resolve();
+    let failures = 0;
+    if (sync !== "open,gone:dropped-during-open:1006") failures += 1;
+    if (log.join(",") !== "open,gone:dropped-during-open:1006") failures += 1;
+    if (!settledTrailing) failures += 1;
+    return failures;
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 100;
     const small = await IngressCost.run(n);
@@ -215,6 +264,10 @@ export class IngressCost {
     const handleFailures = await IngressCost.handleClose();
     lines.push(
       `gate ${JSON.stringify({ item: "L4", gate: "ingress handle close: fenced", unit: "failures", n: 1, m: 1, at: handleFailures, atM: handleFailures, bound: "= 0", pass: handleFailures === 0 })}`,
+    );
+    const earlyFailures = await IngressCost.earlyAdopt();
+    lines.push(
+      `gate ${JSON.stringify({ item: "L4", gate: "ingress early adopt: synchronous gone", unit: "failures", n: 1, m: 1, at: earlyFailures, atM: earlyFailures, bound: "= 0", pass: earlyFailures === 0 })}`,
     );
     return { lines, flat: lines.every((line) => line.includes('"pass":true')) };
   }

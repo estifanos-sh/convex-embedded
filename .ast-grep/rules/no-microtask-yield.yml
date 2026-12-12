@@ -14,9 +14,6 @@ ignores:
   - packages/embedded/src/lib/signal.ts
   - packages/embedded/src/lib/error.ts
   - packages/embedded/src/storage/loop.ts
-  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
-  - packages/embedded/src/browser/proxy.ts # 1 hit
-  - packages/embedded/src/worker/dialer.ts # 1 hit
 rule:
   any:
     - pattern: queueMicrotask($$$)

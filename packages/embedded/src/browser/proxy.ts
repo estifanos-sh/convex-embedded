@@ -450,9 +450,8 @@ export class WorkerRunner extends PortRunner<Link> {
     if (this.runtime === undefined) {
       for (const [type, listener] of this.listeners)
         this.global.addEventListener?.(type, listener, WorkerRunner.listening(type));
-      if (this.init.remote !== undefined && this.global.navigator?.onLine === false) {
-        queueMicrotask(() => this.listeners.get("offline")?.());
-      }
+      if (this.init.remote !== undefined && this.global.navigator?.onLine === false)
+        this.networkOnline = false;
     }
     if (this.state.kind === "failed") this.state = { kind: "unopened" };
     let link: Link;

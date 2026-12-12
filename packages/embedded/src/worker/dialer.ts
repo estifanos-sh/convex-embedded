@@ -48,7 +48,8 @@ class Early implements LineEvents {
     if (state.kind === "handed") state.said.push({ kind: "gone", reason, code });
     else if (state.kind !== "gone") {
       this.state = { kind: "gone" };
-      if (state.kind === "adopted") state.events.gone(reason, code);
+      if (state.kind === "buffered") Early.release(state.said);
+      else state.events.gone(reason, code);
     }
   }
 
@@ -57,18 +58,25 @@ class Early implements LineEvents {
     if (state.kind !== "buffered") return this.line;
     const handed: EarlyState = { kind: "handed", events, said: state.said };
     this.state = handed;
-    queueMicrotask(() => {
-      for (const said of handed.said.splice(0)) {
-        if (said.kind === "open") events.open();
-        else if (said.kind === "message") void events.message(said.text).finally(said.taken);
-        else {
-          this.state = { kind: "gone" };
-          return events.gone(said.reason, said.code);
-        }
+    for (;;) {
+      const said = handed.said.shift();
+      if (said === undefined) {
+        this.state = { kind: "adopted", events };
+        return this.line;
       }
-      this.state = { kind: "adopted", events };
-    });
-    return this.line;
+      if (said.kind === "open") events.open();
+      else if (said.kind === "message") void events.message(said.text).finally(said.taken);
+      else {
+        this.state = { kind: "gone" };
+        Early.release(handed.said);
+        events.gone(said.reason, said.code);
+        return this.line;
+      }
+    }
+  }
+
+  private static release(said: Said[]): void {
+    for (const item of said.splice(0)) if (item.kind === "message") item.taken();
   }
 }
 

@@ -1725,6 +1725,69 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
 ];
 
 export class CarryCost {
+  /** {@link Stranded}: an offline page marks `networkOnline` before `spawn()` with no yield. */
+  private static async offlineBoot(): Promise<number> {
+    const origin = new Origin();
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: origin });
+    Object.defineProperty(navigator, "storage", {
+      configurable: true,
+      value: { persist: async () => true },
+    });
+    const frames: WorkerRequest[] = [];
+    const runner = new WorkerRunner({
+      bundle: BUNDLE,
+      functions: FUNCTIONS,
+      remote: { url: "https://example.convex.cloud", convexClientHeader: "bench" },
+    });
+    const global: BrowserGlobal = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      document: { visibilityState: "visible" },
+      navigator: {
+        onLine: false,
+        locks: {
+          request: async (_name, _opts, cb) => {
+            await Promise.resolve();
+            return cb({});
+          },
+        },
+      },
+    };
+    Reflect.set(runner, "global", global);
+    Reflect.set(runner, "program", () => Promise.resolve(undefined));
+    Reflect.set(runner, "worker", () => {
+      const listeners = new Set<(event: { data: WorkerResponse }) => void>();
+      return {
+        addEventListener: (type: string, cb: (event: { data: WorkerResponse }) => void) => {
+          if (type === "message") listeners.add(cb);
+        },
+        removeEventListener: (type: string, cb: (event: { data: WorkerResponse }) => void) => {
+          if (type === "message") listeners.delete(cb);
+        },
+        postMessage: (msg: WorkerRequest) => {
+          frames.push(msg);
+          if (msg.op === "init" || msg.op === "close") {
+            for (const listener of listeners)
+              listener({ data: { id: msg.id, op: "result", result: false } });
+          }
+        },
+        terminate: () => undefined,
+      };
+    });
+    const opened = runner.open();
+    const syncOffline = Reflect.get(runner, "networkOnline") === false;
+    await opened;
+    const init = frames.find((frame) => frame.op === "init");
+    const initOffline = init !== undefined && init.op === "init" && init.remote?.offline === true;
+    const redundantNetwork = frames.some((frame) => frame.op === "network");
+    await runner.close().catch(() => undefined);
+    let failures = 0;
+    if (!syncOffline) failures += 1;
+    if (!initOffline) failures += 1;
+    if (redundantNetwork) failures += 1;
+    return failures;
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 20;
     const lines: string[] = [];
@@ -1755,6 +1818,12 @@ export class CarryCost {
         );
       }
     }
+    const offlineFailures = await CarryCost.offlineBoot();
+    const offlinePass = offlineFailures === 0;
+    held &&= offlinePass;
+    lines.push(
+      `gate ${JSON.stringify({ item: "L4", gate: "carry offline boot: networkOnline before spawn", unit: "failures", n: 1, m: 1, at: offlineFailures, atM: offlineFailures, bound: "= 0", pass: offlinePass })}`,
+    );
     return { lines, flat: held };
   }
 }
