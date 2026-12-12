@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use binding::{CoreEffect, CoreInput};
+use binding::{CoreEffect, CoreInput, HostFailure, HostFailureKind};
 use mio::{Registry, Token};
 
 use crate::endpoint::{Config, Endpoint, Heard, Key, Protocol, Refusal, Station, Url};
@@ -60,6 +60,47 @@ impl Peer {
     }
 
     /// docs/spec/runtime/host.yaml, Peered
+    fn listen(
+        &mut self,
+        registry: &Registry,
+        seed: Option<&[u8; 32]>,
+        protocol: Protocol,
+        relay: Option<String>,
+        platform: &mut Vec<CoreEffect>,
+    ) -> CoreInput<'static> {
+        let url = relay.as_deref().and_then(Url::decode);
+        let relay = url.is_some().then_some(relay).flatten();
+        let config = Config {
+            protocol,
+            relay: url.map(|url| (url, None)),
+            roots: None,
+        };
+        let Some(endpoint) = seed.and_then(|seed| Endpoint::new(seed, config)) else {
+            return unopened(
+                HostFailureKind::Refused,
+                "the store's slot holds no device key an endpoint opens under",
+            );
+        };
+        match Station::open(registry, STATION, endpoint) {
+            Ok(station) => {
+                if !station.discovers() {
+                    platform.push(CoreEffect::Advertise {
+                        key: station.key().0.to_vec(),
+                        port: u32::from(station.port()),
+                    });
+                }
+                self.station = Some(station);
+                CoreInput::Endpoint {
+                    open: true,
+                    relay,
+                    failure: None,
+                }
+            }
+            Err(error) => unopened(HostFailureKind::Network, &error.to_string()),
+        }
+    }
+
+    /// docs/spec/runtime/host.yaml, Peered
     pub(crate) fn perform(
         &mut self,
         registry: &Registry,
@@ -78,25 +119,8 @@ impl Peer {
                 if self.station.is_some() {
                     return;
                 }
-                let url = relay.as_deref().and_then(Url::decode);
-                let relay = url.is_some().then_some(relay).flatten();
-                let config = Config {
-                    protocol: Protocol { contract, schema },
-                    relay: url.map(|url| (url, None)),
-                    roots: None,
-                };
-                self.station = seed
-                    .and_then(|seed| Endpoint::new(seed, config))
-                    .and_then(|endpoint| Station::open(registry, STATION, endpoint).ok());
-                if let Some(station) = &self.station {
-                    if !station.discovers() {
-                        platform.push(CoreEffect::Advertise {
-                            key: station.key().0.to_vec(),
-                            port: u32::from(station.port()),
-                        });
-                    }
-                    inputs.push(CoreInput::Endpoint { open: true, relay });
-                }
+                let protocol = Protocol { contract, schema };
+                inputs.push(self.listen(registry, seed, protocol, relay, platform));
             }
             CoreEffect::Unlisten => {
                 if let Some(station) = self.station.take() {
@@ -106,6 +130,7 @@ impl Peer {
                     inputs.push(CoreInput::Endpoint {
                         open: false,
                         relay: None,
+                        failure: None,
                     });
                 }
             }
@@ -191,6 +216,21 @@ impl Peer {
         for heard in station.turn(registry, Instant::now()) {
             inputs.push(input(heard));
         }
+    }
+}
+
+/// docs/spec/runtime/host.yaml, Peered
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unopened(kind: HostFailureKind, message: &str) -> CoreInput<'static> {
+    CoreInput::Endpoint {
+        open: false,
+        relay: None,
+        failure: Some(HostFailure {
+            kind,
+            message: message.to_owned(),
+        }),
     }
 }
 

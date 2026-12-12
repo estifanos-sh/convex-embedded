@@ -91,7 +91,6 @@ const peer = new Peer(
     give: () => undefined,
     fail: (error) => failed(String(Reflect.get(Object(error), "code"))),
   },
-  store.host,
 );
 peer.listen("panicked", "0", undefined);
 const endpoint = opened ?? {};

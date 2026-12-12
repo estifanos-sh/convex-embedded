@@ -203,6 +203,7 @@ impl Core {
     pub(super) fn give(&mut self, input: CoreInput<'_>) {
         if let CoreInput::Network { online } = input {
             self.network(online);
+            self.peers.network(online);
         }
         match input {
             input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {

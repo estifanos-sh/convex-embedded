@@ -153,7 +153,8 @@ Sockets:
 Linked:
   rule: >-
     The host's peer endpoint opens on the session's `listen` under the device key the store's slot
-    holds, at the relay the core names, and closes on `unlisten`; each report of its thread (what
+    holds, at the relay the core names, and closes on `unlisten`, a `listen` that throws or finds
+    no endpoint to open answered closed with its failure; each report of its thread (what
     DNS-SD found, what each link did) is handed back to the core as an input, its counts read where
     the host reads them and shown beside the `peers` report as they stood when it moved. A host
     whose loop performs the endpoint itself (React Native's module) is handed none.

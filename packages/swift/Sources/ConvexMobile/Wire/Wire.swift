@@ -1088,7 +1088,7 @@ extension Wire {
     case network(online: Bool)
     case found(key: [UInt8], addresses: [UInt8])
     case browsed
-    case endpoint(open: Bool, relay: String? = nil)
+    case endpoint(open: Bool, relay: String? = nil, failure: HostFailure? = nil)
     case session(call: UInt32, open: Bool)
     case dialed(key: [UInt8], link: UInt32? = nil)
     case linked(link: UInt32, key: [UInt8], dialed: Bool)
@@ -2984,10 +2984,11 @@ extension Wire {
       out.bytes(f_addresses)
       case .browsed:
       out.u32(37)
-      case .endpoint(let f_open, let f_relay):
+      case .endpoint(let f_open, let f_relay, let f_failure):
       out.u32(38)
       out.bool(f_open)
       try out.option(f_relay) { o0 in out.str(o0) }
+      try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
       case .session(let f_call, let f_open):
       out.u32(39)
       out.u32(f_call)
@@ -3215,7 +3216,8 @@ extension Wire {
       case 38:
       let f_open = try input.bool()
       let f_relay = try input.option { try input.str() }
-      return .endpoint(open: f_open, relay: f_relay)
+      let f_failure = try input.option { try Wire.readHostFailure(input) }
+      return .endpoint(open: f_open, relay: f_relay, failure: f_failure)
       case 39:
       let f_call = try input.u32()
       let f_open = try input.bool()

@@ -1,7 +1,6 @@
 import { EmbeddedInvariantError, errorMessage } from "../lib/error";
 import { record } from "../lib/record";
 import type { CoreInput, PeersReport } from "./call";
-import type { Host } from "./host";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
 import type { Session } from "../../../../docs/spec/runtime/calls.yaml";
@@ -136,11 +135,18 @@ export class Peer {
     private readonly store: unknown,
     private readonly endpoints: NativeEndpoints | undefined,
     private readonly inputs: Inputs,
-    private readonly host: Host,
   ) {}
 
   listen(contract: string, schema: string, relay: string | undefined): void {
-    if (this.state.kind === "open" || this.endpoints === undefined) return;
+    if (this.state.kind === "open") return;
+    if (this.endpoints === undefined) {
+      this.inputs.give({
+        kind: "endpoint",
+        open: false,
+        failure: { kind: "refused", message: "this host opens no peer endpoint" },
+      });
+      return;
+    }
     try {
       const endpoint = this.endpoints.open(this.store, contract, schema, relay, (heard) => {
         if (this.state.kind !== "open") return;
@@ -156,7 +162,11 @@ export class Peer {
       this.state = { kind: "open", endpoint };
       this.inputs.give({ kind: "endpoint", open: true, ...(relay === undefined ? {} : { relay }) });
     } catch (error) {
-      this.host.fault("peer.listen", errorMessage(error));
+      this.inputs.give({
+        kind: "endpoint",
+        open: false,
+        failure: { kind: "network", message: errorMessage(error) },
+      });
     }
   }
 

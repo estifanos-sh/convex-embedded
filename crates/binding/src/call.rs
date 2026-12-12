@@ -3529,6 +3529,7 @@ pub enum CoreInput<'a> {
     Endpoint {
         open: bool,
         relay: Option<String>,
+        failure: Option<HostFailure>,
     },
     Session {
         call: u32,
@@ -4124,13 +4125,21 @@ impl<'a> CoreInput<'a> {
 
     #[inline(never)]
     fn encode_endpoint(&self, out: &mut Writer) {
-        let Self::Endpoint { open, relay } = self else {
+        let Self::Endpoint {
+            open,
+            relay,
+            failure,
+        } = self
+        else {
             return;
         };
         out.u64(38);
         out.bool(*open);
         out.option(relay.as_ref(), &mut |out, v0| {
             out.str(v0);
+        });
+        out.option(failure.as_ref(), &mut |out, v0| {
+            v0.encode(out);
         });
     }
 
@@ -4665,6 +4674,7 @@ impl<'a> CoreInput<'a> {
         Ok(Self::Endpoint {
             open: input.bool()?,
             relay: input.option(&mut |input| input.str())?,
+            failure: input.option(&mut |input| HostFailure::decode(input))?,
         })
     }
 
@@ -4919,7 +4929,15 @@ impl<'a> CoreInput<'a> {
             Self::Network { online } => CoreInput::Network { online },
             Self::Found { key, addresses } => CoreInput::Found { key, addresses },
             Self::Browsed => CoreInput::Browsed,
-            Self::Endpoint { open, relay } => CoreInput::Endpoint { open, relay },
+            Self::Endpoint {
+                open,
+                relay,
+                failure,
+            } => CoreInput::Endpoint {
+                open,
+                relay,
+                failure,
+            },
             Self::Session { call, open } => CoreInput::Session { call, open },
             Self::Dialed { key, link } => CoreInput::Dialed { key, link },
             Self::Linked { link, key, dialed } => CoreInput::Linked { link, key, dialed },

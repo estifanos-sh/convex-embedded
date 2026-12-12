@@ -573,7 +573,7 @@ export const BINDING_DECLARATION = {
         found: { key: "bytes", addresses: "bytes" },
         browsed: {},
         // docs/spec/runtime/calls.yaml, Endpoint
-        endpoint: { open: "bool", relay: "str?" },
+        endpoint: { open: "bool", relay: "str?", failure: "HostFailure?" },
         // docs/spec/runtime/calls.yaml, Session
         session: { call: "u32", open: "bool" },
         dialed: { key: "bytes", link: "u32?" },

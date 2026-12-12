@@ -157,8 +157,13 @@ impl Core {
                 }
             }
             CoreInput::Browsed => self.store.book().browsed(),
-            CoreInput::Endpoint { open, relay } => {
-                self.peers.endpoint(*open, relay.clone());
+            CoreInput::Endpoint {
+                open,
+                relay,
+                failure,
+            } => {
+                self.peers
+                    .endpoint(*open, relay.clone(), failure.as_ref(), &mut self.outbox);
                 Ok(())
             }
             _ => Ok(()),

@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput, PeersMember, PeersReport};
+use binding::{CoreAnswer, CoreEffect, CoreInput, HostFailure, PeersMember, PeersReport};
 use remote::Card;
 use remote::link::room::Moved;
 use storage::{EmbeddedStore, StorageError};
@@ -21,9 +21,35 @@ use crate::watches::Watches;
 enum Endpoint {
     #[default]
     Closed,
+    Asked {
+        home: Option<String>,
+    },
     Open {
+        home: Option<String>,
         relay: Option<String>,
     },
+    Fenced {
+        relay: Option<String>,
+    },
+    Rehomed {
+        relay: Option<String>,
+        home: Option<String>,
+    },
+    Failed {
+        home: Option<String>,
+    },
+}
+
+impl Endpoint {
+    /// docs/spec/runtime/kernel.yaml, Listened
+    fn reach(&self) -> Reach<'_> {
+        match self {
+            Self::Open { relay, .. } | Self::Fenced { relay } | Self::Rehomed { relay, .. } => {
+                Reach::Open(relay.as_deref())
+            }
+            Self::Closed | Self::Asked { .. } | Self::Failed { .. } => Reach::Closed,
+        }
+    }
 }
 
 /// docs/spec/sync/peers.yaml, Observed
@@ -65,8 +91,6 @@ pub(crate) struct Peers {
     shared: Shared,
     /// docs/spec/runtime/kernel.yaml, Listened
     owed: Vec<u32>,
-    /// docs/spec/runtime/kernel.yaml, Listened
-    listening: Endpoint,
     told: Option<Told>,
     heard: Relay,
     /// docs/spec/sync/peers.yaml, Room
@@ -78,18 +102,59 @@ pub(crate) struct Peers {
 
 impl Peers {
     /// docs/spec/runtime/kernel.yaml, Listened
-    pub(crate) fn endpoint(&mut self, open: bool, relay: Option<String>) {
+    pub(crate) fn endpoint(
+        &mut self,
+        open: bool,
+        relay: Option<String>,
+        failure: Option<&HostFailure>,
+        outbox: &mut Outbox,
+    ) {
         self.opened |= open;
         if open {
             self.rooms.reach();
         }
         self.heard = Relay::Unheard;
-        self.endpoint = if open {
-            Endpoint::Open { relay }
-        } else {
-            Endpoint::Closed
+        self.endpoint = match (std::mem::take(&mut self.endpoint), open) {
+            (
+                Endpoint::Asked { home } | Endpoint::Open { home, .. } | Endpoint::Failed { home },
+                true,
+            ) => Endpoint::Open { home, relay },
+            (Endpoint::Closed, true) => Endpoint::Open {
+                home: relay.clone(),
+                relay,
+            },
+            (Endpoint::Fenced { .. }, true) => Endpoint::Fenced { relay },
+            (Endpoint::Rehomed { home, .. }, true) => Endpoint::Rehomed { relay, home },
+            (Endpoint::Rehomed { home, .. }, false) => Endpoint::Asked { home },
+            (Endpoint::Asked { home } | Endpoint::Failed { home }, false) => {
+                Endpoint::Failed { home }
+            }
+            (Endpoint::Open { home, .. }, false) if failure.is_some() => Endpoint::Failed { home },
+            (Endpoint::Closed | Endpoint::Open { .. } | Endpoint::Fenced { .. }, false) => {
+                Endpoint::Closed
+            }
         };
+        if let Some(failure) = failure {
+            outbox.effect(&CoreEffect::Trace {
+                span: "peer.listen".to_owned(),
+                error: failure.message.clone(),
+            });
+        }
         self.stale = true;
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Listened
+    pub(crate) fn network(&mut self, online: bool) {
+        if online {
+            self.retry();
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Listened
+    fn retry(&mut self) {
+        if matches!(self.endpoint, Endpoint::Failed { .. }) {
+            self.endpoint = Endpoint::Closed;
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
@@ -132,6 +197,9 @@ impl Peers {
         };
         self.shared =
             NonZeroU32::new(handles).map_or(Shared::Closed, |handles| Shared::Open { handles });
+        if open {
+            self.retry();
+        }
         self.owed.push(call);
     }
 
@@ -252,8 +320,8 @@ impl Peers {
     /// docs/spec/runtime/kernel.yaml, Listened
     #[inline(never)]
     fn list(&mut self, slot: &Slot) -> bool {
-        let listed = match (&self.endpoint, slot.listed()) {
-            (Endpoint::Open { relay }, Some((principal, key, proof, published))) => {
+        let listed = match (self.endpoint.reach(), slot.listed()) {
+            (Reach::Open(relay), Some((principal, key, proof, published))) => {
                 Some((principal, key, proof, relay, published))
             }
             _ => None,
@@ -264,7 +332,7 @@ impl Peers {
                 held.principal == *principal
                     && held.key == **key
                     && held.proof == **proof
-                    && held.relay == **relay
+                    && held.relay.as_deref() == *relay
                     && *held.published == **published
             }
             _ => false,
@@ -274,7 +342,7 @@ impl Peers {
                 principal: principal.to_owned(),
                 key: *key,
                 proof: *proof,
-                relay: relay.clone(),
+                relay: relay.map(str::to_owned),
                 published: published.into(),
             });
             self.stale = true;
@@ -292,23 +360,39 @@ impl Peers {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         let listen = self.shared != Shared::Closed && slot.listed().is_some();
-        if let Endpoint::Open { relay: listened } = &self.listening
-            && (!listen || *listened != Self::home(store, slot)?)
-        {
-            outbox.effect(&CoreEffect::Unlisten);
-            self.listening = Endpoint::Closed;
+        let stands = match &self.endpoint {
+            Endpoint::Open { home, .. } | Endpoint::Failed { home } => {
+                listen && *home == Self::home(store, slot)?
+            }
+            Endpoint::Closed
+            | Endpoint::Asked { .. }
+            | Endpoint::Fenced { .. }
+            | Endpoint::Rehomed { .. } => true,
+        };
+        if !stands {
+            self.endpoint = if let Endpoint::Open { relay, .. } = std::mem::take(&mut self.endpoint)
+            {
+                outbox.effect(&CoreEffect::Unlisten);
+                Endpoint::Fenced { relay }
+            } else {
+                Endpoint::Closed
+            };
         }
         if listen
-            && matches!(self.listening, Endpoint::Closed)
+            && matches!(self.endpoint, Endpoint::Closed | Endpoint::Fenced { .. })
             && let Some((contract, schema)) = runtime
         {
-            let relay = Self::home(store, slot)?;
+            let home = Self::home(store, slot)?;
             outbox.effect(&CoreEffect::Listen {
                 contract: contract.to_owned(),
                 schema: schema.to_owned(),
-                relay: relay.clone(),
+                relay: home.clone(),
             });
-            self.listening = Endpoint::Open { relay };
+            self.endpoint = if let Endpoint::Fenced { relay } = std::mem::take(&mut self.endpoint) {
+                Endpoint::Rehomed { relay, home }
+            } else {
+                Endpoint::Asked { home }
+            };
         }
         Ok(())
     }
@@ -331,11 +415,7 @@ impl Peers {
         self.stand(store, slot, runtime, outbox)?;
         let mut rendered = self.seat(store, slot, (outbox, online))?;
         self.browse(store, derived, outbox)?;
-        let endpoint = match &self.endpoint {
-            Endpoint::Open { relay } => Reach::Open(relay.as_deref()),
-            Endpoint::Closed => Reach::Closed,
-        };
-        rendered.join(self.rooms.drain(store, endpoint, outbox)?);
+        rendered.join(self.rooms.drain(store, self.endpoint.reach(), outbox)?);
         outbox
             .sealer
             .convicted(self.rooms.reported().convicted.clone());
@@ -429,13 +509,14 @@ impl Peers {
             rooms.rooms.clone(),
         );
         let open = self.shared != Shared::Closed;
+        let reach = self.endpoint.reach();
         Ok(PeersReport {
             open,
-            endpoint: matches!(self.endpoint, Endpoint::Open { .. }),
+            endpoint: matches!(reach, Reach::Open(_)),
             key: key.map(|key| key.to_vec()),
-            relay: match &self.endpoint {
-                Endpoint::Open { relay } => relay.clone(),
-                Endpoint::Closed => None,
+            relay: match reach {
+                Reach::Open(relay) => relay.map(str::to_owned),
+                Reach::Closed => None,
             },
             relayed: matches!(self.heard, Relay::Up),
             down: match &self.heard {

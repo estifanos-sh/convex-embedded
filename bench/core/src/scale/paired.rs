@@ -90,6 +90,9 @@
 //!   never joined, open for her (docs/spec/sync/keys.yaml, Added, Invited).
 //! - `returns`: Bob, restored, creates a vault: it lands under the fresh writer his store took on
 //!   finding its predecessor, as does his next (docs/spec/sync/reclaim.yaml, Fresh).
+//! - `unbound`: Dana's host cannot open her endpoint for her fresh core's `listen`, as a socket
+//!   that does not bind: her core reports the endpoint closed, traces the failure, and asks once
+//!   more when her network returns, which opens it (docs/spec/runtime/kernel.yaml, Listened).
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
 //! the step is red), online truth (each device online shows the deployment's rows), no push failed
@@ -180,6 +183,10 @@ struct Peer {
     refused: bool,
     socket: Option<u32>,
     endpoint: bool,
+    /// The `listen`s the core asked.
+    listens: u32,
+    /// The `listen`s still to fail, as a host whose socket does not bind.
+    unbound: u32,
     key: Option<[u8; 32]>,
     shares: Vec<String>,
     state: String,
@@ -219,6 +226,8 @@ impl Peer {
             refused: false,
             socket: None,
             endpoint: false,
+            listens: 0,
+            unbound: 0,
             key: None,
             shares: Vec::new(),
             state: String::new(),
@@ -582,14 +591,32 @@ impl World {
         {
             match effect {
                 CoreEffect::Listen { relay, .. } => {
-                    peer.endpoint = true;
-                    inputs.push(CoreInput::Endpoint { open: true, relay });
+                    peer.listens += 1;
+                    if peer.unbound > 0 {
+                        peer.unbound -= 1;
+                        inputs.push(CoreInput::Endpoint {
+                            open: false,
+                            relay: None,
+                            failure: Some(binding::HostFailure {
+                                kind: binding::HostFailureKind::Network,
+                                message: "the endpoint's socket did not bind".to_owned(),
+                            }),
+                        });
+                    } else {
+                        peer.endpoint = true;
+                        inputs.push(CoreInput::Endpoint {
+                            open: true,
+                            relay,
+                            failure: None,
+                        });
+                    }
                 }
                 CoreEffect::Unlisten => {
                     peer.endpoint = false;
                     inputs.push(CoreInput::Endpoint {
                         open: false,
                         relay: None,
+                        failure: None,
                     });
                     let ended: Vec<(u32, (usize, u32))> = self
                         .links
@@ -1611,7 +1638,42 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     world.peers.get_mut(at).ok_or("no dana")?.boot()?;
     world.settle()?;
     rolled(&mut world, at, "unframed", dir, judged)?;
+    unbound(&mut world, at, judged)?;
     world.socket.close();
+    Ok(())
+}
+
+/// `unbound`: device `at`'s host cannot open its endpoint for its fresh core's `listen`, as a
+/// socket that does not bind: the core reports the endpoint closed and traces the failure, asks
+/// nothing more while nothing moved, and asks once more when the network returns, which opens it
+/// (docs/spec/runtime/kernel.yaml, Listened; `principles.Events`).
+fn unbound(world: &mut World, at: usize, judged: &mut Judged) -> Result<(), String> {
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    peer.unbound = 1;
+    peer.reach.clear();
+    let (listens, before) = (peer.listens, peer.traces.len());
+    world.restart_between(at, true, &|_| Ok(()))?;
+    let peer = world.peers.get(at).ok_or("no such device")?;
+    let (asked, refused, closed) = (peer.listens - listens, !peer.endpoint, peer.reach.clone());
+    world.network(at, false)?;
+    world.network(at, true)?;
+    let peer = world.peers.get(at).ok_or("no such device")?;
+    let again = peer.listens - listens;
+    let traced: Vec<&String> = peer.traces.iter().skip(before).collect();
+    judged.check(
+        "unbound",
+        asked == 1
+            && refused
+            && closed.starts_with("endpoint false")
+            && again == 2
+            && peer.endpoint
+            && peer.reach.starts_with("endpoint true")
+            && traced.len() == 1,
+        format!(
+            "{}'s fresh core asked {asked} listen(s) of a host whose socket did not bind and reported [{closed}]; her network back, it had asked {again} and reports [{}]; traced {traced:?}",
+            peer.user, peer.reach,
+        ),
+    );
     Ok(())
 }
 

@@ -366,7 +366,8 @@ Book:
 
 Endpoint:
   rule: >-
-    `endpoint`: The host's endpoint opened, homed at `relay` when it has one, or closed
+    `endpoint`: The host's endpoint opened, homed at `relay` when it has one, or closed, a `listen`
+    the host could not open naming why as its `failure`
     (sync/peers.yaml, Members): while it is open the core wants the directory members of the
     partition the store stands in, less itself, and each open is answered with `browse`.
   from: [sync/peers.Members]
@@ -498,7 +499,8 @@ Listen:
   rule: >-
     `listen`: A session's endpoint and links (sync/peers.yaml, Members, Dialed, Link): `listen`
     opens the host's endpoint under the key `keyed` named, speaking wire contract `contract` and
-    schema `schema` (Gated), and `unlisten` closes it, each answered with the `endpoint` input;
+    schema `schema` (Gated), and `unlisten` closes it, each answered with the `endpoint` input,
+    a `listen` that opened nothing answered closed with its failure;
     `dial` dials `key` at `addresses` (`found`'s encoding) and through this endpoint's relay when
     `relay`, answered `dialed`; `transmit` writes `bytes` to the link's stream `channel`, 0 the
     principal one; `channel` opens a room's stream on the link, answered `channeled`; `unlink`

@@ -551,7 +551,7 @@ export type CoreInput =
   | { kind: "network"; online: boolean }
   | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
   | { kind: "browsed" }
-  | { kind: "endpoint"; open: boolean; relay?: string }
+  | { kind: "endpoint"; open: boolean; relay?: string; failure?: HostFailure }
   | { kind: "session"; call: number; open: boolean }
   | { kind: "dialed"; key: Uint8Array; link?: number }
   | { kind: "linked"; link: number; key: Uint8Array; dialed: boolean }
@@ -2259,6 +2259,11 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       else {
         out.byte(1);
         out.str(value.relay);
+      }
+      if (value.failure === undefined || value.failure === null) out.byte(0);
+      else {
+        out.byte(1);
+        writeHostFailure(out, value.failure);
       }
       return;
     case "session":

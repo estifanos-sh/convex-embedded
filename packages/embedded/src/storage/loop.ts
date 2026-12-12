@@ -86,7 +86,7 @@ export class Loop implements Transport {
     private readonly addon: CoreAddon,
     host: Host,
   ) {
-    this.peer = new Peer(addon, host.endpoints, this, host);
+    this.peer = new Peer(addon, host.endpoints, this);
     this.client = new Performer(this, host, this.peer);
     this.inputs = new Writer(64, addon.room);
     const weak = new WeakRef(this);

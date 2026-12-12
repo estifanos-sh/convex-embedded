@@ -359,6 +359,7 @@ impl Device {
         self.drive(vec![CoreInput::Endpoint {
             open,
             relay: relay.map(str::to_owned),
+            failure: None,
         }])?;
         Ok(self.directory.writes - before)
     }

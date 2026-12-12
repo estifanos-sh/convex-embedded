@@ -385,7 +385,7 @@ sealed interface CoreInput {
   data class Network(val online: Boolean) : CoreInput
   data class Found(val key: ByteArray, val addresses: ByteArray) : CoreInput
   data object Browsed : CoreInput
-  data class Endpoint(val open: Boolean, val relay: String? = null) : CoreInput
+  data class Endpoint(val open: Boolean, val relay: String? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Session(val call: Long, val open: Boolean) : CoreInput
   data class Dialed(val key: ByteArray, val link: Long? = null) : CoreInput
   data class Linked(val link: Long, val key: ByteArray, val dialed: Boolean) : CoreInput
@@ -2380,6 +2380,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(38L)
       out.bool(value.open)
       out.option(value.relay) { o0 -> out.str(o0) }
+      out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
     }
     is CoreInput.Session -> {
       out.u32(39L)
@@ -2660,7 +2661,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
     38 -> {
       val f_open = input.bool()
       val f_relay = input.option { input.str() }
-      CoreInput.Endpoint(open = f_open, relay = f_relay)
+      val f_failure = input.option { readHostFailure(input) }
+      CoreInput.Endpoint(open = f_open, relay = f_relay, failure = f_failure)
     }
     39 -> {
       val f_call = input.u32()
