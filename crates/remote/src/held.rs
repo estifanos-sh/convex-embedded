@@ -188,9 +188,9 @@ impl Code {
     #[must_use]
     pub const fn stated(self) -> &'static str {
         match self {
-            Self::Invariant => value::Stated::EMBEDDED_INVARIANT,
-            Self::Rejected => value::Stated::EMBEDDED_REJECTED,
-            Self::LimitExceeded => value::Stated::EMBEDDED_INADMISSIBLE_LIMIT_EXCEEDED,
+            Self::Invariant => value::Stated::embedded_invariant(),
+            Self::Rejected => value::Stated::embedded_rejected(),
+            Self::LimitExceeded => value::Stated::embedded_inadmissible_limit_exceeded(),
         }
     }
 }

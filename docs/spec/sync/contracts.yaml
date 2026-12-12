@@ -3,8 +3,9 @@
 Derived:
   rule: >-
     `tools/generate.ts` derives each identity from what a compiler, the encoder or the declarations
-    say, never source text: comments, formatting and body-only refactors never rotate one, a signature
-    or declaration edit always does, and no version is kept by hand.
+    say, never source text: comments, formatting, body-only refactors and the words of a code's
+    description (errors/codes.yaml, Stable) never rotate one, a signature or declaration edit always
+    does, and no version is kept by hand.
   from: []
 
 Identities:

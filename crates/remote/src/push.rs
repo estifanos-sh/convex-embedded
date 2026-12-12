@@ -955,9 +955,9 @@ impl RejectionCode {
     #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
-            Self::Rejected => value::Codes::EMBEDDED_REJECTED,
-            Self::Inadmissible(_) => value::Codes::EMBEDDED_INADMISSIBLE,
-            Self::Reclaimed => value::Codes::EMBEDDED_REPLAY_RECLAIMED,
+            Self::Rejected => value::Codes::embedded_rejected(),
+            Self::Inadmissible(_) => value::Codes::embedded_inadmissible(),
+            Self::Reclaimed => value::Codes::embedded_replay_reclaimed(),
         }
     }
 

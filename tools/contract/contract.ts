@@ -280,11 +280,11 @@ export class Contract {
     this.rust = format(declaration);
   }
 
-  /** The canonical text the `name` identity digests. */
-  declared(name: (typeof NAMES)[number]): string {
+  /** The canonical text the `name` identity digests, of this contract's surfaces or of `surfaces`. */
+  declared(name: (typeof NAMES)[number], surfaces: Surfaces = this.surfaces): string {
     const compiled = canonical({
-      rust: Object.fromEntries(CRATES[name].map(([crate]) => [crate, this.surfaces.rust[crate]])),
-      typescript: this.surfaces.typescript[name],
+      rust: Object.fromEntries(CRATES[name].map(([crate]) => [crate, surfaces.rust[crate]])),
+      typescript: surfaces.typescript[name],
     });
     const data = this.declaration.data;
     let declared: Record<string, unknown> = {};
@@ -297,19 +297,19 @@ export class Contract {
     }
     const derived: Record<string, unknown> = { contract: name, declared, compiled: mask(compiled) };
     if (name === "wire") {
-      derived.frames = this.surfaces.frames;
-      derived.linked = this.surfaces.linked;
+      derived.frames = surfaces.frames;
+      derived.linked = surfaces.linked;
     }
     if (name === "runtime") {
-      derived.bytecode = this.surfaces.bytecode;
-      derived.patches = this.surfaces.patches;
+      derived.bytecode = surfaces.bytecode;
+      derived.patches = surfaces.patches;
     }
     return canonical(derived);
   }
 
-  get ids(): Ids {
+  identities(surfaces: Surfaces): Ids {
     const hash = (name: (typeof NAMES)[number]): string =>
-      `sha256:${createHash("sha256").update(this.declared(name)).digest("hex")}`;
+      `sha256:${createHash("sha256").update(this.declared(name, surfaces)).digest("hex")}`;
     return {
       wire: hash("wire"),
       storage: hash("storage"),
@@ -317,6 +317,52 @@ export class Contract {
       browser: hash("browser"),
       runtime: hash("runtime"),
     };
+  }
+
+  get ids(): Ids {
+    return this.identities(this.surfaces);
+  }
+
+  /**
+   * Fail when a code's description reaches an identity. Each description is reworded wherever a
+   * compiled surface holds its text, as a build of the reworded source would hold it, and an
+   * identity that then moves digests it (docs/spec/sync/contracts.yaml, Derived). A description is
+   * a diagnostic default, never a signature (docs/spec/errors/codes.yaml, Stable), and the store's
+   * layout and the component's stamp name the wire identity (docs/spec/sync/reset.md, Stamp): one
+   * that digests a description turns a wording fix into a reset of every deployment and an
+   * emptying of every store.
+   */
+  described(): void {
+    const texts = Object.values(this.declaration.data.codes).map((about) =>
+      JSON.stringify(about).slice(1, -1),
+    );
+    const reword = (held: string): string =>
+      texts.reduce((text, about) => text.replaceAll(about, `${about}, reworded`), held);
+    const each = (value: unknown): unknown => {
+      if (typeof value === "string") return reword(value);
+      if (Array.isArray(value)) return value.map(each);
+      if (value === null || typeof value !== "object") return value;
+      return Object.fromEntries(Object.entries(value).map(([key, held]) => [key, each(held)]));
+    };
+    const reworded = this.identities({
+      ...this.surfaces,
+      rust: Object.fromEntries(
+        Object.entries(this.surfaces.rust).map(([crate, api]) => [crate, each(api)]),
+      ),
+      typescript: Object.fromEntries(
+        Object.entries(this.surfaces.typescript).map(([name, files]) => [
+          name,
+          Object.fromEntries(Object.entries(files).map(([path, text]) => [path, reword(text)])),
+        ]),
+      ),
+    });
+    const ids = this.ids;
+    const moved = NAMES.filter((name) => reworded[name] !== ids[name]);
+    if (moved.length > 0) {
+      throw new Error(
+        `rewording a code's description moves the ${moved.join(", ")} identity: a description in \`packages/embedded/src/contract/codes.ts\` reaches a compiled surface as a constant's value or a literal type`,
+      );
+    }
   }
 
   outputs(root: string): Record<string, string> {
@@ -358,6 +404,7 @@ export class Contract {
   }
 
   verify(root: string, target: string): void {
+    this.described();
     const expected = this.declaration.digests.fixtures.split("\n").filter(Boolean).toSorted();
     const env = { ...process.env, CARGO_TARGET_DIR: target };
     const sides: Array<[string, string]> = [

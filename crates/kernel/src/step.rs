@@ -426,6 +426,9 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Driven
-    pub const UNREAD: &'static str = "the replication driver ended";
+    /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/contracts.yaml, Derived
+    #[must_use]
+    pub const fn unread() -> &'static str {
+        "the replication driver ended"
+    }
 }

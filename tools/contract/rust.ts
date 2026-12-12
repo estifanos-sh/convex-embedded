@@ -158,14 +158,17 @@ export class Rust {
 
   /** `Codes` and `Stated`, `crates/value/src/codes.rs`: each code's text, and each refusal as a
    * push error states it (`code: text`, an admission refusal between them), declared once for the
-   * crates that state a refusal, so stating one formats nothing. */
+   * crates that state a refusal, so stating one formats nothing. Each is a function named for its
+   * code: rustdoc reports a constant's value and no function's body, so an identity digests the
+   * codes and never their wording (`Contract.described`). */
   static codes(
     header: string,
     declared: Record<string, string>,
     refusals: readonly string[],
   ): string {
     const literal = (name: string, text: string): string =>
-      `    pub const ${name}: &str = ${JSON.stringify(text)};\n`;
+      `    #[must_use]\n    pub const fn ${name.toLowerCase()}() -> &'static str {\n` +
+      `        ${JSON.stringify(text)}\n    }\n`;
     const texts = Object.entries(declared)
       .map(([code, about]) => literal(code, about))
       .join("");

@@ -266,7 +266,7 @@ impl Host {
                 || false,
             ),
         })?;
-        Ok((!taken.recv().unwrap_or(false)).then_some(Core::UNREAD))
+        Ok((!taken.recv().unwrap_or(false)).then_some(Core::unread()))
     }
 
     /// docs/spec/runtime/host.yaml, Chunked

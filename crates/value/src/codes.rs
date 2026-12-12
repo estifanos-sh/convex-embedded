@@ -4,39 +4,94 @@
 pub struct Codes;
 
 impl Codes {
-    pub const EMBEDDED_CLOSED: &str = "method called after shutdown began";
-    pub const EMBEDDED_OFFLINE: &str = "hosted-only work has no reachable deployment";
-    pub const EMBEDDED_DEPENDENCY_FAILED: &str =
-        "required insert, upload, or schedule producer cannot apply";
-    pub const EMBEDDED_PROTOCOL_MISMATCH: &str = "client and deployment wire contracts differ";
-    pub const EMBEDDED_STORAGE: &str = "local durable storage could not open or commit";
-    pub const EMBEDDED_COMMIT_INDETERMINATE: &str =
-        "local commit outcome requires reopening and mutation-id recovery";
-    pub const EMBEDDED_STORE_ENDED: &str = "the local store instance ended after a durable sync failed, a store job panicked or the engine met corrupt bytes, and must reopen; a corrupt store reopens emptied, its unsent writes replayed";
-    pub const EMBEDDED_STORE_INCOMPATIBLE: &str = "the local store's outbox of unsent writes cannot be read; it was preserved and opens only after a reset";
-    pub const EMBEDDED_RUNTIME: &str =
-        "the device-local runtime could not start, or has since failed";
-    pub const EMBEDDED_REPLICATION: &str =
-        "replication failed while the device-local runtime stayed usable";
-    pub const EMBEDDED_DESYNC: &str =
-        "the deployment's disclosed members cannot be resolved by this replica";
-    pub const EMBEDDED_UNSUPPORTED: &str = "the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated";
-    pub const EMBEDDED_UNHELD: &str = "a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived";
-    pub const EMBEDDED_INVALID_ARGUMENT: &str =
-        "a caller passed input the called API does not accept";
-    pub const EMBEDDED_INVARIANT: &str =
-        "an internal engine or binding assumption broke; this is a bug";
-    pub const EMBEDDED_DEFINITION: &str =
-        "a schema or function definition is invalid, or could not be bundled";
-    pub const EMBEDDED_REJECTED: &str =
-        "the application's own handler refused the write on the deployment";
-    pub const EMBEDDED_INADMISSIBLE: &str = "the write crossed a bound, which its refusal names";
-    pub const EMBEDDED_REPLAY_RECLAIMED: &str =
-        "the deployment already settled and reclaimed the write";
-    pub const EMBEDDED_PEER_REFUSED: &str = "a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written";
-    pub const EMBEDDED_SEALED: &str = "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one";
-    pub const EMBEDDED_HOSTED_INDETERMINATE: &str =
-        "a hosted write returned no definitive result; the deployment may have committed it";
+    #[must_use]
+    pub const fn embedded_closed() -> &'static str {
+        "method called after shutdown began"
+    }
+    #[must_use]
+    pub const fn embedded_offline() -> &'static str {
+        "hosted-only work has no reachable deployment"
+    }
+    #[must_use]
+    pub const fn embedded_dependency_failed() -> &'static str {
+        "required insert, upload, or schedule producer cannot apply"
+    }
+    #[must_use]
+    pub const fn embedded_protocol_mismatch() -> &'static str {
+        "client and deployment wire contracts differ"
+    }
+    #[must_use]
+    pub const fn embedded_storage() -> &'static str {
+        "local durable storage could not open or commit"
+    }
+    #[must_use]
+    pub const fn embedded_commit_indeterminate() -> &'static str {
+        "local commit outcome requires reopening and mutation-id recovery"
+    }
+    #[must_use]
+    pub const fn embedded_store_ended() -> &'static str {
+        "the local store instance ended after a durable sync failed, a store job panicked or the engine met corrupt bytes, and must reopen; a corrupt store reopens emptied, its unsent writes replayed"
+    }
+    #[must_use]
+    pub const fn embedded_store_incompatible() -> &'static str {
+        "the local store's outbox of unsent writes cannot be read; it was preserved and opens only after a reset"
+    }
+    #[must_use]
+    pub const fn embedded_runtime() -> &'static str {
+        "the device-local runtime could not start, or has since failed"
+    }
+    #[must_use]
+    pub const fn embedded_replication() -> &'static str {
+        "replication failed while the device-local runtime stayed usable"
+    }
+    #[must_use]
+    pub const fn embedded_desync() -> &'static str {
+        "the deployment's disclosed members cannot be resolved by this replica"
+    }
+    #[must_use]
+    pub const fn embedded_unsupported() -> &'static str {
+        "the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated"
+    }
+    #[must_use]
+    pub const fn embedded_unheld() -> &'static str {
+        "a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived"
+    }
+    #[must_use]
+    pub const fn embedded_invalid_argument() -> &'static str {
+        "a caller passed input the called API does not accept"
+    }
+    #[must_use]
+    pub const fn embedded_invariant() -> &'static str {
+        "an internal engine or binding assumption broke; this is a bug"
+    }
+    #[must_use]
+    pub const fn embedded_definition() -> &'static str {
+        "a schema or function definition is invalid, or could not be bundled"
+    }
+    #[must_use]
+    pub const fn embedded_rejected() -> &'static str {
+        "the application's own handler refused the write on the deployment"
+    }
+    #[must_use]
+    pub const fn embedded_inadmissible() -> &'static str {
+        "the write crossed a bound, which its refusal names"
+    }
+    #[must_use]
+    pub const fn embedded_replay_reclaimed() -> &'static str {
+        "the deployment already settled and reclaimed the write"
+    }
+    #[must_use]
+    pub const fn embedded_peer_refused() -> &'static str {
+        "a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written"
+    }
+    #[must_use]
+    pub const fn embedded_sealed() -> &'static str {
+        "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one"
+    }
+    #[must_use]
+    pub const fn embedded_hosted_indeterminate() -> &'static str {
+        "a hosted write returned no definitive result; the deployment may have committed it"
+    }
 }
 
 /// Each code as a refusal states it, `code: text`, and each admission refusal
@@ -44,41 +99,96 @@ impl Codes {
 pub struct Stated;
 
 impl Stated {
-    pub const EMBEDDED_CLOSED: &str = "EMBEDDED_CLOSED: method called after shutdown began";
-    pub const EMBEDDED_OFFLINE: &str =
-        "EMBEDDED_OFFLINE: hosted-only work has no reachable deployment";
-    pub const EMBEDDED_DEPENDENCY_FAILED: &str =
-        "EMBEDDED_DEPENDENCY_FAILED: required insert, upload, or schedule producer cannot apply";
-    pub const EMBEDDED_PROTOCOL_MISMATCH: &str =
-        "EMBEDDED_PROTOCOL_MISMATCH: client and deployment wire contracts differ";
-    pub const EMBEDDED_STORAGE: &str =
-        "EMBEDDED_STORAGE: local durable storage could not open or commit";
-    pub const EMBEDDED_COMMIT_INDETERMINATE: &str = "EMBEDDED_COMMIT_INDETERMINATE: local commit outcome requires reopening and mutation-id recovery";
-    pub const EMBEDDED_STORE_ENDED: &str = "EMBEDDED_STORE_ENDED: the local store instance ended after a durable sync failed, a store job panicked or the engine met corrupt bytes, and must reopen; a corrupt store reopens emptied, its unsent writes replayed";
-    pub const EMBEDDED_STORE_INCOMPATIBLE: &str = "EMBEDDED_STORE_INCOMPATIBLE: the local store's outbox of unsent writes cannot be read; it was preserved and opens only after a reset";
-    pub const EMBEDDED_RUNTIME: &str =
-        "EMBEDDED_RUNTIME: the device-local runtime could not start, or has since failed";
-    pub const EMBEDDED_REPLICATION: &str =
-        "EMBEDDED_REPLICATION: replication failed while the device-local runtime stayed usable";
-    pub const EMBEDDED_DESYNC: &str =
-        "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica";
-    pub const EMBEDDED_UNSUPPORTED: &str = "EMBEDDED_UNSUPPORTED: the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated";
-    pub const EMBEDDED_UNHELD: &str = "EMBEDDED_UNHELD: a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived";
-    pub const EMBEDDED_INVALID_ARGUMENT: &str =
-        "EMBEDDED_INVALID_ARGUMENT: a caller passed input the called API does not accept";
-    pub const EMBEDDED_INVARIANT: &str =
-        "EMBEDDED_INVARIANT: an internal engine or binding assumption broke; this is a bug";
-    pub const EMBEDDED_DEFINITION: &str =
-        "EMBEDDED_DEFINITION: a schema or function definition is invalid, or could not be bundled";
-    pub const EMBEDDED_REJECTED: &str =
-        "EMBEDDED_REJECTED: the application's own handler refused the write on the deployment";
-    pub const EMBEDDED_INADMISSIBLE: &str =
-        "EMBEDDED_INADMISSIBLE: the write crossed a bound, which its refusal names";
-    pub const EMBEDDED_REPLAY_RECLAIMED: &str =
-        "EMBEDDED_REPLAY_RECLAIMED: the deployment already settled and reclaimed the write";
-    pub const EMBEDDED_PEER_REFUSED: &str = "EMBEDDED_PEER_REFUSED: a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written";
-    pub const EMBEDDED_SEALED: &str = "EMBEDDED_SEALED: a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one";
-    pub const EMBEDDED_HOSTED_INDETERMINATE: &str = "EMBEDDED_HOSTED_INDETERMINATE: a hosted write returned no definitive result; the deployment may have committed it";
-    pub const EMBEDDED_INADMISSIBLE_LIMIT_EXCEEDED: &str =
-        "EMBEDDED_INADMISSIBLE: limitExceeded: the write crossed a bound, which its refusal names";
+    #[must_use]
+    pub const fn embedded_closed() -> &'static str {
+        "EMBEDDED_CLOSED: method called after shutdown began"
+    }
+    #[must_use]
+    pub const fn embedded_offline() -> &'static str {
+        "EMBEDDED_OFFLINE: hosted-only work has no reachable deployment"
+    }
+    #[must_use]
+    pub const fn embedded_dependency_failed() -> &'static str {
+        "EMBEDDED_DEPENDENCY_FAILED: required insert, upload, or schedule producer cannot apply"
+    }
+    #[must_use]
+    pub const fn embedded_protocol_mismatch() -> &'static str {
+        "EMBEDDED_PROTOCOL_MISMATCH: client and deployment wire contracts differ"
+    }
+    #[must_use]
+    pub const fn embedded_storage() -> &'static str {
+        "EMBEDDED_STORAGE: local durable storage could not open or commit"
+    }
+    #[must_use]
+    pub const fn embedded_commit_indeterminate() -> &'static str {
+        "EMBEDDED_COMMIT_INDETERMINATE: local commit outcome requires reopening and mutation-id recovery"
+    }
+    #[must_use]
+    pub const fn embedded_store_ended() -> &'static str {
+        "EMBEDDED_STORE_ENDED: the local store instance ended after a durable sync failed, a store job panicked or the engine met corrupt bytes, and must reopen; a corrupt store reopens emptied, its unsent writes replayed"
+    }
+    #[must_use]
+    pub const fn embedded_store_incompatible() -> &'static str {
+        "EMBEDDED_STORE_INCOMPATIBLE: the local store's outbox of unsent writes cannot be read; it was preserved and opens only after a reset"
+    }
+    #[must_use]
+    pub const fn embedded_runtime() -> &'static str {
+        "EMBEDDED_RUNTIME: the device-local runtime could not start, or has since failed"
+    }
+    #[must_use]
+    pub const fn embedded_replication() -> &'static str {
+        "EMBEDDED_REPLICATION: replication failed while the device-local runtime stayed usable"
+    }
+    #[must_use]
+    pub const fn embedded_desync() -> &'static str {
+        "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica"
+    }
+    #[must_use]
+    pub const fn embedded_unsupported() -> &'static str {
+        "EMBEDDED_UNSUPPORTED: the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated"
+    }
+    #[must_use]
+    pub const fn embedded_unheld() -> &'static str {
+        "EMBEDDED_UNHELD: a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived"
+    }
+    #[must_use]
+    pub const fn embedded_invalid_argument() -> &'static str {
+        "EMBEDDED_INVALID_ARGUMENT: a caller passed input the called API does not accept"
+    }
+    #[must_use]
+    pub const fn embedded_invariant() -> &'static str {
+        "EMBEDDED_INVARIANT: an internal engine or binding assumption broke; this is a bug"
+    }
+    #[must_use]
+    pub const fn embedded_definition() -> &'static str {
+        "EMBEDDED_DEFINITION: a schema or function definition is invalid, or could not be bundled"
+    }
+    #[must_use]
+    pub const fn embedded_rejected() -> &'static str {
+        "EMBEDDED_REJECTED: the application's own handler refused the write on the deployment"
+    }
+    #[must_use]
+    pub const fn embedded_inadmissible() -> &'static str {
+        "EMBEDDED_INADMISSIBLE: the write crossed a bound, which its refusal names"
+    }
+    #[must_use]
+    pub const fn embedded_replay_reclaimed() -> &'static str {
+        "EMBEDDED_REPLAY_RECLAIMED: the deployment already settled and reclaimed the write"
+    }
+    #[must_use]
+    pub const fn embedded_peer_refused() -> &'static str {
+        "EMBEDDED_PEER_REFUSED: a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written"
+    }
+    #[must_use]
+    pub const fn embedded_sealed() -> &'static str {
+        "EMBEDDED_SEALED: a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one"
+    }
+    #[must_use]
+    pub const fn embedded_hosted_indeterminate() -> &'static str {
+        "EMBEDDED_HOSTED_INDETERMINATE: a hosted write returned no definitive result; the deployment may have committed it"
+    }
+    #[must_use]
+    pub const fn embedded_inadmissible_limit_exceeded() -> &'static str {
+        "EMBEDDED_INADMISSIBLE: limitExceeded: the write crossed a bound, which its refusal names"
+    }
 }

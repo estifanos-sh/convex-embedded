@@ -30,4 +30,4 @@ export const EMBEDDED_ERROR_CODES = {
     "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one",
   EMBEDDED_HOSTED_INDETERMINATE:
     "a hosted write returned no definitive result; the deployment may have committed it",
-} as const;
+} satisfies Record<string, string>;

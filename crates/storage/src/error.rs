@@ -18,7 +18,7 @@ pub enum StorageError {
 
     /// A call on a store its host closed, in the words Convex's client refuses a call after
     /// `close` with.
-    #[error("method called after shutdown began")]
+    #[error("{}", value::Codes::embedded_closed())]
     Closed,
 
     /// An engine or binding assumption broke (docs/spec/errors/codes.yaml, Invariant); a store
@@ -85,9 +85,7 @@ pub enum StorageError {
     Exceeded(String),
 
     /// docs/spec/errors/codes.yaml, Desync
-    #[error(
-        "the deployment's disclosed members cannot be resolved by this replica: {table} {row_id} has no {lacks}"
-    )]
+    #[error("{}: {table} {row_id} has no {lacks}", value::Codes::embedded_desync())]
     Desync {
         table: String,
         row_id: String,
