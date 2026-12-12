@@ -706,6 +706,12 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Clock
+    #[cfg(feature = "counters")]
+    pub fn cached(&self) -> [u64; 2] {
+        [self.cache.bytes() as u64, self.cache.entries() as u64]
+    }
+
+    /// docs/spec/storage/lsm.yaml, Clock
     pub fn uncache(&self) {
         self.cache.clear();
     }

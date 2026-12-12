@@ -287,6 +287,18 @@ impl Cache {
 
     /// docs/spec/storage/lsm.yaml, Clock
     #[cfg(feature = "counters")]
+    pub(crate) fn entries(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .blocks
+            .values()
+            .map(HashMap::len)
+            .sum()
+    }
+
+    /// docs/spec/storage/lsm.yaml, Clock
+    #[cfg(feature = "counters")]
     pub(crate) fn bytes(&self) -> usize {
         self.state
             .lock()

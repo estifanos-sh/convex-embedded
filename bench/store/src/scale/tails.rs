@@ -372,6 +372,17 @@ fn clock(n: usize, cache: usize) -> Result<(), Error> {
             hits + misses
         );
     }
+    let [bytes, entries] = engine.cached();
+    let held = HEAP.process().live;
+    engine.uncache();
+    let freed = u64::try_from(held - HEAP.process().live).unwrap_or(0);
+    let entries = entries.max(1);
+    println!(
+        "tails clock {n} keys, cache {cache} B: {entries} entries, {} B live each, of it {} B the units' and {} B the cache's own",
+        freed / entries,
+        bytes / entries,
+        freed.saturating_sub(bytes) / entries
+    );
     Ok(())
 }
 
