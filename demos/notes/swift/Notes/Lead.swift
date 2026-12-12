@@ -167,10 +167,14 @@ final class Lead: NSObject, UITextViewDelegate {
     let parts = Self.lines(now.string)
     let titleLength = (parts.title as NSString).length
     let rendered = NSMutableAttributedString(string: title.draft, attributes: Self.titled)
+    // The newline ends the title's paragraph, so the text storage gives it the title's style; built
+    // any other way, `rendered` never equals what the input holds, and every keystroke would replace
+    // the text under the keyboard, which then puts the caret back where it was a write ago.
     if let made, !made.leaves {
-      rendered.append(NSAttributedString(string: "\n" + made.text, attributes: Typeset.attributes([:], "paragraph", Typeset.base)))
+      rendered.append(NSAttributedString(string: "\n", attributes: Self.titled))
+      rendered.append(NSAttributedString(string: made.text, attributes: Typeset.attributes([:], "paragraph", Typeset.base)))
     } else if let head, let row = body.rows[head] {
-      rendered.append(NSAttributedString(string: "\n", attributes: Typeset.attributes([:], "paragraph", row.props)))
+      rendered.append(NSAttributedString(string: "\n", attributes: Self.titled))
       if editing, body.typing(head), let line = parts.line {
         let length = (Self.lines(line).title as NSString).length
         rendered.append(now.attributedSubstring(from: NSRange(location: titleLength + 1, length: length)))
