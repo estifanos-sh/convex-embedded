@@ -139,7 +139,7 @@ impl Deployment {
                             self.opens.push(query);
                             self.open(query)
                         }
-                        Some(kind @ ("markers" | "status" | "chunks")) => {
+                        Some(kind @ ("markers" | "status")) => {
                             held += 1;
                             Self::updated(query, Self::unheld(kind))
                         }
@@ -295,8 +295,7 @@ impl Deployment {
     fn unheld(kind: &str) -> &'static str {
         match kind {
             "markers" => r#"{"markers":[]}"#,
-            "status" => r#"{"status":null}"#,
-            _ => r#"{"kind":"unstarted","row":{"digest":"0"}}"#,
+            _ => r#"{"status":null}"#,
         }
     }
 

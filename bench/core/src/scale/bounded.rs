@@ -23,7 +23,7 @@ use binding::{CallKind, CoreInput};
 use value::{Object, Value};
 
 use super::Listed;
-use super::device::{Driven, place, remote_options, request};
+use super::device::{Driven, Host, place, remote_options, request};
 use crate::HEAP;
 
 /// The shapes measured, as stored rows and watches: the stored sweep under 10 watches, then the
@@ -112,7 +112,7 @@ fn shape(pack: &str, dir: &Path, stored: u32, watches: u32) -> Result<(), String
     let placed = place(pack, &dir.join("pack"))?;
     let options = remote_options(&placed.root)?;
     let db = dir.join("device.db").to_string_lossy().into_owned();
-    let mut driven = Driven::after(&db, false, 7, 1)?;
+    let mut driven = Driven::after(Host::default(), &db, false, 7, 1)?;
     if let Some(failure) = driven.install(placed.root, None, Vec::new())? {
         return Err(format!("install: {}", failure.message));
     }

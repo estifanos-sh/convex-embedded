@@ -282,9 +282,9 @@ pub(super) fn reloaded(
         .core
         .close(super::super::device::now(step + 1))
         .map_err(|error| error.to_string())?;
-    drop(driven);
+    let host = driven.ended();
     let db = dir.join("device.db").to_string_lossy().into_owned();
-    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    let mut driven = Driven::after(host, &db, true, 8, step + 2)?;
     started(&mut driven, &root, false)?;
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -441,9 +441,9 @@ pub(super) fn taken(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64
         .core
         .close(super::super::device::now(step + 1))
         .map_err(|error| error.to_string())?;
-    drop(driven);
+    let host = driven.ended();
     let db = dir.join("device.db").to_string_lossy().into_owned();
-    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    let mut driven = Driven::after(host, &db, true, 8, step + 2)?;
     started(&mut driven, &root, false)?;
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
@@ -591,9 +591,9 @@ pub(super) fn reread(pack: &str, dir: &Path, count: u32) -> Result<Reread, Strin
         .core
         .close(super::super::device::now(step + 1))
         .map_err(|error| error.to_string())?;
-    drop(driven);
+    let host = driven.ended();
     let db = dir.join("device.db").to_string_lossy().into_owned();
-    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    let mut driven = Driven::after(host, &db, true, 8, step + 2)?;
     started(&mut driven, &root, false)?;
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());

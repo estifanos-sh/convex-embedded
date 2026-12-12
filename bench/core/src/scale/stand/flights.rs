@@ -1,6 +1,6 @@
 //! Flights, foreign sessions, schedules, rotations, copies and rekeys, and the gates.
 
-use super::super::device::{Driven, request};
+use super::super::device::{Driven, Host, request};
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -398,8 +398,8 @@ impl Alone {
     pub(super) fn reopened(self) -> Result<Self, String> {
         let (db, root, plays) = (self.db.clone(), self.root.clone(), self.plays);
         let step = self.driven.step + 2;
-        self.close()?;
-        Self::arrived(Driven::after(&db, plays, 7, step)?, db, root, plays)
+        let host = self.close()?;
+        Self::arrived(Driven::after(host, &db, plays, 7, step)?, db, root, plays)
     }
 
     pub(super) fn arrived(
@@ -491,12 +491,14 @@ impl Alone {
         )
     }
 
-    pub(super) fn close(mut self) -> Result<(), String> {
+    /// The device closed, and the host it ran on.
+    pub(super) fn close(mut self) -> Result<Host, String> {
         let step = self.driven.step;
         self.driven
             .core
             .close(super::super::device::now(step + 1))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.driven.ended())
     }
 }
 

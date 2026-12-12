@@ -24,7 +24,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Paused, Stand, TickEv
 use storage::EmbeddedStore;
 use value::{Object, Value};
 
-use super::device::{Driven, now, request, watch_args};
+use super::device::{Driven, Host, now, request, watch_args};
 use super::driver::Served;
 
 const ISSUER: &str = "https://issuer.test";
@@ -993,6 +993,7 @@ fn held(db: &str, schema: &storage::StoreSchema) -> Result<Held, String> {
 }
 
 struct Established {
+    host: Host,
     db: String,
     root: String,
     schema: storage::StoreSchema,
@@ -1014,7 +1015,7 @@ fn established(pack: &str, path: &Path) -> Result<Established, String> {
         (Some(identity), Some(page)) => page - identity + 1,
         _ => return Err("the first session asked no page".to_owned()),
     };
-    drop(driven);
+    let host = driven.ended();
     let db = path.join("device.db").to_string_lossy().into_owned();
     let held = held(&db, &schema)?;
     if held.key != User::A.partition() || held.mine != 2 || held.pages.len() != 1 {
@@ -1026,6 +1027,7 @@ fn established(pack: &str, path: &Path) -> Result<Established, String> {
         ));
     }
     Ok(Established {
+        host,
         db,
         root,
         schema,
@@ -1071,13 +1073,14 @@ struct Filed {
 
 fn filed(pack: &str, dir: &Path, trial: Trial) -> Result<Filed, String> {
     let Established {
+        host,
         db,
         root,
         schema,
         held: before,
         ..
     } = established(pack, dir)?;
-    let mut driven = Driven::after(&db, true, 8, 1000)?;
+    let mut driven = Driven::after(host, &db, true, 8, 1000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::A);
     match trial {
@@ -1235,9 +1238,10 @@ fn settlements(driven: &mut Driven) -> u64 {
 
 /// A store of `a`'s holding one write it never pushed.
 fn unpushed(pack: &str, dir: &Path) -> Result<Established, String> {
-    let established = established(pack, dir)?;
+    let mut established = established(pack, dir)?;
     {
-        let mut driven = Driven::after(&established.db, true, 8, 1000)?;
+        let host = std::mem::take(&mut established.host);
+        let mut driven = Driven::after(host, &established.db, true, 8, 1000)?;
         let provider = client(&mut driven, &established.root)?;
         let seed = Value::Object(
             [
@@ -1261,6 +1265,7 @@ fn unpushed(pack: &str, dir: &Path) -> Result<Established, String> {
                 request: request(CallKind::Mutation, "watch:seed", &seed),
             },
         ])?;
+        established.host = driven.ended();
     }
     Ok(established)
 }
@@ -1270,9 +1275,13 @@ fn unpushed(pack: &str, dir: &Path) -> Result<Established, String> {
 /// identity read held back, then relaunched under `a` again.
 fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
     let Established {
-        db, root, schema, ..
+        host,
+        db,
+        root,
+        schema,
+        ..
     } = unpushed(pack, dir)?;
-    let mut driven = Driven::after(&db, true, 9, 2000)?;
+    let mut driven = Driven::after(host, &db, true, 9, 2000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::B);
     deployment.pushing = Delivery::InOrder;
@@ -1287,7 +1296,7 @@ fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
     let settled = settlements(&mut driven);
     let unbound = deployment.unbound;
     let sessions = driven.core.sessions() - sessions;
-    drop(driven);
+    let host = driven.ended();
     let moved = EmbeddedStore::open(
         &db,
         "",
@@ -1299,7 +1308,7 @@ fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
     .map_err(|error| error.to_string())?
     .identity()
     .key();
-    let mut driven = Driven::after(&db, true, 10, 3000)?;
+    let mut driven = Driven::after(host, &db, true, 10, 3000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::A);
     deployment.pushing = Delivery::InOrder;
@@ -1372,9 +1381,13 @@ struct Crossed {
 /// socket.
 fn crossed(pack: &str, dir: &Path, fault: Fault) -> Result<Crossed, String> {
     let Established {
-        db, root, schema, ..
+        host,
+        db,
+        root,
+        schema,
+        ..
     } = unpushed(pack, dir)?;
-    let mut driven = Driven::after(&db, true, 9, 2000)?;
+    let mut driven = Driven::after(host, &db, true, 9, 2000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::A);
     deployment.pushing = Delivery::Late;

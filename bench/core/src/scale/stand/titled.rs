@@ -763,11 +763,9 @@ pub(super) fn rejected(
             .core
             .close(super::super::device::now(step + 1))
             .map_err(|error| error.to_string())?;
-        let slots = std::mem::take(&mut driven.slots);
-        drop(driven);
+        let host = driven.ended();
         let db = dir.join("device.db").to_string_lossy().into_owned();
-        driven = Driven::after(&db, true, 8, step + 2)?;
-        driven.slots = slots;
+        driven = Driven::after(host, &db, true, 8, step + 2)?;
         started(&mut driven, &root, true)?;
         deployment.answer(&mut driven)?;
         driven.published = Some(Vec::new());
@@ -987,9 +985,9 @@ pub(super) fn cleared(pack: &str, dir: &Path, count: u32) -> Result<Cleared, Str
         .core
         .close(super::super::device::now(step + 1))
         .map_err(|error| error.to_string())?;
-    drop(driven);
+    let host = driven.ended();
     let db = dir.join("device.db").to_string_lossy().into_owned();
-    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    let mut driven = Driven::after(host, &db, true, 8, step + 2)?;
     started(&mut driven, &root, true)?;
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());

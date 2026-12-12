@@ -39,7 +39,7 @@ use binding::{CallKind, CoreInput};
 use storage::EmbeddedStore;
 use value::{Object, Value};
 
-use super::device::{Driven, now, request};
+use super::device::{Driven, Host, now, request};
 use super::heavy::Socket;
 
 const REVISIONS: &str = "__e_revisions";
@@ -301,10 +301,10 @@ fn online(driven: &mut Driven, socket: &mut Socket) -> Result<(), String> {
     Ok(())
 }
 
-fn closed(mut driven: Driven) -> Result<u32, String> {
+fn closed(mut driven: Driven) -> Result<(u32, Host), String> {
     let call = driven.next_call();
     driven.drive(vec![CoreInput::Close { call }])?;
-    Ok(driven.step)
+    Ok((driven.step, driven.ended()))
 }
 
 /// Every file of the store at `from` copied beside `to`, as a backup restored does.
@@ -359,18 +359,18 @@ fn rotated(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
             &mut socket,
             &[&wedged, &second, &spare].map(String::as_str),
         )?;
-        let step = closed(driven)?;
+        let (step, host) = closed(driven)?;
         copied(&path, &copy)?;
         let db = |at: &Path| at.join("device.db").to_string_lossy().into_owned();
-        let mut first = Driven::after(&db(&path), true, 8, step + 1)?;
+        let mut first = Driven::after(host, &db(&path), true, 8, step + 1)?;
         start(&mut first, &root)?;
         online(&mut first, &mut socket)?;
         let retitled =
             |title: &str| object(&[id(&spare), ("title", Value::String(title.to_owned()))]);
         first.call(CallKind::Mutation, "notes:retitle", &retitled("first"))?;
         socket.answer(&mut first)?;
-        let step = closed(first)?;
-        let mut driven = Driven::after(&db(&copy), true, 9, step + 1)?;
+        let (step, host) = closed(first)?;
+        let mut driven = Driven::after(host, &db(&copy), true, 9, step + 1)?;
         start(&mut driven, &root)?;
         online(&mut driven, &mut socket)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
@@ -426,18 +426,18 @@ fn taken(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, St
             (wedged.as_str(), second.as_str()),
             rich,
         )?;
-        let step = closed(driven)?;
+        let (step, host) = closed(driven)?;
         copied(&path, &copy)?;
         let db = |at: &Path| at.join("device.db").to_string_lossy().into_owned();
-        let mut first = Driven::after(&db(&path), true, 8, step + 1)?;
+        let mut first = Driven::after(host, &db(&path), true, 8, step + 1)?;
         start(&mut first, &root)?;
         online(&mut first, &mut socket)?;
         let retitled =
             |title: &str| object(&[id(&spare), ("title", Value::String(title.to_owned()))]);
         first.call(CallKind::Mutation, "notes:retitle", &retitled("first"))?;
         socket.answer(&mut first)?;
-        let step = closed(first)?;
-        let mut driven = Driven::after(&db(&copy), true, 9, step + 1)?;
+        let (step, host) = closed(first)?;
+        let mut driven = Driven::after(host, &db(&copy), true, 9, step + 1)?;
         start(&mut driven, &root)?;
         online(&mut driven, &mut socket)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
@@ -448,8 +448,8 @@ fn taken(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, St
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
         if matches!(case, Case::Retaken) {
-            let step = closed(driven)?;
-            driven = Driven::after(&db(&copy), true, 10, step + 1)?;
+            let (step, host) = closed(driven)?;
+            driven = Driven::after(host, &db(&copy), true, 10, step + 1)?;
             start(&mut driven, &root)?;
         }
         reset(&mut socket)?;
@@ -474,9 +474,9 @@ fn relaunched(mut driven: Driven, case: Case, path: &Path, root: &str) -> Result
         driven.core.crash();
     }
     let step = driven.step;
-    drop(driven);
+    let host = driven.ended();
     let db = path.join("device.db").to_string_lossy().into_owned();
-    let mut driven = Driven::after(&db, true, 7, step + 1)?;
+    let mut driven = Driven::after(host, &db, true, 7, step + 1)?;
     start(&mut driven, root)?;
     Ok(driven)
 }

@@ -134,12 +134,20 @@ pub(super) struct Driven {
     /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
     db: String,
     root: Option<String>,
-    /// The host's secret slots, each by name, kept across its relaunches, which it answers for a
-    /// gate that does not collect `peered` (docs/spec/sync/keys.yaml, Slot).
-    pub(super) slots: BTreeMap<String, Vec<u8>>,
+    /// The host it runs on, which it answers slots from for a gate that does not collect
+    /// `peered`.
+    host: Host,
     /// The host's answers the core's next turn takes: its slot reads, fills, empties and marker
     /// writes.
     owed: Vec<CoreInput<'static>>,
+}
+
+/// A host's secret slots, each by name, which outlive every core it opens over a store: a core
+/// relaunched over the store reads the slot the one before it filled (docs/spec/sync/keys.yaml,
+/// Slot; docs/spec/runtime/kernel.yaml, Slotted).
+#[derive(Default)]
+pub(super) struct Host {
+    slots: BTreeMap<String, Vec<u8>>,
 }
 
 /// A call the core settled, and what it had published for each watch as it did.
@@ -218,8 +226,8 @@ impl Driven {
         self.core
             .close(now(self.step + 1))
             .map_err(|error| error.to_string())?;
-        let mut fresh = Self::after(&self.db, self.plays, 8, self.step + 2)?;
-        fresh.slots = std::mem::take(&mut self.slots);
+        let host = std::mem::take(&mut self.host);
+        let fresh = Self::after(host, &self.db, self.plays, 8, self.step + 2)?;
         *self = fresh.started(root, Vec::new())?;
         Ok(())
     }
@@ -229,11 +237,8 @@ impl Driven {
     pub(super) fn crashed(self) -> Result<Self, String> {
         let root = self.root.clone().ok_or("a core that installed no root")?;
         self.core.crash();
-        let (db, plays, step, slots) = (self.db.clone(), self.plays, self.step, self.slots.clone());
-        drop(self);
-        let mut fresh = Self::after(&db, plays, 8, step + 2)?;
-        fresh.slots = slots;
-        fresh.started(root, Vec::new())
+        let (db, plays, step) = (self.db.clone(), self.plays, self.step);
+        Self::after(self.ended(), &db, plays, 8, step + 2)?.started(root, Vec::new())
     }
 
     /// As [`Self::reopen`], the fresh core drawing on an entropy no other open drew, and
@@ -243,8 +248,8 @@ impl Driven {
         self.core
             .close(now(self.step + 1))
             .map_err(|error| error.to_string())?;
-        let mut fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
-        fresh.slots = std::mem::take(&mut self.slots);
+        let host = std::mem::take(&mut self.host);
+        let fresh = Self::drawing(host, &self.db, self.plays, entropy(), self.step + 2)?;
         *self = fresh.begun(root, Vec::new(), online)?;
         Ok(())
     }
@@ -262,8 +267,8 @@ impl Driven {
             .close(now(self.step + 1))
             .map_err(|error| error.to_string())?;
         between(Path::new(&self.db))?;
-        let mut fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
-        fresh.slots = std::mem::take(&mut self.slots);
+        let host = std::mem::take(&mut self.host);
+        let mut fresh = Self::drawing(host, &self.db, self.plays, entropy(), self.step + 2)?;
         fresh.heard = Some(Vec::new());
         fresh.peered = Some(Vec::new());
         fresh.others = Some(Vec::new());
@@ -289,7 +294,7 @@ impl Driven {
                 .prepare(&schema)
                 .map_err(|error| error.to_string())?;
         }
-        Self::drawing(&db, true, entropy(), 1)?.started(placed.root, Vec::new())
+        Self::drawing(Host::default(), &db, true, entropy(), 1)?.started(placed.root, Vec::new())
     }
 
     /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,
@@ -353,15 +358,34 @@ impl Driven {
     }
 
     fn core(db: &str, plays: bool) -> Result<Self, String> {
-        Self::after(db, plays, 7, 1)
+        Self::after(Host::default(), db, plays, 7, 1)
     }
 
-    pub(super) fn after(db: &str, plays: bool, seed: u8, step: u32) -> Result<Self, String> {
-        Self::drawing(db, plays, [seed; 32], step)
+    /// A core `host` opens over the store at `db` at `step`, drawing on `seed`: a fresh host's
+    /// first, or one relaunched on the host an [`Self::ended`] core left.
+    pub(super) fn after(
+        host: Host,
+        db: &str,
+        plays: bool,
+        seed: u8,
+        step: u32,
+    ) -> Result<Self, String> {
+        Self::drawing(host, db, plays, [seed; 32], step)
+    }
+
+    /// The host this core ran on, the core dropped as a host's process ends.
+    pub(super) fn ended(self) -> Host {
+        self.host
     }
 
     /// A core over the store at `db` opened at `step`, drawing on `seed`.
-    fn drawing(db: &str, plays: bool, seed: [u8; 32], step: u32) -> Result<Self, String> {
+    fn drawing(
+        host: Host,
+        db: &str,
+        plays: bool,
+        seed: [u8; 32],
+        step: u32,
+    ) -> Result<Self, String> {
         let core = Core::open(db, "", SIGNED_OUT, seed, crate::KEY, now(step))
             .map_err(|error| error.to_string())?;
         Ok(Self {
@@ -382,7 +406,7 @@ impl Driven {
             settles: None,
             db: db.to_owned(),
             root: None,
-            slots: BTreeMap::new(),
+            host,
             owed: Vec::new(),
         })
     }
@@ -460,7 +484,7 @@ impl Driven {
         let logged = &mut self.logged;
         let landed = &mut self.landed;
         let settles = &mut self.settles;
-        let slots = &mut self.slots;
+        let slots = &mut self.host.slots;
         let owed = &mut self.owed;
         let plays = self.plays;
         Reply::decode(reply, &mut |input| {

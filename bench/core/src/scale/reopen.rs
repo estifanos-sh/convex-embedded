@@ -46,7 +46,7 @@ use std::path::Path;
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Replay, Reply, WatchChange};
 use value::{Object, Value};
 
-use super::device::{Driven, Played, id, now, place, request, schema, watch_args};
+use super::device::{Driven, Host, Played, id, now, place, request, schema, watch_args};
 use super::scheduled::args;
 
 enum Seen {
@@ -280,7 +280,7 @@ fn installs(pack: &str, dir: &Path, after: Option<usize>, end: End) -> Result<In
         key: None,
         cache: None,
     };
-    let mut driven = Driven::after(&db, false, 7, 1)?;
+    let mut driven = Driven::after(Host::default(), &db, false, 7, 1)?;
     let (mut units, mut answers, mut ended) = (Vec::new(), Vec::new(), false);
     let mut answered = None;
     let mut inputs = vec![install(1)];
@@ -315,7 +315,8 @@ fn installs(pack: &str, dir: &Path, after: Option<usize>, end: End) -> Result<In
         _ => None,
     });
     let mut again = Vec::new();
-    let mut later = Driven::after(&db, false, 8, driven.step + 2)?;
+    let step = driven.step;
+    let mut later = Driven::after(driven.ended(), &db, false, 8, step + 2)?;
     let mut inputs = vec![install(1)];
     for _ in 0..10_000 {
         if !installing(

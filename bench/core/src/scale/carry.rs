@@ -96,10 +96,10 @@ impl Leader {
             term,
         } = self;
         let step = driven.step;
-        drop(driven);
+        let host = driven.ended();
         let held = count(&db, asked)?;
         let term = term + 1;
-        let driven = Driven::after(&db, online, term, step)?;
+        let driven = Driven::after(host, &db, online, term, step)?;
         let mut next = Self {
             driven,
             db,
