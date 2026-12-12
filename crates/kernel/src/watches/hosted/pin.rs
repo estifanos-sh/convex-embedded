@@ -14,8 +14,8 @@ use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Lens, Served, ended_at, ends_at, following, last, past, provisional, ran, same,
-    seam, withheld,
+    Cover, Kept, Lens, Served, at, ended_at, ends_at, following, last, past, provisional, ran,
+    same, seam, withheld,
 };
 
 impl Watches {
@@ -252,10 +252,9 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return false;
         };
-        let [at, _] = following(read, end, &view.id);
         self.hosts
             .seams
-            .get(&at)
+            .get(&at(read, end, &view.id))
             .is_some_and(|seam| seam.after.iter().any(|other| *other != watch))
     }
 
@@ -317,17 +316,19 @@ impl Watches {
                 continue;
             }
             moved = true;
-            let gone = old.into_iter().flat_map(|old| following(read, old, &id));
+            let chained = provisional(read, &id);
+            let gone = old
+                .into_iter()
+                .flat_map(|old| [at(read, old, &id), chained.clone()]);
             for seam in gone.filter(|seam| half.as_ref() != Some(seam)) {
                 self.depart(watch, &seam);
             }
             if let Some(end) = new {
-                for seam in following(read, end, &id) {
+                for seam in [at(read, end, &id), chained.clone()] {
                     let seam = self.hosts.seams.entry(seam).or_default();
                     seam.before.insert(watch, withheld(end));
                 }
             }
-            let chained = provisional(read, &id);
             let pinned = new.cloned().or_else(|| self.holding(&chained, read));
             self.repin(&chained, pinned);
         }

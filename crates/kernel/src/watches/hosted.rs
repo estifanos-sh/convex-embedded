@@ -344,9 +344,13 @@ fn provisional(read: &str, id: &str) -> String {
     seam(scope, &Answer::provisional(scope, read), id)
 }
 
-fn following(read: &str, end: &str, id: &str) -> [String; 2] {
+fn at(read: &str, end: &str, id: &str) -> String {
     let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
-    [seam(scope, end, id), provisional(read, id)]
+    seam(scope, end, id)
+}
+
+fn following(read: &str, end: &str, id: &str) -> [String; 2] {
+    [at(read, end, id), provisional(read, id)]
 }
 
 /// docs/spec/runtime/dispatch.yaml, Formed

@@ -5,7 +5,7 @@ use super::super::scope::Watch;
 use crate::outbox::Outbox;
 use value::Domain;
 
-use super::{Last, Shown, following, provisional, withheld};
+use super::{Last, Shown, at, following, provisional, withheld};
 
 impl Watches {
     /// docs/spec/sync/pages.yaml, Stand
@@ -109,10 +109,10 @@ impl Watches {
             .map(|held| held.key().to_owned());
         let filed: Vec<(String, String)> = entry.view.filed.iter().cloned().collect();
         for (read, end) in &ends {
-            for seam in following(read, end, &id) {
+            let chained = provisional(read, &id);
+            for seam in [at(read, end, &id), chained.clone()] {
                 self.depart(watch, &seam);
             }
-            let chained = provisional(read, &id);
             if let Some(end) = self.holding(&chained, read) {
                 self.repin(&chained, Some(end));
             }
