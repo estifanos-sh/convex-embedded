@@ -72,6 +72,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   private var hold: Hold = .free
+  /// The head a slash command on the lead field turned into another kind, and where in it the
+  /// caret goes once the list shows it.
+  private var raised: (id: String, at: Int)?
   /// Whether a dropped block's move is the next change of order, which the list animates.
   private var dropped = false
   /// Marks the formatting bar armed at a caret, given to what is typed there next.
@@ -153,6 +156,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       return self.shown(input)
     }
     content.enterHead = { [weak self] at, rich in self?.enter(head: at, rich) }
+    content.slashHead = { [weak self] id, kind, at, command, text in
+      self?.chose(head: id, kind, at: at, command: command, text: text)
+    }
     watchKeystrokes()
     answer(Set(content.rows.keys))
   }
@@ -269,6 +275,10 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     default: break
     }
     land()
+    if let (id, at) = raised, places[id] != nil {
+      raised = nil
+      focus(id, at: at)
+    }
     if let active { update(active) }
   }
 
@@ -487,6 +497,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   func textViewDidBeginEditing(_ textView: UITextView) {
     guard let input = textView as? BlockTextView else { return }
+    raised = nil
     active = input
     armed = [:]
     formatting.act = { [weak self] act in self?.format(act) }
@@ -945,22 +956,24 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   // MARK: Slash
 
+  /// Where the slash command the caret ends in `text` starts: a `/` at the start or after a space,
+  /// with no space between it and the caret.
+  static func slashCommand(_ text: NSString, caret: NSRange) -> Int? {
+    guard caret.length == 0 else { return nil }
+    var at = caret.location - 1
+    while at >= 0, caret.location - at <= 24 {
+      let character = text.character(at: at)
+      if character == 0x2F { return at == 0 || text.character(at: at - 1) == 0x20 ? at : nil }
+      if character == 0x20 || character == 0x0A { return nil }
+      at -= 1
+    }
+    return nil
+  }
+
   private func updateSlash(_ input: BlockTextView) {
     let caret = input.selectedRange
     let text = input.text as NSString
-    var found: Int?
-    if caret.length == 0 {
-      var at = caret.location - 1
-      while at >= 0, caret.location - at <= 24 {
-        let character = text.character(at: at)
-        if character == 0x2F {
-          if at == 0 || text.character(at: at - 1) == 0x20 { found = at }
-          break
-        }
-        if character == 0x20 || character == 0x0A { break }
-        at -= 1
-      }
-    }
+    let found = Self.slashCommand(text, caret: caret)
     guard let found, found != dismissedSlash else {
       if found == nil { dismissedSlash = nil }
       return hideSlash()
@@ -997,21 +1010,42 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     input.textStorage.replaceCharacters(in: command, with: "")
     input.selectedRange = NSRange(location: at, length: 0)
     textViewDidChange(input)
+    chosen(input.id, row, kind, text: input.text ?? "")
+  }
+
+  /// What a slash command does once its command left the block `id`, which now reads `text`.
+  private func chosen(_ id: String, _ row: BlockRow, _ kind: Kind, text: String) {
     if kind == .image, content.sealed {
       content.fail("Images in a sealed space are not stored on this device yet.")
     } else if kind == .image {
-      placing = (input.id, line(input.id)?.parent)
+      placing = (id, line(id)?.parent)
       let picker = UIImagePickerController()
       picker.sourceType = .photoLibrary
       picker.mediaTypes = [UTType.image.identifier]
       picker.delegate = self
       present(picker, animated: true)
-    } else if kind.type == "divider", (input.text ?? "").isEmpty {
-      content.post("blocks:set", ["id": .string(input.id), "type": .string("divider"), "props": .object([:])])
-      after(divider: input.id)
+    } else if kind.type == "divider", text.isEmpty {
+      content.post("blocks:set", ["id": .string(id), "type": .string("divider"), "props": .object([:])])
+      after(divider: id)
     } else {
-      turn(input.id, row, into: kind)
+      turn(id, row, into: kind)
     }
+  }
+
+  /// A slash command chosen on the lead field's second line, the head (`Lead`), whose `command`
+  /// stood at `at` and is still in its text when `at` is 0, as in a block. A kind other than a
+  /// paragraph takes the head out of the lead field, and the caret follows it into the list.
+  private func chose(head id: String, _ kind: Kind, at: Int, command: String, text: String) {
+    guard let row = row(id) else { return }
+    if at == 0, kind.text, kind != .image {
+      content.post("blocks:convert", [
+        "id": .string(id), "type": .string(kind.type), "props": .object(kind.props(keeping: row.props)),
+        "strip": .string(command),
+      ])
+    } else {
+      chosen(id, row, kind, text: text)
+    }
+    if kind.text, kind != .image, kind.type != "paragraph" { raised = (id, at) }
   }
 
   // MARK: Images

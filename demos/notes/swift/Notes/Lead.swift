@@ -24,6 +24,17 @@ struct LeadField: UIViewRepresentable {
 
 final class LeadTextView: UITextView {
   let hint = UILabel()
+  weak var lead: Lead?
+
+  override var inputAccessoryView: UIView? {
+    get { lead?.accessory }
+    set {}
+  }
+
+  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if let key = presses.first?.key, markedTextRange == nil, lead?.press(key) == true { return }
+    super.pressesBegan(presses, with: event)
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -53,6 +64,11 @@ final class Lead: NSObject, UITextViewDelegate {
   private var made: Made?
   /// Heads this field joined onto the title, each left out until its removal lands.
   private var joined: Set<String> = []
+  /// The slash command's kinds above the keyboard while one is typed on the second line, as a
+  /// block's (`EditorController`): where its `/` stands in that line, and one Escape dismissed.
+  private let slash = Toolbar()
+  private var slashAt: Int?
+  private var dismissedSlash: Int?
 
   /// The keystroke the input is taking: `changed` carries the range of the shown text the input is
   /// replacing, and with what, from `shouldChangeTextIn` to `textViewDidChange`; `split` holds while
@@ -90,6 +106,8 @@ final class Lead: NSObject, UITextViewDelegate {
     self.body = body
     super.init()
     input.delegate = self
+    input.lead = self
+    slash.choose = { [weak self] kind in self?.choose(kind) }
     input.isScrollEnabled = false
     input.backgroundColor = .clear
     input.textContainer.lineFragmentPadding = 0
@@ -228,20 +246,98 @@ final class Lead: NSObject, UITextViewDelegate {
     }
   }
 
+  // MARK: Slash
+
+  var accessory: UIView? { slash.matches.isEmpty ? nil : slash.bar }
+
+  /// The slash command the caret ends on the second line, while that line is a block's.
+  private func updateSlash() {
+    let parts = Self.lines(input.text ?? "")
+    let start = (parts.title as NSString).length + 1
+    let caret = input.selectedRange
+    var found: Int?
+    if let line = parts.line, made?.id ?? head != nil, caret.location >= start {
+      found = EditorController.slashCommand(line as NSString, caret: NSRange(location: caret.location - start, length: caret.length))
+    }
+    guard let found, found != dismissedSlash, let line = parts.line as NSString? else {
+      if found == nil { dismissedSlash = nil }
+      return hideSlash()
+    }
+    let matches = Kind.matching(line.substring(with: NSRange(location: found + 1, length: caret.location - start - found - 1)))
+    guard !matches.isEmpty else { return hideSlash() }
+    slashAt = found
+    offer(matches)
+  }
+
+  private func hideSlash() {
+    slashAt = nil
+    offer([])
+  }
+
+  /// Shows `matches` in the bar, which stands above the keyboard only while there are any.
+  private func offer(_ matches: [Kind]) {
+    guard slash.matches != matches else { return }
+    let opened = slash.matches.isEmpty != matches.isEmpty
+    slash.matches = matches
+    slash.highlighted = 0
+    if opened { input.reloadInputViews() }
+  }
+
+  /// A hardware key the slash bar takes: the arrows move its highlight, Escape dismisses it.
+  func press(_ key: UIKey) -> Bool {
+    guard slashAt != nil, !slash.matches.isEmpty else { return false }
+    let count = slash.matches.count
+    switch key.keyCode {
+    case .keyboardUpArrow: slash.highlighted = (slash.highlighted + count - 1) % count
+    case .keyboardDownArrow: slash.highlighted = (slash.highlighted + 1) % count
+    case .keyboardEscape:
+      dismissedSlash = slashAt
+      hideSlash()
+    default: return false
+    }
+    return true
+  }
+
+  /// A kind chosen for the head: the command leaves its text, as in a block, and the editor does
+  /// the rest (`Body.slashHead`).
+  private func choose(_ kind: Kind) {
+    guard let at = slashAt, let id = made?.id ?? head else { return }
+    let parts = Self.lines(input.text ?? "")
+    let start = (parts.title as NSString).length + 1
+    let command = NSRange(location: start + at, length: input.selectedRange.location - start - at)
+    let typed = ((input.text ?? "") as NSString).substring(with: command)
+    hideSlash()
+    let converts = at == 0 && kind.text && kind != .image
+    if !converts {
+      input.textStorage.replaceCharacters(in: command, with: "")
+      input.selectedRange = NSRange(location: command.location, length: 0)
+      keystroke = .changed(range: command, text: "")
+      textViewDidChange(input)
+    }
+    if kind.type != "paragraph" { input.resignFirstResponder() }
+    body.slashHead?(id, kind, at, converts ? typed : "", Self.lines(input.text ?? "").line ?? "")
+  }
+
   // MARK: Typing
 
   func textViewDidChangeSelection(_ textView: UITextView) {
     typing()
+    updateSlash()
   }
 
   func textViewDidEndEditing(_ textView: UITextView) {
     keystroke = .rest
+    hideSlash()
     render()
   }
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
     if case .split = keystroke {
       body.keyboard?(text)
+      return false
+    }
+    if text == "\n", slashAt != nil, slash.matches.indices.contains(slash.highlighted) {
+      choose(slash.matches[slash.highlighted])
       return false
     }
     let parts = Self.lines(shown)
@@ -290,6 +386,7 @@ final class Lead: NSObject, UITextViewDelegate {
     }
     render()
     typing()
+    updateSlash()
   }
 
   /// The range of `before` that `after` replaced, and its replacement, when the input did not say.

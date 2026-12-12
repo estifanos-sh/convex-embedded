@@ -1209,9 +1209,14 @@ export class Body {
     });
   }
 
-  /** A keystroke in the {@link Lead}'s head line, written as typed: no shortcut or menu opens there. */
-  key(block: Block, next: string): void {
+  /**
+   * A keystroke in the {@link Lead}'s head line, the caret then at `cursor` in it, written as
+   * typed: a slash command opens the menu as in any block; no shortcut opens there.
+   */
+  key(block: Block, next: string, cursor: number): void {
+    block.selection = { start: cursor, end: cursor };
     void this.#track(block.type(next));
+    this.#slashed(block, next, cursor);
   }
 
   /** The block first read as `key`, which it keeps once its insert settles and it is refiled. */

@@ -232,7 +232,7 @@ export class Lead {
     const head = this.#head;
     if (!next.includes("\n")) {
       if (pending !== undefined) this.#watch(pending.writer.type(next));
-      else if (head !== undefined) this.body.key(head, next);
+      else if (head !== undefined) this.body.key(head, next, at + inserted.length);
       return;
     }
     if (pending === undefined && head !== undefined && inserted === "\n" && removed === 0) {

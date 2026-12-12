@@ -234,6 +234,9 @@ final class Body {
   @ObservationIgnored var leadShown: ((String) -> Rich?)?
   /// Enter at a UTF-16 offset of the head as the lead field shows it: the editor splits it there.
   @ObservationIgnored var enterHead: ((Int, Rich) -> Void)?
+  /// A slash command's kind chosen on the head as the lead field shows it: the head's id, where the
+  /// command stood, the command if it is still in the text, and the text.
+  @ObservationIgnored var slashHead: ((String, Kind, Int, String, String) -> Void)?
   /// Told that the block filed under the first id is now filed under the second, before the
   /// answer that shows it so: a block this device made is refiled under its hosted id once its
   /// insert settles.
