@@ -1031,7 +1031,7 @@ fn declared(dir: &Path) -> Result<bool, String> {
 
 /// The deployment's answer to a read of the keyring `root` from its length `length`: one entry
 /// past it, of suite 3.
-fn outrun(root: &Digest, length: usize) -> remote::KeyringAnswer {
+pub(super) fn outrun(root: &Digest, length: usize) -> remote::KeyringAnswer {
     let mut later = value::Writer::new();
     later.u32(3);
     let mut answer = Object::with_capacity(2);
@@ -1267,7 +1267,7 @@ fn resealed(dir: &Path) -> Result<[bool; 2], String> {
 }
 
 /// The tip a store keeps of a keyring, an entry `signer` signed in its place, and the length kept.
-fn forked(
+pub(super) fn forked(
     held: &KeyringsHeld,
     root: &Digest,
     signer: &seal::Device,
@@ -1298,13 +1298,13 @@ fn forked(
 }
 
 /// The deployment's answer to a read of a keyring from its tip, holding `tip` there.
-fn tipped(root: &Digest, length: usize, tip: &KeyringEntry) -> remote::KeyringAnswer {
+pub(super) fn tipped(root: &Digest, length: usize, tip: &KeyringEntry) -> remote::KeyringAnswer {
     answered(root, length, &[(length - 1, tip)])
 }
 
 /// The deployment's answer to a read of a keyring of `length` entries, holding `entries` at their
 /// places in the order given.
-fn answered(
+pub(super) fn answered(
     root: &Digest,
     length: usize,
     entries: &[(usize, &KeyringEntry)],
@@ -2235,6 +2235,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         .chain(trust(&dir)?)
         .chain(suites(&dir)?)
         .chain(stops(&dir)?)
+        .chain(super::stood::conditions()?)
         .chain(frozen()?)
         .chain(super::ops::bodies()?)
     {

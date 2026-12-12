@@ -41,6 +41,7 @@ mod resent;
 mod rooms;
 mod rotated;
 mod sealers;
+mod stood;
 mod succession;
 mod texts;
 mod unlocked;

@@ -198,7 +198,7 @@ impl Keys {
             if at < ring.length() {
                 let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
                 if !agrees && held.is_some_and(|held| held.bytes != bytes) {
-                    if !ring.split() {
+                    if ring.active() {
                         ring.part();
                         kept += 1;
                     }

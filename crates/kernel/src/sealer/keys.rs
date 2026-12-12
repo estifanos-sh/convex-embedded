@@ -374,7 +374,7 @@ impl Ring {
 
     /// docs/spec/sync/keys.yaml, Split
     fn part(&mut self) {
-        if !self.split() {
+        if self.active() {
             self.condition = Condition::Split {
                 apart: BTreeSet::new(),
             };
