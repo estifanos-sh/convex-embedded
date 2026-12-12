@@ -10,12 +10,12 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ComponentRef,
   type ReactNode,
 } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { GlassView } from "expo-glass-effect";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ScreenStackHeaderRightView,
@@ -29,12 +29,15 @@ import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
 import { createPage, named } from "./commands";
-import { decodeFailure, decodeForged, decodeUnheld, detail, saying } from "./failure";
+import { decodeFailure, decodeForged, decodeUnheld, detail, saying, type Failure } from "./failure";
 import { Icon, type Sense } from "./icon";
+import { Sheet } from "./screens";
+import { TRASHED } from "./space";
 import { useSpaceName } from "./space-name";
 import {
   caret,
   corner,
+  ground,
   icon,
   ios,
   layout,
@@ -45,7 +48,7 @@ import {
   useScheme,
   type Palette,
 } from "./theme";
-import { Banner, Empty, IconButton, Loading } from "./ui";
+import { Banner, Button, Empty, IconButton, Loading } from "./ui";
 import { Together } from "./together";
 import { ago } from "./when";
 
@@ -62,10 +65,53 @@ function useHeld(space: Id<"spaces">, page: Id<"pages">) {
 /** The emoji a page icon offers, as Notion's quick picks. */
 const ICONS = ["📄", "📝", "📌", "💡", "✅", "📚", "🗂️", "🚀", "🎯", "🧭"];
 
+/** The icons a page can take, as one grid of choices, and None once it has one. */
+export function IconSheet({ screen, page }: { screen: string; page: Id<"pages"> }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const read = useQuery(api.pages.get, { id: page });
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const current = read?.page.icon;
+  const choose = (icon: string | null) =>
+    void client.mutation(api.pages.update, { id: page, icon }).then(
+      () => navigator.dismissed(screen),
+      (error: unknown) => setFailure(decodeFailure(error)),
+    );
+  return (
+    <Sheet detents={[0.4, 1]} done screen={screen} title="Icon">
+      {failure === null ? null : <Banner failure={failure} />}
+      <View style={styles.icons}>
+        {ICONS.map((emoji) => (
+          <Pressable
+            accessibilityLabel={emoji}
+            accessibilityRole="button"
+            accessibilityState={{ selected: emoji === current }}
+            android_ripple={{ color: colors.background.hover, borderless: true }}
+            key={emoji}
+            onPress={() => choose(emoji)}
+            style={({ pressed }) => [
+              styles.iconCell,
+              emoji === current && styles.iconChosen,
+              ios && pressed && styles.iconPressed,
+            ]}
+          >
+            <Text style={styles.iconEmoji}>{emoji}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {current === undefined ? null : (
+        <View style={styles.iconNone}>
+          <Button kind="plain" label="Remove icon" onPress={() => choose(null)} />
+        </View>
+      )}
+    </Sheet>
+  );
+}
+
 /**
  * One page. Writing fills the screen: the title, one line saying when it was last written, then
  * the blocks. iOS: a small navigation bar (back to where it opened from, Share, History, more) and
- * floating tools on glass while nothing is being typed. Android: the top app bar and a bottom app
+ * a toolbar while nothing is being typed. Android: the top app bar and a bottom app
  * bar with its small FAB. A wide window shows it beside the sidebar under its own bar.
  */
 export function PageScreen({
@@ -182,7 +228,7 @@ function CrumbName({ space }: { space: Parameters<typeof useSpaceName>[0] }) {
   );
 }
 
-/** The page's more menu: favorite, comments, the icon, a tag, the lock and the trash. */
+/** The page's more menu: favorite, comments, the icon, a version, a tag, the lock and the trash. */
 function More({ held, favorite }: { held: Held; favorite: boolean }) {
   const { read, space } = held;
   if (read === null) return null;
@@ -206,20 +252,12 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
         ? [
             {
               label: "Change icon",
-              run: () =>
-                menus.show(
-                  "Icon",
-                  [...ICONS, "None"].map((emoji) => ({
-                    label: emoji,
-                    run: () =>
-                      void client
-                        .mutation(api.pages.update, {
-                          id: page._id,
-                          icon: emoji === "None" ? null : emoji,
-                        })
-                        .catch(fail),
-                  })),
-                ),
+              run: () => navigator.push({ kind: "icon", page: page._id }),
+            },
+            {
+              label: "Save a version",
+              glyph: "history" as const,
+              run: () => void client.mutation(api.rev.create, { id: page._id }).catch(fail),
             },
             {
               label: "Add a tag",
@@ -246,10 +284,11 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
               label: "Move to trash",
               glyph: "trash" as const,
               destructive: true,
-              run: () => {
-                navigator.closed(page._id);
-                client.mutation(api.pages.trash, { id: page._id }).catch(fail);
-              },
+              run: () =>
+                menus.confirm("Move this page to Trash?", TRASHED, "Move to Trash", () => {
+                  navigator.closed(page._id);
+                  client.mutation(api.pages.trash, { id: page._id }).catch(fail);
+                }),
             },
           ]
         : []),
@@ -286,7 +325,7 @@ function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean })
 
 /**
  * The tools while nothing is being typed: write at the end, add a photo, and a new page in this
- * space. iOS floats them on the system's glass; Android sets them in a bottom app bar beside its small FAB.
+ * space. iOS sets them in a plain toolbar; Android in a bottom app bar beside its small FAB.
  */
 function Tools({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
   const colors = usePalette();
@@ -327,15 +366,13 @@ function Tools({ body, held, wide }: { body: Body; held: Held; wide: boolean }) 
       </View>
     );
   return (
-    <View pointerEvents="box-none" style={[styles.glassBar, { bottom: insets.bottom + 4 }]}>
-      <GlassView isInteractive style={[styles.glass, styles.glassCluster]}>
+    <View style={[styles.toolbar, { paddingBottom: insets.bottom }]}>
+      <View style={styles.cluster}>
         {tools.map((tool) => (
           <IconButton glyph={tool.glyph} key={tool.label} label={tool.label} onPress={tool.run} />
         ))}
-      </GlassView>
-      <GlassView isInteractive style={[styles.glass, styles.round]}>
-        <IconButton glyph="compose" label="New page" onPress={compose} />
-      </GlassView>
+      </View>
+      <IconButton glyph="compose" label="New page" onPress={compose} />
     </View>
   );
 }
@@ -479,6 +516,26 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
 function sheet(colors: Palette) {
   return StyleSheet.create({
     flex: { flex: 1 },
+    icons: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      justifyContent: "center",
+      gap: space.sm,
+      paddingHorizontal: space.lg,
+      paddingTop: space.md,
+    },
+    iconCell: {
+      width: 56,
+      height: 56,
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: ios ? corner.card : 28,
+      borderCurve: "continuous",
+    },
+    iconChosen: { backgroundColor: colors.background.selected },
+    iconPressed: { backgroundColor: colors.background.hover },
+    iconEmoji: { fontSize: 30 },
+    iconNone: { alignItems: "center", paddingTop: space.md },
     ink: { color: colors.content.primary },
     /** The line under the title, which would take the title's weight and tracking from the field. */
     lead: { fontWeight: "400", letterSpacing: 0 },
@@ -519,16 +576,16 @@ function sheet(colors: Palette) {
     meta: { marginTop: space.xs, color: colors.content.secondary },
     tag: { color: colors.content.primary, fontWeight: "500" },
     failure: { marginTop: space.md, marginHorizontal: -space.lg },
-    glassBar: {
-      position: "absolute",
-      left: space.lg,
-      right: space.lg,
+    toolbar: {
+      paddingHorizontal: space.lg,
+      paddingTop: space.xs,
       flexDirection: "row",
+      alignItems: "center",
       justifyContent: "space-between",
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line.standard,
+      backgroundColor: ground(colors),
     },
-    glass: { height: 48, alignItems: "center", borderRadius: 24, borderCurve: "continuous" },
-    glassCluster: { flexDirection: "row", paddingHorizontal: space.sm, gap: space.sm },
-    round: { width: 48, justifyContent: "center" },
     bottomBar: {
       minHeight: 80,
       paddingLeft: space.sm,

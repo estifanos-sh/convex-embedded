@@ -8,6 +8,7 @@ import * as $app from "../../rev.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "rev").register([
+  "blocks",
   "create",
   "get",
   "list",
@@ -15,6 +16,6 @@ const $transports = new Transports($app, "rev").register([
   "restore",
 ]);
 
-export const { create, get, list, remove, restore } = $transports;
+export const { blocks, create, get, list, remove, restore } = $transports;
 
 export const embeddedRun = Runs.of($app, "rev");

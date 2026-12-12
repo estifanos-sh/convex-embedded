@@ -9,11 +9,15 @@ import { named, spaceName, type Space } from "../../lib/workspace";
 
 /**
  * A space's name: a shared space's from `spaces:list`, a private one's read with `spaces:name`,
- * whose sealed name waits for this space alone; `undefined` while it loads.
+ * whose sealed name waits for this space alone; `undefined` while it or the space loads.
  */
-export function useSpaceName(space: Space): string | undefined {
-  const listed = spaceName(space);
-  const answer = useQuery(api.spaces.name, listed === undefined ? { id: space.space._id } : "skip");
+export function useSpaceName(space: Space | undefined): string | undefined {
+  const listed = space === undefined ? undefined : spaceName(space);
+  const answer = useQuery(
+    api.spaces.name,
+    space === undefined || listed !== undefined ? "skip" : { id: space.space._id },
+  );
+  if (space === undefined) return undefined;
   if (listed !== undefined) return listed || "Untitled space";
   if (answer === undefined) return undefined;
   return (answer === null ? "" : named(answer)) || "Untitled space";

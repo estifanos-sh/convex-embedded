@@ -1,4 +1,5 @@
 import { api } from "$convex/_generated/api";
+import type { Id } from "$convex/_generated/dataModel";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput } from "react-native";
@@ -12,6 +13,7 @@ import { navigator } from "./client";
 import { Pushed } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
 import { named } from "./commands";
+import { Report, useTally, type Answer } from "./tally";
 import {
   caret,
   ios,
@@ -96,30 +98,46 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
 export function SearchResults({ query }: { query: string }) {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
   const asked = query.trim();
-  if (asked === "")
-    return (
-      <Empty
-        body="Titles and the text of every page, in every space you belong to."
-        title="Search your notes"
-      />
-    );
-  if (spaces.status === "LoadingFirstPage") return <Loading />;
-  return spaces.results.map((space) => (
-    <SpaceBoundary key={space.space._id} sealed={null}>
-      <SpaceResults query={asked} space={space} />
-    </SpaceBoundary>
-  ));
-}
-
-function SpaceResults({ space, query }: { space: Space; query: string }) {
-  return space.space.kind === "private" ? (
-    <PrivateResults query={query} space={space} />
-  ) : (
-    <SharedResults query={query} space={space} />
+  const { tally, report } = useTally(
+    asked === "" || spaces.status === "LoadingFirstPage"
+      ? undefined
+      : spaces.results.map((each) => each.space._id),
+    asked,
+  );
+  if (asked === "") return null;
+  return (
+    <>
+      {tally.kind === "loading" ? <Loading /> : null}
+      {tally.kind === "empty" ? <Empty title="No results" /> : null}
+      {spaces.results.map((space) => (
+        <SpaceBoundary
+          key={space.space._id}
+          sealed={<Report answer={SEALED} report={report} space={space.space._id} />}
+        >
+          <SpaceResults query={asked} report={report} space={space} />
+        </SpaceBoundary>
+      ))}
+    </>
   );
 }
 
-function SharedResults({ space, query }: { space: Space; query: string }) {
+const SEALED: Answer = { kind: "sealed" };
+
+type Region = {
+  space: Space;
+  query: string;
+  report: (space: Id<"spaces">, answer: Answer) => void;
+};
+
+function SpaceResults(props: Region) {
+  return props.space.space.kind === "private" ? (
+    <PrivateResults {...props} />
+  ) : (
+    <SharedResults {...props} />
+  );
+}
+
+function SharedResults({ space, query, report }: Region) {
   const id = space.space._id;
   const titles = usePaginatedQuery(
     api.pages.search,
@@ -131,29 +149,46 @@ function SharedResults({ space, query }: { space: Space; query: string }) {
     { space: id, query },
     { initialNumItems: PAGE },
   );
-  if (titles.status === "LoadingFirstPage" || hits.status === "LoadingFirstPage")
-    return <Loading />;
-  return <Found found={results(titles.results, hits.results, query)} space={space} />;
+  if (titles.status === "LoadingFirstPage" || hits.status === "LoadingFirstPage") return null;
+  return (
+    <Found found={results(titles.results, hits.results, query)} report={report} space={space} />
+  );
 }
 
-function PrivateResults({ space, query }: { space: Space; query: string }) {
+function PrivateResults({ space, query, report }: Region) {
   const pages = usePaginatedQuery(
     api.pages.list,
     { space: space.space._id },
     { initialNumItems: 64 },
   );
-  if (pages.status === "LoadingFirstPage") return <Loading />;
-  return <Found found={opened(pages.results, query)} space={space} />;
+  if (pages.status === "LoadingFirstPage") return null;
+  return <Found found={opened(pages.results, query)} report={report} space={space} />;
 }
 
-function Found({ space, found }: { space: Space; found: readonly Result[] }) {
+function Found({
+  space,
+  found,
+  report,
+}: {
+  space: Space;
+  found: readonly Result[];
+  report: (space: Id<"spaces">, answer: Answer) => void;
+}) {
   const wide = useWide();
   const name = useSpaceName(space);
-  if (found.length === 0) return null;
+  const answer = (
+    <Report
+      answer={{ kind: "counted", count: found.length }}
+      report={report}
+      space={space.space._id}
+    />
+  );
+  if (found.length === 0) return answer;
   const pages = found.flatMap((result) => (result.kind === "page" ? [result.page] : []));
   const text = found.flatMap((result) => (result.kind === "text" ? [result] : []));
   return (
     <>
+      {answer}
       <Section title={name ?? ""} />
       <Group>
         {pages.map((page) => (

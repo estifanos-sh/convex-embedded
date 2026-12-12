@@ -5,7 +5,6 @@ import { list as recentList } from "$local/recent";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { GlassView } from "expo-glass-effect";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { account, menus, navigator } from "./client";
@@ -17,6 +16,7 @@ import { SpaceBoundary, useSpaceName } from "./space-name";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
   corner,
+  ground,
   icon,
   ios,
   palettes,
@@ -300,44 +300,33 @@ export function useCompose(): (() => void) | null {
 }
 
 /**
- * iOS's bottom controls, floating over the list on the system's glass: Search, which opens the
- * search screen, and compose.
+ * iOS's bottom toolbar, as UIKit draws a plain one: Search, which opens the search screen, and
+ * compose, on the bar's own paper under a hairline.
  */
-export function GlassBar() {
+export function Toolbar() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const compose = useCompose();
   return (
-    <View pointerEvents="box-none" style={[styles.glassBar, { bottom: insets.bottom + 4 }]}>
-      <GlassView isInteractive style={[styles.glass, styles.pill]}>
-        <Pressable
-          accessibilityRole="search"
-          onPress={() => navigator.push({ kind: "search", query: "" })}
-          style={[styles.fill, styles.lead]}
-        >
-          <Icon color={colors.content.secondary} name="search" size={icon.md} />
-          <Text style={[text.body, styles.muted]}>Search</Text>
-        </Pressable>
-      </GlassView>
+    <View style={[styles.toolbar, { paddingBottom: insets.bottom }]}>
+      <Pressable
+        accessibilityRole="search"
+        hitSlop={8}
+        onPress={() => navigator.push({ kind: "search", query: "" })}
+        style={({ pressed }) => [styles.tool, pressed && styles.pressed]}
+      >
+        <Icon color={colors.content.primary} name="search" size={icon.md} />
+        <Text numberOfLines={1} style={[text.body, styles.ink]}>
+          Search
+        </Text>
+      </Pressable>
       {compose === null ? null : (
-        <GlassView isInteractive style={[styles.glass, styles.round]}>
-          <Pressable
-            accessibilityLabel="New"
-            accessibilityRole="button"
-            onPress={compose}
-            style={styles.fill}
-          >
-            <Icon color={colors.content.primary} name="new" size={icon.lg} />
-          </Pressable>
-        </GlassView>
+        <IconButton glyph="new" label="New" onPress={compose} size={icon.lg} />
       )}
     </View>
   );
 }
-
-/** Room under the list for the floating controls. */
-export const barRoom = 48 + 2 * space.lg;
 
 /** Android's home head: the menu and search in the top app bar. */
 export function HomeHead() {
@@ -515,24 +504,18 @@ function sheet(colors: Palette) {
       backgroundColor: colors.accent.base,
     },
     later: { height: 40, paddingHorizontal: space.md, justifyContent: "center" },
-    glassBar: {
-      position: "absolute",
-      left: space.lg,
-      right: space.lg,
-      flexDirection: "row",
-      gap: 10,
-    },
-    glass: { height: 48, borderRadius: 24, borderCurve: "continuous", overflow: "hidden" },
-    pill: { flex: 1 },
-    round: { width: 48 },
-    fill: {
-      flex: 1,
+    toolbar: {
+      paddingHorizontal: space.lg,
+      paddingTop: space.xs,
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "center",
-      gap: space.sm,
+      justifyContent: "space-between",
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line.standard,
+      backgroundColor: ground(colors),
     },
-    lead: { justifyContent: "flex-start", paddingHorizontal: space.lg },
+    tool: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm },
+    pressed: { opacity: 0.6 },
     head: { backgroundColor: colors.background.secondary },
     headBar: {
       height: 64,

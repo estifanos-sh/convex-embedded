@@ -1,9 +1,9 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { toggle } from "$local/pins";
-import { usePaginatedQuery } from "convex/react";
+import { pinned, toggle } from "$local/pins";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 
 import { client, menus, navigator } from "./client";
 import { createPage, named } from "./commands";
@@ -94,6 +94,7 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
   useEffect(() => {
     if (status === "CanLoadMore") loadMore(64);
   }, [status, loadMore]);
+  const pins = useQuery(pinned, { paginationOpts: { numItems: 64, cursor: null } });
   const [folded, setFolded] = useState<ReadonlySet<Id<"pages">>>(new Set());
   const tree = useMemo(
     () =>
@@ -118,10 +119,11 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
     const before = siblings[index - 1];
     const after = siblings[index + 1];
     const page = row.row;
+    const favorite = pins?.page.some((each) => each._id === row.page) === true;
     menus.show(page === undefined ? undefined : named(page), [
       {
-        label: "Add to favorites",
-        glyph: "favorite",
+        label: favorite ? "Remove from favorites" : "Add to favorites",
+        glyph: favorite ? "favorited" : "favorite",
         run: () => void client.mutation(toggle, { page: row.page }),
       },
       ...(editor
@@ -150,10 +152,11 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
               label: "Move to trash",
               glyph: "trash" as const,
               destructive: true,
-              run: () => {
-                navigator.closed(row.page);
-                client.mutation(api.pages.trash, { id: row.page }).catch(fail);
-              },
+              run: () =>
+                menus.confirm("Move this page to Trash?", TRASHED, "Move to Trash", () => {
+                  navigator.closed(row.page);
+                  client.mutation(api.pages.trash, { id: row.page }).catch(fail);
+                }),
             },
           ]
         : []),
@@ -161,6 +164,7 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
   };
   if (pages.status === "LoadingFirstPage") return <Loading />;
   const rows = tree.rows.filter((row) => row.row !== undefined);
+  const parents = rows.some((row) => row.children);
   if (rows.length === 0)
     return <Empty body="Pages you make here appear in this list." title="No pages yet" />;
   return (
@@ -174,6 +178,8 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
             leading={
               row.children ? (
                 <Disclosure onPress={() => fold(row.page)} open={!folded.has(row.page)} />
+              ) : parents ? (
+                <View style={styles.disclosure} />
               ) : undefined
             }
             onLongPress={() => actions(row)}
@@ -185,6 +191,9 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
     </Group>
   );
 }
+
+export const TRASHED =
+  "It stays in Trash for 30 days with the pages inside it, until you restore it or delete it for good.";
 
 /** A tree row's chevron: it turns open, and folds the page's subpages away. */
 function Disclosure({ open, onPress }: { open: boolean; onPress: () => void }) {

@@ -2,7 +2,7 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
@@ -79,14 +79,15 @@ function Frame({ screen, children }: { screen: string; children: ReactNode }) {
       screenId={screen}
       stackPresentation="fullScreenModal"
     >
-      <View
-        style={[
+      <ScrollView
+        contentContainerStyle={[
           styles.frame,
           { paddingTop: insets.top + space.xl, paddingBottom: insets.bottom + space.lg },
         ]}
+        keyboardShouldPersistTaps="handled"
       >
         {children}
-      </View>
+      </ScrollView>
     </ScreenStackItem>
   );
 }
@@ -194,7 +195,7 @@ function Invitation(props: {
 function sheet(colors: Palette) {
   return StyleSheet.create({
     paper: { flex: 1, backgroundColor: colors.background.secondary },
-    frame: { flex: 1, paddingHorizontal: ios ? space.xl : space.xxl },
+    frame: { flexGrow: 1, paddingHorizontal: ios ? space.xl : space.xxl },
     grow: { flex: 1 },
     ink: { color: colors.content.primary },
     muted: { color: colors.content.secondary },

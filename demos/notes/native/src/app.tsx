@@ -21,10 +21,9 @@ import { decodeFailure, decodeStorage, refused } from "./failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
 import {
-  barRoom,
   ComposeFab,
   fabRoom,
-  GlassBar,
+  Toolbar,
   HomeHead,
   HomeList,
   AccountButton,
@@ -36,7 +35,7 @@ import { decodeRequest, state as keysState } from "./keys";
 import { Links } from "./links";
 import { LockedScreen } from "./locked";
 import type { Screen } from "./navigator";
-import { PageScreen } from "./page";
+import { IconSheet, PageScreen } from "./page";
 import { SearchScreen } from "./search";
 import { AddScreen, ApproveSheet, DevicesScreen, RecoveryScreen, SettingsScreen } from "./settings";
 import { ShareSheet } from "./share";
@@ -145,7 +144,7 @@ function Signed() {
 /**
  * The workspace as one native stack: on a phone Home is its root and everything pushes over it;
  * on a wide window the sidebar stands beside the page (§8.2 Shell). iOS's root carries the large
- * title and the account's menu, with Search and compose floating on glass at the bottom; Android's
+ * title and the account's menu, with Search and compose in a toolbar at the bottom; Android's
  * has Material's top app bar over the headline, and the compose FAB.
  */
 function Shell() {
@@ -218,14 +217,10 @@ function Shell() {
             </View>
           ) : ios ? (
             <View style={styles.ground}>
-              <ScrollView
-                contentContainerStyle={{ paddingBottom: insets.bottom + barRoom }}
-                contentInsetAdjustmentBehavior="automatic"
-                style={styles.ground}
-              >
+              <ScrollView contentInsetAdjustmentBehavior="automatic" style={styles.ground}>
                 <HomeList />
               </ScrollView>
-              <GlassBar />
+              <Toolbar />
             </View>
           ) : (
             <View style={styles.ground}>
@@ -279,6 +274,8 @@ function Routed({ screen }: { screen: Screen }) {
       return <HistorySheet page={route.page} screen={key} space={route.space} />;
     case "comments":
       return <CommentsSheet page={route.page} screen={key} space={route.space} />;
+    case "icon":
+      return <IconSheet page={route.page} screen={key} />;
   }
 }
 

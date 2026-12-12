@@ -17,7 +17,8 @@ export type Route =
   | { readonly kind: "join"; readonly text: string }
   | { readonly kind: "scan" }
   | { readonly kind: "history"; readonly space: Id<"spaces">; readonly page: Id<"pages"> }
-  | { readonly kind: "comments"; readonly space: Id<"spaces">; readonly page: Id<"pages"> };
+  | { readonly kind: "comments"; readonly space: Id<"spaces">; readonly page: Id<"pages"> }
+  | { readonly kind: "icon"; readonly page: Id<"pages"> };
 
 /** A route on the stack, keyed so the native stack keeps its screen across renders. */
 export interface Screen {

@@ -87,7 +87,7 @@ export function Pushed({
       screenId={screen}
     >
       {ios ? null : (
-        <TopBar onBack={() => navigator.dismissed(screen)} title={field} top={insets.top}>
+        <TopBar field={field} onBack={() => navigator.dismissed(screen)} top={insets.top}>
           {actions}
         </TopBar>
       )}
@@ -111,18 +111,23 @@ export function Pushed({
   );
 }
 
-/** Material's small top app bar: the back arrow (or a close) leading, actions trailing. */
+/**
+ * Material's small top app bar: the back arrow (or a close) leading, actions trailing, and between
+ * them the title or a `field` in its place.
+ */
 export function TopBar({
   onBack,
   top,
   close = false,
   title,
+  field,
   children,
 }: {
   onBack: () => void;
   top: number;
   close?: boolean;
-  title?: ReactNode;
+  title?: string;
+  field?: ReactNode;
   children?: ReactNode;
 }) {
   const styles = sheets[useScheme()];
@@ -134,12 +139,12 @@ export function TopBar({
         onPress={onBack}
         size={24}
       />
-      {typeof title === "string" || title === undefined ? (
+      {field === undefined ? (
         <Text numberOfLines={1} style={[text.body, styles.topTitle]}>
           {title ?? ""}
         </Text>
       ) : (
-        <View style={styles.topField}>{title}</View>
+        <View style={styles.topField}>{field}</View>
       )}
       <View style={styles.actions}>{children}</View>
     </View>
@@ -163,7 +168,7 @@ export function Sheet({
   detents = [0.62, 1],
 }: {
   screen: string;
-  title?: ReactNode;
+  title?: string;
   action?: { label: string; disabled?: boolean; run: () => void };
   children: ReactNode;
   footer?: ReactNode;
@@ -193,13 +198,15 @@ export function Sheet({
         </TopBar>
       ) : (
         <View style={styles.sheetHead}>
-          {ios && !done ? (
-            <Pressable accessibilityRole="button" hitSlop={10} onPress={close}>
-              <Text style={[text.body, styles.ink]}>Cancel</Text>
-            </Pressable>
-          ) : (
-            <View />
-          )}
+          <View style={styles.sheetLead}>
+            {ios && !done ? (
+              <Pressable accessibilityRole="button" hitSlop={10} onPress={close}>
+                <Text numberOfLines={1} style={[text.body, styles.ink]}>
+                  Cancel
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
           <Text accessibilityRole="header" numberOfLines={1} style={[text.body, styles.sheetTitle]}>
             {title}
           </Text>
@@ -282,17 +289,18 @@ function sheet(colors: Palette) {
       paddingHorizontal: space.lg,
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
+      gap: space.sm,
     },
+    sheetLead: { flex: 1, alignItems: "flex-start" },
+    // The sides share what the title leaves equally, so it stays centred on the sheet.
     sheetTitle: {
-      position: "absolute",
-      left: 96,
-      right: 96,
+      flexShrink: 1,
+      maxWidth: "50%",
       textAlign: "center",
       fontWeight: "600",
       color: colors.content.primary,
     },
-    sheetAction: { minWidth: 48, alignItems: "flex-end" },
+    sheetAction: { flex: 1, alignItems: "flex-end" },
     sheetContent: { gap: space.xs, paddingTop: space.sm },
   });
 }

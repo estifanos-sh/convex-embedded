@@ -1,10 +1,11 @@
 import { revisionValidator } from "@estifanos-sh/convex-embedded/values";
 import { paginationOptsValidator } from "convex/server";
-import { ConvexError, type GenericId, v } from "convex/values";
+import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
 import { replicated, revisions, type QueryCtx } from "./_embedded/rev";
 import { member } from "./lib/access";
 import { discard, restore as restored, save } from "./lib/saved";
+import { richValidator } from "./schema";
 
 const history = revisions("pages");
 
@@ -34,6 +35,56 @@ export const list = replicated.query({
   handler: async (ctx, { id, paginationOpts }) => {
     await reach(ctx, id, "viewer");
     return await history.list(ctx, id, paginationOpts);
+  },
+});
+
+/** A block a savepoint kept, at its depth in the page as it read then. */
+const savedBlock = v.object({
+  block: v.id("blocks"),
+  depth: v.number(),
+  type: v.string(),
+  content: richValidator,
+  props: v.record(v.string(), v.any()),
+  table: v.optional(v.any()),
+});
+type Saved = Infer<typeof savedBlock>;
+
+/**
+ * The body a savepoint kept, its blocks in reading order. A private block's text and props are
+ * absent: its envelope was sealed for `blocks` and copied whole, so it opens there alone
+ * (docs/spec/fields/sealed.yaml, Bound).
+ */
+export const blocks = replicated.query({
+  args: { id: v.id("pages"), revId: v.string() },
+  returns: v.array(savedBlock),
+  handler: async (ctx, { id, revId }) => {
+    await reach(ctx, id, "viewer");
+    const kept = new Map<GenericId<"blocks">, Omit<Saved, "block" | "depth">>();
+    for await (const row of ctx.db
+      .query("savedBlocks")
+      .withIndex("by_page_and_revId", (q) => q.eq("page", id).eq("revId", revId)))
+      kept.set(row.block, {
+        type: row.type,
+        content: row.content,
+        props: row.props,
+        ...(row.table === undefined ? {} : { table: row.table }),
+      });
+    const orders = new Map<GenericId<"blocks"> | null, GenericId<"blocks">[]>();
+    for await (const row of ctx.db
+      .query("savedOrders")
+      .withIndex("by_page_and_revId", (q) => q.eq("page", id).eq("revId", revId)))
+      orders.set(row.parent ?? null, row.blocks);
+    const read: Saved[] = [];
+    const walk = (parent: GenericId<"blocks"> | null, depth: number): void => {
+      for (const block of orders.get(parent) ?? []) {
+        const value = kept.get(block);
+        if (value === undefined) continue;
+        read.push({ block, depth, ...value });
+        walk(block, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return read;
   },
 });
 

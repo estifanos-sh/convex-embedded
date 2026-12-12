@@ -12,6 +12,7 @@ import { decodeFailure, type Failure } from "./failure";
 import { what, why, type Revision } from "./refusal";
 import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
+import { Kept } from "./blocks";
 import { Banner, Button, Empty, Loading } from "./ui";
 import { ago, dayOf, opening } from "./when";
 
@@ -115,10 +116,39 @@ export function HistorySheet({
               />
             </View>
           ) : null}
+          {shown.origin === "savepoint" && !shown.deleted && held?.space.kind === "shared" ? (
+            <Preview page={page} revId={shown.revId} />
+          ) : null}
         </View>
       )}
     </Sheet>
   );
+}
+
+/** What a savepoint kept of the page's body, to read before restoring it. */
+function Preview({ page, revId }: { page: Id<"pages">; revId: string }) {
+  const styles = sheets[useScheme()];
+  const kept = useQuery(api.rev.blocks, { id: page, revId });
+  if (kept === undefined) return <Loading />;
+  const numbers = numbered(kept);
+  return (
+    <View style={styles.preview}>
+      {kept.map((block, at) => (
+        <Kept block={block} key={block.block} number={numbers[at] ?? 1} />
+      ))}
+    </View>
+  );
+}
+
+/** Each block's place in its numbered list, counted as the editor counts a run at one depth. */
+function numbered(blocks: readonly { type: string; depth: number }[]): number[] {
+  const counts: number[] = [];
+  return blocks.map(({ type, depth }) => {
+    counts.length = depth + 1;
+    const next = type === "numberedListItem" ? (counts[depth] ?? 0) + 1 : 0;
+    counts[depth] = next;
+    return next;
+  });
 }
 
 /**
@@ -210,6 +240,7 @@ function sheet(colors: Palette) {
     page: { paddingHorizontal: space.xl, paddingTop: space.md },
     meta: { marginTop: space.xs },
     save: { marginTop: space.xl, alignSelf: "flex-start" },
+    preview: { marginTop: space.xl },
     strip: {
       marginHorizontal: space.md,
       padding: space.lg,

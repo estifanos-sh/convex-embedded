@@ -99,7 +99,7 @@ export function Empty({
   children,
 }: {
   title: string;
-  body: string;
+  body?: string;
   /** The failure `body` says, whose typed code an unsaid one shows under Details. */
   failure?: Failure;
   children?: ReactNode;
@@ -108,7 +108,7 @@ export function Empty({
   return (
     <View style={styles.empty}>
       <Text style={[text.body, styles.emptyTitle]}>{title}</Text>
-      <Text style={[text.subhead, styles.muted]}>{body}</Text>
+      {body === undefined ? null : <Text style={[text.subhead, styles.muted]}>{body}</Text>}
       {failure?.kind === "unsaid" ? <Details code={failure.code} /> : null}
       {children === undefined ? null : <View style={styles.emptyAction}>{children}</View>}
     </View>
@@ -396,6 +396,7 @@ function sheet(colors: Palette) {
     button: {
       minHeight: ios ? 50 : 48,
       paddingHorizontal: space.xl,
+      paddingVertical: space.sm,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",

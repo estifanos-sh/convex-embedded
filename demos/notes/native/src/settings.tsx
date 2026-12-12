@@ -132,7 +132,7 @@ export function DevicesScreen({ screen }: { screen: string }) {
                 each.current
                   ? waiting === null
                     ? "This device"
-                    : `${edits(waiting)} waiting to reach your notes`
+                    : `${edits(waiting)} waiting to send`
                   : undefined
               }
               key={each.device}
@@ -178,7 +178,7 @@ export function DevicesScreen({ screen }: { screen: string }) {
           </Group>
         </>
       ) : null}
-      <Footnote>A device can read your notes only after one of these adds it.</Footnote>
+      <Footnote>A device can open your sealed spaces only after one of these adds it.</Footnote>
     </Pushed>
   );
 }

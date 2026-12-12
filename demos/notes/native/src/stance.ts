@@ -98,21 +98,25 @@ export function sentence(state: Stance): string | null {
 }
 
 /**
- * The standing as Home's badge says it, always: "Up to date", "Sending 2 edits", "Offline", and
- * the devices this one is linked to, so a tester sees online, offline and linked at a glance.
+ * The standing as Home's badge says it, always: "Up to date", "Sending 2 edits", "Offline · 1 edit
+ * waiting", and the devices this one is linked to, so a tester sees online, offline, what waits and
+ * linked at a glance.
  */
 export function badge(state: Stance): string {
+  const named = {
+    synced: "Up to date",
+    unsettled: "Sending",
+    dialed: "Connecting",
+    offline: "Offline",
+    stopped: "Stopped",
+    outdated: "Needs an update",
+  }[state.kind];
   const phase =
-    state.kind === "unsettled" && state.unsent !== null
-      ? `Sending ${edits(state.unsent)}`
-      : {
-          synced: "Up to date",
-          unsettled: "Sending",
-          dialed: "Connecting",
-          offline: "Offline",
-          stopped: "Stopped",
-          outdated: "Needs an update",
-        }[state.kind];
+    state.unsent === null || state.unsent === 0
+      ? named
+      : state.kind === "unsettled"
+        ? `Sending ${edits(state.unsent)}`
+        : `${named} · ${edits(state.unsent)} waiting`;
   if (state.links === 0) return phase;
   const devices = state.links === 1 ? "1 device" : `${state.links} devices`;
   return state.kind === "synced" ? `Linked to ${devices}` : `${phase} · linked to ${devices}`;

@@ -153,7 +153,7 @@ export function spans(colors: Palette, rich: Rich, epoch: number): ReactElement[
   return out;
 }
 
-function kindStyle(styles: Sheet, row: Row): TextStyle | undefined {
+function kindStyle(styles: Sheet, row: Pick<Row, "type" | "props">): TextStyle | undefined {
   if (row.type === "heading") {
     const level = Number(row.props.level ?? 1);
     return level === 1 ? styles.h1 : level === 2 ? styles.h2 : styles.h3;
@@ -166,9 +166,10 @@ function kindStyle(styles: Sheet, row: Row): TextStyle | undefined {
 function placeholder(row: Row, focused: boolean): string | undefined {
   if (row.type === "heading") return `Heading ${Number(row.props.level ?? 1)}`;
   if (!focused) return undefined;
-  if (row.type === "paragraph") return "Type '/' for commands";
+  if (row.type === "paragraph") return undefined;
   if (row.type === "codeBlock") return "Code";
   if (row.type === "quote") return "Quote";
+  if (row.type === "callout") return "Callout";
   if (row.type === "checkListItem") return "To-do";
   return "List";
 }
@@ -486,7 +487,7 @@ function Media({ body, row }: { body: Body; row: Row }) {
   const styles = sheets[useScheme()];
   if (row.type === "divider") return <View style={styles.divider} />;
   if (row.type === "image") return <Picture body={body} row={row} />;
-  if (row.type === "table") return <Table row={row} />;
+  if (row.type === "table") return <Table table={row.table} />;
   return <FileCard body={body} row={row} />;
 }
 
@@ -548,9 +549,9 @@ function FileCard({ body, row }: { body: Body; row: Row }) {
   );
 }
 
-function Table({ row }: { row: Row }) {
+function Table({ table }: { table: unknown }) {
   const styles = sheets[useScheme()];
-  const rows = decodeTable(row.table);
+  const rows = decodeTable(table);
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.table}>
       <View>
@@ -565,6 +566,81 @@ function Table({ row }: { row: Row }) {
         ))}
       </View>
     </ScrollView>
+  );
+}
+
+/**
+ * A block as a savepoint kept it, to read: the editor's look with nothing to press or type. A file
+ * or picture shows nothing, since a savepoint keeps its token, not what the device can show.
+ */
+export function Kept({
+  block,
+  number,
+}: {
+  block: Pick<Row, "type" | "props" | "content" | "table"> & { depth: number };
+  number: number;
+}) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const { type, props, content, depth } = block;
+  const indent = { paddingLeft: depth * INDENT };
+  if (type === "divider") return <View style={[indent, styles.divider]} />;
+  if (type === "table")
+    return (
+      <View style={indent}>
+        <Table table={block.table} />
+      </View>
+    );
+  if (solid.has(type)) return null;
+  const words = (
+    <Text style={[styles.input, kindStyle(styles, block)]}>{spans(colors, content, 0)}</Text>
+  );
+  const checked = props.checked === true;
+  const marker =
+    type === "bulletListItem" ? (
+      <Text style={styles.bullet}>{["•", "◦", "▪"][depth % 3]}</Text>
+    ) : type === "numberedListItem" ? (
+      <Text style={styles.number}>{number}.</Text>
+    ) : type === "checkListItem" ? (
+      <View style={styles.marker}>
+        <Symbol
+          color={checked ? colors.content.primary : colors.content.secondary}
+          name={
+            checked
+              ? { ios: "checkmark.circle.fill", android: "check_box" }
+              : { ios: "circle", android: "check_box_outline_blank" }
+          }
+          size={22}
+        />
+      </View>
+    ) : type === "toggleListItem" ? (
+      <View style={[styles.marker, styles.open]}>
+        <Symbol name={{ ios: "chevron.right", android: "chevron_right" }} size={14} />
+      </View>
+    ) : type === "callout" ? (
+      <View style={styles.marker}>
+        <Symbol
+          color={colors.content.secondary}
+          name={{ ios: "lightbulb", android: "lightbulb" }}
+          size={18}
+        />
+      </View>
+    ) : null;
+  if (type === "quote")
+    return (
+      <View style={[indent, styles.quote]}>
+        <View style={styles.stripes}>
+          <View style={[styles.stripe, { backgroundColor: colors.line.emphasis }]} />
+        </View>
+        {words}
+      </View>
+    );
+  if (type === "codeBlock") return <View style={[indent, styles.codeBox]}>{words}</View>;
+  return (
+    <View style={[indent, styles.line, type === "callout" && styles.callout]}>
+      {marker}
+      {words}
+    </View>
   );
 }
 

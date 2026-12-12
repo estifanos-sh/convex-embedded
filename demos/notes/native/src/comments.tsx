@@ -1,10 +1,11 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { account, menus } from "./client";
+import { menus } from "./client";
 import { decodeFailure, type Failure } from "./failure";
 import { Sheet } from "./screens";
 import { Person } from "./mark";
@@ -31,7 +32,7 @@ export function CommentsSheet({
   const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const remove = useMutation(api.comments.remove);
-  const me = useSyncExternalStore(account.state.subscribe, () => account.name);
+  const insets = useSafeAreaInsets();
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const fail = (error: unknown) => setFailure(decodeFailure(error));
@@ -47,8 +48,21 @@ export function CommentsSheet({
     ).catch(fail);
   };
   const now = Date.now();
+  const you = held?.member.user;
+  const footer = (
+    <View style={[styles.composer, { paddingBottom: insets.bottom }]}>
+      <Field
+        multiline
+        onChangeText={setDraft}
+        placeholder="Add a comment"
+        style={styles.field}
+        value={draft}
+      />
+      <Button disabled={draft.trim() === ""} label="Send" onPress={send} />
+    </View>
+  );
   return (
-    <Sheet done screen={screen} title="Comments">
+    <Sheet done footer={footer} screen={screen} title="Comments">
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
@@ -63,6 +77,7 @@ export function CommentsSheet({
         comments.results.map((comment) => (
           <Pressable
             delayLongPress={350}
+            disabled={comment.author !== you && held?.member.role !== "owner"}
             key={comment._id}
             onLongPress={() =>
               menus.show(undefined, [
@@ -79,7 +94,7 @@ export function CommentsSheet({
             <View style={styles.copy}>
               <View style={styles.meta}>
                 <Text style={[text.subhead, styles.author]}>
-                  {comment.name.toLowerCase() === me.toLowerCase() ? "You" : comment.name}
+                  {comment.author === you ? "You" : comment.name}
                 </Text>
                 <Text style={[text.footnote, styles.muted]}>{ago(comment._creationTime, now)}</Text>
               </View>
@@ -87,28 +102,22 @@ export function CommentsSheet({
                 {comment.sealed ?? comment.body}
               </Text>
               <Pressable
-                accessibilityLabel={`React, ${comment.reactions} so far`}
+                accessibilityLabel={
+                  comment.reactions === 0 ? "React" : `React, ${comment.reactions} so far`
+                }
                 accessibilityRole="button"
                 hitSlop={8}
                 onPress={() => void react({ id: comment._id, delta: 1 }).catch(fail)}
                 style={styles.reaction}
               >
-                <Text style={[text.footnote, styles.muted]}>👍 {comment.reactions}</Text>
+                <Text style={[text.footnote, styles.muted]}>
+                  {comment.reactions === 0 ? "👍" : `👍 ${comment.reactions}`}
+                </Text>
               </Pressable>
             </View>
           </Pressable>
         ))
       )}
-      <View style={styles.composer}>
-        <Field
-          multiline
-          onChangeText={setDraft}
-          placeholder="Add a comment"
-          style={styles.field}
-          value={draft}
-        />
-        <Button disabled={draft.trim() === ""} label="Send" onPress={send} />
-      </View>
       {kind === "private" ? (
         <Footnote>Comments here are sealed: only members’ devices can read them.</Footnote>
       ) : null}
@@ -141,7 +150,8 @@ function sheet(colors: Palette) {
       alignItems: "flex-end",
       gap: space.sm,
       paddingHorizontal: space.lg,
-      paddingTop: space.lg,
+      paddingTop: space.sm,
+      marginBottom: space.sm,
     },
     field: { flex: 1, minHeight: 44 },
   });

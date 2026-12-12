@@ -73,6 +73,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const held = useQuery(api.spaces.get, { id: space });
   const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
   const entry = listed.results.find((each) => each.space._id === space);
+  const name = useSpaceName(entry);
   const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: 64 });
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
@@ -84,13 +85,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
   const owners = members.results.filter((member) => member.role === "owner").length;
   return (
-    <Sheet
-      detents={[1]}
-      done
-      full
-      screen={screen}
-      title={entry === undefined ? "Share" : <Title space={entry} />}
-    >
+    <Sheet detents={[1]} done full screen={screen} title={name ?? "Share"}>
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
@@ -316,10 +311,6 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (failure: F
       )}
     </>
   );
-}
-
-function Title({ space }: { space: Parameters<typeof useSpaceName>[0] }) {
-  return <>{useSpaceName(space) ?? ""}</>;
 }
 
 /** Why a scanned text cannot verify a person, or `null` when it is a person's code. */
