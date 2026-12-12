@@ -3336,6 +3336,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "ghash",
+ "hashbrown 0.17.2",
  "hkdf",
  "hmac",
  "icu",

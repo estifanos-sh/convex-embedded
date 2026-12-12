@@ -38,6 +38,7 @@ encoding_rs = { workspace = true }
 futures-util = { workspace = true }
 getrandom04 = { workspace = true, features = ["sys_rng"] }
 ghash = { workspace = true }
+hashbrown = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 icu = { workspace = true }

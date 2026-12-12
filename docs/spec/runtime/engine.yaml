@@ -230,11 +230,11 @@ Freed:
 Built:
   rule: >-
     A value's encoding becomes a JavaScript value with no `value::Value` between them: an array is
-    made whole from the values built for it, and an object takes the shape the last object of the
-    same field names at its depth took, so none of its fields is looked up or added; otherwise each
+    made whole from the values built for it, and an object takes the shape the first object of the
+    same field names in its build took, so none of its fields is looked up or added; otherwise each
     field is defined on it, as `JSON.parse` does, a define adding an own property where a set would
-    reach `Object.prototype`'s `__proto__` setter, and its shape becomes its depth's template. A
-    refusal frees everything built so far.
+    reach `Object.prototype`'s `__proto__` setter, and its shape becomes its field names' template,
+    kept in buffers the next build reuses. A refusal frees everything built so far.
   from: [runtime/value.Encoded, principles.Cost]
 
 Encoded:

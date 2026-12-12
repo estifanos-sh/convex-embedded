@@ -1,8 +1,10 @@
 //! docs/spec/runtime/engine.yaml, Built, Encoded
 
 use std::ffi::c_int;
+use std::hash::BuildHasher;
 
-use rustc_hash::FxHashMap;
+use hashbrown::HashTable;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use value::{Limits, Minted, Reader, Refusal, Tag, Writer};
 
@@ -36,7 +38,8 @@ pub(crate) struct Builder {
     names: Vec<(usize, usize)>,
     text: String,
     /// docs/spec/runtime/engine.yaml, Built
-    templates: FxHashMap<Box<[u8]>, *mut sys::JSShape>,
+    templates: HashTable<(usize, usize, *mut sys::JSShape)>,
+    keys: Vec<u8>,
     key: Vec<u8>,
 }
 
@@ -55,10 +58,11 @@ impl Builder {
         names.clear();
         let built = self.value(ctx, &mut input, bytes, placeholder, 0, &mut names);
         self.names = names;
-        for (_, shape) in self.templates.drain() {
+        for (_, _, shape) in self.templates.drain() {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeShapeRef(ctx, shape) };
         }
+        self.keys.clear();
         let built = built?;
         if let Err(refusal) = input.finish() {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -186,7 +190,11 @@ impl Builder {
             Writer::varint(&mut self.key, (end - start) as u64);
             self.key.extend_from_slice(&bytes[start..end]);
         }
-        let object = if let Some(&shape) = self.templates.get(self.key.as_slice()) {
+        let template = self.templates.find(
+            FxBuildHasher.hash_one(self.key.as_slice()),
+            |&(start, end, _)| self.keys[start..end] == self.key[..],
+        );
+        let object = if let Some(&(_, _, shape)) = template {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_NewObjectFromShapeRef(ctx, shape, self.values[base..].as_mut_ptr()) }
         } else {
@@ -260,10 +268,14 @@ impl Builder {
         if shape.is_null() {
             return object;
         }
-        if let Some(old) = self.templates.insert(self.key.as_slice().into(), shape) {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeShapeRef(ctx, old) };
-        }
+        let start = self.keys.len();
+        self.keys.extend_from_slice(&self.key);
+        let keys = &self.keys;
+        self.templates.insert_unique(
+            FxBuildHasher.hash_one(self.key.as_slice()),
+            (start, keys.len(), shape),
+            |&(start, end, _)| FxBuildHasher.hash_one(&keys[start..end]),
+        );
         object
     }
 
