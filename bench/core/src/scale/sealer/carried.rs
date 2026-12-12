@@ -19,7 +19,7 @@
 use std::path::Path;
 
 use kernel::Sealing;
-use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public};
+use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public, Sender};
 use seal::{Entropy, Invitation, Log, SealError};
 use storage::{KeyringEntry, KeyringStop, KeyringsHeld};
 use value::{Digest, Hex, Object, Value};
@@ -1401,6 +1401,101 @@ fn agreed() -> Result<(bool, bool, bool), String> {
     Ok((split, rekeyed && wrapped, sealed && raised && stands))
 }
 
+/// docs/spec/fields/sealed.yaml, Frozen: the sender record a device of seed `[3; 32]` signs
+/// under the stream of seed `[4; 32]`, for the root `[5; 32]` and the writer `[6; 16]`, as this
+/// suite first wrote it.
+const SENDER: &str = "\
+    02e00875ba6fa2c5c7aa368e624492ab0e0c544a8ef40fdda7e6a7370e9405fb\
+    9f8049c36ef479e6563ea23db58b75eced09fb2845b104f3e7a9ed768c7730d9\
+    e5ecc174baa7b30f51723f20ed7f1565e2e18e54ec433bf4dda45a7fe1125cae\
+    c154a5a54f39f0e87754a5ea91d68fa0558ad470b9055005ad533e6c4a5b3daf\
+    998863c6dd967bf7975ffb760021b7e70d82355ec3cb07278f60f5ecf81cf154\
+    735d1d2ed5a5f8963b6b00c7cf24dbf8ef5f21c793ac35edb60a7a90db69b190\
+    ec1db32d21e3de441d3ff13cfde9e53c29e2311b76e0e597372ad75e923c7c59\
+    092f86e531764d6605b4cee772540421c2ed29f6f3d1ce2acca1063a9c97fd80\
+    eb5def7dd2d0cf56a2aa772bbca4cce66a9079da413d2c2c1c15be040adc14d2\
+    2a6d07661024f31fa8f8a064dc3530256267727ceadd16701a04422056bc3002\
+    5e1d025ca21903519c14ad9972c3c0ae68474df18017bb2a86597d750c1e7fe8\
+    db0ea532ac4a3736a35bf6918d27dfd57180a725f711854d3542e95cda114990\
+    776fdfb3886ad612f8a49bcaf9c9e7291dc39699ea9fcaa3a94bc1b319279b5c\
+    dba38394abf14dfe388ffdbd7a611a147d4f82b56b9123646fdca8a8445974fc\
+    5c3a9ba560ff1976ed0af9dcbf1e9361d55a20f4e440d919902e7407d2a8d085\
+    59821e38c26877c7f831df958c29b9bb31a428de23398f1ff21fad78b4cc2676\
+    10cc929fc642eaa32761c5693d5cd1d7ea3f67121942cb38d0312731bd1af166\
+    429392e895a0ebe5318ab7625db7ec6e361dc8ab42c1dacc92e154580064e062\
+    839c784af4a7dffb4e7b49683121e3fc17147788c0c2440e9cafbb72ce145011\
+    e6141d3688deef1a69ee72774fd9d60af5eb2d6f7a21d561a2cce56bff82a4e2\
+    cb0aa4db8d5296a9ff258332b866b34697e8cd2942954b00accb79bdd156889f\
+    1112d99bec7500cd53111f89d22c23743ffc92761314f4af5ba04f34bf53471d\
+    9584398b7fe514b454c451c0119c3d8c665723245decc2865c68511ed3cafc9e\
+    52d7e9485a738aadd0b059c24ca503dcf945dada1d93812af2197f873dca1504\
+    4e5c9bb6391623f26f3183b66d59cd2bfbf0091e7420937187e387e5647c13b8\
+    f34d06e3b3b8b8d185b01c9ca9f39eb8b9dcdaa75d7e80862209d81c17763cbf\
+    043156d4aec24637fa6d6775efb1e8a4598954b0a98c2118fe0980b9d647394f\
+    3ab425bf7bf760064c7339f054970d4909fcbbeda44d7c3a0094127f420ef59a\
+    b7c2b4d45df1ff661004ae19b91251907846c20def32325532a5ac6e41905ef6\
+    bd6af2d381a395e0ccb84def986571e140502f57bebb5fc6b4b371b17b192e26\
+    ba72aac886e86a5e1a9a7fcc7274080080b94f252f4922969c91943028df1e67\
+    65f5a5c6f80cc1f99ec6633b8895581e515c1210146fb19408cc44b5b1cdaa49\
+    3e6f366688324334939074e69ebc54be2fcb7d2474908d741980702c626d0f66\
+    2969694720fcfc27d79819b6811fdaad027bdfa8b7c0f2a205f7fe57212406f8\
+    208e8e6c3d5bc27fa6dc4178ca22b20aa744e3f132a0a8d5629a5e82937438d5\
+    c84276308030f10506b4835c0b82683d47b6642656c0213f09344bb9f757a82d\
+    4f9df7bcad6cac672f19ff485948d5047cc434b7ed4928c628d1c2c6eae90338\
+    905995612959273a5c63f93636c14614ac8737d1060606060606060606060606\
+    06060606f7aeb769adb90c28a2193b2de49ca28d09e9ad60cbe743479345e1e5\
+    fdecb519766e16896c9cc9af6c9af7956bbbb2cb02e6e5b3eeb634839799688f\
+    38391402";
+
+/// docs/spec/sync/seal.yaml, Published, Wrapped; docs/spec/fields/sealed.yaml, Frozen: the names
+/// of two devices' recipients, each X-Wing's `DeriveKeyPair` of its seed's expansion as OpenSSL
+/// derives it, the derivation that reproduces draft-ietf-hpke-pq's published vectors; and the
+/// frozen sender record. Whether each name is the one derived apart, whether the record is
+/// written again byte for byte, and whether its frozen bytes decode and its wrap opens to the
+/// sender key.
+fn vectors() -> Result<[bool; 4], String> {
+    let named = |seed: u8, name: &str| -> Result<bool, String> {
+        let device = seal::Device::new(&[seed; 32]).map_err(fail)?;
+        let public = device.holder().published();
+        Ok(public.suite == 2
+            && public.key.len() == seal::PUBLIC
+            && Hex::encode(device.holder().public()) == name)
+    };
+    let device = seal::Device::new(&[3; 32]).map_err(fail)?;
+    let mut entropy = Entropy::new([4; 32]);
+    let generation = seal::Key::fresh(&mut entropy).map_err(fail)?;
+    let holder = generation.holder().map_err(fail)?;
+    let sender = seal::Key::fresh(&mut entropy).map_err(fail)?;
+    let (root, writer) = ([5; 32], [6; 16]);
+    let record = Sender::signed(
+        &device,
+        &mut entropy,
+        &root,
+        (generation.id(), holder.published()),
+        &writer,
+        &sender,
+    )
+    .map_err(fail)?;
+    let bytes = encoded(&record, Sender::encode);
+    let written = Hex::encode(&bytes) == SENDER;
+    let opened = super::unhex::<1284>(SENDER)
+        .and_then(|frozen| Sender::decode(&mut value::Reader::new(&frozen)).ok())
+        .and_then(|frozen| seal::unwrap(&holder, &root, sender.id(), &frozen.wrap).ok())
+        .is_some_and(|key| key.id() == sender.id());
+    Ok([
+        named(
+            1,
+            "cab2c5850718c678845662e2dc0ddb8765441fa26950cc6b0fb1746a031f9771",
+        )?,
+        named(
+            2,
+            "98e1d0b3df14797e065df64e9d4aa64c42558edc4fc72d7ab678fb94b1fa7676",
+        )?,
+        written,
+        opened,
+    ])
+}
+
 /// docs/spec/fields/sealed.yaml, Suited: what a device does past an envelope, an entry or a
 /// member's account of a suite it does not declare.
 fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
@@ -1497,6 +1592,30 @@ fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
         (
             "kept stop naming a suite this version declares is dropped at the open",
             u64::from(declared),
+        ),
+    ])
+}
+
+/// docs/spec/fields/sealed.yaml, Frozen: the layouts a later version must still read, held to
+/// vectors.
+fn frozen() -> Result<[(&'static str, u64); 4], String> {
+    let vectors = vectors()?;
+    Ok([
+        (
+            "device's recipient is X-Wing's DeriveKeyPair of its seed's expansion, by its name",
+            u64::from(vectors[0]),
+        ),
+        (
+            "second device's recipient is X-Wing's DeriveKeyPair of its seed's expansion, by its name",
+            u64::from(vectors[1]),
+        ),
+        (
+            "sender record is written as the frozen vector, byte for byte",
+            u64::from(vectors[2]),
+        ),
+        (
+            "frozen sender record decodes and its wrap opens to the sender key",
+            u64::from(vectors[3]),
         ),
     ])
 }
@@ -1725,6 +1844,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         .chain(trust(&dir)?)
         .chain(suites(&dir)?)
         .chain(stops(&dir)?)
+        .chain(frozen()?)
     {
         pass &= held == 1;
         lines.push(super::super::gate(
