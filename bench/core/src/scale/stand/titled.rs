@@ -222,7 +222,16 @@ impl Titled {
                     r#"{"markers":[]}"#.to_owned()
                 }
                 // No title's log holds a write: an edit of one compiles on its row's value.
-                (Some("chunks"), _) => r#"{"kind":"unstarted","row":{"digest":"0"}}"#.to_owned(),
+                (Some("follow"), _) => format!(
+                    r#"{{"follow":[{}]}}"#,
+                    request["fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|_| r#"{"kind":"unstarted","row":{"digest":"0"}}"#)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
                 (Some("status"), _) => {
                     match self
                         .unfolded
@@ -754,9 +763,11 @@ pub(super) fn rejected(
             .core
             .close(super::super::device::now(step + 1))
             .map_err(|error| error.to_string())?;
+        let slots = std::mem::take(&mut driven.slots);
         drop(driven);
         let db = dir.join("device.db").to_string_lossy().into_owned();
         driven = Driven::after(&db, true, 8, step + 2)?;
+        driven.slots = slots;
         started(&mut driven, &root, true)?;
         deployment.answer(&mut driven)?;
         driven.published = Some(Vec::new());

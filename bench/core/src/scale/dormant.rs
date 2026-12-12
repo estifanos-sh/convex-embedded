@@ -29,6 +29,9 @@ struct Deployment {
     diverge: bool,
     /// The counter of each record applied, in the order they arrived.
     counters: Vec<i64>,
+    /// The host's key slots, kept across the store's reopens (docs/spec/runtime/kernel.yaml,
+    /// Slotted).
+    slots: BTreeMap<String, Vec<u8>>,
 }
 
 impl Deployment {
@@ -43,6 +46,7 @@ impl Deployment {
             held: Vec::new(),
             diverge: false,
             counters: Vec::new(),
+            slots: BTreeMap::new(),
         }
     }
 
@@ -365,6 +369,12 @@ impl Device {
                             socket,
                             failure: None,
                         });
+                    }
+                    effect @ (CoreEffect::Slot { .. }
+                    | CoreEffect::Fill { .. }
+                    | CoreEffect::Empty { .. }
+                    | CoreEffect::Mark { .. }) => {
+                        super::device::answer(effect, &mut deployment.slots, &mut inputs);
                     }
                     CoreEffect::Close { socket } => {
                         self.closed = true;

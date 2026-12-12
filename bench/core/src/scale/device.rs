@@ -136,7 +136,7 @@ pub(super) struct Driven {
     root: Option<String>,
     /// The host's secret slots, each by name, kept across its relaunches, which it answers for a
     /// gate that does not collect `peered` (docs/spec/sync/keys.yaml, Slot).
-    slots: BTreeMap<String, Vec<u8>>,
+    pub(super) slots: BTreeMap<String, Vec<u8>>,
     /// The host's answers the core's next turn takes: its slot reads, fills, empties and marker
     /// writes.
     owed: Vec<CoreInput<'static>>,
@@ -1157,7 +1157,7 @@ fn refile(
 /// A host's answer to a slot read, fill, empty or marker write, its slots kept in `slots`: a
 /// marker it holds none of, for no restore reaches the bench's stores (docs/spec/sync/keys.yaml,
 /// Slot).
-fn answer(
+pub(super) fn answer(
     effect: CoreEffect,
     slots: &mut BTreeMap<String, Vec<u8>>,
     owed: &mut Vec<CoreInput<'static>>,
