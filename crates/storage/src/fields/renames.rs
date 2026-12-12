@@ -1,16 +1,10 @@
 use sequence::fold::{Form, Frontier, Row};
 use sequence::{Id, Step, Writer};
 
-/// The ids a `Clock` answer or a reclaim moves: each record of the retried suffix mints from
-/// a new first clock, and every id it minted moves with it, from writer `from` to `to` (the same
-/// writer for a `Clock` answer; the fresh replica's for a reclaim). The old ranges are disjoint,
-/// so each id is renamed by one lookup.
 pub(crate) struct Renames {
     from: Writer,
     to: Writer,
-    /// Each moved range as its old first clock, its length and its new first clock, ascending.
     moved: Vec<(u64, u64, u64)>,
-    /// Each moved record's old counter and its new one, ascending.
     counters: Vec<(u64, u64)>,
 }
 
@@ -32,14 +26,12 @@ impl Renames {
         self.counters.last().map_or_default(|(_, new)| *new)
     }
 
-    /// The clocks `old..old + len` mint from `new` instead. Ranges are added in ascending order.
     pub(crate) fn add(&mut self, old: u64, len: u64, new: u64) {
         if len > 0 {
             self.moved.push((old, len, new));
         }
     }
 
-    /// The clock `clock` of this writer's moves to, and how many clocks after it move with it.
     fn at(&self, clock: u64) -> Option<(u64, u64)> {
         let at = self.moved.partition_point(|(old, _, _)| *old <= clock);
         let (old, len, new) = *self.moved.get(at.checked_sub(1)?)?;
@@ -79,7 +71,6 @@ impl Renames {
             .map_or(held, |(old, _)| held.min(old.saturating_sub(1)))
     }
 
-    /// A row's frontier and ops: every id they mint or name, and every item their paths name.
     pub(crate) fn row(&self, row: &mut Row, settled: u64) {
         if self.from != self.to {
             let held = row.frontier.get(&self.from);

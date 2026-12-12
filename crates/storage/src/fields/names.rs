@@ -10,8 +10,6 @@ pub(crate) struct Names {
     pairs: Vec<(String, String)>,
 }
 
-/// Each list's and tree's items in `value`, an array before the kinds nested in its items, with
-/// whether they are a tree's nodes.
 fn arrays(kind: &Kind, value: &mut Value, visit: &mut dyn FnMut(&mut [Value], bool)) {
     match (kind, value) {
         (Kind::Map(keys), Value::Object(fields)) => {
@@ -41,7 +39,6 @@ fn items(kind: &Kind, value: &mut Value, visit: &mut dyn FnMut(&mut Object, bool
     });
 }
 
-/// A tree node's `_id` and `parent` as `named` maps them, each other left as written.
 fn renamed(fields: &mut Object, tree: bool, named: &FxHashMap<&str, &str>) {
     for key in ["_id", "parent"] {
         if key == "parent" && !tree {
@@ -96,7 +93,7 @@ impl Names {
         stripped
     }
 
-    /// docs/spec/fields/kinds.yaml, Opaque: whether `value` holds an item a fold mints an id.
+    /// docs/spec/fields/kinds.yaml, Opaque
     pub(crate) fn unnamed(kind: &Kind, value: &Value) -> bool {
         match (kind, value) {
             (Kind::Map(keys), Value::Object(fields)) => keys.iter().any(|(key, nested)| {
@@ -132,7 +129,6 @@ impl Names {
         self.pairs.is_empty()
     }
 
-    /// `None` when `written` names an item neither the base held nor `writer` minted.
     pub(crate) fn local<'v>(
         &self,
         kind: &Kind,

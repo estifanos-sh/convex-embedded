@@ -3,13 +3,9 @@ use value::Value;
 
 use crate::types::MergeFieldKind;
 
-/// A declared kind as the store keeps it beside its field, and as a schema declares it.
 pub(crate) struct Kinds;
 
 impl Kinds {
-    /// The kind a schema's field declares: an `object`, `list` or `tree` by its shape
-    /// (`schema/shape.ts`), each key the shape names a nested kind that container and every other
-    /// key plain.
     #[must_use]
     pub(crate) fn of(kind: MergeFieldKind, shape: Option<&Value>) -> Kind {
         match (kind, shape) {
@@ -23,7 +19,6 @@ impl Kinds {
         }
     }
 
-    /// A shape's kind: `None` for a plain value.
     fn shape(shape: &Value) -> Option<Kind> {
         let Value::Object(fields) = shape else {
             return None;
