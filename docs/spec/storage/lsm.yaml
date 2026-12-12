@@ -308,6 +308,20 @@ Fragments:
     and a step each cost a logarithm of the fragments.
   from: [storage/segments.Pin, principles.Cost]
 
+Buried:
+  rule: >-
+    A scan that walks a run of two or more deleted keys with nothing live between them, at the
+    newest stamp and with nothing of its own staged, has proven the run holds no live key: it
+    paints the run as a fragment of the live memtable stamped there (Fragments), from the scan's
+    bound when the run begins the walk, else from its first deleted key, to the live key that ends
+    it, else to the scan's far bound. Painting over the fragments a run already holds coalesces them,
+    so the next scan crosses the whole run in one move of each source (Merged), and a run of
+    deletes each followed by a seek for the first key left costs each seek a logarithm, never the
+    keys deleted before it. The fragment repeats what the deletions already say: it is written to
+    no log, a scan whose fragment already covers its run at that stamp paints nothing, and a run
+    long enough to mark is still cleared by its marking (storage/segments.md, Clear).
+  from: [storage/segments.Clear, principles.Cost]
+
 Listed:
   rule: >-
     A memtable is a skip list of one node a key, each holding its versions newest first, each

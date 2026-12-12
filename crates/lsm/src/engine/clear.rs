@@ -75,6 +75,20 @@ impl Engine {
         Ok(())
     }
 
+    /// docs/spec/storage/lsm.yaml, Buried
+    pub(super) fn paint(&self, stamp: u64, lower: &[u8], upper: &[u8]) -> Result<(), Error> {
+        let mut state = self.state()?;
+        if state.stage != Stage::Open
+            || state.stamp != stamp
+            || state.live.ranges.buries(lower, upper, stamp)
+        {
+            return Ok(());
+        }
+        state.live.delete_range(lower, upper, stamp);
+        self.publish(&mut state);
+        Ok(())
+    }
+
     pub(crate) fn clearing(state: &State) -> bool {
         Self::clears(state).is_some() || Self::clear_freezes(state) || Self::clear_due(state)
     }

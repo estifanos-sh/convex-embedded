@@ -135,6 +135,8 @@ pub(crate) struct Walk {
     pub(crate) wasted: u64,
     /// docs/spec/storage/segments.md, Clear
     pub(crate) dead: Option<(Vec<u8>, Vec<u8>)>,
+    /// docs/spec/storage/lsm.yaml, Buried
+    pub(crate) run: bool,
 }
 
 impl Walk {
@@ -565,6 +567,7 @@ impl Version {
                 stepped: 0,
                 wasted: 0,
                 dead: None,
+                run: false,
             });
         }
         let descending = order == Order::Desc;
@@ -576,7 +579,9 @@ impl Version {
             buffers,
             first,
             last,
+            runs,
         } = scratch;
+        runs.begin();
         for lane in lanes.iter_mut().take(segments) {
             lane.reset(segments);
         }
@@ -607,18 +612,23 @@ impl Version {
         let mut visited = 0;
         let mut stepped = 0;
         let mut dead = 0;
+        let mut ended = true;
         for item in merge.by_ref() {
             if visited >= limit {
+                ended = false;
                 break;
             }
             let item = item?;
             stepped += 1;
             if let Some(value) = item.value() {
                 visited += 1;
+                runs.live(item.key(), (lower, upper), descending);
                 if visit(item.key(), value).is_break() || visited >= limit {
+                    ended = false;
                     break;
                 }
             } else {
+                runs.dead(item.key());
                 if dead == 0 {
                     first.clear();
                     first.extend_from_slice(item.key());
@@ -627,6 +637,9 @@ impl Version {
                 last.clear();
                 last.extend_from_slice(item.key());
             }
+        }
+        if ended {
+            runs.end((lower, upper), descending);
         }
         let fair = visited as u64 + RESTART as u64;
         let wasted = (dead + merge.hidden()).saturating_sub(fair);
@@ -645,6 +658,7 @@ impl Version {
             wasted,
             dead: (dead > 0 && wasted >= fair)
                 .then(|| (std::mem::take(first), std::mem::take(last))),
+            run: runs.found(),
         })
     }
 }
@@ -679,9 +693,139 @@ pub struct Scratch {
     buffers: Buffers,
     first: Vec<u8>,
     last: Vec<u8>,
+    runs: Runs,
+}
+
+/// docs/spec/storage/lsm.yaml, Buried
+#[derive(Default)]
+struct Runs {
+    from: Vec<u8>,
+    last: Vec<u8>,
+    dead: u64,
+    start: Start,
+    longest: u64,
+    lower: Vec<u8>,
+    upper: Vec<u8>,
+}
+
+/// docs/spec/storage/lsm.yaml, Buried
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    #[default]
+    Bound,
+    Live,
+}
+
+/// docs/spec/storage/lsm.yaml, Buried
+#[derive(Clone, Copy)]
+enum End<'a> {
+    Live(&'a [u8]),
+    Bound,
+}
+
+impl Runs {
+    fn begin(&mut self) {
+        self.dead = 0;
+        self.start = Start::Bound;
+        self.longest = 0;
+    }
+
+    fn dead(&mut self, key: &[u8]) {
+        if self.dead == 0 {
+            self.from.clear();
+            self.from.extend_from_slice(key);
+        }
+        self.dead += 1;
+        self.last.clear();
+        self.last.extend_from_slice(key);
+    }
+
+    fn live(&mut self, key: &[u8], bounds: (Bound<&[u8]>, Bound<&[u8]>), descending: bool) {
+        self.close(End::Live(key), bounds, descending);
+        self.start = Start::Live;
+    }
+
+    fn end(&mut self, bounds: (Bound<&[u8]>, Bound<&[u8]>), descending: bool) {
+        self.close(End::Bound, bounds, descending);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Buried
+    fn close(
+        &mut self,
+        end: End<'_>,
+        (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
+        descending: bool,
+    ) {
+        let dead = std::mem::take(&mut self.dead);
+        if dead < 2 || dead <= self.longest {
+            return;
+        }
+        self.longest = dead;
+        let (from, last) = (self.from.as_slice(), self.last.as_slice());
+        let (near, far) = if descending {
+            (upper, lower)
+        } else {
+            (lower, upper)
+        };
+        let started = match (self.start, near) {
+            (Start::Bound, Bound::Included(bound)) => Edge::At(bound),
+            (Start::Bound, Bound::Excluded(bound)) => Edge::Past(bound),
+            (Start::Bound, Bound::Unbounded) if !descending => Edge::At(&[]),
+            _ => Edge::At(from),
+        };
+        let ended = match (end, far) {
+            (End::Live(key), _) | (End::Bound, Bound::Excluded(key)) => Edge::At(key),
+            (End::Bound, Bound::Included(key)) => Edge::Past(key),
+            (End::Bound, Bound::Unbounded) if descending => Edge::Past(&[]),
+            (End::Bound, Bound::Unbounded) => Edge::Past(last),
+        };
+        let (low, high) = if descending {
+            (ended.flip(), started.flip())
+        } else {
+            (started, ended)
+        };
+        low.write(&mut self.lower);
+        high.write(&mut self.upper);
+    }
+
+    fn found(&self) -> bool {
+        self.longest > 0 && self.lower < self.upper
+    }
+}
+
+/// docs/spec/storage/lsm.yaml, Buried
+#[derive(Clone, Copy)]
+enum Edge<'a> {
+    At(&'a [u8]),
+    Past(&'a [u8]),
+}
+
+impl Edge<'_> {
+    const fn flip(self) -> Self {
+        match self {
+            Self::At(key) => Self::Past(key),
+            Self::Past(key) => Self::At(key),
+        }
+    }
+
+    fn write(self, out: &mut Vec<u8>) {
+        out.clear();
+        match self {
+            Self::At(key) => out.extend_from_slice(key),
+            Self::Past(key) => {
+                out.extend_from_slice(key);
+                out.push(0);
+            }
+        }
+    }
 }
 
 impl Scratch {
+    /// docs/spec/storage/lsm.yaml, Buried
+    pub(crate) fn run(&self) -> (&[u8], &[u8]) {
+        (&self.runs.lower, &self.runs.upper)
+    }
+
     /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn release(&mut self) {
         self.lanes.iter_mut().for_each(Lane::release);

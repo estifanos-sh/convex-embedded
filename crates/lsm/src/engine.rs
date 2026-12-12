@@ -956,6 +956,13 @@ impl Transaction {
             self.admitted(admit),
             visit,
         );
+        let walk = walk.and_then(|walk| {
+            if walk.run && self.overlay.is_empty() {
+                let (lower, upper) = scratch.run();
+                self.engine.paint(version.stamp, lower, upper)?;
+            }
+            Ok(walk)
+        });
         self.scratch.set(scratch);
         let walk = walk?;
         self.engine.steps.fetch_add(walk.stepped, Ordering::Relaxed);

@@ -138,6 +138,12 @@ impl Ranged {
         self.holding(key).map(|node| (&*node.lower, &*node.upper))
     }
 
+    /// docs/spec/storage/lsm.yaml, Buried
+    pub(crate) fn buries(&self, lower: &[u8], upper: &[u8], stamp: u64) -> bool {
+        self.holding(lower)
+            .is_some_and(|node| upper <= &*node.upper && node.stamp >= stamp)
+    }
+
     /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn older(&self, key: &[u8], stamp: u64) -> bool {
         self.holding(key).is_some_and(|node| node.stamp < stamp)
