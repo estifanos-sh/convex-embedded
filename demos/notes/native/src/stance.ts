@@ -45,18 +45,18 @@ export function standing(
   return shown("dialed");
 }
 
+// One identity each, so `useSyncExternalStore` keeps its subscription across renders.
+const protocolChanged = (notify: () => void): (() => void) => client.subscribeToProtocol(notify);
+const protocolNow = (): "current" | "mismatched" => client.protocol();
+const failureChanged = (notify: () => void): (() => void) => client.subscribeToFailure(notify);
+const failureNow = (): EmbeddedConnectionError | null => client.failure();
+
 function useProtocol(): "current" | "mismatched" {
-  return useSyncExternalStore(
-    (notify) => client.subscribeToProtocol(notify),
-    () => client.protocol(),
-  );
+  return useSyncExternalStore(protocolChanged, protocolNow);
 }
 
 function useFailure(): EmbeddedConnectionError | null {
-  return useSyncExternalStore(
-    (notify) => client.subscribeToFailure(notify),
-    () => client.failure(),
-  );
+  return useSyncExternalStore(failureChanged, failureNow);
 }
 
 export function useStanding(): Stance {

@@ -179,16 +179,21 @@ function Symbol({ name, size = 18, color }: { name: Glyph; size?: number; color?
   return <SymbolView name={name} size={size} tintColor={color ?? colors.content.secondary} />;
 }
 
-function Handle({ body, id }: { body: Body; id: BlockId }) {
+// Its props are the body and the block's id alone, so a keystroke's new view leaves it unrendered.
+const Handle = memo(function Handle({ body, id }: { body: Body; id: BlockId }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const shown = useSyncExternalStore(
-    (listener) => {
+  const subscribe = useCallback(
+    (listener: () => void) => {
       const ends = [body.focused, body.selected, body.drag].map((signal) =>
         signal.subscribe(listener),
       );
       return () => ends.forEach((end) => end());
     },
+    [body],
+  );
+  const shown = useSyncExternalStore(
+    subscribe,
     () => body.focused.get() === id || body.selected.get().has(id) || body.drag.get()?.id === id,
   );
   const start = useRef<number | null>(null);
@@ -242,7 +247,7 @@ function Handle({ body, id }: { body: Body; id: BlockId }) {
       <Icon color={colors.content.tertiary} name="drag" size={16} />
     </View>
   );
-}
+});
 
 function dragOf(drag: Drag | null, id: BlockId, first: boolean): string {
   if (drag === null || !drag.moved) return "";
@@ -1107,7 +1112,7 @@ function Footer({ body }: { body: Body }) {
   );
 }
 
-export function BlockList({
+export const BlockList = memo(function BlockList({
   body,
   header,
   wide,
@@ -1171,7 +1176,7 @@ export function BlockList({
       <Viewer body={body} />
     </>
   );
-}
+});
 
 function keyOf(entry: Entry): string {
   return entry.key;

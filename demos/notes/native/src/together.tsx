@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import type { PeerMember, PeerRoom } from "@estifanos-sh/convex-embedded/native";
-import { useConvexConnectionState, usePaginatedQuery } from "convex/react";
+import { usePaginatedQuery } from "convex/react";
 import { useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -18,6 +18,18 @@ export function listed(names: readonly string[]): string {
 const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
 const read = (): readonly PeerRoom[] | undefined => client.peers();
 
+// Whether the deployment is out of reach, as a boolean: a write's count, which moves each
+// keystroke, leaves it unchanged, so it renders this line only when the link does.
+const linkChanged = (listener: () => void): (() => void) =>
+  client.subscribeToConnectionState(listener);
+const offlineNow = (): boolean => {
+  const connection = client.connectionState();
+  return (
+    !connection.isWebSocketConnected &&
+    (connection.hasEverConnected || connection.connectionRetries > 0)
+  );
+};
+
 /**
  * A page's line while the deployment is out of reach and this device is linked directly to some of
  * the space's members (`client.peers()`, docs/spec/sync/peers.yaml, Observed): who edits together
@@ -27,12 +39,9 @@ const read = (): readonly PeerRoom[] | undefined => client.peers();
  */
 export function Together({ space: audience, me }: { space: Id<"spaces">; me: string }) {
   const styles = sheets[useScheme()];
-  const connection = useConvexConnectionState();
+  const offline = useSyncExternalStore(linkChanged, offlineNow);
   const rooms = useSyncExternalStore(subscribe, read);
   const members = usePaginatedQuery(api.members.list, { space: audience }, { initialNumItems: 64 });
-  const offline =
-    !connection.isWebSocketConnected &&
-    (connection.hasEverConnected || connection.connectionRetries > 0);
   const room = rooms?.find((each) => each.audience === audience);
   if (!offline || room === undefined) return null;
   const names = new Map(members.results.map((member) => [member.user, member.name]));

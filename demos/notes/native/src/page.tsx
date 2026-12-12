@@ -5,6 +5,7 @@ import { visit } from "$local/recent";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   Fragment,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -308,19 +309,26 @@ function Canvas({ held, wide }: { held: Held; wide: boolean }) {
 function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
   const loaded = useSyncExternalStore(body.loaded.subscribe, body.loaded.get);
   const refused = useSyncExternalStore(body.refused.subscribe, body.refused.get);
-  const focused = useSyncExternalStore(body.focused.subscribe, body.focused.get);
-  const selected = useSyncExternalStore(body.selected.subscribe, body.selected.get);
+  // The header keeps its identity while the space does, so a title's keystroke, which answers
+  // `pages:get` anew, leaves the list unrendered: the head reads the page itself.
+  const header = useMemo(() => <Head body={body} space={held.space} />, [body, held.space]);
   if (refused !== undefined) return <Sealed error={refused} />;
   if (!loaded) return <Loading />;
   const editor = held.space.member.role !== "viewer";
   return (
     <>
-      <BlockList body={body} header={<Head body={body} held={held} />} wide={wide} />
-      {editor && focused === null && selected.size === 0 ? (
-        <Tools body={body} held={held} wide={wide} />
-      ) : null}
+      <BlockList body={body} header={header} wide={wide} />
+      {editor ? <Idle body={body} held={held} wide={wide} /> : null}
     </>
   );
+}
+
+/** The tools, while no block has the caret or is selected. */
+function Idle({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
+  const focused = useSyncExternalStore(body.focused.subscribe, body.focused.get);
+  const selected = useSyncExternalStore(body.selected.subscribe, () => body.selected.get().size);
+  if (focused !== null || selected > 0) return null;
+  return <Tools body={body} held={held} wide={wide} />;
 }
 
 /**
@@ -400,15 +408,37 @@ function Sealed({ error }: { error: unknown }) {
 }
 
 /** The page's head: its icon, its title and first line, then when it was written and its state. */
-function Head({ body, held }: { body: Body; held: Held }) {
+function Head({ body, space }: { body: Body; space: Held["space"] }) {
   const styles = sheets[useScheme()];
-  const { read, space } = held;
+  const read = useQuery(api.pages.get, { id: body.page });
   const failure = useSyncExternalStore(body.save.subscribe, () => {
     const save = body.save.get();
     return save.kind === "failed" ? save.failure : null;
   });
-  const last = useQuery(api.pages.edited, { id: body.page });
-  if (read === null) return null;
+  if (read === undefined || read === null) return null;
+  const editor = space.member.role !== "viewer";
+  return (
+    <View style={styles.head}>
+      {read.page.icon === undefined ? null : <Text style={styles.icon}>{read.page.icon}</Text>}
+      <LeadField body={body} editable={editor} />
+      <Meta page={read} space={space} />
+      <Together me={space.member.user} space={space.space._id} />
+      {failure === null ? null : (
+        <View style={styles.failure}>
+          <Banner action="Try again" failure={failure} onPress={() => body.retry()} />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/**
+ * The line under the title: when the page was written and by whom, its states and tags. Its own
+ * component, since `pages:edited` answers anew on each keystroke in any of the page's blocks.
+ */
+function Meta({ page: read, space }: { page: NonNullable<Held["read"]>; space: Held["space"] }) {
+  const styles = sheets[useScheme()];
+  const last = useQuery(api.pages.edited, { id: read.page._id });
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";
   const edited =
@@ -429,27 +459,17 @@ function Head({ body, held }: { body: Body; held: Held }) {
     space.member.role === "viewer" ? "You can read this page" : null,
   ].filter((each) => each !== null);
   return (
-    <View style={styles.head}>
-      {page.icon === undefined ? null : <Text style={styles.icon}>{page.icon}</Text>}
-      <LeadField body={body} editable={editor} />
-      <Text style={[text.footnote, styles.meta]}>
-        {[edited, ...states].filter((each) => each !== null).join(". ")}
-        {(meta?.tags ?? []).map((tag) => (
-          <Fragment key={tag}>
-            {". "}
-            <Text onPress={editor ? () => untag(tag) : undefined} style={styles.tag}>
-              {tag}
-            </Text>
-          </Fragment>
-        ))}
-      </Text>
-      <Together me={space.member.user} space={space.space._id} />
-      {failure === null ? null : (
-        <View style={styles.failure}>
-          <Banner action="Try again" failure={failure} onPress={() => body.retry()} />
-        </View>
-      )}
-    </View>
+    <Text style={[text.footnote, styles.meta]}>
+      {[edited, ...states].filter((each) => each !== null).join(". ")}
+      {(meta?.tags ?? []).map((tag) => (
+        <Fragment key={tag}>
+          {". "}
+          <Text onPress={editor ? () => untag(tag) : undefined} style={styles.tag}>
+            {tag}
+          </Text>
+        </Fragment>
+      ))}
+    </Text>
   );
 }
 
@@ -458,7 +478,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
  * merges with every concurrent edit (`editTitle` rebases onto the title its run reads), a private
  * page's is sealed whole, and the head run decides.
  */
-function LeadField({ body, editable }: { body: Body; editable: boolean }) {
+const LeadField = memo(function LeadField({ body, editable }: { body: Body; editable: boolean }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const { lead } = body;
@@ -502,7 +522,7 @@ function LeadField({ body, editable }: { body: Body; editable: boolean }) {
       ) : null}
     </>
   );
-}
+});
 
 function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const styles = sheets[useScheme()];

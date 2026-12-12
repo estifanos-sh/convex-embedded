@@ -49,21 +49,11 @@ function useName(): string {
  */
 export function HomeList() {
   const styles = sheets[useScheme()];
-  const state = useStanding();
-  const line = sentence(state);
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
   return (
     <View style={styles.list}>
-      {ios || line === null ? null : (
-        <Pressable
-          accessibilityLiveRegion="polite"
-          disabled={state.failure === null}
-          onPress={() => explain(state)}
-        >
-          <Text style={[text.subhead, styles.standing]}>{line}</Text>
-        </Pressable>
-      )}
+      {ios ? null : <StandingLine />}
       {(visits?.page ?? []).map(({ page }) => (
         <Refused key={page._id} page={page._id} space={page.space} title={named(page)} />
       ))}
@@ -93,6 +83,26 @@ export function HomeList() {
       <Favorites />
       <Recent />
     </View>
+  );
+}
+
+/**
+ * Android's line under the head on how sync stands, when there is something to say. Its own
+ * component, so a write's count changing each keystroke renders this line alone, never the list.
+ */
+function StandingLine() {
+  const styles = sheets[useScheme()];
+  const state = useStanding();
+  const line = sentence(state);
+  if (line === null) return null;
+  return (
+    <Pressable
+      accessibilityLiveRegion="polite"
+      disabled={state.failure === null}
+      onPress={() => explain(state)}
+    >
+      <Text style={[text.subhead, styles.standing]}>{line}</Text>
+    </Pressable>
   );
 }
 
