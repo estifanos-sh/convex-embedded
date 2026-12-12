@@ -790,20 +790,22 @@ private fun PageBottomBar(body: Body, images: Images) {
                 }
             }
         },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    when {
-                        selecting -> body.selected.clear()
-                        block != null -> focus.clearFocus()
-                        else -> body.append()
-                    }
-                },
-                containerColor = palette.accentBase,
-                contentColor = palette.contentOnAccent,
-                elevation = FloatingActionButtonDefaults.bottomAppBarFabElevation(),
-            ) {
-                if (selecting || block != null) Glyph(Icon.check, description = "Done") else Glyph(R.drawable.ic_edit, description = "Write")
+        floatingActionButton = if (kinds.isNotEmpty()) null else {
+            {
+                FloatingActionButton(
+                    onClick = {
+                        when {
+                            selecting -> body.selected.clear()
+                            block != null -> focus.clearFocus()
+                            else -> body.append()
+                        }
+                    },
+                    containerColor = palette.accentBase,
+                    contentColor = palette.contentOnAccent,
+                    elevation = FloatingActionButtonDefaults.bottomAppBarFabElevation(),
+                ) {
+                    if (selecting || block != null) Glyph(Icon.check, description = "Done") else Glyph(R.drawable.ic_edit, description = "Write")
+                }
             }
         },
     )
