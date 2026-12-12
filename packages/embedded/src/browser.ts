@@ -12,6 +12,7 @@ import { handle } from "./client/handle";
 import type { Browser } from "../../../docs/spec/runtime/entries.yaml";
 import type { Opened, Surface } from "../../../docs/spec/runtime/client.yaml";
 
+// docs/engineering/shape.yaml, Root
 /** {@link Browser} {@link Surface} */
 export class ConvexEmbeddedClient extends BrowserClient {
   /** {@link Browser} {@link Opened} */

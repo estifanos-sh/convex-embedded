@@ -116,7 +116,7 @@ const fn nibble(digit: u8) -> Option<u8> {
     }
 }
 
-/// docs/spec/runtime/pack/manifest.yaml, Lease
+/// docs/spec/runtime/pack/manifest.yaml, Lease; docs/engineering/lexicon.yaml, Pack
 pub struct Lease {
     held: Box<dyn Held>,
 }

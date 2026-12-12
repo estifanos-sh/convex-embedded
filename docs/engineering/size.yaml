@@ -87,13 +87,6 @@ Generics:
     bench shows it pays.
   from: []
 
-Async:
-  rule: >-
-    An `async fn` is one state machine holding every local live across an `.await`, inlined into an
-    awaiting caller's, so it only awaits: its logic lives in synchronous helpers, and a nested future
-    at a lane boundary is boxed.
-  from: []
-
 Serialization:
   rule: >-
     Shipped paths encode with the generated binary codec, not serde; JSON exists only at the Convex
@@ -133,7 +126,9 @@ Resident:
 Dependencies:
   rule: >-
     A crate earns its bytes: no runtime, TLS stack or HTTP client ships where the host provides
-    sockets, HTTP, TLS, timers and randomness.
+    sockets, HTTP, TLS, timers and randomness. The one exception is the transport peers run over,
+    iroh's QUIC, which no host provides: `endpoint` carries `noq-proto` under `rustls` (with `ring`
+    and, on a native host, `webpki-roots`), and no other crate reaches them (`deny.toml`'s bans).
   from: []
 
 Device:

@@ -1,3 +1,5 @@
+//! docs/engineering/shape.yaml, Engines
+
 pub mod chunk;
 pub mod codec;
 mod diff;

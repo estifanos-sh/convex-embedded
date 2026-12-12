@@ -371,7 +371,7 @@ Nouns:
 Snapshots:
   rule: >-
     A room's "snapshot" of a fold unit is the deployment's last answer for it as the store keeps it,
-    its marks and each cell's source (`remote::link::room::Snapshot`); the order reads the ones an
-    event needs through `storage::room::Snapshots`, and an order lent to an event is its `Order`,
-    the store's reads and writes beside it its `Facts`.
+    its marks and each cell's source; the order reads the ones an event needs through the
+    `Snapshots` trait (`storage::room::Snapshots`), and an order lent to an event is its `Order`,
+    the store's reads and writes beside it its `Facts` (`storage::store::order`).
   from: []

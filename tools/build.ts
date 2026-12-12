@@ -71,6 +71,7 @@ const EMPTY_MODULE = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
 const PAGE = 65536;
 // Every engine with OPFS sync access handles runs SIMD (Chrome 91, Firefox 89, Safari 16.4), and
 // LLVM lowers memcpy and memset to v128 loads and stores: 2% smaller in brotli at no cost in speed.
+// docs/engineering/size.yaml, Browser
 const WASM_FEATURES = ["+simd128"];
 const BUILD_STD = {
   // Rebuilds std size-optimized; panic_abort must be listed or the build fails with a duplicate

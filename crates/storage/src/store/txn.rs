@@ -9,6 +9,7 @@ use super::Guarded;
 use super::{Driver, EmbeddedStore};
 use crate::driver::Savepoint;
 
+/// docs/engineering/shape.yaml, Txn
 pub(crate) struct Txn<'a> {
     store: &'a EmbeddedStore,
     pub(super) driver: Source<'a>,

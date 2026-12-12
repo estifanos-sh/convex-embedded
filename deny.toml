@@ -5,7 +5,9 @@
 # `cargo deny check bans` (AGENTS.md checks).
 [graph]
 all-features = true
-# What ships: the Node and Bun addon, the browser module, and the iOS and Android libraries.
+# What ships: the Node and Bun addon, the browser module, and the iOS and Android libraries, and in
+# them `endpoint`, whose transport stack (noq-proto under rustls, docs/engineering/size.yaml,
+# Dependencies) is the one TLS stack that ships.
 # The bench crates (`bench/*`) and the contract derivations (`tools/derive`)
 # never ship.
 exclude-dev = true
@@ -62,4 +64,21 @@ deny = [
   { crate = "flume", reason = "the core holds no channel (docs/engineering/shape.yaml, Waits)" },
   { crate = "async-channel", reason = "the core holds no channel (docs/engineering/shape.yaml, Waits)" },
   { crate = "parking_lot", reason = "the core takes no lock (docs/engineering/shape.yaml, Waits)" },
+  { crate = "noq-proto", wrappers = [
+    "endpoint",
+  ], reason = "peers run over iroh's QUIC, which only `endpoint` speaks (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "rustls", wrappers = [
+    "endpoint",
+    "noq-proto",
+  ], reason = "the one TLS stack is QUIC's (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "webpki-roots", wrappers = [
+    "endpoint",
+  ], reason = "the one TLS stack is QUIC's (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "native-tls", reason = "no second TLS stack ships (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "openssl", reason = "no second TLS stack ships (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "tokio-rustls", reason = "no second TLS stack ships (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "hyper", reason = "no HTTP client ships (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "h2", reason = "no HTTP client ships (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "reqwest", reason = "no HTTP client ships (docs/engineering/size.yaml, Dependencies)" },
+  { crate = "ureq", reason = "no HTTP client ships (docs/engineering/size.yaml, Dependencies)" },
 ]

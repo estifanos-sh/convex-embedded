@@ -25,6 +25,7 @@ const SHIM = "shim/root";
 const CHUNKS = ["streams", "inspect"];
 const APP = "app";
 
+// docs/engineering/size.yaml, Pack
 /** {@link Bundled} {@link Pack} {@link Wasm} */
 export class Device {
   /** {@link Bundled} */

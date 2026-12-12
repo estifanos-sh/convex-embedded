@@ -262,6 +262,7 @@ impl Slots {
         }) == Some(true)
     }
 
+    /// docs/engineering/size.yaml, Resident
     pub fn strip(
         &mut self,
         prefix: &[u8],

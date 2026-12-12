@@ -45,6 +45,7 @@ impl<'a> FieldAt<'a> {
     }
 }
 
+// docs/engineering/shape.yaml, Composition
 macro_rules! receivers {
     ($($name:ident: $module:ident::$view:ident),* $(,)?) => {
         impl EmbeddedStore {

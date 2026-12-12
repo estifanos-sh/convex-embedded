@@ -17,6 +17,7 @@ type WatchState =
   | { kind: "subscribed"; subscription: Promise<StopOnUpdate> }
   | { kind: "detached" };
 
+// docs/engineering/shape.yaml, Machines
 /** {@link Watched} */
 export class QueryWatch {
   private value: unknown;

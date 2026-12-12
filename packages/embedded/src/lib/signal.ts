@@ -10,6 +10,7 @@ export type Source<T> = Pick<Signal<T>, "subscribe">;
 /** {@link Observable} */
 type Flush<T> = { kind: "idle" } | { kind: "queued"; listeners: Set<Listener<T>>; seen: T };
 
+// docs/engineering/shape.yaml, Signal
 /** {@link Observable} */
 export class Signal<T> {
   private readonly listeners = new Set<Listener<T>>();

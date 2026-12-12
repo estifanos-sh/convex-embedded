@@ -73,6 +73,7 @@ export interface RemoteInit {
   offline?: true;
 }
 
+// docs/engineering/lexicon.yaml, Identities
 export interface InitRequest {
   client: string;
   generation: number;

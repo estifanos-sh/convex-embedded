@@ -120,7 +120,8 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile
+    /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile;
+    /// docs/engineering/lexicon.yaml, Outbox
     pub(super) fn carry(&mut self) {
         let Some(handlers) = &mut self.handlers else {
             return;

@@ -21,6 +21,7 @@ import type { Await, Import, Kind } from "../../../../docs/spec/runtime/modules.
 import type { Seeded } from "../../../../docs/spec/runtime/handlers.yaml";
 import type { Drawn } from "../../../../docs/spec/runtime/globals.yaml";
 
+// docs/engineering/lexicon.yaml, Port
 /** {@link Asked} */
 export interface EnginePort {
   /** {@link Asked} */

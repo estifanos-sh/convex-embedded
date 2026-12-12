@@ -233,6 +233,7 @@ function sealers(audience: string): VString {
   return marked(v.string(), readersMeta, { audience, verified: true, sealer: true });
 }
 
+// docs/engineering/lexicon.yaml, Kinds
 /** {@link Collaborative} {@link Kinds} */
 export const e = Object.freeze({
   audience,

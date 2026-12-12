@@ -1138,6 +1138,7 @@ impl Driver {
         failure.map_or(error, |failure| self.outbox_failed(failure))
     }
 
+    /// docs/engineering/size.yaml, Generics
     pub(crate) fn keys<T>(
         &self,
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,

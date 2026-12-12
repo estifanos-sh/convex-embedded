@@ -8,6 +8,7 @@ import type { Validators } from "../../../../docs/engineering/size.yaml";
 
 type Redacted = ReturnType<typeof v.object<PropertyValidators>>;
 
+// docs/engineering/size.yaml, Validators
 /** {@link Validators} */
 export class Declared {
   #redacted: Redacted | undefined;

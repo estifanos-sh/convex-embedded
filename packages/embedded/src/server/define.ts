@@ -26,6 +26,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
   readonly pull: Pull["query"];
   readonly push: Push["mutation"];
   readonly listed: Listed["query"];
+  // docs/engineering/size.yaml, Drift
   /** {@link Drift} */
   constructor(options: DefineEmbeddedOptions<Schema>) {
     const written = decodeStamp(options.manifest);

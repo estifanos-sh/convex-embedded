@@ -40,6 +40,7 @@ async function reached(ctx: QueryCtx | MutationCtx, id: PageId, role: "viewer" |
   return { page, writer: await member(ctx, page.space, role) };
 }
 
+// docs/engineering/lexicon.yaml, Entities
 /**
  * A page and its tags and lock, whole so a device holds both and edits the page offline, or
  * `null` once it is gone.

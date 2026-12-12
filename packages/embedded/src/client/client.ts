@@ -175,6 +175,7 @@ const REFUSED = {
 /** {@link Socket} */
 export type ConvexOptions = Omit<BaseConvexClientOptions, keyof typeof REFUSED>;
 
+// docs/engineering/lexicon.yaml, Client
 /** {@link Surface} */
 // oxlint-disable-next-line typescript/no-unsafe-declaration-merging -- docs/spec/runtime/client.yaml, Surface
 export interface EmbeddedClient extends ConvexReactClient {}
@@ -648,6 +649,7 @@ export class EmbeddedClient implements QuerySource {
     ).then(() => undefined);
   }
 
+  // docs/engineering/shape.yaml, Lifecycle
   async [Symbol.asyncDispose](): Promise<void> {
     await this.close();
   }

@@ -125,7 +125,7 @@ impl Write {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/sync/peers.yaml, Ranked; docs/engineering/lexicon.yaml, Snapshots
 pub trait Snapshots {
     fn marks(&mut self, unit: &UnitKey) -> Option<Marks>;
     fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)>;

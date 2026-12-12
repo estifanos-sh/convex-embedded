@@ -142,6 +142,7 @@ export interface Registrar {
   ): RegisteredMutation<Visibility, never, unknown>;
 }
 
+// docs/engineering/shape.yaml, Builders
 export class Replicated<
   DataModel extends GenericDataModel,
   Reached extends GenericDataModel = DataModel,

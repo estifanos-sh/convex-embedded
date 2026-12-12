@@ -30,7 +30,7 @@ pub enum RemoteError {
     /// docs/spec/sync/link.yaml, Failed; docs/spec/sync/replication.yaml, Terminal
     #[error("remote driver fault: {0}")]
     Fault(String),
-    /// docs/spec/sync/reset.md, Epoch
+    /// docs/spec/sync/reset.md, Epoch; docs/engineering/lexicon.yaml, Epochs
     #[error("the deployment's embedded state was reset under this store")]
     Epoch,
     #[error("storage error: {0}")]

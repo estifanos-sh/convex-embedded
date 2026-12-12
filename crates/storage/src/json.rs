@@ -1,4 +1,4 @@
-//! docs/spec/storage/layout.md, Json
+//! docs/spec/storage/layout.md, Json; docs/engineering/size.yaml, Serialization
 
 use std::collections::BTreeMap;
 use std::fmt::{NumBuffer, Write as _};

@@ -25,6 +25,7 @@ export class Change {
     return { tables: [...this.tables], rows: [] };
   }
 
+  // docs/engineering/lexicon.yaml, Getters
   get empty(): boolean {
     return this.tables.size === 0;
   }

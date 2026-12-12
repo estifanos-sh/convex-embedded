@@ -76,7 +76,7 @@ export const BINDING_DECLARATION = {
     Walk: {
       fields: { created: "bool", order: "Order", time: "i64?", id: "str?", limit: "u32" },
     },
-    // docs/spec/runtime/calls.yaml, Reads
+    // docs/spec/runtime/calls.yaml, Reads; docs/engineering/lexicon.yaml, Storage
     Read: {
       tag: "kind",
       variants: {

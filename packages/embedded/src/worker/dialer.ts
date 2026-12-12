@@ -80,6 +80,7 @@ class Early implements LineEvents {
   }
 }
 
+// docs/engineering/shape.yaml, Ports
 /** {@link Dialed} {@link EarlyLaw} */
 export class PrimedDialer implements Dialer {
   private state: { kind: "unprimed" } | { kind: "primed"; early: Early } | { kind: "released" } = {
