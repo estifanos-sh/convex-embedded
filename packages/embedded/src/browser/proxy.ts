@@ -49,7 +49,7 @@ import type {
   Suspended,
   Tokens,
 } from "../../../../docs/spec/runtime/tabs.yaml";
-import type { Staged, Stamped } from "../../../../docs/spec/storage/stage.yaml";
+import type { Quota, Staged, Stamped } from "../../../../docs/spec/storage/stage.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 import type {
@@ -152,9 +152,11 @@ export class WorkerRunner extends PortRunner<Link> {
   private hearing: readonly Peer[] = [];
   /** {@link Stranded} */
   private staging: Stage | undefined;
-  /** {@link Stamped} */
+  /** {@link Stamped} {@link Quota} */
   private stance:
     | { kind: "unstamped"; epoch: number }
+    | { kind: "unwritten"; epoch: number; stamp: Stamp }
+    | { kind: "refused"; epoch: number; stamp: Stamp; error: Error }
     | { kind: "stamped"; epoch: number; stamp: Stamp } = { kind: "unstamped", epoch: 0 };
   /** {@link Stamped} */
   private store: string | undefined;
@@ -196,7 +198,7 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.init.functions.hosted(name);
   }
 
-  /** {@link Stranded} {@link Staged} {@link Stamped} */
+  /** {@link Stranded} {@link Staged} {@link Stamped} {@link Quota} */
   protected override stage(
     mutationId: string,
     path: string,
@@ -205,10 +207,23 @@ export class WorkerRunner extends PortRunner<Link> {
   ): void {
     const { client } = this;
     const write = () => {
-      const { stance } = this;
-      if (client !== this.client && stance.kind === "stamped")
-        this.staging?.stamp(client, stance.epoch, stance.stamp);
-      this.staging?.write({ mutationId, path, args, epoch: stance.epoch });
+      const { stance, staging } = this;
+      if (staging === undefined)
+        throw new EmbeddedInvariantError("ConvexEmbeddedClient stage has not been opened.");
+      switch (stance.kind) {
+        case "unstamped":
+          throw new EmbeddedInvariantError("ConvexEmbeddedClient stage epoch is unstamped.");
+        case "unwritten":
+        case "refused": {
+          const refused = this.record(staging, stance.epoch, stance.stamp);
+          if (refused !== undefined) throw refused;
+          break;
+        }
+        case "stamped":
+          break;
+      }
+      if (client !== this.client) staging.stamp(client, stance.epoch, stance.stamp);
+      staging.write({ mutationId, path, args, epoch: stance.epoch });
     };
     if (this.unwaited) return write();
     this.waiting.set(mutationId, () => {
@@ -248,11 +263,7 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   private get unwaited(): boolean {
-    return this.grant.kind === "held" && this.stance.kind === "stamped";
-  }
-
-  private get stamped(): Stamp | undefined {
-    return this.stance.kind === "stamped" ? this.stance.stamp : undefined;
+    return this.grant.kind === "held" && this.stance.kind !== "unstamped";
   }
 
   /** {@link Stamped} */
@@ -260,17 +271,32 @@ export class WorkerRunner extends PortRunner<Link> {
     const stamp = (token === null ? undefined : Stage.bearer(token)) ?? { out: true as const };
     const { stance } = this;
     if (stance.kind === "stamped" && Stage.same(stance.stamp, stamp)) return;
-    if (stance.kind === "stamped") this.stance = { kind: "unstamped", epoch: stance.epoch + 1 };
+    if (stance.kind !== "unstamped" && !Stage.same(stance.stamp, stamp))
+      this.stance = { kind: "unstamped", epoch: stance.epoch + 1 };
     this.stamp(stamp);
   }
 
   private stamp(stamp: Stamp): void {
     const { epoch } = this.stance;
-    this.stance = { kind: "stamped", epoch, stamp };
-    try {
-      this.staging?.stamp(this.client, epoch, stamp);
-    } catch {}
+    if (this.staging === undefined) {
+      this.stance = { kind: "unwritten", epoch, stamp };
+      return;
+    }
+    this.record(this.staging, epoch, stamp);
     this.unwait();
+  }
+
+  /** {@link Stamped} {@link Quota} */
+  private record(staging: Stage, epoch: number, stamp: Stamp): Error | undefined {
+    try {
+      staging.stamp(this.client, epoch, stamp);
+    } catch (error) {
+      const refused = asError(error);
+      this.stance = { kind: "refused", epoch, stamp, error: refused };
+      return refused;
+    }
+    this.stance = { kind: "stamped", epoch, stamp };
+    return undefined;
   }
 
   /** {@link Carried} */
@@ -280,7 +306,7 @@ export class WorkerRunner extends PortRunner<Link> {
       .then((read) => {
         if (read === undefined) return;
         this.store = read.identityKey;
-        if (this.stance.epoch === 0 && this.stance.kind === "unstamped")
+        if (this.stance.epoch === 0 && this.stance.kind !== "stamped")
           this.stamp({ store: read.identityKey });
       })
       .catch(() => undefined);
@@ -388,7 +414,7 @@ export class WorkerRunner extends PortRunner<Link> {
       if ("out" in stamp) runnable.set(epoch, { source: undefined });
       else if ("store" in stamp) {
         if (stamp.store === this.store) runnable.set(epoch, undefined);
-      } else if (this.stamped !== undefined && Stage.same(stamp, this.stamped))
+      } else if (this.stance.kind !== "unstamped" && Stage.same(stamp, this.stance.stamp))
         runnable.set(epoch, { source: this.source });
     }
     return runnable;
@@ -414,8 +440,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.grant = { kind: "unasked" };
     const old = this.client;
     const orphans = this.rotate();
-    const { stamped } = this;
-    if (stamped !== undefined) this.stamp(stamped);
+    if (this.stance.kind !== "unstamped") this.stamp(this.stance.stamp);
     this.take(old, true, orphans);
   }
 
@@ -434,6 +459,7 @@ export class WorkerRunner extends PortRunner<Link> {
     try {
       this.runtime = this.init.bundle.runtime(browserStorageId());
       this.staging ??= Stage.open(runtimeScope(this.runtime));
+      if (this.stance.kind === "unwritten") this.stamp(this.stance.stamp);
       new Opfs().persist();
       link = this.spawn();
     } catch (error) {

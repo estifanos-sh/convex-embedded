@@ -12,7 +12,12 @@ import { Inline } from "../../src/browser/inline";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
 import { EmbeddedClient } from "../../src/client/client";
 import { Functions } from "../../src/client/described";
-import { EmbeddedError, IndeterminateMutationError, StoreHeldError } from "../../src/lib/error";
+import {
+  EmbeddedError,
+  EmbeddedInadmissibleError,
+  IndeterminateMutationError,
+  StoreHeldError,
+} from "../../src/lib/error";
 import type { Attach } from "../../src/storage/port";
 import { BundleIdentity } from "../../src/worker/identity";
 import type { InitRequest, WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
@@ -781,6 +786,11 @@ class Tab {
     await this.runner.identity.set({ token: async () => token, change: () => undefined });
   }
 
+  /** Sets a token source whose token resolves from `token`. */
+  signWith(token: Promise<string | null>): Promise<void> {
+    return this.runner.identity.set({ token: () => token, change: () => undefined });
+  }
+
   get thread(): Thread | Follower {
     const thread = this.threads.at(-1);
     if (thread === undefined) throw new IndeterminateMutationError("the tab has no worker");
@@ -834,9 +844,16 @@ class Tab {
 class Origin {
   private readonly items = new Map<string, string>();
   private keys: string[] | undefined;
+  quota = Number.POSITIVE_INFINITY;
 
   get length(): number {
     return this.items.size;
+  }
+
+  get used(): number {
+    let total = 0;
+    for (const [key, value] of this.items) total += (key.length + value.length) * 2;
+    return total;
   }
 
   getItem(key: string): string | null {
@@ -853,7 +870,12 @@ class Origin {
   }
 
   setItem(key: string, value: string): void {
-    if (!this.items.has(key)) this.keys = undefined;
+    const prev = this.items.get(key);
+    const delta =
+      (key.length + value.length) * 2 - (prev === undefined ? 0 : (key.length + prev.length) * 2);
+    if (this.used + delta > this.quota)
+      throw new EmbeddedError("EMBEDDED_RUNTIME", "QuotaExceededError");
+    if (prev === undefined) this.keys = undefined;
     this.items.set(key, value);
   }
 
@@ -998,8 +1020,45 @@ async function carried(tabs: number, n: number, committed: number, unseen: boole
   return world;
 }
 
+const BEARER = (() => {
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: "https://issuer.example.test/tenant/stamp-quota-check",
+      sub: `subject-${"0123456789".repeat(20)}`,
+    }),
+  ).toString("base64url");
+  return `eyJhbGciOiJub25lIn0.${payload}.sig`;
+})();
+
+function stageLimitRefused(error: unknown): boolean {
+  return (
+    error instanceof EmbeddedInadmissibleError &&
+    error.refusal === "limitExceeded" &&
+    error.message.includes("stageBytes")
+  );
+}
+
 /** {@link Stranded} */
 const STRANDED = {
+  "a leader page whose stamp hit quota carries once space frees": async (n: number) => {
+    const world = new World();
+    const page = await world.tab("a");
+    const carrier = await world.tab("b");
+    await carrier.sign(BEARER);
+    await world.tasks.quiet();
+    world.origin.quota = world.origin.used;
+    await page.sign(BEARER);
+    await world.tasks.quiet();
+    world.origin.quota = Number.POSITIVE_INFINITY;
+    world.disk.budget = 0;
+    page.call(n);
+    await world.tasks.quiet();
+    const unstamped = world.origin.unstamped;
+    await page.leave();
+    world.disk.flow();
+    const counted = await world.tally();
+    return { ...counted, unstamped: counted.unstamped + unstamped + counted.lost };
+  },
   "a leader page closes with its writes unrun": async (n: number) => {
     const world = new World();
     const page = await world.tab("a");
@@ -1580,6 +1639,87 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       await world.tasks.quiet();
       page.die();
       return world.tally();
+    },
+  ],
+  [
+    "a page whose stamp hit quota refuses while full and stamps once space frees",
+    async (n) => {
+      const world = new World();
+      const page = await world.tab("a");
+      await world.tab("b");
+      world.origin.quota = world.origin.used;
+      await page.sign(BEARER);
+      await world.tasks.quiet();
+      // Leave room for a small frame (~320 B) but not the larger bearer stamp (~680 B).
+      world.origin.quota = world.origin.used + 450;
+      world.disk.budget = 0;
+      let refused = 0;
+      for (let at = 0; at < n; at += 1) {
+        void page.runner.mutation(ADD, { write: `r:${at}` }).then(
+          () => undefined,
+          (error: unknown) => {
+            if (stageLimitRefused(error)) refused += 1;
+          },
+        );
+      }
+      await world.tasks.quiet();
+      const wrong = n - refused;
+      const unstamped = world.origin.unstamped;
+      const posted = world.disk.receipts.size + world.disk.applied.size;
+      world.origin.quota = Number.POSITIVE_INFINITY;
+      page.post(n);
+      await world.tasks.quiet();
+      const unstampedAfter = world.origin.unstamped;
+      suspend(page);
+      await world.tasks.quiet();
+      world.disk.flow();
+      resume(page);
+      const counted = await world.tally();
+      return {
+        ...counted,
+        lost: counted.lost + wrong + posted,
+        unstamped: counted.unstamped + unstamped + unstampedAfter,
+      };
+    },
+  ],
+  [
+    "waiting writes are refused when their epoch's stamp hits quota",
+    async (n) => {
+      const world = new World();
+      const page = await world.tab("a");
+      await world.tab("b");
+      const token = Promise.withResolvers<string | null>();
+      const signed = page.signWith(token.promise);
+      world.disk.budget = 0;
+      let refused = 0;
+      for (let at = 0; at < n; at += 1) {
+        void page.runner.mutation(ADD, { write: `w:${at}` }).then(
+          () => undefined,
+          (error: unknown) => {
+            if (stageLimitRefused(error)) refused += 1;
+          },
+        );
+      }
+      await world.tasks.quiet();
+      // Leave room for a frame (~320 B) but not the bearer stamp (~680 B).
+      world.origin.quota = world.origin.used + 450;
+      token.resolve(BEARER);
+      await signed;
+      await world.tasks.quiet();
+      const wrong = n - refused;
+      const unstamped = world.origin.unstamped;
+      world.origin.quota = Number.POSITIVE_INFINITY;
+      world.disk.flow();
+      await world.tasks.quiet();
+      suspend(page);
+      await world.tasks.quiet();
+      resume(page);
+      const counted = await world.tally();
+      return {
+        ...counted,
+        lost: counted.lost + wrong,
+        unstamped: counted.unstamped + unstamped,
+      };
     },
   ],
 ];

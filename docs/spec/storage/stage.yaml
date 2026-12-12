@@ -28,7 +28,11 @@ Quota:
     The stage shares the origin's localStorage quota with the application and every other tab's
     calls in flight, so the bound is no constant: a call whose key the origin cannot hold beside
     what it holds is refused in the call, `EMBEDDED_INADMISSIBLE` `limitExceeded` naming
-    `stageBytes`, and writes nothing, posted to no worker. The application sees the stage's keys in
+    `stageBytes`, and writes nothing, posted to no worker. When the origin cannot hold an epoch's
+    stamp either, the epoch stays refused with no poll or timer: waiting calls are refused
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` naming `stageBytes` and write no frame, and the stamp
+    is tried again only on the next mutation call (refused in the call if it still does not fit)
+    or the next identity, attach or lock-relapse event. The application sees the stage's keys in
     its `storage` events.
   from: [Staged, principles.OnePath, errors/codes.Inadmissible]
 
