@@ -1,5 +1,4 @@
-//! docs/spec/fields/log.yaml, Unlanded: the unsent records a seed held, their ops rewritten onto
-//! the landed log through one map from the seed's cells to the log's.
+//! docs/spec/fields/log.yaml, Unlanded
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -136,7 +135,7 @@ struct Group {
     anchored: Vec<u32>,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: every container's map from the seed to the landed log.
+/// docs/spec/fields/log.yaml, Unlanded
 pub(super) struct Rekey {
     addresses: Vec<Vec<String>>,
     lanes: Vec<Lane>,
@@ -146,8 +145,7 @@ pub(super) struct Rekey {
 pub(super) struct Theirs<'a> {
     pub(super) heads: &'a [(Vec<String>, Head)],
     pub(super) foreign: bool,
-    /// The index the view holds the writer's own items under and the one a bare hold named them
-    /// under (docs/spec/fields/log.yaml, Born).
+    /// docs/spec/fields/log.yaml, Born
     pub(super) bare: Option<(u32, u32)>,
 }
 
@@ -485,8 +483,7 @@ impl Lane {
         }
     }
 
-    /// The keys `records` and `kept` minted at `address`, in the seed's key order through
-    /// `router`, each with the seed cells before it (docs/spec/sync/reclaim.yaml, Wait).
+    /// docs/spec/sync/reclaim.yaml, Wait
     fn minted(
         &mut self,
         address: &[String],
@@ -914,10 +911,7 @@ impl Lane {
     }
 }
 
-/// `op` with each key it names under this writer's name (`Who::OWN`) under `own`, the index the
-/// head holds its cells under, as a fold reads a record's keys: a record written over cells of
-/// its own the head holds (a bare hold's records folded into it, docs/spec/fields/log.yaml,
-/// Unlanded) finds them where they stand. Item ids keep the name ([`spelled`]).
+/// docs/spec/fields/log.yaml, Unlanded
 fn owned(op: &Op, own: u32) -> Result<Op, StorageError> {
     let mut op = op.clone();
     for span in op.spans_mut() {
@@ -939,9 +933,7 @@ fn placements(op: &Op) -> &[Span] {
     }
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: each seed item's log item on a log born from another
-/// value, whose ids name that value's places, paired only by exact identity: its whole value but
-/// `_id` and `parent`, where no other item of either side holds that value.
+/// docs/spec/fields/log.yaml, Unlanded
 fn paired(
     mine: &[&sequence::chunk::items::Item],
     theirs: &[&sequence::chunk::items::Item],
@@ -1126,13 +1118,7 @@ impl Siblings {
     }
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: each stretch of chars the seed's text and the log's
-/// text `now` hold alike, as the seed's cell, the log's and its length, in order. Each char `now`
-/// holds under the key the seed holds the char at its place by, as the log's first state keys it
-/// (`lookup`'s text, through its maps), stands where it is the same character; between two that
-/// stand, the fewest chars deleted and inserted take the seed's to `now`'s ([`Snakes`]), across
-/// the whole text where the log holds none of those keys, as a log born from another value than
-/// the seed's (`lookup` none) holds none.
+/// docs/spec/fields/log.yaml, Unlanded
 fn aligned(
     seed: &Text,
     lookup: Option<(&Text, &Maps)>,
@@ -1246,16 +1232,7 @@ fn shared(
 }
 
 impl Containers {
-    /// The seed's keys as the log's first state keys them (docs/spec/fields/merge.yaml, Born):
-    /// the tie the seed's own adoption minted under and the tie of the writer at the dictionary's
-    /// index 0, which the log's first state of a value naming no `_id` adopts the row under, where
-    /// they differ; none where they agree or either holds no char of that index, as a first state
-    /// that reserved indices for the `_id`s its value names holds none. A seed of a row the first state rendered
-    /// digests that row, its items' `_id`s with it, not the value the deployment adopted, so only
-    /// the log names that writer's tie. A first state is a pure function of its value and that
-    /// tie, which only the place its adoption mints reads, so the same value born under the other
-    /// tie cuts its chunks alike and keys each char as the seed does under that place minted
-    /// again ([`retied`]).
+    /// docs/spec/fields/merge.yaml, Born
     fn ties<'a>(&self, texts: impl Iterator<Item = &'a Head>) -> Option<(Tie, Tie)> {
         let own = first_tie(
             self.containers

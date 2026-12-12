@@ -680,6 +680,15 @@ Released:
     status offline.
     Whether a room's render stands on any row of a partition is read once, so a device that holds no
     room reads no row's room state.
+    A record that leaves pending, this device's own or another member's, folded by the deployment or
+    refused there, joins the landing at the current sequence, so every live client that saw it still
+    bases on it and its window names the leave; one record is shared by the landing and the retained
+    window, never copied, and a placed record held out of the view leaves nothing behind. The view
+    folds again only what the head left unlike the record's fold over it: the names it touched
+    (`lean/Embedded/Rerank.lean`, `depart_names`), and none where the head's floor held each of its
+    ops out (`fold_stuck`). An own record the deployment refused folds again every document it read,
+    for its fold over the head as it stood then, without the pending records it folded after, may do
+    none of what it did to the view (a node under a parent a record below it inserted).
   from:
     [
       Placed,
@@ -1538,6 +1547,10 @@ Ranked:
     undecided offline beside the landed row that counts it. A unit's landing is kept with the room's
     frames in the turn it lands, and a reopen lands it again in its place among them (Forked), so
     the marks that decided a frame decide it after a restart too.
+    A room record's place in the fold is its room rank `(era, depth, author, turn)` spelled
+    big-endian across four words that compare as the spelling does: successions and removals the
+    first word, the depth's high 32 bits the second, its low 30 bits, the account and the device's
+    high 2 bits the third, the device's low 30 bits and the turn the last, which stays below 2^62.
   from:
     [
       Room,

@@ -55,8 +55,7 @@ pub use outbox::{
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// After-images a collaborative field kept, and of them those kept while a retired writer's own
-/// row of it was pending, which the bench reads (docs/spec/mutations/revisions.yaml, Shown).
+/// docs/spec/mutations/revisions.yaml, Shown
 #[cfg(feature = "counters")]
 pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
@@ -80,22 +79,16 @@ pub static SEARCHED: [std::sync::atomic::AtomicU64; 2] = [
 ];
 #[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// For the bench alone: the next held pass that keeps a refused record as a `rejected` revision
-/// fails as a withdrawn commit does once it flushed its fields and wrote its revisions, rolling
-/// its transaction back and ending the driver (docs/spec/storage/outbox.md, Withdrawn).
+/// docs/spec/storage/outbox.md, Withdrawn
 #[cfg(feature = "counters")]
 pub static FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// For the bench alone: the next held field's take-over of a rotation's fresh writer refuses, as
-/// one no index is left to retire its writer under does (docs/spec/sync/reclaim.yaml, Rotate).
+/// docs/spec/sync/reclaim.yaml, Rotate
 #[cfg(feature = "counters")]
 pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// For the bench alone: the next rotation leaves the held fields under the writer it retires, as
-/// a store before its rotation took its held fields over did (docs/spec/sync/reclaim.yaml,
-/// Rotate).
+/// docs/spec/sync/reclaim.yaml, Rotate
 #[cfg(feature = "counters")]
 pub static UNTAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The records and retired writers held fields' take-overs walked, which the bench reads
-/// (docs/spec/sync/reclaim.yaml, Rotate).
+/// docs/spec/sync/reclaim.yaml, Rotate
 #[cfg(feature = "counters")]
 pub static STRANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]

@@ -40,8 +40,7 @@ impl Containers {
         self.commit(edits, client, mutation).map(Some)
     }
 
-    /// The record of `edits` as `client`'s call in `mutation`: none among them where the call
-    /// moves only the field's presence (docs/spec/fields/log.yaml, Removed).
+    /// docs/spec/fields/log.yaml, Removed
     pub fn commit(
         &mut self,
         edits: Vec<Edited>,
@@ -149,37 +148,20 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the seed stands as the field's first state.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub(crate) fn stand(&mut self) {
         if self.seed == Seed::Own {
             self.seed = Seed::Stood;
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: whether the head is the device's own seed of the row's
-    /// value, which no chunk answer confirmed.
+    /// docs/spec/fields/log.yaml, Unlanded
     #[must_use]
     pub const fn seeded(&self) -> bool {
         matches!(self.seed, Seed::Own)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the first chunk answer of a field another device
-    /// started lands on the seed this device keyed its records against, which the log never
-    /// held. The answer lands as a clean jump and each unsent record is keyed again on it, in
-    /// counter order, keeping its counter, which its queued push names: its ops are rewritten
-    /// through one map from the seed to the landed log ([`Rekey`]), each key or id they name taken
-    /// to its image on the log and each key they minted minted again where it lands, so what
-    /// others wrote since the value the device seeded from stands beside what it wrote. A log
-    /// `foreign`, born from another value than the seed's, holds none of the seed's keys and
-    /// ids: an item stands for its own on the log only where the two values hold it alike, and a
-    /// record writing onto or dropping one they do not is refused. A record the re-key refuses,
-    /// by its map, by the fold or past a record's commands (docs/spec/fields/kinds.yaml,
-    /// Commands), leaves the field
-    /// and is answered, the others keyed without it; one refused once the answer stands as the
-    /// head takes each later record with it, every one of them keyed over what it wrote. A
-    /// foreign log's documents share the seed's incarnation numbers but none of their content, so
-    /// the view folds again whole over it: a sent record keyed on the seed, which leaves with this
-    /// answer run at head, never lands as a fold of its ops over the seed beside the log's.
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/fields/kinds.yaml, Commands
     pub fn reseed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
@@ -194,20 +176,7 @@ impl Containers {
         self.rekeyed(heads, own, (foreign, None), seeded, &|_| held)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the own records go on under a fresh writer of tie
-    /// `fresh`, each unsent record's keys minted again on the head under its name as a landing
-    /// re-keys them, so each stands where it was written (fields/log.yaml, Unlanded), and each
-    /// item id one minted under the retired writer's index put under the name. Over its own head
-    /// the map is the identity; a record the re-key still refuses leaves the field and is
-    /// answered, the others keyed without it, as a landing's re-key leaves one.
-    ///
-    /// The records its push answered stay the current writer's, which retires with them
-    /// (docs/spec/sync/reclaim.yaml, Owners): their rows await their status under it.
-    ///
-    /// # Errors
-    ///
-    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where no index is left to hold the retired writer
-    /// under, nothing moved.
+    /// docs/spec/sync/reclaim.yaml, Rotate, Owners
     pub fn rotate(&mut self, fresh: Writer) -> Result<Vec<Unkeyed>, StorageError> {
         let mut held = self.own_index();
         let answered = self
@@ -251,12 +220,7 @@ impl Containers {
         self.rekeyed(Vec::new(), None, (false, None), None, &|_| held)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the last retired writer's records past `through`, which
-    /// no answer reached, go on under the current writer as a rotation moves them: a store that
-    /// took the current writer over before its rotation moved them retired them with the writer
-    /// they were written under, whose replica the deployment reclaimed. Each is keyed again from
-    /// the index the head holds the retired writer's items under, each item id one minted under
-    /// its dictionary index put under the current writer's name first.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn retake(&mut self, through: i64) -> Result<Vec<Unkeyed>, StorageError> {
         let Some(retired) = self.owners.retired.last_mut() else {
             return Ok(Vec::new());
@@ -300,10 +264,7 @@ impl Containers {
             .collect()
     }
 
-    /// [`Containers::reseed`]; `bare`, the index the view holds this writer's items under and
-    /// the one a bare hold named them under, which the log's ids spell; `held`, by a record's
-    /// counter, the index the head holds its writer's cells under, which its keys name by its
-    /// name (docs/spec/fields/log.yaml, Reseeded).
+    /// docs/spec/fields/log.yaml, Reseeded
     fn rekeyed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
@@ -408,12 +369,7 @@ impl Containers {
         before.unkeyed(&taken.iter().collect::<Vec<&Draft>>(), refused)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: an answer that the field is unstarted names the digest
-    /// of `value`, which a plain write moved the row to after the value this device seeded from,
-    /// and the field holds no record: the deployment's first state is the seed of `value`
-    /// (fields/merge.yaml, Born), which the head becomes, so a later write is keyed on it; `bare`,
-    /// the index the view held a bare push's items under and the one its answer named them under
-    /// in `value`. A `value` its kind does not take leaves the field as it stands.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub fn rebirth(
         &mut self,
         value: &Value,
@@ -441,14 +397,7 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: a push's answer that a field it held is bare names the
-    /// digest of `value`, the head's render once the push's records folded, spelled as the row
-    /// holds it ([`Containers::spell`]), while records the device wrote since stand unsent, keyed
-    /// on the head. The deployment's first state is the seed of `value` (fields/merge.yaml, Born),
-    /// keeping its `_id`s, which the head becomes, each unsent record keyed again onto it by item
-    /// id, each of the head's items pairing with the seed's of its id as `bare` spells it
-    /// ([`Containers::reseed`]), so its next push is keyed on the value its row holds and applies,
-    /// never run at head. Answers the records the re-key refused.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub fn reborn(
         &mut self,
         value: &Value,
@@ -489,12 +438,7 @@ impl Containers {
         self.reborn(&value, field, (own, Some(bare)))
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned: the push that inserted the row settled, filing each
-    /// row it inserted under its hosted id, while the head is still this device's own seed. The
-    /// deployment's row names those rows by their hosted ids (fields/lineage.yaml, Row), so its
-    /// first state is the seed of that spelling: the head becomes it ([`Self::reborn`]), each
-    /// unsent record keyed again onto it by item id, so its push names the seed the deployment
-    /// keys on and never runs at head. Answers the records the re-key refused.
+    /// docs/spec/fields/merge.yaml, Assigned
     pub fn respelled(
         &mut self,
         renamed: &dyn Fn(&str) -> Option<String>,
@@ -511,10 +455,7 @@ impl Containers {
         self.reborn(&value, field, (None, None))
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: each record another member placed names this
-    /// writer's items as the view held them, under `from`; the bare answer's seed holds those it
-    /// carries under `index`, so each such record expects them by that id from then on, and the
-    /// view folds again over them.
+    /// docs/spec/fields/log.yaml, Unlanded
     fn respell(&mut self, (from, index): (u32, u32)) {
         if self.foreign.is_empty() {
             return;
@@ -553,12 +494,8 @@ impl Containers {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Born: `value`, a render of this field's view, the items its
-    /// pusher minted before the field's dictionary gave it an index named under `index`, the one
-    /// the deployment's judge gave it at a bare hold, as the row the hold wrote names them. The
-    /// view holds them under `from`: `UNINDEXED`, its member index in a peer session
-    /// (docs/spec/sync/peers.yaml, Placed), or a retired writer's held index
-    /// (docs/spec/sync/reclaim.yaml, Resent).
+    /// docs/spec/fields/log.yaml, Born; docs/spec/sync/peers.yaml, Placed;
+    /// docs/spec/sync/reclaim.yaml, Resent
     pub fn spell(&self, value: &mut Value, (from, index): (u32, u32)) {
         for (address, _) in self.sequences() {
             let Some(Value::Array(items)) = reached_mut(value, address) else {
@@ -588,9 +525,7 @@ impl Containers {
         })
     }
 
-    /// docs/spec/fields/merge.yaml, Born: the ops that take the empty head to `value` as one
-    /// outside write under the writer of `tie` at `index`, minted from `counter`, every item it
-    /// names by an `_id` put under that id.
+    /// docs/spec/fields/merge.yaml, Born
     pub(super) fn adopting(
         &self,
         value: &Value,
@@ -609,12 +544,7 @@ impl Containers {
         .map_err(crate::fields::engine)
     }
 
-    /// docs/spec/fields/kinds.yaml, Opaque: while the field holds no pending record its read is its
-    /// row's document `doc` (docs/spec/fields/base.yaml, Device), whose list items name no `_id`
-    /// where the head's do not stand in it: `written` with each item that names none and is one
-    /// `doc` holds, taken by occurrence (docs/spec/fields/kinds.yaml, Values), named by the `_id`
-    /// the head holds at that item's place, so a value written back as it was read authors nothing
-    /// of its items. None where it names none so.
+    /// docs/spec/fields/kinds.yaml, Opaque, Values; docs/spec/fields/base.yaml, Device
     pub(in crate::held) fn named(
         &self,
         written: &Value,
@@ -681,13 +611,7 @@ impl Containers {
         Ok(out)
     }
 
-    /// docs/spec/sync/peers.yaml, Indexed: `written` with each own item it names, by an `_id` or a
-    /// node's `parent`, under an index this device's writers' items were held under (its
-    /// unindexed one, a session slot of one of their ties, a retired writer's held or dictionary
-    /// index), named as the view holds the own item of its counter, for one counter of the field
-    /// mints every own writer's items. The writer that minted the counter names the index without
-    /// reading the view; only a name under another index, which a rename or a landing's re-key
-    /// leaves, has the view read. None where it renames none.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn followed(&self, written: &Value) -> Result<Option<Value>, StorageError> {
         let retired = &self.owners.retired;
         let own = |held: u32| {
@@ -1045,8 +969,7 @@ fn standing(router: &Router, inc: Inc) -> Option<Entry> {
     router.entries().get(rank).copied()
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: a record its re-key refused. It left the field, and is
-/// kept as a `rejected` revision of what the view showed once it held it.
+/// docs/spec/fields/log.yaml, Unlanded
 #[derive(Debug)]
 pub struct Unkeyed {
     pub counter: i64,

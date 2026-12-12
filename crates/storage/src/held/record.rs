@@ -75,11 +75,7 @@ impl Version {
     };
 }
 
-/// What a row keyed against: its chunk answer's control version and the row's version that
-/// answer read (build5.md §2.5), and, where that answer named the field unstarted, the page
-/// digest of the row's value the device's seed of it stands on: a record keyed on a seed the
-/// deployment's first state is not runs at head, its ops dropped (docs/spec/fields/log.yaml,
-/// Unlanded).
+/// docs/spec/fields/log.yaml, Unlanded
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pair {
     pub control: Option<Version>,
@@ -223,11 +219,7 @@ impl Stage {
     }
 }
 
-/// Whose record a held field holds: this device's own, or a session member's writer's by the slot
-/// the field holds that writer under (docs/spec/sync/peers.yaml, Placed, Indexed). Counters are
-/// each writer's own, and a fresh writer at its author's open counts again from where the cut left
-/// its store, so a record is named by its author, its writer and its counter together: the slot
-/// is the first two (`lean/Embedded/Cut.lean`, `Peers.Frame.key`).
+/// docs/spec/sync/peers.yaml, Placed, Indexed
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Place {
     Own,
@@ -266,8 +258,7 @@ impl Dot {
     }
 }
 
-/// The pushed mutation whose commit made a record: its id and time, which a `rejected` revision of
-/// its write names (docs/spec/mutations/revisions.yaml, Origin).
+/// docs/spec/mutations/revisions.yaml, Origin
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mutation {
     pub id: String,
@@ -278,11 +269,9 @@ pub struct Mutation {
 pub struct Pushed {
     pub mutation: Mutation,
     pub row: Vec<sequence::chunk::op::Op>,
-    /// The writer the call that minted it pushed under, whose status and markers settle it after a
-    /// rotation (docs/spec/sync/reclaim.yaml, Rotate).
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub writer: Option<sequence::Writer>,
-    /// The pair its row keyed against, which the row goes with again, byte for byte, after a
-    /// reopen (docs/spec/sync/push.yaml, Lost).
+    /// docs/spec/sync/push.yaml, Lost
     pub pair: Pair,
 }
 
@@ -291,9 +280,7 @@ static UNPUSHED: Mutation = Mutation {
     time: 0.0,
 };
 
-/// How a record's call emptied its field (docs/spec/fields/log.yaml, Removed): not at all, by a
-/// write of the kind's empty value, or by a removal, which writes that value and takes the row's
-/// key. Its replay's run authors the same write by removing the field or writing that value.
+/// docs/spec/fields/log.yaml, Removed
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Emptied {
     #[default]
@@ -322,8 +309,7 @@ impl Emptied {
         }
     }
 
-    /// Its byte with whether its record was answered retracted in the bit above it, the one byte
-    /// its record's store holds for both (docs/spec/fields/log.yaml, Prepared).
+    /// docs/spec/fields/log.yaml, Prepared
     #[must_use]
     pub const fn flags(self, retracted: bool) -> u8 {
         self.byte() | if retracted { RETRACTED } else { 0 }
@@ -355,8 +341,7 @@ pub struct Record {
     first: Insert,
     more: Option<Box<More>>,
     pub stage: Stage,
-    /// Whether its call emptied the field, by a write of the kind's empty value or a removal
-    /// (docs/spec/fields/log.yaml, Removed).
+    /// docs/spec/fields/log.yaml, Removed
     pub emptied: Emptied,
 }
 

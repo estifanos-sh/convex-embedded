@@ -28,18 +28,13 @@ pub enum Doc {
     Container = 4,
     Page = 5,
     Directory = 6,
-    /// The row's value while the deployment holds the field raw, at container 0 and number 0
-    /// (docs/spec/fields/log.yaml, Raw).
+    /// docs/spec/fields/log.yaml, Raw
     Raw = 7,
-    /// A rich text's value chunk at its number, and its value directory at number 0
-    /// (docs/spec/fields/log.yaml, Valued).
+    /// docs/spec/fields/log.yaml, Valued
     Values = 8,
-    /// A landing kept while an own record written before it is pending, at its sequence
-    /// (docs/spec/mutations/revisions.yaml, Shown).
+    /// docs/spec/mutations/revisions.yaml, Shown
     Landed = 9,
-    /// The sequence its document shows while its view waits filed unrendered, at container 0 and
-    /// number 0, written as it changes, apart from the head every flush writes
-    /// (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart
     Shown = 10,
     /// docs/spec/fields/base.yaml, Restart; docs/spec/fields/log.yaml, Reseeded
     Token = 11,
@@ -118,20 +113,14 @@ pub(super) fn landing_number(sequence: u64) -> Result<Inc, StorageError> {
     Inc::try_from(sequence).map_err(|_| lost("a landing's sequence"))
 }
 
-/// What a held field's head holds: which representation, the writer's index and counters, its
-/// landing sequence,
-/// whether the head is still the device's own seed no chunk answer confirmed, the digest of the
-/// value it was seeded from while no started answer laid it, and whether that value named its
-/// items by `_id` (docs/spec/fields/log.yaml, Unlanded).
+/// docs/spec/fields/log.yaml, Unlanded
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tip {
     pub containers: bool,
     pub own: Option<u32>,
-    /// The writer `own` is, and each it succeeded whose records the field holds
-    /// (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub owners: Owners,
-    /// The session writers the field holds items of, by slot (docs/spec/sync/peers.yaml,
-    /// Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub members: Members,
     pub counter: i64,
     pub offs: i64,
@@ -312,12 +301,11 @@ pub struct Unsaved {
     saved: i64,
     refs: FxHashMap<i64, Vec<i64>>,
     arrived: BTreeSet<u64>,
-    /// Whether the field's writers changed (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     owned: bool,
     /// docs/spec/fields/log.yaml, Reseeded
     stood: Option<Version>,
-    /// The sequence its store holds as the one its document shows, and the token of its last
-    /// landing (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart
     shown: Option<u64>,
     token: u64,
 }

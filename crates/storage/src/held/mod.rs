@@ -58,16 +58,13 @@ pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 #[cfg(feature = "counters")]
 pub use view::{LOOKED, WALKED, WROTE};
 
-/// The client a held field's acknowledgement of the sequence its document shows is kept under
-/// while a pass decides whether it files its view, apart from the core's clients' (client 0)
-/// (docs/spec/fields/log.yaml, Unrendered).
+/// docs/spec/fields/log.yaml, Unrendered
 pub const SHOWN: u32 = u32::MAX;
 
 use crate::error::StorageError;
 use view::{fits, inc_of, lost};
 
-/// The deployment's chunk bound (`BOUND` in `component/chunked/container.ts`), which a first state
-/// is born under (docs/spec/fields/merge.yaml, Born).
+/// docs/spec/fields/merge.yaml, Born
 // docs/spec/fields/log.yaml, Paged
 pub const BOUND: Bound = Bound {
     bytes: 4096,
@@ -117,8 +114,7 @@ pub struct Chars {
     /// docs/spec/sync/peers.yaml, Indexed
     pub own: Option<u32>,
     pub tie: Tie,
-    /// The writer `own` and `tie` are, and each writer it succeeded whose records the field still
-    /// holds, its keys told apart by their tie (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub owners: Owners,
     pub counter: i64,
     pub offs: i64,
@@ -135,25 +131,19 @@ pub struct Chars {
     pub dead: dead::Dead,
     /// docs/spec/fields/held.yaml, Floored
     pub acks: BTreeMap<u32, u64>,
-    /// docs/spec/mutations/revisions.yaml, Shown: the landings after the first pending record's
-    /// commit, or after the state its document shows ([`Chars::keeps`]), by the sequence each
-    /// took.
+    /// docs/spec/mutations/revisions.yaml, Shown
     pub arrived: dead::Arrivals,
-    /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
-    /// filed unrendered, kept in its store (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
     pub shown_at: Option<u64>,
-    /// docs/spec/fields/base.yaml, Restart: the store's landing token of its last landing past
-    /// its own calls, kept in its store, and the one its store held when it was read in.
+    /// docs/spec/fields/base.yaml, Restart
     pub token: u64,
     pub opened: u64,
-    /// docs/spec/mutations/revisions.yaml, Shown: each pending record's image, kept when a record
-    /// before it left the view.
+    /// docs/spec/mutations/revisions.yaml, Shown
     pub images: BTreeMap<i64, String>,
     pub unsaved: Unsaved,
-    /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
+    /// docs/spec/fields/log.yaml, Raw
     pub raw: Option<Box<value::Value>>,
-    /// docs/spec/fields/log.yaml, Unlanded: the 16 B digest of the value the head was seeded
-    /// from, while no started answer laid it, which a record keyed on it carries in its pair.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub origin: Option<u128>,
     /// docs/spec/fields/log.yaml, Reseeded
     pub control: Option<Version>,
@@ -162,9 +152,7 @@ pub struct Chars {
 }
 
 impl Chars {
-    /// The field as its seed, born under the bound (docs/spec/fields/merge.yaml, Born): the value
-    /// at offsets `0..n` of run `[Inc(1)]`, cut by the fold's own re-key, which every device and
-    /// the deployment build alike when no chunk is stored.
+    /// docs/spec/fields/merge.yaml, Born
     pub fn seed(value: &str) -> Result<Self, StorageError> {
         Self::born(value, &BOUND)
     }
@@ -374,9 +362,7 @@ impl Chars {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's, current or retired, holds
-    /// `index` in the field's dictionary: its keys the view holds under its name, told by its
-    /// tie, take the index.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
         if self.owners.writer == Some(writer) {
             if self.own.is_none() {
@@ -395,10 +381,7 @@ impl Chars {
         self.resolve(writer.tie(), index)
     }
 
-    /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
-    /// other than the current one succeeds it, the current one retiring with every record the
-    /// field holds of it, which keep their keys and tie, or, holding none, while the view holds
-    /// its chars under its name, which no answer named; nothing is moved.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self.owners.writer {
             Some(current) if current == writer => {}
@@ -438,9 +421,7 @@ impl Chars {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: a restored copy's collision moves every record its
-    /// push has not answered to `fresh`; those answered stay the current writer's, which retires
-    /// with them.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn disown(&mut self, fresh: Writer) -> Result<(), StorageError> {
         let sent = self
             .records
@@ -460,8 +441,7 @@ impl Chars {
         Ok(())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: the last retired writer's records past `through`, which
-    /// no answer reached, go on under the current writer as a rotation moves them ([`Self::disown`]).
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn retake(&mut self, through: i64) {
         if let Some(retired) = self.owners.retired.last_mut() {
             retired.through = through;
@@ -545,9 +525,7 @@ impl Chars {
         }
     }
 
-    /// [`Chars::apply`], with `mine` naming the writer indexes whose records are this device's
-    /// writer's rows: one whose record has gone lands seen by every base, at sequence 0, and
-    /// keeps no landing (docs/spec/fields/base.yaml, Device).
+    /// docs/spec/fields/base.yaml, Device
     fn land(
         &mut self,
         records: &[(u32, Option<i64>, &[Op])],
@@ -630,12 +608,7 @@ impl Chars {
         self.collect()
     }
 
-    /// A head lands as a clean jump (build.md, Lane 7): its maps join and re-key the view, then
-    /// each chunk it carries replaces the head's cells of its incarnation and those of the
-    /// records it `folded`: a key it no longer holds leaves, one only a record held is placed in
-    /// the head. A char this device's writer minted, or one of its records held, lands seen by
-    /// every base (docs/spec/fields/base.yaml, Device). The records it did not fold stay pending,
-    /// and the chunks are stored as they came.
+    /// docs/spec/fields/base.yaml, Device
     pub fn jump(
         &mut self,
         router: Router,
@@ -743,10 +716,7 @@ impl Chars {
         Ok(())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: a retired writer no answer named yet whose chars
-    /// `chunks` hold under an index of the field's dictionary, told by its tie, holds that index,
-    /// so its chars in the view stand where the answer holds them before it lands. No walk while
-    /// every retired writer is named.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn name_ties(&mut self, chunks: &[Chunk]) -> Result<(), StorageError> {
         let unnamed: Vec<(Writer, Tie)> = self
             .owners
@@ -796,10 +766,7 @@ impl Chars {
             .unwrap_or(self.sequence)
     }
 
-    /// The sequence its store keeps each landing past: the first pending record's, or the one its
-    /// document shows while its view waits filed (or a pass under way may file it,
-    /// [`SHOWN`]), whichever is earlier; none where neither holds
-    /// (docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/base.yaml, Restart
     fn keeps(&self) -> Option<u64> {
         self.records
             .values()
@@ -811,8 +778,7 @@ impl Chars {
             .min()
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: its document shows the sequence `at` while its view
-    /// waits filed, none once it renders, which its store keeps.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub fn show(&mut self, at: Option<u64>) -> Result<(), StorageError> {
         if self.shown_at == at {
             return Ok(());
@@ -1034,13 +1000,7 @@ impl Chars {
         Ok(())
     }
 
-    /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into
-    /// the head as the deployment folds one, the device its own folder. Its chars, keyed under
-    /// this device's writer, are the head's; each head cell it deletes leaves the head as a
-    /// landing's delete does, and a pending record's char it deletes is no work, as a key the head
-    /// does not hold is to a fold, so that record shows it over the head
-    /// (docs/spec/fields/base.yaml, Device). It lands as no client's call, so a base handed before
-    /// it lacks it, and nothing of it stays pending or goes on the wire.
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated; docs/spec/fields/base.yaml, Device
     pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
         let author = self.author_as(self.owners.writer);
         self.key(&[counter], author, &mut Sweep::default())?;
@@ -1176,11 +1136,7 @@ impl Chars {
         Ok(())
     }
 
-    /// The records `counters` the deployment refused (after the wire, never logged) leave the
-    /// view: their deletes show their targets again, and their chars go, each key kept as a gap's
-    /// while a local follows it. A local char goes whole, for no local cell outlives its record:
-    /// an unsent insert that followed one follows the nearest cell before it that is no later
-    /// record's. Their revisions are the caller's to keep (docs/spec/mutations/revisions.yaml).
+    /// docs/spec/mutations/revisions.yaml, Archive
     pub fn refuse(&mut self, counters: &[i64]) -> Result<(), StorageError> {
         self.refuse_where(counters, &|_, _| true)
     }

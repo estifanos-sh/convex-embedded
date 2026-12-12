@@ -215,11 +215,7 @@ impl Containers {
         Ok(changed)
     }
 
-    /// The containers whose keyed documents the jump cut, each [`Containers::split`] the view
-    /// takes up where every pending record that read one folded after the landed records
-    /// ([`Containers::after`]), whether or not records left pending: the documents it took of
-    /// those the jump replaced or added (`moved`), which leave the landing's candidates
-    /// (docs/spec/fields/log.yaml, Repointed).
+    /// docs/spec/fields/log.yaml, Repointed
     pub(super) fn resplit(
         &mut self,
         was: &Layer,
@@ -332,11 +328,7 @@ impl Containers {
         Moved::Put(then.cloned(), 0)
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed: whether the last pending record to overwrite
-    /// `name` in container `at` stands over the floors the head holds at it and at each map above
-    /// it, so its fold over the head leaves it, or the floor is its own, the jump having landed
-    /// it. A jump that landed a framed reset of the name ranked above it leaves the head's floor
-    /// there, which the record's op no longer passes.
+    /// docs/spec/fields/conflicts.yaml, Framed
     fn overwrites(&self, at: usize, name: &[u8]) -> bool {
         let Some(record) = self
             .fine
@@ -688,14 +680,7 @@ impl Containers {
         true
     }
 
-    /// docs/spec/fields/log.yaml, Paged: each chunk a jump retired since the view's last fold,
-    /// which a re-key of the deployment's fold wrote again as new incarnations. When the landed
-    /// records' fold of it as it stood (`over`), cut by the head's maps, is the head's new
-    /// incarnations, and no pending record before one of them read it, the view's copy is cut the
-    /// same way ([`fold::cut`]) and each record that read it reads the parts its keys translate
-    /// into; else its readers fold again, unless the chunk is a list's or a tree's, whose view
-    /// is cut whatever the head's parts hold (docs/spec/fields/log.yaml, Itemized). A chunk made
-    /// and retired since that fold is cut through with the one it was made from.
+    /// docs/spec/fields/log.yaml, Paged, Itemized
     pub(super) fn retire(
         &mut self,
         was: &Layer,
@@ -772,10 +757,7 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Repointed: each record that read retired chunk `inc` of
-    /// container `at`, cut into `incs`, reads the one part of a chunk cut whole, in place of the
-    /// chunk it read; else those its ops' spans translate into, and every part for a record that
-    /// names an item by id ([`names`]).
+    /// docs/spec/fields/log.yaml, Repointed
     pub(super) fn reread(&mut self, at: usize, inc: Inc, incs: &[Inc]) -> Result<(), StorageError> {
         let doc = (at, Read::Chunk(inc));
         if !self.readers.read(&doc) {
@@ -938,9 +920,7 @@ impl Containers {
                 over.and_then(|over| over.chunks.get(&inc)),
                 head.chunks.get(&inc),
             ) {
-                // A record that left keyed on a seed a foreign answer replaced folds its keys
-                // over the log's under one index and two ties, which no chunk spells: not the
-                // head's (docs/spec/fields/log.yaml, Unlanded).
+                // docs/spec/fields/log.yaml, Unlanded
                 (Some(was), Some(now)) => match was.encode() {
                     Ok(was) => was == now.encode().map_err(crate::fields::engine)?,
                     Err(_) => false,

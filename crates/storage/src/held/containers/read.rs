@@ -108,10 +108,7 @@ impl Containers {
         }
     }
 
-    /// Container `at`'s router, index and directory in the view: the head's, each entry of a
-    /// document the view holds as the view's fold writes it (docs/spec/fields/log.yaml, Paged:
-    /// a device's fold writes no new incarnation, so the head names every document it holds);
-    /// none when it holds no document of the container.
+    /// docs/spec/fields/log.yaml, Paged
     pub(super) fn reshape(&mut self, at: usize) -> Result<(), StorageError> {
         let head = &self
             .containers
@@ -190,13 +187,7 @@ impl Containers {
         sequence <= version || of == client
     }
 
-    /// B(`version`, `client`) (build5.md §9.1) laid on the view: the window's containers folded
-    /// again, the rest the view's (`lean/Embedded/Rebase.lean`, `rebase_window`), kept for the
-    /// client's next call past the same version (docs/spec/fields/base.yaml, Device). Whether the
-    /// call has a window: one with none is the view's, and allocates nothing. A kept base takes
-    /// the records laid since, in rank order past every one it folded, while none of them widens
-    /// its window; anything else that moved under it dropped it ([`Containers::unkeep`]), and it
-    /// is folded again.
+    /// docs/spec/fields/base.yaml, Device
     pub(super) fn base(&mut self, version: u64, client: u32) -> Result<bool, StorageError> {
         if self.window(version, client) == 0 {
             if self.kept.as_ref().is_some_and(|kept| kept.client == client) {
@@ -414,9 +405,7 @@ impl Containers {
             Some(base) if base.window.contains(&at) => [base.over.get(&at), None],
             _ => [self.view.get(&at), None],
         });
-        // A window's router may be one a landing took the container back to, which the head's
-        // maps have since retired past (docs/spec/fields/log.yaml, Repointed): a key of it is
-        // read through the maps of that router's time.
+        // docs/spec/fields/log.yaml, Repointed
         for (at, was) in base.iter().flat_map(|base| {
             base.before
                 .iter()

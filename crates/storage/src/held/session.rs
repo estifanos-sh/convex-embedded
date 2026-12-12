@@ -1,11 +1,4 @@
-//! A room's writers in a held field (docs/spec/sync/peers.yaml, Ranked, Indexed): a member's
-//! writer the field's dictionary has not indexed is held under an index of its own past every
-//! index the dictionary gives, `MEMBER + slot`, its slot the order the field first held it in.
-//! Which index a member holds a writer under changes no order, for a place at a position breaks a
-//! tie between two writers by their ties (`sequence::chunk::key::Tie`). A room frame spells them
-//! as names (docs/spec/fields/ids.yaml, Named): name 0 the writer its record pushes under, and
-//! each name past it a writer by its tie, which the frame's row states, so a member reads each
-//! name as the writer it is whatever slot it holds that writer under.
+//! docs/spec/sync/peers.yaml, Ranked, Indexed; docs/spec/fields/ids.yaml, Named
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -39,9 +32,7 @@ const fn slot(who: Who) -> Option<u32> {
 
 pub type Member = (u32, Tie);
 
-/// The place a room's writer is held under (docs/spec/sync/peers.yaml, Ranked): a room writer is
-/// its tie alone, the same at every member whatever room author or room names it, so each
-/// member's frames spell it, and read it back, alike, its own writers among them.
+/// docs/spec/sync/peers.yaml, Ranked
 pub const ROOMED: u32 = u32::MAX;
 
 /// docs/spec/sync/peers.yaml, Indexed
@@ -363,8 +354,7 @@ pub(super) fn moved(ops: &mut [Op], from: u32, index: u32) -> bool {
     renamed
 }
 
-/// `edits` with slot `slot`'s index put as the dictionary's `index`, as its author pushes them
-/// once a status named it (docs/spec/sync/peers.yaml, Indexed).
+/// docs/spec/sync/peers.yaml, Indexed
 pub fn reindexed(edits: &mut [Edited], slot: u32, index: u32) {
     for edited in edits {
         indexed(&mut edited.ops, slot, index);

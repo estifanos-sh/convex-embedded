@@ -8,7 +8,7 @@ use super::mutation::{CommitResult, Digest};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RemoteWork {
     pub mutations: usize,
-    /// The driver's count (docs/spec/fields/sequencer.yaml, Lag); the store reads none.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub settlements: usize,
     pub uploads: usize,
 }
@@ -80,9 +80,7 @@ pub struct ResultSince {
     pub entry: Option<ResultEntry>,
 }
 
-/// One row a retained result splices in: an RFC 6901 pointer into its skeleton and the hosted
-/// row that goes there, whole, or projected onto `keys` in their order
-/// (docs/spec/sync/pages.yaml, Projected).
+/// docs/spec/sync/pages.yaml, Projected
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultRow {
     pub path: String,
@@ -359,22 +357,19 @@ impl ResultEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Membership {
     Whole(Vec<RemoteMember>),
-    /// A `rows` answer (docs/spec/sync/pages.yaml, Watch): these rows are members no longer, and
-    /// `over` the page's prints it named its rows against.
+    /// docs/spec/sync/pages.yaml, Watch
     Changed {
         removed: Vec<RemoteMember>,
         over: std::sync::Arc<[RemotePrint]>,
     },
 }
 
-/// A row a page write carries, with the `fieldRef` of each field its page discloses of it
-/// (docs/spec/fields/feeds.yaml, Durable) and the hosted files it names. A row the write does not carry keeps what it held.
+/// docs/spec/fields/feeds.yaml, Durable
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRow {
     pub member: RemoteMember,
     pub files: Vec<String>,
-    /// docs/spec/fields/log.yaml, Feed: each field the page hands a capability of, its seal and
-    /// the snapshot it is good through.
+    /// docs/spec/fields/log.yaml, Feed
     pub grants: Vec<(String, String, i64)>,
 }
 
@@ -412,12 +407,7 @@ impl Fingerprint {
         Self { print }
     }
 
-    /// docs/spec/sync/push.yaml, Answered: a row a record wrote, `None` once deleted, by the
-    /// [`value::Sip`] hash under its record's key of its name and then its body but its id and
-    /// creation time as the value encoding writes it, as `Prints.wrote`
-    /// (`packages/embedded/src/lib/prints.ts`) computes it: a row the record inserted by `place`,
-    /// its place among the record's inserts, as a zero byte and that count, any other by `id` as
-    /// the value encoding writes a string, whose length is never zero.
+    /// docs/spec/sync/push.yaml, Answered
     #[must_use]
     pub fn wrote(
         sip: &value::Sip,
@@ -449,9 +439,7 @@ impl Fingerprint {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint: a row the page holds but does not return, by the
-    /// two 32-bit lanes of cyrb53 over its `table|id` text's UTF-16 units, the second lane first,
-    /// as `Prints.withheld` (`packages/embedded/src/lib/prints.ts`) computes it.
+    /// docs/spec/sync/pages.yaml, Fingerprint
     #[must_use]
     pub fn withheld(table: &str, id: &str) -> Self {
         let mut first = 0xdead_beef_u32;
@@ -492,7 +480,7 @@ impl Fingerprint {
 pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Membership,
-    /// docs/spec/sync/pages.yaml, Unreturned: none of them among `members` or `projections`.
+    /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
     pub holdings: Vec<PageRow>,
@@ -505,8 +493,7 @@ pub struct RemotePageWrite {
     pub stands: bool,
     /// docs/spec/mutations/commit/timestamps.yaml, Allocate
     pub observed: Option<i64>,
-    /// The deployment timestamp the page was read at, the stamp of its part of the result
-    /// (docs/spec/queries/pagination.yaml, Complete).
+    /// docs/spec/queries/pagination.yaml, Complete
     pub read_at: Option<i64>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: Vec<PageTail>,
@@ -523,8 +510,7 @@ pub struct PageTail {
     pub tail: crate::fields::Tail,
     pub up_to: i64,
     pub named: Vec<RemoteIdMap>,
-    /// docs/spec/fields/feeds.yaml, Walked: the answer's first tail, in the deployment's order,
-    /// says `more` having read no row, so its run carries none of the answer's tails.
+    /// docs/spec/fields/feeds.yaml, Walked
     pub walked: bool,
 }
 
@@ -565,13 +551,13 @@ pub struct RemoteHeldPage {
     pub cursor: Option<String>,
     pub last: Option<String>,
     pub result_key: String,
-    /// docs/spec/sync/pages.yaml, Fingerprint: each row the page holds, by fingerprint.
+    /// docs/spec/sync/pages.yaml, Fingerprint
     pub prints: std::sync::Arc<[RemotePrint]>,
     pub part: Option<String>,
     /// docs/spec/sync/pages.yaml, Owed
     pub owed: bool,
     pub seam: Option<value::Value>,
-    /// docs/spec/sync/pages.yaml, Held: the app dropped the page and the lane has yet to let it go.
+    /// docs/spec/sync/pages.yaml, Held
     pub closing: bool,
 }
 
@@ -582,17 +568,14 @@ pub struct RemoteHeldWrite {
     pub record: RemoteHeldPage,
 }
 
-/// docs/spec/sync/pages.yaml, Untaken: one entry's pages a turn takes up, and what they came to
-/// once written.
+/// docs/spec/sync/pages.yaml, Untaken
 #[derive(Debug)]
 pub struct RemoteHeldUnit {
     pub pages: Vec<RemoteHeldWrite>,
     pub written: Option<HeldWritten>,
 }
 
-/// docs/spec/fields/log.yaml, Prepared: the verdicts of the held records a settled push carried,
-/// which the commit settling it answers, so no store holds the push settled and its records
-/// unanswered.
+/// docs/spec/fields/log.yaml, Prepared
 pub trait RemoteVerdicts {
     fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String>;
     fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<Vec<String>, StorageError>;
@@ -620,7 +603,7 @@ pub enum HeldWritten {
     },
 }
 
-/// docs/spec/sync/pages.yaml, Fingerprint: one row a held page holds.
+/// docs/spec/sync/pages.yaml, Fingerprint
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePrint {
     pub print: [u8; 8],
@@ -680,11 +663,9 @@ pub struct AuthoritativeApplyResult {
     pub reroots: Vec<RetainedRevision>,
     /// docs/spec/queries/watches.yaml, Paged
     pub disclosed: FxHashSet<super::doc::RowKey>,
-    /// The rows a deployment's record delivered deleted, never one a settlement or a release
-    /// stopped holding (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/sync/keys.yaml, Added
     pub deleted: FxHashSet<super::doc::RowKey>,
-    /// The rows a release kept as a held query lists them, unchanged: each still runs its
-    /// table's readers again (docs/spec/queries/watches.yaml, `OwnWrites`).
+    /// docs/spec/queries/watches.yaml, `OwnWrites`
     pub kept: Vec<super::doc::RowKey>,
 }
 
@@ -729,10 +710,7 @@ pub struct RemoteRevisionMap {
     pub rev_id: String,
 }
 
-/// The row an id names, as the id view resolves it (docs/spec/storage/ids.md, Reached): the id
-/// the store files it under, and what a push names it by. A minted id whose settlement filed its
-/// row under its hosted id resolves through its lineage to that hosted id. Only the id view
-/// builds one, so a lookup handed a `Locus` reads the row where it is filed.
+/// docs/spec/storage/ids.md, Reached
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Locus<'a> {
     #[non_exhaustive]
@@ -811,16 +789,12 @@ pub struct RemoteSettlementWrite<'a> {
 /// docs/spec/fields/log.yaml, Answered
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettledRows {
-    /// Each row stands under `stamp`, held as its device authored it until the feed lands it
-    /// (docs/spec/fields/merge.yaml, Answered), but for the fields `refused` names by `fieldRef`.
-    /// `archives` when the deployment's run wrote otherwise than the device's: each row the
-    /// device wrote keeps a revision.
+    /// docs/spec/fields/merge.yaml, Answered
     Stamped {
         stamp: u64,
         refused: Vec<String>,
         archives: bool,
     },
-    /// The record was refused, with the application's data when it threw some;
     /// docs/spec/sync/reclaim.yaml, Reclaimed
     Refused {
         data: Option<std::sync::Arc<value::Value>>,
@@ -913,12 +887,9 @@ impl Rejection {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
-    /// docs/spec/fields/log.yaml, Flipped: the revisions this push's own rows kept when its answer
-    /// named them refused at head, and those of the unsent records its respelling refused
-    /// (docs/spec/fields/merge.yaml, Assigned).
+    /// docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Assigned
     pub flipped: Vec<RetainedRevision>,
-    /// docs/spec/fields/merge.yaml, Assigned: the rejection of each unsent record the respelling
-    /// of a held field of a row this push inserted refused.
+    /// docs/spec/fields/merge.yaml, Assigned
     pub refused: Vec<Rejection>,
 }
 
@@ -938,8 +909,7 @@ pub(crate) enum RecordOrder {
 }
 
 impl AuthoritativeRow {
-    /// docs/spec/sync/push.yaml, Answered: the plain hash the store keeps of `row`, its id, its
-    /// creation time and its `collaborative` fields left out; a deleted row's is that of `null`.
+    /// docs/spec/sync/push.yaml, Answered
     #[must_use]
     pub fn plain(row: Option<&value::Object>, collaborative: &[&str]) -> String {
         let mut hasher = value::Hasher::new(value::Domain::PLAIN);

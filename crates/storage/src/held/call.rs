@@ -37,11 +37,6 @@ pub struct Controls {
     pub writer: bool,
 }
 
-/// What a call's row of a field holds beside its records' bytes, by Convex's measure at their
-/// longest (`packages/embedded/src/component/chunked/log.ts`): the object 2, `_id` 43,
-/// `_creationTime` 23, `field` 72 (its 64-hex key), `ts` 12, `seq` 13, `writer` 43 (34 hex),
-/// `records` 10 and its count 10, `through` 17, `pair` 105, `seed` 39, `wake` 44 and `principal`
-/// 79, so the row the deployment logs fits a document.
 /// docs/spec/fields/log.yaml, Bounded
 const ROW_DOCUMENT: usize = 512;
 

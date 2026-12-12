@@ -14,24 +14,12 @@ use std::rc::Rc;
 use super::{Containers, Draft, Landed, Layer};
 
 impl Containers {
-    /// docs/spec/sync/peers.yaml, Released: a record leaves pending, this device's own or another
-    /// member's, folded by the deployment or refused there. The view folds again only what the
-    /// head left unlike the record's fold over it: the names it touched (`lean/Embedded/Rerank.lean`,
-    /// `depart_names`), and none where the head's floor held each of its ops out (`fold_stuck`).
-    /// The record joins the landing at the
-    /// current sequence, so every live client that saw it still bases on it, and its window
-    /// names the leave (docs/spec/fields/base.yaml, Device). A placed record held out of the view
-    /// leaves nothing behind. Answers whether it held the record; one record is shared by the
-    /// landing and the retained window, never copied.
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/fields/base.yaml, Device
     pub fn forget(&mut self, dot: Dot) -> bool {
         self.depart(dot, false)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the own record `counter` the deployment refused
-    /// leaves pending as [`Containers::forget`] has it leave, and every document it read folds
-    /// again: the head holds none of its ops, and its fold again over the head as it stood then,
-    /// without the pending records it folded after, may do none of what it did to the view (a
-    /// node under a parent a record below it inserted).
+    /// docs/spec/sync/peers.yaml, Released
     pub fn refuse(&mut self, counter: i64) {
         self.depart(Dot::own(counter), true);
     }
@@ -77,10 +65,7 @@ impl Containers {
         true
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: own records `counters` write a room row, and their room
-    /// frame, built in their commit, ranks them `room` under the room's principal: they rank so
-    /// from now on, as every member and the deployment rank them, never by a session's stamp or
-    /// chain, and fold again at it.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn room_ranked(
         &mut self,
         counters: &[i64],
@@ -112,8 +97,7 @@ impl Containers {
         self.reranked(&moved)
     }
 
-    /// The own record `counter`'s rows as a room frame carries them: name 0 the writer it pushes
-    /// under, each other writer by its tie (docs/spec/sync/peers.yaml, Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub fn framed(&mut self, counter: i64) -> Result<Option<Vec<u8>>, StorageError> {
         if !self.records.contains_key(&counter) {
             return Ok(None);
@@ -138,8 +122,7 @@ impl Containers {
         session::written(&record.edits, &spelling, Some(self.author_of(counter).1)).map(Some)
     }
 
-    /// docs/spec/sync/peers.yaml, Indexed: the index the field's dictionary gave the writer own
-    /// record `counter` pushes under, none while no landing named it.
+    /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub fn dictionary_of(&self, counter: i64) -> Option<u32> {
         self.owners
@@ -147,14 +130,7 @@ impl Containers {
             .map_or(self.own, |retired| retired.index)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Placed: a room record, `writer`'s record `counter` its
-    /// frame ranks `room` under its room's principal, its `rows` as that frame spells them, its
-    /// other writers by tie ([`session::ROOMED`]), folded over the view as it arrives
-    /// ([`Containers::enter`]). Only the room decides it ([`Self::unplace`]): no status or marker
-    /// holds it out, so it enters the view at once. One placed already places nothing. A frame
-    /// naming its writer's
-    /// dictionary `index` names it for a field holding that writer under none, which takes it
-    /// before the rows unframe (Indexed). Answers the dot it placed.
+    /// docs/spec/sync/peers.yaml, Ranked, Placed
     pub fn place_room(
         &mut self,
         writer: Writer,
@@ -194,8 +170,7 @@ impl Containers {
         Ok(self.enter(dot, record)?.then_some(dot))
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the dot `writer`'s record `counter` is held under as a
-    /// room record, none where the field holds it so for no room.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) fn roomed(&self, writer: Writer, counter: i64) -> Option<Dot> {
         let slot = self.members.find((session::ROOMED, writer.tie()))?;
         let dot = Dot::member(slot, counter);
@@ -212,9 +187,7 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Released: the room decided `writer`'s record `counter`,
-    /// by a landing's marks, a verdict, a removal or a cut: it leaves pending as a released one
-    /// does ([`Self::forget`]). Answers whether the field held it.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     pub fn unplace(&mut self, writer: Writer, counter: i64) -> bool {
         match self.members.find((session::ROOMED, writer.tie())) {
             Some(slot) => self.forget(Dot::member(slot, counter)),
@@ -222,11 +195,7 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: `record` folded over the view as it arrives: its framed
-    /// ops meet the floors the view holds as the deployment's fold meets them
-    /// (docs/spec/fields/conflicts.yaml, Framed), so the order frames arrive in changes no framed
-    /// write's outcome; one that crosses a record ranked above it ([`Self::crossed`]) folds again
-    /// with it from the head, in rank order.
+    /// docs/spec/sync/peers.yaml, Placed; docs/spec/fields/conflicts.yaml, Framed
     pub(super) fn enter(&mut self, dot: Dot, record: Draft) -> Result<bool, StorageError> {
         self.hold_edits(&record)?;
         let mut view = std::mem::take(&mut self.view);
@@ -283,10 +252,7 @@ impl Containers {
         Ok(true)
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed: whether a pending record ranked above placed
-    /// record `dot` touched a name `dot` touches unframed (an own record no session stamped yet):
-    /// its write applied in commit order and left no floor the placed one meets as it arrives, so
-    /// the two fold again from the head in rank order, as a reopen folds them.
+    /// docs/spec/fields/conflicts.yaml, Framed
     fn unfloored(&mut self, dot: Dot) -> Result<bool, StorageError> {
         let mut traced = self.traces.take().unwrap_or_default();
         let unfloored = self.floorless(dot, &mut traced.spelling);
@@ -368,11 +334,7 @@ impl Containers {
         )))
     }
 
-    /// docs/spec/fields/conflicts.yaml, Retracted: whether a pending record ranked above placed
-    /// record `dot` read an item's entry `dot`'s fold wrote, or wrote one it read, the other only
-    /// reading it: a drop of a node and a move under it, or out of it, decide apart in the two
-    /// orders, which no floor settles, so both fold again from the head in rank order. Two writes
-    /// of one entry stand in rank order under its floor (fields/merge.yaml, Last) and fold in place.
+    /// docs/spec/fields/conflicts.yaml, Retracted
     fn crossed(&self, dot: Dot) -> bool {
         let rank = self.rank_of(dot);
         self.readers.reads(dot).any(|(at, doc)| {

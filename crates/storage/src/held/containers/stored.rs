@@ -22,13 +22,7 @@ use super::{Containers, Docs, Draft, Landed, Layer, Origin, Seed, Traces, itemiz
 use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
-    /// The first state of field `field` no answer holds yet: each container empty, the row's
-    /// `value` then adopted into them as an outside write, as the deployment's first state adopts
-    /// it (build5.md §2.2), under the outside writer's author at the index past every one its
-    /// items' `_id`s name and the tie of the writer the deployment adopts it as (`Authors.adopt`
-    /// of the first version and the value's digest). An item the value names by an `_id` keeps it
-    /// ([`Containers::adopting`]). A value its kind does not take leaves them empty and the field
-    /// raw (docs/spec/fields/log.yaml, Raw).
+    /// docs/spec/fields/log.yaml, Raw
     pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
         let mut hasher = Hasher::new(Domain::PLAIN);
         hasher.value(value);
@@ -258,10 +252,7 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into
-    /// the head as the deployment folds one, the device its own folder. It lands as no client's
-    /// call, so a base handed before it lacks it, and nothing of it stays pending or goes on the
-    /// wire.
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated
     pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
         let record = self
             .records
@@ -281,9 +272,7 @@ impl Containers {
         Ok(())
     }
 
-    /// The least transition a live client acknowledged or its document shows, or the head with
-    /// none, and below the first own record pending: each landing past it is kept, for that
-    /// record's archive takes the head back over it (docs/spec/mutations/revisions.yaml, Shown).
+    /// docs/spec/mutations/revisions.yaml, Shown
     #[must_use]
     pub fn floor(&self) -> u64 {
         let pending = self.records.values().next().map(|record| record.sequence);
@@ -302,9 +291,7 @@ impl Containers {
         self.shown_at
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: its document shows the sequence `at` while its view
-    /// waits filed, none once it renders, which its store keeps with every landing past it
-    /// (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
     pub fn show(&mut self, at: Option<u64>) {
         if self.shown_at == at {
             return;
@@ -314,15 +301,13 @@ impl Containers {
         self.collect();
     }
 
-    /// docs/spec/fields/base.yaml, Restart: the token of its last landing its store held when it
-    /// was read in.
+    /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub const fn opened(&self) -> u64 {
         self.opened
     }
 
-    /// docs/spec/fields/base.yaml, Restart: it landed past its own calls at the store's token
-    /// `token`, which its store keeps.
+    /// docs/spec/fields/base.yaml, Restart
     pub fn landed_at(&mut self, token: u64) {
         self.unsaved_token |= self.token != token;
         self.token = token;
@@ -350,8 +335,7 @@ impl Containers {
         self.collect();
     }
 
-    /// docs/spec/fields/log.yaml, Prepared: the deployment answered the own record `counter`
-    /// retracted, which its store keeps across a reopen.
+    /// docs/spec/fields/log.yaml, Prepared
     pub fn retracted(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter) {
             record.stage.settle(Answer::Retracted);
@@ -502,10 +486,7 @@ impl Containers {
         Ok(flush)
     }
 
-    /// docs/spec/mutations/revisions.yaml, Shown: the state its document shows and the token of
-    /// its last landing where they changed, each landing past the first own record pending, or past that state
-    /// (docs/spec/fields/base.yaml, Restart), that changed since the last flush written, and each
-    /// its store holds past neither any more taken out.
+    /// docs/spec/mutations/revisions.yaml, Shown; docs/spec/fields/base.yaml, Restart
     fn flush_landings(&mut self, flush: &mut Flush) -> Result<(), StorageError> {
         if std::mem::take(&mut self.unsaved_shown) {
             flush.docs.push(shown_doc(self.shown_at));

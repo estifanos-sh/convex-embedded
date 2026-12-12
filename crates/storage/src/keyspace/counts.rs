@@ -30,7 +30,7 @@ impl Rows {
 pub(crate) enum Count {
     Envelopes,
     Uploads,
-    /// docs/spec/sync/peers.yaml, Released: the rows a room's render left standing on.
+    /// docs/spec/sync/peers.yaml, Released
     Stood,
 }
 

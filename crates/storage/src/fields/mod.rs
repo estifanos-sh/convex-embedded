@@ -1,6 +1,4 @@
-//! The device's field log (docs/spec/fields/log.yaml): each collaborative field a device writes
-//! keeps the rows it knows in arrival order and folds them on demand; the application's row holds
-//! the rendered value.
+//! docs/spec/fields/log.yaml
 
 mod kinds;
 mod meta;

@@ -21,7 +21,8 @@ compile time, so a codec change moves the identity and `--check` refuses a stale
 ## Emptied
 
 A store of another layout or another key (storage/cipher.md, Foreign), bytes holding no store, or
-bytes a tag refuses (storage/end.md, Corrupt),
+bytes a tag refuses (storage/end.md, Corrupt), a manifest, contract or generation the
+store lacks, or a record no codec decodes,
 is emptied at open; its outbox carries every
 unsent write (storage/outbox.md), and nothing else survives: what only the store held is kept only
 from a store this build reads (storage/outbox.md, Kept).
@@ -531,3 +532,103 @@ row and living in the generation that holds those rows. A table's documents coun
 candidate carries, so a candidate's materialization recounts them as it writes the rows. A number
 never starts again, even once the table holds no row, so no number a search key held names a later
 row.
+
+## FieldKeys
+
+The device's field logs (`crate::fields`), each under `[identity][table][row][field]`:
+
+- meta: `[FieldMeta]…` → a followed field's meta;
+- rows: `[FieldRows]…[ordinal]` → the landing it was filed at and one row, in arrival order;
+- held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
+- grant: `[FieldCaps]…` → the capability and bound a page's row carried;
+- kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
+- owed: `[FieldOwed]…[writer]` → a row the deployment may not show yet (docs/spec/fields/log.yaml, Owed);
+- window: `[FieldWindow]…[page][index]` → whether the deployment refused it and one row of a page
+  the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
+- asks: `[FieldAsks]…[writer][counter]` → nothing: another writer's row held pending whose
+  record a verdict took back, asked of the deployment's log until it is answered (docs/spec/fields/log.yaml, Spent);
+
+and per identity, the replica, `[FieldReplica]`.
+
+## KeyringKeys
+
+The keyrings a device holds, each as the deployment answered it and the device verified it
+(docs/spec/sync/keys.yaml, Held), under the partition key of the principal they were read for:
+
+- entries: `[Keyrings][0][principal][root][at]` → the entry's bytes, then each recipient a
+  `Key` entry's wraps went to: its kind, member and X25519 recipient;
+- wraps: `[Keyrings][1][principal][root][key][member]` → the recipient and the wrap's bytes;
+- senders: `[Keyrings][2][principal][root][key][sender]` → the sender record's bytes;
+- owed: `[Keyrings][3][principal][removed][table][row][user][members][member][push]` → whether
+  the membership is `verified`, the audience log's length when it was owed, and whether it is
+  settled: a membership this device's own commit inserted into or deleted from the membership
+  table `members` as its row `member`, in the queued push of commit sequence `push`, owed until
+  its `Add` or `Remove` is ordered, then kept settled while that push is queued
+  (docs/spec/sync/keys.yaml, Added, Ordered);
+- unsent: `[Keyrings][4][principal][root][key][sender]` → nothing: this device's own sender
+  record the deployment has not answered, sent again at each open;
+- pins: `[Keyrings][5][principal][user]` → the account root this device first took for
+  another user, never moved (docs/spec/sync/keys.yaml, Appended, Trusted).
+- deleted: `[Keyrings][6][principal][table][row][user]` → the membership row delivered deleted
+  and the audience log's length when it was, none while no log was held: nothing is sealed to
+  that audience until its log removes the user past that length (docs/spec/sync/keys.yaml,
+  Added);
+- members: `[Keyrings][7][principal][members][member]` → the audience row and user the membership
+  row `member` of the membership table `members` named as this device last held it, so a delete
+  delivered after a restart still names its user;
+- proposed: `[Keyrings][8][principal][root]` → this device's append to the audience log `root`
+  the deployment has not answered, as it sent it, each of its entries' recipients, the owes it
+  settles, and each page staging its generation ahead of it: sent again, pages first, at the
+  next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml, Succeeded
+  and Paged);
+- joins: `[Keyrings][9][principal][token]` → the invite's text, whether filing it starts the
+  user over, and whether the deployment kept it: a join this device filed, held until its
+  `Invited` is ordered or it ends (docs/spec/sync/keys.yaml, Invited, Unlock);
+- links: `[Keyrings][10][principal][table][row]` → the inviter root an invite text this device
+  unlocked pinned for that audience alone (docs/spec/sync/keys.yaml, Trusted);
+- anchors: `[Keyrings][11][principal][table][row]` → nothing: a keyless audience a removal of a
+  device of this account owes an `Anchor{}` (docs/spec/sync/keys.yaml, Anchored);
+- device: `[Keyrings][12][principal]` → the public key of the device the partition's keys were
+  last held under, so a store a new device opens names its predecessor
+  (docs/spec/sync/keys.yaml, Slot);
+- confirmed: `[Keyrings][13][principal]` → the account root whose recovery code this device
+  showed and the user typed back: none is shown for it again, its slot kept
+  (docs/spec/sync/keys.yaml, Recovery);
+- heals: `[Keyrings][14][principal][table][row]` → the root this account's own add used there
+  and the root a direct pin names, until the pinned root's `Add` is ordered
+  (docs/spec/sync/keys.yaml, Added);
+- predecessors: `[Keyrings][15][principal][device]` → the newest commit sequence the queue
+  held at the open that found the restore's predecessor `device`, one for each device the
+  keys were held under whose `Remove` is not yet ordered, so a second restore before the
+  first's `Remove` lands removes both (docs/spec/sync/keys.yaml, Slot);
+- mints: `[Keyrings][16][principal][token]` → the audience row, the url and the seed of an
+  invite whose link this device shared, kept from before the share until its `Invite` is
+  ordered or its refusal answered, so a restart registers that link and no other
+  (docs/spec/sync/keys.yaml, Invited). Like a join's text, the seed is held unwrapped until then.
+
+No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
+key at each open, so a store copied without its slot opens nothing.
+
+## RemoteKeys
+
+The remote replication state, per identity:
+
+- the queue: `[RemoteEnvelopes][identity][commit sequence]` → the mutation id of the push
+  that commit queued (whose envelope its origin record holds), the wall time it was queued and
+  its record's counter;
+- pages: `[RemoteHeldPages][identity][subscription]` → one record a subscription, its name a
+  packed field ([`Key::packed`]): the ordinal its rows are filed under while it holds any
+  (`super::memberships`), the page applied last (its receipt), the page staged over it (its
+  attempt: the page, the page before it, and the store instance that staged it, none while it
+  waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
+  page, the scope entry it was opened for, its query and arguments, its position among the
+  entry's pages and its own retained result;
+- held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]`, the subscription
+  packed, → the table and id of each row a held page holds (docs/spec/sync/pages.yaml,
+  Fingerprint), so a change writes only the rows whose fingerprint it changes;
+- settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
+  settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
+  every held page has answered at or after `at` without it;
+- settled rows by row: `[RemoteSettledRows][identity][table][hosted id]` → the newest `at` the
+  row waits under in `RemoteSettled`, so the device's own write is found by its row;
+- settled rows by table: `[RemoteSettledTables][identity][table][at][hosted id]` → nothing.

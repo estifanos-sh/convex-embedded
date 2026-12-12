@@ -161,8 +161,7 @@ impl Keys<'_> {
         self.write_with(key, &mut |out| out.extend_from_slice(value));
     }
 
-    /// docs/spec/storage/durability.md, Marker: the sends the store has fenced, each stretch's first
-    /// and each room frame, every partition's, which no clear takes back.
+    /// docs/spec/storage/durability.md, Marker
     pub(crate) fn sends(&mut self) -> Result<u32, StorageError> {
         let Some(bytes) = self.bootstrap_kept(SENT_KEY)? else {
             return Ok(0);
@@ -174,7 +173,7 @@ impl Keys<'_> {
             .map(|sends| u32::try_from(sends).unwrap_or_default())
     }
 
-    /// docs/spec/storage/durability.md, Marker: one more send fenced, in its commit; the count.
+    /// docs/spec/storage/durability.md, Marker
     pub(crate) fn sends_add(&mut self) -> Result<u32, StorageError> {
         let sends = self.sends()?.saturating_add(1);
         self.bootstrap_write(SENT_KEY, &number(i64::from(sends)));
@@ -204,7 +203,7 @@ pub(crate) fn manifest() -> Vec<String> {
         "file_arenas=blob.0,blob.1;record=xxh64lo32-le+payload;chunk={}",
         crate::arena::CHUNK
     ));
-    // docs/spec/storage/outbox.md, Batch: the log is the outbox's batches.
+    // docs/spec/storage/outbox.md, Batch
     manifest.push("log=outbox-batch-synced-through".to_owned());
     manifest.extend(
         [

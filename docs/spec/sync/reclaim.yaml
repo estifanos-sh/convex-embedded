@@ -296,6 +296,11 @@ Owners:
     its items stands in the view: an answered record's items stay there under its name until an
     answer names them. It keeps the dictionary's index of it only where a frame of the field named
     it (sync/peers.yaml, Indexed).
+    A rename of a writer's index also renames the retained landings a live client's base reads
+    beneath the head, each keyed container's replaced docs and the ops taking a sequence container
+    back. Each document naming the writer is renamed as a copy, and the head and its landings take
+    the copies only once every one is renamed, so a refusal leaves them as they stood. Nothing
+    indexes which documents name a writer, so every one is read, and counted.
   from: [Rotate, sync/peers.Indexed, sync/push.Serial, principles.NoLoss]
 
 Resent:

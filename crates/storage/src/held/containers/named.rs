@@ -1,4 +1,4 @@
-//! A writer's naming, renamed where the view holds it (docs/spec/sync/peers.yaml, Indexed).
+//! docs/spec/sync/peers.yaml, Indexed
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -279,13 +279,7 @@ fn unordered() -> StorageError {
 }
 
 impl Containers {
-    /// docs/spec/sync/peers.yaml, Indexed: every key and id the view and its reads hold under
-    /// writer index `from` put as `to` where they stand, which equals a fold of every pending
-    /// record again with its ops renamed (`lean/Embedded/Named.lean`, `tied_fold`): a key's name
-    /// is read last, so the rename keeps the order of every key the view holds (`last_keeps`).
-    /// Each id is moved to the index chunk it now routes to, which its readers read too, for ids
-    /// stand in id order, which reads the name. A chunk the scan finds out of key order, two
-    /// writers' ties colliding, refuses the rename, and the view folds every record again.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn renamed(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
         let rename = Rename {
             from: Who::Index(from),
@@ -365,17 +359,7 @@ impl Containers {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: every key and id the head holds under writer index
-    /// `from` put as `to`, each changed document saved, and the view folded again over it. A bare
-    /// answer folds an own record into the head (docs/spec/fields/log.yaml, Born), so the head
-    /// holds a writer's items under the index the view held them under then; a writer that
-    /// retires or is named takes them there too, or the view's next fold would read them under
-    /// the index it left. The retained landings a live client's base reads beneath the head are
-    /// renamed with it: each keyed container's replaced docs, and the ops taking a sequence
-    /// container back, made from the docs they would walk and renamed as ops. Each document naming
-    /// the writer is renamed as a copy, and the head and its landings take the copies only once
-    /// every one renamed, so a refusal leaves them as they stood. Nothing indexes which documents
-    /// name a writer, so every one is read, and counted.
+    /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/fields/log.yaml, Born
     pub(super) fn rename_head(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
         let rename = Rename {
             from: Who::Index(from),

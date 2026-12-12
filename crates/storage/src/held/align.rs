@@ -1,5 +1,4 @@
-//! docs/spec/fields/log.yaml, Unlanded: the alignment a started answer's re-key of a seed reads,
-//! between the seed's value and the log's.
+//! docs/spec/fields/log.yaml, Unlanded
 
 use std::rc::Rc;
 
@@ -184,20 +183,7 @@ impl Snakes {
 }
 
 impl Chars {
-    /// docs/spec/fields/log.yaml, Unlanded: a started answer born from another value than the
-    /// seed's lands on it. Its chunks `chunks`, in the order `router` ranks them, key that value's
-    /// chars, and none of the seed's keys names one of them: each char the alignment of the two
-    /// texts keeps takes the log's key ([`Snakes`]), so the records keyed on it name the log's
-    /// char, and each it does not leaves the view. A record's delete of one is a delete of
-    /// nothing; an unsent insert after one follows the nearest cell before it that stands, as its
-    /// record saw it. A record minted on the seed and unsent goes back to its anchors (C6), one
-    /// on the wire keeps its row for the push to judge, the chars of both local again, and a
-    /// gap's key leaves as a char the alignment does not keep: no key of the seed stays, and the
-    /// view takes `router`, so every key it holds is of an incarnation its router ranks. A seed
-    /// key and a log key can be one key naming different chars, so every record's row is written
-    /// again with the head, its anchors and deletes naming the log's keys: a reopen places them on
-    /// the chars the view held (docs/spec/principles.yaml, `NoLoss`). The answer then lands as on a
-    /// seed of its own value (docs/spec/fields/log.yaml, Reseeded).
+    /// docs/spec/fields/log.yaml, Unlanded, Reseeded; docs/spec/principles.yaml, `NoLoss`
     #[expect(clippy::too_many_lines, reason = "docs/spec/fields/log.yaml, Reseeded")]
     pub fn realign(
         &mut self,
@@ -380,13 +366,7 @@ impl Chars {
         self.apply(&[(own, None, ops.as_slice())], Vec::new(), router, self.own)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the record `counter` leaving as folded, where its
-    /// chars are still the local ones [`Chars::unkey`] left: a record sent keyed on a seed of
-    /// another value than the one the log was born from, which the push ran at head with its ops
-    /// dropped, so none of its chars or deletes ever lands and it leaves as a refused one does,
-    /// never standing in for a write the log did not take (docs/spec/principles.yaml,
-    /// Deterministic). Each of the records `counters` so leaving leaves as one refusal of them
-    /// all ([`Chars::refuse`]).
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/principles.yaml, Deterministic
     pub fn unlanded(&mut self, counters: &[i64]) -> Result<(), StorageError> {
         self.refuse_where(counters, &|chars, record| {
             record.stage.phase() == Phase::Sent

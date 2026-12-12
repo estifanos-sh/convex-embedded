@@ -14,32 +14,27 @@ pub enum StorageError {
 
     Closed,
 
-    /// An engine or binding assumption broke (docs/spec/errors/codes.yaml, Invariant); a store
-    /// job that panicked also ended the instance.
+    /// docs/spec/errors/codes.yaml, Invariant
     Invariant(String),
 
     InvalidIdent(String),
 
     ReservedColumn(String),
 
-    /// The store holds bytes this engine cannot read: a corrupt manifest, a missing contract or
-    /// generation, a record no codec decodes. An open empties such a store and opens it afresh,
-    /// its outbox kept (docs/spec/storage/layout.md, Emptied).
+    /// docs/spec/storage/layout.md, Emptied
     IncompatibleStore(String),
 
     /// docs/spec/storage/layout.md, Emptied
     Layout(String),
 
-    /// The outbox holds what this build cannot read: the open is refused and every byte is left,
-    /// the store's own too (docs/spec/storage/outbox.md, Incompatible).
+    /// docs/spec/storage/outbox.md, Incompatible
     Outbox(String),
 
     Unsatisfiable(String),
 
     Rejected(String),
 
-    /// What a held page disclosed or a write names that this device does not hold yet: a field held
-    /// only as a manifest, a row, a file's bytes (docs/spec/errors/codes.yaml, Unheld).
+    /// docs/spec/errors/codes.yaml, Unheld
     Unheld(String),
 
     /// docs/spec/errors/codes.yaml, Argument
@@ -50,9 +45,7 @@ pub enum StorageError {
     /// docs/spec/errors/codes.yaml, Inadmissible
     Inadmissible(crate::types::Refusal, String),
 
-    /// A bound Convex imposes, crossed, in Convex's words, which Convex raises as a plain `Error`:
-    /// `limitExceeded` as any refusal of a bound (docs/spec/errors/codes.yaml, Inadmissible;
-    /// docs/spec/errors/names.yaml, Convex).
+    /// docs/spec/errors/codes.yaml, Inadmissible; docs/spec/errors/names.yaml, Convex
     Exceeded(String),
 
     /// docs/spec/errors/codes.yaml, Desync
@@ -179,8 +172,7 @@ impl StorageError {
         }
     }
 
-    /// For the bench alone: the failure of a commit the store withdrew
-    /// (docs/spec/storage/outbox.md, Withdrawn).
+    /// docs/spec/storage/outbox.md, Withdrawn
     #[cfg(feature = "counters")]
     #[cold]
     #[optimize(size)]
@@ -214,7 +206,7 @@ impl StorageError {
         )
     }
 
-    /// docs/spec/fields/kinds.yaml, Commands: a record holds more commands than a record may.
+    /// docs/spec/fields/kinds.yaml, Commands
     #[cold]
     #[optimize(size)]
     #[inline(never)]

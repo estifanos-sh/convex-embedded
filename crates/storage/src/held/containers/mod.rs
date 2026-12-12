@@ -93,9 +93,7 @@ pub struct Docs {
     pub slots: FxHashMap<Inc, Slots>,
     pub index: Index,
     pub directory: Directory,
-    /// A rich text's value directory and its value chunks: a layer's, the value chunks its folds
-    /// entered values in, each id past every id the head gave until a jump moves the head's
-    /// (docs/spec/fields/log.yaml, Valued).
+    /// docs/spec/fields/log.yaml, Valued
     pub valued: Valued,
     pub values: FxHashMap<Inc, Values>,
 }
@@ -349,11 +347,7 @@ pub struct Container {
     pub head: Docs,
 }
 
-/// A pending record: the call that authored it, the mutation whose commit made it, the landing
-/// its commit took, its ops on each container it changed, and where it stands on the wire: keyed
-/// when written, it is minted by naming the writer whose call carries it and the pair it keyed
-/// against, which it goes with again, byte for byte, after a reopen (docs/spec/sync/push.yaml,
-/// Lost).
+/// docs/spec/sync/push.yaml, Lost
 #[derive(Clone, Debug)]
 pub struct Draft {
     pub counter: i64,
@@ -365,15 +359,11 @@ pub struct Draft {
     pub writer: Option<Writer>,
     pub pair: Pair,
     pub author: Option<u32>,
-    /// The slot the field holds a placed record's writer under, which its dot names it by
-    /// (docs/spec/sync/peers.yaml, Indexed); 0 for this device's own.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub slot: u32,
-    /// A room record's room principal and its frame's room rank (docs/spec/sync/peers.yaml,
-    /// Ranked), an own one's from its room frame's commit; none for an own one writing no room
-    /// row.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub room: Option<Roomed>,
-    /// Whether its call emptied the field, by a write of the kind's empty value or a removal
-    /// (docs/spec/fields/log.yaml, Removed).
+    /// docs/spec/fields/log.yaml, Removed
     pub emptied: Emptied,
 }
 
@@ -382,12 +372,7 @@ pub(super) type Rank = (u64, u32, u64, i64);
 
 pub type Roomed = ([u8; PRINCIPAL], sequence::room::Rank);
 
-/// docs/spec/sync/peers.yaml, Ranked: a room record's place in the fold, its room rank's
-/// `(era, depth, author, turn)` spelled big-endian across the four words of a [`Rank`], which
-/// compare as that spelling does: successions and removals the first word, the depth's high 32 bits
-/// the second, its low 30 bits, the account and the device's high 2 bits the third, the device's
-/// low 30 bits and the turn the last, which stays below 2^62. An honest depth is below 2^62
-/// (`sequence::room::BOUND`), and a frame past it convicts its author, never places.
+/// docs/spec/sync/peers.yaml, Ranked
 fn room_rank(rank: &sequence::room::Rank) -> Rank {
     let depth = rank.depth & ((1 << 62) - 1);
     let device = u64::from(rank.author.device);
@@ -561,9 +546,7 @@ pub struct Folds {
     pub reranked: u64,
     pub unwritten: u64,
     pub named: u64,
-    /// The documents, the segments and entries in them, and the pending records' reads a
-    /// naming walked to rename the view where it stands (Indexed), and the head's documents a
-    /// retiring or named writer's rename read (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub renamed: u64,
     pub recut: u64,
     pub across: u64,
@@ -574,9 +557,7 @@ pub struct Folds {
     pub asked: u64,
     pub reads: u64,
     pub sharing: u64,
-    /// A seeded re-key (docs/spec/fields/log.yaml, Unlanded): the containers it mapped to the
-    /// log's, the chars of its texts it kept by key, the chars its alignment compared (N + M), the chars
-    /// that alignment deleted and inserted (D), and the steps it took.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub aligned: u64,
     pub keyed: u64,
     pub span: u64,
@@ -585,11 +566,7 @@ pub struct Folds {
     items: Itemwise,
 }
 
-/// B(version, client) as [`Containers::base`] answers it: each container of its window, folded
-/// again over the head, in `over`; every other is the view's. `folded` counts the records the
-/// call folded. `before` holds, for each container a landing's replaced docs took back, the maps
-/// its folds read: those of the head while the router it was taken back to stood
-/// (docs/spec/fields/log.yaml, Repointed).
+/// docs/spec/fields/log.yaml, Repointed
 pub(super) struct Base {
     over: Layer,
     before: Layer,
@@ -658,14 +635,12 @@ struct Effects<'a> {
 #[derive(Debug, Default)]
 struct Itemwise {
     resets: FxHashMap<(usize, ItemId), Option<Placed>>,
-    /// The pending records of a list or a tree that read every part a re-cut chunk's parts their
-    /// ops might reach, not the ones their folds read (docs/spec/fields/log.yaml, Itemized), and
-    /// those a fold of is due before the next read.
+    /// docs/spec/fields/log.yaml, Itemized
     loose: FxHashSet<Dot>,
     tighten: BTreeSet<Dot>,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: whose state the head is.
+/// docs/spec/fields/log.yaml, Unlanded
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seed {
     Landed,
@@ -674,9 +649,7 @@ pub(crate) enum Seed {
     Stood,
 }
 
-/// Whether the view folds every pending record again: none folded since the field opened or its
-/// head was laid again, an unindexed writer's session changed, or a fold failed part way
-/// (docs/spec/sync/peers.yaml, Indexed).
+/// docs/spec/sync/peers.yaml, Indexed
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Refold {
     #[default]
@@ -731,19 +704,16 @@ pub struct Containers {
     unfolded: u64,
     pub own: Option<u32>,
     pub tie: Tie,
-    /// The writer `own` and `tie` are, and each writer it succeeded whose records the field still
-    /// holds (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub owners: Owners,
     pub counter: i64,
     pub offs: i64,
     pub records: BTreeMap<i64, Draft>,
     pub foreign: FxHashMap<Dot, Draft>,
     placed_at: std::collections::BTreeSet<(u64, Dot)>,
-    /// The room writers the field holds items of, each under its slot
-    /// (docs/spec/sync/peers.yaml, Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub members: session::Members,
-    /// The index of the field's dictionary each room writer holds, by its slot, once a status
-    /// answer named it (docs/spec/sync/peers.yaml, Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     indexes: BTreeMap<u32, u32>,
     /// docs/spec/fields/held.yaml, Moved
     shifted: std::cell::Cell<bool>,
@@ -751,22 +721,19 @@ pub struct Containers {
     /// docs/spec/fields/held.yaml, Stepped
     unsent: i64,
     pub sequence: u64,
-    /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
-    /// filed unrendered, kept in its store (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/log.yaml, Unrendered; docs/spec/fields/base.yaml, Restart
     shown_at: Option<u64>,
-    /// docs/spec/fields/base.yaml, Restart: the store's landing token of its last landing past
-    /// its own calls, kept in its store, and the one its store held when it was read in.
+    /// docs/spec/fields/base.yaml, Restart
     token: u64,
     opened: u64,
     retained: BTreeMap<u64, Landed>,
     kept: Option<Box<Kept>>,
     pub acks: BTreeMap<u32, u64>,
     pub folds: Box<Folds>,
-    /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
+    /// docs/spec/fields/log.yaml, Raw
     pub raw: Option<Box<Value>>,
     pub(crate) seed: Seed,
-    /// docs/spec/fields/log.yaml, Unlanded: the value the head was seeded from, while no started
-    /// answer laid it.
+    /// docs/spec/fields/log.yaml, Unlanded
     pub origin: Option<Origin>,
     /// docs/spec/fields/log.yaml, Reseeded
     pub control: Option<Version>,
@@ -775,9 +742,7 @@ pub struct Containers {
     unsaved_directories: BTreeSet<usize>,
     unsaved_records: Vec<Dot>,
     unsaved_maps: Vec<(usize, Map)>,
-    /// The retained landings put or changed since the last flush, and those its store holds:
-    /// a landing past the first own record pending is written beside the held rows
-    /// (docs/spec/mutations/revisions.yaml, Shown).
+    /// docs/spec/mutations/revisions.yaml, Shown
     unsaved_landings: BTreeSet<u64>,
     stored_landings: BTreeSet<u64>,
     unsaved_raw: bool,
@@ -787,7 +752,7 @@ pub struct Containers {
     paged: Paged,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: the value a seed was taken from.
+/// docs/spec/fields/log.yaml, Unlanded
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Origin {
     pub digest: u128,
@@ -1012,8 +977,7 @@ impl Containers {
         })
     }
 
-    /// Whether `doc` of container `at` is a list's or a tree's chunk, which the view follows by
-    /// its items (docs/spec/fields/log.yaml, Itemized).
+    /// docs/spec/fields/log.yaml, Itemized
     pub(super) fn itemwise(&self, at: usize, doc: &Read) -> bool {
         matches!(doc, Read::Chunk(_))
             && matches!(
@@ -1387,12 +1351,7 @@ type Routed = (
     FxHashMap<Inc, Vec<Page<Placed>>>,
 );
 
-/// Where the view's entries of `taken`, its index chunks a jump cut again, stand in the head's
-/// index: each page whose entries one head chunk holds and no `changed` item of container `at`
-/// falls among, whole, to be grafted by pointer, and the entries of every other page one by one,
-/// apart from the changed, which hold the head's.
-/// `name` in `view` holding `value` as a jump to the head leaves it, the floor the head holds at
-/// it kept with it (docs/spec/fields/conflicts.yaml, Framed).
+/// docs/spec/fields/conflicts.yaml, Framed
 fn rejoin(view: &mut Slots, head: Option<&Slot>, name: Arc<[u8]>, value: Option<Value>) {
     let (floor, strip) = head.map_or((None, false), |slot| (slot.floor, slot.strip));
     let named = Arc::clone(&name);
@@ -1622,8 +1581,7 @@ impl Draft {
         (u64::MAX, ALONE, 0, self.counter)
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed: the rank a room record's ops fold at, own or
-    /// placed (docs/spec/sync/peers.yaml, Ranked); none for an own record writing no room row.
+    /// docs/spec/fields/conflicts.yaml, Framed; docs/spec/sync/peers.yaml, Ranked
     pub(super) fn framing(&self) -> Option<Framed> {
         self.room
             .map(|(principal, rank)| Framed::room(principal, rank))

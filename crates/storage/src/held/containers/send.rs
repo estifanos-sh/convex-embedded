@@ -19,9 +19,7 @@ use value::Value;
 use super::{Containers, UNINDEXED};
 
 impl Containers {
-    /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer of tie `tie` holds `index` in
-    /// the field's dictionary, so every record naming it by its slot's index names it by `index`
-    /// instead, as the deployment's chunks do, and the view is renamed where it stands.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub fn index(&mut self, place: u32, tie: Tie, index: u32) -> Result<(), StorageError> {
         let slot = self.slot_of((place, tie))?;
         self.slotted(slot, index);
@@ -70,8 +68,7 @@ impl Containers {
         }
     }
 
-    /// Whether member `place`'s writer of tie `tie` holds an index in the field's dictionary here
-    /// (docs/spec/sync/peers.yaml, Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub fn indexed(&self, place: u32, tie: Tie) -> bool {
         self.members
@@ -113,8 +110,7 @@ impl Containers {
         first
     }
 
-    /// The records `minted` name the writer whose call carries them and the pair they keyed
-    /// against (docs/spec/mutations/revisions.yaml, Patch).
+    /// docs/spec/mutations/revisions.yaml, Patch
     pub fn stamp(&mut self, minted: &[i64], writer: Writer, pair: Pair) {
         for counter in minted {
             if let Some(record) = self.records.get_mut(counter) {
@@ -187,13 +183,7 @@ impl Containers {
         }
     }
 
-    /// The writer this device writes under from now on (docs/spec/sync/reclaim.yaml, Owners): one
-    /// other than the current one succeeds it, the current one retiring with every record the
-    /// field holds of it, which keep their keys, ids and tie, or, holding none, while the head
-    /// holds its items under an index no answer named; its items in the view go under a
-    /// held index of their own until the dictionary names it, where they stand, and the head's
-    /// documents naming its unnamed index are renamed to that held index (`rename_head`). No
-    /// record moves.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn write_as(&mut self, writer: Writer) -> Result<(), StorageError> {
         match self.owners.writer {
             Some(current) if current == writer => {}
@@ -226,20 +216,12 @@ impl Containers {
         Ok(())
     }
 
-    /// The records pending now were folded over another log than the one landing: one born from
-    /// another value than their seed's (docs/spec/fields/log.yaml, Unlanded), whose documents
-    /// share the seed's incarnation numbers but none of their content, or a retired writer's,
-    /// which can hold its records a power cut took back from this device and no pending record
-    /// holds (docs/spec/sync/reclaim.yaml, Owners). Each of them leaving folds the view again
-    /// whole, never as the names it touched.
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/reclaim.yaml, Owners
     pub const fn whole(&mut self) {
         self.unfolded = self.sequence;
     }
 
-    /// docs/spec/sync/peers.yaml, Indexed: a writer of this device's holds `index` in the field's
-    /// dictionary, as a chunk answer asked as it or a status of it names: a retired one's items
-    /// held under its held index take `index`, in every record naming them, those its retained
-    /// landings folded among them, and in the head, the view folded again over it.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
         if self.owners.writer == Some(writer) {
             if self.own.is_none() {
@@ -297,10 +279,7 @@ impl Containers {
         self.unsaved_owners |= self.owners.spend(&|_, retired| retired.writer != writer);
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: each item id an unsent own record minted under the
-    /// retired writer's index `own` put under its own writer's name (`Who::OWN`) wherever an
-    /// unsent record names it; an item a logged record minted keeps the index the deployment
-    /// holds it under.
+    /// docs/spec/sync/reclaim.yaml, Rotate
     pub(super) fn unname(&mut self, own: u32, past: i64) {
         let index = Who::Index(own);
         let mut minted = FxHashSet::default();

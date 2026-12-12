@@ -1,9 +1,4 @@
-//! What takes a container's head back over one landing, as ops in the keys the landing stood in:
-//! a base at a version before it folds them over the head it holds now, so the base stands in the
-//! current incarnations, every key a later re-key moved going through the maps the fold reads
-//! (docs/spec/fields/base.yaml, Device). A sequence's chars the landing held are dropped and the
-//! chars it replaced put back at their keys, with their marks; an item or node is put back where
-//! it stood, with its value, and one the landing added is dropped.
+//! docs/spec/fields/base.yaml, Device
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Kind;

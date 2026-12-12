@@ -542,8 +542,7 @@ impl View {
         self.next
     }
 
-    /// docs/spec/fields/kinds.yaml, Commands: whether `chars` more local cells take handles
-    /// below [`HANDLES`].
+    /// docs/spec/fields/kinds.yaml, Commands
     pub fn room(&self, chars: usize) -> Result<(), StorageError> {
         let end = u32::try_from(chars)
             .ok()

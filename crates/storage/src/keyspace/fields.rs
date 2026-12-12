@@ -1,17 +1,4 @@
-//! The device's field logs (`crate::fields`), each under `[identity][table][row][field]`:
-//!
-//! - meta: `[FieldMeta]…` → a followed field's meta;
-//! - rows: `[FieldRows]…[ordinal]` → the landing it was filed at and one row, in arrival order;
-//! - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
-//! - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
-//! - kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
-//! - owed: `[FieldOwed]…[writer]` → a row the deployment may not show yet (docs/spec/fields/log.yaml, Owed);
-//! - window: `[FieldWindow]…[page][index]` → whether the deployment refused it and one row of a page
-//!   the field took while its row waits, kept unfiled until the row renders (docs/spec/fields/log.yaml, Unrendered);
-//! - asks: `[FieldAsks]…[writer][counter]` → nothing: another writer's row held pending whose
-//!   record a verdict took back, asked of the deployment's log until it is answered (docs/spec/fields/log.yaml, Spent);
-//!
-//! and per identity, the replica, `[FieldReplica]`.
+//! docs/spec/storage/layout.md, `FieldKeys`
 
 use sequence::Writer;
 use sequence::fold::{Base, Row};
@@ -140,7 +127,7 @@ impl Keys<'_> {
         self.field_row_file(place, ordinal, landed, logged)
     }
 
-    /// docs/spec/fields/base.yaml, Landed: a row filed with the landing it was filed at.
+    /// docs/spec/fields/base.yaml, Landed
     pub(crate) fn field_row_file(
         &mut self,
         place: Place<'_>,
@@ -464,7 +451,7 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// docs/spec/fields/merge.yaml, Named: `writer`'s last logged row as the field's cursor stands.
+    /// docs/spec/fields/merge.yaml, Named
     pub(crate) fn field_base_read(
         &self,
         place: Place<'_>,
@@ -779,8 +766,7 @@ impl Keys<'_> {
         )
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the `index`th row of the `page`th page the field's
-    /// window keeps.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) fn field_window_write(
         &mut self,
         place: Place<'_>,
@@ -797,8 +783,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the rows of the `page`th page the field's window
-    /// keeps, in the order they came: one page decoded at a time, as a feed answer files it.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) fn field_window_page(
         &self,
         place: Place<'_>,
@@ -824,7 +809,7 @@ impl Keys<'_> {
         Ok(rows)
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the field's window, gone with the render.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) fn field_window_drop(&mut self, place: Place<'_>) -> Result<(), StorageError> {
         let prefix = self.place(Table::FieldWindow, place)?;
         let end = prefix.end();
@@ -907,7 +892,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Paired: each field of `table`'s row `row` and the grant kept.
+    /// docs/spec/sync/pages.yaml, Paired
     pub(crate) fn field_kept_list(
         &self,
         identity: &str,

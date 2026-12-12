@@ -29,6 +29,13 @@ Framed:
     the room left a key under. A room row's cell keeps beside it the room reference of the record
     whose write it holds, which the fold carries and never compares, and an answer brings it with
     the cell (sync/peers.yaml, Ranked): the fold is unchanged.
+    A jump that landed a framed reset of a name ranked above a pending record leaves the head's
+    floor there, which the record's op no longer passes, so its fold over the head leaves it, unless
+    the floor is its own, the jump having landed it. A placed record folds over the view as it
+    arrives, its framed ops meeting the floors the view holds as the deployment's fold meets them,
+    so the order frames arrive in changes no framed write's outcome; one that crosses a pending
+    record ranked above it, or touches a name an own record no session stamped yet touches unframed,
+    folds again with it from the head in rank order, as a reopen folds them.
   from: [Keyed, sync/reclaim.Rotate, principles.NoLoss, principles.Convex]
 
 Exact:
@@ -108,6 +115,12 @@ Retracted:
   rule: >-
     At the head, a retracted item leaves every placement for good, a node with its subtree and any
     later move; a move under a retracted node moves nothing.
+    A move whose live fold met a node dropped above it wrote nothing there, and in rank order it
+    moves the node, which a move under that node ranked above it reads. A pending record ranked
+    above a placed one that reads an item's entry the placed fold wrote, or writes one it reads, the
+    other only reading it, decides apart in the two orders, which no floor settles, so both fold
+    again from the head in rank order; two writes of one entry stand in rank order under its floor
+    (fields/merge.yaml, Last) and fold in place.
   from: []
 
 Cycle:

@@ -1,9 +1,4 @@
-//! A declared whole-value write against the keyed view at the version its client was handed,
-//! plus every row of this device's writer, landed or not (docs/spec/fields/base.yaml, Device):
-//! `B(V, client)`. The edit is the engine's diff
-//! of the argument against render(B) (docs/spec/fields/kinds.yaml, Diff): deletes of B's cells
-//! and an insert placed first in B's gap, ahead of keyed chars that landed after V. Nothing of B
-//! leaves the device; the edit is keyed at send.
+//! docs/spec/fields/base.yaml, Device; docs/spec/fields/kinds.yaml, Diff
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Change;
@@ -145,9 +140,7 @@ impl Chars {
         }
     }
 
-    /// Whether `cell` is a row of this device's writer, which every base holds landed or not
-    /// (docs/spec/fields/base.yaml, Device): a local cell, or a key the writer's run names. Only
-    /// the writer takes a local cell out, so a base never shows one again.
+    /// docs/spec/fields/base.yaml, Device
     fn owns(&self, piece: &Piece) -> bool {
         self.view
             .key(piece)
@@ -411,7 +404,7 @@ impl Chars {
     }
 }
 
-/// A text's written value: a string (docs/spec/fields/kinds.yaml, Diff).
+/// docs/spec/fields/kinds.yaml, Diff
 fn text(value: &Value) -> Result<&str, StorageError> {
     match value {
         Value::String(text) => Ok(text),

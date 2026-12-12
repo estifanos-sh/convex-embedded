@@ -1,24 +1,4 @@
-//! The remote replication state, per identity:
-//!
-//! - the queue: `[RemoteEnvelopes][identity][commit sequence]` → the mutation id of the push
-//!   that commit queued (whose envelope its origin record holds), the wall time it was queued and
-//!   its record's counter;
-//! - pages: `[RemoteHeldPages][identity][subscription]` → one record a subscription, its name a
-//!   packed field ([`Key::packed`]): the ordinal its rows are filed under while it holds any
-//!   (`super::memberships`), the page applied last (its receipt), the page staged over it (its
-//!   attempt: the page, the page before it, and the store instance that staged it, none while it
-//!   waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
-//!   page, the scope entry it was opened for, its query and arguments, its position among the
-//!   entry's pages and its own retained result;
-//! - held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]`, the subscription
-//!   packed, → the table and id of each row a held page holds (docs/spec/sync/pages.yaml,
-//!   Fingerprint), so a change writes only the rows whose fingerprint it changes;
-//! - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
-//!   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
-//!   every held page has answered at or after `at` without it;
-//! - settled rows by row: `[RemoteSettledRows][identity][table][hosted id]` → the newest `at` the
-//!   row waits under in `RemoteSettled`, so the device's own write is found by its row;
-//! - settled rows by table: `[RemoteSettledTables][identity][table][at][hosted id]` → nothing.
+//! docs/spec/storage/layout.md, `RemoteKeys`
 
 use super::Keys;
 use super::counts::Count;
@@ -679,8 +659,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Up to `limit` attempts after `after`, by subscription: each page record is read, as a
-    /// reopened store reads every one anyway (docs/spec/sync/pages.yaml, `CatchUp`).
+    /// docs/spec/sync/pages.yaml, `CatchUp`
     pub(crate) fn page_attempts(
         &mut self,
         identity: &str,
@@ -705,8 +684,7 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// docs/spec/sync/pages.yaml, Untaken: the held page's record, its receipt `page_id` and its
-    /// prints (Unchanged), in one write that takes its attempt with it (Attempt).
+    /// docs/spec/sync/pages.yaml, Untaken
     pub(crate) fn held_page_land(
         &mut self,
         identity: &str,

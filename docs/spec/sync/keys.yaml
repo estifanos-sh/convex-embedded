@@ -1256,6 +1256,8 @@ Added:
     account opens the generations its account's audiences are wrapped to until each is re-keyed to
     the account's next generation, which every member's device does before its next seal to it
     (Generation), so it opens no value sealed after a device that sealed it held the removal.
+    A row a settlement or a release stopped holding is never one a deployment's record delivered
+    deleted.
   from:
     [
       Keyring,

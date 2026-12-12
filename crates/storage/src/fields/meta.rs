@@ -33,49 +33,38 @@ pub(crate) struct Meta {
     pub(crate) cursor: Option<Cursor>,
     pub(crate) known: Frontier,
     pub(crate) ground: Ground,
-    /// docs/spec/fields/log.yaml, Unrendered: while rows wait unrendered, the frontier the
-    /// document last rendered.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) rendered: Option<Frontier>,
-    /// docs/spec/fields/log.yaml, Unrendered: while the field's row waits, the bound its fields
-    /// render at and how far this field's tail has read toward it.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) round: Option<Round>,
-    /// docs/spec/fields/log.yaml, Unrendered: while the row waits, the pages this field took
-    /// from the first that holds a row the device holds pending, kept unfiled until it renders.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) window: Option<Window>,
-    /// docs/spec/fields/merge.yaml, Holds: the transition the row last rendered through, which a
-    /// held field's chunk answer at a later one waits for the row to reach.
+    /// docs/spec/fields/merge.yaml, Holds
     pub(crate) read: Option<i64>,
-    /// docs/spec/fields/base.yaml, Landed: the landing the store stood at when the document last
-    /// showed what the fold renders.
+    /// docs/spec/fields/base.yaml, Landed
     pub(crate) shown: u64,
     /// docs/spec/sync/reclaim.yaml, Reclaimed
     pub(crate) stood: Vec<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Filed
     pub(crate) passed: Option<(Writer, u64)>,
-    /// docs/spec/sync/reclaim.yaml, Spent: each spend's writer, counter and ordinal.
+    /// docs/spec/sync/reclaim.yaml, Spent
     pub(crate) spent: Vec<(Writer, u64, u64)>,
-    /// docs/spec/fields/log.yaml, Spent: each row the log never holds, with the writer's row
-    /// before it, which a fall passes it to ([`Meta::fall`]), kept until the feed passes a later
-    /// row of its writer.
+    /// docs/spec/fields/log.yaml, Spent
     pub(crate) unlogged: Vec<(Writer, u64, u64)>,
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub(crate) retired: Option<Retired>,
-    /// docs/spec/fields/log.yaml, Born: the digest of the value a row this device inserted held,
-    /// whose seed the field's log stands on here, carried by each record of the field until an
-    /// answer folds one or the feed brings the deployment's first row.
+    /// docs/spec/fields/log.yaml, Born
     pub(crate) seed: Option<String>,
 }
 
-/// docs/spec/fields/log.yaml, Unrendered: a waiting row's bound, the one every one of its
-/// fields is read through, `None` where its tails name none (a feed handed outside a read).
+/// docs/spec/fields/log.yaml, Unrendered
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Round {
     pub(crate) bound: Option<i64>,
     pub(crate) reach: Reach,
 }
 
-/// docs/spec/fields/log.yaml, Unrendered: the pages a field's window keeps, `pages` of them, and
-/// each writer's last row among them, which the next page's rows are read past.
+/// docs/spec/fields/log.yaml, Unrendered
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Window {
     pub(crate) pages: u64,
@@ -115,7 +104,7 @@ pub(crate) enum Ground {
     Landed,
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: writes of a field whose log the device does not hold.
+/// docs/spec/fields/log.yaml, Unlanded
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Unlanded {
     pub(crate) base: String,
@@ -180,7 +169,7 @@ impl Meta {
         }
     }
 
-    /// docs/spec/fields/base.yaml, Landed: answers the writes made before it landed.
+    /// docs/spec/fields/base.yaml, Landed
     pub(crate) fn land(&mut self) -> Option<Unlanded> {
         match std::mem::replace(&mut self.ground, Ground::Landed) {
             Ground::Unlanded(unlanded) => Some(unlanded),
@@ -188,12 +177,7 @@ impl Meta {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unrendered: the last row of `writer` the field holds left the
-    /// fold, so what the field knows and its document last rendered of the writer fall to
-    /// `below`, the writer's row before it, past each row before that the log never holds to the
-    /// row before that one (`lean/Embedded/Snapshot.lean`, `fall_unrefused`), so neither names a
-    /// row the log never holds (Stated); a row of the writer filed again past that waits for the
-    /// row's round (`meet_readmits_nothing`).
+    /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) fn fall(&mut self, writer: Writer, below: u64) {
         let below = self.below(&writer, below);
         if self.known.get(&writer) > below {
@@ -219,9 +203,7 @@ impl Meta {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Spent: `writer`'s row `below`, or past it and each row before it
-    /// the log never holds to the row before them all: the highest row of the writer at or below
-    /// `below` the log holds (`fall_unrefused`). Each step falls strictly, so the walk ends.
+    /// docs/spec/fields/log.yaml, Spent
     pub(crate) fn below(&self, writer: &Writer, mut below: u64) -> u64 {
         while let Some((_, _, before)) = self
             .unlogged
@@ -233,11 +215,7 @@ impl Meta {
         below
     }
 
-    /// docs/spec/fields/log.yaml, Spent: `writer`'s row `counter`, whose row before it is `below`,
-    /// left the fold and the log never holds it: where it is the writer's last row the field
-    /// knows, the field falls below it ([`Meta::fall`]); either way it is kept, for a later row's
-    /// fall to pass and for a placed row standing on it to wait on its own row's answer. A row
-    /// before it is below it, whatever a malformed frontier names.
+    /// docs/spec/fields/log.yaml, Spent
     pub(crate) fn unlog(&mut self, writer: Writer, counter: u64, below: u64) {
         let below = below.min(counter.saturating_sub(1));
         if self.known.get(&writer) == counter {
@@ -246,8 +224,7 @@ impl Meta {
         self.unlogged.push((writer, counter, below));
     }
 
-    /// docs/spec/fields/log.yaml, Spent: whether `writer`'s row `counter` is one the log never
-    /// holds, kept since it left.
+    /// docs/spec/fields/log.yaml, Spent
     pub(crate) fn unlogs(&self, writer: &Writer, counter: u64) -> bool {
         self.unlogged
             .iter()
@@ -268,7 +245,7 @@ impl Meta {
             .map_or_default(|(_, counter)| counter)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Filed, Spent: the feed passed `writer`'s row at `counter`.
+    /// docs/spec/sync/reclaim.yaml, Filed, Spent
     pub(crate) fn pass(&mut self, own: Option<Writer>, writer: Writer, counter: u64) {
         let tracked = self.passed.is_some_and(|(passed, _)| passed == writer);
         if own == Some(writer) || tracked {
@@ -476,7 +453,7 @@ impl Meta {
     }
 }
 
-/// docs/spec/fields/log.yaml, Feed: the capability and bound a page's row carried for a field.
+/// docs/spec/fields/log.yaml, Feed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Grant {
     pub(crate) cap: String,
@@ -500,7 +477,7 @@ impl Grant {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Paired: a grant a page handed over a pending row, and the base it came with.
+/// docs/spec/sync/pages.yaml, Paired
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub(crate) base: String,
@@ -533,8 +510,7 @@ const SETTLED: u8 = 0;
 const HELD: u8 = 1;
 const SPENT: u8 = 2;
 
-/// One row of a field's log as the device files it: settled, held until the log answers it, or
-/// spent (docs/spec/fields/log.yaml, Refused).
+/// docs/spec/fields/log.yaml, Refused
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Logged {
     Settled(Row, Frontier),
@@ -542,7 +518,7 @@ pub(crate) enum Logged {
     Spent(Writer, u64),
 }
 
-/// What the revision of a row answered merged would name (docs/spec/fields/log.yaml, Flipped).
+/// docs/spec/fields/log.yaml, Flipped
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Deferred {
     pub(crate) mutation_id: String,
@@ -637,14 +613,8 @@ impl Logged {
     }
 }
 
-/// The replica's writer and what its next record takes: its counter and its first clock, and the
-/// counter a reclaim named, past which it rotates (docs/spec/sync/reclaim.yaml, Rotate); the
-/// retired writer's counter the writer's push 0 is, where its rotation moved records to it
-/// (docs/spec/sync/peers.yaml, Moved); the counters the store's earlier writers took, which every
-/// frame of the writer's counts past (docs/spec/sync/peers.yaml, Stamp); the last landing a row
-/// was filed at (docs/spec/fields/base.yaml, Landed); and the draw its frames go under, the fresh
-/// writers the store drew after a cut, with `base` where the draw began, its frames numbered from
-/// there (docs/spec/sync/reclaim.yaml, Fresh).
+/// docs/spec/sync/reclaim.yaml, Rotate, Fresh; docs/spec/sync/peers.yaml, Moved, Stamp;
+/// docs/spec/fields/base.yaml, Landed
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Replica {
     pub(crate) writer: Option<Writer>,
@@ -659,9 +629,7 @@ pub(crate) struct Replica {
 }
 
 impl Replica {
-    /// docs/spec/sync/peers.yaml, Stamp: the numbering a writer that succeeds this one frames
-    /// under: past every frame the store's writers took, under the next draw, where this one
-    /// wrote any; the draw only grows for the store's author.
+    /// docs/spec/sync/peers.yaml, Stamp
     pub(crate) fn redraw(&mut self) {
         if self.writer.is_some() {
             self.base += self.next;
@@ -718,7 +686,7 @@ impl Replica {
     }
 }
 
-/// docs/spec/fields/log.yaml, Owed: a row as `embedded:pull` `owed` names it.
+/// docs/spec/fields/log.yaml, Owed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unshown {
     pub field: String,
@@ -728,8 +696,7 @@ pub struct Unshown {
     pub(crate) writer: Writer,
 }
 
-/// docs/spec/fields/log.yaml, Spent: another writer's row a member holds pending whose record a
-/// verdict named rejected, as `embedded:pull` `spent` names it.
+/// docs/spec/fields/log.yaml, Spent
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub field: String,
@@ -749,7 +716,7 @@ pub struct Follow {
     pub cap: Option<String>,
     pub up_to: Option<i64>,
     pub stand: Stand,
-    /// docs/spec/fields/log.yaml, Unrendered: the field's row waits at a bound.
+    /// docs/spec/fields/log.yaml, Unrendered
     pub waits: bool,
 }
 
@@ -784,11 +751,9 @@ pub struct Followed {
     pub cursor: Option<Cursor>,
     /// docs/spec/fields/log.yaml, Reread
     pub owed: bool,
-    /// docs/spec/sync/pages.yaml, Closed: a device record of the field is unanswered or the
-    /// deployment may not show a row of it (docs/spec/fields/log.yaml, Owed).
+    /// docs/spec/sync/pages.yaml, Closed; docs/spec/fields/log.yaml, Owed
     pub pending: bool,
-    /// docs/spec/fields/log.yaml, Unlanded, Unrendered: the bound its unlanded writes wait
-    /// under, or its row's while the row waits.
+    /// docs/spec/fields/log.yaml, Unlanded, Unrendered
     pub bound: Option<i64>,
 }
 
@@ -798,11 +763,11 @@ pub struct TailRow {
     pub refused: bool,
 }
 
-/// One field's feed answer (docs/spec/fields/log.yaml, Feed).
+/// docs/spec/fields/log.yaml, Feed
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tail {
     pub rows: Vec<TailRow>,
-    /// docs/spec/fields/log.yaml, Feed: how many of `rows` lie at or below `cursor`.
+    /// docs/spec/fields/log.yaml, Feed
     pub prefix: usize,
     pub cursor: Option<Cursor>,
     pub more: bool,
@@ -811,8 +776,7 @@ pub struct Tail {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fed {
     Wait(u64),
-    /// docs/spec/fields/log.yaml, Seeded: the row holds a value and the log no row; nothing lands
-    /// until a push seeds it and a fresher page's capability reaches the row it seeds.
+    /// docs/spec/fields/log.yaml, Seeded
     Unseeded,
     /// docs/spec/fields/feeds.yaml, Tail
     Applied {

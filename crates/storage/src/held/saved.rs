@@ -22,16 +22,14 @@ use crate::error::StorageError;
 pub struct Kept {
     pub counter: i64,
     pub mutation: Mutation,
-    /// Whether its call emptied the field, by a write of the kind's empty value or a removal
-    /// (docs/spec/fields/log.yaml, Removed).
+    /// docs/spec/fields/log.yaml, Removed
     pub emptied: Emptied,
     pub inserts: Vec<(Anchor, String)>,
     pub deletes: Vec<Target>,
     pub minted: Option<Minted>,
     pub gone: Vec<u32>,
     pub sequence: u64,
-    /// docs/spec/mutations/revisions.yaml, Shown: its image, once a record before it left the
-    /// view.
+    /// docs/spec/mutations/revisions.yaml, Shown
     pub image: Option<String>,
 }
 
@@ -45,10 +43,7 @@ pub struct Minted {
     pub retracted: bool,
 }
 
-/// docs/spec/mutations/revisions.yaml, Shown: a landing kept while a record written before it is
-/// pending, by the keys the view's handles stood for, so an open places it again: the runs of
-/// cells it placed, and the runs it took out of the head with their chars, which an open places
-/// back as gaps by their keys.
+/// docs/spec/mutations/revisions.yaml, Shown
 #[derive(Clone, Debug)]
 pub struct Remnant {
     pub sequence: u64,
@@ -246,10 +241,7 @@ impl Chars {
         Ok(())
     }
 
-    /// The landings kept in its store placed again, their gaps already back: each landing's placed
-    /// and taken-out cells by their keys as they stand now, and each past the state its document
-    /// shows retained, its placed cells unseen by a base at that state
-    /// (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart
     fn arrive(&mut self, landings: &[Remnant]) -> Result<(), StorageError> {
         for landing in landings {
             let mut arrived = Arrived::default();

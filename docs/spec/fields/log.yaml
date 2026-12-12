@@ -1237,6 +1237,7 @@ Spent:
     answers only rows whose writer's replica stands in the asking device's partition
     (principles.Authorization); another's are answered nothing, so a device learns nothing of
     another principal's writers.
+    A row before a spent row is below it, whatever a malformed frontier names.
   from:
     [Feed, Owed, sync/peers.Placed, sync/peers.Link, mutations/admission.Verdict, principles.Events]
 
@@ -1478,6 +1479,11 @@ Bounded:
     holds beside its records' (its field key, writer, wake, pair, seed and principal at their
     longest, and each record's framing), so a row the device admits is one the deployment's log
     inserts.
+    The bytes a call's row of a field holds beside its records' are, by Convex's measure at their
+    longest (`packages/embedded/src/component/chunked/log.ts`): the object 2, `_id` 43,
+    `_creationTime` 23, `field` 72 (its 64-hex key), `ts` 12, `seq` 13, `writer` 43 (34 hex),
+    `records` 10 and its count 10, `through` 17, `pair` 105, `seed` 39, `wake` 44 and `principal`
+    79.
   from: [principles.OnePath, principles.Convex, runtime/limits/fields.Fits, Parted]
   checked: [seeds, behind-limit]
 
@@ -2492,6 +2498,16 @@ Unlanded:
     A log-kind field of a row the device inserted is landed at its insert on its seed (Born); its
     records carry that seed's digest until the feed brings the deployment's first row or an answer
     merges one, and a push whose field the seed does not start runs at head as a let-go field's.
+    A seed's key and a log's key can be one key naming different chars, so each record the alignment
+    re-keys has its row written again with the head, its anchors and deletes naming the log's keys,
+    for a reopen to place them on the chars the view held (principles.NoLoss). A record minted on
+    the seed and unsent goes back to its anchors, one on the wire keeps its row for the push to
+    judge, and a gap's key leaves as a char the alignment does not keep, so no key of the seed stays
+    and every key the view holds is of an incarnation its router ranks. A record sent keyed on a
+    seed of another value than the one the log was born from, which the push ran at head with its
+    ops dropped, leaves as folded with its chars still local, as a refused one does, never standing
+    in for a write the log did not take (principles.Deterministic); the records so leaving leave as
+    one refusal of them all.
   from:
     [
       Feed,

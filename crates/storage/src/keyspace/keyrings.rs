@@ -1,59 +1,4 @@
-//! The keyrings a device holds, each as the deployment answered it and the device verified it
-//! (docs/spec/sync/keys.yaml, Held), under the partition key of the principal they were read for:
-//!
-//! - entries: `[Keyrings][0][principal][root][at]` → the entry's bytes, then each recipient a
-//!   `Key` entry's wraps went to: its kind, member and X25519 recipient;
-//! - wraps: `[Keyrings][1][principal][root][key][member]` → the recipient and the wrap's bytes;
-//! - senders: `[Keyrings][2][principal][root][key][sender]` → the sender record's bytes;
-//! - owed: `[Keyrings][3][principal][removed][table][row][user][members][member][push]` → whether
-//!   the membership is `verified`, the audience log's length when it was owed, and whether it is
-//!   settled: a membership this device's own commit inserted into or deleted from the membership
-//!   table `members` as its row `member`, in the queued push of commit sequence `push`, owed until
-//!   its `Add` or `Remove` is ordered, then kept settled while that push is queued
-//!   (docs/spec/sync/keys.yaml, Added, Ordered);
-//! - unsent: `[Keyrings][4][principal][root][key][sender]` → nothing: this device's own sender
-//!   record the deployment has not answered, sent again at each open;
-//! - pins: `[Keyrings][5][principal][user]` → the account root this device first took for
-//!   another user, never moved (docs/spec/sync/keys.yaml, Appended, Trusted).
-//! - deleted: `[Keyrings][6][principal][table][row][user]` → the membership row delivered deleted
-//!   and the audience log's length when it was, none while no log was held: nothing is sealed to
-//!   that audience until its log removes the user past that length (docs/spec/sync/keys.yaml,
-//!   Added);
-//! - members: `[Keyrings][7][principal][members][member]` → the audience row and user the membership
-//!   row `member` of the membership table `members` named as this device last held it, so a delete
-//!   delivered after a restart still names its user;
-//! - proposed: `[Keyrings][8][principal][root]` → this device's append to the audience log `root`
-//!   the deployment has not answered, as it sent it, each of its entries' recipients, the owes it
-//!   settles, and each page staging its generation ahead of it: sent again, pages first, at the
-//!   next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml, Succeeded
-//!   and Paged);
-//! - joins: `[Keyrings][9][principal][token]` → the invite's text, whether filing it starts the
-//!   user over, and whether the deployment kept it: a join this device filed, held until its
-//!   `Invited` is ordered or it ends (docs/spec/sync/keys.yaml, Invited, Unlock);
-//! - links: `[Keyrings][10][principal][table][row]` → the inviter root an invite text this device
-//!   unlocked pinned for that audience alone (docs/spec/sync/keys.yaml, Trusted);
-//! - anchors: `[Keyrings][11][principal][table][row]` → nothing: a keyless audience a removal of a
-//!   device of this account owes an `Anchor{}` (docs/spec/sync/keys.yaml, Anchored);
-//! - device: `[Keyrings][12][principal]` → the public key of the device the partition's keys were
-//!   last held under, so a store a new device opens names its predecessor
-//!   (docs/spec/sync/keys.yaml, Slot);
-//! - confirmed: `[Keyrings][13][principal]` → the account root whose recovery code this device
-//!   showed and the user typed back: none is shown for it again, its slot kept
-//!   (docs/spec/sync/keys.yaml, Recovery);
-//! - heals: `[Keyrings][14][principal][table][row]` → the root this account's own add used there
-//!   and the root a direct pin names, until the pinned root's `Add` is ordered
-//!   (docs/spec/sync/keys.yaml, Added);
-//! - predecessors: `[Keyrings][15][principal][device]` → the newest commit sequence the queue
-//!   held at the open that found the restore's predecessor `device`, one for each device the
-//!   keys were held under whose `Remove` is not yet ordered, so a second restore before the
-//!   first's `Remove` lands removes both (docs/spec/sync/keys.yaml, Slot);
-//! - mints: `[Keyrings][16][principal][token]` → the audience row, the url and the seed of an
-//!   invite whose link this device shared, kept from before the share until its `Invite` is
-//!   ordered or its refusal answered, so a restart registers that link and no other
-//!   (docs/spec/sync/keys.yaml, Invited). Like a join's text, the seed is held unwrapped until then.
-//!
-//! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
-//! key at each open, so a store copied without its slot opens nothing.
+//! docs/spec/storage/layout.md, `KeyringKeys`
 
 use std::ops::{Bound, ControlFlow};
 
@@ -204,10 +149,7 @@ pub struct KeyringMember {
     pub user: String,
 }
 
-/// This device's unanswered append to the audience log `root`: its arguments as it sent them,
-/// value-encoded, its entries with the recipients a `Key` among them names, the owes it settles
-/// once ordered, and the arguments of each page staging its `Key`'s generation ahead of it, in the
-/// order they are sent (docs/spec/sync/keys.yaml, Paged).
+/// docs/spec/sync/keys.yaml, Paged
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringProposed {
     pub root: [u8; 32],
@@ -603,9 +545,7 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// docs/spec/sync/keys.yaml, Condition: the stops and splits `kept` ends gone, a split with
-    /// every signer held against it, then those it begins kept, so one ended and begun again in
-    /// a turn stands. A root holds a stop or a split, never both: the second is refused.
+    /// docs/spec/sync/keys.yaml, Condition
     pub(crate) fn keyrings_conditions(
         &mut self,
         principal: &str,
@@ -676,8 +616,7 @@ impl Keys<'_> {
         failed.map_or(Ok(()), Err)
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered: whether `principal`'s partition holds a sender record of
-    /// this device's that the deployment has not answered: one seek.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn keyrings_unsent_held(&self, principal: &str) -> Result<bool, StorageError> {
         let prefix = self.keyrings(UNSENT, principal);
         let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());

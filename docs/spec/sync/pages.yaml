@@ -229,6 +229,8 @@ Projected:
     row's fields. So the result part changes only with what its rows do not carry (its shape, its
     order, its other values), a row's bytes go down once, and a row's change moves the row alone.
     Everything else travels literally, as Convex sends it.
+    A retained result names each row it splices in by an RFC 6901 pointer into its skeleton, and the
+    hosted row that goes there whole, or projected onto its keys in their order.
   from: [Lean, Fingerprint, Unreturned, principles.Cost]
 
 Unreturned:

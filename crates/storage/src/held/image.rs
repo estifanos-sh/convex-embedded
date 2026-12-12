@@ -1,5 +1,4 @@
-//! A pending record's after-image: the view as it showed once the record was written
-//! (docs/spec/mutations/revisions.yaml, Shown).
+//! docs/spec/mutations/revisions.yaml, Shown
 
 use std::collections::{BTreeMap, BTreeSet};
 

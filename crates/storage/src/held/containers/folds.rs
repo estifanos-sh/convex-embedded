@@ -22,10 +22,7 @@ use super::{
     standing_key,
 };
 
-/// Where a fold's cut lands: a view, which never re-keys and whose rich texts' value chunks take
-/// no counts back, or the head, whose value chunks take the counts of the chunks naming each id as
-/// the deployment's fold's do, its splits numbered from the field's counter when one is given
-/// (docs/spec/fields/log.yaml, Valued).
+/// docs/spec/fields/log.yaml, Valued
 pub(super) enum Cut<'a> {
     View,
     Head(Option<&'a mut Inc>),
@@ -43,9 +40,7 @@ impl Containers {
         self.fold_cut(before, ground, over, records, traced, Cut::View)
     }
 
-    /// [`Containers::fold_into`], each container finished under [`BOUND`] with its re-keys and
-    /// splits numbered from the field's counter when `cut` gives one: a first state's cut
-    /// (docs/spec/fields/merge.yaml, Born). Without one it never re-keys.
+    /// docs/spec/fields/merge.yaml, Born
     #[expect(
         clippy::too_many_lines,
         reason = "docs/spec/fields/kinds.yaml, Composed"
@@ -352,12 +347,7 @@ impl Containers {
         self.unnoted = reads;
     }
 
-    /// docs/spec/sync/peers.yaml, Placed (flat-tree.md §4.3): pushes onto `readers` the records
-    /// an entry `id` of container `at` joins, one a landing left as the head holds it: its
-    /// pending writers, and its readers ranked from its least writer, those below having read the
-    /// head's entry, which stands; none where no record writes it, until a joined record's fold
-    /// writes it ([`Joins::wrote`]). Taken again from a lower least writer, it pushes only the
-    /// readers between.
+    /// docs/spec/sync/peers.yaml, Placed
     fn entry_readers(
         &self,
         at: usize,
@@ -590,11 +580,7 @@ impl Closure {
 }
 
 impl Joins {
-    /// A record ranked `rank` wrote entry `id` of container `at`: below the least writer the
-    /// entry's readers were taken from, or where none wrote it when it was reached, the entry
-    /// seeds again, so the readers between join. A move whose live fold met a node dropped above
-    /// it wrote nothing there, and in rank order it moves the node, which a move under that node
-    /// ranked above it reads (docs/spec/fields/conflicts.yaml, Retracted).
+    /// docs/spec/fields/conflicts.yaml, Retracted
     fn wrote(&mut self, at: usize, id: ItemId, rank: Rank, seeds: &mut Vec<(usize, Read)>) {
         let low = self.lows.entry((at, id)).or_insert(rank);
         *low = (*low).min(rank);
@@ -650,8 +636,7 @@ fn written(
     folded.into_scratch()
 }
 
-/// The rich text's value chunks a fold entered, kept in its view, and with `head` (the split its
-/// chunks take) the counts its finish names applied to them (docs/spec/fields/log.yaml, Valued).
+/// docs/spec/fields/log.yaml, Valued
 fn revalued(
     folded: &mut Folded,
     reader: &mut Over<'_>,

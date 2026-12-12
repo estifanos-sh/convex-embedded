@@ -1,4 +1,4 @@
-//! docs/spec/storage/outbox.md, Kept, Restored, Renames, Compact, on the driver's own paths.
+//! docs/spec/storage/outbox.md, Kept, Restored, Renames, Compact
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

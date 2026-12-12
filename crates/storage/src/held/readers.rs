@@ -1,8 +1,4 @@
-//! The documents each pending record's fold read, by container, and the records that read each
-//! one in the order of their ranks: one ordered set of `(document, rank, record)`, so the first
-//! reader of a document is the head of its range and a landing that touches a document many
-//! pending records read does not walk them (docs/spec/principles.yaml, Cost), and a reader costs
-//! one entry, not a set of its own.
+//! docs/spec/principles.yaml, Cost
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -23,9 +19,7 @@ type Key = (u64, i64);
 
 const KIND: u32 = WRITER_BITS;
 
-/// The bit a [`Key`]'s container starts at: a field's containers number below the 2^27 this
-/// leaves, for each is a part of one Convex document and takes a byte of it at least
-/// (docs/spec/runtime/limits/documents.yaml).
+/// docs/spec/runtime/limits/documents.yaml, Containers
 const AT: u32 = KIND + 3;
 
 const _: () = assert!(SCAN < 1 << (AT - KIND));
@@ -348,8 +342,7 @@ impl Readers {
         );
     }
 
-    /// Every read of an item `id` renames put as the item it renames (docs/spec/sync/peers.yaml,
-    /// Indexed); answers the reads it walked.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) -> usize {
         let Self { docs, held, .. } = self;
         let mut walked = 0;

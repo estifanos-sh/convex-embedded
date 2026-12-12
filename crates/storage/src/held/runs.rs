@@ -1,6 +1,4 @@
-//! The indexes a held field's writers are held under past the dictionary's, as maximal runs
-//! (docs/spec/sync/peers.yaml, Indexed): a session's later writers and the device's own retired
-//! ones take the highest index none holds, found by stepping over runs, never index by index.
+//! docs/spec/sync/peers.yaml, Indexed
 
 use std::collections::BTreeMap;
 

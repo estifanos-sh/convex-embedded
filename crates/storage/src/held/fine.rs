@@ -1,6 +1,4 @@
-//! What each pending record's fold read of a keyed container by the name it touched, ordered by the
-//! record's rank: a landed record and a pending one below it disagree only where they touch one
-//! name, or a prefix, in an order that matters (docs/spec/sync/peers.yaml, Released).
+//! docs/spec/sync/peers.yaml, Released
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -232,8 +230,7 @@ impl Fine {
         self.names.held((at, false), name)
     }
 
-    /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed);
-    /// answers the items it walked.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) -> usize {
         let mut walked = 0;
         let mut last = None;

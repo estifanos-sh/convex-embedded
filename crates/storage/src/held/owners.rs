@@ -1,9 +1,4 @@
-//! The writers a held field's own records stand under (docs/spec/sync/reclaim.yaml, Owners): the
-//! one the device writes under now, and each one a fresh writer succeeded while the field still
-//! holds records of it. A record is its writer's by its counter: a writer retires at a store's
-//! open, before anything is written under the fresh one, so each retired writer's records are the
-//! counters through its `through`, past the writer before it's, and every later one is the
-//! current writer's.
+//! docs/spec/sync/reclaim.yaml, Owners
 
 use std::collections::BTreeMap;
 
@@ -14,12 +9,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use super::runs::Runs;
 use crate::error::StorageError;
 
-/// A writer a fresh one succeeded: its records run through `through`; `index` is the one the
-/// field's dictionary gives it once an answer named it, and `held` the index the view holds its
-/// items under until then, past every index the dictionary or a session gives
-/// (docs/spec/sync/peers.yaml, Indexed); `minted` the item counter its successor minted from,
-/// below which, and at or past the writer's before it, it minted each own item id a landing's
-/// re-key left, `i64::MIN` in a text field, which mints no item ids; `framed` whether a frame of the field was built while the field held it.
+/// docs/spec/sync/peers.yaml, Indexed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retired {
     pub writer: Writer,
@@ -43,22 +33,13 @@ pub struct Owners {
     /// docs/spec/sync/reclaim.yaml, Owners
     pub retired: Vec<Retired>,
     pub framed: Option<Writer>,
-    /// Each writer it succeeded that left `retired` once the field held none of its records,
-    /// where the dictionary had named it and a frame of the field named it, by its tie and that
-    /// index: another member's frame can still name its items by this member's place and its tie,
-    /// which only that index holds here, and only a frame of this field naming it so can have
-    /// given that name (docs/spec/sync/peers.yaml, Indexed; `lean/Embedded/Cut.lean`,
-    /// `framed_found`).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub spent: BTreeMap<Tie, u32>,
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) taken: Runs,
 }
 
-/// The highest held index a retired writer takes, below the current writer's unindexed
-/// `u32::MAX`. Retired writers take held indexes from it down and a session member's later
-/// writers take them from the top of the member indexes (`session::index`) down, one space with no
-/// bound between the two: each takes the highest index neither holds, so no two writers are ever
-/// held under one index (docs/spec/sync/peers.yaml, Indexed), however many retire.
+/// docs/spec/sync/peers.yaml, Indexed
 pub(super) const RETIRED: u32 = u32::MAX - 1;
 
 #[cold]
@@ -98,16 +79,7 @@ impl Owners {
             .find(|retired| retired.writer == writer)
     }
 
-    /// The current writer retires with its records through `through` and its item ids below
-    /// `minted`, under the dictionary's `index` where it gave one: the held index it takes, the
-    /// highest no retired writer holds and no session member's writer is held under (`taken`).
-    /// None where there is no current writer
-    /// to retire.
-    ///
-    /// # Errors
-    ///
-    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where every index of the space is held, writing
-    /// nothing (docs/spec/sync/peers.yaml, Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub fn retire(
         &mut self,
         index: Option<u32>,
@@ -203,10 +175,7 @@ impl Owners {
         })
     }
 
-    /// Whether a writer `writer` succeeded holds its items in the view under no index the
-    /// dictionary gave: a record of `writer` can name them, so it cannot go until a status or a
-    /// chunk answer names that writer, while the oldest unnamed one's go
-    /// (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
     pub fn unnamed(&self, writer: Writer) -> bool {
         self.retired

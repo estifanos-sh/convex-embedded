@@ -52,3 +52,9 @@ Measured:
     UTF-8 length of printable ASCII text is its unit count, found by a native regular expression,
     since a loop over code units runs interpreted on Hermes.
   from: [Document, principles.Convex, principles.Cost]
+
+Containers:
+  rule: >-
+    A held field's containers number below 2^27, for each is a part of one Convex document and
+    takes a byte of it at least.
+  from: [Document]
