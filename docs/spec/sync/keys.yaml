@@ -1263,7 +1263,11 @@ Ordered:
     adding one user at once hold one log, the deployment's. A device signs only on its log's
     verified tip, with every entry it holds verified; the memberships an ordered append carries are
     paid, and the generation it opens is taken at the ordinal the verified log gives it, only once
-    the log verifies through it, and owed again if the log refuses it or splits. The length an
+    the log verifies through it, and owed again if the log refuses it or splits. A stop is neither:
+    a keyring stopped past an ordered append, before its log verifies through the append, verifies
+    through it as an active one does, its memberships paid and its generation taken, in whichever
+    order the append's answer and the stop come, and owes them again only where its log, verified
+    again, ends short of the append (Split). The length an
     append's answer names bounds signing only until a read of the log answers a shorter one. A root
     the deployment refuses is not signed again until a `find` answer of its name moves, and a
     refused read of the device's own account roots nothing until an answer of it arrives. Each

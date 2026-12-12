@@ -564,6 +564,18 @@ impl Keys {
         self.pruning.insert(name.clone());
         self.verify_ring(name, false);
         self.verify_ring(name, true);
+        // docs/spec/sync/keys.yaml, Ordered
+        let unreached = self.audiences.get_mut(name).and_then(|audience| {
+            let verified = audience.ring.log.as_ref().map_or_default(Log::length);
+            audience.ring.unsuited()?;
+            audience
+                .ring
+                .ordered
+                .take_if(|ordered| verified < ordered.length)
+        });
+        if let Some(ordered) = unreached {
+            self.reowe(ordered.owed);
+        }
         self.succeed(name);
         self.index(name);
     }

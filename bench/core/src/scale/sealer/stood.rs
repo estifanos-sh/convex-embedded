@@ -440,6 +440,102 @@ fn unreplaced() -> Result<[bool; 2], String> {
     Ok(outcomes)
 }
 
+/// What an answer came to: the entries its keyring's log verified, the removals still owed, the
+/// entries and the wraps of that keyring kept, the stops kept, and the refusal of its next seal.
+type Outlasted = (usize, usize, usize, usize, Vec<KeyringStop>, Option<String>);
+
+/// docs/spec/sync/keys.yaml, Ordered, Split: an owner that removed the second of two members,
+/// its `Remove` and `Key` answered in order: alone with `stop` none; and in one answer with a read
+/// of the keyring holding them and an entry of suite 3 past them, the read after the append's
+/// answer with `stop` false and before it with true, so the keyring stops before its log verifies
+/// through the append. What the answer came to, and the deployment's length of the log.
+fn ordered(stop: Option<bool>) -> Result<(Outlasted, usize), String> {
+    let mut vault = super::attacks::vault([113; 32], "outlasted", 2)?;
+    let root = vault.deployment.root;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
+    if !owning.remove((TABLE, "outlasted"), "member1")? {
+        return Err("a removal that re-keys nothing".to_owned());
+    }
+    for _ in 0..4 {
+        let appends = owning.appends();
+        if appends.is_empty() {
+            break;
+        }
+        let before = vault.deployment.entries.len();
+        let mut answers = Vec::with_capacity(appends.len() + 1);
+        for append in &appends {
+            answers.push(remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: vault
+                    .deployment
+                    .append(&append.args)
+                    .map_err(remote::KeyringRefusal::plain),
+            });
+        }
+        let length = vault.deployment.entries.len();
+        if let Some(first) = stop
+            && length > before
+        {
+            let past = later(3);
+            let mut read: Vec<(usize, &KeyringEntry)> = (before..length)
+                .zip(vault.deployment.entries.iter().skip(before))
+                .collect();
+            read.push((length, &past));
+            let read = answered(&root, length + 1, &read);
+            answers.insert(if first { 0 } else { answers.len() }, read);
+        }
+        owning.answer(answers);
+    }
+    let verified = owning.log((TABLE, "outlasted")).len();
+    let owed = owning.owed();
+    let kept = owning.kept();
+    let logged = kept
+        .logs
+        .iter()
+        .filter(|(kept, _)| *kept == root)
+        .map(|(_, entries)| entries.len())
+        .sum();
+    let wraps = kept.wraps.iter().filter(|wrap| wrap.root == root).count();
+    let refusal = owning
+        .seal((TABLE, "outlasted"), super::FIELD, b"after")
+        .err();
+    Ok((
+        (verified, owed, logged, wraps, kept.stops, refusal),
+        vault.deployment.entries.len(),
+    ))
+}
+
+/// docs/spec/sync/keys.yaml, Ordered, Split: whether a removal answered in order is verified,
+/// paid and its generation's wrap kept; and whether one a stop comes beside in the same answer,
+/// after the append's answer and before it, comes to the same log, the same owes and the same
+/// wraps, the stop kept and the next seal refused unsuited, where a stop that owes again what its
+/// log goes on to verify leaves a removal the deployment ordered owed for good and drops the
+/// generation it opened.
+fn outlasted() -> Result<[bool; 3], String> {
+    let ((verified, owed, logged, wraps, stops, refusal), length) = ordered(None)?;
+    let root = super::attacks::vault([113; 32], "outlasted", 2)?
+        .deployment
+        .root;
+    let stood = (
+        verified,
+        owed,
+        logged,
+        wraps,
+        vec![KeyringStop { root, suite: 3 }],
+        Some("unsuited".to_owned()),
+    );
+    Ok([
+        verified == length
+            && owed == 0
+            && logged > 0
+            && wraps > 0
+            && stops.is_empty()
+            && refusal.is_none(),
+        ordered(Some(false))?.0 == stood,
+        ordered(Some(true))?.0 == stood,
+    ])
+}
+
 /// docs/spec/sync/keys.yaml, Condition, Held: a store that holds a stop under a root and is
 /// handed a split under it, and one that holds a split and is handed a stop. Whether each keep is
 /// refused and writes nothing, where a store that takes both holds a keyring in two conditions;
@@ -490,7 +586,7 @@ fn exclusive(dir: &Path) -> Result<[bool; 4], String> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one gate after another")]
-pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 24], String> {
+pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 27], String> {
     let unrooted = unrooted()?;
     let unagreed = unagreed()?;
     let reparted = reparted(dir)?;
@@ -500,6 +596,7 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 24], String
     let ungrown = ungrown()?;
     let unappended = unappended()?;
     let unreplaced = unreplaced()?;
+    let outlasted = outlasted()?;
     let exclusive = exclusive(dir)?;
     Ok([
         (
@@ -581,6 +678,18 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 24], String
         (
             "account keyring stopped at an undeclared suite in its root's place and then answered in order the root its device signed stays stopped, keeps no entry and is refused unsuited",
             u64::from(unreplaced[1]),
+        ),
+        (
+            "audience keyring answered in order a removal its device signed verifies it, pays it and keeps its generation's wrap",
+            u64::from(outlasted[0]),
+        ),
+        (
+            "audience keyring answered in order a removal its device signed, and then stopped past it in the same answer, verifies it, pays it and keeps its generation's wrap as one not stopped does",
+            u64::from(outlasted[1]),
+        ),
+        (
+            "audience keyring stopped past a removal its device signed, and then answered it in order in the same answer, verifies it, pays it and keeps its generation's wrap as one not stopped does",
+            u64::from(outlasted[2]),
         ),
         (
             "store that holds a stop under a root refuses a split under it and writes nothing",

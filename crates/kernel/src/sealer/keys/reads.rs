@@ -359,7 +359,7 @@ impl Keys {
                 continue;
             };
             if verified >= ordered.length
-                || !audience.ring.active()
+                || audience.ring.split()
                 || audience.ring.length() < ordered.length
             {
                 let ordered = audience.ring.ordered.take();
