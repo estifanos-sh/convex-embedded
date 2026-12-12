@@ -1,3 +1,4 @@
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
@@ -77,6 +78,35 @@ export const body = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
       .unique();
     return row?.body ?? null;
+  },
+});
+
+/** Row `n` of `run` whole, beside the control row `${run}:ctl`'s body alone (`bench/core/src/scale/unheld.rs`). */
+export const labeled = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const control = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`).eq("n", 0))
+      .unique();
+    const row = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    return { row, label: control?.body ?? null };
+  },
+});
+
+/** Row `n` of `run` whole, beside the caller `getAuthUserId` answers (`bench/core/src/scale/unheld.rs`). */
+export const signed = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const user = await getAuthUserId(ctx);
+    const row = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    return { row, user };
   },
 });
 

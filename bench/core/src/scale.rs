@@ -11,6 +11,8 @@
 //!   (`reopen.rs`).
 //! - `deleted <pack> [dir]`: a store's list once the deployment deleted all but a few of its rows,
 //!   reopened, and what the reopen costs (`deleted.rs`, the `device` feature).
+//! - `unheld <pack> [dir]`: watches of a returned row written offline, refused or answered
+//!   (`unheld.rs`; docs/spec/queries/watches.yaml, Unreturned).
 //! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
 //!   `device` feature).
 //! - `keystrokes <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
@@ -238,6 +240,7 @@ mod stood;
 mod structured;
 mod taken;
 mod tick;
+mod unheld;
 mod unread;
 mod watched;
 mod written;
@@ -327,6 +330,7 @@ fn urls() -> Result<Vec<String>, String> {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm a scale row")]
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("sealer") => lines(sealer::run()),
@@ -336,6 +340,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("retained") => device::retained(&args[1..]),
         Some("deleted") => deleted::run(&args[1..]),
         Some("dormant") => dormant::run(&args[1..]),
+        Some("unheld") => unheld::run(&args[1..]),
         Some("revised") => revised::run(&args[1..]),
         Some("reversed") => reversed::run(&args[1..]),
         Some("rolled") => rolled::run_alone(&args[1..]),
@@ -423,7 +428,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | retained | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owned | paired | spaced | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | retained | deleted | dormant | unheld | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owned | paired | spaced | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }
