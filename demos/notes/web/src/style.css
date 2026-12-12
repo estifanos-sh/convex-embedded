@@ -1464,6 +1464,10 @@
     background: var(--background-secondary);
   }
 
+  .sheetScrim {
+    display: none;
+  }
+
   .inspectorHeader {
     display: flex;
     flex: none;
@@ -1598,6 +1602,12 @@
     }
   }
 
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+
   .toastText {
     flex: 1;
     min-width: 0;
@@ -1703,9 +1713,32 @@
       inset: auto 0 0;
       width: 100%;
       height: 70vh;
+      padding-top: 10px;
+      border-top: 1px solid var(--line-standard);
       border-left: none;
       border-radius: var(--corner-sheet) var(--corner-sheet) 0 0;
       box-shadow: var(--sheet-shadow);
+    }
+
+    .inspector::before {
+      content: "";
+      position: absolute;
+      top: 6px;
+      left: 50%;
+      width: 36px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--line-emphasis);
+      transform: translateX(-50%);
+    }
+
+    .sheetScrim {
+      display: block;
+      position: fixed;
+      z-index: 24;
+      inset: 0;
+      background: var(--background-scrim);
+      animation: fade var(--motion-emphasized) var(--curve-emphasized);
     }
 
     .grouped {
