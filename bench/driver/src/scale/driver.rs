@@ -1480,6 +1480,9 @@ pub struct Deployment {
     pub body: Body,
     /// The held fields' reads open, each with its request.
     pub held: BTreeMap<u64, serde_json::Value>,
+    /// The answer a markers read the driver adds is given at once; none leaves it unanswered for
+    /// the transition a gate plays, as a follow is.
+    pub markers: Option<&'static str>,
     /// The request of each push the driver sent, in order.
     pub requests: Vec<serde_json::Value>,
     /// The bytes of every `resolve` request's arguments.
@@ -1586,6 +1589,7 @@ impl Deployment {
             clocked: 0,
             body: Body::Text,
             held: BTreeMap::new(),
+            markers: Some(r#"{"markers":[]}"#),
             requests: Vec::new(),
             resolved: 0,
         }
@@ -2213,7 +2217,7 @@ impl Deployment {
                         }
                         Some("markers") => {
                             self.held.insert(query, request.clone());
-                            updates.push((query, r#"{"markers":[]}"#.to_owned()));
+                            updates.extend(self.markers.map(|answer| (query, answer.to_owned())));
                         }
                         Some("follow" | "status" | "owed") => {
                             self.held.insert(query, request.clone());

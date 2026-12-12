@@ -348,13 +348,30 @@ impl Watch {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
+    fn blocked(&self, answered: &BTreeMap<Want, SubscriberId>) -> BTreeSet<SubscriberId> {
+        answered
+            .iter()
+            .filter(|(want, _)| match want {
+                Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => {
+                    !self.admitted.contains_key(writer)
+                        && self.open.contains_key(&Want::Markers(*writer))
+                }
+                Want::Status(_, _, None) | Want::Markers(_) => false,
+            })
+            .map(|(_, subscriber)| *subscriber)
+            .collect()
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
     fn lift(
         session: &mut Session,
         answered: &BTreeMap<Want, SubscriberId>,
+        blocked: &BTreeSet<SubscriberId>,
     ) -> BTreeMap<SubscriberId, FunctionResult> {
         let mut lifted = BTreeMap::new();
         for (want, subscriber) in answered {
             if !matches!(want, Want::Markers(_))
+                && !blocked.contains(subscriber)
                 && !lifted.contains_key(subscriber)
                 && let Some(result) = session.base.lift(*subscriber)
             {
@@ -637,23 +654,19 @@ impl Watch {
         self.withhold(session, &mut answered, ts)?;
         let (markers_moved, ahead) = self.admit(session, held, &mut answered, &mut transition)?;
         let mut moved = !transition.pages.is_empty() || markers_moved;
-        let lifted = Self::lift(session, &answered);
+        let blocked = self.blocked(&answered);
+        let lifted = Self::lift(session, &answered, &blocked);
         let zipped = self.zipped(&answered, &lifted)?;
         for (want, subscriber) in &answered {
-            let writer = match want {
-                Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => Some(writer),
+            if blocked.contains(subscriber) {
+                self.unread.insert(subscriber.query());
+                continue;
+            }
+            let admission = match want {
+                Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => {
+                    self.admitted.get(writer).copied().flatten()
+                }
                 Want::Status(_, _, None) | Want::Markers(_) => None,
-            };
-            let admission = match writer {
-                Some(writer) => match self.admitted.get(writer) {
-                    Some(admission) => *admission,
-                    None if self.open.contains_key(&Want::Markers(*writer)) => {
-                        self.unread.insert(subscriber.query());
-                        continue;
-                    }
-                    None => None,
-                },
-                None => None,
             };
             let value = match (lifted.get(subscriber), want) {
                 (Some(FunctionResult::Value(value)), _) => value,

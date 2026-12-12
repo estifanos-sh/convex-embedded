@@ -60,8 +60,10 @@ fn seed(deployment: &super::driver::Deployment, field: &str) -> Result<u128, Str
 }
 
 struct Strand {
-    /// The pushes the driver sent.
+    /// The pushes the driver sent, and of those the ones sent while the writer's markers read
+    /// stood failed.
     went: usize,
+    failing: usize,
     /// The chunk answers held back, and those still held back once the pushes were answered.
     deferred: (u64, usize),
     rotated: bool,
@@ -69,8 +71,12 @@ struct Strand {
     clock: u64,
 }
 
-fn copied(dir: &Path, copied: u64) -> Result<Strand, String> {
-    let mut deployment = watching(dir, &format!("stranded-{copied}"), 1, None)?;
+/// A copy that pushed `copied` pushes; where `recovered`, the first chunk answer arrives beside a
+/// failed markers read, which the next transition answers.
+fn copied(dir: &Path, copied: u64, recovered: bool) -> Result<Strand, String> {
+    let recovering = if recovered { "-recovered" } else { "" };
+    let mut deployment = watching(dir, &format!("stranded-{copied}{recovering}"), 1, None)?;
+    deployment.markers = deployment.markers.filter(|_| !recovered);
     let mut at = deployment.version.1.max(FIRST) + 1;
     let quiet = deployment
         .watching
@@ -105,13 +111,19 @@ fn copied(dir: &Path, copied: u64) -> Result<Strand, String> {
         .held
         .iter()
         .filter(|(_, read)| read["kind"] == "markers")
-        .map(|(query, _)| (*query, admitted(copied)));
-    let answers = std::iter::once((asked, started(&router, seed, copied)))
-        .chain(marked)
+        .map(|(query, _)| (*query, admitted(copied)))
         .collect::<Vec<_>>();
+    let answer = (asked, started(&router, seed, copied));
     at += 1;
-    deployment.transition_to(deployment.version.0, &answers, at);
-    deployment.drain()?;
+    let failing = if recovered {
+        recover(&mut deployment, &answer, &marked, at)? - sent
+    } else {
+        let answers = std::iter::once(answer).chain(marked).collect::<Vec<_>>();
+        deployment.transition_to(deployment.version.0, &answers, at);
+        deployment.drain()?;
+        0
+    };
+    at += u64::from(recovered);
     let went = deployment.requests.len() - sent;
     let (_, clock) = deployment
         .store
@@ -157,16 +169,56 @@ fn copied(dir: &Path, copied: u64) -> Result<Strand, String> {
     }
     Ok(Strand {
         went,
+        failing,
         deferred: deployment.deferred(),
         rotated: deployment.store.replica_held() != replica,
         clock,
     })
 }
 
+/// The chunk answer `answer` given beside the failed `marked` reads, which recover at the next
+/// transition, the chunk answer unchanged (docs/spec/sync/driver.yaml, Follow), at deployment
+/// times `at` and the one after; the pushes the driver had sent while they stood failed.
+fn recover(
+    deployment: &mut super::driver::Deployment,
+    answer: &(u64, String),
+    marked: &[(u64, String)],
+    at: u64,
+) -> Result<usize, String> {
+    if marked.is_empty() {
+        return Err("the writer's markers read was not opened".to_owned());
+    }
+    let (query_set, ts) = deployment.version;
+    let failed = marked.iter().map(|(query, _)| {
+        format!(
+            r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"markers failed","logLines":[]}}"#
+        )
+    });
+    let modifications = std::iter::once(format!(
+        r#"{{"type":"QueryUpdated","queryId":{},"value":{},"logLines":[]}}"#,
+        answer.0, answer.1
+    ))
+    .chain(failed)
+    .collect::<Vec<_>>()
+    .join(",");
+    deployment.feed(&format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":{query_set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{query_set},"identity":0,"ts":"{}"}},"modifications":[{modifications}]}}"#,
+        timestamp(ts),
+        timestamp(at)
+    ));
+    deployment.version = (query_set, at);
+    deployment.drain()?;
+    let failing = deployment.requests.len();
+    deployment.transition_to(query_set, marked, at + 1);
+    deployment.drain()?;
+    Ok(failing)
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let mut held = true;
+    held &= recovered(dir)?;
     for pushed in [0, 1, 3] {
-        let strand = copied(dir, pushed)?;
+        let strand = copied(dir, pushed, false)?;
         let waits = u64::from(pushed > 0);
         let clocked = pushed < 3 || strand.clock >= CLOCK;
         let ends = strand.went == 1
@@ -237,6 +289,34 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     held &= unqueued(dir)?;
     held &= remint(dir)?;
     Ok(held)
+}
+
+/// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/remote.yaml, Transited: the device's held
+/// record waits on its field's first chunk answer, which arrives beside a failed markers read of
+/// its writer; the answer waits for the writer's admission, and the push goes once the markers
+/// read recovers, the chunk answer never sent again. Counted: the pushes sent while the markers
+/// read stood failed, and once it recovered.
+fn recovered(dir: &Path) -> Result<bool, String> {
+    let strand = copied(dir, 0, true)?;
+    let ends = strand.failing == 0 && strand.went == 1 && strand.deferred.1 == 0;
+    println!(
+        "stranded: a first chunk answer beside a failed markers read: {} pushes sent while it \
+         failed (want 0), {} once it recovered (want 1), {} answers still held (want 0)",
+        strand.failing, strand.went, strand.deferred.1
+    );
+    println!(
+        "{}",
+        super::gate(
+            "Follow",
+            "held: a first chunk answer beside a failed markers read, then its recovery",
+            "pushes sent while the markers read failed, then once it recovered",
+            (1, 1),
+            (strand.failing, strand.went),
+            "0, then 1",
+            ends
+        )
+    );
+    Ok(ends)
 }
 
 /// docs/spec/sync/reclaim.yaml, Taken, Rotate: the device's held record queued, its push answered
