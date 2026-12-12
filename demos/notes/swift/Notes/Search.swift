@@ -149,10 +149,7 @@ struct SearchResults: View {
             Button {
               open(item.page.id)
             } label: {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(item.page.label).foregroundStyle(Theme.contentPrimary)
-                Text(item.space.name).font(.subheadline).foregroundStyle(Theme.contentSecondary)
-              }
+              PageLabel(icon: item.page.icon, name: item.page.shown, detail: Text(item.space.name))
               .frame(maxWidth: .infinity, alignment: .leading)
               .contentShape(.rect)
             }
@@ -169,12 +166,8 @@ struct SearchResults: View {
             Button {
               open(item.hit.page)
             } label: {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(item.space.row(item.hit.page)?.label ?? "Untitled").foregroundStyle(Theme.contentPrimary)
-                Text(search.snippet(item.hit.text))
-                  .font(.subheadline).foregroundStyle(Theme.contentSecondary)
-                  .lineLimit(2)
-              }
+              let page = item.space.row(item.hit.page)
+              PageLabel(icon: page?.icon, name: page?.shown ?? "Untitled", detail: Text(search.snippet(item.hit.text)), lines: 2)
               .frame(maxWidth: .infinity, alignment: .leading)
               .contentShape(.rect)
             }
@@ -189,7 +182,7 @@ struct SearchResults: View {
     .grouped()
     .overlay {
       if search.query.trimmingCharacters(in: .whitespaces).isEmpty {
-        EmptyState(title: "Search your notes", message: "Find pages by their title, and by the words in them.")
+        EmptyState(title: "Search", message: "Find pages by their title, and by the words in them.")
       } else if found.pages.isEmpty, found.hits.isEmpty {
         if found.loading {
           LoadingState()
@@ -220,7 +213,9 @@ struct TrashScreen: View {
     .sorted { ($0.page.trashedAt ?? 0) > ($1.page.trashedAt ?? 0) }
     let loading =
       workspace.spaces.status == .loadingFirstPage
-      || trashed.values.contains { $0.status == .loadingFirstPage && $0.failed == nil }
+      || workspace.ordered.contains { space in
+        trashed[space.id].map { $0.status == .loadingFirstPage && $0.failed == nil } ?? true
+      }
     Group {
       if rows.isEmpty {
         if loading {
@@ -277,14 +272,18 @@ struct TrashScreen: View {
     } message: {
       Text("It goes with its pages inside, its files and its comments, on every device. This can't be undone.")
     }
-    .onAppear {
-      for space in workspace.ordered where trashed[space.id] == nil {
-        trashed[space.id] = Pages(workspace.client, "pages:trashed", ["space": space.id], numItems: 64)
-      }
-    }
+    .onAppear(perform: open)
+    .onChange(of: workspace.ordered.map(\.id)) { open() }
     .onDisappear {
       for pages in trashed.values { pages.close() }
       trashed = [:]
+    }
+  }
+
+  /// Reads the trash of every space the workspace holds, including one that arrived after Trash opened.
+  private func open() {
+    for space in workspace.ordered where trashed[space.id] == nil {
+      trashed[space.id] = Pages(workspace.client, "pages:trashed", ["space": space.id], numItems: 64)
     }
   }
 }

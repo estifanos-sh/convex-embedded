@@ -98,7 +98,7 @@ struct HomeScreen: View {
         if locked {
           Notice(
             title: "This \(Device.model) can't open sealed spaces yet",
-            detail: "Add it from a device that already has your notes."
+            detail: "Add it from a device that already opens your sealed spaces."
           ) { workspace.show(.devices) }
         }
         if let failure {
@@ -237,11 +237,8 @@ private struct PageLine: View {
     Button {
       workspace.show(.page(page.id))
     } label: {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(page.label).foregroundStyle(Theme.contentPrimary).lineLimit(1)
-        Text(detail).font(.subheadline).foregroundStyle(Theme.contentSecondary).lineLimit(1)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      PageLabel(icon: page.icon, name: page.shown, detail: Text(detail))
+        .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
@@ -253,6 +250,26 @@ private struct PageLine: View {
     let edited = "Edited \(relative(page.updatedAt))"
     guard workspace.ordered.count > 1, let space = workspace.space(page.space) else { return edited }
     return "\(space.name) · \(edited.lowercased())"
+  }
+}
+
+/// A page as a list shows it: its emoji, or a page symbol, in the leading column, and its name with
+/// a line under it beside that column.
+struct PageLabel: View {
+  let icon: String?
+  let name: String
+  let detail: Text
+  var lines = 1
+
+  var body: some View {
+    Label {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(name).foregroundStyle(Theme.contentPrimary).lineLimit(1)
+        detail.font(.subheadline).foregroundStyle(Theme.contentSecondary).lineLimit(lines)
+      }
+    } icon: {
+      if let icon, !icon.isEmpty { Text(icon) } else { Image(systemName: Icon.page.symbol).foregroundStyle(Theme.contentSecondary) }
+    }
   }
 }
 
@@ -373,18 +390,21 @@ struct SpaceScreen: View {
         }
         .paper()
       }
+      let nested = rows.contains(where: \.children)
       ForEach(rows) { row in
-        TreeLine(workspace: workspace, space: space, row: row)
+        TreeLine(workspace: workspace, space: space, row: row, nested: nested)
       }
     }
   }
 }
 
-/// One row of a space's page tree: indented a step a level, a disclosure where it has subpages.
+/// One row of a space's page tree: indented a step a level, a disclosure where it has subpages,
+/// and the disclosure's width left blank beside a row without one once any row has subpages.
 private struct TreeLine: View {
   let workspace: Workspace
   let space: SpaceModel
   let row: Tree.Row
+  let nested: Bool
   @State private var targeted = false
 
   var body: some View {
@@ -414,7 +434,7 @@ private struct TreeLine: View {
         Spacer(minLength: 0)
         Chevron()
       }
-      .padding(.leading, CGFloat(row.depth) * Theme.layoutIndent + (row.children ? 0 : 28))
+      .padding(.leading, CGFloat(row.depth) * Theme.layoutIndent + (row.children || !nested ? 0 : 28))
       .contentShape(.rect)
     }
     .buttonStyle(.plain)

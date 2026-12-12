@@ -16,6 +16,8 @@ final class PageModel {
   /// The blocks the editor has selected, for the bottom toolbar.
   let selection = Selection()
   private(set) var revisions: Live<PageResult<Revision>>?
+  /// The body of the savepoint History shows, held while it shows it.
+  private(set) var kept: (revId: String, blocks: Live<[SavedBlock]>)?
   private(set) var comments: Pages<CommentRow>?
   var failure: Failure?
   /// The one panel over the page: its history (the inspector on a wide screen, a sheet on a
@@ -102,6 +104,14 @@ final class PageModel {
   func closeRevisions() {
     revisions?.close()
     revisions = nil
+    keep(nil)
+  }
+
+  /// Holds the blocks one savepoint kept, or none.
+  func keep(_ revId: String?) {
+    guard kept?.revId != revId else { return }
+    kept?.blocks.close()
+    kept = revId.map { ($0, Live(client, "rev:blocks", ["id": id, "revId": $0])) }
   }
 
   func savepoint() async {

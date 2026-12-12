@@ -51,7 +51,7 @@ struct ShareSheet: View {
       }
       .navigationDestination(isPresented: $verifying) { VerifyCard(workspace: workspace) }
     }
-    .presentationDetents([.medium, .large])
+    .presentationDetents([.large])
     .presentationDragIndicator(.visible)
     .onAppear {
       if members == nil {

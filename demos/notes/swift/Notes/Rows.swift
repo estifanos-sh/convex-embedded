@@ -163,6 +163,17 @@ struct CommentRow: Decodable, Equatable, Identifiable {
   var text: String { sealed ?? body }
 }
 
+/// A block a savepoint kept, at its depth in the page, as `rev:blocks` answers it.
+struct SavedBlock: Decodable, Equatable, Identifiable {
+  let block: String
+  @ConvexFloat var depth: Double
+  let type: String
+  let content: Rich
+  let props: [String: JSON]
+
+  var id: String { block }
+}
+
 /// A page's revision as `rev:list` answers it: a savepoint, or a write the deployment refused.
 struct Revision: Decodable, Equatable, Identifiable, Hashable {
   let revId: String

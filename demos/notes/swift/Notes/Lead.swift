@@ -121,6 +121,10 @@ final class Lead: NSObject, UITextViewDelegate {
     input.hint.font = Self.titleFont
     input.hint.textColor = .placeholderText
     input.hint.isUserInteractionEnabled = false
+    input.hint.adjustsFontForContentSizeCategory = true
+    input.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (input: LeadTextView, _) in
+      input.lead?.render()
+    }
     input.addSubview(input.hint)
     input.typingAttributes = Self.titled
     title.changed = { [weak self] in self?.render() }

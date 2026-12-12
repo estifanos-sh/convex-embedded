@@ -84,7 +84,11 @@ struct SyncBadge: View {
   private var text: String {
     let unsent = connection.unsent
     let phase =
-      connection.status == .unsettled ? (unsent == 1 ? "Sending 1 edit" : "Sending \(unsent) edits") : connection.status.short
+      switch connection.status {
+      case .unsettled: unsent == 1 ? "Sending 1 edit" : "Sending \(unsent) edits"
+      case .offline where unsent > 0: "Offline · \(unsent) waiting"
+      default: connection.status.short
+      }
     guard linked > 0 else { return phase }
     let devices = linked == 1 ? "1 device" : "\(linked) devices"
     return connection.status == .synced ? "Linked to \(devices)" : "\(phase) · linked to \(devices)"
@@ -173,7 +177,7 @@ struct SealedState: View {
 
   private var detail: String {
     switch kind {
-    case .locked: "Add this \(Device.model) from a device that already has your notes."
+    case .locked: "Add this \(Device.model) from a device that already opens your sealed spaces."
     case .awaited: "It opens once this \(Device.model) has its key."
     case .forged: "It doesn't match what its writer sealed, so it stays closed."
     }

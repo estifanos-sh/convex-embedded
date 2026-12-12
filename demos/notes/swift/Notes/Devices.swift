@@ -107,7 +107,7 @@ private struct LockedPanel: View {
     ScrollView {
       VStack(alignment: .leading, spacing: Theme.spaceXxl) {
         if let request = keys.request {
-          Text("Scan this with a phone or Mac that already has your notes.")
+          Text("Scan this with a phone or Mac that already opens your sealed spaces.")
             .font(.subheadline).foregroundStyle(Theme.contentSecondary)
           CodeView(text: request, mark: request)
             .frame(maxWidth: .infinity)
@@ -117,7 +117,7 @@ private struct LockedPanel: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
         } else {
-          Text("Shared spaces work as usual. Private ones open once a device that already has your notes adds this one.")
+          Text("Shared spaces work as usual. Private ones open once a device that already opens your sealed spaces adds this one.")
             .font(.subheadline).foregroundStyle(Theme.contentSecondary)
           Button("Scan a code") { workspace.sheet = .scan(.unlock) }.buttonStyle(Ink())
         }
@@ -179,7 +179,7 @@ private struct DeviceList: View {
           NavigationLink("Recovery code") { RecoveryScreen(workspace: workspace, code: recovery) }
         }
       } footer: {
-        Footer("A device can read your notes only after one of these adds it.")
+        Footer("A device can open your sealed spaces only after one of these adds it.")
       }
       .paper()
     }
@@ -202,7 +202,7 @@ private struct DeviceList: View {
   /// What this device is doing now, in words.
   private var status: String {
     let unsent = app.connection.unsent
-    if unsent > 0 { return unsent == 1 ? "1 edit waiting to reach your notes" : "\(unsent) edits waiting to reach your notes" }
+    if unsent > 0 { return unsent == 1 ? "1 edit waiting to send" : "\(unsent) edits waiting to send" }
     return app.connection.status == .synced ? "Up to date" : "Your edits are saved here"
   }
 

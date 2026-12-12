@@ -302,7 +302,8 @@ final class KeyStrip: UIView, UIScrollViewDelegate {
     let width = clip.bounds.width
     let past = scroll.contentSize.width + scroll.adjustedContentInset.right - scroll.contentOffset.x - width > 1
     fade.frame = clip.bounds
-    fade.locations = [0, NSNumber(value: width > 0 ? 1 - Theme.spaceXxxl / width : 1), 1]
+    let solid: CGFloat = width > 0 ? 1 - Theme.spaceXxxl / width : 1
+    fade.locations = [0, NSNumber(value: Double(solid)), 1]
     clip.layer.mask = past ? fade : nil
     CATransaction.commit()
   }

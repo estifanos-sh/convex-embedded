@@ -114,7 +114,6 @@ final class TextCell: UICollectionViewCell {
   private var bottom: CGFloat = 3
   /// The input's height at a width, measured once per text: the cell states its height, unsolved.
   private var measured: (width: CGFloat, height: CGFloat)?
-  private var refit = false
   private var tap: (() -> Void)?
 
   override init(frame: CGRect) {
@@ -143,7 +142,6 @@ final class TextCell: UICollectionViewCell {
     glyph.isUserInteractionEnabled = false
     hint.textColor = .placeholderText
     hint.isUserInteractionEnabled = false
-    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: TextCell, _) in cell.resized() }
   }
 
   required init?(coder: NSCoder) { nil }
@@ -189,10 +187,6 @@ final class TextCell: UICollectionViewCell {
     }
     handle.frame = CGRect(
       x: lead - Handle.size - 1, y: marker.frame.midY - Handle.size / 2, width: Handle.size, height: Handle.size)
-    if refit {
-      refit = false
-      fit()
-    }
   }
 
   /// Shows `row` as `line` lays it out; an input being typed into keeps its text until its
@@ -245,7 +239,7 @@ final class TextCell: UICollectionViewCell {
       tap = { [weak editor] in editor?.fold(row.id) }
     case "callout":
       title = (row.props["emoji"]?.string ?? "💡", font)
-      width = 30
+      width = ceil(font.lineHeight) + 8
     case "quote":
       width = 18
     default:
@@ -287,13 +281,6 @@ final class TextCell: UICollectionViewCell {
 
   override func updateConfiguration(using state: UICellConfigurationState) {
     handle.show(state, caret: input.isFirstResponder)
-  }
-
-  /// The input's fonts follow a size change after this runs, so its height is measured in layout.
-  func resized() {
-    measured = nil
-    refit = true
-    setNeedsLayout()
   }
 
   func changed() {

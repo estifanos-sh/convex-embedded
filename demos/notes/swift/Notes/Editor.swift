@@ -121,6 +121,13 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let below = UITapGestureRecognizer(target: self, action: #selector(tappedBelow(_:)))
     below.delegate = self
     collection.addGestureRecognizer(below)
+    // Typeset's fonts are scaled when a block is filled, so a size change fills every block again.
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (editor: EditorController, _) in
+      for path in editor.collection.indexPathsForVisibleItems where editor.lines.indices.contains(path.item) {
+        editor.refill(editor.lines[path.item].id)
+      }
+      editor.collection.collectionViewLayout.invalidateLayout()
+    }
 
     let texts = UICollectionView.CellRegistration<TextCell, String> { [unowned self] cell, path, _ in
       guard let line = line(at: path), let row = row(line.id) else { return }

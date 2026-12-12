@@ -300,7 +300,11 @@ private struct HistorySheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Theme.spaceXl)
+        if previewed(shown), let kept = page.kept, kept.revId == shown.revId {
+          Kept(blocks: kept.blocks)
+        }
       }
+      .onChange(of: shown.revId, initial: true) { page.keep(previewed(shown) ? shown.revId : nil) }
       .safeAreaBar(edge: .bottom) {
         Card(revision: shown, revisions: revisions, busy: busy, editable: page.space.editable, picked: $picked) {
           busy = true
@@ -314,11 +318,65 @@ private struct HistorySheet: View {
     }
   }
 
+  /// A shared page's savepoint shows its body; a sealed one's blocks open only in the page itself
+  /// (docs/spec/fields/sealed.yaml, Bound).
+  private func previewed(_ revision: Revision) -> Bool {
+    !revision.refused && !revision.deleted && page.space.kind == .shared
+  }
+
   private func save() {
     busy = true
     Task {
       await page.savepoint()
       busy = false
+    }
+  }
+}
+
+/// What a savepoint kept of the page's body, set as the editor sets it, to read before restoring.
+private struct Kept: View {
+  let blocks: Live<[SavedBlock]>
+
+  var body: some View {
+    switch blocks.state {
+    case .unloaded: ProgressView().frame(maxWidth: .infinity).padding(Theme.spaceXl)
+    case .failed(let failed): Text(failed.message).font(.footnote).foregroundStyle(Theme.contentSecondary).padding(.horizontal, Theme.spaceXl)
+    case .ready(let kept):
+      let numbers = Self.numbered(kept)
+      VStack(alignment: .leading, spacing: Theme.spaceSm) {
+        ForEach(Array(kept.enumerated()), id: \.element.id) { at, block in
+          HStack(alignment: .firstTextBaseline, spacing: Theme.spaceSm) {
+            if let marker = Self.marker(block, numbers[at]) {
+              Text(marker).foregroundStyle(Theme.contentSecondary).monospacedDigit()
+            }
+            Text(AttributedString(Typeset.attributed(block.content, block.type, block.props)))
+          }
+          .padding(.leading, CGFloat(block.depth) * Theme.layoutIndent)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, Theme.spaceXl)
+      .padding(.bottom, Theme.spaceXl)
+    }
+  }
+
+  private static func marker(_ block: SavedBlock, _ number: Int) -> String? {
+    switch block.type {
+    case "bulletListItem": "•"
+    case "numberedListItem": "\(number)."
+    case "checkListItem": block.props["checked"] == .bool(true) ? "☑︎" : "☐"
+    default: nil
+    }
+  }
+
+  /// Each block's place in its numbered list, counted as the editor counts a run at one depth.
+  private static func numbered(_ blocks: [SavedBlock]) -> [Int] {
+    var counts: [Int] = []
+    return blocks.map { block in
+      let depth = Int(block.depth)
+      counts = Array(counts.prefix(depth + 1)) + Array(repeating: 0, count: max(0, depth + 1 - counts.count))
+      counts[depth] = block.type == "numberedListItem" ? counts[depth] + 1 : 0
+      return counts[depth]
     }
   }
 }
@@ -443,6 +501,8 @@ private struct CommentsSheet: View {
   let page: PageModel
   @State private var draft = ""
 
+  private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
   var body: some View {
     NavigationStack {
       content
@@ -459,10 +519,10 @@ private struct CommentsSheet: View {
             }
             .labelStyle(.iconOnly)
             .font(.body.weight(.semibold))
-            .foregroundStyle(Theme.contentOnAccent)
             .frame(width: 44, height: 44)
-            .background(Theme.accentBase, in: Circle())
-            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .background(empty ? Theme.backgroundTertiary : Theme.accentBase, in: Circle())
+            .foregroundStyle(empty ? Theme.contentTertiary : Theme.contentOnAccent)
+            .disabled(empty)
           }
           .padding(Theme.spaceMd)
         }
