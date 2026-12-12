@@ -20,9 +20,10 @@
 //! only the core's turn, never the deployment's exchange.
 //!
 //! A `Transition` frame lands the watched note's new text, `BYTES` chars each call: the most any
-//! such turn allocates is gated below one allocation a landed char, for a landing's work is a
-//! run's, a chunk's or a piece's, each holding many chars, never a char's
-//! (docs/spec/principles.yaml, Cost).
+//! such turn allocates, and the most pieces of the held view it writes (`storage::held::WROTE`),
+//! the gaps of the text it replaced leaving with them once every client passed it, are each gated
+//! below one a landed char, for a landing's work is a run's, a chunk's or a piece's, each holding
+//! many chars, never a char's (docs/spec/principles.yaml, Cost).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -43,8 +44,9 @@ const BYTES: usize = 4096;
 const ONLINE: usize = 2_000;
 
 /// One turn: wall ns, allocations, segment bytes written, chars walked to find a byte offset in a
-/// held text's piece (`storage::held::WALKED`).
-type Turn = [u64; 4];
+/// held text's piece (`storage::held::WALKED`), pieces of a held view written
+/// (`storage::held::WROTE`).
+type Turn = [u64; 5];
 
 fn segments() -> u64 {
     let at = Class::ALL
@@ -58,13 +60,23 @@ fn walked() -> u64 {
     storage::held::WALKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+fn wrote() -> u64 {
+    storage::held::WROTE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn turn(driven: &mut Driven, inputs: Vec<CoreInput>) -> Result<(Turn, bool), String> {
-    let (before, chars) = (segments(), walked());
+    let (before, chars, pieces) = (segments(), walked(), wrote());
     let began = Instant::now();
     let (usage, busy) = HEAP.measure(|| driven.once(inputs));
     let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
     Ok((
-        [ns, usage.blocks, segments() - before, walked() - chars],
+        [
+            ns,
+            usage.blocks,
+            segments() - before,
+            walked() - chars,
+            wrote() - pieces,
+        ],
         busy?,
     ))
 }
@@ -185,9 +197,15 @@ fn split(label: &str, turns: &[&Turn]) {
 }
 
 fn print(label: &str, turns: &[&Turn]) {
-    for (at, counter) in ["wall ns", "allocations", "segment bytes", "chars walked"]
-        .iter()
-        .enumerate()
+    for (at, counter) in [
+        "wall ns",
+        "allocations",
+        "segment bytes",
+        "chars walked",
+        "pieces written",
+    ]
+    .iter()
+    .enumerate()
     {
         let mut values: Vec<u64> = turns.iter().map(|turn| turn[at]).collect();
         values.sort_unstable();
@@ -260,29 +278,34 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         .collect();
                     split(&format!("{host} {kind}"), &of);
                 }
-                let landed = frames
-                    .iter()
-                    .filter(|(kind, _)| kind == "Transition")
-                    .map(|(_, turn)| turn[1])
-                    .max()
-                    .unwrap_or(0);
                 let chars = BYTES as u64;
-                let held = landed < chars;
-                pass &= held;
-                println!(
-                    "{}",
-                    super::gate(
-                        "Queued",
-                        &format!(
-                            "{host}: the most allocations a Transition turn landing a whole note makes, below one a landed char"
-                        ),
-                        "allocations",
-                        (chars, chars),
-                        (landed, landed),
-                        "< 1 a landed char",
-                        held,
-                    )
-                );
+                for (at, unit, what) in [
+                    (1, "allocations", "allocations"),
+                    (4, "pieces", "pieces of the held view written"),
+                ] {
+                    let landed = frames
+                        .iter()
+                        .filter(|(kind, _)| kind == "Transition")
+                        .map(|(_, turn)| turn[at])
+                        .max()
+                        .unwrap_or(0);
+                    let held = landed < chars;
+                    pass &= held;
+                    println!(
+                        "{}",
+                        super::gate(
+                            "Queued",
+                            &format!(
+                                "{host}: the most {what} a Transition turn landing a whole note makes, below one a landed char"
+                            ),
+                            unit,
+                            (chars, chars),
+                            (landed, landed),
+                            "< 1 a landed char",
+                            held,
+                        )
+                    );
+                }
                 println!("queued {host}: {waited} of {ONLINE} calls settled after their turn");
             }
             Err(error) => {
