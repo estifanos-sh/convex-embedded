@@ -46,7 +46,7 @@ enum class EmbeddedErrorCode(val code: String) {
     REPLAY_RECLAIMED("EMBEDDED_REPLAY_RECLAIMED"),
     /** a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written. */
     PEER_REFUSED("EMBEDDED_PEER_REFUSED"),
-    /** a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read). */
+    /** a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one. */
     SEALED("EMBEDDED_SEALED"),
     /** a hosted write returned no definitive result; the deployment may have committed it. */
     HOSTED_INDETERMINATE("EMBEDDED_HOSTED_INDETERMINATE");

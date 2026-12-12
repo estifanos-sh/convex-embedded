@@ -34,7 +34,7 @@ impl Codes {
     pub const EMBEDDED_REPLAY_RECLAIMED: &str =
         "the deployment already settled and reclaimed the write";
     pub const EMBEDDED_PEER_REFUSED: &str = "a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written";
-    pub const EMBEDDED_SEALED: &str = "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read)";
+    pub const EMBEDDED_SEALED: &str = "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one";
     pub const EMBEDDED_HOSTED_INDETERMINATE: &str =
         "a hosted write returned no definitive result; the deployment may have committed it";
 }
@@ -77,7 +77,7 @@ impl Stated {
     pub const EMBEDDED_REPLAY_RECLAIMED: &str =
         "EMBEDDED_REPLAY_RECLAIMED: the deployment already settled and reclaimed the write";
     pub const EMBEDDED_PEER_REFUSED: &str = "EMBEDDED_PEER_REFUSED: a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written";
-    pub const EMBEDDED_SEALED: &str = "EMBEDDED_SEALED: a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read)";
+    pub const EMBEDDED_SEALED: &str = "EMBEDDED_SEALED: a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one";
     pub const EMBEDDED_HOSTED_INDETERMINATE: &str = "EMBEDDED_HOSTED_INDETERMINATE: a hosted write returned no definitive result; the deployment may have committed it";
     pub const EMBEDDED_INADMISSIBLE_LIMIT_EXCEEDED: &str =
         "EMBEDDED_INADMISSIBLE: limitExceeded: the write crossed a bound, which its refusal names";
