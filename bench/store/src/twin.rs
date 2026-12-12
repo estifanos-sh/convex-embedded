@@ -354,6 +354,8 @@ struct Device {
     opens: u8,
     /// The landing spans its store kept at its last open, which the open placed again.
     kept: u64,
+    /// The records the deployment's folds took by its last landing.
+    landed: u64,
     db: String,
     store: Option<EmbeddedStore>,
     fields: Fields,
@@ -568,6 +570,7 @@ impl Device {
             replica,
             opens: 0,
             kept: 0,
+            landed: 0,
             store: Some(store),
             db,
             fields,
@@ -1488,6 +1491,7 @@ impl<'a> System<'a> {
             .flatten()
             .and_then(|control| u32::try_from(control.counter).ok());
         let chunks = self.deployment.chunks(device.writer, device.index, since)?;
+        let taken = self.deployment.folded;
         let rows = if page.row.is_none() {
             vec![(NAME.to_owned(), page.digest, self.deployment.value.clone())]
         } else {
@@ -1527,7 +1531,7 @@ impl<'a> System<'a> {
             bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
         probe.add(device.store.as_ref());
         growth::wire(0, answer);
-        self.carried = device.unsettled();
+        self.carried = taken - std::mem::replace(&mut device.landed, taken) + device.unsettled();
         let settled = settled.map_err(|error| format!("its landing: {error}"))?;
         let rekeyed = device.rekeyed() > was;
         self.aligned
