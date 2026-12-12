@@ -1,4 +1,4 @@
-//! The store's room order and what it holds (docs/spec/sync/peers.yaml, Room).
+//! docs/spec/sync/peers.yaml, Room
 
 mod check;
 pub(crate) mod claims;

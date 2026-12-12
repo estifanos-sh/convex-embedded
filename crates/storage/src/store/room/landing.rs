@@ -219,8 +219,6 @@ impl UnitLanded {
         out.finish()
     }
 
-    /// # Errors
-    /// Bytes that are not [`Self::encode`]'s.
     pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
         let mut input = value::Reader::new(bytes);
         let ts = input.option(&mut value::Reader::i64)?;
@@ -253,6 +251,5 @@ impl UnitLanded {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: the room rows an answer carried, each by its table and
-/// hosted id, with its fold units' landings by name (empty for the plain fields).
+/// docs/spec/sync/peers.yaml, Ranked
 pub type LandedUnits = Vec<(String, String, Vec<(String, UnitLanded)>)>;

@@ -16,11 +16,7 @@ pub const PROVED: u8 = 1;
 /// docs/spec/sync/peers.yaml, Superseded
 pub type Place = (String, String, String);
 
-/// docs/spec/storage/durability.md, Marker: one frame record a room keeps, by its author (packed
-/// account and device) and turn: the frame's wire form where it holds the frame, and its author's
-/// signature of the `rejected` verdict that names it where it holds one; neither drops the record.
-/// `owed`: the frame is this device's own, its record owed its answer (docs/spec/sync/peers.yaml,
-/// Released), which the settle of the record's push clears in its commit.
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub author: u64,
@@ -30,8 +26,7 @@ pub struct Kept {
     pub owed: bool,
 }
 
-/// docs/spec/storage/durability.md, Marker: one signed fact a room keeps, by its kind and key,
-/// with its entry, or none to drop it.
+/// docs/spec/storage/durability.md, Marker
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fact {
     pub kind: u8,
@@ -39,8 +34,7 @@ pub struct Fact {
     pub entry: Option<Vec<u8>>,
 }
 
-/// docs/spec/storage/durability.md, Marker: what a room changed since the store last took it, its
-/// frame records and facts, each kept in place in the commit of its event or render.
+/// docs/spec/storage/durability.md, Marker
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keep {
     pub frames: Vec<Kept>,
@@ -54,8 +48,6 @@ impl Keep {
     }
 }
 
-/// What the store keeps of a room: its frame records in author and turn order, its facts. entries
-/// by kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stored {
     pub frames: Vec<Kept>,
@@ -63,13 +55,11 @@ pub struct Stored {
 }
 
 impl Stored {
-    /// How many records it holds.
     #[must_use]
     pub const fn records(&self) -> usize {
         self.frames.len() + self.facts.len()
     }
 
-    /// The bytes its frames, verdicts and facts hold.
     #[must_use]
     pub fn bytes(&self) -> usize {
         let frames: usize = self
@@ -235,11 +225,8 @@ impl Order<'_, '_> {
         }
     }
 
-    /// docs/spec/storage/durability.md, Savepoint; docs/spec/sync/peers.yaml, Room, Forked,
-    /// Released
-    ///
-    /// # Errors
-    /// A record that does not decode, or `deleted`'s.
+    /// docs/spec/storage/durability.md, Savepoint;
+    /// docs/spec/sync/peers.yaml, Room, Forked, Released
     pub fn restore(
         &mut self,
         stored: &Stored,
