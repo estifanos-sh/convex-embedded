@@ -626,13 +626,6 @@ struct Stall {
 }
 
 impl PushLane {
-    /// docs/spec/fields/feeds.yaml, Reasked
-    pub(crate) fn handed(&mut self, granted: Vec<(String, String, String)>) {
-        if !granted.is_empty() {
-            self.watch.handed(granted);
-        }
-    }
-
     /// docs/spec/fields/log.yaml, Owed
     pub(crate) fn waits(&self) -> Option<&crate::push::Wait> {
         self.waiting
@@ -884,11 +877,20 @@ impl PushLane {
         watch: &mut super::held::Watch,
         session: &Session,
     ) -> RemoteResult<()> {
-        let (renamed, refused) = session.store.read(|store| {
+        let (renamed, refused, granted) = session.store.read(|store| {
             let fields = store.fields();
-            Ok((fields.renamed()?, fields.refused()?))
+            let granted = fields
+                .granted()?
+                .into_iter()
+                .map(|(table, row)| {
+                    let hosted = hosted_id_of(store, &table, &row)?.unwrap_or_else(|| row.clone());
+                    Ok((table, row, hosted))
+                })
+                .collect::<RemoteResult<Vec<_>>>()?;
+            Ok((fields.renamed()?, fields.refused()?, granted))
         })?;
         watch.renamed(&renamed);
+        watch.handed(granted);
         held.renamed(renamed);
         held.respelled(refused);
         Ok(())

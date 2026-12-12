@@ -372,6 +372,12 @@ impl Fields<'_> {
             .read(|txn| Ok::<_, StorageError>(txn.held_renamed()))
     }
 
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub fn granted(&self) -> Result<Vec<(String, String)>, StorageError> {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.held_granted()))
+    }
+
     /// docs/spec/fields/merge.yaml, Assigned: each unsent record a settlement's respelling
     /// refused since this last answered, as its field's reference and counter, which the
     /// settlement kept as a `rejected` revision.

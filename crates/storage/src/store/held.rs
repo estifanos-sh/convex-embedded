@@ -142,6 +142,8 @@ pub struct Holds {
     /// docs/spec/storage/ids.md, Settled: each field a settlement refiled, as `(minted, hosted)`
     /// references, since the driver last took them.
     renamed: Vec<(String, String)>,
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub(super) granted: Vec<(String, String)>,
     /// docs/spec/fields/merge.yaml, Assigned: each unsent record a settlement's respelling refused,
     /// as its field's reference and counter, kept as a `rejected` revision in that settlement and
     /// left the order unsent once the driver takes it.
@@ -190,6 +192,7 @@ enum Undo {
 pub(super) struct Mark {
     undone: usize,
     renamed: usize,
+    granted: usize,
     unkeyed: usize,
 }
 
@@ -210,6 +213,7 @@ impl Holds {
         let begun = Mark {
             undone: 0,
             renamed: self.renamed.len(),
+            granted: self.granted.len(),
             unkeyed: self.unkeyed.len(),
         };
         self.journal = Some((begun, Vec::new()));
@@ -232,6 +236,7 @@ impl Holds {
         self.journal.as_ref().map(|(_, undone)| Mark {
             undone: undone.len(),
             renamed: self.renamed.len(),
+            granted: self.granted.len(),
             unkeyed: self.unkeyed.len(),
         })
     }
@@ -342,6 +347,7 @@ impl Holds {
             }
         }
         self.renamed.truncate(mark.renamed);
+        self.granted.truncate(mark.granted);
         self.unkeyed.truncate(mark.unkeyed);
         for name in unread {
             self.fields.remove(&name);
@@ -1350,6 +1356,11 @@ impl Txn<'_> {
 
     pub(crate) fn held_renamed(&self) -> Vec<(String, String)> {
         std::mem::take(&mut self.store().held.lock().renamed)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub(crate) fn held_granted(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.store().held.lock().granted)
     }
 
     pub(crate) fn held_fallen(&self) -> Vec<String> {

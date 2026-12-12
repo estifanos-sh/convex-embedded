@@ -804,8 +804,6 @@ pub struct RemotePageWriteResult {
     pub tailed: Vec<CommitResult>,
     pub flipped: Vec<RetainedRevision>,
     pub filed: Vec<String>,
-    /// docs/spec/fields/feeds.yaml, Reasked
-    pub granted: Vec<(String, String, String)>,
 }
 
 /// One hosted/local document-ID binding accepted with an applied push verdict.

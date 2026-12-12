@@ -2043,6 +2043,13 @@ impl Txn<'_> {
         caps: &[(String, String, i64)],
     ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
+        if !caps.is_empty() {
+            self.store()
+                .held
+                .lock()
+                .granted
+                .push((table.to_owned(), row.to_owned()));
+        }
         for (field, cap, up_to) in caps {
             let at = Place {
                 identity: &identity,
