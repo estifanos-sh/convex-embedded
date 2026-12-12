@@ -35,12 +35,11 @@ the rest of the tree first. A batch's placements read every list and run their e
 every ancestor a settle walks, in one signal, the reader chasing a walk's next level without
 running the step again; a write files its containers before its directory, so the directory's
 persist reads every row a changed group holds unread in one signal. A list the tree made since it was read, and a key a purge took, signal
-nothing. A version's lists name each sibling list holding history by its directory key, so a pass
-over history restores only those, its overrides and marks theirs rather than its order's; a sweep
-returns them by path and parent, never in the order the tree read them.
+nothing.
 
 ## History
 
-A history container's overrides and marks are its `lists`', so a pass over history restores only the
-containers they name. They name only a container holding history (a tombstone, a dropped run, an
-override or a mark): a settled one is left out, so a write restores none its last write settled.
+A list's or tree's history is its slot's logged rows past a seed: a fold loads from the seed and
+folds only those rows, so a read or a write follows the container and the rows past the seed, never
+what the seed holds (fields/log.yaml, Listed). A dead run keeps its id, length and anchor and drops
+its text, deleters and marks (fields/log.yaml, Dead).
