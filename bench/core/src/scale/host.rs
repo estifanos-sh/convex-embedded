@@ -327,6 +327,12 @@ impl Performer for Taken {
                     CoreEffect::Trace { span, .. } => {
                         heard.send(Served::Traced(span)).ok();
                     }
+                    CoreEffect::Settle {
+                        answer: CoreAnswer::Failed { failure },
+                        ..
+                    } => {
+                        heard.send(Served::Failed(failure)).ok();
+                    }
                     _ => {}
                 }
             }
@@ -419,6 +425,7 @@ fn resolved(
 /// it, and the transactions it began.
 fn unread(
     dir: &std::path::Path,
+    first: &dyn Fn() -> CoreInput<'static>,
     at: Option<(u64, u64)>,
 ) -> Result<(usize, Option<Failure>, u64), String> {
     let (heard, hearing) = mpsc::channel();
@@ -434,9 +441,9 @@ fn unread(
     arm(at);
     let mut settled = 0;
     let mut failed = None;
-    let mut browse = Some(CoreInput::Browsed);
+    let mut first = Some(first());
     'flushes: for call in FLUSHES {
-        let inputs = browse
+        let inputs = first
             .take()
             .into_iter()
             .chain([CoreInput::Flush { call }])
@@ -476,11 +483,15 @@ const UNREAD_HANG: Duration = Duration::from_secs(2);
 
 /// Whether a store whose browse fails its one read serves on, both flushes settled, and reads
 /// for that browse once more, and ends only where the read fails in the turn it was owed to too.
-fn unreads(dir: &std::path::Path) -> Result<bool, String> {
-    let (settled, failed, began) = unread(dir, None)?;
+fn unreads(
+    dir: &std::path::Path,
+    name: &str,
+    first: &dyn Fn() -> CoreInput<'static>,
+) -> Result<bool, String> {
+    let (settled, failed, began) = unread(dir, first, None)?;
     if settled != FLUSHES.len() || failed.is_some() || began == 0 {
         return Err(format!(
-            "a browse and two flushes with no read failed began {began} transactions, settled {settled} and ended {}",
+            "{name} and two flushes with no read failed began {began} transactions, settled {settled} and ended {}",
             failed
                 .and_then(|failure| failure.code)
                 .as_deref()
@@ -491,7 +502,7 @@ fn unreads(dir: &std::path::Path) -> Result<bool, String> {
     let mut hung = Vec::new();
     let mut unowed = Vec::new();
     for at in 0..began {
-        let (settled, failed, again) = unread(dir, Some((at, 1)))?;
+        let (settled, failed, again) = unread(dir, first, Some((at, 1)))?;
         match failed {
             Some(failure) => ended.push(format!(
                 "{at} {}",
@@ -502,14 +513,14 @@ fn unreads(dir: &std::path::Path) -> Result<bool, String> {
             None => {}
         }
     }
-    let (_, every, _) = unread(dir, Some((0, u64::MAX)))?;
+    let (_, every, _) = unread(dir, first, Some((0, u64::MAX)))?;
     let every = every.and_then(|failure| failure.code);
     let pass = ended.is_empty()
         && hung.is_empty()
         && unowed.is_empty()
         && every.as_deref() == Some("EMBEDDED_STORAGE");
     println!(
-        "H9 host: one failed read in each of {began} transactions of a browse and two flushes: the store ended at [{}], a flush never settled at [{}], the read was not owed once more at [{}]; every read failed: {}: {}",
+        "H9 host: one failed read in each of {began} transactions of {name} and two flushes: the store ended at [{}], a flush never settled at [{}], the read was not owed once more at [{}]; every read failed: {}: {}",
         ended.join(", "),
         hung.join(", "),
         unowed.join(", "),
@@ -621,7 +632,9 @@ pub(crate) fn run() -> ExitCode {
             "H7 host: a dropped turn was answered, so the refused case is no longer the only way out"
         );
     }
-    let by_served = match resolves(&dir).and_then(|held| Ok(unreads(&dir)? && held)) {
+    let by_served = match resolves(&dir)
+        .and_then(|held| Ok(unreads(&dir, "a browse", &|| CoreInput::Browsed)? && held))
+    {
         Ok(held) => held,
         Err(error) => {
             eprintln!("the store handed a resolve or failed a read: {error}");

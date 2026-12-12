@@ -255,8 +255,8 @@ impl Rooms {
         if self.told == Some(keeps) {
             return Ok(moved);
         }
-        self.told = Some(keeps);
         let tips = outbox.sealer.tips()?;
+        self.told = Some(keeps);
         for room in self.held.values_mut() {
             moved.join(room.stream.keyrings(&tips));
         }
@@ -269,41 +269,47 @@ impl Rooms {
         entropy: &mut seal::Entropy,
         outbox: &mut Outbox,
     ) -> Result<(bool, Moved), StorageError> {
-        let mut asked = Vec::new();
         let mut brought = Vec::new();
-        let mut asks = Vec::new();
         for (audience, room) in &mut self.held {
             let (tips, records) = room.stream.asked();
-            asked.extend(
+            self.unanswered.tips.extend(
                 tips.into_iter()
                     .map(|(link, tips, reply)| (audience.clone(), link, tips, reply)),
             );
             for (link, mut records) in records {
                 let ranges = std::mem::take(&mut records.ranges);
                 if !ranges.is_empty() {
-                    asks.push((audience.clone(), link, records.root, ranges));
+                    self.unanswered.ranges.push_back((
+                        audience.clone(),
+                        link,
+                        records.root,
+                        ranges,
+                    ));
                 }
                 brought.push(records);
             }
         }
         let keyed = outbox.sealer.linked(entropy, brought)?;
-        let mut moved = self.tell(outbox)?;
-        for (audience, link, tips, reply) in asked {
-            let (records, more) = outbox.sealer.lacks(&tips)?;
-            if let Some(room) = self.held.get_mut(&audience) {
-                room.stream.keys(link, records);
-                if more && !reply {
-                    moved.join(room.stream.tell(link, true));
+        let told = self.tell(outbox)?;
+        self.unshown.join(told);
+        while let Some((audience, link, tips, reply)) = self.unanswered.tips.front() {
+            let (records, more) = outbox.sealer.lacks(tips)?;
+            if let Some(room) = self.held.get_mut(audience) {
+                room.stream.keys(*link, records);
+                if more && !*reply {
+                    self.unshown.join(room.stream.tell(*link, true));
                 }
             }
+            self.unanswered.tips.pop_front();
         }
-        for (audience, link, root, ranges) in asks {
-            let records = outbox.sealer.ranged(&root, &ranges)?;
-            if let (Some(records), Some(room)) = (records, self.held.get_mut(&audience)) {
-                room.stream.keys(link, vec![records]);
+        while let Some((audience, link, root, ranges)) = self.unanswered.ranges.front() {
+            let records = outbox.sealer.ranged(root, ranges)?;
+            if let (Some(records), Some(room)) = (records, self.held.get_mut(audience)) {
+                room.stream.keys(*link, vec![records]);
             }
+            self.unanswered.ranges.pop_front();
         }
-        Ok((keyed, moved))
+        Ok((keyed, std::mem::take(&mut self.unshown)))
     }
 
     /// docs/spec/sync/peers.yaml, Departed; docs/spec/storage/durability.md, Savepoint

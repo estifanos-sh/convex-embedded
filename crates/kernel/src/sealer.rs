@@ -1257,7 +1257,15 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    pub(crate) fn keep(&mut self) -> Result<(), storage::StorageError> {
+    pub(crate) fn keep(&mut self) -> Result<bool, storage::StorageError> {
+        self.flush()?;
+        let told = self.held.keys_mut().is_some_and(Keys::told);
+        self.keyed |= told;
+        Ok(told)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn flush(&mut self) -> Result<(), storage::StorageError> {
         let Some(store) = self.store.as_ref() else {
             return Ok(());
         };
@@ -1268,7 +1276,13 @@ impl Sealer {
                 deleted: std::mem::take(&mut self.deletes),
                 ..KeyringsHeld::default()
             };
-            store.keyrings().keep(&store.identity().key(), &kept)?;
+            let written = store.keyrings().keep(&store.identity().key(), &kept);
+            if written.is_err() {
+                self.remembered = kept.members;
+                self.unmembered = kept.unmembered;
+                self.deletes = kept.deleted;
+            }
+            written?;
         }
         match self.held.keys_mut() {
             Some(keys) => keys.keep(store),
@@ -1324,10 +1338,11 @@ impl Sealer {
         if records.is_empty() {
             return Ok(false);
         }
-        let linked = keys.linked(store, records)?;
-        let advanced = keys.advance(store, entropy)?;
-        self.keyed |= linked || advanced;
-        Ok(linked || advanced)
+        keys.linked(store, records)?;
+        keys.advance(store, entropy)?;
+        let moved = keys.told();
+        self.keyed |= moved;
+        Ok(moved)
     }
 
     /// docs/spec/sync/sealer.yaml, Turn
@@ -1344,10 +1359,11 @@ impl Sealer {
             return self.unsent_turn(&answers);
         };
         self.unsent = None;
-        let answered = keys.answered(store, answers)?;
-        let advanced = keys.advance(store, entropy)?;
-        self.keyed |= answered || advanced;
-        Ok(answered || advanced)
+        keys.answered(store, answers)?;
+        keys.advance(store, entropy)?;
+        let moved = keys.told();
+        self.keyed |= moved;
+        Ok(moved)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -1632,7 +1648,7 @@ impl Sealer {
     /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn present(&mut self, host: &mut dyn Share) -> Result<(), storage::StorageError> {
         if self.held.keys().is_some_and(Keys::sharing) {
-            self.keep()?;
+            self.flush()?;
         }
         if let Some(keys) = self.held.keys_mut() {
             keys.present(host);

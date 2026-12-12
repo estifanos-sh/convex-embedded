@@ -632,7 +632,7 @@ impl Core {
             .schedule
             .finished(now, &self.store, &self.calls, outcome)
         {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
         self.jobs_written();
     }

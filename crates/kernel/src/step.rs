@@ -23,6 +23,7 @@ impl Core {
         if let Some(failure) = self.broken.answer(false) {
             return Reply::failed(&failure);
         }
+        self.write_receipts();
         let mut frames = Vec::new();
         for input in decoded {
             self.input(now, input, &mut frames);
@@ -60,8 +61,10 @@ impl Core {
         self.run_watches(now);
         self.wake_actions(now);
         self.stand_keys();
-        if let Err(error) = self.outbox.sealer.keep() {
-            self.broken.fail(error.into());
+        match self.outbox.sealer.keep() {
+            Ok(true) => self.unseal(),
+            Ok(false) => {}
+            Err(error) => self.broken.unread(error),
         }
         self.linked_keys(now);
     }
@@ -151,24 +154,27 @@ impl Core {
                 }
             }
         }
-        let linked = turned.and_then(|turned| {
-            let (linked, moved) = self.peers.keyrings(&mut self.sealing, &mut self.outbox)?;
-            client.placed(now, moved, (&mut self.outbox, &mut self.watches));
-            Ok(turned || linked)
-        });
-        match linked {
-            Ok(true) => {
-                self.outbox.unsealed();
-                self.calls.landed();
-                // docs/spec/fields/sealed.yaml, Served
-                if self.outbox.sealer.file_waited() {
-                    let rereads = self.watches.reread(None, &mut self.outbox);
-                    self.tally.reread(rereads);
-                }
+        let linked = self
+            .peers
+            .keyrings(&mut self.sealing, &mut self.outbox)
+            .map(|(linked, moved)| {
+                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+                linked
+            });
+        let mut keyed = false;
+        for moved in [turned, linked] {
+            match moved {
+                Ok(moved) => keyed |= moved,
+                Err(error) => self.broken.unread(error),
             }
-            Ok(false) => {}
-            Err(error) => {
-                self.broken.fail(error.into());
+        }
+        if keyed {
+            self.outbox.unsealed();
+            self.calls.landed();
+            // docs/spec/fields/sealed.yaml, Served
+            if self.outbox.sealer.file_waited() {
+                let rereads = self.watches.reread(None, &mut self.outbox);
+                self.tally.reread(rereads);
             }
         }
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
@@ -238,17 +244,22 @@ impl Core {
             Ok((linked, moved)) => {
                 self.rendered(now, moved);
                 if linked {
-                    self.outbox.unsealed();
-                    self.calls.landed();
-                    if self.outbox.sealer.file_waited() {
-                        let rereads = self.watches.reread(None, &mut self.outbox);
-                        self.tally.reread(rereads);
-                    }
+                    self.unseal();
                 }
             }
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
             }
+        }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Unkeyed, Served
+    fn unseal(&mut self) {
+        self.outbox.unsealed();
+        self.calls.landed();
+        if self.outbox.sealer.file_waited() {
+            let rereads = self.watches.reread(None, &mut self.outbox);
+            self.tally.reread(rereads);
         }
     }
 
@@ -298,7 +309,7 @@ impl Core {
         }
         let mut shares = sealer::Shares::default();
         if let Err(error) = self.outbox.sealer.present(&mut shares) {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
         for (link, token) in shares.0 {
             self.outbox.effect(&CoreEffect::Share { link, token });

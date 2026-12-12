@@ -19,6 +19,7 @@ mod journal;
 mod outbox;
 mod peers;
 mod reads;
+mod receipts;
 mod replication;
 mod report;
 mod rooms;
@@ -221,6 +222,8 @@ pub struct Core {
     answers: Vec<binding::ReadAnswer>,
     /// docs/spec/runtime/kernel.yaml, Broken
     broken: broken::Broken,
+    /// docs/spec/runtime/kernel.yaml, Fenced
+    receipts: receipts::Receipts,
     asked: Asked,
     phase: Phase,
     /// docs/spec/runtime/kernel.yaml, Reopened
@@ -483,6 +486,7 @@ impl Core {
             session_token: None,
             answers: Vec::new(),
             broken: broken::Broken::default(),
+            receipts: receipts::Receipts::default(),
             asked: Asked::default(),
             phase: Phase::Open,
             opened: Opened {

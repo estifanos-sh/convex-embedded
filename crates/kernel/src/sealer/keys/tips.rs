@@ -247,9 +247,12 @@ impl Keys {
                 ));
             }
         }
-        let logged = self.answered(store, logs)?;
-        let filed = self.answered(store, filed)?;
-        let keyed = self.answered(store, keyed)?;
-        Ok(logged || filed || keyed)
+        let logged = self.took(logs);
+        let filed = self.took(filed);
+        let keyed = self.took(keyed);
+        let moved = logged || filed || keyed;
+        self.untold |= moved;
+        self.keep(store)?;
+        Ok(moved)
     }
 }

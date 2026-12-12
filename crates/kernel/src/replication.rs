@@ -481,7 +481,7 @@ impl Core {
         self.hosted.unsent(unsent);
         self.print(logs);
         for (mutation, client, answer) in answers {
-            self.receipts(&mut |store| crate::handlers::keep(store, &client, &mutation, &answer));
+            self.receipts(crate::receipts::Receipt::answer(client, mutation, answer));
         }
         self.replication.connections = self.replication.connections.saturating_add(connections);
         if let Some(tick) = tick {

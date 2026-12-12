@@ -1,9 +1,9 @@
 //! docs/spec/runtime/kernel.yaml, Fenced
 
 use crate::outbox::On;
+use crate::receipts::Receipt;
 use crate::scope::{Attachment, Claim};
 use binding::{CoreAnswer, CoreInput, Failure};
-use storage::{EmbeddedStore, StorageError};
 use value::Time;
 
 #[cfg(unix)]
@@ -83,13 +83,19 @@ impl Core {
                 client,
                 mutation_ids,
             } => {
-                self.receipts(&mut |store| store.mutation().receipt().ack(&client, &mutation_ids));
+                self.receipts(Receipt::Ack {
+                    client,
+                    mutations: mutation_ids,
+                });
             }
             CoreInput::Keep {
                 client,
                 mutation_ids,
             } => {
-                self.receipts(&mut |store| store.mutation().receipt().keep(&client, &mutation_ids));
+                self.receipts(Receipt::Keep {
+                    client,
+                    mutations: mutation_ids,
+                });
             }
             CoreInput::Gone { worker } => {
                 if let Some(provider) = self.scope.gone(&worker) {
@@ -99,7 +105,7 @@ impl Core {
             }
             CoreInput::Ended { client } => {
                 if self.scope.ended(&client) {
-                    self.receipts(&mut |store| store.mutation().receipt().clear(&client));
+                    self.receipts(Receipt::Clear { client });
                 }
             }
             CoreInput::Heard { fence, leader } => {
@@ -113,12 +119,22 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Fenced
-    pub(super) fn receipts(
-        &mut self,
-        work: &mut dyn FnMut(&EmbeddedStore) -> Result<(), StorageError>,
-    ) {
-        if let Err(error) = self.stored(work) {
-            self.broken.fail(error.into());
+    pub(super) fn receipts(&mut self, receipt: Receipt) {
+        self.receipts.owe(receipt);
+        self.write_receipts();
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/storage/end.md, Failed
+    pub(super) fn write_receipts(&mut self) {
+        if !self.receipts.owed() {
+            return;
+        }
+        let mut written = Ok(());
+        let done = self
+            .store
+            .job(&mut |store| written = self.receipts.write(store));
+        if let Err(error) = done.and(written) {
+            self.broken.unread(error);
         }
     }
 
@@ -126,7 +142,7 @@ impl Core {
         for call in self.outbox.ended() {
             self.unbar(&[call]);
             if let Some(client) = self.scope.settled(call) {
-                self.receipts(&mut |store| store.mutation().receipt().clear(&client));
+                self.receipts(Receipt::Clear { client });
             }
         }
         for (call, request) in self.outbox.unjoined() {
@@ -145,7 +161,7 @@ impl Core {
         }
         let moved = self.acks.floor();
         if moved != floor {
-            self.receipts(&mut |store| store.fields().floor(moved));
+            self.receipts(Receipt::Floor { floor: moved });
         }
     }
 
@@ -336,7 +352,7 @@ impl Core {
         self.setup_close();
         let open = self.phase == Phase::Open;
         self.moves(Phased::Close);
-        self.receipts(&mut |store| store.mutation().receipt().flush());
+        self.receipts(Receipt::Flush);
         self.hosted.stir();
         if open {
             self.end_firsts();

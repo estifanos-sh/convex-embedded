@@ -485,11 +485,12 @@ impl Keys {
         {
             return Ok(());
         }
+        store.keyrings().keep(&self.partition, &self.unkept)?;
         let kept = std::mem::take(&mut self.unkept);
         if !kept.logs.is_empty() || !kept.wraps.is_empty() || !kept.senders.is_empty() {
             self.moves += 1;
         }
-        store.keyrings().keep(&self.partition, &kept)
+        Ok(())
     }
 
     /// docs/spec/sync/sealer.yaml, Turn
@@ -525,16 +526,18 @@ impl Keys {
         self.prune();
         // docs/spec/sync/keys.yaml, Slot
         if let Some(appended) = self.unpredecessor(entropy) {
-            self.keep(store)?;
             if appended {
                 self.restate();
             }
+            self.untold |= appended;
+            self.keep(store)?;
             return Ok(appended);
         }
         // docs/spec/sync/keys.yaml, Leave
         if self.unconvict(entropy) {
-            self.keep(store)?;
             self.restate();
+            self.untold = true;
+            self.keep(store)?;
             return Ok(true);
         }
         moved |= self.heal(entropy);
@@ -549,10 +552,11 @@ impl Keys {
         moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.relabel(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
-        self.keep(store)?;
         if moved {
             self.restate();
         }
+        self.untold |= moved;
+        self.keep(store)?;
         Ok(moved)
     }
 }

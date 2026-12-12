@@ -24,6 +24,19 @@ struct Leased {
 }
 
 /// docs/spec/runtime/kernel.yaml, Leased
+#[derive(Default)]
+enum Lease {
+    #[default]
+    Free,
+    Run(Leased),
+    Ended {
+        leased: Leased,
+        outcome: Outcome,
+        at: i64,
+    },
+}
+
+/// docs/spec/runtime/kernel.yaml, Leased
 pub(crate) enum Outcome {
     Committed,
     Completed,
@@ -35,7 +48,7 @@ pub(crate) struct Schedule {
     local: Option<bool>,
     next: Next,
     expiry: Next,
-    leased: Option<Leased>,
+    leased: Lease,
     /// docs/spec/runtime/kernel.yaml, Leased
     seen: Option<String>,
     /// docs/spec/runtime/kernel.yaml, Leased
@@ -48,7 +61,7 @@ impl Default for Schedule {
             local: None,
             next: Next::Stale,
             expiry: Next::Stale,
-            leased: None,
+            leased: Lease::Free,
             seen: None,
             written: BTreeSet::new(),
         }
@@ -116,7 +129,8 @@ impl Schedule {
         calls: &Calls,
     ) -> Result<Option<(ScheduledJob, String)>, StorageError> {
         self.sync(calls);
-        let (Some(local), None) = (self.local, &self.leased) else {
+        self.conclude(store, calls)?;
+        let (Some(local), Lease::Free) = (self.local, &self.leased) else {
             return Ok(None);
         };
         let key = calls.partition();
@@ -135,7 +149,7 @@ impl Schedule {
             .extend(leased.iter().map(|job| job.job_id.clone()));
         Ok(leased.map(|job| {
             let partition = key.to_owned();
-            self.leased = Some(Leased {
+            self.leased = Lease::Run(Leased {
                 job: job.job_id.clone(),
                 partition: partition.clone(),
                 kind: job.kind,
@@ -145,7 +159,10 @@ impl Schedule {
     }
 
     pub(crate) fn running(&self) -> Option<storage::ScheduledFunctionKind> {
-        self.leased.as_ref().map(|leased| leased.kind)
+        match &self.leased {
+            Lease::Run(leased) => Some(leased.kind),
+            Lease::Free | Lease::Ended { .. } => None,
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Leased
@@ -156,19 +173,39 @@ impl Schedule {
         calls: &Calls,
         outcome: Outcome,
     ) -> Result<(), StorageError> {
-        let Some(leased) = self.leased.take() else {
+        match std::mem::take(&mut self.leased) {
+            Lease::Run(leased) => {
+                self.leased = Lease::Ended {
+                    leased,
+                    outcome,
+                    at: now.now_ms(),
+                };
+            }
+            held => self.leased = held,
+        }
+        self.conclude(store, calls)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
+    fn conclude(&mut self, store: &EmbeddedStore, calls: &Calls) -> Result<(), StorageError> {
+        let Lease::Ended {
+            leased,
+            outcome,
+            at,
+        } = &self.leased
+        else {
             return Ok(());
         };
-        let job = leased.job.as_str();
-        self.stale();
         if calls.serves(&Stand::Partition {
-            key: leased.partition,
+            key: leased.partition.clone(),
         }) {
+            settle(store, *at, &leased.job, outcome)?;
             if !matches!(outcome, Outcome::Committed) {
-                self.written.insert(job.to_owned());
+                self.written.insert(leased.job.clone());
             }
-            settle(store, now, job, outcome)?;
         }
+        self.leased = Lease::Free;
+        self.stale();
         Ok(())
     }
 
@@ -179,7 +216,7 @@ impl Schedule {
         store: &EmbeddedStore,
     ) -> Result<Option<f64>, StorageError> {
         let due = match (self.local, &self.leased) {
-            (Some(local), None) => self.due(store, local)?,
+            (Some(local), Lease::Free) => self.due(store, local)?,
             _ => None,
         };
         let expiry = self.expiring(store)?;
@@ -220,20 +257,18 @@ const fn precise(due: i64) -> f64 {
 
 fn settle(
     store: &EmbeddedStore,
-    now: Time,
+    at: i64,
     job: &str,
-    outcome: Outcome,
+    outcome: &Outcome,
 ) -> Result<(), StorageError> {
     match outcome {
         Outcome::Committed => Ok(()),
-        Outcome::Completed => stored(store, &mut |store| {
-            store.schedule().complete(job, now.now_ms())
-        })
-        .map(drop),
-        Outcome::Failed(error) => stored(store, &mut |store| {
-            store.schedule().fail(job, now.now_ms(), &error)
-        })
-        .map(drop),
+        Outcome::Completed => {
+            stored(store, &mut |store| store.schedule().complete(job, at)).map(drop)
+        }
+        Outcome::Failed(error) => {
+            stored(store, &mut |store| store.schedule().fail(job, at, error)).map(drop)
+        }
     }
 }
 

@@ -48,6 +48,10 @@ Broken:
     and owes the next, and that turn's step reads again; a read that fails in that turn too is the
     store's failure, the first one's, so no step is retried without end (principles.NoLoss). A
     step that took its work before its store failed it breaks as before, the reopen its retry.
+    The keys' keep is owed again: what a turn's answers and records moved is taken
+    in memory, stays unkept and untold where the store fails the keep, and is kept, told and
+    unsealed at the next turn (sync/sealer.yaml, Turn), as the asks a room's links made of its
+    keyrings stay queued until each is answered (sync/peers.yaml, Keyrings).
     An instance's end is the reopen's instead
     (Reopened), and a stopping core's own refusal breaks nothing (storage/close.md, Steps). What
     the core is handed from outside it refuses where it arrives and for that alone, by the code its
@@ -64,6 +68,8 @@ Broken:
       storage/close.Steps,
       runtime/calls.Trace,
       sync/peers.Book,
+      sync/peers.Keyrings,
+      sync/sealer.Turn,
       principles.NoLoss,
       principles.Typed,
       principles.Explicit,
@@ -551,8 +557,10 @@ Leased:
     from the store again only after a job was written, leased, settled or the partition moved, and
     no due job is named while one runs or before the host runs jobs, for an input ends each of those
     waits. A host that replicates runs only the device's own functions' jobs, and the jobs the
-    scheduler writes reach the watches as `_scheduled_functions` rows.
-  from: [runtime/calls.Scheduler, mutations/scheduler.Retention, Woken, principles.Events]
+    scheduler writes reach the watches as `_scheduled_functions` rows. The lease is one state:
+    free, run, or ended with its outcome and the time it ended, which a settlement its store failed
+    stays in until the next turn settles it at that time, no job leased before (Broken).
+  from: [runtime/calls.Scheduler, mutations/scheduler.Retention, Woken, Broken, principles.Events]
 
 Slotted:
   rule: >-
@@ -629,8 +637,18 @@ Fenced:
     is a frame still in flight. A worker carries only its own client's requests (runtime/tabs.yaml,
     Carried); a client ended stays ended for the term, its receipts going once nothing of it runs,
     so a later replay of it is told from one of a client the term never saw (runtime/tabs.yaml,
-    Superseded); a carried source is fresh only where the worker's page held the session.
-  from: [runtime/tabs.Judge, runtime/tabs.Carried, runtime/tabs.Superseded, runtime/tabs.Receipt]
+    Superseded); a carried source is fresh only where the worker's page held the session. The
+    receipts' writes (an ack, a keep, a clear, an answer, the acked floor, a close's flush) are one
+    queue written in order: a write its store failed stays at its head, nothing behind it written
+    first, and is written before the next turn takes an input (Broken).
+  from:
+    [
+      runtime/tabs.Judge,
+      runtime/tabs.Carried,
+      runtime/tabs.Superseded,
+      runtime/tabs.Receipt,
+      Broken,
+    ]
 
 Gauged:
   rule: >-

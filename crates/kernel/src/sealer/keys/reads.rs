@@ -248,8 +248,14 @@ impl Keys {
         answers: Vec<remote::KeyringAnswer>,
     ) -> Result<bool, StorageError> {
         let moved = self.took(answers);
+        self.untold |= moved;
         self.keep(store)?;
         Ok(moved)
+    }
+
+    /// docs/spec/sync/sealer.yaml, Turn; docs/spec/storage/end.md, Failed
+    pub(crate) const fn told(&mut self) -> bool {
+        std::mem::replace(&mut self.untold, false)
     }
 
     /// docs/spec/sync/sealer.yaml, Asked

@@ -217,6 +217,17 @@ pub(crate) struct Rooms {
     pub(crate) principal: Option<String>,
     /// docs/spec/sync/peers.yaml, Carried
     custodied: Option<(i64, String)>,
+    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/storage/end.md, Failed
+    unanswered: Unanswered,
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/end.md, Failed
+    unshown: Moved,
+}
+
+/// docs/spec/sync/peers.yaml, Keyrings
+#[derive(Default)]
+struct Unanswered {
+    tips: VecDeque<(Scope, u32, Vec<remote::link::wire::Tip>, bool)>,
+    ranges: VecDeque<(Scope, u32, [u8; 32], Vec<remote::link::senders::Range>)>,
 }
 
 impl Rooms {

@@ -972,6 +972,8 @@ pub(crate) struct Keys {
     heard: u64,
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Turn
     pub(crate) moves: u64,
+    /// docs/spec/sync/sealer.yaml, Turn; docs/spec/storage/end.md, Failed
+    untold: bool,
     /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Counted
     pub(crate) counted: Counted,
     /// docs/spec/sync/keys.yaml, Sealer
@@ -1254,6 +1256,7 @@ impl Keys {
             restatements: 0,
             heard: 0,
             moves: 0,
+            untold: false,
             counted: Counted::default(),
             sealers: BTreeSet::new(),
             links: BTreeMap::new(),
