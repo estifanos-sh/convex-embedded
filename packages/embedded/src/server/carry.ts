@@ -21,7 +21,7 @@ import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Place = HeadsArgs["places"][number][number];
 type Sent = HeadsArgs["records"][number];
-/** What a record's handler left of a held field ({@link Removed}). */
+/** {@link Removed} */
 type Left = Sent["held"][number][number]["left"]["kind"];
 /** A record's held entries as its run leaves them, before `fields.push` takes them paged. */
 type Pushed = Omit<Sent, "wrote" | "held"> & {
@@ -38,7 +38,7 @@ type Pushed = Omit<Sent, "wrote" | "held"> & {
 export class Carry {
   /** Each row read before a record of the run wrote it, by `table\u0000rowId`. */
   readonly #rows = new Map<string, GenericDocument | null>();
-  /** Each held field the run's records name, with what the last of them left of it. */
+  /** {@link Removed} */
   readonly #places = new Map<string, { place: Omit<Place, "row">; left: Left }>();
   readonly #born = new Map<string, { table: string; rowId: string }>();
   /** Rows a record of the run deleted, which hold no fold. */
@@ -156,11 +156,10 @@ export class Carry {
   }
 
   /** {@link Versioned}: each fold the push answered written into its row, its value where shown,
-   * every other held field the run left back as its row held it before the run, a field the run
-   * removed whose fold answered that row's value back to it ({@link Removed}), and each settle
-   * it leaves woken: a row read before the run holds the version entries it read, for no handler
-   * writes them and the patch reads the row in its transaction, so only a row the call inserted is
-   * read again. */
+   * every other held field the run left back as its row held it before the run or as its fold
+   * answered it ({@link Removed}), and each settle it leaves woken: a row read before the run
+   * holds the version entries it read, for no handler writes them and the patch reads the row in
+   * its transaction, so only a row the call inserted is read again. */
   async enter(answer: Pick<HeadsAnswer, "entered" | "woken">): Promise<void> {
     const patches = new Map<
       string,
@@ -225,9 +224,7 @@ export class Carry {
     await new Settles(this.ctx.scheduler).rows(Paged.decode(answer.woken));
   }
 
-  /** `present`: whether the row as the run's handler left it holds the field's key, so the empty
-   * fold of a field it removed is not written back ({@link Removed}); the value, its digest and
-   * `framed` are the row before the push. */
+  /** {@link Removed} */
   #row(
     { table, rowId, name, kind }: Omit<Place, "row">,
     left: Left,
