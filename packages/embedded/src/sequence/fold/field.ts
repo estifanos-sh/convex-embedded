@@ -50,6 +50,7 @@ import type {
   Unwritten,
 } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../../docs/spec/fields/log.yaml";
+import type { Explicit } from "../../../../../docs/spec/principles.yaml";
 
 type Container =
   | { readonly kind: "text"; readonly text: Text }
@@ -705,7 +706,11 @@ export class Fold {
 
   /** {@link Positioned} */
   #position(frontier: Frontier | undefined, at: number): readonly [Seen, number | undefined] {
-    if (frontier === undefined || this.#rows.namesAll(frontier, at)) return [Seen.all(), undefined];
+    if (frontier === undefined) return [Seen.all(), undefined];
+    if (this.#rows.namesAll(frontier, at)) {
+      this.#unlens(this.#rows.meta(at).writer);
+      return [Seen.all(), undefined];
+    }
     const lens = this.#moved(frontier, this.#rows.meta(at).writer);
     this.#lens(lens).seen.own = this.#rows.owned(at);
     return [this.#rows.knows(frontier, at), lens];
@@ -713,8 +718,23 @@ export class Fold {
 
   /** {@link Positioned} */
   #focus(frontier: Frontier | undefined, writer: Writer): number | undefined {
-    if (frontier === undefined || this.#rows.namesAll(frontier, NONE)) return undefined;
+    if (frontier === undefined) return undefined;
+    if (this.#rows.namesAll(frontier, NONE)) {
+      const slot = this.#rows.known(writer);
+      if (slot !== undefined) this.#unlens(slot);
+      return undefined;
+    }
     return this.#moved(frontier, this.#rows.slot(writer));
+  }
+
+  /** {@link Explicit} */
+  #unlens(slot: number): void {
+    const lens = this.#lenses.findIndex((held) => held.slot === slot);
+    if (lens < 0) return;
+    this.#lenses.splice(lens, 1);
+    for (const { container } of this.#containers.values())
+      if (container.kind === "text") container.text.unlens(lens);
+      else if (container.kind === "list") container.list.unlens(lens);
   }
 
   #moved(frontier: Frontier, slot: number): number {

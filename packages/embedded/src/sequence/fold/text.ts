@@ -471,6 +471,10 @@ export class Text {
     this.#shifts.length = 0;
   }
 
+  unlens(lens: number): void {
+    this.#shifts.splice(lens, 1);
+  }
+
   insert(
     [left, right, side]: readonly [Id | undefined, Id | undefined, Side],
     first: Id,

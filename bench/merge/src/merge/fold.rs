@@ -3200,7 +3200,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | deepest | typing <n> | laws [gap] | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
+        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | deepest | typing <n> | laws [gap|stale] | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

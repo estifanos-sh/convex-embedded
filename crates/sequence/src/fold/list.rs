@@ -349,6 +349,12 @@ impl List {
         self.stances.clear();
     }
 
+    pub(super) fn unlens(&mut self, lens: usize) {
+        if lens < self.stances.len() {
+            self.stances.remove(lens);
+        }
+    }
+
     fn stand(&mut self, lenses: usize) {
         while self.stances.len() < lenses {
             self.stances.push(Stance::default());

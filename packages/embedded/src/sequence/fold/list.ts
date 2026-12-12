@@ -288,6 +288,10 @@ export class List {
     this.#stances.length = 0;
   }
 
+  unlens(lens: number): void {
+    this.#stances.splice(lens, 1);
+  }
+
   #stand(lenses: number): void {
     while (this.#stances.length < lenses) this.#stances.push(new Stance());
   }

@@ -74,8 +74,9 @@ Pass:
   rule: >-
     From the item after its left origin on its writer's branch, a placement passes the items its
     record did not know (another writer's, placed past its base) within the left origin's subtree,
-    stopping at the first known item or the subtree's end, at a cost of the tree's depth, never the
-    siblings; items a drop at or before its base took out are absent.
+    stopping at the first known item or the subtree's end, at a cost of the tree's depth plus the
+    unknown siblings it passes, times a logarithmic factor; items a drop at or before its base took
+    out are absent.
   from: [Positions, Branches, principles.Cost]
   checked: [converge]
 

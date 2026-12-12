@@ -348,10 +348,11 @@ impl Fold {
         let Some(frontier) = frontier else {
             return (Seen::all(), None);
         };
+        let slot = self.rows.metas[at as usize].writer;
         if self.rows.names_all(frontier, at) {
+            self.unlens(slot);
             return (Seen::all(), None);
         }
-        let slot = self.rows.metas[at as usize].writer;
         let lens = self.moved(frontier, slot);
         self.lenses[lens].seen.own = self.rows.dot(at);
         (self.rows.knows(frontier, at), Some(lens))
@@ -361,10 +362,28 @@ impl Fold {
     pub(super) fn focus(&mut self, frontier: Option<&Frontier>, writer: &Writer) -> Option<usize> {
         let frontier = frontier?;
         if self.rows.names_all(frontier, NONE) {
+            if let Some(slot) = self.rows.known(writer) {
+                self.unlens(slot);
+            }
             return None;
         }
         let slot = self.rows.slot(writer);
         Some(self.moved(frontier, slot))
+    }
+
+    /// docs/spec/principles.yaml, Explicit
+    fn unlens(&mut self, slot: u32) {
+        let Some(lens) = self.lenses.iter().position(|lens| lens.slot == slot) else {
+            return;
+        };
+        self.lenses.remove(lens);
+        for container in self.containers.values_mut() {
+            match container {
+                Container::Text(text) => text.unlens(lens),
+                Container::List(list) => list.unlens(lens),
+                _ => {}
+            }
+        }
     }
 
     fn moved(&mut self, frontier: &Frontier, slot: u32) -> usize {

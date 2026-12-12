@@ -725,6 +725,12 @@ impl Text {
         self.shifts.clear();
     }
 
+    pub(super) fn unlens(&mut self, lens: usize) {
+        if lens < self.shifts.len() {
+            self.shifts.remove(lens);
+        }
+    }
+
     pub(super) fn insert(
         &mut self,
         (left, right, side): (Option<&Id>, Option<&Id>, Side),

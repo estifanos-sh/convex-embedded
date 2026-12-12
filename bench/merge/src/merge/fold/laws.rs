@@ -37,6 +37,10 @@
 //!   between `a` and `b` knowing only `ab`, received one at a time: flat, as a seat finds the first
 //!   sibling of larger id by its id instead of ranking every sibling. `fold laws gap` runs it
 //!   alone.
+//! - `stale` (Pass): the same room, each writer authoring at the frontier naming `ab` alone: the
+//!   places passed per unknown sibling, flat. Its lens's exclusions and searches an author, and a
+//!   fresh keystroke's searches after it, are reported: each lens a stale writer keeps is
+//!   refreshed by every later fold. `fold laws stale` runs it alone.
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -340,6 +344,68 @@ fn gap(n: u64) -> Result<Cost, Fail> {
     Ok(total.per(n))
 }
 
+/// What the `stale` rows count: the places a stale author passed per unknown sibling, the lens's
+/// exclusions and searches an author, and a fresh keystroke's searches after those authors.
+struct Stale {
+    passed: u64,
+    lens: u64,
+    fresh: u64,
+}
+
+/// A text `ab`, then `n` writers each authoring a char between `a` and `b` at the frontier naming
+/// `ab` alone, each settled before the next: every author passes the siblings it did not know
+/// (docs/spec/fields/conflicts.yaml, Pass). Then one keystroke knowing every row.
+fn stale(n: u64) -> Result<Stale, Fail> {
+    let mut typist = Typist::new(Kind::Text);
+    typist.put(&insert(0, "ab"))?;
+    let frontier = Frontier::new(vec![(typist.writer, typist.counter)]);
+    let fold = &mut typist.fold;
+    let start = fold.work;
+    for at in 0..n {
+        let writer = Writer::replica(&format!("stale {at}"));
+        fold.author(Some(&frontier), (&writer, 1), (&writer, 0), &insert(1, "x"))
+            .map_err(|error| error.to_string())?;
+        fold.settle(&writer, 1, at + 2)
+            .map_err(|error| error.to_string())?;
+    }
+    let spent = less(&fold.work, &start);
+    let unknown = (n * (n - 1) / 2).max(1);
+    let start = fold.work;
+    let writer = typist.writer;
+    fold.author(None, (&writer, 2), (&writer, 2), &insert(0, "k"))
+        .map_err(|error| error.to_string())?;
+    fold.settle(&writer, 2, n + 2)
+        .map_err(|error| error.to_string())?;
+    Ok(Stale {
+        passed: spent.passed.div_ceil(unknown),
+        lens: (spent.excluded + spent.sought) / n,
+        fresh: less(&fold.work, &start).sought,
+    })
+}
+
+fn stale_lines() -> Result<Vec<String>, Fail> {
+    let (small, large) = (stale(100)?, stale(1_000)?);
+    println!(
+        "{}",
+        json!({
+            "report": "fold stale lens",
+            "n": 100,
+            "m": 1_000,
+            "exclusions and searches an author": [small.lens, large.lens],
+            "a fresh keystroke's searches": [small.fresh, large.fresh],
+        })
+    );
+    Ok(vec![crate::scale::gate(
+        "Pass",
+        "fold stale gap",
+        "passed an unknown sibling",
+        (100, 1_000),
+        (small.passed, large.passed),
+        "<= 2x",
+        large.passed <= 2 * small.passed.max(1),
+    )])
+}
+
 /// A rich text `2n` long with the stretch of key `k` over ranks `k..k + n`.
 fn overlapping(n: u64) -> Result<(Typist, Cost), Fail> {
     let mut typist = rich_text(2 * n)?;
@@ -604,10 +670,11 @@ const ALL: &[&str] = &["allocations", "bytes allocated", "fold work"];
 #[expect(clippy::too_many_lines, reason = "one line per gate")]
 pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
     if let Some(row) = only {
-        if row != "gap" {
-            return Err(format!("fold laws: no row {row}").into());
-        }
-        let out = gap_lines()?;
+        let out = match row {
+            "gap" => gap_lines()?,
+            "stale" => stale_lines()?,
+            _ => return Err(format!("fold laws: no row {row}").into()),
+        };
         for line in &out {
             println!("{line}");
         }
@@ -659,6 +726,7 @@ pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
             2,
         ),
         gap_lines()?,
+        stale_lines()?,
         lines(
             "G9",
             "fold chains",
