@@ -1514,6 +1514,13 @@ impl List {
             keep
         });
         if self.tree {
+            let covered_prefix = self
+                .moves
+                .iter()
+                .take_while(|held| covered(held.row))
+                .count();
+            work.walked += u64::try_from(covered_prefix).unwrap_or(u64::MAX);
+            self.moves.drain(..covered_prefix);
             return;
         }
         touched.sort_unstable();
@@ -1542,7 +1549,13 @@ impl List {
 #[cfg(feature = "counters")]
 impl List {
     pub(super) fn audit(&self) -> bool {
-        let mut places: Chosen<Id, Place> = Chosen::default();
+        let mut places: Chosen<Id, Place> = self.current.clone();
+        for held in self.moves.iter().rev().filter(|held| !held.skipped) {
+            match held.prior {
+                Some(place) => places.insert(held.item, place),
+                None => places.remove(&held.item),
+            };
+        }
         let mut work = Work::default();
         for held in &self.moves {
             let prior = places.get(&held.item).copied();

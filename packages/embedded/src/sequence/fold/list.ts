@@ -1122,7 +1122,13 @@ export class List {
         for (const item of items) touched.add(item.key);
         this.#touched.delete(row);
       }
-    if (this.tree) return;
+    if (this.tree) {
+      let prefix = 0;
+      while (prefix < this.#moves.length && covered(this.#moves[prefix]?.row ?? FLOOR)) prefix += 1;
+      work.walked += prefix;
+      this.#moves.splice(0, prefix);
+      return;
+    }
     for (const item of touched) {
       work.walked += 1;
       const held = this.items.get(item)?.[1];
