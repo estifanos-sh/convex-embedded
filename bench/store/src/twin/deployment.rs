@@ -55,7 +55,8 @@ type Pushed = (String, i64, Vec<Edited>);
 const BOUND: Bound = storage::held::BOUND;
 
 /// The dictionary index of the first write from outside the replicated functions: each is its
-/// own writer, as each server mutation's run is.
+/// own writer, as each server mutation's run is, under an index no device holds, which a history
+/// of more than `OUTSIDE` writers reaches.
 const OUTSIDE: u32 = 100;
 
 #[expect(
@@ -597,6 +598,9 @@ impl Deployment {
         self.start()?;
         self.raw = None;
         self.outside += 1;
+        while self.ties.contains_key(&(OUTSIDE + self.outside)) {
+            self.outside += 1;
+        }
         let index = OUTSIDE + self.outside;
         let outside = Writer::replica(&format!("twin outside {index}"));
         self.ties.insert(index, outside.tie());

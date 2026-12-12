@@ -69,9 +69,9 @@ const ROUNDS: usize = 6;
 const SEED: u32 = 1;
 const SLACK: f64 = 2.0;
 /// The operations whose output is the field whole, every counter judged per byte of the row's
-/// value: a sync, a reopen, and a push, whose answer from the twin's deployment carries every chunk
-/// of the field (`twin/deployment.rs`, `chunks`).
-const LANDS: [&str; 4] = ["push", "sync", "sync:held", "reopen:held"];
+/// value: a sync, a reopen, and a push or a refused write's push, whose answer from the twin's
+/// deployment carries every chunk of the field (`twin/deployment.rs`, `chunks`).
+const LANDS: [&str; 5] = ["push", "refuse", "sync", "sync:held", "reopen:held"];
 
 const COUNTERS: [&str; 9] = [
     "allocations",
@@ -303,6 +303,9 @@ fn history(
         built.take(Step::Hosted { pick, at, stale: 0 }, Some("hosted"));
         built.take(Step::Settle, Some("settle"));
         built.take(Step::Sync { d: 0 }, Some("sync"));
+        let pick = built.pick();
+        let at = built.random.next();
+        built.take(Step::Refuse { d: 0, pick, at }, Some("refuse"));
         built.write(1, Some("write:held"));
         built.take(Step::Sync { d: 1 }, Some("sync:held"));
         built.take(Step::Reopen { d: 1 }, Some("reopen:held"));

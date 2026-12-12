@@ -72,12 +72,13 @@ const ROUNDS = 6;
 const SEED = 1;
 /** The least a red count grows by, so a count of one more (a tree a level deeper) is not red. */
 const SLACK = 2;
-/** The counters each operation spends on the row's value whole, judged per byte of it: a push
- * hands its replayed handler the row (the wire); a hosted write takes the value whole and reads
- * every chunk to diff it, and writes the row; a settle writes the row; a sync's output is the
- * field whole. Every other count of theirs is judged per operation. */
+/** The counters each operation spends on the row's value whole, judged per byte of it: a push,
+ * and a refused write's push, hands its replayed handler the row (the wire); a hosted write takes
+ * the value whole and reads every chunk to diff it, and writes the row; a settle writes the row; a
+ * sync's output is the field whole. Every other count of theirs is judged per operation. */
 const WHOLE: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["push", new Set(["wire"])],
+  ["refuse", new Set(["wire"])],
   ["hosted", new Set(["ranges", "gets", "read", "bytes", "wire"])],
   ["settle", new Set(["bytes", "wire"])],
   ["sync", new Set(["ranges", "gets", "read", "written", "bytes", "calls", "wire"])],
@@ -327,6 +328,7 @@ export class Growth {
       take({ t: "hosted", pick: neutral(kind, writes++), at: random.next(), stale: 0 }, "hosted");
       take({ t: "settle" }, "settle");
       take({ t: "sync", d: 0 }, "sync");
+      take({ t: "refuse", d: 0, pick: neutral(kind, writes++), at: random.next() }, "refuse");
       write(1, "write:held");
       take({ t: "sync", d: 1 }, "sync:held");
     }
