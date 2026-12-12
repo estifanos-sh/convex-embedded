@@ -766,8 +766,8 @@ export class Call {
   }
 
   /** {@link Carried}: a run `fields.push` ended, rolled back whole with its handlers' effects:
-   * run again once with a record's declared arguments as `render(S + ops)`; run to the record its
-   * held fields refuse, which is refused in its turn; a record a wait helps run alone, the call's
+   * run again once with a record's declared arguments as `render(S + ops)`, the run's last; run to
+   * the record its held fields refuse, which is refused in its turn; a record a wait helps run alone, the call's
    * first answered `held` ({@link #wait}) and any later one ending the call before it; and a stale
    * snapshot not the transaction's own ending the call before the record ({@link Snapshot}). */
   async #unpushed(
@@ -783,6 +783,8 @@ export class Call {
         if (this.#argued.has(unpush.counter))
           throw hostedError("EMBEDDED_INVARIANT", "a record's arguments argued twice");
         this.#argued.set(unpush.counter, unpush.values);
+        this.#bound =
+          this.request.records.findIndex(({ counter }) => counter === unpush.counter) + 1;
         return -1;
       }
       case "refused": {

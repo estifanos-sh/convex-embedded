@@ -1055,7 +1055,7 @@ export class System {
 
   /** The device's records in one call: each run of them its one `fields.push`, as
    * `server/runs.ts` makes it, over the row its run read, handed back once when a record's declared
-   * argument is not `render(S + ops)` and cut where a record is refused, a wait helps or the stale
+   * argument is not `render(S + ops)`, its run's last, and cut where a record is refused, a wait helps or the stale
    * view is not the transaction's own (`component/chunked/unpushed.ts`). */
   async #call(
     ctx: Ctx,
@@ -1103,6 +1103,7 @@ export class System {
             if (argued.has(unpush.counter) || value === undefined)
               throw new EmbeddedInvariantError("oracle: a record argued twice");
             argued.set(unpush.counter, value);
+            reach = sending.findIndex(({ counter }) => counter === unpush.counter) - from + 1;
             continue;
           }
           case "refused":
