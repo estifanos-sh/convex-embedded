@@ -332,9 +332,15 @@ Purged:
   rule: >-
     A fold purges of settled rows at or below its floor what no view at a frontier covering the
     floor reads: keyed and count writes a later covered write supersedes, collapsed into one exact
-    sum, mark and placement history a later covered one replaces, and the touched sets of covered
+    sum, a list's and a mark's history a later covered one replaces, and the touched sets of covered
     rows; positions and their tombstones stay, origins naming them, so a purged history authors
-    the rows its unpurged twin does. A pending row is settled by nothing a floor says, and a purge
+    the rows its unpurged twin does. A tree's covered moves collapse to the state they folded, never
+    to each node's last move: a move that closes a cycle is decided from where the other nodes
+    stood, so a move a later one of its node supersedes may be what made another no work
+    (`lean/Embedded/Covered.lean`, `superseded_move_decides`, `superseded_by_drop_decides`). The
+    covered prefix of a tree's log is the index it left, one place for each live node and one mark
+    for each dropped node, and the rows past the floor fold from it (`lean/Embedded/Covered.lean`,
+    `tfold_append`, `tfold_nodup`). A pending row is settled by nothing a floor says, and a purge
     drops the fold's lenses.
   from: [Floor, Filter, fields/conflicts.Origins]
 
