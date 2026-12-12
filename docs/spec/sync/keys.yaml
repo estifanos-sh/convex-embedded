@@ -181,13 +181,21 @@ Generation:
     newest `Key` wraps it at, or the audience's log holds a `Remove` past its newest `Key`, a device
     seals nothing to that audience until it is re-keyed to every member's newest verified
     generation, and a device whose seal waits on it signs that re-key; a device looks again only at
-    the audiences that account is named in. D's place in I is read from I's own log at the entry's
+    the audiences that account is named in. A member whose account log stopped at an undeclared
+    suite (Split) has no newest verified generation to re-key to: this version reads none past the
+    stop, and the one before it may be replaced there, so no re-key wraps that account. A device's
+    run that deletes a membership row, or moves one to another user or audience, so removing a
+    user from an audience another member account of which stopped so, is refused `EMBEDDED_SEALED`
+    `unsuited` as it makes that write, writing nothing and owing no `Remove`; the stopped account's
+    own removal is admitted, its re-key wrapping that account nothing. A removal committed before
+    the log stopped stays owed and re-keys nothing while the log stands stopped. D's place in I is
+    read from I's own log at the entry's
     anchor, so a device I adds or keeps at that account generation after the audience's `Key` is
     admitted by a log kept since as by one verified afresh. A member added after the first `Key`
     signs under the account generation its `Add` names, `recipient`, signed by the adding device,
     never one a wrap row names; an audience's `Add` of an account after its first `Key` names one,
     every other `Add` names none, and an `Add` that breaks this is refused.
-  from: [Keyring, principles.Authorization]
+  from: [Keyring, principles.Authorization, fields/sealed.Suited]
 
 Anchored:
   rule: >-

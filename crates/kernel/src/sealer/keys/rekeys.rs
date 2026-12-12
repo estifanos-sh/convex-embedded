@@ -111,6 +111,30 @@ impl Keys {
         Ok(true)
     }
 
+    /// docs/spec/sync/keys.yaml, Generation
+    pub(crate) fn outpaced(&self, name: &(String, String), user: &str) -> Option<u32> {
+        if user == self.user {
+            return None;
+        }
+        let audience = self.audiences.get(name)?;
+        let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
+        let user = Name::Account {
+            user: user.to_owned(),
+        };
+        audience
+            .ring
+            .named
+            .iter()
+            .filter(|member| log.rooted(named, member).is_ok())
+            .filter(|member| {
+                self.holdings
+                    .accounts
+                    .get(*member)
+                    .is_none_or(|account| !account.names(&user))
+            })
+            .find_map(|member| self.rings.get(member)?.unsuited)
+    }
+
     /// docs/spec/sync/keys.yaml, Added
     pub(super) fn remove(
         &mut self,
@@ -347,6 +371,7 @@ impl Keys {
                     && !dropped.contains(*member)
                     && log.rooted(named, member).is_ok())
         }) {
+            // docs/spec/sync/keys.yaml, Added, Generation
             if self
                 .rings
                 .get(member)

@@ -891,14 +891,15 @@ fn superseded(early: bool) -> Result<bool, String> {
         .is_err_and(|refusal| refusal == "unsuited"))
 }
 
-/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Generation: an owner removing
-/// the second of two members, with the first's account log read past an entry naming a public of
-/// suite 3 and without. Whether the removal re-keys where no log stopped, and wraps no generation
-/// where one did, where a re-key that reads the stopped log's key wraps the next generation to a
-/// key the unread entry may have replaced.
-fn unwrapped() -> Result<(bool, bool), String> {
-    let mut rekeyed = [false; 2];
-    for (stopped, rekeyed) in [false, true].into_iter().zip(&mut rekeyed) {
+/// docs/spec/sync/keys.yaml, Generation: an owner removing one of two members: the second with no
+/// account log stopped, the second with the first's read past an entry naming a public of suite 3,
+/// and the first, whose log stopped so. Whether each removal is admitted and re-keys, is refused
+/// unsuited, and is admitted and re-keys; and whether the second removal, owed all the same as one
+/// committed before the log stopped is, wraps no generation, where a re-key that reads the stopped
+/// log's key wraps the next generation to a key the unread entry may have replaced.
+fn unwrapped() -> Result<[bool; 4], String> {
+    let mut outcomes = Vec::with_capacity(3);
+    for (stopped, user) in [(false, "member1"), (true, "member1"), (true, "member0")] {
         let vault = super::attacks::vault([80; 32], "unwrapped", 2)?;
         let held = super::copied(&vault.held);
         let fresh = seal::Device::new(&[81; 32]).map_err(fail)?;
@@ -912,50 +913,30 @@ fn unwrapped() -> Result<(bool, bool), String> {
         } else {
             vec![own]
         });
-        *rekeyed = owning.remove((TABLE, "unwrapped"), "member1")?;
+        let refusal = owning.removable((TABLE, "unwrapped"), user).err();
+        let rekeyed = owning.remove((TABLE, "unwrapped"), user)?;
+        outcomes.push((refusal, rekeyed));
     }
-    Ok((rekeyed[0], !rekeyed[1]))
+    match outcomes.as_slice() {
+        [beside, refused, stopped] => Ok([
+            *beside == (None, true),
+            refused.0.as_deref() == Some("unsuited"),
+            !refused.1,
+            *stopped == (None, true),
+        ]),
+        _ => Err("a removal run other than three times".to_owned()),
+    }
 }
 
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
-    let adopted = adopted()?;
+/// docs/spec/fields/sealed.yaml, Suited: what a device does past an envelope, an entry or a
+/// member's account of a suite it does not declare.
+fn suites() -> Result<[(&'static str, u64); 14], String> {
+    let suited = suited()?;
+    let stopped = stopped()?;
     let outdated = outdated()?;
     let superseded = (superseded(false)?, superseded(true)?);
     let unwrapped = unwrapped()?;
-    let misdirected = misdirected()?;
-    let suited = suited()?;
-    let stopped = stopped()?;
-    let seconded = super::rotated::seconded(dir)?;
-    let unkept = unkept()?;
     Ok([
-        (
-            "account its own device's Add names this device into unlocks nothing",
-            u64::from(adopted.0),
-        ),
-        (
-            "account its link's Add names this device into unlocks nothing",
-            u64::from(adopted.1),
-        ),
-        (
-            "device keeps its own account beside one rooted for its user",
-            u64::from(adopted.2),
-        ),
-        (
-            "second root of a member's user a removed device added is wrapped no re-key",
-            u64::from(seconded.0 == 0),
-        ),
-        (
-            "second root of this device's own user a removed device added is wrapped no re-key",
-            u64::from(seconded.1 == 0),
-        ),
-        (
-            "wrap that opens under no key this device holds is not kept",
-            u64::from(unkept.0 == 0),
-        ),
-        (
-            "sender record that does not verify is not kept, the one that does is",
-            u64::from(unkept.1 == 0 && unkept.2 == 1),
-        ),
         (
             "envelope of an undeclared suite is unsuited before its shape is read",
             u64::from(suited.0),
@@ -997,12 +978,57 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
             u64::from(superseded.1),
         ),
         (
-            "removal beside a member whose account no log stopped re-keys",
-            u64::from(unwrapped.0),
+            "removal beside members whose accounts no log stopped is admitted and re-keys",
+            u64::from(unwrapped[0]),
         ),
         (
-            "removal beside a member whose account stopped at an undeclared suite wraps it no generation",
-            u64::from(unwrapped.1),
+            "removal beside a member whose account stopped at an undeclared suite is refused unsuited",
+            u64::from(unwrapped[1]),
+        ),
+        (
+            "removal owed before a member's account stopped at an undeclared suite wraps it no generation",
+            u64::from(unwrapped[2]),
+        ),
+        (
+            "removal of the member whose account stopped at an undeclared suite is admitted and re-keys",
+            u64::from(unwrapped[3]),
+        ),
+    ])
+}
+
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 9], String> {
+    let adopted = adopted()?;
+    let misdirected = misdirected()?;
+    let seconded = super::rotated::seconded(dir)?;
+    let unkept = unkept()?;
+    Ok([
+        (
+            "account its own device's Add names this device into unlocks nothing",
+            u64::from(adopted.0),
+        ),
+        (
+            "account its link's Add names this device into unlocks nothing",
+            u64::from(adopted.1),
+        ),
+        (
+            "device keeps its own account beside one rooted for its user",
+            u64::from(adopted.2),
+        ),
+        (
+            "second root of a member's user a removed device added is wrapped no re-key",
+            u64::from(seconded.0 == 0),
+        ),
+        (
+            "second root of this device's own user a removed device added is wrapped no re-key",
+            u64::from(seconded.1 == 0),
+        ),
+        (
+            "wrap that opens under no key this device holds is not kept",
+            u64::from(unkept.0 == 0),
+        ),
+        (
+            "sender record that does not verify is not kept, the one that does is",
+            u64::from(unkept.1 == 0 && unkept.2 == 1),
         ),
         (
             "invite whose log names the escrow its link derives files a join",
@@ -1070,7 +1096,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ),
     ];
     let mut pass = true;
-    for (name, held) in seeds.into_iter().chain(trust(&dir)?) {
+    for (name, held) in seeds.into_iter().chain(trust(&dir)?).chain(suites()?) {
         pass &= held == 1;
         lines.push(super::super::gate(
             format!("sealer: rooms: {name}"),

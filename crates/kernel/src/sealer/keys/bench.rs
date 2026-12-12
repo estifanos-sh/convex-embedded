@@ -374,6 +374,12 @@ impl Bench {
         self.keys.delivered(audience.0, audience.1, user, member);
     }
 
+    /// docs/spec/sync/keys.yaml, Generation
+    pub fn removable(&self, audience: (&str, &str), user: &str) -> Result<(), String> {
+        super::super::rekeyable(&self.keys, audience, user)
+            .map_err(|failure| failure.refusal.or(failure.code).unwrap_or(failure.message))
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn remove(&mut self, audience: (&str, &str), user: &str) -> Result<bool, String> {
         let name = (audience.0.to_owned(), audience.1.to_owned());

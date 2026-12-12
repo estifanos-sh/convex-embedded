@@ -1160,6 +1160,27 @@ impl Sealer {
         Ok(swaps)
     }
 
+    /// docs/spec/sync/keys.yaml, Generation
+    pub(crate) fn removable(
+        &self,
+        store: &EmbeddedStore,
+        table: &str,
+        before: &Value,
+    ) -> Result<(), Failure> {
+        let (Some(readers), Some(keys)) = (self.readers.get(table), self.held.keys()) else {
+            return Ok(());
+        };
+        let audience = before.get(&readers.audience).and_then(Value::as_str);
+        let user = before.get(&readers.field).and_then(Value::as_str);
+        let (Some(audience), Some(user)) = (audience, user) else {
+            return Ok(());
+        };
+        match hosted(store, &readers.table, audience) {
+            Some(row) => rekeyable(keys, (&readers.table, &row), user),
+            None => Ok(()),
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn owable(&self) -> Result<bool, Failure> {
         if !self.sealing() || self.held.keys().is_some() {
@@ -1836,6 +1857,20 @@ fn owe(
         at,
         settled: false,
     });
+}
+
+/// docs/spec/sync/keys.yaml, Generation
+fn rekeyable(keys: &Keys, audience: (&str, &str), user: &str) -> Result<(), Failure> {
+    match keys.outpaced(&(audience.0.to_owned(), audience.1.to_owned()), user) {
+        Some(suite) => Err(sealed(
+            "unsuited",
+            &format!(
+                "a removal of {user} from audience {}.{} would re-key it to a member account whose log holds an entry of suite {suite}, which this version does not read",
+                audience.0, audience.1
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// docs/spec/fields/sealed.yaml, Audience, Suited

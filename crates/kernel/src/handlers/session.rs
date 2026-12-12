@@ -842,6 +842,10 @@ impl<'a, 'e> Session<'a, 'e> {
             .iter()
             .any(|(table, row, _)| *table == def.name && row == id)
         {
+            self.env
+                .sealer
+                .removable(self.env.store, &def.name, &current)
+                .map_err(Box::new)?;
             self.state
                 .moved
                 .push((def.name.clone(), id.to_owned(), current));
@@ -1591,6 +1595,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 .iter()
                 .position(|(moved, row, _)| *moved == def.name && *row == id)
                 .map(|at| self.state.moved.swap_remove(at).2);
+            let unmoved = moved.is_none();
             let before = match moved {
                 Some(before) => Some(before),
                 None => self
@@ -1600,6 +1605,12 @@ impl<'a, 'e> Session<'a, 'e> {
                     .map_err(|refusal| page_fault(&refusal))?,
             };
             if let Some(before) = before {
+                if unmoved {
+                    self.env
+                        .sealer
+                        .removable(self.env.store, &def.name, &before)
+                        .map_err(Box::new)?;
+                }
                 self.state.removed.push((def.name.clone(), before));
             }
         }

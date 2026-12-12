@@ -143,7 +143,10 @@ Sealed:
     declares) or `unsuited` (it names a suite this version does not read, fields/sealed.yaml,
     Suited); the answer carrying it refuses, and nothing stands in for the value
     (fields/sealed.yaml, Delivered). The deployment refuses with it, `unsuited`, an envelope, public,
-    wrap, sender record or entry of a suite it does not declare, writing nothing.
+    wrap, sender record or entry of a suite it does not declare, writing nothing. A device refuses
+    with it, `unsuited`, a seal or a move to a keyring stopped at such an entry (sync/keys.yaml,
+    Split) and a membership delete or move whose re-key would wrap an account stopped at one
+    (sync/keys.yaml, Generation), writing nothing.
   from: [Typed, principles.Deterministic]
 
 PeerRefused:
