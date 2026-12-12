@@ -84,7 +84,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
+import type { Assigned, Versioned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added, Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
@@ -684,7 +684,7 @@ export class Replays {
     await run.owe(false, rendering && (written.length > 0 || starts.length > 0));
     const folds = written.length === 0 && starts.length === 0 && unheld.length === 0;
     if (prepared?.defers === true && (!rendering || folds)) {
-      if (rendering) await this.#folds(ctx, capture);
+      if (rendering) await this.#folds(ctx, capture, [], held?.left ?? []);
       return { deferred, ...(await left()) };
     }
     const { logged, heads } =
@@ -697,7 +697,7 @@ export class Replays {
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
       writes.push(...(await this.#begun(capture, starts, logged.rendered)));
-      await this.#folds(ctx, capture, unheld);
+      await this.#folds(ctx, capture, unheld, heads === undefined ? [] : (held?.left ?? []));
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     if (heads !== undefined) await held?.enter(heads);
@@ -767,9 +767,15 @@ export class Replays {
   }
 
   /** {@link Deferred} */
-  async #folds(ctx: Ctx, capture: Capture, unheld: readonly Entry[] = []): Promise<void> {
+  /** `carried`: the held fields `Carry.enter` writes back over their seats ({@link Versioned}). */
+  async #folds(
+    ctx: Ctx,
+    capture: Capture,
+    unheld: readonly Entry[] = [],
+    carried: readonly { table: string; rowId: string; name: string }[] = [],
+  ): Promise<void> {
     await capture.render(await this.mutation.hold(ctx, capture, unheld));
-    capture.leave([]);
+    capture.leave(carried);
     await capture.unseat();
   }
 

@@ -738,19 +738,18 @@ export class Capture implements HostedWriter {
   }
 
   /**
-   * {@link Seated}: of the held fields a record names, each seat whose row held, before it, the
-   * value the call knows the row holds (`row`, its digest) and still holds a value: left for the
-   * call's hold to store over, never stored back by {@link Capture.unseat}.
+   * {@link Seated}: of the held fields `heads` names, each seat of a row the run did not insert
+   * that still holds a value: left for the call's own write of its row to store over, never stored
+   * back by {@link Capture.unseat}.
    */
-  leave(heads: readonly { table: string; rowId: string; name: string; row?: string }[]): void {
+  leave(heads: readonly { table: string; rowId: string; name: string }[]): void {
     const inserted = this.#made;
-    for (const { table, rowId, name, row } of heads) {
+    for (const { table, rowId, name } of heads) {
       const key = memberKey(table, rowId);
       const at = `${key}\u0000${name}`;
       const held = this.#before.get(key);
       const current = this.#rows.get(key);
       if (
-        row === undefined ||
         inserted.has(key) ||
         this.#born.has(at) ||
         this.#stored.has(at) ||
@@ -760,7 +759,7 @@ export class Capture implements HostedWriter {
       )
         continue;
       const before = held.get(name);
-      if (before === undefined || current[name] === undefined || digest(before) !== row) continue;
+      if (before === undefined || current[name] === undefined) continue;
       this.#left.add(at);
       this.#stands?.stands.leave(table, rowId, name, before);
     }

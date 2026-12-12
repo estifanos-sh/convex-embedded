@@ -126,8 +126,8 @@ export class Stale implements Source {
 
   /** {@link Hold}: each field whose row stands folded on the stale snapshot over a draft, whose
    * writes this transaction makes, a page of rows a query; every one where they fit what the
-   * transaction has left past its log of every field, else none, each keeping its log for the
-   * settle; a field whose row is gone keeps its log. */
+   * transaction has left past the log of the fields it keeps, else none, each keeping its log for
+   * the settle; a field whose row is gone keeps its log. */
   async hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
@@ -151,15 +151,10 @@ export class Stale implements Source {
     }
     const ordered = [...rows.values()].flat();
     const reserve = { bytesWritten: 0, documentsWritten: 0 };
-    const logged = { bytes: kept.bytes, documents: kept.documents };
-    for (const { each } of ordered) {
-      logged.bytes += each.logged;
-      logged.documents += 1;
-    }
     const meter = new Meter(this.ctx);
     const left = await meter.residual({
-      bytesWritten: logged.bytes,
-      documentsWritten: logged.documents,
+      bytesWritten: kept.bytes,
+      documentsWritten: kept.documents,
     });
     const room = { bytesWritten: left.bytesWritten, documentsWritten: left.documentsWritten };
     const pages: { page: typeof ordered; drafted: Drafted }[] = [];
