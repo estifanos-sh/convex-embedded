@@ -241,6 +241,11 @@ export class Block {
     const shown = JSON.stringify(content);
     if (shown === this.#shown && textOf(element) === content.text) return;
     this.#shown = shown;
+    // A settled keystroke answers what the input already shows: laying it again would replace the
+    // nodes under the caret and reset the selection.
+    const laid = document.createElement(element.tagName);
+    lay(laid, content);
+    if (laid.innerHTML === element.innerHTML) return;
     const was = textOf(element);
     const caret = document.activeElement === element ? caretOf(element) : undefined;
     lay(element, content);

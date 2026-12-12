@@ -105,6 +105,9 @@ const canvas = "relative flex h-full min-w-0 flex-1 flex-col";
 const column = "mx-auto w-full max-w-3xl px-12 pt-6 pb-[40vh] max-md:px-5 max-md:pt-3";
 
 /** The open page, or what stands in its place: loading, gone, or locked. */
+/** The editor's stand-in while its first page loads, one element so the memoized editor keeps it. */
+const loading = <Loading />;
+
 export function PageView(props: { id: Id<"pages"> }): ReactElement {
   const lock = useLock();
   return (
@@ -277,6 +280,8 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }
     (message: string) => shell.toast({ text: message, tone: "refused" }),
     [shell],
   );
+  const enter = useCallback(() => editor.current?.focus(), []);
+  const key = useCallback((stroke: Stroke) => editor.current?.hold(stroke) === true, []);
   const trashed = page.trashedAt !== undefined;
   const restore = useMutation(api.pages.restore);
   return (
@@ -312,8 +317,8 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }
               <TitleField
                 id={id}
                 title={titles.get(id, page.space, sealed, named(page))}
-                onEnter={() => editor.current?.focus()}
-                onKey={(stroke) => editor.current?.hold(stroke) === true}
+                onEnter={enter}
+                onKey={key}
               />
             )}
             <Properties
@@ -334,7 +339,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }
                 space={page.space}
                 sealed={sealed}
                 documentId={id}
-                empty={<Loading />}
+                empty={loading}
                 reopenNonce={reopen}
                 reportError={reportError}
                 status={status}

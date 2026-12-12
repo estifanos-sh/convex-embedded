@@ -1,5 +1,5 @@
 import type { PeerMember } from "@estifanos-sh/convex-embedded/browser";
-import { useConvexConnectionState, usePaginatedQuery, useQuery } from "convex/react";
+import { usePaginatedQuery, useQuery } from "convex/react";
 import { Fragment, useSyncExternalStore, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -10,6 +10,15 @@ import { Person } from "./mark";
 
 const subscribe = (listener: () => void): (() => void) => client.subscribeToPeers(listener);
 const read = () => client.peers();
+const watch = (listener: () => void): (() => void) => client.subscribeToConnectionState(listener);
+/** Out of reach of the deployment after reaching it once: a write in flight does not change it. */
+const offline = (): boolean => {
+  const connection = client.connectionState();
+  return (
+    !connection.isWebSocketConnected &&
+    (connection.hasEverConnected || connection.connectionRetries > 0)
+  );
+};
 
 /** "Mina", "Mina and Alex", "Mina, Alex and Sam". */
 function listed(names: readonly string[]): string {
@@ -25,7 +34,7 @@ function listed(names: readonly string[]): string {
  * `members` row for that user.
  */
 export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
-  const connection = useConvexConnectionState();
+  const away = useSyncExternalStore(watch, offline);
   const rooms = useSyncExternalStore(subscribe, read);
   const space = useQuery(api.spaces.get, { id: props.space });
   const members = usePaginatedQuery(
@@ -33,11 +42,8 @@ export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
     { space: props.space },
     { initialNumItems: 64 },
   );
-  const offline =
-    !connection.isWebSocketConnected &&
-    (connection.hasEverConnected || connection.connectionRetries > 0);
   const room = rooms?.find((each) => each.audience === props.space);
-  if (!offline || room === undefined || space === undefined) return null;
+  if (!away || room === undefined || space === undefined) return null;
   const me = space.member.user;
   const names = new Map(members.results.map((member) => [member.user, member.name]));
   const others = room.members.filter((member) => member.user !== me);

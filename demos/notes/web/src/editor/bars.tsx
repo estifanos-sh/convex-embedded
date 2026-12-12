@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { Toolbar } from "@base-ui/react/toolbar";
@@ -39,16 +39,23 @@ export function SlashMenu(): ReactElement | null {
   const editor = useEditor();
   const { body } = editor;
   const slash = useSignal(body.slash);
-  if (slash === undefined) return null;
-  const element = body.block(slash.id)?.element;
-  if (element == null) return null;
+  const element = slash === undefined ? null : (body.block(slash.id)?.element ?? null);
+  // One anchor while the slash stays put: a new one makes the popover measure and place itself again.
+  const at = useMemo(
+    () =>
+      slash === undefined || element === null
+        ? undefined
+        : anchor(() => rangeAt(element, slash.start).getBoundingClientRect()),
+    [element, slash],
+  );
+  if (slash === undefined || element === null || at === undefined) return null;
   const found = matching(slash.query);
   return (
     <Popover.Root open onOpenChange={(open) => !open && body.dismiss()} modal={false}>
       <Popover.Portal>
         <Popover.Positioner
           className={styles.positioner}
-          anchor={anchor(() => rangeAt(element, slash.start).getBoundingClientRect())}
+          anchor={at}
           side="bottom"
           align="start"
           sideOffset={6}
@@ -148,10 +155,16 @@ export function FormatBar(): ReactElement | null {
   useEffect(() => {
     if (linking) linkRef.current?.focus();
   }, [linking]);
-  if (held === undefined) return null;
+  const element = held?.block.element ?? null;
+  const at = useMemo(
+    () =>
+      held === undefined || element === null
+        ? undefined
+        : anchor(() => rangeAt(element, held.caret.start, held.caret.end).getBoundingClientRect()),
+    [element, held],
+  );
+  if (held === undefined || element === null || at === undefined) return null;
   const { block, caret } = held;
-  const element = block.element;
-  if (element === null) return null;
   const close = (): void => {
     body.linking.write(false);
     setAddress("");
@@ -160,12 +173,7 @@ export function FormatBar(): ReactElement | null {
   return (
     <Popover.Root open modal={false} onOpenChange={(open) => !open && body.linking.write(false)}>
       <Popover.Portal>
-        <Popover.Positioner
-          className={styles.positioner}
-          anchor={anchor(() => rangeAt(element, caret.start, caret.end).getBoundingClientRect())}
-          side="top"
-          sideOffset={8}
-        >
+        <Popover.Positioner className={styles.positioner} anchor={at} side="top" sideOffset={8}>
           <Popover.Popup
             className={styles.bar}
             initialFocus={false}

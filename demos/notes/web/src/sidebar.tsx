@@ -12,7 +12,17 @@ import {
   Star,
   Users,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useState, type DragEvent, type ReactElement } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactElement,
+} from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
@@ -305,20 +315,32 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     if (inside) setOpen(true);
   }, [inside]);
   const count = pages.results.length;
-  const add = (parent: Id<"pages"> | null): void => {
-    create({
-      space: id,
-      parent,
-      after: null,
-      title: "",
-      ...(sealed ? { sealed: "" } : {}),
-    }).then((page) => router.go({ kind: "page", id: page }), shell.report);
-  };
-  const drop = (page: Id<"pages">, target: Id<"pages">, where: Drop): void => {
-    const to = tree.moved(page, target, where);
-    if (to === undefined) return;
-    move({ id: page, ...to }).catch(shell.report);
-  };
+  // A row's actions keep one identity across a title edit, so only the edited row renders; a drop
+  // reads the tree as it is when it lands.
+  const current = useRef(tree);
+  useLayoutEffect(() => {
+    current.current = tree;
+  }, [tree]);
+  const add = useCallback(
+    (parent: Id<"pages"> | null): void => {
+      create({
+        space: id,
+        parent,
+        after: null,
+        title: "",
+        ...(sealed ? { sealed: "" } : {}),
+      }).then((page) => router.go({ kind: "page", id: page }), shell.report);
+    },
+    [create, id, sealed, shell],
+  );
+  const drop = useCallback(
+    (page: Id<"pages">, target: Id<"pages">, where: Drop): void => {
+      const to = current.current.moved(page, target, where);
+      if (to === undefined) return;
+      move({ id: page, ...to }).catch(shell.report);
+    },
+    [move, shell],
+  );
   const Glyph = sealed ? ShieldCheck : Users;
   return (
     <Collapsible open={open} onOpenChange={setOpen} render={<SidebarMenuItem />}>
