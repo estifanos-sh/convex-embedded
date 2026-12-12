@@ -260,6 +260,7 @@ export class Keyrings {
       (await this.#added(head, first.entry.body.op.member))
     )
       return { root: head.root, head: head.head, length: head.length };
+    if (run !== undefined && run.count > (run.sealers ?? 0)) await this.#void(ctx, head._id);
     const superseded = new Set<string>();
     const unwrapped: Array<{ key: string; member: string }> = [];
     const joined = new Joined(ctx, head.user);

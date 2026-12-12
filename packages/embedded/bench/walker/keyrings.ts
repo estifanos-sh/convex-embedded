@@ -424,7 +424,7 @@ export class KeyringAppends {
       ring.tip = audience.tip;
       ring.length = audience.length;
       ring.key = audience.key;
-      return await this.#append(bob.user, {
+      const completed = await this.#append(bob.user, {
         root: audience.root,
         entries: await ring.chain({
           op: "invited",
@@ -436,6 +436,11 @@ export class KeyringAppends {
         }),
         wraps: [audience.wrap("account", bob.ring.root, bob.public)],
       });
+      if (completed.admitted) {
+        audience.tip = ring.tip;
+        audience.length = ring.length;
+      }
+      return completed;
     };
     this.#expect(
       "an Invited before the application's join",
@@ -482,6 +487,102 @@ export class KeyringAppends {
     this.#expect(
       "forwarded link: a join of a spent invite",
       await filing(carol, await invitation.prove(invite, root(carol))),
+      false,
+    );
+    await this.#voided(audience, alice, bob, carol);
+  }
+
+  /**
+   * {@link Invited}: a `Remove` of an account voids every invite before it whether a call appends
+   * it or a `Key` lands it from its staged run, and a run removing a sealer alone voids none.
+   */
+  async #voided(audience: Ring, owner: Account, member: Account, joiner: Account): Promise<void> {
+    const device = Hex.encode(owner.signer.key);
+    const invitation = await Invitation.open();
+    const token = Hex.encode(random(16));
+    const sealer = random(32);
+    const minted = await audience.chain({
+      op: "invite",
+      key: invitation.key,
+      recipient: published(),
+    });
+    const invite = audience.tip;
+    const seated = await audience.chain({
+      op: "add",
+      via: [],
+      member: { kind: "sealer", key: sealer },
+      recipient: random(32),
+    });
+    this.#expect(
+      "a second Invite, a sealer added beside it",
+      await this.#append(owner.user, {
+        root: audience.root,
+        entries: [...minted, ...seated],
+        invite: { token, escrow: { key: Hex.encode(audience.key ?? ZERO), bytes: wrapping() } },
+      }),
+      true,
+    );
+    const staged = async (what: string, removed: Op, kept: Account[]): Promise<Op> => {
+      const removes = await audience.chain(removed);
+      const key = audience.rekey();
+      this.#expect(
+        `${what} staged ahead of its Key`,
+        await this.#append(owner.user, {
+          root: audience.root,
+          entries: [],
+          wraps: kept.map((each) => ({
+            ...audience.wrap("account", each.ring.root, each.public),
+            filed: true as const,
+          })),
+          stage: { key: Hex.encode(audience.key ?? ZERO), device, entries: removes },
+        }),
+        true,
+      );
+      return key;
+    };
+    const landed = async (...ops: Op[]): Promise<Outcome> =>
+      await this.#append(owner.user, {
+        root: audience.root,
+        entries: await audience.chain(...ops),
+        stage: { key: Hex.encode(audience.key ?? ZERO), device, entries: [] },
+      });
+    const live = async (): Promise<Outcome> =>
+      await this.#call(escrow, { principal: joiner.user, token });
+    const unsealed = await staged(
+      "a sealer's Remove",
+      { op: "remove", member: { kind: "sealer", key: sealer } },
+      [owner, member],
+    );
+    this.#expect("the Key that lands a sealer's Remove", await landed(unsealed), true);
+    this.#expect("a staged run removing a sealer alone voids no invite", await live(), true);
+    const removed = await staged(
+      "an account's Remove",
+      { op: "remove", member: { kind: "account", key: Hex.decode(member.ring.root) ?? ZERO } },
+      [owner],
+    );
+    const { tip, length } = audience;
+    this.#expect(
+      "an Add of a member the log names, on that run's tip: answered as added",
+      await landed(account(owner)),
+      true,
+    );
+    audience.tip = tip;
+    audience.length = length;
+    this.#expect("a staged run no Key has landed voids no invite", await live(), true);
+    this.#expect("the Key that lands an account's Remove", await landed(removed), true);
+    this.#expect(
+      "an account's Remove a Key lands from its staged run voids the invite before it",
+      await live(),
+      false,
+    );
+    this.#expect(
+      "a join of an invite a staged Remove voided",
+      await this.#call(join, {
+        principal: joiner.user,
+        token,
+        account: joiner.ring.root,
+        proof: await invitation.prove(invite, Hex.decode(joiner.ring.root) ?? ZERO),
+      }),
       false,
     );
   }
