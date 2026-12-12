@@ -240,29 +240,26 @@ impl Chars {
             for (span, text) in &landing.removed {
                 let mut chars = text.chars();
                 for piece in self.current_of(span)? {
-                    for k in 0..piece.len {
-                        let off = piece.off + i64::try_from(k).map_err(|_| lost("length"))?;
-                        let char = chars.next().ok_or_else(|| lost("a removed char"))?;
-                        let held = self.view.held(&piece.run, off)?;
-                        let handle = match held {
-                            Some(keyed) if keyed.state != State::Gap => continue,
-                            Some(keyed) => keyed.handle,
-                            None => {
-                                let seg = Seg::new(Run::clone(&piece.run), off, char.to_string());
-                                self.view.place(&seg, State::Gap)?;
-                                self.view
-                                    .held(&piece.run, off)?
-                                    .ok_or_else(|| lost("a removed char"))?
-                                    .handle
-                            }
-                        };
-                        let mut buffer = [0; 4];
-                        let shown: &str = char.encode_utf8(&mut buffer);
-                        self.view.change(handle, 1, &mut |cell| {
-                            cell.set_text(shown);
+                    let part: String = chars.by_ref().take(piece.len).collect();
+                    let mut cells = Vec::new();
+                    let seg = Seg::new(Run::clone(&piece.run), piece.off, part.clone());
+                    self.view.place_into(&seg, State::Gap, &mut cells)?;
+                    let mut part = part.chars();
+                    for (first, len) in cells {
+                        let shown: Vec<char> = part.by_ref().take(len as usize).collect();
+                        if self.view.piece(first)?.0.state() != State::Gap {
+                            continue;
+                        }
+                        self.view.change(first, len as usize, &mut |cell| {
+                            let from = (cell.first - first) as usize;
+                            let text: String =
+                                shown.iter().skip(from).take(cell.len as usize).collect();
+                            cell.set_text(&text);
                             cell.hidden = cell.hidden.max(1);
                         })?;
-                        self.dead.first(handle, (landing.sequence, None));
+                        for handle in first..first + len {
+                            self.dead.first(handle, (landing.sequence, None));
+                        }
                     }
                 }
             }
@@ -289,15 +286,21 @@ impl Chars {
             ] {
                 for span in spans {
                     for piece in self.current_of(span)? {
-                        for k in 0..piece.len {
+                        let mut k = 0;
+                        while k < piece.len {
                             let off = piece.off + i64::try_from(k).map_err(|_| lost("length"))?;
                             let Some(keyed) = self.view.held(&piece.run, off)? else {
+                                k += 1;
                                 continue;
                             };
+                            let rest = usize::try_from(keyed.rest).map_err(|_| lost("length"))?;
+                            let run = (piece.len - k).min(rest + 1);
+                            let n = u32::try_from(run).map_err(|_| lost("length"))?;
                             match cells.last_mut() {
-                                Some((first, len)) if *first + *len == keyed.handle => *len += 1,
-                                _ => cells.push((keyed.handle, 1)),
+                                Some((first, len)) if *first + *len == keyed.handle => *len += n,
+                                _ => cells.push((keyed.handle, n)),
                             }
+                            k += run;
                         }
                     }
                 }

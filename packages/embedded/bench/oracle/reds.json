@@ -102,22 +102,12 @@
   {
     "side": "device",
     "kind": "text",
-    "axis": "history",
-    "op": "reopen:held",
-    "counter": "keys compared",
-    "growth": 2.1,
-    "owner": "wcharwalk",
-    "cause": "hypothesis, unverified: a reopen rebuilds the held view with one keyed search (View::lower) per record, each searching keys the history grew"
-  },
-  {
-    "side": "device",
-    "kind": "text",
     "axis": "records",
     "op": "reopen:held",
     "counter": "chars walked",
     "growth": 12.5,
     "owner": "wcharwalk",
-    "cause": "hypothesis, unverified: a reopen re-reads each record's chars through Piece::chars and offset(), walking from the nearer end of pieces the records grew"
+    "cause": "verified: as keys compared, the cuts placing each kept landing span again makes, one char walked a cut, grow with the kept landing spans (docs/spec/mutations/revisions.yaml, Shown), which the sweep's unit, the row's bytes, leaves out"
   },
   {
     "side": "device",
@@ -125,8 +115,8 @@
     "axis": "records",
     "op": "reopen:held",
     "counter": "keys compared",
-    "growth": 2.5,
+    "growth": 2.3,
     "owner": "wcharwalk",
-    "cause": "hypothesis, unverified: a reopen rebuilds the held view with one keyed search (View::lower) per record's span"
+    "cause": "verified: a held field keeps each landing since its first own record pending (docs/spec/mutations/revisions.yaml, Shown) and a reopen places each again (docs/spec/fields/base.yaml, Restart); the held device never pushes, so its kept landing spans grow with the records each round lands (96 -> 221 at round 6) while the sweep's unit, the row's bytes, stays; keys compared a kept span is flat (10.2 -> 10.8)"
   }
 ]
