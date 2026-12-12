@@ -365,9 +365,11 @@ Downloaded:
     one host transfer at a time beside the driver, each checked against what the deployment
     answered for its file before the store installs it, and a file whose bytes the store holds
     installs by reference. A transfer that answers anything but the file's bytes leaves the file
-    pending; a walk that failed one makes the next wait for the reconnect clock, while one a page
-    owes starts at once. A transfer is cancelled when its socket goes, the partition moves or the
-    driver closes, and still answers.
+    pending; a walk that failed one makes the next wait for the reconnect clock, a pull or page that
+    arrived while it ran included, for that walk takes every download again, while one that failed
+    none and was owed one starts the next at once. A transfer is cancelled when its socket goes or
+    the partition moves, and still answers; one the driver's end cancels is let go there with the
+    stage it fills, for no answer reaches a retired driver.
   from: [files/hosted.Downloads, files/hosted.Install, files/hosted.Absent, Retried]
 
 Keyrings:

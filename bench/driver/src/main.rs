@@ -7,8 +7,8 @@
 use std::process::ExitCode;
 
 use bench_driver::scale::{
-    behind, counter, created, driver, edge, fielded, fold, lagged, listed, printed, read, stranded,
-    turns, waited, written,
+    behind, counter, created, downloaded, driver, edge, fielded, fold, lagged, listed, printed,
+    read, stranded, turns, waited, written,
 };
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | downloaded | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -88,6 +88,12 @@ fn scale(args: &[String]) -> ExitCode {
                 "a held list's write named its rows apart from its view",
             )
         }),
+        Some("downloaded") => stores(args, &|dir| {
+            verdict(
+                downloaded::run(dir).map_err(storage::StorageError::Invariant),
+                "a hosted file's GET ran apart from its retry or left its stage open",
+            )
+        }),
         Some("stranded") => stores(args, &|dir| {
             verdict(
                 stranded::run(dir).map_err(storage::StorageError::Invariant),
@@ -96,7 +102,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns"
+                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | downloaded | stranded | behind | turns"
             );
             ExitCode::FAILURE
         }

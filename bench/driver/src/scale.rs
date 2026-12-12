@@ -21,6 +21,7 @@ pub mod counter;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod created;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod downloaded;
 pub mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod edge;

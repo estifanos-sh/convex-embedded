@@ -26,7 +26,15 @@ enum Walk {
     /// docs/spec/sync/remote.yaml, Downloaded
     Owed,
     /// docs/spec/sync/remote.yaml, Downloaded
-    Took { get: Get, failed: bool, owed: bool },
+    Took { get: Get, pass: Pass },
+}
+
+/// docs/spec/sync/remote.yaml, Downloaded, Retried
+#[derive(Clone, Copy)]
+enum Pass {
+    Clear,
+    Owed,
+    Failed,
 }
 
 /// docs/spec/sync/remote.yaml, Downloaded
@@ -75,11 +83,28 @@ impl Downloads {
 
     /// docs/spec/sync/remote.yaml, Downloaded
     pub(super) fn owe(&mut self) {
-        if let Walk::Took { owed, .. } = &mut self.walk {
-            *owed = true;
-        } else {
-            self.walk = Walk::Owed;
+        match &mut self.walk {
+            Walk::Took { pass, .. } => {
+                if let Pass::Clear = pass {
+                    *pass = Pass::Owed;
+                }
+            }
+            Walk::Rest | Walk::Owed => self.walk = Walk::Owed,
         }
+    }
+
+    /// docs/spec/sync/remote.yaml, Downloaded, Tabled
+    pub(super) fn end(&mut self, session: &mut Session) -> RemoteResult<()> {
+        self.abandon(session);
+        let Walk::Took { get, .. } = std::mem::take(&mut self.walk) else {
+            return Ok(());
+        };
+        session.ops.abandon(get.op);
+        let stage = get.stage;
+        session.store.write(move |store| {
+            store.stage().discard(stage);
+            Ok(())
+        })
     }
 
     /// docs/spec/files/hosted.yaml, Downloads
@@ -94,7 +119,7 @@ impl Downloads {
         let mut tick = RemoteTick::default();
         if let Walk::Owed = self.walk {
             self.walk = Walk::Rest;
-            self.step(session, &mut tick, None, false, false)?;
+            self.step(session, &mut tick, None, Pass::Clear)?;
         }
         Ok(tick)
     }
@@ -107,23 +132,23 @@ impl Downloads {
         status: &Result<u32, String>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let (get, failed, owed) = match std::mem::take(&mut self.walk) {
-            Walk::Took { get, failed, owed } if get.op == op => (get, failed, owed),
+        let (get, pass) = match std::mem::take(&mut self.walk) {
+            Walk::Took { get, pass } if get.op == op => (get, pass),
             walk => {
                 self.walk = walk;
                 return Ok(tick);
             }
         };
         let after = get.download.local_storage_id.clone();
-        let failed = match Self::install(session, get, matches!(status, Ok(200..=299)))? {
+        let pass = match Self::install(session, get, matches!(status, Ok(200..=299)))? {
             Some(true) => {
                 tick.row(Self::changed(after.clone()));
-                failed
+                pass
             }
-            Some(false) => failed,
-            None => true,
+            Some(false) => pass,
+            None => Pass::Failed,
         };
-        self.step(session, &mut tick, Some(after), failed, owed)?;
+        self.step(session, &mut tick, Some(after), pass)?;
         Ok(tick)
     }
 
@@ -133,8 +158,7 @@ impl Downloads {
         session: &mut Session,
         tick: &mut RemoteTick,
         mut after: Option<String>,
-        failed: bool,
-        owed: bool,
+        pass: Pass,
     ) -> RemoteResult<()> {
         loop {
             let from = after.take();
@@ -143,8 +167,11 @@ impl Downloads {
                 .read(move |store| Ok(store.download().page(from.as_deref(), 1)?))?
                 .pop();
             let Some(download) = next else {
-                self.retry = if failed { Retry::Backoff } else { Retry::Clear };
-                self.walk = if owed { Walk::Owed } else { Walk::Rest };
+                (self.retry, self.walk) = match pass {
+                    Pass::Clear => (Retry::Clear, Walk::Rest),
+                    Pass::Owed => (Retry::Clear, Walk::Owed),
+                    Pass::Failed => (Retry::Backoff, Walk::Rest),
+                };
                 return Ok(());
             };
             after = Some(download.local_storage_id.clone());
@@ -171,8 +198,7 @@ impl Downloads {
                     stage,
                     transfer: Transfer::Asked,
                 },
-                failed,
-                owed,
+                pass,
             };
             return Ok(());
         }

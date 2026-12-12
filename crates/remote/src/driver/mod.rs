@@ -1359,8 +1359,9 @@ impl RemoteDriver {
 
     /// docs/spec/sync/remote.yaml, Ended
     fn finish(&mut self, ended: Result<(), RemoteExit>) {
-        self.downloads.abandon(&mut self.session);
+        let fetched = self.downloads.end(&mut self.session);
         let released = self.uploads.abandon(&mut self.session);
+        let released = fetched.and(released);
         let ended = match (ended, released) {
             (Ok(()), Err(error)) => Err(RemoteExit::from(&error)),
             (ended, _) => ended,

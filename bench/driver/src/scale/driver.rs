@@ -1222,6 +1222,9 @@ fn merged(page: &mut serde_json::Value, changed: &serde_json::Value) {
         }
     }
     page["changes"] = serde_json::json!([rows]);
+    if let Some(files) = changed.get("files") {
+        page["files"] = files.clone();
+    }
     if changed.get("result").is_some() {
         for name in [
             "result",
@@ -1487,6 +1490,8 @@ pub struct Deployment {
     pub requests: Vec<serde_json::Value>,
     /// The bytes of every `resolve` request's arguments.
     pub resolved: usize,
+    /// The op of each GET of a hosted file the driver asked, in order.
+    pub downloads: Vec<u32>,
 }
 
 /// The kind of the body a [`Deployment`]'s pages carry.
@@ -1527,6 +1532,12 @@ impl Deployment {
 
     pub fn retire(self) -> Operations {
         self.driver.retire()
+    }
+
+    /// The store stage the driver's GET `op` writes into, while the driver holds it.
+    #[must_use]
+    pub fn stage(&self, op: u32) -> Option<u64> {
+        self.driver.operations().stage(op)
     }
 
     /// A deployment answering `driver`, whose socket `socket` it has yet to connect.
@@ -1592,6 +1603,7 @@ impl Deployment {
             markers: Some(r#"{"markers":[]}"#),
             requests: Vec::new(),
             resolved: 0,
+            downloads: Vec::new(),
         }
     }
 
@@ -1915,6 +1927,7 @@ impl Deployment {
                     self.logged.push((route, logged));
                 }
                 Effect::Ended(_) => self.ended += 1,
+                Effect::Download { op, .. } => self.downloads.push(op),
                 Effect::Tick(tick) => {
                     self.refusals += Self::refusals(&tick);
                     self.revisions += Self::revisions(&tick);
@@ -4652,7 +4665,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 39] = [
+const GROUPS: [Group; 40] = [
     ("closed", closed),
     ("panicked", panicked),
     ("unaccepted", super::late::unaccepted_gate),
@@ -4688,6 +4701,7 @@ const GROUPS: [Group; 39] = [
     ("waited", super::waited::run),
     ("printed", super::printed::gate),
     ("stranded", super::stranded::run),
+    ("downloaded", super::downloaded::run),
     ("authenticated", |dir| authenticated(dir, 100)),
     ("sharing", sharing),
     ("roomed", super::roomed::run),
