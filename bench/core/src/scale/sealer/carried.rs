@@ -2236,6 +2236,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         .chain(suites(&dir)?)
         .chain(stops(&dir)?)
         .chain(frozen()?)
+        .chain(super::ops::bodies()?)
     {
         pass &= held == 1;
         lines.push(super::super::gate(

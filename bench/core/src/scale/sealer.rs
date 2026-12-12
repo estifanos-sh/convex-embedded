@@ -34,6 +34,7 @@ pub(super) mod handled;
 mod invites;
 mod linked;
 mod moved;
+mod ops;
 mod readded;
 mod resent;
 mod rooms;
