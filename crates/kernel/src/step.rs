@@ -8,7 +8,8 @@ use value::Time;
 use remote::link::room::Moved;
 
 use super::{
-    ClientState, Core, IDLE, Phase, Step, Stop, dispatch, failed, indeterminate, scheduled, sealer,
+    ClientState, Core, IDLE, Phase, Phased, Step, Stop, dispatch, failed, indeterminate, scheduled,
+    sealer,
 };
 
 impl Core {
@@ -207,18 +208,24 @@ impl Core {
             self.run_watches(now);
         }
         // docs/spec/runtime/kernel.yaml, Freed; docs/spec/files/upload.yaml, Answer
-        if let Phase::Halted(stop) = self.phase
-            && self.calls.quiet()
+        if self.calls.quiet()
             && (self.hosted.quiet() || self.carrying())
             && !self.handlers.as_ref().is_some_and(Handlers::running)
             && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
         {
-            self.phase = Phase::Fenced(stop);
+            self.fence();
+        }
+        self.step(now)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/files/upload.yaml, Answer
+    pub(super) fn fence(&mut self) {
+        if let Phase::Halted(stop) = self.phase {
+            self.moves(Phased::Drained);
             if matches!(stop, Stop::Close { .. }) {
                 self.outbox.end_replays(&failed(&indeterminate().into()));
             }
         }
-        self.step(now)
     }
 
     /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/peers.yaml, Keyrings

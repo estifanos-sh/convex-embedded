@@ -8,7 +8,7 @@ use value::Time;
 
 #[cfg(unix)]
 use super::served;
-use super::{Core, Phase, Stop, Stored, done, failed, provider_of, scope, signed, stage};
+use super::{Core, Phase, Phased, Stored, done, failed, provider_of, scope, signed, stage};
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -320,25 +320,22 @@ impl Core {
                 });
             }
             CoreInput::Reset { call } => self.asked.stored.push_back(Stored::Reset { call }),
-            CoreInput::Close { call } => self.closes(call),
+            CoreInput::Close { call } => {
+                self.closes();
+                self.asked.closes.push(call);
+            }
             input => self.give(input),
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Freed
     #[inline(never)]
-    fn closes(&mut self, call: u32) {
+    pub(super) fn closes(&mut self) {
         #[cfg(unix)]
         self.pack_close();
         self.setup_close();
         let open = self.phase == Phase::Open;
-        self.phase = match self.phase {
-            Phase::Open => Phase::Halted(Stop::Close { ended: false }),
-            Phase::Halted(stop) => Phase::Halted(stop.closed()),
-            Phase::Fenced(stop) => Phase::Fenced(stop.closed()),
-            Phase::Closed(stop) => Phase::Closed(stop),
-        };
-        self.asked.closes.push(call);
+        self.moves(Phased::Close);
         self.receipts(&mut |store| store.mutation().receipt().flush());
         self.hosted.stir();
         if open {

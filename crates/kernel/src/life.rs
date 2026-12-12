@@ -5,7 +5,7 @@ use remote::{Cause, Wake};
 use storage::StorageError;
 use value::Time;
 
-use super::{ClientState, Core, Phase, Stop, scheduled};
+use super::{ClientState, Core, Phase, scheduled};
 
 impl Core {
     #[cfg(feature = "counters")]
@@ -88,22 +88,19 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Freed
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
         self.store.clock().write(now);
+        if !matches!(self.phase, Phase::Closed(_)) {
+            self.closes();
+        }
         self.client = ClientState::default();
         self.calls.clear();
-        let stop = match self.phase {
-            // docs/spec/runtime/kernel.yaml, Freed
-            Phase::Closed(_) => {
-                return match self.store.close() {
-                    Err(StorageError::Ended) => Ok(()),
-                    closed => closed,
-                };
-            }
-            Phase::Open => Stop::Close { ended: false },
-            Phase::Halted(stop) | Phase::Fenced(stop) => stop.closed(),
-        };
-        self.phase = Phase::Closed(stop);
-        self.urls.sweep();
-        self.store.close()
+        self.fence();
+        while matches!(self.phase, Phase::Fenced(_)) {
+            self.advance(now)?;
+        }
+        match self.store.close() {
+            Err(StorageError::Ended) => Ok(()),
+            closed => closed,
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Woken

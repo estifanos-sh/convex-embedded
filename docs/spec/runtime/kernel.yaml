@@ -460,8 +460,10 @@ Freed:
     A process's suspension fences the store and lets its lease go, the core handed nothing until it
     resumes and takes the lease again; another open that took the lease meanwhile ends the instance
     and the core reopens it (storage/owner.yaml, Suspended). A core freed with no `Close` answered
-    stops its client, its effects never performed, and closes the store to its end in the units a
-    `Close` takes, a close left fenced by a failed unit going on (storage/lifecycle.yaml, Core). The
+    takes a `Close`'s path: it halts, stops its client, its effects never performed, drains at
+    once, answers what it carried, held and was asked as a close does, and closes the store to its
+    end in the units a `Close` takes, a close left fenced by a failed unit going on
+    (storage/lifecycle.yaml, Core). The
     store closes only once every POST the client left has kept its receipt (files/upload.yaml,
     Answer). The bench ends an instance on demand as a panicking store job, a corrupt read or a
     failed sync would.

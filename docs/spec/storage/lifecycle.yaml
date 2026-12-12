@@ -100,7 +100,10 @@ Core:
     The core is open until it stops; halted, holding why, while its client and the run in flight
     end; fenced, holding the same, while the store closes one bounded unit at a time; then closed,
     holding it. A host's close halts an open core to close, and an instance that ended under it
-    halts it to reopen; a core freed with no close answered closes at once from any phase.
+    halts it to reopen; a close of a halted or fenced core makes its stop a close. A core freed with
+    no close answered takes the same path at once: its close halts it, its client and calls dropped
+    drain it, and the store closes to its end, one transition function the core's one writer of its
+    phase applies.
   from: [Handle, storage/close.Steps, storage/close.Drained, storage/end.Reopen]
   machine:
     states:
@@ -108,26 +111,26 @@ Core:
       Halted: { holds: { stop: Stop } }
       Fenced: { holds: { stop: Stop } }
       Closed: { holds: { stop: Stop } }
-    inputs: { Close: {}, Ended: {}, Drained: {}, Stepped: {}, Free: {} }
+    inputs: { Close: {}, Ended: {}, Drained: {}, Stepped: {} }
     transitions:
-      Open: { Close: Halted, Ended: Halted, Free: Closed }
-      Halted: { Drained: Fenced, Free: Closed }
-      Fenced: { Stepped: [Fenced, Closed], Free: Closed }
-      Closed: { Free: Closed }
+      Open: { Close: Halted, Ended: Halted }
+      Halted: { Close: Halted, Drained: Fenced }
+      Fenced: { Close: Fenced, Stepped: [Fenced, Closed] }
+      Closed: {}
 
 Stop:
   rule: >-
     Why the core stops: a close, holding whether an end began it, or a reopen, holding whether the
-    store was emptied. A core freed while it stops to reopen closes as a close that ended.
+    store was emptied. A core closed while it stops to reopen closes as a close that ended.
   from: [Core, storage/end.Reopen]
   machine:
     states:
       Close: { holds: { ended: bool } }
       Reopen: { holds: { emptied: bool } }
-    inputs: { Free: {} }
+    inputs: { Close: {} }
     transitions:
-      Close: { Free: Close }
-      Reopen: { Free: Close }
+      Close: { Close: Close }
+      Reopen: { Close: Close }
 
 Client:
   rule: >-

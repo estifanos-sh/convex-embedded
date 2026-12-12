@@ -9,7 +9,8 @@ use storage::{EmbeddedStore, StorageError};
 use value::Time;
 
 use super::{
-    ClientState, Core, IDLE, Phase, Step, Stop, Stored, client, done, failed, indeterminate, stage,
+    ClientState, Core, IDLE, Phase, Phased, Step, Stop, Stored, client, done, failed,
+    indeterminate, stage,
 };
 
 impl Core {
@@ -267,7 +268,7 @@ impl Core {
                 if closed.as_ref().is_ok_and(|closed| !closed) {
                     return Ok(Step::Busy);
                 }
-                self.phase = Phase::Closed(stop);
+                self.moves(Phased::Stepped);
                 self.urls.sweep();
                 self.release_pages();
                 if let Stop::Reopen { emptied } = stop {

@@ -292,6 +292,29 @@ enum Phase {
     Closed(Stop),
 }
 
+#[derive(Clone, Copy)]
+enum Phased {
+    Ended { emptied: bool },
+    Close,
+    Drained,
+    Stepped,
+}
+
+impl Phase {
+    /// docs/spec/storage/lifecycle.yaml, Core
+    const fn next(self, moved: Phased) -> Self {
+        match (self, moved) {
+            (Self::Open, Phased::Ended { emptied }) => Self::Halted(Stop::Reopen { emptied }),
+            (Self::Open, Phased::Close) => Self::Halted(Stop::Close { ended: false }),
+            (Self::Halted(stop), Phased::Close) => Self::Halted(stop.closed()),
+            (Self::Fenced(stop), Phased::Close) => Self::Fenced(stop.closed()),
+            (Self::Halted(stop), Phased::Drained) => Self::Fenced(stop),
+            (Self::Fenced(stop), Phased::Stepped) => Self::Closed(stop),
+            (phase, _) => phase,
+        }
+    }
+}
+
 /// docs/spec/storage/end.md, Reopen
 /// docs/spec/storage/lifecycle.yaml, Stop
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -486,6 +509,11 @@ impl Core {
 
     pub(crate) fn is_open(&self) -> bool {
         self.phase == Phase::Open
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Core
+    const fn moves(&mut self, moved: Phased) {
+        self.phase = self.phase.next(moved);
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened

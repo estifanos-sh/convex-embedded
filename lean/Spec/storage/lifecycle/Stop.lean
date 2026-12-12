@@ -8,13 +8,13 @@ inductive State where
   deriving DecidableEq, Repr
 
 inductive Input where
-  | Free
+  | Close
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
-  | Close_Free_Close {s_ended : Bool} {t_ended : Bool} :
-      Step (.Close s_ended) .Free (.Close t_ended)
-  | Reopen_Free_Close {s_emptied : Bool} {t_ended : Bool} :
-      Step (.Reopen s_emptied) .Free (.Close t_ended)
+  | Close_Close_Close {s_ended : Bool} {t_ended : Bool} :
+      Step (.Close s_ended) .Close (.Close t_ended)
+  | Reopen_Close_Close {s_emptied : Bool} {t_ended : Bool} :
+      Step (.Reopen s_emptied) .Close (.Close t_ended)
 
 end Spec.storage.lifecycle.Stop

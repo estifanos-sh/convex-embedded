@@ -15,7 +15,6 @@ inductive Input where
   | Ended
   | Drained
   | Stepped
-  | Free
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
@@ -23,19 +22,15 @@ inductive Step : State → Input → State → Prop where
       Step .Open .Close (.Halted t_stop)
   | Open_Ended_Halted {t_stop : Spec.storage.lifecycle.Stop.State} :
       Step .Open .Ended (.Halted t_stop)
-  | Open_Free_Closed {t_stop : Spec.storage.lifecycle.Stop.State} :
-      Step .Open .Free (.Closed t_stop)
+  | Halted_Close_Halted {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
+      Step (.Halted s_stop) .Close (.Halted t_stop)
   | Halted_Drained_Fenced {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
       Step (.Halted s_stop) .Drained (.Fenced t_stop)
-  | Halted_Free_Closed {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
-      Step (.Halted s_stop) .Free (.Closed t_stop)
+  | Fenced_Close_Fenced {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
+      Step (.Fenced s_stop) .Close (.Fenced t_stop)
   | Fenced_Stepped_Fenced {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
       Step (.Fenced s_stop) .Stepped (.Fenced t_stop)
   | Fenced_Stepped_Closed {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
       Step (.Fenced s_stop) .Stepped (.Closed t_stop)
-  | Fenced_Free_Closed {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
-      Step (.Fenced s_stop) .Free (.Closed t_stop)
-  | Closed_Free_Closed {s_stop : Spec.storage.lifecycle.Stop.State} {t_stop : Spec.storage.lifecycle.Stop.State} :
-      Step (.Closed s_stop) .Free (.Closed t_stop)
 
 end Spec.storage.lifecycle.Core

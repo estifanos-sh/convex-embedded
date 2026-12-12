@@ -1054,6 +1054,7 @@ fn lost(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
 enum Next {
     Settle,
     Close,
+    Freed,
     Crash,
 }
 
@@ -1100,7 +1101,7 @@ fn replayed(pack: &str, dir: &Path, n: u32, next: Next) -> Result<Tally, String>
     played.exchange(&mut driven)?;
     let (runs, unknown): (&[&str], &str) = match next {
         Next::Settle => (&["applied", "refused", "reclaimed"], "reclaimed"),
-        Next::Close => (&["applied"], "applied"),
+        Next::Close | Next::Freed => (&["applied"], "applied"),
         Next::Crash => (&["applied", "refused"], ""),
     };
     let watches = (1..)
@@ -1142,6 +1143,14 @@ fn replayed(pack: &str, dir: &Path, n: u32, next: Next) -> Result<Tally, String>
             driven.wire.clear();
             driven.drive(vec![CoreInput::Close { call }])?;
         }
+        Next::Freed => {
+            driven.wire.clear();
+            driven
+                .core
+                .close(now(driven.step + 1))
+                .map_err(|error| error.to_string())?;
+            driven.drive(Vec::new())?;
+        }
         Next::Crash => {
             driven.core.crash();
             driven.drive(Vec::new())?;
@@ -1149,7 +1158,7 @@ fn replayed(pack: &str, dir: &Path, n: u32, next: Next) -> Result<Tally, String>
         }
         Next::Settle => played.exchange(&mut driven)?,
     }
-    if next != Next::Close {
+    if !matches!(next, Next::Close | Next::Freed) {
         // The reopened core carries the ended session's reconnect clock, its socket closed by the
         // end: the host fires the wake it asks for (docs/spec/runtime/kernel.yaml, Reopened).
         driven.step += 60_000;
@@ -1396,5 +1405,16 @@ fn closed_gate(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             pass,
         )
     );
-    Ok(pass)
+    let freed = (
+        replayed(pack, dir, n, Next::Freed)?.unmet,
+        replayed(pack, dir, 10 * n, Next::Freed)?.unmet,
+    );
+    Ok(super::none(
+        "R12",
+        "replays waiting when the host frees the core",
+        "held replicated mutations still waiting on a replay at a freed core's close answered other than indeterminate",
+        u64::from(n),
+        freed.0,
+        freed.1,
+    ) && pass)
 }

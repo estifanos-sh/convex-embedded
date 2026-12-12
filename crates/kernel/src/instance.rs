@@ -6,7 +6,7 @@ use value::Time;
 
 #[cfg(unix)]
 use super::operations;
-use super::{ClientState, Core, IDLE, Phase, Step, Stop, dispatch, failed, indeterminate, stage};
+use super::{ClientState, Core, IDLE, Phase, Phased, Step, dispatch, failed, indeterminate, stage};
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
@@ -43,7 +43,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen
     pub(super) fn end_instance(&mut self, emptied: bool) {
-        self.phase = Phase::Halted(Stop::Reopen { emptied });
+        self.moves(Phased::Ended { emptied });
         self.end_firsts();
         self.hosted.stir();
         self.close_client();
