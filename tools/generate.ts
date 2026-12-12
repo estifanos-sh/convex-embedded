@@ -4,8 +4,9 @@
 // application's API (Convex codegen again), and the Lean of the spec's machines (`tools/spec/emit.ts`).
 //
 //   node tools/generate.ts                 regenerate; print what was rewritten
-//   node tools/generate.ts --check         fail if any contract output, or an application's
-//                                          `_embedded/`, drifted from its sources
+//   node tools/generate.ts --check         fail if any contract output, an application's
+//                                          `_embedded/` or a Convex `_generated/` drifted from its
+//                                          sources
 //   node tools/generate.ts --ids [a.json…] print the identities, of the source or of declarations
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -53,6 +54,38 @@ const APPLICATIONS = [
 const shown = (paths: string[]): string =>
   paths.map((path) => relative(root, path)).join(", ") || "nothing";
 
+const read = (path: string): string | undefined =>
+  existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+
+/** Every path under `dir`, none when it does not stand. */
+const within = (dir: string): string[] =>
+  existsSync(dir)
+    ? readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => join(dir, file))
+    : [];
+
+/**
+ * Run `act`, which writes under `dirs`; answer the files it moved. With `check`, each file that
+ * moved is put back as it stood.
+ */
+const moving = async (
+  dirs: string[],
+  check: boolean,
+  act: () => Promise<void>,
+): Promise<string[]> => {
+  const before = new Map(dirs.flatMap(within).map((path) => [path, read(path)]));
+  await act();
+  const moved = [...new Set([...before.keys(), ...dirs.flatMap(within)])].filter(
+    (path) => read(path) !== before.get(path),
+  );
+  if (check)
+    for (const path of moved) {
+      const stood = before.get(path);
+      if (stood === undefined) rmSync(path, { force: true });
+      else writeFileSync(path, stood);
+    }
+  return moved;
+};
+
 /** A digest of `paths` under the root, each directory's files outside `_generated/` included. */
 const digest = (paths: string[]): string => {
   const hash = createHash("sha256");
@@ -76,7 +109,8 @@ const digest = (paths: string[]): string => {
 
 /**
  * Run `convex codegen` with `args` in `cwd` against a private backend, unless `inputs`, what it
- * reads, match the last run's and its `_generated` directory stands.
+ * reads, match the last run's and its `_generated` directory stands. With `check` it always runs,
+ * and answers the files of `generated` it moved, each put back as it stood.
  */
 const codegen = async (
   name: string,
@@ -84,88 +118,88 @@ const codegen = async (
   args: string[],
   generated: string,
   inputs: string[],
-): Promise<void> => {
+  check: boolean,
+): Promise<string[]> => {
   const key = digest([...inputs, "packages/embedded/node_modules/convex/package.json"]);
   const record = join(target, `generate/${name}.key`);
-  if (existsSync(generated) && existsSync(record) && readFileSync(record, "utf8") === key) {
+  if (
+    !check &&
+    existsSync(generated) &&
+    existsSync(record) &&
+    readFileSync(record, "utf8") === key
+  ) {
     process.stdout.write(`convex codegen: ${name} unchanged\n`);
-    return;
+    return [];
   }
   const convex = bin(root, "convex");
-  // A backend of its own never contends for a fixed port and never reaches a cloud deployment.
-  await using backend = await Backend.open(`codegen-${process.pid}`, convex, pkg);
-  execFileSync(convex, ["codegen", ...args, "--typecheck", "disable"], {
-    cwd,
-    env: { ...process.env, ...backend.env },
-    stdio: "inherit",
+  return moving([generated], check, async () => {
+    // A backend of its own never contends for a fixed port and never reaches a cloud deployment.
+    await using backend = await Backend.open(`codegen-${process.pid}`, convex, pkg);
+    execFileSync(convex, ["codegen", ...args, "--typecheck", "disable"], {
+      cwd,
+      env: { ...process.env, ...backend.env },
+      stdio: "inherit",
+    });
+    if (!check) {
+      mkdirSync(join(target, "generate"), { recursive: true });
+      writeFileSync(record, key);
+    }
   });
-  mkdirSync(join(target, "generate"), { recursive: true });
-  writeFileSync(record, key);
 };
 
-const component = (): Promise<void> =>
+const component = (check: boolean): Promise<string[]> =>
   codegen(
     "component",
     pkg,
     ["--component-dir", "src/component"],
     join(pkg, "src/component/_generated"),
     ["packages/embedded/src", "packages/embedded/package.json"],
+    check,
   );
 
 // It reads the component through `dist` and names the modules `applications` writes, so it runs
 // after both.
-const application = (): Promise<void> =>
-  codegen("application", root, [], join(root, APP_FUNCTIONS, "_generated"), [
-    APP_FUNCTIONS,
-    "convex.json",
-  ]);
+const application = (check: boolean): Promise<string[]> =>
+  codegen(
+    "application",
+    root,
+    [],
+    join(root, APP_FUNCTIONS, "_generated"),
+    [APP_FUNCTIONS, "convex.json"],
+    check,
+  );
 
 /**
  * Write every application's embedded contract through the built bundler, as the application's own
  * build writes it; return which moved. The bundler is imported from `dist` only now, after
  * `build:ts` rebuilt it. With `check`, each file that moved is put back as it stood.
  */
-const applications = async (check: boolean): Promise<string[]> => {
-  const listed = (): string[] =>
-    APPLICATIONS.flatMap(([, convex]) => {
-      const dir = join(root, convex, "_embedded");
-      return existsSync(dir)
-        ? readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => join(dir, file))
-        : [];
-    });
-  const read = (path: string): string | undefined =>
-    existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
-  const before = new Map(listed().map((path) => [path, read(path)]));
-  const { Bundle, Project } = await import("@estifanos-sh/convex-embedded/bundler");
-  for (const [app, convexDir, local, schema] of APPLICATIONS) {
-    const { module } = await runnerImport<{
-      default: { analysis: InstanceType<typeof Project>["analysis"] };
-    }>(join(root, schema), { configFile: false, logLevel: "silent", root: join(root, app) });
-    const project = new Project({
-      analysis: module.default.analysis,
-      convexDir: join(root, convexDir),
-      local: [join(root, local)],
-      root: join(root, app),
-    });
-    const bundle = await Bundle.open(project);
-    // The device bundle a compile builds imports each module's generated builders.
-    await bundle.generated.write();
-    if (process.env.CONVEX_EMBEDDED_PACKER) {
-      await bundle.compile();
-      await bundle.generated.write();
-    }
-  }
-  const moved = [...new Set([...before.keys(), ...listed()])].filter(
-    (path) => read(path) !== before.get(path),
+const applications = async (check: boolean): Promise<string[]> =>
+  moving(
+    APPLICATIONS.map(([, convex]) => join(root, convex, "_embedded")),
+    check,
+    async () => {
+      const { Bundle, Project } = await import("@estifanos-sh/convex-embedded/bundler");
+      for (const [app, convexDir, local, schema] of APPLICATIONS) {
+        const { module } = await runnerImport<{
+          default: { analysis: InstanceType<typeof Project>["analysis"] };
+        }>(join(root, schema), { configFile: false, logLevel: "silent", root: join(root, app) });
+        const project = new Project({
+          analysis: module.default.analysis,
+          convexDir: join(root, convexDir),
+          local: [join(root, local)],
+          root: join(root, app),
+        });
+        const bundle = await Bundle.open(project);
+        // The device bundle a compile builds imports each module's generated builders.
+        await bundle.generated.write();
+        if (process.env.CONVEX_EMBEDDED_PACKER) {
+          await bundle.compile();
+          await bundle.generated.write();
+        }
+      }
+    },
   );
-  if (check)
-    for (const path of moved) {
-      const stood = before.get(path);
-      if (stood === undefined) rmSync(path, { force: true });
-      else writeFileSync(path, stood);
-    }
-  return moved;
-};
 
 /** Write the ICU data file's name when it drifted from the pinned data, or with `check`, fail; answer the paths written. */
 const icu = (check: boolean): string[] => {
@@ -201,10 +235,10 @@ try {
       throw new Error(`${drifted.join(", ")} drifted from the spec's machines`);
     Header.open(root, target).check();
     (await derive()).check(root, target);
+    const stale = await component(true);
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
-    const stale = await applications(true);
-    if (stale.length > 0)
-      throw new Error(`${shown(stale)} drifted from their applications' sources`);
+    stale.push(...(await applications(true)), ...(await application(true)));
+    if (stale.length > 0) throw new Error(`${shown(stale)} drifted from their sources`);
     process.stdout.write("contract: every generated output matches its sources\n");
   } else if (mode === undefined) {
     const indexed = [...icu(false), ...new Emit(root).write().map((path) => join(root, path))];
@@ -212,10 +246,10 @@ try {
     const header = Header.open(root, target).write();
     const written = (await derive()).write(root, target);
     const rewritten = [...new Set([...indexed, ...header, ...staged, ...written])].toSorted();
-    await component();
+    rewritten.push(...(await component(false)));
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
     rewritten.push(...(await applications(false)));
-    await application();
+    rewritten.push(...(await application(false)));
     // `convex dev` resolves the component through `dist/` and rebundles only when its config
     // changes, so a running one picks the rebuild up from this touch.
     const config = join(root, "demos/notes/convex/convex.config.ts");
