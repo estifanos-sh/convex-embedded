@@ -1,35 +1,24 @@
-//! Rev types and the local rev id formats.
-//!
-//! `main` is the live local projection. `archive:<hash>` identifies a losing local CAS edit retained
-//! for conflict recovery. Hosted savepoints and their public ids live in the Convex component.
+//! docs/spec/storage/layout.md, Revs
+
 use super::doc::RowKey;
 
-/// Local revision identity for one row.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct RevKey {
     pub(crate) row: RowKey,
     pub(crate) rev_id: String,
 }
 
-/// Raw rev state. Each application document is a set of revs (histories) with exactly
-/// one `status == Current` rev projecting to the visible row; the others are archived/detached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RevState {
     pub(crate) key: RevKey,
-    /// The rev's complete projected row state (`store::snapshot::projection_to_state`). Self-contained: a rev
-    /// is read from this alone.
     pub(crate) snapshot: Vec<u8>,
     pub(crate) lifecycle: RevLifecycle,
     pub(crate) updated_time: i64,
 }
 
-/// Lifecycle of a rev within a document's history set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RevLifecycle {
-    /// The one rev that projects to the visible application row.
     Current,
-    /// A retained history: a re-rooted conflict loser (carrying its stamped server identity),
-    /// a savepoint fork, or an unpromoted import.
     Archived { parent: String },
 }
 

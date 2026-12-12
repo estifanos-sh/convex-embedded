@@ -1,7 +1,4 @@
-//! convex-backend's sort key (`value/src/sorting.rs`), as [`sequence::Key`] writes it: the bytes
-//! an index orders a value by, so `memcmp` over two keys is Convex's order over the values. A
-//! column keys bytes, an array or an object as this key ([`super::ColValue::Compound`]), whose
-//! tags sort above every scalar column tag, as those types sort above every scalar.
+//! docs/spec/storage/layout.md, `SortKey`
 
 use value::Value;
 
@@ -17,7 +14,6 @@ pub(super) const OBJECT: u8 = 0x15;
 const TERMINATOR: u8 = 0x00;
 const ESCAPE: u8 = 0xFF;
 
-/// The value whose sort key `input` starts with, `input` advanced past it.
 pub(super) fn read(input: &mut &[u8]) -> Option<Value> {
     let (&tag, rest) = input.split_first()?;
     *input = rest;
@@ -76,7 +72,6 @@ pub(super) fn read(input: &mut &[u8]) -> Option<Value> {
     })
 }
 
-/// Whether `input` is at a compound's end, advanced past it when it is.
 fn ended(input: &mut &[u8]) -> bool {
     match *input {
         [TERMINATOR, rest @ ..] => {

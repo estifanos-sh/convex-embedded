@@ -1,27 +1,19 @@
 use std::collections::BTreeMap;
 
-/// A queued push.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPush {
     pub push: super::push::Push,
-    /// docs/spec/fields/log.yaml, Reads: the rows its run read, none for a push queued by a store
-    /// that kept no read set.
+    /// docs/spec/fields/log.yaml, Reads
     pub reads: Vec<(String, String)>,
-    /// docs/spec/fields/log.yaml, Prepared: each held field of those rows, as (table, row, name),
-    /// that holds a record of this device no fold folded.
+    /// docs/spec/fields/log.yaml, Prepared
     pub unfolded: Vec<(String, String, String)>,
-    /// docs/spec/sync/peers.yaml, Ranked: the room frames built in its commit.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub frames: Vec<crate::room::Pushed>,
-    /// docs/spec/sync/peers.yaml, Departed: the envelopes its run sealed again to a moved row's
-    /// new audience.
+    /// docs/spec/sync/peers.yaml, Departed
     pub swaps: Vec<Swap>,
 }
 
-/// docs/spec/sync/peers.yaml, Departed: a sealed field of a row a record moved to another audience,
-/// sealed again by the mover's device to the destination's newest generation: the row's table and
-/// its id in the store, the field, the digest under `Domain::VALUE` of the envelope it held as the
-/// run met it, and the envelope that replaces it, which the deployment swaps in after the handler's
-/// replay only while the row still holds the envelope that digest names.
+/// docs/spec/sync/peers.yaml, Departed
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Swap {
     pub table: String,
@@ -31,10 +23,7 @@ pub struct Swap {
     pub envelope: Vec<u8>,
 }
 
-/// docs/spec/sync/peers.yaml, Effects: what a record's run wrote, by row. Each image holds the
-/// plain fields its row's writes set, every field of an inserted or replaced row; `unset` names, by
-/// image, the fields they unset, a replace's those the row held before; a deleted row is its
-/// delete. Never the rest of the row its after-image holds.
+/// docs/spec/sync/peers.yaml, Effects
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Writes {
     pub images: Vec<super::push::Image>,
@@ -60,8 +49,6 @@ impl Writes {
         Ok(written)
     }
 
-    /// What the run wrote of each row, by table and id: the image of the fields it set and the
-    /// fields it unset, none of a row it deleted; one pass, for `unset` follows its images' order.
     #[must_use]
     pub(crate) fn rows(&self) -> BTreeMap<(&str, &str), (&value::Object, &[String])> {
         let mut unset = self.unset.iter().peekable();
@@ -95,9 +82,7 @@ pub(crate) enum CommitSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitChanges {
-    /// The rows written, which a caller reads back from its result.
     Rows,
-    /// Neither: the caller reads no row from its result.
     Omit,
 }
 
@@ -106,18 +91,13 @@ pub struct CommitPush {
     pub(crate) mutation_id: String,
     pub(crate) record: super::push::Push,
     pub(crate) now_ms: i64,
-    /// The worker whose page made the call, when it crossed to the leader from a follower's.
     pub(crate) author: Option<String>,
-    /// Resolve markers only in each after-image's value, preserving the logical replay record.
     pub after_images_commit_ts: bool,
     /// docs/spec/fields/base.yaml, Device
     pub(crate) handed: Option<u64>,
     pub(crate) declared: Vec<(String, String)>,
-    /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read and
-    /// did not insert, by table and the row's id in the store.
+    /// docs/spec/fields/log.yaml, Reads
     pub(crate) reads: Vec<(String, String)>,
-    /// What its run wrote, which the store keeps beside the push until it settles: a replay's,
-    /// and a run's while a room's render stands on a row of the partition.
     pub(crate) written: Writes,
     /// docs/spec/sync/peers.yaml, Departed
     pub(crate) swaps: Vec<Swap>,
@@ -133,17 +113,13 @@ pub(crate) enum CommitMutation {
     },
 }
 
-/// Exact private metadata attached to a commit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitOptions {
     pub(crate) source: CommitSource,
     pub(crate) mutation: CommitMutation,
     pub push: Option<CommitPush>,
     pub(crate) changes: CommitChanges,
-    /// Request transaction-local allocation and substitution of `db.vars.commitTs`.
-    /// The floor is store-global rather than identity or generation scoped.
     pub commit_ts: bool,
-    /// Resolve the terminal or existing result's pending commit timestamps.
     pub mutation_result_commit_ts: bool,
 }
 
@@ -160,17 +136,11 @@ impl Default for CommitOptions {
     }
 }
 
-/// Metadata returned after a batch commits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitResult {
     pub commit_seq: i64,
-    /// Allocated only for a transaction which requested `commit_ts`.
     pub commit_ts: Option<i64>,
-    /// Every row the batch wrote or deleted, unless its options omit them.
     pub rows: Vec<super::doc::RowKey>,
-    /// The engine's maintenance machine's answer to this commit: the budget in frames of one
-    /// step the host runs next, or 0 for none. The commit already paid
-    /// its own share of fold and merge work.
     pub maintenance: u64,
 }
 
@@ -182,19 +152,14 @@ pub struct MutationRecord {
     pub status: MutationStatus,
 }
 
-/// Durable mutation lifecycle status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MutationStatus {
     Committed,
     Failed,
-    /// The deployment's own mutation, taken by the session of the core that wrote the receipt:
-    /// only that session could send it again under its request id, so a replay it did not answer
-    /// is indeterminate.
     Sent,
 }
 
 impl MutationStatus {
-    /// The status as the store keeps it, one byte.
     #[must_use]
     pub(crate) const fn ordinal(self) -> i64 {
         match self {
@@ -215,5 +180,4 @@ impl MutationStatus {
     }
 }
 
-/// A SHA-256 digest, as a record names it.
 pub type Digest = value::Digest;

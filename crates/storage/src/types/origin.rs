@@ -1,13 +1,10 @@
-//! The payload of each originated record, in the store's record codec: one fixed column order per
-//! kind. A migration reads them back to rebuild a generation, so a decoder refuses anything but the
-//! exact bytes its encoder writes.
+//! docs/spec/storage/layout.md, `OriginPayloads`
+
 use super::{OriginKind, RowHead};
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
 
-/// The identity a store partition is bound to: its key, the Convex user identity it was
-/// authenticated with, held as the deployment sent it, and the user its Convex Auth session
-/// belongs to, when it is one (docs/spec/sync/auth/partitions.yaml, Principal).
+/// docs/spec/sync/auth/partitions.yaml, Principal
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct IdentityState {
     pub identity_key: String,
@@ -37,7 +34,7 @@ impl IdentityState {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Released: how a room's render left a row a write stands on.
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rowed {
     Shown,
@@ -45,9 +42,7 @@ pub(crate) enum Rowed {
     Withheld,
 }
 
-/// docs/spec/sync/peers.yaml, Released: what a room's render left on a row: how it left it while a
-/// write stands (`rowed`), and whether the row's answer landed since the device was last offline
-/// (`switched`), so it shows this device's own writes alone over that answer.
+/// docs/spec/sync/peers.yaml, Released
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Residue {
     pub rowed: Option<Rowed>,
@@ -55,7 +50,6 @@ pub(crate) struct Residue {
 }
 
 impl Residue {
-    /// Whether a render left anything on the row, which then keeps its record.
     pub(crate) const fn stands(self) -> bool {
         self.rowed.is_some() || self.switched
     }
@@ -107,22 +101,12 @@ fn units_read(values: &mut Values<'_>) -> Result<Units, StorageError> {
     Ok(units)
 }
 
-/// One originated record's payload, by kind.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Origin {
-    /// A queued push, kept as its binary record.
     PushEnvelope(Vec<u8>),
-    /// A candidate queue policy's lowest rejected commit for one identity.
     Threshold(i64),
-    /// A candidate queue policy's mark on a record its rejected queue depends on.
     Marker,
-    /// A row's head and the row the server last accepted, kept while a pending local write
-    /// stands on the row, an applied one waits for its release or a room's render stands on it:
-    /// `row` as a page or settlement last answered it, `applied` the row with the plain fields of
-    /// the writes applied since that their answers did not carry (docs/spec/sync/pages.yaml,
-    /// Rejected), and how a room's render left the row (`standing`,
-    /// docs/spec/sync/peers.yaml, Released). A row a render stands on that keeps no landed copy
-    /// (another account's insert, or a row whose copy went) has no head.
+    /// docs/spec/sync/pages.yaml, Rejected; docs/spec/sync/peers.yaml, Released
     RemoteProjection {
         head: Option<RowHead>,
         row: Option<value::Value>,
@@ -130,19 +114,12 @@ pub(crate) enum Origin {
         standing: Residue,
         units: Units,
     },
-    /// A row's queued base image.
     QueuedBase(value::Value),
-    /// A partition's queued runtimes, by the place a push names.
     QueuedRuntimes(Vec<crate::push::Runtime>),
-    /// The worker whose page made a queued push.
     PushAuthor(String),
-    /// The rows a queued push's run read, by table and the row's id in the store.
     PushReads(Vec<(String, String)>),
-    /// The room frames a queued push carries.
     PushFrames(Vec<crate::room::Pushed>),
-    /// What a queued push's run wrote.
     PushWritten(super::Writes),
-    /// The sealed fields a queued push's run sealed again.
     PushSwaps(Vec<super::Swap>),
 }
 
@@ -182,8 +159,6 @@ impl Origin {
         }
     }
 
-    /// Its payload written after `record`'s columns, so a store write encodes it where the
-    /// transaction stages it.
     #[must_use]
     pub(crate) fn columns(&self, record: Record) -> Record {
         match self {
@@ -254,7 +229,6 @@ impl Origin {
         }
     }
 
-    /// The payload of a row's projection record, written from the head and row as they are.
     #[must_use]
     pub(crate) fn projection_payload(
         head: &RowHead,
@@ -272,7 +246,6 @@ impl Origin {
         )
     }
 
-    /// [`Self::projection_payload`] of a row already encoded as the value encoding writes it.
     #[must_use]
     pub(crate) fn projection_payload_encoded(
         head: &RowHead,
@@ -292,7 +265,6 @@ impl Origin {
         )
     }
 
-    /// The payload of a projection record that keeps no landed copy, only what a render left.
     #[must_use]
     pub(crate) fn projection_unheaded(standing: Residue, units: &Units) -> Vec<u8> {
         units_write(Record::default().int(standing.byte()).flag(false), units).into_bytes()
@@ -323,7 +295,6 @@ impl Origin {
         write(Record::with_capacity(write(Record::measure()).size())).into_bytes()
     }
 
-    /// The payload a record of `kind` holds.
     pub(crate) fn decode(kind: i64, bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let origin = match OriginKind::decode(kind)? {
@@ -464,8 +435,6 @@ impl Origin {
     }
 }
 
-/// Why a migration set one originated record aside. A quarantined record keeps the payload it
-/// held; a discarded one keeps only why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OriginDisposition {
     pub migration_id: String,

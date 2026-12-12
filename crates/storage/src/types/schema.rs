@@ -1,6 +1,4 @@
-//! The schema a generation was laid out for, as its meta keeps it: the store's record codec, with
-//! each declared validator kept as the `ValidatorJSON` the application gave: a merge field's as a
-//! value, a table's document as its text, which nests as deep as JSON admits.
+//! docs/spec/storage/layout.md, `SchemaMeta`
 
 use std::sync::Arc;
 
@@ -173,7 +171,6 @@ impl StoreSchema {
             .collect::<Result<_, _>>()?;
         values.end()?;
         let schema = Self { hash, tables };
-        // Only the spelling the schema encodes to is its record.
         if schema.encode() != bytes {
             return Err(corrupt("canonical stored schema"));
         }

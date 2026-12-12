@@ -1,5 +1,4 @@
-//! Data shapes mirroring the TS `storage/types.ts`. Field names, affinities, and bound encodings
-//! must stay byte-parity with the TypeScript source of truth.
+//! docs/spec/storage/layout.md, Mirror
 
 mod doc;
 mod lease;

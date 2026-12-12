@@ -2,41 +2,23 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::record::{Record, Values};
 
-/// Permanent numeric identities for originated records: what the device alone holds that no
-/// generation's tables keep, so a migration carries it from the origin log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
 pub(crate) enum OriginKind {
-    /// A queued push's envelope, which the push queue names and only this record holds.
     PushEnvelope = 5,
-    /// Temporary, candidate-only queue-policy indexes. These are deleted before materialization
-    /// and never become part of an active generation.
     CandidatePolicy = 13,
-    /// The row the deployment last accepted for a synced row a pending local write stands on,
-    /// with its head: the documents hold the write, so only this record holds what a refusal
-    /// restores. A row no pending write stands on has none.
     RemoteProjection = 14,
-    /// A row's queued base: its image in the first push the store held for it since the queue was
-    /// last empty, which every image a held push names the row with is kept against but one of a
-    /// row its push inserts. A partition holding no push has none.
     QueuedBase = 15,
-    /// The runtimes the pushes a partition holds ran under, each held once; a partition holding
-    /// no push has none.
     QueuedRuntimes = 17,
-    /// The worker whose page made a queued push, when its call crossed to the leader from a
-    /// follower's (docs/spec/sync/hosted.yaml, Logs).
+    /// docs/spec/sync/hosted.yaml, Logs
     PushAuthor = 18,
-    /// The rows of tables holding held fields a queued push's run read, which its record is
-    /// handed by need (docs/spec/fields/log.yaml, Reads).
+    /// docs/spec/fields/log.yaml, Reads
     PushReads = 19,
-    /// The room frames a queued push carries, each its keyring root, signed header and signature,
-    /// built in the commit of its write (docs/spec/sync/peers.yaml, Ranked).
+    /// docs/spec/sync/peers.yaml, Ranked
     PushFrames = 20,
-    /// What a queued push's run wrote, by row, which its room frames frame and its settlement
-    /// advances the row's accepted copy by (docs/spec/sync/peers.yaml, Effects).
+    /// docs/spec/sync/peers.yaml, Effects
     PushWritten = 21,
-    /// The sealed fields a queued push's run sealed again to a moved row's new audience
-    /// (docs/spec/sync/peers.yaml, Departed).
+    /// docs/spec/sync/peers.yaml, Departed
     PushSwaps = 22,
 }
 
@@ -147,8 +129,6 @@ impl StoreContract {
     }
 }
 
-/// The physical layout this build writes: a digest of each of its static manifests. Nothing a
-/// store holds changes them, so each process digests them once.
 struct Layout {
     bootstrap: String,
     generation: String,
@@ -156,8 +136,6 @@ struct Layout {
 }
 
 impl Layout {
-    // A `Guarded` rather than a `OnceLock`: the WASM build links the mutex already, and `Once`
-    // would add its own std machinery to the shipped artifact.
     fn current() -> &'static Self {
         static CURRENT: Guarded<Option<&'static Layout>> = Guarded::new(None);
         let mut current = CURRENT.lock();
@@ -194,8 +172,6 @@ impl StoreContract {
             && self.origin_writer_hash == layout.origin_writer
     }
 
-    /// Reader coverage is a runtime capability, not a reason to rewrite a store. Everything else
-    /// is persisted candidate identity.
     #[must_use]
     pub(crate) fn has_same_candidate_identity(&self, other: &Self) -> bool {
         self.app_schema_hash == other.app_schema_hash
@@ -209,18 +185,14 @@ impl StoreContract {
 pub struct MigrationCandidate {
     pub active_generation: i64,
     pub candidate_generation: i64,
-    /// A stale unpublished generation must be deleted before preparation can be retried.
     pub cleanup_generation: Option<i64>,
     pub deleted_generations: Vec<i64>,
     pub required: bool,
 }
 
-/// Result of one crash-durable, bounded candidate lifecycle transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MigrationStep {
-    /// True only after the phase's durable completion marker has committed.
     pub done: bool,
-    /// Semantic records processed by this transaction. Zero is valid for phase transitions.
     pub records: usize,
 }
 
@@ -246,7 +218,6 @@ fn origin_writer_manifest() -> Vec<String> {
         .collect()
 }
 
-/// The digest of a layout manifest's entries, written in the record codec.
 fn manifest_hash(entries: &[String]) -> String {
     let mut record = Record::default().int(i64::try_from(entries.len()).unwrap_or(i64::MAX));
     for entry in entries {
