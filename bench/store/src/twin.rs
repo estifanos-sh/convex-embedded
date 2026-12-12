@@ -3103,6 +3103,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let unraw = raw::raw();
     let scans = scanned::scanned();
     let gapped = gaps::gaps();
+    let backlogged = crate::scale::tails::backlogged();
     let repointed = match pairs::repointed() {
         Ok(line) => {
             println!("repointed: {line}");
@@ -3125,6 +3126,7 @@ pub fn run(args: &[String]) -> ExitCode {
         && unraw
         && scans
         && gapped
+        && backlogged
         && repointed
         && roomed
     {

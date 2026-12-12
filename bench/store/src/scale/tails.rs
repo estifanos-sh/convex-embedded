@@ -167,6 +167,52 @@ fn shape(label: &str, commits: usize, make: fn(&mut Ids, usize) -> Rows) -> Resu
     Ok(())
 }
 
+/// `scale tails backlog`: `commits` commits of `make`, each followed by its wake, a step handed
+/// out and never taken, as a host busy with its author's calls leaves it. Each commit past the room
+/// pays at once, so the logs an open would replay, live and frozen, stay within three backlogs
+/// (docs/spec/storage/lsm.yaml, Bounded; docs/spec/storage/maintenance.md, Backpressure). Answers
+/// whether they did.
+fn backlog(label: &str, commits: usize, make: fn(&mut Ids, usize) -> Rows) -> Result<bool, Error> {
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let options = Options::default();
+    let engine = Arc::new(Engine::spooled(io, label, options)?);
+    let mut ids = Ids(7);
+    let (mut most, mut at_most) = (0, 0);
+    for at in 0..commits {
+        let rows = make(&mut ids, at);
+        let mut txn = engine.transaction();
+        for (key, value) in &rows {
+            txn.write(key, value);
+        }
+        txn.commit(false)?;
+        engine.maintenance().wake(Wake::Commit)?;
+        let [live, frozen] = engine.logs()?;
+        if live + frozen > most {
+            (most, at_most) = (live + frozen, at);
+        }
+    }
+    let bound = 3 * options.backlog;
+    let red = most > bound;
+    println!(
+        "tails backlog {label}: {}{commits} commits never stepped, replayed logs at most {most} B (commit {at_most}) of {bound} B",
+        if red { "RED " } else { "" },
+    );
+    Ok(!red)
+}
+
+/// [`backlog`] over both shapes, in the twin's oracle run. Answers whether neither was red.
+pub fn backlogged() -> bool {
+    match backlog("inserts", 2_000, inserts)
+        .and_then(|inserted| Ok(backlog("held", 60_000, held)? && inserted))
+    {
+        Ok(within) => within,
+        Err(error) => {
+            println!("tails backlog: RED {error}");
+            false
+        }
+    }
+}
+
 /// The outbox's appends and the host's steps after them, `rounds` round trips over `held` unsent
 /// calls, `held` at 1,000 and 10,000: an append's tail beside the calls it never touches.
 fn outbox(held: usize, rounds: usize) -> Result<(), Error> {
@@ -409,6 +455,13 @@ pub fn run() -> ExitCode {
                 println!("tails: {error}");
                 ExitCode::FAILURE
             }
+        };
+    }
+    if std::env::args().any(|arg| arg == "backlog") {
+        return if backlogged() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         };
     }
     if std::env::args().any(|arg| arg == "ranges") {
