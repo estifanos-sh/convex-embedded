@@ -1,10 +1,10 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, KEY_ID, KeyringEntry,
-    KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, StorageError, Value, Wraps,
-    agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused,
-    sender_of, unordered, unrootable, walk,
+    Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, KEY_ID, KeyringEntry,
+    KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, StorageError, Value,
+    Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number,
+    placed, refused, sender_of, unordered, unrootable, walk,
 };
 
 impl Keys {
@@ -372,9 +372,9 @@ impl Keys {
         })();
         let moved = wrap.is_some() && audience.wrap.held() != wrap.as_ref();
         if moved {
-            audience.wrap = Asked::Answered(wrap);
+            audience.wrap = Wrapped::Answered(wrap);
         } else if !audience.wrap.answered() {
-            audience.wrap = Asked::Answered(None);
+            audience.wrap = Wrapped::Answered(None);
         }
         moved
     }

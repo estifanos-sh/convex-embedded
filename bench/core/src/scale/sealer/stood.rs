@@ -668,7 +668,8 @@ fn followed() -> Result<[bool; 2], String> {
 /// `Invite` the first member's device signed at its tip, and no log of that member's account, so
 /// its audience's log waits for that account's: answered that account's log as it is, and answered
 /// an entry of suite 3 in its first place. Whether the first ends the wait, the audience's log
-/// verified through the `Invite`; and whether the second ends it too, the audience's keyring
+/// verified through the `Invite` and its next seal, offline, opened under the wrap its store held
+/// (docs/spec/sync/keys.yaml, Held); and whether the second ends it too, the audience's keyring
 /// stopped with the account's, no entry of it verified, both stops kept and the seal refused
 /// unsuited, where an audience that waits on an account log this version reads no entry of waits
 /// on a length no answer brings.
@@ -733,7 +734,7 @@ fn unread() -> Result<[bool; 2], String> {
             && if stopped == 1 {
                 verified == 0 && refusal.as_deref() == Some("unsuited") && stops == both
             } else {
-                verified == whole && refusal.as_deref() != unverified && stops.is_empty()
+                verified == whole && refusal.is_none() && stops.is_empty()
             };
     }
     Ok(outcomes)
@@ -914,7 +915,7 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 33], String
             u64::from(followed[1]),
         ),
         (
-            "audience whose log waits on a member's account log verifies once that log is answered",
+            "audience whose log waits on a member's account log verifies and seals offline once that log is answered",
             u64::from(unread[0]),
         ),
         (

@@ -1,9 +1,9 @@
 //! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
-    Asked, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found, HANDLE, Hex,
-    KEY_ID, KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, StorageError, Value,
-    WRAP, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
+    Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found, HANDLE, Hex, KEY_ID,
+    KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, StorageError, Value, WRAP,
+    Wrapped, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
 };
 
 impl Keys {
@@ -339,8 +339,8 @@ impl Keys {
                 }
             }
             for name in audiences {
-                self.verify_audience(&name);
-                let opened = self.open_audience(&name);
+                let waits = self.verify_audience(&name);
+                let opened = self.open_audience(&name, waits);
                 self.unkept.wraps.extend(opened);
             }
             self.settle();
@@ -399,7 +399,7 @@ impl Keys {
                     .and_then(|log| ordinal(log, key.id()));
                 if let Some(at) = at {
                     audience.opened.insert(at, (key, holder));
-                    audience.wrap = Asked::Answered(Some(wrap.clone()));
+                    audience.wrap = Wrapped::Answered(Some(wrap.clone()));
                     self.unkept.wraps.push(wrap);
                 }
             } else if let Some(root) = account {
@@ -477,7 +477,7 @@ impl Keys {
                 };
                 audience.failed = true;
                 if !audience.wrap.answered() {
-                    audience.wrap = Asked::Answered(None);
+                    audience.wrap = Wrapped::Answered(None);
                 }
                 true
             }

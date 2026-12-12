@@ -66,7 +66,7 @@ impl Keys {
         name: &(String, String),
         logs: Vec<(Digest, Ring)>,
         wraps: &BTreeMap<Digest, Vec<KeyringWrap>>,
-    ) {
+    ) -> bool {
         let mut logs: BTreeMap<Option<Digest>, (Digest, Ring)> = logs
             .into_iter()
             .map(|(root, ring)| (ring.succeeds(), (root, ring)))
@@ -78,6 +78,7 @@ impl Keys {
             .copied();
         let mut next = first.and_then(|first| logs.remove(&first));
         let mut current = true;
+        let mut waits = false;
         while let Some((root, ring)) = next.take() {
             let mut audience = Audience::new();
             audience.ring = ring;
@@ -87,7 +88,7 @@ impl Keys {
             } else if let Some(held) = self.audiences.get_mut(name) {
                 held.next = Some(Box::new(audience));
             }
-            self.verify_audience(name);
+            waits = self.verify_audience(name);
             let adopted = self
                 .audiences
                 .get(name)
@@ -99,13 +100,14 @@ impl Keys {
             next = logs.remove(&Some(root));
         }
         if let Some(audience) = self.audiences.get_mut(name) {
-            audience.newest(wraps);
+            audience.newest(wraps, waits);
             let mut prior = audience.prior.as_deref_mut();
             while let Some(each) = prior {
-                each.newest(wraps);
+                each.newest(wraps, waits);
                 prior = each.prior.as_deref_mut();
             }
         }
+        waits
     }
 
     /// docs/spec/sync/keys.yaml, Appended
@@ -559,8 +561,8 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded
-    pub(super) fn verify_audience(&mut self, name: &(String, String)) {
+    /// docs/spec/sync/keys.yaml, Succeeded, Anchored
+    pub(super) fn verify_audience(&mut self, name: &(String, String)) -> bool {
         self.pruning.insert(name.clone());
         let awaits = self.verify_ring(name, false);
         self.verify_ring(name, true);
@@ -578,6 +580,7 @@ impl Keys {
         }
         self.succeed(name);
         self.index(name);
+        awaits
     }
 
     /// docs/spec/sync/keys.yaml, Generation
@@ -969,16 +972,20 @@ impl Keys {
                 .all(|key| key == *creator || adds.contains(&key) || apart.contains(&key))
     }
 
-    /// docs/spec/sync/sealer.yaml, Opened
-    pub(super) fn open_audience(&mut self, name: &(String, String)) -> Vec<KeyringWrap> {
+    /// docs/spec/sync/sealer.yaml, Opened; docs/spec/sync/keys.yaml, Held
+    pub(super) fn open_audience(
+        &mut self,
+        name: &(String, String),
+        waits: bool,
+    ) -> Vec<KeyringWrap> {
         let mut opened = Vec::new();
         let mut depth = 0;
-        while self
+        while let Some(audience) = self
             .audiences
             .get_mut(name)
             .and_then(|audience| audience.nth(depth))
-            .is_some()
         {
+            audience.narrow(waits);
             opened.extend(self.open_era(name, depth));
             depth += 1;
         }
@@ -997,13 +1004,9 @@ impl Keys {
             .get_mut(name)
             .and_then(|audience| audience.nth(depth))
             .and_then(|audience| {
-                let wrap = audience.wrap.held()?;
-                audience
-                    .ring
-                    .log
-                    .as_ref()?
-                    .recipient(&wrap.key, &own)
-                    .copied()
+                let log = audience.ring.log.as_ref()?;
+                let (id, _) = log.key()?;
+                log.recipient(&audience.wrap.keyed(id)?.key, &own).copied()
             })?;
         self.reach(&recipient);
         let account = self.account.as_ref()?;
@@ -1016,9 +1019,9 @@ impl Keys {
             .get_mut(name)
             .and_then(|audience| audience.nth(depth))?;
         let log = audience.ring.log.as_ref()?;
-        let wrap = audience.wrap.held()?;
         let ((id, _), newest) = log.key().zip(log.newest())?;
-        if wrap.key != *id || audience.opened.contains_key(&newest) {
+        let wrap = audience.wrap.keyed(id)?;
+        if audience.opened.contains_key(&newest) {
             return None;
         }
         let wrapped = wrap_of(&wrap.bytes)?;

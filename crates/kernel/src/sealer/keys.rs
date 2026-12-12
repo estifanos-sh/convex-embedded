@@ -34,7 +34,6 @@ use storage::{
 };
 use value::{Digest, Hex, Limits, Object, RowId, Value, Writer};
 
-use acts::Asked;
 pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
 #[cfg(feature = "counters")]
 pub use bench::Bench;
@@ -584,6 +583,36 @@ impl Wraps {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Held
+enum Wrapped {
+    Unanswered,
+    /// docs/spec/sync/keys.yaml, Held
+    Stored(Vec<KeyringWrap>),
+    Answered(Option<KeyringWrap>),
+}
+
+impl Wrapped {
+    const fn held(&self) -> Option<&KeyringWrap> {
+        match self {
+            Self::Answered(Some(held)) => Some(held),
+            Self::Unanswered | Self::Stored(_) | Self::Answered(None) => None,
+        }
+    }
+
+    const fn answered(&self) -> bool {
+        matches!(self, Self::Answered(_))
+    }
+
+    /// docs/spec/sync/keys.yaml, Held
+    fn keyed(&self, key: &[u8; KEY_ID]) -> Option<&KeyringWrap> {
+        match self {
+            Self::Stored(stored) => stored.iter().find(|wrap| wrap.key == *key),
+            Self::Answered(Some(held)) if held.key == *key => Some(held),
+            Self::Unanswered | Self::Answered(_) => None,
+        }
+    }
+}
+
 /// docs/spec/sync/keys.yaml, Recipient
 type Grantee = (Digest, [u8; 32]);
 
@@ -600,7 +629,7 @@ struct Audience {
     ring: Ring,
     /// docs/spec/sync/keys.yaml, Rooted
     found: Found,
-    wrap: Asked<KeyringWrap>,
+    wrap: Wrapped,
     /// docs/spec/sync/sealer.yaml, Opened
     opened: BTreeMap<u32, (Key, Holder)>,
     /// docs/spec/sync/sealer.yaml, Opened
@@ -648,7 +677,7 @@ impl Audience {
         Self {
             ring: Ring::default(),
             found: Found::Asked,
-            wrap: Asked::Unanswered,
+            wrap: Wrapped::Unanswered,
             opened: BTreeMap::new(),
             records: BTreeMap::new(),
             arrived: BTreeSet::new(),
@@ -712,20 +741,31 @@ impl Audience {
         }
     }
 
-    /// docs/spec/sync/sealer.yaml, Opened
-    fn newest(&mut self, wraps: &BTreeMap<Digest, Vec<KeyringWrap>>) {
-        let newest = self.ring.log.as_ref().and_then(Log::key).map(|(id, _)| *id);
+    /// docs/spec/sync/sealer.yaml, Opened; docs/spec/sync/keys.yaml, Held
+    fn newest(&mut self, wraps: &BTreeMap<Digest, Vec<KeyringWrap>>, waits: bool) {
         self.wrap = self
-            .ring
             .root()
-            .and_then(|root| {
-                wraps
-                    .get(&root)?
-                    .iter()
-                    .find(|wrap| Some(wrap.key) == newest)
-                    .cloned()
-            })
-            .map_or(Asked::Unanswered, |wrap| Asked::Answered(Some(wrap)));
+            .and_then(|root| wraps.get(&root))
+            .map_or(Wrapped::Unanswered, |stored| {
+                Wrapped::Stored(stored.clone())
+            });
+        self.narrow(waits);
+    }
+
+    /// docs/spec/sync/keys.yaml, Held
+    fn narrow(&mut self, waits: bool) {
+        let Wrapped::Stored(stored) = &self.wrap else {
+            return;
+        };
+        if waits {
+            return;
+        }
+        let newest = self.ring.log.as_ref().and_then(Log::key).map(|(id, _)| *id);
+        self.wrap = stored
+            .iter()
+            .find(|wrap| Some(wrap.key) == newest)
+            .cloned()
+            .map_or(Wrapped::Unanswered, |wrap| Wrapped::Answered(Some(wrap)));
     }
 
     fn root(&self) -> Option<Digest> {
@@ -1332,10 +1372,10 @@ impl Keys {
             keys.roots.insert(root, name.clone());
             chains.entry(name).or_default().push((root, ring));
         }
-        let named: Vec<(String, String)> = chains.keys().cloned().collect();
-        for (name, logs) in chains {
-            keys.chain(&name, logs, &wraps);
-        }
+        let named: Vec<_> = chains
+            .into_iter()
+            .map(|(name, logs)| (keys.chain(&name, logs, &wraps), name))
+            .collect();
         keys.pin_held();
         keys.anchor();
         let mut unsent: BTreeMap<(Digest, [u8; 16], String), Option<Vec<u8>>> = held
@@ -1368,8 +1408,8 @@ impl Keys {
             }
             keys.counted.walked += walked;
         }
-        for name in named {
-            keys.open_audience(&name);
+        for (waits, name) in named {
+            keys.open_audience(&name, waits);
         }
         keys.repart(held.splits);
         keys.reowe_held(held.owed, held.proposed);

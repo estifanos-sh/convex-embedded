@@ -1308,7 +1308,11 @@ Held:
     record once its signature and its key verify under the generation it names; until then each is
     held in memory alone and a store never holds one that did not), each
     `Key` beside the recipients it filed (Staged), each stop a log came to and each split raised on one with the devices it is held against (Split), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
-    the device key its slot holds, so a store copied without its slot opens nothing. Each log entry
+    the device key its slot holds, so a store copied without its slot opens nothing. An audience
+    whose log waits at that open on an account's log (Anchored) keeps the wraps its store held of it
+    while it waits, opening each generation its log has verified, and at the wait's end keeps only
+    its newest generation's and opens it with no new read, so what the store held seals offline as
+    soon as the log verifies. Each log entry
     is filed with the chain digest and era its verification reached at it, so a room reads a frame's
     anchor in one point read and keeps no copy of the log (sync/peers.yaml, Room). Offline, every
     audience a wrap reached it for opens and seals as online; only an audience it was never wrapped

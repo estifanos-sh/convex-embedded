@@ -1,10 +1,11 @@
 //! docs/spec/sync/keys.yaml, Rooted, Recovery
 
 use super::{
-    Account, Anchor, Asked, Audience, BTreeMap, Code, Debt, Digest, EmbeddedStore, Entropy, Entry,
+    Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, EmbeddedStore, Entropy, Entry,
     Failure, Found, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent,
     KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Rooted,
-    Value, Wrap, deleted, encoded, gone, keyed, kind_byte, kind_name, owing, rescuer, text,
+    Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name, owing, rescuer,
+    text,
 };
 
 impl Keys {
@@ -311,7 +312,7 @@ impl Keys {
             self.unkept.logs.push((root, entries));
         }
         audience.found = Found::Rooted(root);
-        audience.wrap = Asked::Answered(Some(wrap.clone()));
+        audience.wrap = Wrapped::Answered(Some(wrap.clone()));
         audience.opened.insert(0, opened);
         audience.ring.ordered = Some(Ordered {
             length: audience.ring.length(),

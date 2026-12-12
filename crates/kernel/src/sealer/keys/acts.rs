@@ -51,19 +51,6 @@ pub(super) enum Asked<T> {
     Answered(Option<T>),
 }
 
-impl<T> Asked<T> {
-    pub(super) const fn held(&self) -> Option<&T> {
-        match self {
-            Self::Answered(Some(held)) => Some(held),
-            Self::Unanswered | Self::Answered(None) => None,
-        }
-    }
-
-    pub(super) const fn answered(&self) -> bool {
-        matches!(self, Self::Answered(_))
-    }
-}
-
 /// docs/spec/sync/sealer.yaml, Restated
 pub(super) enum Act {
     /// docs/spec/sync/keys.yaml, Linked
