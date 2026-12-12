@@ -1,18 +1,10 @@
-//! A stored record's columns, written and read in one fixed order per table: an integer is a
-//! zigzag varint, a real its eight little-endian bytes, text and bytes a varint length and the
-//! bytes, and an optional column a presence byte before its value.
+//! docs/spec/storage/layout.md, Pinned
 
 use super::hosted::Hosted;
 use crate::error::StorageError;
 
-/// The digest of the bytes every record codec writes for the store's samples
-/// (`crate::store::records`), as `node tools/generate.ts` writes them to `records.txt`. The
-/// layout identity names it, so a codec that writes other bytes refuses a store an earlier one
-/// wrote.
 pub(crate) const PINNED: u64 = digest(include_str!("records.txt"));
 
-/// FNV-1a of a generated file's contents after its `---` line: computed at compile time, so the
-/// shipped artifact holds the digest and not the samples.
 const fn digest(generated: &str) -> u64 {
     let bytes = generated.as_bytes();
     let mut start = 0;
@@ -42,20 +34,15 @@ const fn digest(generated: &str) -> u64 {
     hash
 }
 
-/// A record being written, column by column.
 #[derive(Default)]
 pub(crate) struct Record(value::Writer<'static>);
 
 impl Record {
-    /// The bytes `build` writes, in a buffer of their exact size, which a store write keeps
-    /// without copying it into a smaller one.
     pub(crate) fn exact(build: &dyn Fn(Self) -> Self) -> Vec<u8> {
         let size = build(Self::measure()).size();
         build(Self::with_capacity(size)).into_bytes()
     }
 
-    /// A record whose columns take about `bytes`: a record carrying a large payload is sized for
-    /// it, so the columns after it never double the buffer.
     #[must_use]
     pub(crate) fn with_capacity(bytes: usize) -> Self {
         Self(value::Writer::with_capacity(bytes))
@@ -78,8 +65,6 @@ impl Record {
 
     #[must_use]
     pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
-        // A column at least as long as the record so far is reserved exactly: growing to fit it
-        // would double a large payload.
         if value.len() >= self.0.size() {
             self.0
                 .reserve_exact(value::Writer::width(value.len() as u64) + value.len());
@@ -93,9 +78,6 @@ impl Record {
         self.bytes(value.as_bytes())
     }
 
-    /// Text after `previous`, the text the same column held in the entry before it: how many of
-    /// its leading bytes it shares with `previous`, then the rest. A list's paths and table names
-    /// repeat from one entry to the next, so each is written as the little that changes.
     #[must_use]
     pub(crate) fn text_after(self, previous: &str, value: &str) -> Self {
         let mut shared = previous
@@ -109,8 +91,6 @@ impl Record {
         self.count(shared).text(&value[shared..])
     }
 
-    /// Text that is a deployment's document id held as its table number and sixteen bytes, any
-    /// other as itself: [`Values::packed`] reads either back as the text it was.
     #[must_use]
     pub(crate) fn packed(self, value: &str) -> Self {
         match Hosted::fixed(value) {
@@ -157,13 +137,11 @@ impl Record {
         }
     }
 
-    /// A count of entries that follow.
     #[must_use]
     pub(crate) fn count(self, count: usize) -> Self {
         self.int(i64::try_from(count).unwrap_or(i64::MAX))
     }
 
-    /// A Convex value in its canonical encoding.
     #[must_use]
     pub(crate) fn value(mut self, value: &value::Value) -> Self {
         let mut measured = value::Writer::measure();
@@ -182,8 +160,6 @@ impl Record {
         }
     }
 
-    /// The columns `build` writes, as one bytes column: their length, then them, written in
-    /// place rather than built apart and copied.
     #[must_use]
     pub(crate) fn nested(mut self, build: &dyn Fn(Self) -> Self) -> Self {
         let size = build(Self::measure()).size();
@@ -191,22 +167,18 @@ impl Record {
         build(self)
     }
 
-    /// What `write` writes through the record's writer, as a value's own encoder writes it.
     #[must_use]
     pub(crate) fn written(mut self, write: &dyn Fn(&mut value::Writer<'static>)) -> Self {
         write(&mut self.0);
         self
     }
 
-    /// `bytes` as they are, no length before them.
     #[must_use]
     pub(crate) fn raw(mut self, bytes: &[u8]) -> Self {
         self.0.raw(bytes);
         self
     }
 
-    /// A record written after the bytes `bytes` holds, which [`Self::into_bytes`] hands back
-    /// with its columns.
     #[must_use]
     pub(crate) fn extending(bytes: Vec<u8>) -> Self {
         Self(value::Writer::extending(bytes))
@@ -228,7 +200,6 @@ fn packed_corrupt() -> StorageError {
     }
 }
 
-/// A stored record's columns, read in the order they were written.
 pub(crate) struct Values<'a>(value::Reader<'a>);
 
 #[cold]
@@ -274,7 +245,6 @@ impl<'a> Values<'a> {
         self.text_ref().map(str::to_owned)
     }
 
-    /// A column [`Record::text_after`] wrote after `previous`.
     pub(crate) fn text_after(&mut self, previous: &str) -> Result<String, StorageError> {
         let shared = usize::try_from(self.int()?).map_err(|_| unshared())?;
         let head = previous.get(..shared).ok_or_else(unshared)?;
@@ -289,7 +259,6 @@ impl<'a> Values<'a> {
         self.0.bool().map_err(corrupt)
     }
 
-    /// A column [`Record::packed`] wrote, as its text.
     pub(crate) fn packed(&mut self) -> Result<String, StorageError> {
         Hosted::uncolumn(self.bytes()?).ok_or_else(packed_corrupt)
     }
@@ -318,7 +287,6 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// A count of entries that follow, refused when the bytes left cannot hold that many.
     pub(crate) fn count(&mut self) -> Result<usize, StorageError> {
         let count = self.int()?;
         usize::try_from(count)
@@ -339,12 +307,10 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// The bytes left to read.
     pub(crate) fn remaining(&self) -> usize {
         self.0.rest().len()
     }
 
-    /// Refuses bytes left after the last column.
     pub(crate) fn end(&self) -> Result<(), StorageError> {
         self.0.finish().map_err(corrupt)
     }

@@ -1,22 +1,5 @@
-//! Keys a commit reads again and again and rarely writes: a queue's front, a count, a table's
-//! deployment number, the deployment's epoch (Principle 7: a commit reads what it needs once).
-//! Each is read through [`Keys::kept`], which answers the store's committed value from memory
-//! once it read it, so a key the store never wrote costs one read in the store's life rather than
-//! one in each commit.
-//!
-//! What a locked transaction reads, and what it writes to a key held here, is staged in the key's
-//! slot until it commits, into a buffer the commit swaps with the committed one, so a commit
-//! writing a held key allocates nothing; a rollback takes it back with the transaction, and a
-//! savepoint's takes back what an undo entry recorded at the first write of each key since the
-//! savepoint (docs/spec/storage/durability.md, Savepoint), one a key for each open savepoint,
-//! so memory never answers a value no commit left. Every write and deletion goes through
-//! [`Keys`], which stages each one of a key held here; a range deleted stages each held key it
-//! covers as absent; a snapshot's keyspaces stage nothing, since no commit takes what they wrote.
-//! A key never read through [`Keys::kept`] is not held. A snapshot read answers from memory, and
-//! holds what it read, only while no locked transaction began since before its pin, and while it
-//! staged nothing: a locked transaction that began may have committed a value later than the
-//! version the snapshot pinned, or written the key without memory knowing it, and what a snapshot
-//! staged it reads back as its own, though no commit takes it.
+//! docs/spec/storage/durability.md, Savepoint
+//! docs/spec/storage/layout.md, Kept
 
 use rustc_hash::FxHashMap;
 
@@ -24,22 +7,17 @@ use super::Keys;
 use super::key::Spelled;
 use crate::error::StorageError;
 
-/// How a [`Keys`] reads what memory holds: under the store's lock, in the transaction a commit
-/// takes, or in a pinned version, with the stamp memory had when it was pinned while no locked
-/// transaction was open.
 #[derive(Clone, Copy)]
 pub(crate) enum Reads {
     Locked,
     Pinned(Option<u64>),
 }
 
-/// Where the transaction in flight stood at a savepoint.
 pub(crate) struct Mark {
     id: u64,
     undo: usize,
 }
 
-/// A value, its buffer kept while absent so the next write reuses it.
 #[derive(Debug, Default)]
 struct Value {
     present: bool,
@@ -64,21 +42,15 @@ impl Value {
     }
 }
 
-/// One key held here.
 #[derive(Debug, Default)]
 struct Slot {
-    /// Whether `committed` is the store's committed value: not yet for a key the transaction in
-    /// flight read first, nor after that transaction rolled back.
     known: bool,
     committed: Value,
-    /// Whether the transaction in flight staged `next`.
     staged: bool,
     next: Value,
-    /// The savepoint whose undo entries hold its value before it.
     undone: Option<u64>,
 }
 
-/// What a savepoint's rollback restores of one slot.
 #[derive(Debug)]
 struct Undo {
     slot: usize,
@@ -87,24 +59,18 @@ struct Undo {
     undone: Option<u64>,
 }
 
-/// The keys read through [`Keys::kept`], each a slot.
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
     at: FxHashMap<Vec<u8>, usize>,
     slots: Vec<Slot>,
-    /// The slots the transaction in flight staged.
     touched: Vec<usize>,
     undo: Vec<Undo>,
-    /// The savepoints open in the transaction in flight, innermost last, each with where its
-    /// undo entries start.
     marks: Vec<(u64, usize)>,
-    /// The last savepoint's id.
     last: u64,
     locked: Locked,
 }
 
-/// docs/spec/storage/durability.md, Savepoint: whether a locked transaction is open, and the
-/// stamp that moves as each begins and ends.
+/// docs/spec/storage/durability.md, Savepoint
 #[derive(Debug, Clone, Copy)]
 enum Locked {
     Shut(u64),
@@ -118,7 +84,6 @@ impl Default for Locked {
 }
 
 impl Kept {
-    /// The value `key` holds in the transaction in flight, when memory knows it.
     fn locked(&self, key: &[u8]) -> Option<&Value> {
         let slot = self.slots.get(*self.at.get(key)?)?;
         if slot.staged {
@@ -128,8 +93,6 @@ impl Kept {
         }
     }
 
-    /// The value `key` holds in the version a snapshot pinned under `stamp`, when memory knows it:
-    /// only while no locked transaction began since.
     fn pinned(&self, key: &[u8], stamp: Option<u64>) -> Option<&Value> {
         if stamp.is_none() || self.stamp() != stamp {
             return None;
@@ -148,8 +111,6 @@ impl Kept {
         at
     }
 
-    /// Stages `value` for the key in `slot`, recording what a savepoint open since its last
-    /// record takes back.
     fn stage_at(&mut self, at: usize, value: Option<&[u8]>) {
         let Some(slot) = self.slots.get_mut(at) else {
             return;
@@ -172,14 +133,12 @@ impl Kept {
         slot.next.set(value);
     }
 
-    /// Stages what the transaction in flight wrote to `key`, once memory holds it.
     pub(super) fn write(&mut self, key: &[u8], value: Option<&[u8]>) {
         if let Some(&at) = self.at.get(key) {
             self.stage_at(at, value);
         }
     }
 
-    /// Stages each held key in `[lower, upper)` as absent: the transaction in flight deleted it.
     fn range(&mut self, lower: &[u8], upper: &[u8]) {
         let covered: Vec<usize> = self
             .at
@@ -192,7 +151,6 @@ impl Kept {
         }
     }
 
-    /// A locked transaction began.
     pub(crate) const fn begin(&mut self) {
         self.locked = match self.locked {
             Locked::Shut(stamp) | Locked::Open(stamp) => Locked::Open(stamp + 1),
@@ -207,7 +165,6 @@ impl Kept {
         }
     }
 
-    /// The stamp a snapshot pinned now reads under, while no locked transaction is open.
     pub(crate) const fn stamp(&self) -> Option<u64> {
         match self.locked {
             Locked::Shut(stamp) => Some(stamp),
@@ -215,7 +172,6 @@ impl Kept {
         }
     }
 
-    /// The transaction in flight committed.
     pub(crate) fn commit(&mut self) {
         for at in self.touched.drain(..) {
             if let Some(slot) = self.slots.get_mut(at)
@@ -244,9 +200,6 @@ impl Kept {
         }
     }
 
-    /// The savepoint `mark` was taken at closed, what it staged kept: its undo entries become the
-    /// enclosing savepoint's, but for a key that savepoint already recorded, so each key holds at
-    /// most one undo entry for each open savepoint.
     pub(crate) fn release(&mut self, mark: &Mark) {
         self.close(mark);
         let outer = self.marks.last().map(|(id, _)| *id);
@@ -268,7 +221,6 @@ impl Kept {
         self.undo.truncate(kept);
     }
 
-    /// A savepoint took back what the transaction in flight did since `mark`.
     pub(crate) fn rollback_to(&mut self, mark: &Mark) {
         let from = mark.undo.min(self.undo.len());
         for undo in self.undo.drain(from..).rev() {
@@ -284,7 +236,6 @@ impl Kept {
         self.close(mark);
     }
 
-    /// The transaction in flight is gone.
     pub(crate) fn rollback(&mut self) {
         for at in self.touched.drain(..) {
             if let Some(slot) = self.slots.get_mut(at) {
@@ -297,21 +248,18 @@ impl Kept {
 }
 
 impl Keys<'_> {
-    /// Stages what this transaction wrote to `key`, once memory holds it and a commit may take it.
     pub(super) fn kept_write(&self, key: &[u8], value: Option<&[u8]>) {
         if matches!(self.reads, Reads::Locked) {
             self.kept.lock().write(key, value);
         }
     }
 
-    /// Stages each held key in `[lower, upper)` as absent, as [`Self::kept_write`] does.
     pub(super) fn kept_range(&self, lower: &[u8], upper: &[u8]) {
         if matches!(self.reads, Reads::Locked) {
             self.kept.lock().range(lower, upper);
         }
     }
 
-    /// The value `key` holds, read from the store once and from memory after.
     pub(crate) fn kept<'k>(
         &self,
         key: impl Into<Spelled<'k>>,
@@ -322,7 +270,6 @@ impl Keys<'_> {
         value
     }
 
-    /// [`Self::kept`] handed to `visit` where memory holds it, copying nothing once it is read.
     pub(crate) fn kept_with<'k>(
         &self,
         key: impl Into<Spelled<'k>>,

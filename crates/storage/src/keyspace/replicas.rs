@@ -1,18 +1,10 @@
-//! Each identity's replica: `[Replicas][identity]` → its id's bytes, its root's, its marker's
-//! byte, then each retired writer's id, the commit sequence of its last queued record, whether
-//! a call naming it sealed was answered, the draw its frames went under and the frame its record
-//! 0 took less one.
+//! docs/spec/storage/layout.md, Replicas
 
 use super::Keys;
 use super::table::Table;
 use crate::error::StorageError;
 
-/// An identity's replica: the id it pushes under now, the root it was first minted as, its
-/// marker (docs/spec/storage/durability.md, Marker) and the writers a fresh one succeeded whose
-/// records the queue may still hold (docs/spec/sync/reclaim.yaml, Fresh), or whose rows a field
-/// may still hold (docs/spec/sync/reclaim.yaml, Sealed). A rotation (a reclaim) changes the id and
-/// keeps the root, and the deployment binds the id prefixes a replica inserts under to its root,
-/// so they keep authoring across a reclaim.
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Sealed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReplicaRecord {
     pub(crate) id: [u8; 16],
@@ -21,13 +13,7 @@ pub(crate) struct ReplicaRecord {
     pub(crate) retired: Vec<Retired>,
 }
 
-/// A writer a fresh one succeeded at an open or a rotation: every queued record at or below
-/// `through`, a commit sequence, that no earlier retired writer holds is its, for it retired
-/// before the fresh writer wrote anything; a rotation's holds none. Once `sealed`, as a rotation's
-/// is from the start, it stays only while a field holds a row of it
-/// (docs/spec/sync/reclaim.yaml, Sealed). Its record `counter` keeps the frame its commit took,
-/// `(draw, from + counter + 1)`, whatever draw the store frames under now
-/// (docs/spec/sync/peers.yaml, Stamp).
+/// docs/spec/sync/reclaim.yaml, Sealed; docs/spec/sync/peers.yaml, Stamp
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Retired {
     pub(crate) id: [u8; 16],
@@ -50,14 +36,11 @@ impl ReplicaRecord {
         }
     }
 
-    /// The writer the queued record committed at `commit_seq` was written under.
     pub(crate) fn writer_of(&self, commit_seq: i64) -> [u8; 16] {
         self.retired_of(commit_seq)
             .map_or(self.id, |retired| retired.id)
     }
 
-    /// The retired writer the queued record committed at `commit_seq` is, none for the current
-    /// writer's.
     pub(crate) fn retired_of(&self, commit_seq: i64) -> Option<&Retired> {
         self.retired
             .iter()
@@ -158,8 +141,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The identities after `after` with their replicas, in identity order, until they reach
-    /// `bytes` (at least one).
     pub(crate) fn replicas_after(
         &mut self,
         after: &str,

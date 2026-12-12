@@ -1,25 +1,7 @@
-//! What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked,
-//! Released; docs/spec/storage/durability.md, Marker), each room under the partition's identity
-//! ordinal, as every partition's table is, so a clear lets go of exactly the partition's rooms
-//! (docs/spec/sync/auth/partitions.yaml, Clear), then the ordinal of the room's id, its audience
-//! row's:
-//!
-//! - frames: `[RoomFrames][identity][room][author][turn]` → its flags (whether the record holds a
-//!   frame, and whether it is this device's own frame whose record's answer has not come, which
-//!   the settle of that record's push clears in its commit), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
-//!   holds its body) and its author's signature of the `rejected` verdict that names it, each
-//!   where held. A frame decided is rewritten as its header or dropped in place, and a verdict
-//!   outlives its frame until it retires, so the key goes once it holds neither. An author's last
-//!   key is its turn in the room's vector, and the own author's names the turn, chain and fence
-//!   this end resumes at (Forked keeps an author's last header), so no head is kept beside them; a
-//!   reopen reads what the room holds undecided and the headers its chains still need, never its
-//!   history.
-//! - facts: `[RoomFacts][identity][room][kind][key]` → one signed fact the room holds, overwritten in place
-//!   and dropped as the fact goes: a membership delete by its statement's digest and an author's
-//!   proof of least cut by the author.
-//!
-//! How a room's render left each row is the row's Origin `RemoteProjection` record
-//! (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
+//! docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked, Released;
+//! docs/spec/storage/durability.md, Marker; docs/spec/sync/auth/partitions.yaml, Clear;
+//! docs/spec/sync/peers.yaml, Released
+//! docs/spec/storage/layout.md, `RoomKeys`
 
 use super::Keys;
 use super::key::Key;
@@ -29,10 +11,8 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::room::{Fact, Keep, Kept, Stored};
 
-/// The record holds a frame.
 const FRAMED: i64 = 1;
-/// docs/spec/sync/peers.yaml, Released: the frame is this device's own, its record owed its
-/// answer.
+/// docs/spec/sync/peers.yaml, Released
 const OWED: i64 = 2;
 
 #[cold]
@@ -49,7 +29,6 @@ impl Keys<'_> {
             .ordinal(self.ordinal(Kind::Room, room)?))
     }
 
-    /// `table`'s prefix of `room` in `identity`'s partition, none where no record names the room.
     fn room_held(
         &self,
         table: Table,
@@ -62,7 +41,6 @@ impl Keys<'_> {
         Ok(Some(self.scoped(table, identity)?.ordinal(ordinal)))
     }
 
-    /// Writes what `room` changed since the store last took it, each record in place.
     pub(crate) fn room_keep(
         &mut self,
         identity: &str,
@@ -78,8 +56,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Writes `kept`'s frame record of `room`, or drops it where it holds neither a frame nor a
-    /// verdict.
     pub(crate) fn room_frame_write(
         &mut self,
         identity: &str,
@@ -105,9 +81,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the answer of the record whose push carried
-    /// `author`'s frame at `turn` in `room` came, in its settle's commit: the frame's record owes
-    /// it no more.
+    /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn room_answered(
         &mut self,
         identity: &str,
@@ -158,7 +132,6 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Writes `fact` of `room` in place, or drops it.
     pub(crate) fn room_fact_write(
         &mut self,
         identity: &str,
@@ -173,7 +146,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Writes `entry` at `key` in place, or drops the key.
     fn room_entry(&mut self, key: Key, entry: Option<&[u8]>) {
         match entry {
             Some(entry) => {
@@ -184,8 +156,6 @@ impl Keys<'_> {
         }
     }
 
-    /// Every frame record and fact kept of `room`: its frames by author and turn, its facts by
-    /// kind.
     pub(crate) fn room_read(&self, identity: &str, room: &str) -> Result<Stored, StorageError> {
         let mut stored = Stored::default();
         let Some(frames) = self.room_held(Table::RoomFrames, identity, room)? else {
@@ -237,9 +207,7 @@ impl Keys<'_> {
         Ok(stored)
     }
 
-    /// docs/spec/sync/peers.yaml, Forked, Released: every frame record of `author` in `room`, by
-    /// turn, as the store keeps it: the author's undecided frames and the headers its chain still
-    /// needs, so a range bounded by what the room holds undecided, never its history.
+    /// docs/spec/sync/peers.yaml, Forked, Released
     pub(crate) fn room_own(
         &self,
         identity: &str,
@@ -263,11 +231,7 @@ impl Keys<'_> {
         Ok(own)
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Forked: every record kept of `room` in `identity`'s
-    /// partition dropped but `author`'s frame records, read from the store in this transaction:
-    /// the own frames a queued push still carries stay whole, so a refusal of it after the clear
-    /// still has its frame to sign the verdict of, and the own last stays, so the own chain resumes
-    /// past it whether or not the room's order is resident.
+    /// docs/spec/sync/peers.yaml, Room, Forked
     pub(crate) fn room_clear_but(
         &mut self,
         identity: &str,
@@ -279,7 +243,6 @@ impl Keys<'_> {
         self.room_own_write(identity, room, author, &own)
     }
 
-    /// Writes `own`, records of `author` in `room` as [`Self::room_own`] read them, back in place.
     pub(crate) fn room_own_write(
         &mut self,
         identity: &str,
@@ -299,7 +262,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Drops every record kept of `room` in `identity`'s partition.
     pub(crate) fn rooms_clear(&mut self, identity: &str, room: &str) -> Result<(), StorageError> {
         for table in [Table::RoomFrames, Table::RoomFacts] {
             if let Some(prefix) = self.room_held(table, identity, room)? {

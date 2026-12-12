@@ -1,10 +1,5 @@
-//! Scheduled jobs: `[schedules][identity][job]` → the job, `[by created][identity][created time]
-//! [job]` → empty, and `[by state][identity][state][due time][job]` → empty, so the earliest
-//! pending due time is the first entry of its state. A job of a device-only function is also
-//! indexed under `[local by state]`, so a device that replicates finds the jobs it runs without
-//! passing the deployment's. A finished job is in no state index: `[by expiry][identity][expiry
-//! time][job]` → empty holds it until Convex's retention ends
-//! (docs/spec/mutations/scheduler.yaml, Retention).
+//! docs/spec/mutations/scheduler.yaml, Retention
+//! docs/spec/storage/layout.md, `ScheduleKeys`
 
 use super::Keys;
 use super::fronts::Queue;
@@ -16,8 +11,6 @@ use crate::types::{
     SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState,
 };
 
-/// Jobs one expiry batch deletes (`SCHEDULED_JOB_GARBAGE_COLLECTION_BATCH_SIZE` in
-/// `convex-backend/crates/common/src/knobs.rs`).
 const EXPIRY_BATCH: usize = 100;
 
 pub const SCHEDULED_FUNCTIONS: &str = "_scheduled_functions";
@@ -78,8 +71,6 @@ impl Keys<'_> {
             .into_bytes())
     }
 
-    /// The prefix of the jobs in `state`: every job's, or with `local` only the device's own.
-    /// The jobs in `state`, by due time and then id, of the device's own with `local`.
     fn schedule_state(
         &self,
         identity: &str,
@@ -187,8 +178,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Moves the job from `expected` to `state` at `now_ms`, failed with `error`, answering the job
-    /// as written, or `None` when it is not in `expected`.
     pub(crate) fn schedule_transition(
         &mut self,
         identity: &str,
@@ -214,7 +203,6 @@ impl Keys<'_> {
         Ok(Some(job))
     }
 
-    /// The earliest due time of a pending job, of the device's own with `local`.
     pub(crate) fn schedule_next(
         &mut self,
         identity: &str,
@@ -229,7 +217,6 @@ impl Keys<'_> {
         Ok(next)
     }
 
-    /// When the earliest finished job expires.
     pub(crate) fn schedule_expiring(
         &mut self,
         identity: &str,
@@ -243,8 +230,6 @@ impl Keys<'_> {
         Ok(next)
     }
 
-    /// Deletes one batch of the finished jobs expired by `now_ms`, each with its id mapping, and
-    /// answers whether the batch was full, so more may be expired, and the ids it deleted.
     pub(crate) fn schedule_expire(
         &mut self,
         identity: &str,
@@ -279,7 +264,6 @@ impl Keys<'_> {
         Ok((full, expired.into_iter().map(|(_, id)| id).collect()))
     }
 
-    /// The jobs of `identity` `page` walks.
     pub(crate) fn schedule_page(
         &mut self,
         identity: &str,
@@ -293,9 +277,6 @@ impl Keys<'_> {
         Ok(jobs)
     }
 
-    /// The running jobs `owner` did not lease, of the device's own with `local`: each was leased
-    /// by a stay that ended before it settled the job. A store runs one job at a time,
-    /// so there are few.
     pub(crate) fn schedule_orphaned(
         &mut self,
         identity: &str,
@@ -326,9 +307,6 @@ impl Keys<'_> {
         Ok(orphaned)
     }
 
-    /// The job a lease by `owner` takes at `now_ms`, of the device's own with `local`: the least
-    /// by due time and then id among the pending jobs due by then and the running jobs an ended
-    /// stay leased.
     pub(crate) fn schedule_leasable(
         &mut self,
         identity: &str,

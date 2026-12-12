@@ -1,17 +1,4 @@
-//! What names a file's bytes, which lie in the arenas ([`crate::arena`]), in frozen tables
-//! outside every generation:
-//!
-//! - contents: `[FileContents][sha256]` → the content id its bytes lie under, their size, and
-//!   how many holds name it;
-//! - bodies: `[FileBodies][content]` → the arena its records lie in, its size, and the runs of
-//!   records it spans;
-//! - holds: `[FileHolds][generation][identity][storage id]` → the sha256 of the bytes a file of
-//!   that generation and partition keeps;
-//! - the bootstrap key `next_content` → the next content id, never reused;
-//! - the bootstrap key `arenas` → the active arena and the live bytes each arena's bodies span.
-//!
-//! A content entry's holder count is exactly the holds naming it, a body exists exactly while
-//! its content entry does, and an arena's live bytes are exactly what its bodies span.
+//! docs/spec/storage/layout.md, Contents
 
 use super::Keys;
 use super::fronts::Queue;
@@ -24,7 +11,6 @@ use crate::error::StorageError;
 pub(crate) const NEXT_CONTENT_KEY: &str = "next_content";
 pub(crate) const ARENAS_KEY: &str = "arenas";
 
-/// What one content entry holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Content {
     pub(crate) id: u64,
@@ -62,7 +48,6 @@ impl Content {
     }
 }
 
-/// Where one content's records lie.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Body {
     pub(crate) arena: u8,
@@ -113,7 +98,6 @@ impl Body {
     }
 }
 
-/// The active arena, and the live bytes each arena's bodies span.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
     pub(crate) active: u8,
@@ -141,7 +125,6 @@ impl Tally {
         })
     }
 
-    /// The tally's bytes, as the bootstrap table holds them.
     #[cfg(feature = "counters")]
     pub(crate) fn bytes(self) -> Vec<u8> {
         self.encode()
@@ -193,7 +176,6 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// Mints the next content id.
     pub(crate) fn content_mint(&mut self) -> Result<u64, StorageError> {
         let next = self
             .bootstrap_read(NEXT_CONTENT_KEY)?
@@ -225,9 +207,6 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// The first content past `after` whose body lies in `arena`, reading bodies until about
-    /// `bytes` of them; answers it, or the last content read when none was found, and whether
-    /// any body past it remains.
     pub(crate) fn body_next(
         &mut self,
         arena: u8,
@@ -310,16 +289,10 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The holds of a generation being dropped, which nothing holds a file under again: its
-    /// release drains them in key order.
     fn holds_dropped(&self, generation: i64) -> Queue {
         Self::queue_at(self.table(Table::FileHolds).int(generation), generation)
     }
 
-    /// The first holds under `generation` past the hold `after` (an identity and storage id), and
-    /// under `identity` when it names one, up to `bytes` worth of them and at least one when any
-    /// remains, each as its identity and storage id. Under no identity, the generation is being
-    /// dropped and they start past the last its release took ([`Self::holds_past`]).
     pub(crate) fn holds_page(
         &mut self,
         generation: i64,
@@ -363,8 +336,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Moves the release of dropped `generation`'s holds past the hold of `identity` and
-    /// `storage_id`, which it released with every hold before it.
     pub(crate) fn holds_past(
         &mut self,
         generation: i64,
@@ -377,7 +348,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every generation some hold is under.
     pub(crate) fn hold_generations(&mut self) -> Result<Vec<i64>, StorageError> {
         let table = self.table(Table::FileHolds);
         let mut out: Vec<i64> = Vec::new();

@@ -1,9 +1,5 @@
-//! Row lineage (docs/spec/fields/lineage.yaml, Pair) for a row the store files under its hosted id
-//! whose lineage is the id another replica minted for it offline: `[Lineages][identity][table]
-//! [id]` → the other id of the pair, keyed once by the hosted id and once by the minted id, each
-//! as a document key holds it ([`super::documents::id_field`]), so the two never share a key. A
-//! minted id a replay renamed is keyed alone, naming the id minted for its row now
-//! (docs/spec/storage/ids.md, Renamed).
+//! docs/spec/fields/lineage.yaml, Pair; docs/spec/storage/ids.md, Renamed
+//! docs/spec/storage/layout.md, Lineages
 
 use super::Keys;
 use super::names::Kind;
@@ -12,7 +8,6 @@ use super::table::Table;
 use crate::error::StorageError;
 
 impl Keys<'_> {
-    /// Records that `table`'s row filed under `hosted` has the lineage `minted`.
     pub(crate) fn lineage_write(
         &mut self,
         identity: &str,
@@ -27,8 +22,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Records that the row this device minted `from` for is filed under `to`, minted again by a
-    /// replay (docs/spec/storage/ids.md, Renamed).
+    /// docs/spec/storage/ids.md, Renamed
     pub(crate) fn lineage_rename(
         &mut self,
         identity: &str,
@@ -41,8 +35,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The other id of the pair `id` is one of: a hosted id's lineage, or the hosted id a lineage
-    /// names.
     pub(crate) fn lineage_read(
         &mut self,
         identity: &str,
@@ -52,9 +44,7 @@ impl Keys<'_> {
         self.lineage_read_at(self.generation, identity, table, id)
     }
 
-    /// Up to `limit` of `identity`'s entries keyed by a minted id, past `after`, the key the last
-    /// page ended on, as `(table, minted, other)`: each pair once, by its minted side, and each
-    /// rename (docs/spec/storage/outbox.md, Kept). Answers the key it ended on, `None` past the last.
+    /// docs/spec/storage/outbox.md, Kept
     pub(crate) fn lineage_minted(
         &self,
         identity: &str,
@@ -91,7 +81,6 @@ impl Keys<'_> {
         .transpose()
     }
 
-    /// [`Self::lineage_read`] in `generation`'s partition `identity`.
     pub(crate) fn lineage_read_at(
         &mut self,
         generation: i64,

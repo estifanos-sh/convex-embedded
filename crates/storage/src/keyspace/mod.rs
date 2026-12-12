@@ -1,6 +1,4 @@
-//! The store's typed keyspaces over the log-structured engine: each subsystem keeps its records
-//! under keys it builds field by field ([`key`]), and reads and writes them through [`Keys`], one
-//! engine transaction.
+//! docs/spec/storage/layout.md, Keyspaces
 
 pub(crate) mod assets;
 pub(crate) mod book;
@@ -40,8 +38,6 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use key::{Key, Spelled};
 
-/// An engine failure as the store answers it: a failed durable sync is indeterminate, and an
-/// engine it ended answers every later call as ended.
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -56,19 +52,14 @@ pub(crate) fn engine(error: lsm::Error) -> StorageError {
     }
 }
 
-/// The store's keyspaces within one engine transaction, in its active generation.
 pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
     names: &'t Guarded<names::Names>,
     kept: &'t Guarded<kept::Kept>,
     reads: kept::Reads,
     pub(crate) generation: i64,
-    /// Whether it may stage writes, a name's ordinal among them: a snapshot read may not.
     writable: bool,
-    /// The buffers of keys its reads and writes are done with, each the next key's.
     spare: RefCell<Vec<Vec<u8>>>,
-    /// The keys it built in a buffer of `spare`'s, and the buffers it was handed: what it hands
-    /// back is at most as many as the larger.
     taken: Cell<usize>,
     handed: usize,
 }
@@ -94,29 +85,20 @@ impl<'t> Keys<'t> {
         }
     }
 
-    /// The buffers it holds for keys, for the next keyspaces over the store to build in: no more
-    /// than the keys it built in them, or the buffers it was handed when those are more, so an
-    /// operation building fewer keys than the last leaves the next its buffers. A key built
-    /// elsewhere (a prefix's clone, a key of no keyspace's own) comes back to `spare` too, so what
-    /// an operation hands on is bounded by the most keys one operation built, never by the rows
-    /// it touched.
     pub(crate) fn spare(self) -> Vec<Vec<u8>> {
         let mut spare = self.spare.into_inner();
         spare.truncate(self.taken.get().max(self.handed));
         spare
     }
 
-    /// A key in the keyspace named by `space`, in a buffer an earlier key left.
     pub(crate) fn key(&self, space: u8) -> Key {
         Key::within(self.spare_take(), space)
     }
 
-    /// A copy of `key` in a buffer an earlier key left, for fields built after it.
     pub(crate) fn copy(&self, key: &Key) -> Key {
         Key::copied(self.spare_take(), key)
     }
 
-    /// Keeps `key`'s buffer for the next key, once the operation it names is done.
     pub(crate) fn done(&self, key: Spelled<'_>) {
         match key {
             Spelled::Built(key) => self.spare_keep(key.into_bytes()),
@@ -125,7 +107,6 @@ impl<'t> Keys<'t> {
         }
     }
 
-    /// A buffer an earlier key left, or a new one.
     pub(crate) fn spare_take(&self) -> Vec<u8> {
         self.taken.set(self.taken.get() + 1);
         self.spare.borrow_mut().pop().unwrap_or_default()
@@ -135,7 +116,6 @@ impl<'t> Keys<'t> {
         self.spare.borrow_mut().push(bytes);
     }
 
-    /// Keyspaces over `txn` that only read: a name they do not find they read as absent.
     pub(crate) fn reading(
         txn: &'t mut lsm::Transaction,
         (names, kept): (&'t Guarded<names::Names>, &'t Guarded<kept::Kept>),
@@ -156,7 +136,6 @@ impl<'t> Keys<'t> {
         }
     }
 
-    /// The last key in `[lower, upper)`.
     fn peek_last(&self, lower: &[u8], upper: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         let mut last = None;
         self.txn
@@ -187,8 +166,6 @@ impl<'t> Keys<'t> {
         read
     }
 
-    /// Hands the value `key` holds to `visit`, borrowed from where the engine keeps it; answers
-    /// whether it holds one.
     pub(crate) fn read_with<'k>(
         &self,
         key: impl Into<Spelled<'k>>,
@@ -197,7 +174,6 @@ impl<'t> Keys<'t> {
         self.read_spelled_as(key.into(), lsm::Admit::Cache, visit)
     }
 
-    /// The value `key` holds, decoded where the engine keeps it rather than copied out first.
     pub(crate) fn decoded<'k, T>(
         &self,
         key: impl Into<Spelled<'k>>,
@@ -211,7 +187,6 @@ impl<'t> Keys<'t> {
         decoded.transpose()
     }
 
-    /// Whether `key` holds a value, read without a copy.
     pub(crate) fn holds<'k>(&self, key: impl Into<Spelled<'k>>) -> Result<bool, StorageError> {
         self.read_with(key, &mut |_| {})
     }
@@ -230,8 +205,6 @@ impl<'t> Keys<'t> {
         read
     }
 
-    /// Hands the value each of `keys` holds to `visit` with its position among them. Keys in
-    /// ascending order share the engine's seeks.
     pub(crate) fn read_many(
         &self,
         keys: &[&[u8]],
@@ -241,8 +214,7 @@ impl<'t> Keys<'t> {
         Ok(())
     }
 
-    /// Stages `value` under `key`, both copied into the transaction's staging buffer
-    /// (docs/spec/storage/segments.md, Staged), so the key's buffer serves the next key.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn write<'k>(&mut self, key: impl Into<Spelled<'k>>, value: Vec<u8>) {
         self.write_spelled(key.into(), value);
     }
@@ -253,9 +225,7 @@ impl<'t> Keys<'t> {
         self.done(key);
     }
 
-    /// Stages under `key` the value `encode` appends, encoded straight into the transaction's
-    /// staging buffer (docs/spec/storage/segments.md, Staged) rather than into a buffer of its own
-    /// the engine copies.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn write_with<'k>(
         &mut self,
         key: impl Into<Spelled<'k>>,
@@ -270,7 +240,6 @@ impl<'t> Keys<'t> {
         self.done(key);
     }
 
-    /// Stages under `key` the record `build` writes, as [`Self::write_with`] stages a value.
     pub(crate) fn write_record<'k>(
         &mut self,
         key: impl Into<Spelled<'k>>,
@@ -281,7 +250,6 @@ impl<'t> Keys<'t> {
         });
     }
 
-    /// Stages the deletion of `key`, copied as [`Self::write`] copies it.
     pub(crate) fn delete<'k>(&mut self, key: impl Into<Spelled<'k>>) {
         self.delete_spelled(key.into());
     }
@@ -292,7 +260,6 @@ impl<'t> Keys<'t> {
         self.done(key);
     }
 
-    /// Deletes `key` only when it holds a value, so a key never written leaves no tombstone.
     pub(crate) fn delete_held(&mut self, key: Vec<u8>) -> Result<(), StorageError> {
         if self.read_with(&key, &mut |_| {})? {
             self.delete(key);
@@ -314,8 +281,6 @@ impl<'t> Keys<'t> {
         self.done(upper);
     }
 
-    /// Hands up to `limit` entries within the bounds to `visit`, borrowed from where the engine
-    /// keeps them, until it breaks.
     pub(crate) fn visit(
         &self,
         lower: Bound<&[u8]>,
@@ -327,7 +292,6 @@ impl<'t> Keys<'t> {
         self.visit_as(lower, upper, order, limit, lsm::Admit::Cache, visit)
     }
 
-    /// [`Self::visit`], keeping what the engine decodes in its cache as `admit` says.
     pub(crate) fn visit_as(
         &self,
         lower: Bound<&[u8]>,

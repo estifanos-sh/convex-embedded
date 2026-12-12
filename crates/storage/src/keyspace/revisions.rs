@@ -1,12 +1,4 @@
-//! A row's local history, per identity:
-//!
-//! - revs: `[Revs][identity][table][row][rev]` → the snapshot, frontier, lifecycle and times;
-//! - dirty heads: `[DirtyHeads][identity][table][row]` → the pending change, with
-//!   `[DirtyHeadsByCommit][identity][committed at][table][row]` a queue of those a settled write
-//!   keeps, by the deployment time each waits for, and
-//!   `[DirtyRevisionsBySeq][identity][updated sequence][table][row]` the revisions' alone, by the
-//!   commit that last wrote them: a push writes a revision through the embedded component, so no
-//!   image of its own names it, and its settlement finds it here.
+//! docs/spec/storage/layout.md, Revisions
 
 use super::Keys;
 use super::key::Key;
@@ -16,7 +8,6 @@ use crate::error::StorageError;
 use crate::store::REVISIONS;
 use crate::types::{RevKey, RevLifecycle, RevState, RowChangeOp, RowKey};
 
-/// A row's pending local change.
 #[derive(Clone, Debug)]
 pub(crate) struct Dirty {
     pub(crate) row: RowKey,
@@ -27,11 +18,9 @@ pub(crate) struct Dirty {
     pub(crate) updated_time: i64,
     pub(crate) server_document_id: Option<String>,
     pub(crate) base_projection_hash: Option<String>,
-    /// The deployment time a settled write waits for a page to answer at.
     pub(crate) committed_at: Option<i64>,
 }
 
-/// The server base a dirty head records, when a write takes it from the row's projection.
 pub(crate) struct Base {
     pub(crate) server_document_id: Option<String>,
     pub(crate) projection_hash: Option<String>,
@@ -72,7 +61,6 @@ impl Dirty {
         })
     }
 
-    /// The commit sequence that last changed the row whose head `bytes` hold.
     fn updated(bytes: &[u8]) -> Result<i64, StorageError> {
         let mut values = Values::new(bytes);
         values.flag()?;
@@ -80,7 +68,6 @@ impl Dirty {
         values.int()
     }
 
-    /// The deployment time the head `bytes` hold is filed under, read past its other columns.
     fn committed(bytes: &[u8]) -> Result<Option<i64>, StorageError> {
         let mut values = Values::new(bytes);
         values.flag()?;
@@ -139,7 +126,6 @@ impl Keys<'_> {
         }))
     }
 
-    /// Deletes the revision `rev_id` of the row `document_id` of `table`, where one is held.
     pub(crate) fn rev_delete(
         &mut self,
         identity: &str,
@@ -257,7 +243,6 @@ impl Keys<'_> {
         })
     }
 
-    /// The commit sequence that last changed `table`'s row `document_id`, when it is pending.
     pub(crate) fn dirty_updated(
         &mut self,
         identity: &str,
@@ -289,9 +274,6 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// Records a change to `row` at `commit_seq`: a row with no pending change starts one, and one
-    /// with a change keeps its first sequence and creation time. A `base` replaces the server
-    /// base the head records; without one a new head records none and an old one keeps its own.
     #[expect(clippy::too_many_arguments, reason = "one dirty-head upsert")]
     pub(crate) fn dirty_write(
         &mut self,
@@ -314,8 +296,6 @@ impl Keys<'_> {
             let server_document_id = values.opt_bytes()?;
             let base_projection_hash = values.opt_bytes()?;
             let held_at = values.opt_int()?;
-            // Without a base, the head keeps the old one's columns as they are written, which
-            // it borrows from the read: those alone are copied out.
             let kept = base.is_none().then(|| {
                 Record::exact(&|record| {
                     record
@@ -376,8 +356,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Writes the first dirty head of a row whose id this commit minted, which no head holds
-    /// (docs/spec/storage/ids.md, Minted).
+    /// docs/spec/storage/ids.md, Minted
     pub(crate) fn dirty_minted(
         &mut self,
         identity: &str,
@@ -419,7 +398,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Files `table`'s row `from`'s revisions and pending change under `to`.
     pub(crate) fn revisions_rekey(
         &mut self,
         identity: &str,
@@ -443,7 +421,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The revisions whose pending change `commit_seq` last wrote.
     pub(crate) fn dirty_revisions_at(
         &mut self,
         identity: &str,
@@ -468,8 +445,6 @@ impl Keys<'_> {
         Ok(rows)
     }
 
-    /// The rows a settled write keeps for a deployment time at or before `through`, oldest first,
-    /// at most `limit` of them.
     pub(crate) fn dirty_committed_through(
         &mut self,
         identity: &str,
@@ -496,7 +471,6 @@ impl Keys<'_> {
         Ok(rows)
     }
 
-    /// Whether a settled write of `identity` keeps any row for a deployment time.
     pub(crate) fn dirty_committed_any(&mut self, identity: &str) -> Result<bool, StorageError> {
         let queue = self.committed(identity)?;
         self.queue_held(&queue)

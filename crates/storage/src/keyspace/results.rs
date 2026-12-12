@@ -1,11 +1,4 @@
-//! The retained query results, per identity: `[Results][identity][key][position]` → a part of a
-//! result, with `[ResultsByMember][identity][table][server id][part]` → empty for each row a part
-//! discloses that its page's membership does not hold, the part its key (a packed field,
-//! [`Key::packed`]) and its position. The rows a part keeps after its page let go of them, until
-//! its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
-//! [position][table][server id]` → empty, and indexed under it as well. Each part whose page's
-//! watch holds it is listed in `[ResultsLive][identity][key][position]` → empty, which alone says
-//! the part is live: its digest's stamp keeps only the time it was known valid at.
+//! docs/spec/storage/layout.md, Results
 
 use rustc_hash::FxHashSet;
 
@@ -16,8 +9,6 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::types::{RemoteMember, ResultEntry, ResultSince, StoredPart};
 
-/// A retained result's part (`ResultEntry::part`, its key and any position after a NUL) as a
-/// key's last fields: the key packed, then the position as text.
 fn part_field(key: Key, part: &str) -> Key {
     let (result, position) = part.split_once('\u{0}').unwrap_or((part, ""));
     key.packed(result).text(position)
@@ -83,7 +74,6 @@ fn read_confirmed(bytes: &[u8]) -> Option<Confirmed> {
     Some((*epoch, i64::from_be_bytes(*through.first_chunk::<8>()?)))
 }
 
-/// The part [`part_field`] wrote.
 fn read_part(fields: &mut super::key::Fields<'_>) -> Result<String, StorageError> {
     let result = fields.packed()?;
     let position = fields.text()?;
@@ -99,7 +89,6 @@ impl Keys<'_> {
         self.keyed(Table::Results, identity, &[key, position])
     }
 
-    /// Every part of the result at `key`, in position order, each with the bytes it is stored as.
     fn result_parts(
         &mut self,
         identity: &str,
@@ -120,7 +109,6 @@ impl Keys<'_> {
         Ok(parts)
     }
 
-    /// The pages whose members the result at `key` withholds, as their subscriptions.
     pub(crate) fn result_withheld(
         &mut self,
         identity: &str,
@@ -146,7 +134,6 @@ impl Keys<'_> {
         Ok(ResultEntry::join(key.to_owned(), parts))
     }
 
-    /// The result at `key`, its parts joined.
     pub(crate) fn result_read(
         &mut self,
         identity: &str,
@@ -165,9 +152,7 @@ impl Keys<'_> {
             .and_then(|bytes| read_confirmed(&bytes)))
     }
 
-    /// docs/spec/queries/pagination.yaml, Complete: the key, other than `except`, of the retained
-    /// result starting with `prefix` whose least valid part is valid latest; a result with a part
-    /// no read time stamps is none.
+    /// docs/spec/queries/pagination.yaml, Complete
     pub(crate) fn results_latest(
         &mut self,
         identity: &str,
@@ -285,7 +270,6 @@ impl Keys<'_> {
         self.meta_write(identity, CONFIRMED_META, &record)
     }
 
-    /// One part of the result at `key` as the store holds it.
     pub(crate) fn result_part_stored(
         &mut self,
         identity: &str,
@@ -303,8 +287,6 @@ impl Keys<'_> {
         .map(Some)
     }
 
-    /// Whether the part of the result at `key` at `position` holds its page's members, if the
-    /// part stands.
     pub(crate) fn result_part_holds(
         &mut self,
         identity: &str,
@@ -327,8 +309,6 @@ impl Keys<'_> {
         self.keyed(Table::ResultDigests, identity, &[key, position])
     }
 
-    /// The SHA-256 of the record one part of the result at `key` is stored as, kept beside it,
-    /// and its [`Stamp`].
     pub(crate) fn result_part_digest(
         &mut self,
         identity: &str,
@@ -348,7 +328,6 @@ impl Keys<'_> {
         Ok(Some((digest, Stamp::new(valid, live))))
     }
 
-    /// Lists the part of the result at `key` at `position` as live, or takes it off the list.
     fn result_live_write(
         &mut self,
         identity: &str,
@@ -366,8 +345,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Keeps `digest` beside the part of the result at `key` at `position`, stamped `stamp` where
-    /// it was stamped `before`, and lists it as live as the stamp moves.
     pub(crate) fn result_digest_write(
         &mut self,
         identity: &str,
@@ -390,10 +367,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The retained result at `key` as its digest, combined from each part's position and the
-    /// digest stored beside it, and the joined entry decoded only when that digest is not
-    /// `known`: an unchanged result reads its parts' digests and nothing else. Parts that do not
-    /// join answer nothing; a reader only ever holds the digest of parts that did.
     pub(crate) fn result_since(
         &mut self,
         identity: &str,
@@ -433,8 +406,6 @@ impl Keys<'_> {
         }))
     }
 
-    /// Writes one part of a result, the one `entry.position` names, as `record`, and its digest
-    /// beside it, stamped `stamp` where it was stamped `before`.
     pub(crate) fn result_write(
         &mut self,
         identity: &str,
@@ -449,7 +420,6 @@ impl Keys<'_> {
         self.result_digest_write(identity, (&entry.key, &entry.position), digest, stamps)
     }
 
-    /// Deletes one part of the result at `key`, and its digest.
     pub(crate) fn result_part_delete(
         &mut self,
         identity: &str,
@@ -468,8 +438,6 @@ impl Keys<'_> {
         self.delete_held(live)
     }
 
-    /// Marks the part of the result at `key` at `position` as one whose page left: it stays, and
-    /// keeps what it discloses, until the next write of the result replaces or drops it.
     pub(crate) fn result_left_write(
         &mut self,
         identity: &str,
@@ -492,12 +460,9 @@ impl Keys<'_> {
         let entry = self
             .keyed(Table::ResultsLeft, identity, &[key, position])?
             .into_bytes();
-        // Every write of a part clears its mark, which is rarely set: a tombstone for each would
-        // pile up under the result's prefix, and every scan of it would step over them all.
         self.delete_held(entry)
     }
 
-    /// The positions of the parts of the result at `key` whose page left.
     pub(crate) fn results_left(
         &mut self,
         identity: &str,
@@ -518,7 +483,6 @@ impl Keys<'_> {
         Ok(positions)
     }
 
-    /// The positions of every part of the result at `key`.
     pub(crate) fn result_positions(
         &mut self,
         identity: &str,
@@ -562,7 +526,6 @@ impl Keys<'_> {
         self.keyed(Table::ResultsKept, identity, &[key, position])
     }
 
-    /// Lists `member` as a row the part at `key` and `position` keeps, or no longer.
     pub(crate) fn result_kept_write(
         &mut self,
         identity: &str,
@@ -584,7 +547,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The rows the part at `key` and `position` keeps after its page let go of them.
     pub(crate) fn result_kept(
         &mut self,
         identity: &str,
@@ -610,7 +572,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Whether a retained result part other than those `except` names discloses `member`.
     pub(crate) fn result_member_disclosed(
         &mut self,
         identity: &str,

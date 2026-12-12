@@ -1,8 +1,4 @@
-//! Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
-//! metadata, a file also under `[FilesByCreated][identity][created time][storage id]` → empty; and
-//! the hosted files each row of a held page names, `[FileHolders][identity][subscription][table]
-//! [server id][server storage id]` → empty, with `[FileHoldersByFile][identity][server storage id]
-//! [subscription][table][server id]` → empty, so a file finds the pages holding it.
+//! docs/spec/storage/layout.md, Assets
 
 use super::Keys;
 use super::counts::Count;
@@ -183,9 +179,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Up to `limit` files of `identity` in `order` of the creation-time index (`created`) or of
-    /// id, strictly past `after`: a creation time and an id, or a creation time alone, which in
-    /// that index stands before every file created then.
     pub(crate) fn file_page(
         &mut self,
         identity: &str,
@@ -209,7 +202,6 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Records a new upload; one already held under its id is refused.
     pub(crate) fn upload_create(
         &mut self,
         identity: &str,
@@ -226,9 +218,6 @@ impl Keys<'_> {
         self.upload_write(identity, upload)
     }
 
-    /// An upload's place in claim order. One holding a receipt comes first: its reservation is
-    /// its replica's one open reservation, which the next reservation would retire.
-    /// `identity`'s uploads in claim order.
     fn uploads_by_claim(&self, identity: &str) -> Result<Queue, StorageError> {
         Ok(self.queue(self.scoped(Table::UploadsByCreated, identity)?))
     }
@@ -288,8 +277,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Hands `identity`'s uploads past `after` to `visit` in claim order (those holding a receipt
-    /// first, then by creation time and id) until it answers `false`.
     fn uploads_ordered(
         &mut self,
         identity: &str,
@@ -340,7 +327,6 @@ impl Keys<'_> {
         }
     }
 
-    /// Up to `limit` uploads of `identity` past the upload `after`, by local storage id.
     pub(crate) fn upload_page(
         &mut self,
         identity: &str,
@@ -372,7 +358,6 @@ impl Keys<'_> {
         Ok(uploads)
     }
 
-    /// The first upload of `identity` past `after` in claim order that `select` admits.
     pub(crate) fn upload_first(
         &mut self,
         identity: &str,
@@ -398,7 +383,6 @@ impl Keys<'_> {
         Ok(self.count_read(identity, Count::Uploads)? > 0)
     }
 
-    /// Deletes the upload `owner` holds claimed; answers whether it did.
     pub(crate) fn upload_complete(
         &mut self,
         identity: &str,
@@ -454,7 +438,6 @@ impl Keys<'_> {
         self.queue_delete(&queue, key)
     }
 
-    /// Up to `limit` downloads of `identity` past the download `after`, by local storage id.
     pub(crate) fn download_page(
         &mut self,
         identity: &str,
@@ -479,8 +462,6 @@ impl Keys<'_> {
         Ok(downloads)
     }
 
-    /// The deployment's ids of the files `subscription` names.
-    /// The hosted files the row `member` names as `subscription` holds it.
     pub(crate) fn file_row_holdings(
         &mut self,
         identity: &str,
@@ -506,7 +487,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Every row `subscription` holds a file for, with the file.
     pub(crate) fn file_holdings(
         &mut self,
         identity: &str,
@@ -589,7 +569,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The first row a page names the deployment's file `file` in.
     pub(crate) fn file_holder_first(
         &mut self,
         identity: &str,
@@ -609,7 +588,6 @@ impl Keys<'_> {
         Ok(first)
     }
 
-    /// Whether any page names the deployment's file `file`.
     pub(crate) fn file_held(&mut self, identity: &str, file: &str) -> Result<bool, StorageError> {
         let prefix = self.keyed(Table::FileHoldersByFile, identity, &[file])?;
         self.held(&prefix)

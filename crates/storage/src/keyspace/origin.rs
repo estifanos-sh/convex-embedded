@@ -1,11 +1,4 @@
-//! The origin log, which outlives every generation: what the device alone holds that no table
-//! of a generation keeps (a queued push's envelope, the accepted row a pending write stands on),
-//! which a migration carries from its source generation's records.
-//!
-//! - records: `[Origin][generation][identity][kind][record key]` → flags and payload;
-//!
-//! A record's kind follows its identity in the key, so the records of one kind are one range per
-//! identity.
+//! docs/spec/storage/layout.md, `OriginLog`
 
 use std::ops::{Bound, ControlFlow};
 
@@ -33,11 +26,8 @@ fn record_decode(
     })
 }
 
-/// The tag of a record key that is not text, after which it is its bytes; any other is a packed
-/// text field ([`Key::packed`]).
 const RECORD_BYTES: u8 = 0xFF;
 
-/// A record key [`Keys::origin_key`] wrote.
 fn record_key(fields: &mut Fields<'_>) -> Result<Vec<u8>, StorageError> {
     if fields.rest().first() == Some(&RECORD_BYTES) {
         fields.tag()?;
@@ -86,9 +76,6 @@ impl Keys<'_> {
         )
     }
 
-    /// Writes the record of `identity`, `kind` and `record_key` whose stored bytes `value`
-    /// writes (its flags, then its payload as one bytes column) into the transaction's staging
-    /// buffer.
     pub(crate) fn origin_put(
         &mut self,
         generation: i64,
@@ -114,7 +101,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// [`Self::origin_delete`] of a record that may not be held.
     pub(crate) fn origin_delete_held(
         &mut self,
         generation: i64,
@@ -128,7 +114,6 @@ impl Keys<'_> {
         self.delete_held(key)
     }
 
-    /// Every record of `kind` `identity` holds in `generation`, by its whole key.
     pub(crate) fn origin_entries(
         &self,
         generation: i64,
@@ -141,7 +126,6 @@ impl Keys<'_> {
         self.entries_under(&prefix)
     }
 
-    /// Deletes every record of `kind` `identity` holds in `generation`.
     pub(crate) fn origin_clear(
         &mut self,
         generation: i64,
@@ -169,7 +153,6 @@ impl Keys<'_> {
         })
     }
 
-    /// The payload of a record, decoded by `decode` where the engine keeps it, nothing copied.
     pub(crate) fn origin_decoded<T>(
         &mut self,
         generation: i64,
@@ -184,8 +167,6 @@ impl Keys<'_> {
         })
     }
 
-    /// The payload of a record whose payload is one byte string (a push envelope's), read from
-    /// its stored bytes with one copy.
     pub(crate) fn origin_bytes_read(
         &mut self,
         identity: &str,
@@ -200,8 +181,6 @@ impl Keys<'_> {
         Ok(payload)
     }
 
-    /// [`Self::origin_bytes_read`]'s payload handed to `visit` where the store holds it, without
-    /// a copy; `false` when no record is held.
     pub(crate) fn origin_payload(
         &mut self,
         identity: &str,
@@ -222,7 +201,6 @@ impl Keys<'_> {
         visited
     }
 
-    /// Every record of `kind` `identity` holds in `generation`, in key order.
     pub(crate) fn origin_records(
         &self,
         generation: i64,
@@ -251,8 +229,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Up to `limit` of `generation`'s records strictly after `after`, in key order, ending once
-    /// they hold `bytes` (at least one record).
     pub(crate) fn origin_page(
         &mut self,
         generation: i64,
@@ -284,8 +260,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Deletes the first of `generation`'s records, of `kind` when it names one, until their
-    /// keys reach `bytes` (at least one record); answers how many it deleted.
     pub(crate) fn origin_delete_page(
         &mut self,
         generation: i64,
@@ -349,7 +323,6 @@ impl Keys<'_> {
         Ok(doomed.len())
     }
 
-    /// Whether `generation` holds a record of `kind`.
     pub(crate) fn origin_kind_has(
         &mut self,
         generation: i64,
@@ -366,7 +339,6 @@ impl Keys<'_> {
         Ok(false)
     }
 
-    /// The identities holding a record in `generation`, one seek each.
     fn origin_identities(&mut self, generation: i64) -> Result<Vec<String>, StorageError> {
         let scope = self.origin_generation(generation);
         let end = scope.end();
@@ -392,8 +364,6 @@ impl Keys<'_> {
         }
     }
 
-    /// Deletes every record `identity` holds, in every generation: one seek finds each
-    /// generation the log holds.
     pub(crate) fn origin_identity_clear(&mut self, identity: &str) -> Result<(), StorageError> {
         let table = self.table(Table::Origin);
         let end = table.end();

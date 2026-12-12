@@ -1,6 +1,4 @@
-//! Per-identity high marks the store raises on commit, each `[MARKS][mark][identity]` → a
-//! varint, the identity by its ordinal: a one-field commit carries its mark in a few bytes rather
-//! than a text bootstrap row.
+//! docs/spec/storage/layout.md, Marks
 
 use super::Keys;
 use super::key::Key;
@@ -9,13 +7,9 @@ use crate::error::StorageError;
 
 pub(crate) const MARKS: u8 = 0x11;
 
-/// A mark the store keeps per identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
-    /// The highest commit sequence the identity reserved.
     CommitSeq = 0,
-    /// The latest creation time a row of the identity holds, as its `f64` bits, which a new
-    /// row's creation time stays above.
     CreationTimeFloor = 1,
 }
 

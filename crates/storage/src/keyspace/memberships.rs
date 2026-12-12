@@ -1,16 +1,5 @@
-//! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → empty,
-//! and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
-//! subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
-//! subscription's ordinal, which the subscription's page record (`super::remote`) holds while the
-//! subscription holds a row, one past the highest held, and `[Subscriptions][identity][page]` →
-//! the subscription, packed, names back: a subscription is a 32-byte digest, which every
-//! membership would otherwise repeat. A schema change carries the names back and not the page
-//! records, so the candidate writes a record holding the ordinal alone for each
-//! ([`Keys::subscription_carried`]). A page's part of its query's result holds no copy of these:
-//! its members are its page's membership. A row a page read and does not return is held apart, by
-//! table and id alone (docs/spec/sync/pages.yaml, Unreturned):
-//! `[Withheld][identity][page][table][server id]` → empty and
-//! `[WithheldByRow][identity][table][server id][page]` → empty.
+//! docs/spec/sync/pages.yaml, Unreturned
+//! docs/spec/storage/layout.md, Memberships
 
 use super::Keys;
 use super::key::{Fields, Key};
@@ -29,11 +18,8 @@ pub(super) fn unnumbered() -> StorageError {
     }
 }
 
-/// The keyspace byte a subscription's name as `[Subscriptions]` keeps it starts with.
 const NAME: u8 = 0;
 
-/// A subscription's name as `[Subscriptions]` keeps it: packed as a key field is
-/// ([`Key::packed`]), so a page's is its digest's bytes.
 fn named(subscription: &str) -> Vec<u8> {
     Key::new(NAME).packed(subscription).into_bytes()
 }
@@ -47,7 +33,6 @@ impl Keys<'_> {
         Ok(self.scoped(Table::Subscriptions, identity)?.ordinal(page))
     }
 
-    /// The ordinal `subscription` holds its rows under, if it holds any.
     pub(crate) fn membership_page(
         &self,
         identity: &str,
@@ -56,9 +41,6 @@ impl Keys<'_> {
         Ok(self.page_lead(identity, subscription)?.ordinal)
     }
 
-    /// The page record a candidate of a schema change holds for the `[Subscriptions]` entry it
-    /// carries, `rest` its key past the table and `value` the subscription it names: the
-    /// subscription's ordinal alone, its key and bytes in `generation`.
     pub(crate) fn subscription_carried(
         generation: i64,
         rest: &[u8],
@@ -74,9 +56,6 @@ impl Keys<'_> {
         Ok((key, super::remote::Lead::ordinal_only(page)))
     }
 
-    /// The ordinal `subscription` holds its rows under, assigning it one past the highest held
-    /// when it holds none. An ordinal is freed only once nothing is held under it
-    /// (`membership_leave`), so one handed out again names no stale membership.
     pub(crate) fn membership_enter(
         &mut self,
         identity: &str,
@@ -98,7 +77,6 @@ impl Keys<'_> {
         Ok(page)
     }
 
-    /// Frees the ordinal of `subscription`, whose rows are under `page`, once it holds none.
     pub(crate) fn membership_leave(
         &mut self,
         identity: &str,
@@ -177,8 +155,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Whether the subscription whose rows are under `page` holds `table`'s row
-    /// `server_document_id`.
     pub(crate) fn membership_holds(
         &self,
         identity: &str,
@@ -303,7 +279,6 @@ impl Keys<'_> {
         self.held(&prefix)
     }
 
-    /// The rows `subscription` holds, by table and server id.
     pub(crate) fn memberships(
         &mut self,
         identity: &str,
@@ -331,7 +306,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Every subscription holding a row, in order.
     pub(crate) fn membership_subscriptions(
         &mut self,
         identity: &str,
@@ -382,7 +356,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Whether any subscription holds `table`'s row `server_document_id`, of those `live` names.
     pub(crate) fn membership_row_held(
         &mut self,
         identity: &str,

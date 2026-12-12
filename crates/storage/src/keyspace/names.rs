@@ -1,16 +1,4 @@
-//! Names that prefix keys (identity partitions, tables, fields, indexes) as ordinals the store
-//! assigns once and never reuses, one name table a store: `[NAMES][kind][FORWARD][name]` → the
-//! ordinal as a varint, and `[NAMES][kind][REVERSE][ordinal]` → the name. A key then carries a
-//! byte or two where it carried the name's text.
-//!
-//! The ordinals a store has read or assigned are held in memory; they name its identities, its
-//! tables, their fields and indexes, so they are as many as its schema and partitions. One a
-//! transaction assigns is staged until it commits, so a rollback cannot leave a key naming an
-//! ordinal the store never recorded, and is written into the transaction once the work that
-//! assigned it ends ([`Keys::names_flush`]), so a key builder assigns it through a shared borrow.
-//! They are locked apart from the transaction, for each lookup alone, so a snapshot read names
-//! keys while a store job runs; a staged ordinal it sees names nothing its snapshot holds, and a
-//! name it does not find it reads as [`ABSENT`], which no key holds.
+//! docs/spec/storage/layout.md, Names
 
 use std::ops::{Bound, ControlFlow};
 
@@ -24,41 +12,31 @@ pub(crate) const NAMES: u8 = 0x12;
 const FORWARD: u8 = 0;
 const REVERSE: u8 = 1;
 
-/// The ordinal a read that finds no name keys with: never assigned, so its keys hold nothing.
 pub(crate) const ABSENT: u64 = u64::MAX;
 
-/// What a name names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Table = 0,
     Identity = 1,
-    /// An index, named `<table>\0<index>`.
     Index = 2,
-    /// A field of a table's rows.
     Field = 3,
-    /// A room, by its audience row's id.
     Room = 4,
 }
 
 const KINDS: usize = 5;
 
-/// Where the transaction in flight stood at a savepoint: how many ordinals it had assigned, and
-/// the next of each kind (docs/spec/storage/durability.md, Savepoint).
+/// docs/spec/storage/durability.md, Savepoint
 pub(crate) struct Mark {
     staged: usize,
     next: [Option<u64>; KINDS],
 }
 
-/// The ordinals the store holds in memory, by kind.
 #[derive(Debug, Default)]
 pub(crate) struct Names {
     held: [FxHashMap<String, u64>; KINDS],
     named: [FxHashMap<u64, String>; KINDS],
-    /// Ordinals assigned by the transaction in flight.
     staged: Vec<(Kind, String, u64)>,
-    /// Of those, the ones whose entries are not written into it yet.
     unwritten: Vec<(Kind, String, u64)>,
-    /// The next ordinal of each kind, once the transaction in flight has assigned one.
     next: [Option<u64>; KINDS],
 }
 
@@ -68,7 +46,6 @@ impl Names {
         self.named[kind as usize].insert(ordinal, name.to_owned());
     }
 
-    /// The transaction that assigned the staged ordinals committed.
     pub(crate) fn commit(&mut self) {
         self.staged.clear();
         self.next = [None; KINDS];
@@ -81,8 +58,6 @@ impl Names {
         }
     }
 
-    /// Lets go of the ordinals the transaction in flight assigned since `mark`: a savepoint took
-    /// their entries back.
     pub(crate) fn rollback_to(&mut self, mark: &Mark) {
         for (kind, name, ordinal) in self.staged.drain(mark.staged.min(self.staged.len())..) {
             self.held[kind as usize].remove(&name);
@@ -92,7 +67,6 @@ impl Names {
         self.next = mark.next;
     }
 
-    /// The transaction that assigned the staged ordinals is gone.
     pub(crate) fn rollback(&mut self) {
         for (kind, name, ordinal) in self.staged.drain(..) {
             self.held[kind as usize].remove(&name);
@@ -103,7 +77,6 @@ impl Names {
     }
 }
 
-/// The key of `name`'s ordinal, built after `key`, a key of [`NAMES`] alone.
 fn forward(key: Key, kind: Kind, name: &str) -> Key {
     key.tag(kind as u8).tag(FORWARD).text(name)
 }
@@ -120,7 +93,6 @@ fn corrupt() -> StorageError {
 }
 
 impl Keys<'_> {
-    /// The ordinal of `name`, if the store assigned it one.
     pub(crate) fn name(&self, kind: Kind, name: &str) -> Result<Option<u64>, StorageError> {
         if let Some(ordinal) = self.names.lock().held[kind as usize].get(name) {
             return Ok(Some(*ordinal));
@@ -133,8 +105,6 @@ impl Keys<'_> {
         Ok(Some(ordinal))
     }
 
-    /// The ordinal of `name`: assigned in this transaction when it has none, or [`ABSENT`] for a
-    /// read that cannot write.
     pub(crate) fn ordinal(&self, kind: Kind, name: &str) -> Result<u64, StorageError> {
         if let Some(ordinal) = self.name(kind, name)? {
             return Ok(ordinal);
@@ -164,7 +134,6 @@ impl Keys<'_> {
         Ok(ordinal)
     }
 
-    /// Writes the entries of every ordinal this transaction assigned since the last flush.
     pub(crate) fn names_flush(&mut self) {
         let unwritten = std::mem::take(&mut self.names.lock().unwritten);
         for (kind, name, ordinal) in unwritten {
@@ -198,7 +167,6 @@ impl Keys<'_> {
         failed.map_or(Ok(names), Err)
     }
 
-    /// The name the store assigned `ordinal`.
     pub(crate) fn named(&self, kind: Kind, ordinal: u64) -> Result<String, StorageError> {
         if let Some(name) = self.names.lock().named[kind as usize].get(&ordinal) {
             return Ok(name.clone());

@@ -1,9 +1,5 @@
-//! The ledger tables, each keyed by identity first:
-//!
-//! - meta: `[identity][key]` → the value's text;
-//! - mutations: `[selector][owner][mutation id]` → status, result, error: the receipt of the answer
-//!   a call got, under the store's selector as a client outlives its partition
-//!   (docs/spec/runtime/tabs.yaml, Receipt).
+//! docs/spec/runtime/tabs.yaml, Receipt
+//! docs/spec/storage/layout.md, Ledger
 
 use rustc_hash::FxHashSet;
 
@@ -13,14 +9,12 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::types::{MutationRecord, MutationStatus};
 
-/// One mutation receipt.
 pub(crate) struct MutationRow<'a> {
     pub(crate) status: MutationStatus,
     pub(crate) result: Option<&'a value::Value>,
     pub(crate) error: Option<&'a str>,
 }
 
-/// A stored receipt, decoded.
 struct Stored {
     status: MutationStatus,
     result: Option<value::Value>,
@@ -74,7 +68,6 @@ impl Keys<'_> {
         self.read(self.meta_key(identity, key)?)
     }
 
-    /// [`Self::meta_read`] of a key read every commit and rarely written ([`Keys::kept`]).
     pub(crate) fn meta_kept(
         &mut self,
         identity: &str,
@@ -174,7 +167,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Every owner holding a receipt, one seek each.
     pub(crate) fn mutation_owners_read(
         &mut self,
         selector: &str,

@@ -1,13 +1,5 @@
-//! The address book: the deployment's directory members and where each was last found
-//! (docs/spec/sync/peers.yaml, Book, Members).
-//!
-//! - addresses: `[Book][0][key]` → the local addresses, each its IPv6 address (an IPv4 one mapped)
-//!   and its port, 18 bytes;
-//! - members: `[Book][1][principal][key]` → the member's home relay, when it has one, and its
-//!   author index, under the partition key of the principal whose directory names it;
-//! - relays: `[Book][2]` → the relay URLs the deployment's directory answer named, in its order;
-//! - homes: `[Book][3][root][key]` → the home relay, when it has one, of a room co-member's device,
-//!   under the audience keyring root whose member asked it (docs/spec/sync/peers.yaml, Homes).
+//! docs/spec/sync/peers.yaml, Book, Members, Homes
+//! docs/spec/storage/layout.md, Book
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -24,16 +16,13 @@ const MEMBERS: u8 = 1;
 const RELAYS: u8 = 2;
 const HOMES: u8 = 3;
 
-/// A directory member as the book holds it: its home relay, when it has one, and the author index
-/// the directory assigned its key (docs/spec/sync/peers.yaml, Members).
+/// docs/spec/sync/peers.yaml, Members
 #[derive(Clone, PartialEq, Eq)]
 pub struct Member {
     pub relay: Option<String>,
     pub index: u32,
 }
 
-/// Addresses as the book and its host inputs carry them: each 16 bytes of IPv6, an IPv4 address
-/// mapped, and a big-endian port.
 pub struct Addresses;
 
 impl Addresses {
@@ -53,7 +42,6 @@ impl Addresses {
         packed
     }
 
-    /// The addresses `packed` holds, `None` when it ends inside one.
     #[must_use]
     pub fn decode(packed: &[u8]) -> Option<Vec<SocketAddr>> {
         let mut addresses = Vec::with_capacity(packed.len() / Self::WIDTH);
@@ -93,8 +81,6 @@ impl Keys<'_> {
         self.table(Table::Book).tag(HOMES).text(root)
     }
 
-    /// The room co-members' devices the directory answered for the audience `root`, each key with
-    /// its home relay, in key order.
     pub(crate) fn book_homes(
         &self,
         root: &str,
@@ -129,9 +115,6 @@ impl Keys<'_> {
         failed.map_or(Ok(homes), Err)
     }
 
-    /// Takes `homes` as the audience `root`'s co-members' devices, whole: a key the answer no
-    /// longer names goes, each named one holds its relay. Answers whether the book changed,
-    /// writing nothing when it did not.
     pub(crate) fn book_homed(
         &mut self,
         root: &str,
@@ -157,7 +140,6 @@ impl Keys<'_> {
         Ok(changed)
     }
 
-    /// The relay URLs the directory last answered, none before its first answer.
     pub(crate) fn book_relays(&self) -> Result<Vec<String>, StorageError> {
         let mut found = Ok(Vec::new());
         self.read_with(self.table(Table::Book).tag(RELAYS), &mut |bytes| {
@@ -169,8 +151,6 @@ impl Keys<'_> {
         found
     }
 
-    /// The directory answered `relays`; answers whether the book changed, writing nothing when it
-    /// did not.
     pub(crate) fn book_relayed(&mut self, relays: &[String]) -> Result<bool, StorageError> {
         if self.book_relays()? == relays {
             return Ok(false);
@@ -186,15 +166,12 @@ impl Keys<'_> {
         Ok(true)
     }
 
-    /// The local addresses the book holds for `key`.
     pub(crate) fn book_read(&self, key: &[u8; 32]) -> Result<Vec<SocketAddr>, StorageError> {
         let mut found = Ok(Vec::new());
         self.read_with(self.book_key(key), &mut |bytes| found = decode(bytes))?;
         found
     }
 
-    /// Sets `key`'s local addresses to `addresses`, deleting its entry when they are none; answers
-    /// whether the book changed, writing nothing when it did not.
     pub(crate) fn book_write(
         &mut self,
         key: &[u8; 32],
@@ -215,13 +192,11 @@ impl Keys<'_> {
         Ok(true)
     }
 
-    /// Drops every local address the book holds, keeping its members.
     pub(crate) fn book_clear(&mut self) {
         let addresses = self.table(Table::Book).tag(ADDRESSES);
         self.clear(&addresses);
     }
 
-    /// The members the directory of `principal` names, each key with its home relay.
     pub(crate) fn book_wanted(
         &self,
         principal: &str,
@@ -261,9 +236,6 @@ impl Keys<'_> {
         failed.map_or(Ok(members), Err)
     }
 
-    /// Takes `members`, each a key and its home relay, as the directory of `principal`: a member
-    /// the directory no longer names goes, with the addresses found for it, and each member holds
-    /// its relay. Answers whether the book changed, writing nothing when it did not.
     pub(crate) fn book_members(
         &mut self,
         principal: &str,
