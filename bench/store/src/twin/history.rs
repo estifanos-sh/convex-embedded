@@ -7,7 +7,9 @@
 //! `Kind::Paper`) and half the trees fielded (`tree:fields`, each node declaring its `v` as a
 //! `Cell`, docs/spec/fields/kinds.yaml, Values; docs/spec/fields/merge.yaml, Holds), which the
 //! TypeScript oracle does not draw in its random histories: their histories are the TypeScript's
-//! of a text, an object or a tree, half the rich texts and papers unstarted. Half the unstarted histories take a `move` in
+//! of a text, an object or a tree, half the rich texts and papers unstarted. Half the trees not
+//! fielded are outlines (`Kind::Outline`, each node declaring a text, docs/spec/fields/kinds.yaml,
+//! Composed), drawn from a stream of their own. Half the unstarted histories take a `move` in
 //! their first third, a plain write the twin draws, so the field starts from a value the devices'
 //! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded). A fourth
 //! stream draws what a device's call meets on the wire: a `fly` puts a device's unsent records on
@@ -335,7 +337,7 @@ pub(super) struct History {
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
 const KINDS: [Kind; 5] = [Kind::Text, Kind::List, Kind::Tree, Kind::Map, Kind::Object];
 /// Every kind a replay names: the TypeScript's and the twin's own.
-const NAMED: [Kind; 7] = [
+const NAMED: [Kind; 8] = [
     Kind::Text,
     Kind::List,
     Kind::Tree,
@@ -343,6 +345,7 @@ const NAMED: [Kind; 7] = [
     Kind::Object,
     Kind::Rich,
     Kind::Paper,
+    Kind::Outline,
 ];
 const STALE: [u32; 5] = [0, 0, 1, 2, 4];
 /// `history.ts`, `WIDE`: the keys a wide map draws from, past four.
@@ -440,6 +443,7 @@ impl History {
         let kind = match kind {
             Kind::Text if turned => Kind::Rich,
             Kind::Object if turned => Kind::Paper,
+            Kind::Tree if !turned && Random::new(seed ^ 0x6f75_746c).next() < 0.5 => Kind::Outline,
             kind => kind,
         };
         let mut own = Random::new(seed ^ 0x7417_0000);

@@ -138,6 +138,12 @@ pub enum Kind {
     /// the row is filed under, and plain keys; the Lean model's object, its title, `items` and
     /// `top` parts.
     Paper,
+    /// A tree of objects, each node declaring a text `t` beside its plain keys, as the product's
+    /// notes tree does (`bench/merge/src/merge/chunk/kinds.rs`, `Notes`): the Lean model's tree,
+    /// each node's text its own token, so a text held apart from its node reads as a token the
+    /// model never minted. Each node's text is a container of its own
+    /// (docs/spec/fields/kinds.yaml, Composed), held on the device beside its tree.
+    Outline,
 }
 
 impl Kind {
@@ -150,6 +156,7 @@ impl Kind {
             Self::Object => "object",
             Self::Rich => "rich",
             Self::Paper => "paper",
+            Self::Outline => "outline",
         }
     }
 
@@ -158,6 +165,7 @@ impl Kind {
         match self {
             Self::Rich => "text",
             Self::Paper => "object",
+            Self::Outline => "tree",
             _ => self.name(),
         }
     }
@@ -186,6 +194,9 @@ impl Kind {
                 ("title".to_owned(), Schema::Rich),
                 ("blocks".to_owned(), Schema::List(item())),
             ]),
+            Self::Outline => {
+                Schema::Tree(Box::new(Schema::Map(vec![("t".to_owned(), Schema::Text)])))
+            }
         }
     }
 }

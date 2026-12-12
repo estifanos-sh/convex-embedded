@@ -320,7 +320,7 @@ fn neutral(kind: Kind, at: usize) -> f64 {
                 0.7
             }
         }
-        Kind::List | Kind::Tree | Kind::Rich => 0.9,
+        Kind::List | Kind::Tree | Kind::Outline | Kind::Rich => 0.9,
         Kind::Map => 0.5,
         Kind::Object => 1.9 / 6.0,
         Kind::Paper => 0.475,
