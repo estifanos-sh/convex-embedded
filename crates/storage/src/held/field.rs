@@ -11,7 +11,7 @@ use value::{Domain, Hasher, Value};
 use super::containers::Origin;
 use super::containers::{Unkeyed, again};
 use super::flush::{Flush, Stored, Tip};
-use super::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Stage};
+use super::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Stage, Version};
 use super::{Chars, Containers, Saved};
 use crate::error::StorageError;
 
@@ -112,6 +112,27 @@ impl Field {
         match self {
             Self::Text(chars) => chars.origin = None,
             Self::Kinds(containers) => containers.origin = None,
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub fn stood(&mut self, control: Version) {
+        match self {
+            Self::Text(chars) => chars.control = Some(control),
+            Self::Kinds(containers) if containers.control != Some(control) => {
+                containers.control = Some(control);
+                containers.unsaved_token = true;
+            }
+            Self::Kinds(_) => {}
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    #[must_use]
+    pub const fn control(&self) -> Option<Version> {
+        match self {
+            Self::Text(chars) => chars.control,
+            Self::Kinds(containers) => containers.control,
         }
     }
 

@@ -898,6 +898,8 @@ pub struct Containers {
     /// docs/spec/fields/log.yaml, Unlanded: the value the head was seeded from, while no started
     /// answer laid it.
     pub origin: Option<Origin>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub control: Option<Version>,
     /// What changed since the last flush: each doc by container, kind and number, each
     /// container's shape, each record.
     unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
@@ -916,7 +918,7 @@ pub struct Containers {
     unsaved_raw: bool,
     unsaved_owners: bool,
     unsaved_shown: bool,
-    unsaved_token: bool,
+    pub(crate) unsaved_token: bool,
     /// The pages the store holds of each list chunk and index chunk.
     paged: Paged,
 }
@@ -1134,6 +1136,7 @@ impl Containers {
             raw: None,
             seed: Seed::Landed,
             origin: None,
+            control: None,
             unsaved_docs: BTreeSet::new(),
             unsaved_shapes: (0..roots).collect(),
             unsaved_directories: (0..roots).collect(),

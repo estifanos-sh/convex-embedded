@@ -367,6 +367,9 @@ struct Device {
     /// The version the last started answer it landed names `seeded`, none since its store opened,
     /// as the driver's held state keeps it (docs/spec/fields/log.yaml, Reseeded).
     seeded: Option<Version>,
+    /// docs/spec/sync/reclaim.yaml, Wait: the answer its driver holds back, the deployment's
+    /// version and page it read and the re-seed it names, the model's state then in slot `df`.
+    held_back: Option<(u32, Page, Told)>,
     /// What its last fence synced of what the twin keeps beside the store, which a power cut
     /// takes it back to.
     fenced: Option<Fenced>,
@@ -551,6 +554,7 @@ impl Device {
             at: 0,
             flight: None,
             seeded: None,
+            held_back: None,
             fenced: None,
             copy: None,
         };
@@ -891,6 +895,7 @@ impl Device {
         );
         self.held = driver;
         self.seeded = None;
+        self.held_back = None;
         self.queue = queue;
         self.fields.insert(NAME.to_owned(), field);
         self.store = Some(store);
@@ -1506,16 +1511,35 @@ impl<'a> System<'a> {
                 refused.join(", ")
             ));
         }
-        let device = self.devices.get_mut(d).ok_or("no device")?;
-        // docs/spec/sync/reclaim.yaml, Wait: an answer held back leaves the view at its last
-        // landing.
-        if device.held.deferring().iter().any(|name| name == NAME) {
-            self.say(format!("d{} holds its chunk answer back", d + 1));
-            return Ok(());
-        }
-        device.seeded = landing.over(device.seeded);
         let page = self.deployment.page();
-        self.took(d, version, &page, "main")
+        if self.stand(d, (version, page, landing), "main", true)? {
+            self.say(format!("d{} holds its chunk answer back", d + 1));
+        }
+        Ok(())
+    }
+
+    /// Device `d` stands at the deployment's state at `version` its answer `landing` read, the
+    /// model's then in `slot`, taken where `take` asks, or its driver holds the answer back and
+    /// the view stays at its last landing (docs/spec/sync/reclaim.yaml, Wait): whether it did.
+    fn stand(
+        &mut self,
+        d: usize,
+        (version, page, landing): (u32, Page, Told),
+        slot: &str,
+        take: bool,
+    ) -> Out<bool> {
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        if device.held.deferring().iter().any(|name| name == NAME) {
+            device.held_back = Some((version, page, landing));
+            self.model.send(&format!("copy {slot} df{d}"))?;
+            return Ok(true);
+        }
+        device.held_back = None;
+        device.seeded = landing.over(device.seeded);
+        if take {
+            self.took(d, version, &page, slot)?;
+        }
+        Ok(false)
     }
 
     /// Device `d` stands at the deployment's state at `version` unless that is a field not
@@ -1983,16 +2007,34 @@ impl<'a> System<'a> {
     }
 
     /// docs/spec/fields/log.yaml, Rekeyed: the call committed nothing, and each of its records
-    /// stays queued, keyed again on the field's next answer.
+    /// stays queued, keyed again on the field's next answer; an answer its driver held back lands
+    /// with it (docs/spec/sync/reclaim.yaml, Wait).
     fn rekeyed(&mut self, d: usize) -> Out<String> {
         self.rekeys += 1;
+        let kind = self.history.kind;
         let device = self.devices.get_mut(d).ok_or("no device")?;
-        device
+        let settled = device
             .held
             .answer(&mut device.fields, Answer::Rekeyed)
             .map_err(|error| format!("its rekey: {error}"))?;
+        let released = device
+            .held_back
+            .filter(|_| !device.held.deferring().iter().any(|name| name == NAME));
+        let foreign =
+            released.is_some_and(|(_, _, landing)| landing.over(device.seeded) != device.seeded);
+        let (refused, _) = device.take(settled, kind, &self.deployment.value, foreign);
         device.persist()?;
-        Ok("rekeyed, nothing committed".to_owned())
+        let mut said = vec!["rekeyed, nothing committed".to_owned()];
+        if !refused.is_empty() {
+            said.push(format!("settled refused {}", refused.join(", ")));
+        }
+        if let Some((version, page, landing)) = released {
+            device.held_back = None;
+            device.seeded = landing.over(device.seeded);
+            said.push("its held answer landed".to_owned());
+            self.took(d, version, &page, &format!("df{d}"))?;
+        }
+        Ok(said.join(", "))
     }
 
     /// The device lands its committed call's answer: its records' fates, the chunks the answer
@@ -2093,14 +2135,9 @@ impl<'a> System<'a> {
         let probe = growth::Probe::now(device.store.as_ref());
         device.persist()?;
         probe.add(device.store.as_ref());
-        let device = self.devices.get_mut(d).ok_or("no device")?;
-        if device.held.deferring().iter().any(|name| name == NAME) {
+        let at = (flight.version, flight.page, landing);
+        if self.stand(d, at, &format!("fl{d}"), flight.taken.is_none())? {
             said.push("holds its chunks back".to_owned());
-        } else {
-            device.seeded = landing.over(device.seeded);
-            if flight.taken.is_none() {
-                self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
-            }
         }
         if let Some(counter) = flight.taken {
             said.push(self.rotate(d, counter)?);

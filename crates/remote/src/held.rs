@@ -281,7 +281,7 @@ pub enum Answer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seeded {
     /// docs/spec/fields/log.yaml, Reseeded
-    Landed(Option<Version>),
+    Landed,
     /// docs/spec/fields/log.yaml, Rekeyed
     Owed,
 }
@@ -519,11 +519,12 @@ enum Admits {
 }
 
 impl Hold {
-    /// docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/log.yaml, Unlanded, Reseeded
     fn pair(&self, held: &Field) -> Pair {
-        let (control, row) = self
-            .answered
-            .map_or((None, None), |(control, page)| (control, page.row));
+        let (control, row) = self.answered.map_or_else(
+            || (held.control(), None),
+            |(control, page)| (control, page.row),
+        );
         Pair {
             control,
             row,
@@ -707,7 +708,7 @@ impl Held {
                 pending: BTreeMap::new(),
                 ask: false,
                 row: None,
-                seeded: Seeded::Landed(None),
+                seeded: Seeded::Landed,
                 statused: Vec::new(),
                 flips: BTreeMap::new(),
                 naming: BTreeSet::new(),
@@ -1974,8 +1975,14 @@ fn land(
                         ..Pair::default()
                     }),
             };
-            let foreign = field.foreign(seed) || holding.seeded != Seeded::Landed(seeded);
-            holding.seeded = Seeded::Landed(seeded);
+            let stood = Pair {
+                control: field.control(),
+                row: None,
+                seed: field.origin(),
+            };
+            let foreign =
+                field.foreign(seed) || holding.seeded == Seeded::Owed || stood.replaced(seeded);
+            holding.seeded = Seeded::Landed;
             let asked = own.filter(|_| Some(writer) == current);
             let retired = field
                 .owners()
@@ -2026,6 +2033,9 @@ fn land(
             };
             field.raw_as(raw);
             field.started();
+            if let Some(head) = head {
+                field.stood(head);
+            }
             if let Some(framed) = framed {
                 holding.framed = field.frame(holding.framed, framed);
             }

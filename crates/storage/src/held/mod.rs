@@ -176,6 +176,8 @@ pub struct Chars {
     /// docs/spec/fields/log.yaml, Unlanded: the 16 B digest of the value the head was seeded
     /// from, while no started answer laid it, which a record keyed on it carries in its pair.
     pub origin: Option<u128>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub control: Option<Version>,
     #[cfg(feature = "counters")]
     pub controls: Controls,
 }
@@ -252,6 +254,7 @@ impl Chars {
             unsaved: Unsaved::default(),
             raw: None,
             origin: None,
+            control: None,
             #[cfg(feature = "counters")]
             controls: Controls::default(),
         };

@@ -78,6 +78,14 @@ pub struct Version {
     pub nonce: u64,
 }
 
+impl Version {
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub const FIRST: Self = Self {
+        counter: 0,
+        nonce: 0,
+    };
+}
+
 /// What a row keyed against: its chunk answer's control version and the row's version that
 /// answer read (build5.md §2.5), and, where that answer named the field unstarted, the page
 /// digest of the row's value the device's seed of it stands on: a record keyed on a seed the
@@ -91,12 +99,11 @@ pub struct Pair {
 }
 
 impl Pair {
-    /// docs/spec/fields/log.yaml, Reseeded: whether the control version it keyed against is one
-    /// a re-seed the control names `seeded` replaced: below it, or another derivation at its
-    /// counter.
+    /// docs/spec/fields/log.yaml, Reseeded
     #[must_use]
     pub fn replaced(self, seeded: Option<Version>) -> bool {
-        match (self.control, seeded) {
+        let keyed = self.control.or_else(|| self.seed.map(|_| Version::FIRST));
+        match (keyed, seeded) {
             (Some(keyed), Some(seeded)) => {
                 keyed.counter < seeded.counter
                     || (keyed.counter == seeded.counter && keyed != seeded)

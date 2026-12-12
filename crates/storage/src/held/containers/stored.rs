@@ -518,7 +518,7 @@ impl Containers {
             flush.docs.push(shown_doc(self.shown_at));
         }
         if std::mem::take(&mut self.unsaved_token) {
-            flush.docs.push(token_doc(self.token));
+            flush.docs.push(token_doc(self.token, self.control));
         }
         let first = self
             .records
@@ -606,7 +606,8 @@ impl Containers {
                     continue;
                 }
                 Doc::Token => {
-                    (field.token, field.opened) = (token_of(bytes)?, token_of(bytes)?);
+                    (field.token, field.control) = token_of(bytes)?;
+                    field.opened = field.token;
                     continue;
                 }
                 Doc::Raw => {

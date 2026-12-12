@@ -80,6 +80,8 @@ pub struct Saved {
     pub raw: Option<value::Value>,
     /// The digest of the value the head was seeded from ([`Chars::origin`]).
     pub origin: Option<u128>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub control: Option<Version>,
     pub sequence: u64,
     /// docs/spec/fields/base.yaml, Restart
     pub token: u64,
@@ -349,6 +351,7 @@ impl Chars {
             owners: self.owners.clone(),
             raw: self.raw.as_deref().cloned(),
             origin: self.origin,
+            control: self.control,
             sequence: self.sequence,
             token: self.token,
             shown: self.shown_at,
@@ -382,6 +385,7 @@ impl Chars {
         field.tie = saved.owners.writer.map_or_default(|writer| writer.tie());
         field.raw = saved.raw.clone().map(Box::new);
         field.origin = saved.origin;
+        field.control = saved.control;
         field.gaps(&saved.landings)?;
         for kept in &saved.records {
             let mut record = Record::new(kept.mutation.clone());
@@ -435,7 +439,7 @@ impl Chars {
         field.arrive(&saved.landings)?;
         field
             .unsaved
-            .stored(field.counter, field.shown_at, field.token);
+            .stored(field.counter, (field.shown_at, field.token, field.control));
         Ok(field)
     }
 

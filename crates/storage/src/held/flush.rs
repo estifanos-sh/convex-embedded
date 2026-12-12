@@ -16,7 +16,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::Chars;
 use super::owners::Owners;
-use super::record::Dot;
+use super::record::{Dot, Version};
 use super::saved::{Kept, Remnant, Saved};
 use super::session::Members;
 use super::view::lost;
@@ -48,8 +48,7 @@ pub enum Doc {
     /// number 0, written as it changes, apart from the head every flush writes
     /// (docs/spec/fields/base.yaml, Restart).
     Shown = 10,
-    /// The store's landing token of the field's last landing past the device's own calls, at
-    /// container 0 and number 0, written as it changes (docs/spec/fields/base.yaml, Restart).
+    /// docs/spec/fields/base.yaml, Restart; docs/spec/fields/log.yaml, Reseeded
     Token = 11,
     /// docs/spec/fields/kinds.yaml, Composed
     Address = 12,
@@ -94,16 +93,34 @@ pub(super) fn shown_of(bytes: &[u8]) -> Result<u64, StorageError> {
         .map_err(|_| lost("the sequence a held document shows"))
 }
 
-/// [`Doc::Token`]'s entry.
-pub(super) fn token_doc(token: u64) -> (u32, Doc, Inc, Option<Vec<u8>>) {
-    (0, Doc::Token, 0, Some(token.to_be_bytes().to_vec()))
+/// docs/spec/fields/log.yaml, Reseeded
+pub(super) fn token_doc(token: u64, control: Option<Version>) -> (u32, Doc, Inc, Option<Vec<u8>>) {
+    let mut out = Bytes::new();
+    out.u64(token);
+    out.option(control.as_ref(), &mut |out, control| {
+        out.u64(control.counter);
+        out.u64(control.nonce);
+    });
+    (0, Doc::Token, 0, Some(out.finish()))
 }
 
-/// The token [`Doc::Token`]'s entry holds.
-pub(super) fn token_of(bytes: &[u8]) -> Result<u64, StorageError> {
-    <[u8; 8]>::try_from(bytes)
-        .map(u64::from_be_bytes)
-        .map_err(|_| lost("the token of a held field's last landing"))
+/// docs/spec/fields/log.yaml, Reseeded
+pub(super) fn token_of(bytes: &[u8]) -> Result<(u64, Option<Version>), StorageError> {
+    let mut reader = Reader::new(bytes);
+    let read = |reader: &mut Reader<'_>| -> Result<(u64, Option<Version>), Refusal> {
+        let token = reader.u64()?;
+        let control = reader.option(&mut |reader| {
+            Ok(Version {
+                counter: reader.u64()?,
+                nonce: reader.u64()?,
+            })
+        })?;
+        reader.finish()?;
+        Ok((token, control))
+    };
+    read(&mut reader).map_err(|refusal| {
+        StorageError::unread("the token of a held field's last landing", &refusal)
+    })
 }
 
 /// A kept landing's number among a field's documents: its sequence.
@@ -329,6 +346,8 @@ pub struct Unsaved {
     arrived: BTreeSet<u64>,
     /// Whether the field's writers changed (docs/spec/sync/reclaim.yaml, Owners).
     owned: bool,
+    /// docs/spec/fields/log.yaml, Reseeded
+    stood: Option<Version>,
     /// The sequence its store holds as the one its document shows, and the token of its last
     /// landing (docs/spec/fields/base.yaml, Restart).
     shown: Option<u64>,
@@ -396,7 +415,11 @@ impl Unsaved {
     }
 
     /// Whether nothing changed since the last flush or open, `counter` the field's last record.
-    pub(super) fn clean(&self, counter: i64, shown: Option<u64>, token: u64) -> bool {
+    pub(super) fn clean(
+        &self,
+        counter: i64,
+        (shown, token, stood): (Option<u64>, u64, Option<Version>),
+    ) -> bool {
         self.chunks.is_empty()
             && self.maps.is_empty()
             && self.records.is_empty()
@@ -404,13 +427,18 @@ impl Unsaved {
             && !self.routed
             && !self.raw
             && !self.owned
+            && self.stood == stood
             && self.shown == shown
             && self.token == token
             && counter <= self.saved
     }
 
     /// Everything stands as stored, its last record `counter`: what an open from the store leaves.
-    pub(super) fn stored(&mut self, counter: i64, shown: Option<u64>, token: u64) {
+    pub(super) fn stored(
+        &mut self,
+        counter: i64,
+        (shown, token, stood): (Option<u64>, u64, Option<Version>),
+    ) {
         self.chunks.clear();
         self.maps.clear();
         self.routed = false;
@@ -418,6 +446,7 @@ impl Unsaved {
         self.records.clear();
         self.arrived.clear();
         self.owned = false;
+        self.stood = stood;
         self.shown = shown;
         self.token = token;
         self.saved = counter;
@@ -453,7 +482,8 @@ impl Chars {
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {
-        self.unsaved.clean(self.counter, self.shown_at, self.token)
+        self.unsaved
+            .clean(self.counter, (self.shown_at, self.token, self.control))
     }
 
     /// What changed since the last flush, for its store to write; the field holds it as stored
@@ -465,8 +495,12 @@ impl Chars {
             ..Flush::default()
         };
         self.unsaved.owned = false;
-        if std::mem::replace(&mut self.unsaved.token, self.token) != self.token {
-            flush.docs.push(token_doc(self.token));
+        if (
+            std::mem::replace(&mut self.unsaved.token, self.token),
+            std::mem::replace(&mut self.unsaved.stood, self.control),
+        ) != (self.token, self.control)
+        {
+            flush.docs.push(token_doc(self.token, self.control));
         }
         if std::mem::replace(&mut self.unsaved.shown, self.shown_at) != self.shown_at {
             flush.docs.push(shown_doc(self.shown_at));
@@ -546,10 +580,11 @@ impl Saved {
         let mut landings = Vec::new();
         let mut shown = None;
         let mut token = 0;
+        let mut control = None;
         for (_, doc, number, bytes) in &stored.docs {
             match doc {
                 Doc::Shown => shown = Some(shown_of(bytes)?),
-                Doc::Token => token = token_of(bytes)?,
+                Doc::Token => (token, control) = token_of(bytes)?,
                 Doc::Landed => landings.push(
                     Remnant::decode(bytes)
                         .map_err(|refusal| StorageError::unread("a held landing", &refusal))?,
@@ -596,6 +631,7 @@ impl Saved {
             owners: writing.owners,
             raw,
             origin: writing.origin,
+            control,
             sequence: writing.sequence,
             token,
             shown,
