@@ -60,9 +60,9 @@ pub use records::Records;
 pub use runs::Runs;
 pub use saved::{Kept, Minted, Remnant, Saved};
 pub use session::{Member, Members, ROOMED, reindexed};
-#[cfg(feature = "counters")]
-pub use view::WALKED;
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
+#[cfg(feature = "counters")]
+pub use view::{LOOKED, WALKED};
 
 /// The client a held field's acknowledgement of the sequence its document shows is kept under
 /// while a pass decides whether it files its view, apart from the core's clients' (client 0)

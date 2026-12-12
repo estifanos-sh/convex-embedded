@@ -102,6 +102,9 @@ fn walked(chars: u32) {
 #[cfg(not(feature = "counters"))]
 const fn walked(_: u32) {}
 
+#[cfg(feature = "counters")]
+pub static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The bytes of the `len` chars `bytes` starts with.
 fn width(bytes: &[u8], len: u32) -> usize {
     let mut at = 0;
@@ -711,6 +714,8 @@ impl View {
             }
         }
         self.compared += compared;
+        #[cfg(feature = "counters")]
+        LOOKED.fetch_add(compared, std::sync::atomic::Ordering::Relaxed);
         Ok((lo, equal))
     }
 

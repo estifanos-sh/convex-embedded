@@ -96,7 +96,7 @@ const FETCHED: &str = "file fetched";
 /// (`spike-method`: counted work is the truth).
 const WALL: &str = "wall ns";
 
-const COUNTERS: [&str; 11] = [
+const COUNTERS: [&str; 13] = [
     "allocations",
     "allocated",
     "engine ops",
@@ -108,6 +108,8 @@ const COUNTERS: [&str; 11] = [
     "answer bytes",
     FETCHED,
     WALL,
+    "chars walked",
+    "keys compared",
 ];
 
 type Spent = [u64; COUNTERS.len()];
@@ -137,11 +139,20 @@ pub(super) fn wire(ops: u64, answer: u64) {
     spend(&[(7, ops), (8, answer)]);
 }
 
+/// The chars stepped over to find a byte offset in a held text's piece
+/// (`storage::held::WALKED`), and the keys a held view's searches compared
+/// (`storage::held::LOOKED`).
+fn walked() -> [u64; 2] {
+    [&storage::held::WALKED, &storage::held::LOOKED]
+        .map(|counter| counter.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// What the product's work began at, to be added to the spent counts once it ends.
 pub(super) struct Probe {
     heap: heap::Usage,
     engine: [u64; 2],
     files: [u64; 4],
+    walked: [u64; 2],
     began: Instant,
 }
 
@@ -172,11 +183,12 @@ impl Probe {
             heap: bench_trace::HEAP.thread(),
             engine: Self::engine(store),
             files: Self::files(),
+            walked: walked(),
             began: Instant::now(),
         }
     }
 
-    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 9] {
+    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 11] {
         let wall = u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let heap = bench_trace::HEAP.thread();
         let engine = Self::engine(store);
@@ -191,6 +203,8 @@ impl Probe {
             (6, files[2].saturating_sub(self.files[2])),
             (9, files[3].saturating_sub(self.files[3])),
             (10, wall),
+            (11, walked()[0].saturating_sub(self.walked[0])),
+            (12, walked()[1].saturating_sub(self.walked[1])),
         ]
     }
 

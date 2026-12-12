@@ -6,8 +6,9 @@ use std::rc::Rc;
 use rustc_hash::FxHashSet;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::key::Run;
+use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
-use sequence::chunk::text::count;
+use sequence::chunk::text::{Span, count};
 
 use super::Chars;
 use super::record::{Answer, Delete, Phase, Target, Version};
@@ -338,6 +339,40 @@ impl Chars {
                 .unkey(handle, usize::try_from(len).map_err(|_| lost("length"))?)?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/link.yaml, Folded
+    pub fn unhead_folded(&mut self, done: &[i64]) -> Result<(), StorageError> {
+        let mut spans = Vec::new();
+        for counter in done {
+            let Some(record) = self.records.get(counter) else {
+                continue;
+            };
+            for insert in record.inserts() {
+                for k in 0..insert.len {
+                    let Ok((piece, item)) = self.view.piece(insert.handle + k) else {
+                        continue;
+                    };
+                    if piece.state() != State::Own {
+                        continue;
+                    }
+                    if let Some((run, off)) = self.view.key(piece) {
+                        spans.push(Span {
+                            run: Run::clone(run),
+                            off: off + i64::from(item),
+                            len: 1,
+                        });
+                    }
+                }
+            }
+        }
+        if spans.is_empty() {
+            return Ok(());
+        }
+        let own = self.own.unwrap_or(0);
+        let router = self.view.router.clone();
+        let ops = [Op::Delete { spans }];
+        self.apply(&[(own, None, ops.as_slice())], Vec::new(), router, self.own)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: the record `counter` leaving as folded, where its

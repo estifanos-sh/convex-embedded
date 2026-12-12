@@ -73,6 +73,7 @@ mod scanned;
 mod settled;
 mod spread;
 mod values;
+mod walked;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -2803,6 +2804,13 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("walked") {
+        return if walked::walked_rows() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("scanned") {
         return if scanned::scanned() {
             ExitCode::SUCCESS
@@ -3103,6 +3111,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let unraw = raw::raw();
     let scans = scanned::scanned();
     let gapped = gaps::gaps();
+    let unwalked = walked::walked_rows();
     let backlogged = crate::scale::tails::backlogged();
     let repointed = match pairs::repointed() {
         Ok(line) => {
@@ -3126,6 +3135,7 @@ pub fn run(args: &[String]) -> ExitCode {
         && unraw
         && scans
         && gapped
+        && unwalked
         && backlogged
         && repointed
         && roomed

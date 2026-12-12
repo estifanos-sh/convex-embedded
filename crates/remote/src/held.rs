@@ -2340,7 +2340,7 @@ fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Se
     let own: Vec<i64> = done.iter().filter_map(|dot| dot.owned()).collect();
     if let Some(chars) = held.chars_mut().filter(|_| !own.is_empty()) {
         chars.unlanded(&own)?;
-        unhead_unfolded(chars, &own)?;
+        chars.unhead_folded(&own)?;
     }
     let mut settled = Vec::with_capacity(own.len());
     for dot in done {
@@ -2623,44 +2623,4 @@ fn owner(owners: &mut HashMap<Inc, usize>, made: &HashMap<Inc, &Map>, inc: Inc) 
     })?;
     owners.insert(inc, at);
     Some(at)
-}
-
-/// docs/spec/sync/link.yaml, Folded
-fn unhead_unfolded(field: &mut Chars, done: &[i64]) -> Out<()> {
-    let mut spans = Vec::new();
-    for counter in done {
-        let Some(record) = field.records.get(counter) else {
-            continue;
-        };
-        for insert in record.inserts() {
-            for k in 0..insert.len {
-                let Ok((piece, item)) = field.view.piece(insert.handle + k) else {
-                    continue;
-                };
-                if piece.state() != State::Own {
-                    continue;
-                }
-                if let Some((run, off)) = field.view.key(piece) {
-                    spans.push(Span {
-                        run: Run::clone(run),
-                        off: off + i64::from(item),
-                        len: 1,
-                    });
-                }
-            }
-        }
-    }
-    if spans.is_empty() {
-        return Ok(());
-    }
-    let own = field.own.unwrap_or(0);
-    let router = field.view.router.clone();
-    let ops = [Op::Delete { spans }];
-    field.apply(
-        &[(own, None, ops.as_slice())],
-        Vec::new(),
-        router,
-        field.own,
-    )?;
-    Ok(())
 }
