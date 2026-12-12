@@ -30,7 +30,7 @@ import type { Doc } from "../server";
 import { type Folded, Folds } from "./folds";
 import type { ConvexReads } from "./reads";
 import { Records } from "./records";
-import { type Version, sameVersion } from "./version";
+import { type Version, sameVersion, unseeded } from "./version";
 
 interface Named {
   readonly control: Version;
@@ -104,7 +104,8 @@ export class Answers {
   /** `version`: the device's control version, absent for a device holding at most the field's
    * seed, whose records keyed against it take every re-key map; a device at a version takes the
    * maps of the folds past it, as it takes their chunks ({@link Repointed}). A version is an
-   * identity, so a device whose counter is not behind the control's takes every chunk. `read`:
+   * identity, so a device whose counter is not behind the control's takes every chunk, as does a
+   * device at a version a re-seed replaced ({@link Reseeded}). `read`:
    * the control as the caller's transaction wrote it, read here when not given ({@link Follow}). */
   async chunks(
     field: string,
@@ -123,8 +124,9 @@ export class Answers {
     const adopted = first !== undefined;
     await held.lay();
     const raw = held.raw;
+    const replaced = unseeded(version, control.seeded);
     const folds =
-      version === undefined || raw || adopted || sameVersion(version, control.version)
+      version === undefined || raw || adopted || replaced || sameVersion(version, control.version)
         ? undefined
         : Folds.reached(await this.reads.folds(field, version.counter), version, control.version);
     if (folds !== undefined)
@@ -134,7 +136,7 @@ export class Answers {
         folds,
       };
     const since =
-      version === undefined || adopted || version.counter >= control.version.counter
+      version === undefined || adopted || replaced || version.counter >= control.version.counter
         ? -1
         : version.counter;
     const chunks: { inc: number; chunk: Uint8Array }[] = [];

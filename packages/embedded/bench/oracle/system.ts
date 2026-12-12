@@ -31,6 +31,8 @@ import { Field, PENDING } from "../../src/component/chunked/field";
 import { type Answer, Folder } from "../../src/component/chunked/fold";
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
+import { Answers } from "../../src/component/chunked/answer";
+import { Bytes } from "../../src/component/sequenced/bytes";
 import { Records, writerTie } from "../../src/component/chunked/records";
 import { ConvexStore } from "../../src/component/chunked/store";
 import {
@@ -1499,9 +1501,57 @@ export class System {
     // its chunk answer moved it there): it holds the view it has until a newer one settles.
     const settled = this.#settled.lastIndexOf(true);
     if (settled < device.at) return;
+    await this.#answered(d, device.at, settled);
     device.at = settled;
     const shown = await this.#rekey(d, device.at);
     this.#hold(`d${d + 1}'s view after a sync`, shown, this.#view(device));
+  }
+
+  /** The chunk answer device `d` at version `from` reads at `to` carries every chunk of the field
+   * that differs from the one it holds, a re-seed's past its version among them
+   * (docs/spec/fields/log.yaml, Reseeded). */
+  async #answered(d: number, from: number, to: number): Promise<void> {
+    if (from === to) return;
+    const held = await this.#store.read(from, async (ctx) => {
+      const value = this.#rows[from]?.value ?? null;
+      const opened = await Field.open(queried(ctx), FIELD, this.#shape, { kind: "value", value });
+      if (opened === undefined || opened.first !== undefined) return undefined;
+      return { version: opened.control.version, chunks: await System.#chunks(opened) };
+    });
+    if (held === undefined) return;
+    const missed = await this.#store.read(to, async (ctx) => {
+      const value = this.#rows[to]?.value ?? null;
+      const answer = await new Answers(queried(ctx)).chunks(
+        FIELD,
+        this.#shape,
+        value,
+        undefined,
+        held.version,
+      );
+      if (answer.kind !== "started" || answer.raw !== undefined) return [];
+      const carried = new Map(answer.chunks.map(({ inc, chunk }) => [inc, chunk]));
+      const now = await System.#chunks(await this.#open(ctx, value));
+      return [...now]
+        .filter(([inc, chunk]) =>
+          [held.chunks.get(inc), carried.get(inc)].every(
+            (has) => has === undefined || !Bytes.equal(has, chunk),
+          ),
+        )
+        .map(([inc]) => inc);
+    });
+    if (missed.length > 0)
+      this.#fail(
+        "read",
+        `d${d + 1}'s chunk answer at ${JSON.stringify(held.version)}: chunks ${missed.join(", ")} differ from its version's and are not carried`,
+      );
+  }
+
+  static async #chunks(field: Field): Promise<Map<number, Uint8Array>> {
+    const chunks = new Map<number, Uint8Array>();
+    for (const part of field.parts)
+      for (const each of part.container.router.entries)
+        chunks.set(each.inc, await part.container.document(each.inc, "chunk"));
+    return chunks;
   }
 
   /** Device `d`'s view over the field at `version`, as its held state lands it: its own logged
