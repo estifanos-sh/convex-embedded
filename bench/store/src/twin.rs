@@ -36,9 +36,11 @@
 //! refused with a typed code (docs/spec/principles.yaml, `NoLoss`), none `EMBEDDED_INVARIANT`.
 //!
 //! The twin runs every kind the TypeScript oracle draws: a text (held as `storage::held::Chars`,
-//! keyed at mint), a list, a tree, a map, and an object (a map of a text, a list, a tree and a
-//! nested map with a text of its own: several containers a field), and two of its own: a rich
-//! text and a paper (a rich title, blocks naming their rows by `ref`, plain keys). A paper's
+//! keyed at mint), a list, a tree (half declaring each node's `v` as a `Cell`,
+//! docs/spec/fields/kinds.yaml, Values; docs/spec/fields/merge.yaml, Holds), a map, and an object
+//! (a map of a text, a list, a tree and a nested map with a text of its own: several containers a
+//! field), and two of its own: a rich text and a paper (a rich title, blocks naming their rows by
+//! `ref`, plain keys). A paper's
 //! replayed handler names each row its record minted by the id the deployment files it under,
 //! answered replaced (docs/spec/storage/ids.md, Named). A write's replayed handler is
 //! drawn as the TypeScript oracle draws it, so a push is answered applied, replaced (its handler
@@ -2543,7 +2545,7 @@ fn judged(
 }
 
 fn ran(history: &History, model: &mut Model, log: bool) -> (Ran, Vec<String>) {
-    let mut system = System::new(history, history.kind.schema(), model, log);
+    let mut system = System::new(history, history.schema(), model, log);
     let ran = system.run();
     (ran, system.log.unwrap_or_default())
 }
@@ -2952,7 +2954,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             let failed = report(&history, &mut model, began).is_some();
             if !failed {
-                println!("seed {seed}: pass ({})", history.kind.name());
+                println!("seed {seed}: pass ({})", history.label());
                 println!(
                     "seed {seed}: {}",
                     ran(&history, &mut model, false).0.aligned.line()
@@ -2986,7 +2988,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let timed = Instant::now();
         let (ran, _) = ran(&history, &mut model, false);
         runs += 1;
-        let kind = kinds.entry(history.kind.name()).or_default();
+        let kind = kinds.entry(history.label()).or_default();
         kind.0 += 1;
         kind.1 += timed.elapsed().as_secs_f64();
         commits += u64::from(ran.commits);
@@ -3026,7 +3028,7 @@ pub fn run(args: &[String]) -> ExitCode {
         first.get_or_insert_with(|| seconds(began));
         println!(
             "seed {seed} ({}, size {}): {} at step {}/{}: {} [{} from start, history {runs}]",
-            history.kind.name(),
+            history.label(),
             history.size,
             failure.check,
             failure.step,

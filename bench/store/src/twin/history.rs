@@ -3,9 +3,11 @@
 //! and the same replay JSON. The twin's own steps (`crash`, `reopen`, `reconnect`) are drawn
 //! after, from a second stream of the same seed, between the drawn steps: the TypeScript oracle
 //! has no device store to crash, and its histories are the twin's with those removed. A third
-//! stream of the seed turns half the texts rich and half the objects papers (`Kind::Rich`,
-//! `Kind::Paper`), which the TypeScript oracle does not draw: their histories are the TypeScript's
-//! of a text or an object, half of them unstarted. Half the unstarted histories take a `move` in
+//! stream of the seed turns half the texts rich, half the objects papers (`Kind::Rich`,
+//! `Kind::Paper`) and half the trees fielded (`tree:fields`, each node declaring its `v` as a
+//! `Cell`, docs/spec/fields/kinds.yaml, Values; docs/spec/fields/merge.yaml, Holds), which the
+//! TypeScript oracle does not draw in its random histories: their histories are the TypeScript's
+//! of a text, an object or a tree, half the rich texts and papers unstarted. Half the unstarted histories take a `move` in
 //! their first third, a plain write the twin draws, so the field starts from a value the devices'
 //! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded). A fourth
 //! stream draws what a device's call meets on the wire: a `fly` puts a device's unsent records on
@@ -366,6 +368,35 @@ const RESTORE: f64 = 0.08;
 const FLIP: f64 = 0.1;
 
 impl History {
+    /// Whether a `Kind::Tree` history declares each node's `v` as a collaborative `Cell`
+    /// (docs/spec/fields/kinds.yaml, Values; docs/spec/fields/merge.yaml, Holds), matching
+    /// `fielded.ts` (`tree:fields`).
+    pub(super) fn fielded(&self) -> bool {
+        self.kind == Kind::Tree && Random::new(self.seed ^ 0x7269_6300).next() < 0.5
+    }
+
+    /// The field's schema kind: half of `Kind::Tree` histories declare their item's `v` as a
+    /// `Cell` (docs/spec/fields/kinds.yaml, Values; docs/spec/fields/merge.yaml, Holds).
+    pub(super) fn schema(&self) -> sequence::Kind {
+        if self.fielded() {
+            sequence::Kind::Tree(Box::new(sequence::Kind::Map(vec![(
+                "v".to_owned(),
+                sequence::Kind::Cell,
+            )])))
+        } else {
+            self.kind.schema()
+        }
+    }
+
+    /// Its kind as printed in the summary and failure lines.
+    pub(super) fn label(&self) -> &'static str {
+        if self.fielded() {
+            "tree:fields"
+        } else {
+            self.kind.name()
+        }
+    }
+
     /// `history.ts`, `Histories.draw`, word for word, then the twin's own steps.
     pub(super) fn draw(seed: u32) -> Self {
         let mut random = Random::new(seed);
