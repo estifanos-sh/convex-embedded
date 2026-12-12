@@ -12,10 +12,12 @@ const $transports = new Transports($app, "spaces").register([
   "get",
   "join",
   "list",
+  "name",
   "remove",
+  "seal",
   "sweep",
 ]);
 
-export const { create, get, join, list, remove, sweep } = $transports;
+export const { create, get, join, list, name, remove, seal, sweep } = $transports;
 
 export const embeddedRun = Runs.of($app, "spaces");
