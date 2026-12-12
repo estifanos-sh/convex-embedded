@@ -374,8 +374,7 @@ impl Keys {
                     ring.refused(length);
                 }
                 if let Some(suite) = unsuited {
-                    let tip = self.holdings.accounts.get(root).map(|log| *log.tip());
-                    let _: bool = ring.stop(*root, tip, suite, &mut self.unkept);
+                    let _: bool = ring.stop(*root, suite, &mut self.unkept);
                 }
                 if ring.kept < usize::try_from(length).unwrap_or(usize::MAX) {
                     self.unanchored.insert(*root);

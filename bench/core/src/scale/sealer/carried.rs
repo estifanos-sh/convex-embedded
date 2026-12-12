@@ -942,7 +942,7 @@ fn unwrapped() -> Result<[bool; 4], String> {
 /// admitted and re-keys after the first reopen, and is refused unsuited and re-keys nothing after
 /// the second, where a stop held only beside the answer that delivered it ends with the process;
 /// and whether the store holds no stop after the first and, after the second, that log's alone,
-/// at the tip it verified and naming suite 3.
+/// naming suite 3.
 fn reremoved(dir: &Path) -> Result<[bool; 3], String> {
     let mut outcomes = Vec::with_capacity(2);
     for (stopped, name) in [
@@ -954,7 +954,6 @@ fn reremoved(dir: &Path) -> Result<[bool; 3], String> {
         let fresh = seal::Device::new(&[83; 32]).map_err(fail)?;
         let other = vault.others.first().ok_or("an audience of no members")?;
         let root = other.root().map_err(fail)?;
-        let (verified, _) = tip(&held, &root)?;
         let (_, _, [own, account]) = outpaced(&vault, &held, fresh.key())?;
         let store = super::keyed(dir, name, &held)?;
         let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
@@ -975,12 +974,7 @@ fn reremoved(dir: &Path) -> Result<[bool; 3], String> {
             .map_err(|error| error.to_string())?
             .stops;
         let kept = if stopped {
-            stops
-                == [KeyringStop {
-                    root,
-                    tip: Some(verified),
-                    suite: 3,
-                }]
+            stops == [KeyringStop { root, suite: 3 }]
         } else {
             stops.is_empty()
         };
@@ -1006,10 +1000,8 @@ fn declared(dir: &Path) -> Result<bool, String> {
     let other = vault.others.first().ok_or("an audience of no members")?;
     let root = other.root().map_err(fail)?;
     let mut held = super::copied(&vault.held);
-    let (verified, _) = tip(&held, &root)?;
     held.stops.push(KeyringStop {
         root,
-        tip: Some(verified),
         suite: seal::Suite::NEWEST.number(),
     });
     let store = super::keyed(dir, "scale-sealer-declared", &held)?;
@@ -1927,7 +1919,7 @@ fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
             u64::from(resuperseded),
         ),
         (
-            "stop is kept with its log, at the tip it verified and naming the suite, and none beside a log no entry stopped",
+            "stop is kept with its log, naming the suite, and none beside a log no entry stopped",
             u64::from(reremoved[2]),
         ),
         (

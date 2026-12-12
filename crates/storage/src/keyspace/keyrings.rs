@@ -244,7 +244,6 @@ pub struct KeyringProposed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyringStop {
     pub root: [u8; 32],
-    pub tip: Option<[u8; 32]>,
     pub suite: u32,
 }
 
@@ -658,9 +657,7 @@ impl Keys<'_> {
                 return Err(opposed());
             }
             let key = self.keyrings(STOPS, principal).fixed(&stop.root);
-            let record = Record::with_capacity(48)
-                .int(i64::from(stop.suite))
-                .opt_bytes(stop.tip.as_ref().map(<[u8; 32]>::as_slice));
+            let record = Record::with_capacity(12).int(i64::from(stop.suite));
             self.write(key, record.into_bytes());
         }
         for split in &kept.splits {
@@ -890,7 +887,6 @@ impl Keys<'_> {
             held.stops.push(KeyringStop {
                 root,
                 suite: u32::try_from(values.int()?).map_err(|_| malformed())?,
-                tip: values.opt_bytes()?.map(root_of).transpose()?,
             });
             Ok(())
         })?;

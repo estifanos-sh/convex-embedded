@@ -422,18 +422,12 @@ impl Ring {
     }
 
     /// docs/spec/sync/keys.yaml, Split
-    fn stop(
-        &mut self,
-        root: Digest,
-        tip: Option<Digest>,
-        suite: u32,
-        unkept: &mut KeyringsHeld,
-    ) -> bool {
+    fn stop(&mut self, root: Digest, suite: u32, unkept: &mut KeyringsHeld) -> bool {
         if !self.active() {
             return false;
         }
         self.condition = Condition::Unsuited(suite);
-        unkept.stops.push(KeyringStop { root, tip, suite });
+        unkept.stops.push(KeyringStop { root, suite });
         true
     }
 
@@ -442,15 +436,13 @@ impl Ring {
         let seal::SealError::Unsuited(suite) = error else {
             return false;
         };
-        let tip = self.tip();
-        self.stop(root, tip, *suite, unkept)
+        self.stop(root, *suite, unkept)
     }
 
     /// docs/spec/sync/keys.yaml, Split
     fn stopped(&mut self, suite: u32, unkept: &mut KeyringsHeld) {
         if let Some(root) = self.root() {
-            let tip = self.log.as_ref().map(|log| *log.tip());
-            self.stop(root, tip, suite, unkept);
+            self.stop(root, suite, unkept);
         }
     }
 
@@ -1246,7 +1238,7 @@ impl Keys {
         audiences: &mut [((String, String), Digest, Ring)],
     ) {
         let mut stops = BTreeMap::new();
-        for KeyringStop { root, suite, .. } in held {
+        for KeyringStop { root, suite } in held {
             if seal::Suite::decode(suite).is_ok() {
                 self.unkept.unstopped.push(root);
             } else {

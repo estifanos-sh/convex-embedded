@@ -447,11 +447,7 @@ fn unreplaced() -> Result<[bool; 2], String> {
 /// ends the split it holds and stops that root is taken, the stop alone held after it.
 fn exclusive(dir: &Path) -> Result<[bool; 4], String> {
     let root = [111; 32];
-    let stop = KeyringStop {
-        root,
-        tip: None,
-        suite: 3,
-    };
+    let stop = KeyringStop { root, suite: 3 };
     let split = KeyringSplit {
         root,
         apart: vec![[112; 32]],

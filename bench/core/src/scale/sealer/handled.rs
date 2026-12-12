@@ -244,12 +244,7 @@ fn session(
     if stopped {
         let other = vault.others.first().ok_or("an audience of no members")?;
         let root = other.root().map_err(super::fail)?;
-        let (tip, _) = super::carried::tip(&held, &root)?;
-        held.stops.push(KeyringStop {
-            root,
-            tip: Some(tip),
-            suite: 3,
-        });
+        held.stops.push(KeyringStop { root, suite: 3 });
     }
     let mut identity = Object::new();
     identity.insert(
