@@ -137,8 +137,6 @@
     "spec/storage/arenas.md#Stages",
     "spec/storage/arenas.md#Untimed",
     "spec/storage/cipher.md#Outbox",
-    "spec/storage/close.md#Flush",
-    "spec/storage/close.md#Inputs",
     "spec/storage/close.md#Shared",
     "spec/storage/component/rendered.md#Json",
     "spec/storage/component/tables.md#Schema",

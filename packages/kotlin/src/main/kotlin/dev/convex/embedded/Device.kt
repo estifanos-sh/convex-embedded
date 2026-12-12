@@ -437,10 +437,12 @@ internal class Device private constructor(
     edges = context to callbacks
   }
 
+  /// docs/spec/storage/close.md, Flush, Inputs
   suspend fun flush() {
     ask { CoreInput.Flush(it) }
   }
 
+  /// docs/spec/storage/close.md, Inputs
   suspend fun clear() {
     ask { CoreInput.Reset(it) }
   }

@@ -425,10 +425,12 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
+  /// docs/spec/storage/close.md, Flush, Inputs
   func flush() async throws {
     _ = try await ask { .flush(call: $0) }
   }
 
+  /// docs/spec/storage/close.md, Inputs
   func clear() async throws {
     _ = try await ask { .reset(call: $0) }
   }
