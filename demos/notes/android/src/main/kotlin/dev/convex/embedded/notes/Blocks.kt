@@ -478,7 +478,7 @@ private fun Marker(body: Body, row: BlockRow, entry: Body.Entry) {
 }
 
 @Composable
-private fun SlashMenu(body: Body) {
+fun SlashMenu(body: Body) {
     val open = body.slash ?: return
     val shown = KINDS.filter { it.label.contains(open.query, ignoreCase = true) || it.type.contains(open.query, ignoreCase = true) }
     DropdownMenu(

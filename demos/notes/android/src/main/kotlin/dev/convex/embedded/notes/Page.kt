@@ -89,6 +89,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -420,20 +425,26 @@ private fun LeadField(page: PageModel) {
         requester.requestFocus()
         body.leading = null
     }
-    BasicTextField(
-        state = body.lead,
-        inputTransformation = body.leadInput,
-        outputTransformation = output,
-        textStyle = prose.copy(lineHeight = TextUnit.Unspecified),
-        cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-        decorator = TextFieldDecorator { inner ->
-            Box {
-                if (body.lead.text.isEmpty()) Text("Untitled", style = heading, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                inner()
-            }
-        },
-        modifier = Modifier.fillMaxWidth().focusRequester(requester).semantics { contentDescription = "Page title" },
-    )
+    Box {
+        BasicTextField(
+            state = body.lead,
+            inputTransformation = body.leadInput,
+            outputTransformation = output,
+            textStyle = prose.copy(lineHeight = TextUnit.Unspecified),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+            decorator = TextFieldDecorator { inner ->
+                Box {
+                    if (body.lead.text.isEmpty()) Text("Untitled", style = heading, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    inner()
+                }
+            },
+            modifier = Modifier.fillMaxWidth().focusRequester(requester).semantics { contentDescription = "Page title" }
+                .onPreviewKeyEvent { event ->
+                    (event.type == KeyEventType.KeyDown && event.key == Key.Escape && body.slash != null).also { if (it) body.slash = null }
+                },
+        )
+        if (body.slash?.let { body.leads(it.id) } == true) SlashMenu(body)
+    }
 }
 
 /**

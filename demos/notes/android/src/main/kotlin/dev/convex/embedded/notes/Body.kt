@@ -232,7 +232,7 @@ class Body(
             val cursor = selection.end
             scope.launch(Dispatchers.Main) {
                 type(next)
-                if (!shortcut(this@Block, next, cursor)) slashed(this@Block, next, cursor)
+                if (!shortcut(this@Block, next, cursor)) slashed(this@Block.id, next, cursor)
             }
         }
 
@@ -703,13 +703,13 @@ class Body(
         set(id, row.type, mapOf("checked" to !checked))
     }
 
-    /** A slash typed at a block's start or after a space opens the menu; anything else closes it. */
-    private fun slashed(block: Block, text: String, cursor: Int) {
+    /** A slash typed at the start of block [id]'s text or after a space opens the menu; anything else closes it. */
+    private fun slashed(id: String, text: String, cursor: Int) {
         val before = text.substring(0, minOf(cursor, text.length))
         val start = before.lastIndexOf('/')
         val query = if (start >= 0) before.substring(start + 1) else null
         slash = if (query != null && (start == 0 || before[start - 1].isWhitespace()) && query.none { it.isWhitespace() }) {
-            Slash(block.id, start, query)
+            Slash(id, start, query)
         } else {
             null
         }
@@ -747,6 +747,7 @@ class Body(
     fun choose(type: String, props: Map<String, Any?>) {
         val open = slash ?: return
         slash = null
+        if (leads(open.id)) return chooseLead(open, type, props)
         val block = blocks[open.id] ?: return
         val typed = block.field.text.toString()
         val end = minOf(block.field.selection.end, typed.length)
@@ -771,6 +772,29 @@ class Body(
             block.type(block.field.text.toString())
         }
         set(block.id, type, props)
+    }
+
+    /**
+     * The slash menu's choice on [lead]'s second line, the head [open] names: as in a block, the
+     * command leaves the line's text (a convert at its start strips it), and a kind other than a
+     * paragraph takes the head out of [lead], the caret following it into the list.
+     */
+    private fun chooseLead(open: Slash, type: String, props: Map<String, Any?>) {
+        val text = lead.text.toString()
+        val start = text.indexOf('\n') + 1
+        val end = minOf(lead.selection.end, text.length)
+        val from = start + open.start
+        val strip = if (from < end) text.substring(from, end) else ""
+        val converts = open.start == 0 && type != "divider"
+        if (!converts && strip.isNotEmpty()) typeLead(text.removeRange(from, end), from)
+        scope.launch {
+            if (type == "divider") {
+                intent<String>("blocks:insert", insert(open.id, "divider", emptyMap(), ""))
+                return@launch
+            }
+            if (converts) convert(open.id, type, props, strip) else setNow(open.id, type, props)
+            if (type != "paragraph") focus = Focus(open.id, TextRange(open.start))
+        }
     }
 
     /** A block inserted after [after], beside it under the same parent. */
@@ -1153,7 +1177,11 @@ class Body(
                 after(rest)
             }
         }
-        return Shape(now, null) { line?.writer?.type(typed) }
+        val cursor = edit.from - start + edit.inserted.length
+        return Shape(now, null) {
+            line?.writer?.type(typed)
+            line?.id?.let { slashed(it, typed, cursor) }
+        }
     }
 
     /** The head joined onto the title: its children move to the top level after it, and it leaves the page. */
