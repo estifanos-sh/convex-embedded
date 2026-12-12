@@ -1,5 +1,5 @@
 import { makeFunctionReference, paginationOptsValidator } from "convex/server";
-import { type GenericId, v } from "convex/values";
+import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/titles";
 
@@ -224,6 +224,34 @@ export const named = replicated.query({
   handler: async (ctx, { id, control }) => {
     const named = await ctx.db.get(control);
     return { row: await ctx.db.get(id), label: named?.body ?? null };
+  },
+});
+
+/**
+ * A title `n` 100 of `run` carrying its control row's body, refused where the run has no control
+ * row: a write behind a check of a row its caller may not hold
+ * (`bench/core/src/scale/checked.rs`).
+ */
+export const guarded = replicated.mutation({
+  args: { run: v.string(), title: v.string() },
+  handler: async (ctx, { run, title }) => {
+    const control = await ctx.db
+      .query("titles")
+      .withIndex("by_run", (q) => q.eq("run", `${run}:ctl`))
+      .first();
+    if (control === null) throw new ConvexError("no control");
+    return await ctx.db.insert("titles", { run, n: 100, title, body: control.body });
+  },
+});
+
+/** Title `id`'s body set to that of the row `control` names by its id, refused where no row holds it. */
+export const noted = replicated.mutation({
+  args: { id: v.id("titles"), control: v.id("titles") },
+  handler: async (ctx, { id, control }) => {
+    const named = await ctx.db.get(control);
+    if (named === null) throw new ConvexError("no control");
+    await ctx.db.patch(id, { body: `noted ${named.body ?? ""}` });
+    return null;
   },
 });
 

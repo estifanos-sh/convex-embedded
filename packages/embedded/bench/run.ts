@@ -1349,6 +1349,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core dormant page", core, ["scale", "dormant", pack, join(stores, "dormant")]],
     ["core unheld write", core, ["scale", "unheld", pack, join(stores, "unheld")]],
     ["core withheld answer", core, ["scale", "withheld", pack, socket, join(stores, "withheld")]],
+    ["core checked mutation", core, ["scale", "checked", pack, socket, join(stores, "checked")]],
     ["core withheld revision", core, ["scale", "revised", pack, join(stores, "revised")]],
     ["core sealed pages", core, ["scale", "stand", pack, join(stores, "stand")]],
     ["core identity pause", core, ["scale", "entered", pack, join(stores, "entered")]],
