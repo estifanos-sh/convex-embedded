@@ -62,6 +62,7 @@ import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Stamp } from "../../src/component/stamp";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { LIMITS } from "../../src/lib/limits";
 import { Writer } from "../../src/sequence/id";
 import { Costs } from "./costs";
 import { Deployment } from "./deployment";
@@ -627,9 +628,12 @@ export class System {
       }
       case "push": {
         const began = this.#store.now;
-        await this.#push(step.d, step.stale, step.raced);
-        if (step.with === undefined) return;
-        return await this.#push(step.with, step.stale, undefined, began, true);
+        await this.#push(step.d, step.stale, step.raced, undefined, false, step.full === true);
+        if (step.with !== undefined)
+          await this.#push(step.with, step.stale, undefined, began, true);
+        if (step.full !== true) return;
+        this.#beside = undefined;
+        return await this.#settle();
       }
       case "hosted":
         return await this.#hosted(step.pick, step.at, step.stale);
@@ -881,13 +885,14 @@ export class System {
    * so a record seeded on the value it replaced runs at head, its ops dropped. A push `began` on
    * an older version runs its transaction on that snapshot, beside the pushes committed since, as
    * Convex runs a mutation that began before them, never before the view its records are keyed on,
-   * which the device read before it sent them. */
+   * which the device read before it sent them. A `full` push's run leaves its hold no room. */
   async #push(
     d: number,
     stale: number,
     raced?: { readonly pick: number; readonly at: number },
     began = this.#store.now,
     contended = false,
+    full = false,
   ): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
@@ -929,7 +934,7 @@ export class System {
           // An attempt OCC retries stored nothing: its row is the next attempt's to store.
           this.#taken();
           crossed = this.#deployment.crossed.length;
-          return await this.#call(ctx, device, sending, stale, whole, seed);
+          return await this.#call(ctx, device, sending, stale, whole, seed, full);
         }, now));
         break;
       } catch (error) {
@@ -1064,6 +1069,7 @@ export class System {
     stale: number,
     whole: boolean,
     seed: string,
+    full: boolean,
   ): Promise<{ outcomes: Outcome[]; view: number }> {
     const checked = Math.max(this.#born, ctx.version - stale);
     const outcomes: Outcome[] = [];
@@ -1088,7 +1094,17 @@ export class System {
       }
       const trial = model.copy();
       try {
-        const passed = await this.#pass(ctx, device, run, trial, checked, whole, seed, argued);
+        const passed = await this.#pass(
+          ctx,
+          device,
+          run,
+          trial,
+          checked,
+          whole,
+          seed,
+          argued,
+          full,
+        );
         outcomes.push(...passed);
         // As `server/call.ts` answers the record whose handler threw after its call's one run.
         const thrown = sending[from + passed.length];
@@ -1140,6 +1156,7 @@ export class System {
     whole: boolean,
     seed: string,
     argued: ReadonlyMap<number, Value>,
+    full: boolean,
   ): Promise<Outcome[]> {
     const tie = writerTie(device.writer);
     const { db } = ctx;
@@ -1220,7 +1237,11 @@ export class System {
       const answer = await this.#deployment.push(
         ctx,
         checked,
-        carry.take({ bytesWritten: 0, documentsWritten: 0 }),
+        carry.take(
+          full
+            ? { bytesWritten: LIMITS.bytesWritten, documentsWritten: LIMITS.documentsWritten }
+            : { bytesWritten: 0, documentsWritten: 0 },
+        ),
       );
       await carry.enter(answer);
       return ran.map(({ record, effect, moved }): Outcome => {

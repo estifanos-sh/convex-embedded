@@ -33,6 +33,12 @@ export type Step =
       /** Another device's push whose transaction begins on the snapshot this one began on and
        * commits after it, two writers of the field at once (docs/spec/fields/log.yaml, Hold). */
       readonly with?: number;
+      /** Its run's writes after the hold take every document the transaction has left, so the hold
+       * folds none of its fields and their records stay logged for the settle
+       * (docs/spec/fields/log.yaml, Hold), which runs once the pushes committed: a plain write
+       * before it overwrites those records (docs/spec/fields/log.yaml, Reseeded), which the
+       * model does not hold. */
+      readonly full?: true;
     }
   /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
   | { readonly t: "refuse"; readonly d: number; readonly pick: number; readonly at: number }
@@ -135,9 +141,11 @@ export class Histories {
           : roll < 0.54
             ? run < 0.2
               ? { t: "push", d, stale, raced: { pick, at: where } }
-              : run < 0.45
-                ? { t: "push", d, stale, with: (d + 1) % devices }
-                : { t: "push", d, stale }
+              : run < 0.27
+                ? { t: "push", d, stale, with: (d + 1) % devices, full: true }
+                : run < 0.45
+                  ? { t: "push", d, stale, with: (d + 1) % devices }
+                  : { t: "push", d, stale }
             : roll < 0.59
               ? { t: "refuse", d, pick, at: where }
               : roll < 0.66
@@ -203,10 +211,11 @@ export class Histories {
           const ahead = Reflect.get(step, "ahead") === true ? { ahead: true as const } : {};
           const other: unknown = Reflect.get(step, "with");
           const beside = typeof other === "number" ? { with: other } : {};
+          const full = Reflect.get(step, "full") === true ? { full: true as const } : {};
           decoded.push(
             typeof raced === "object" && typeof pick === "number" && typeof at === "number"
-              ? { t, d, stale: number("stale"), raced: { pick, at }, ...ahead, ...beside }
-              : { t, d, stale: number("stale"), ...ahead, ...beside },
+              ? { t, d, stale: number("stale"), raced: { pick, at }, ...ahead, ...beside, ...full }
+              : { t, d, stale: number("stale"), ...ahead, ...beside, ...full },
           );
           break;
         }
@@ -262,7 +271,7 @@ export class Histories {
       case "refuse":
         return `refuse d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
       case "push":
-        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}`;
+        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}${step.full === true ? " its hold full, then its settle" : ""}`;
       case "hosted":
         return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}`;
       case "plain":
