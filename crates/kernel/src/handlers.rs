@@ -1040,21 +1040,8 @@ impl Handlers {
         let mut time = cx.now.wall_ms();
         if call.kind == Kind::Mutation {
             let given = (&args, merged.as_slice(), paths.as_slice());
-            match Self::start(cx.store, &mut state, call, given, placement) {
-                Ok(Started::Run(started)) => {
-                    time = started;
-                    if placement != Placement::Local {
-                        state.replay = call.options.push.as_ref().map(|(mutation_id, _)| Replay {
-                            created_at: started,
-                            mutation_id: mutation_id.clone(),
-                            checkpoints: Vec::new(),
-                            files: Vec::new(),
-                        });
-                        if let Err(error) = replays(cx.store, &mut state, &args, contexts) {
-                            return Ran::failed(typed(error));
-                        }
-                    }
-                }
+            match Self::start(cx.store, &mut state, call, given, (placement, contexts)) {
+                Ok(Started::Run(started)) => time = started,
                 Ok(Started::Answered(done)) => return Ran::done(done),
                 Err(message) => return Ran::failed(message),
             }
@@ -1092,12 +1079,16 @@ impl Handlers {
 
     /// docs/spec/runtime/kernel.yaml, Recorded
     #[inline(never)]
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "the run failed with its own error, which the call is answered with"
+    )]
     fn start(
         store: &EmbeddedStore,
         state: &mut State,
         call: &Call<'_>,
         (args, merged, paths): (&Value, &[(String, String)], &[String]),
-        placement: Placement,
+        (placement, contexts): (Placement, [usize; 5]),
     ) -> Result<Started, Fault> {
         let device = placement == Placement::Local;
         let push = if device {
@@ -1129,6 +1120,19 @@ impl Handlers {
             return Ok(Started::Answered(answered(receipt)));
         }
         state.mutating();
+        if !device {
+            state.replay = push.map(|(mutation_id, _)| Replay {
+                created_at: started.time,
+                mutation_id: mutation_id.clone(),
+                checkpoints: Vec::new(),
+                files: Vec::new(),
+            });
+            // docs/spec/storage/maintenance.md, Gate
+            if let Err(error) = replays(store, state, args, contexts) {
+                store.run().finish(RunFinish::Threw).ok();
+                return Err(typed(error));
+            }
+        }
         Ok(Started::Run(started.time))
     }
 
