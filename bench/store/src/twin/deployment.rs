@@ -798,7 +798,7 @@ impl Deployment {
     /// replaced by the correction from `S` to what it wrote, each to `unkeyed`; such a call that
     /// logs nothing starts nothing, as no row of it is logged. A call keyed against a control
     /// version a re-seed replaced, one of whose records no receipt answers, commits nothing
-    /// (docs/spec/fields/log.yaml, Rekeyed).
+    /// (docs/spec/fields/log.yaml, Reseeded, Rekeyed).
     #[expect(
         clippy::too_many_lines,
         reason = "a call's receipts, its admission and its fold, each counted"
@@ -812,12 +812,11 @@ impl Deployment {
     ) -> Out<Called> {
         self.taken = None;
         self.flipped.clear();
-        let replaced = self.seeded.is_some_and(|seeded| {
-            pairs.iter().any(|(_, pair)| {
-                pair.control
-                    .is_some_and(|control| control.counter < u64::from(seeded))
-            })
+        let seeded = self.seeded.map(|seeded| Version {
+            counter: u64::from(seeded),
+            nonce: u64::from(seeded) + 1,
         });
+        let replaced = pairs.iter().any(|(_, pair)| pair.replaced(seeded));
         if replaced
             && records
                 .iter()

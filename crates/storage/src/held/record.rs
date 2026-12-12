@@ -91,6 +91,20 @@ pub struct Pair {
 }
 
 impl Pair {
+    /// docs/spec/fields/log.yaml, Reseeded: whether the control version it keyed against is one
+    /// a re-seed the control names `seeded` replaced: below it, or another derivation at its
+    /// counter.
+    #[must_use]
+    pub fn replaced(self, seeded: Option<Version>) -> bool {
+        match (self.control, seeded) {
+            (Some(keyed), Some(seeded)) => {
+                keyed.counter < seeded.counter
+                    || (keyed.counter == seeded.counter && keyed != seeded)
+            }
+            _ => false,
+        }
+    }
+
     /// docs/spec/mutations/revisions.yaml, Patch
     #[must_use]
     pub fn minted(self, keyed: Self) -> Self {

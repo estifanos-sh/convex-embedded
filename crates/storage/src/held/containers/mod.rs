@@ -1761,6 +1761,24 @@ fn ordinal(at: usize) -> Result<u32, StorageError> {
 }
 
 impl Draft {
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub(super) fn keyed(&self, edits: Vec<Edited>) -> Self {
+        Self {
+            counter: self.counter,
+            mutation: self.mutation.clone(),
+            client: self.client,
+            sequence: 0,
+            edits,
+            stage: self.stage,
+            writer: self.writer,
+            pair: self.pair,
+            author: self.author,
+            slot: self.slot,
+            room: self.room,
+            emptied: self.emptied,
+        }
+    }
+
     pub(super) fn rank(&self) -> Rank {
         if let Some((_, rank)) = &self.room {
             return room_rank(rank);

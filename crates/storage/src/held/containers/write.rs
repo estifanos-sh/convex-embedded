@@ -3,7 +3,7 @@
 use crate::error::StorageError;
 use crate::held::fine::Lookup;
 use crate::held::flush::{Doc, relaid};
-use crate::held::record::{Mutation, Phase};
+use crate::held::record::{Mutation, Phase, Version};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
@@ -51,26 +51,18 @@ impl Containers {
         mutation: Mutation,
     ) -> Result<i64, StorageError> {
         self.counter += 1;
-        if let Some(refused) = self.lay(self.counter, mutation, client, edits)? {
+        if let Some(refused) = self.lay(Draft::new(self.counter, mutation, client, 0, edits))? {
             self.counter -= 1;
             return Err(refused);
         }
         Ok(self.counter)
     }
 
-    /// The own record `counter` of `edits` enters the view at the next sequence, or the fold
-    /// refuses it and the view stands without it.
-    fn lay(
-        &mut self,
-        counter: i64,
-        mutation: Mutation,
-        client: u32,
-        edits: Vec<Edited>,
-    ) -> Result<Option<StorageError>, StorageError> {
+    /// docs/spec/fields/log.yaml, Reseeded
+    fn lay(&mut self, mut record: Draft) -> Result<Option<StorageError>, StorageError> {
         self.sequence += 1;
-        let mut edits = edits;
-        self.spell_unindexed(&mut edits);
-        let record = Draft::new(counter, mutation, client, self.sequence, edits);
+        record.sequence = self.sequence;
+        self.spell_unindexed(&mut record.edits);
         self.hold_edits(&record)?;
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
@@ -194,14 +186,14 @@ impl Containers {
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
-        foreign: bool,
+        (foreign, seeded): (bool, Option<Version>),
     ) -> Result<Vec<Unkeyed>, StorageError> {
         self.stand();
         if foreign {
             self.whole();
         }
         let held = self.own_index();
-        self.rekeyed(heads, own, (foreign, None), &|_| held)
+        self.rekeyed(heads, own, (foreign, None), seeded, &|_| held)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: the own records go on under a fresh writer of tie
@@ -258,7 +250,7 @@ impl Containers {
         {
             return Ok(Vec::new());
         }
-        self.rekeyed(Vec::new(), None, (false, None), &|_| held)
+        self.rekeyed(Vec::new(), None, (false, None), None, &|_| held)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate: the last retired writer's records past `through`, which
@@ -292,7 +284,7 @@ impl Containers {
                 own
             }
         };
-        self.rekeyed(Vec::new(), None, (false, None), &held)
+        self.rekeyed(Vec::new(), None, (false, None), None, &held)
     }
 
     /// The index the head holds own record `counter`'s writer's cells under: a retired writer's
@@ -304,10 +296,10 @@ impl Containers {
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
-    fn kept(&self, held: &dyn Fn(i64) -> u32) -> Vec<(&Draft, u32)> {
+    fn kept(&self, rekeyed: &[i64], held: &dyn Fn(i64) -> u32) -> Vec<(&Draft, u32)> {
         self.records
             .values()
-            .filter(|record| record.stage.phase() != Phase::Local)
+            .filter(|record| !rekeyed.contains(&record.counter))
             .map(|record| (record, self.holding(record.counter, held)))
             .collect()
     }
@@ -315,18 +307,19 @@ impl Containers {
     /// [`Containers::reseed`]; `bare`, the index the view holds this writer's items under and
     /// the one a bare hold named them under, which the log's ids spell; `held`, by a record's
     /// counter, the index the head holds its writer's cells under, which its keys name by its
-    /// name.
+    /// name (docs/spec/fields/log.yaml, Reseeded).
     fn rekeyed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
         (foreign, bare): (bool, Option<(u32, u32)>),
+        seeded: Option<Version>,
         held: &dyn Fn(i64) -> u32,
     ) -> Result<Vec<Unkeyed>, StorageError> {
         let unsent: Vec<i64> = self
             .records
             .values()
-            .filter(|record| record.stage.phase() == Phase::Local)
+            .filter(|record| record.stage.phase() == Phase::Local || record.pair.replaced(seeded))
             .map(|record| record.counter)
             .collect();
         if unsent.is_empty() {
@@ -347,7 +340,7 @@ impl Containers {
                 Ok((record, held, self.author_of(*counter)))
             })
             .collect::<Result<Vec<(&Draft, u32, (Author, Tie))>, StorageError>>()?;
-        let kept = self.kept(held);
+        let kept = self.kept(&unsent, held);
         let mut snakes = Snakes::default();
         let theirs = Theirs {
             heads: &heads,
@@ -398,12 +391,7 @@ impl Containers {
             let record = taken.get(at).ok_or_else(|| lost("record"))?;
             let refusal = match &broke {
                 Some(first) => Some(again(first)),
-                None => self.lay(
-                    record.counter,
-                    record.mutation.clone(),
-                    record.client,
-                    edits,
-                )?,
+                None => self.lay(record.keyed(edits))?,
             };
             if let Some(refusal) = refusal {
                 broke.get_or_insert_with(|| again(&refusal));
@@ -485,7 +473,7 @@ impl Containers {
         let heads = first.answered(addresses, maps)?;
         let held = self.own_index();
         self.stand();
-        let unkeyed = self.rekeyed(heads, own, (false, bare), &|_| held)?;
+        let unkeyed = self.rekeyed(heads, own, (false, bare), None, &|_| held)?;
         if let Some(bare) = bare {
             self.respell(bare);
         }

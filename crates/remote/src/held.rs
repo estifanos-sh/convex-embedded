@@ -1999,15 +1999,19 @@ fn land(
                             land_text(chars, own, (containers, &docs), maps, foreign)?;
                             Vec::new()
                         }
-                        Field::Kinds(held) => {
-                            land_containers(held, own, (containers, docs), maps, (seed, foreign))?
-                        }
+                        Field::Kinds(held) => land_containers(
+                            held,
+                            own,
+                            (containers, docs),
+                            maps,
+                            (seed, foreign, seeded),
+                        )?,
                     };
                     None
                 }
                 Delivery::Folds(folds) => {
                     for kept in folds {
-                        unkeyed.extend(follow(field, own, &kept, (seed, foreign))?);
+                        unkeyed.extend(follow(field, own, &kept, (seed, foreign, seeded))?);
                     }
                     None
                 }
@@ -2157,7 +2161,7 @@ fn follow(
     field: &mut Field,
     own: Option<u32>,
     kept: &Kept,
-    (seed, foreign): (u128, bool),
+    (seed, foreign, seeded): (u128, bool, Option<Version>),
 ) -> Out<Vec<Unkeyed>> {
     let mut next = kept.next;
     let records = &kept.followed.records;
@@ -2183,7 +2187,7 @@ fn follow(
                     .origin
                     .is_some_and(|origin| origin.digest != seed)
             {
-                containers.reseed(heads, own, foreign)?
+                containers.reseed(heads, own, (foreign, seeded))?
             } else {
                 containers.jump(heads, own)?;
                 Vec::new()
@@ -2471,7 +2475,7 @@ fn land_containers(
     own: Option<u32>,
     (containers, docs): (Vec<Shape>, Vec<(u32, Vec<u8>)>),
     maps: Vec<Map>,
-    (seed, foreign): (u128, bool),
+    (seed, foreign, seeded): (u128, bool, Option<Version>),
 ) -> Out<Vec<Unkeyed>> {
     let mut heads: Vec<(Vec<String>, Content, Head)> = Vec::with_capacity(containers.len());
     for shape in containers {
@@ -2547,7 +2551,7 @@ fn land_containers(
         .map(|(address, _, head)| (address, head))
         .collect();
     if foreign || field.seeded() || field.origin.is_some_and(|origin| origin.digest != seed) {
-        return Ok(field.reseed(heads, own, foreign)?);
+        return Ok(field.reseed(heads, own, (foreign, seeded))?);
     }
     field.jump(heads, own)?;
     Ok(Vec::new())
