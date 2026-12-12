@@ -15,7 +15,7 @@ export interface Header {
   readonly spent: readonly (readonly [writer: string, counter: number])[];
 }
 
-/** {@link Paged}: the first page a part did not spell. */
+/** {@link Paged} */
 export interface Cursor {
   readonly k: string;
 }
@@ -50,7 +50,7 @@ export class Sown {
     };
   }
 
-  /** {@link SownLaw}, {@link Paged}: the pages from `from` on, the first exempt from `room`. */
+  /** {@link SownLaw} {@link Paged} */
   static async part(
     this: void,
     db: QueryCtx["db"],
@@ -91,7 +91,6 @@ export class Sown {
     return { kind: "runs", runs };
   }
 
-  /** The parts of `run` the view holds, in text order, each shown or dead whole. */
   static #viewed(this: void, run: Run, knows: Known): Run[] {
     const out: Run[] = [];
     for (const piece of Fragment.cut(run, [knows])) {

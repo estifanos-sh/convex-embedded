@@ -87,7 +87,7 @@ const minting = (item: Item): readonly [Id, number] | undefined => {
 
 /** {@link Intervals} */
 export class Placer {
-  /** {@link Unplaced}: each writer's least counter whose row this placing could not place. */
+  /** {@link Unplaced} */
   readonly skipped = new Map<string, number>();
   #ids: Ids | undefined;
   readonly #stepping: (Stepper | undefined)[] = [];
@@ -275,7 +275,7 @@ export class Placer {
     return placing;
   }
 
-  /** {@link AbsorbedLaw}, {@link Asked}: what this placing's rows in `after` and `through` placed. */
+  /** {@link AbsorbedLaw} {@link Asked} */
   absorbed(
     slot: string,
     [after, through]: readonly [View, View],
@@ -454,7 +454,7 @@ export class Placer {
     }
   }
 
-  /** {@link Unplaced}: an insert whose origin a refused row minted is not placed. */
+  /** {@link Unplaced} */
   static #anchored(this: void, fragment: Fragment, item: Item): boolean {
     const held = minting(item);
     if (held === undefined || fragment.holds(held[0])) return true;

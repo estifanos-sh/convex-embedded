@@ -14,7 +14,7 @@ interface Dot {
   readonly slots: readonly string[];
 }
 
-/** {@link Delta}: the tail a push holds, which each call's answer raises and never replaces. */
+/** {@link Delta} */
 export class Handed {
   readonly #rows = new Map<string, Tailed["rows"][number]>();
   readonly #lists = new Map<string, NonNullable<Tailed["lists"]>[number]>();
@@ -54,7 +54,7 @@ export class Handed {
     return this;
   }
 
-  /** {@link AbsorbedLaw}: the rows past what every slot they write absorbs. */
+  /** {@link AbsorbedLaw} */
   #kept(rows: readonly Listed[]): Listed[] {
     if (this.#absorbed.size === 0) return [...rows];
     const bounds = new Map(

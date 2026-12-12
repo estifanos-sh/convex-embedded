@@ -8,7 +8,7 @@ import type { Faithful } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Faithful} */
 export class Same {
-  /** {@link Faithful}: as {@link Same.value}, and a field one side lacks the other lacks too. */
+  /** {@link Faithful} */
   static present(this: void, kind: Kind, a: Value | undefined, b: Value | undefined): boolean {
     if ((a === undefined) !== (b === undefined)) return false;
     if (kind.kind !== "map") return Same.value(kind, a, b);

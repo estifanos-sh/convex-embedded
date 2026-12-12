@@ -9,19 +9,20 @@
  */
 import { type Infer, v } from "convex/values";
 
-import type { Reseeded, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Reseeded,
+  Unlanded,
+  Cursor as CursorLaw,
+} from "../../../../../docs/spec/fields/log.yaml";
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
 
 export const versionValidator = () => v.object({ counter: v.number(), nonce: v.string() });
 export type Version = Infer<ReturnType<typeof versionValidator>>;
 
-/** An unstarted field's version, its first state's. */
 export const FIRST: Version = { counter: 0, nonce: "" };
 
-/** What a call's row of a field keyed against: its chunk answer's control version and the row's
- * version that answer read (build5.md §2.5), and, where that answer named the field unstarted,
- * the {@link digest} of the row's value the device seeded it from ({@link Unlanded}). */
+/** {@link Unlanded} */
 export const pairValidator = () =>
   v.object({
     control: v.optional(versionValidator()),
@@ -30,8 +31,7 @@ export const pairValidator = () =>
   });
 export type Pair = Infer<ReturnType<typeof pairValidator>>;
 
-/** Rows past `(ts, seq)` are unfolded; of the first of them, the records through `through` are
- * folded already (build4.md §4, the `(row, counter)` cursor). */
+/** {@link CursorLaw} */
 export const cursorValidator = () =>
   v.object({
     ts: v.int64(),
@@ -40,14 +40,11 @@ export const cursorValidator = () =>
   });
 export type Cursor = Infer<ReturnType<typeof cursorValidator>>;
 
-/** The cursor before a field's first row. */
 export const UNFOLDED: Cursor = { ts: 0n, seq: -1 };
 
-/** Whether two versions are one identity: both absent, or one counter and one nonce. */
 export const sameVersion = (a: Version | undefined, b: Version | undefined): boolean =>
   a === undefined || b === undefined ? a === b : a.counter === b.counter && a.nonce === b.nonce;
 
-/** The 16 B digest of a collaborative value as its row holds it. */
 export const digest = (value: unknown): string => hashValue(Domain.PLAIN, value).slice(0, 32);
 
 /** {@link Reseeded} */

@@ -6,13 +6,7 @@ import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 
 export const LETTER = { applied: "a", reminted: "m", replaced: "r", refused: "x" } as const;
 
-/**
- * {@link Verdicts}, {@link Resend}: a record's held verdicts as one string of a letter each, in its
- * held fields' order, so its receipt, its log and its answer inside the deployment spend a byte a
- * verdict and no array Convex bounds however many held fields the record names; the code its
- * refused ones carry once, for a record is refused under one code; and each replaced one's
- * correction by its place, one a field the record's correction wrote.
- */
+/** {@link Verdicts} {@link Resend} */
 export class Judged {
   static encode(this: void, held: readonly HeldAnswer[]): HeldVerdicts {
     let each = "";

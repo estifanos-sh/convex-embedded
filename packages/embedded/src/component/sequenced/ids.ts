@@ -33,14 +33,13 @@ export class Ids {
     return this.#split;
   }
 
-  /** {@link Highest}: `id`, which the page keyed `k` that this read holds, lies in that page. */
+  /** {@link Highest} */
   hold(id: Id, k: string): string {
     this.#known.set(id.key, k);
     return k;
   }
 
-  /** {@link Highest}: the root's clocks hold no clock 0, so a writer they do not name may have
-   * folded its clock 0. */
+  /** {@link Highest} */
   async key(id: Id): Promise<string | undefined> {
     if (id.writer.bytes[0] === REPLICA && id.clock > (this.highest.get(id.writer.hex) ?? 0))
       return undefined;
@@ -112,7 +111,7 @@ export class Ids {
     this.#ends.set(`${writer}:${hi}`, prior);
   }
 
-  /** {@link Split}: `moved` holds each writer's moved spans, ascending, with their new page's key. */
+  /** {@link Split} */
   async move(
     db: MutationCtx["db"],
     from: string,

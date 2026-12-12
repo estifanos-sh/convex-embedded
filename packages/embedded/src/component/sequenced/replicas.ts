@@ -60,7 +60,7 @@ export interface Claimed {
   readonly envelope: Envelope;
   readonly clock: number;
   readonly minted: number;
-  /** {@link Moved}: the retired writer's counter this writer's push 0 took over. */
+  /** {@link Moved} */
   readonly from?: number | undefined;
   readonly rows: readonly ArrayBuffer[];
   /** {@link Reminted} */
@@ -78,7 +78,6 @@ export class Replicas {
     private readonly row: Admission,
     private readonly writer: Writer,
     private readonly claimed: Claimed,
-    /** The record's receipt, when it is a resend of a counter its device has not acknowledged. */
     private readonly receipt: Receipt | null,
     private readonly owner: Admissions,
     private readonly unbound = false,
@@ -86,7 +85,7 @@ export class Replicas {
 
   #settled: NonNullable<Admission> | undefined;
 
-  /** {@link Held}: the admission row as the record leaves it. */
+  /** {@link Held} */
   get admission(): Admission {
     return this.#settled ?? this.row;
   }
@@ -114,9 +113,7 @@ export class Replicas {
       .unique();
   }
 
-  /** {@link Diverged}: whether `hex`'s admission stands below `through`, read by the index range
-   * below it alone, so a subscription reading it runs again only when a restore moves the admission
-   * there, never at a push admitted past it. */
+  /** {@link Diverged} */
   static async below(
     this: void,
     db: QueryCtx["db"],
@@ -138,11 +135,7 @@ export class Replicas {
     return await Replicas.row(db, Writer.replica(replicaId).hex);
   }
 
-  /**
-   * Whether `identity` may push as the replica of `row` under `root` ({@link Bound}): a new
-   * replica by the identity the root's last writer was filed under, which a settle files beside
-   * its admission row and only a reset removes, with it.
-   */
+  /** {@link Bound} */
   static async binds(
     this: void,
     db: QueryCtx["db"],
@@ -159,7 +152,7 @@ export class Replicas {
     return last === null || last.identity === identity;
   }
 
-  /** {@link AdmissionLaw}, {@link Asked}: a push call's admit, before any of its records runs. */
+  /** {@link AdmissionLaw} {@link Asked} */
   static async admit(
     this: void,
     ctx: MutationCtx,
@@ -217,13 +210,7 @@ export class Replicas {
     };
   }
 
-  /**
-   * {@link Sealed}: a writer's call names the writers its store retired, none of whose records it
-   * holds queued, the answers that drained them synced before it went; each one filed under the
-   * call's root and identity, or never admitted, admits nothing more and is acknowledged through
-   * its last admitted counter, its receipts retired by a job of bounded steps ({@link Retired}).
-   * One read of each named writer's row, and one write and one job where it was not sealed.
-   */
+  /** {@link Sealed} {@link Retired} */
   static async seal(
     this: void,
     ctx: Pick<MutationCtx, "db" | "scheduler">,
@@ -252,7 +239,7 @@ export class Replicas {
     }
   }
 
-  /** {@link Held}: the fields of `row` a settle reads and writes. */
+  /** {@link Held} */
   static #held(this: void, row: Doc<"admissions">): NonNullable<Admission> {
     const { _id, writer, identity, root, readyThrough, clock, acked, sealed } = row;
     return {
@@ -272,10 +259,7 @@ export class Replicas {
     return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1 };
   }
 
-  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Taken}, {@link Sealed}: what admits `counter` against `readyThrough`, `held` saying whether its receipt
-   * holds the record's claim, only its seed, or another record's seed; `behind` says how a record at
-   * the next counter stands against its replica's clock; a sealed writer's record past
-   * `readyThrough` is answered `reclaimed`, as a second copy's. */
+  /** {@link Counter} {@link Resend} {@link Clock} {@link Taken} {@link Sealed} */
   static #admit(
     this: void,
     counter: number,
@@ -292,7 +276,6 @@ export class Replicas {
     return kind === "receipted" ? { kind, receipt } : { kind };
   }
 
-  /** The answer a record's admission gives unrun; none when it runs. */
   static #answered(
     this: void,
     admitted: Decided<Receipt>,
@@ -330,11 +313,7 @@ export class Replicas {
     });
   }
 
-  /**
-   * {@link Admitted}, {@link Held}: a settle of a push call, which its admit preceded in the same
-   * transaction ({@link Replicas.admit}), so the stamp and the replica's bind it checked stand,
-   * on the admission row the call holds; it reads only a resent record's receipt.
-   */
+  /** {@link Admitted} {@link Held} */
   static async open(
     this: void,
     ctx: MutationCtx,
@@ -373,17 +352,14 @@ export class Replicas {
     return new Replicas(db, ctx.scheduler, row, writer, claimed, receipt, owner, !bound);
   }
 
-  /** The state's epoch and stamp ({@link PushedLaw}). */
+  /** {@link PushedLaw} */
   static async #stamped(ctx: MutationCtx, epoch: string | null): Promise<void> {
     const row = await Stamp.row(ctx.db);
     Stamp.pushed(row, epoch);
     await Stamp.admit(ctx, row);
   }
 
-  /** {@link Resend}, {@link Counter}, {@link Clock}: the answer {@link Outcome} gives the record
-   * before it runs, none when it runs. A counter its device acknowledged is never sent again by a
-   * device that keeps its word; a record minting below its replica's clock would reuse an id an
-   * earlier record minted. */
+  /** {@link Resend} {@link Counter} {@link Clock} */
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
@@ -459,7 +435,7 @@ export class Replicas {
     };
   }
 
-  /** {@link AnsweredPush}: `effects` as an answer carries them, each empty list absent. */
+  /** {@link AnsweredPush} */
   static #effects(this: void, effects: Effects | undefined): { effects?: AnsweredEffects } {
     if (effects === undefined) return {};
     const answered: AnsweredEffects = {
@@ -517,13 +493,7 @@ export class Replicas {
     return Replicas.#receipted(kept, counter);
   }
 
-  /**
-   * `receipt`, or, when the data its rejection carries would take it past Convex's document
-   * bounds, a `limitExceeded` refusal with Convex's text and no data ({@link Oversized}), so
-   * its insert never fails the push untyped. The receipt is measured as Convex stores it alone in a
-   * receipt document, with the longest `_id` a row takes, so the settle reads no other receipt to
-   * learn its table's.
-   */
+  /** {@link Oversized} */
   static #bounded(this: void, hex: string, receipt: Receipt): Receipt {
     const { bytes, nesting } = Value.measure(Receipts.alone(hex, receipt));
     const crossed =

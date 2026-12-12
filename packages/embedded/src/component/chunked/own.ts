@@ -1,8 +1,4 @@
-/**
- * A writer's own unfolded rows of a field over `S` ({@link Applied}): the state its last call's
- * log kept, when the control is the one it was kept on and the writer's newest own row is the one
- * it covers; otherwise each row applied again, the first past the cursor's `through`.
- */
+/** {@link Applied} */
 import { ConvexError } from "convex/values";
 
 import type { Kept } from "./applied";
@@ -15,8 +11,7 @@ import type { Applied, Reseeded } from "../../../../../docs/spec/fields/log.yaml
 export class Own {
   constructor(private readonly reads: Reads) {}
 
-  /** The kept state `S` takes in place of the writer's rows on a control at `version` seeded
-   * `seed`, or none: the one its newest row holds, which covers every row of the writer. */
+  /** {@link Applied} */
   async kept(
     field: string,
     writer: string,
@@ -30,10 +25,7 @@ export class Own {
       : kept;
   }
 
-  /** The writer's rows applied to `field`'s `S` under its index `own`, or, given the state `kept`
-   * the check trusted, `S` standing as that left it: rolled back whole when `S` is a first state or
-   * stands on another seed than the one it was kept on, which a check reading every row then
-   * reads; a row keyed against a state a re-seed replaced stands in no `S`. */
+  /** {@link Applied} {@link Reseeded} */
   async apply(field: Field, writer: string, own: number, kept: Kept | undefined): Promise<void> {
     if (kept !== undefined) {
       if (field.first !== undefined || kept.seed !== field.control.seed)

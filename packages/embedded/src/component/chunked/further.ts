@@ -1,12 +1,7 @@
-/**
- * Where a push reads the chunks a correction needs past its check's (build5.md §4.2).
- */
 import type { Doc } from "../server";
 import type { Reads } from "./store";
 import { type Version, sameVersion } from "./version";
 
-/** Where a push reads the chunks a correction needs past its check's, on a stale snapshot: each
- * one's parts, or none when the control there is not at `version`. */
 export interface Further {
   bodies(
     field: string,
@@ -15,7 +10,6 @@ export interface Further {
   ): Promise<readonly Doc<"chunkBodies">[] | undefined>;
 }
 
-/** {@link Further} on a reader's own snapshot. */
 export class FurtherReads implements Further {
   constructor(private readonly reads: Reads) {}
 

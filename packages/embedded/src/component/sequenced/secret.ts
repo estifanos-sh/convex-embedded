@@ -5,14 +5,8 @@ import type { Rotated } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Sealed } from "../../../../../docs/spec/sync/pages.yaml";
 
-/**
- * The component's secret, which keys every seal it hands out (capabilities, base tokens, span
- * bounds): the one `keys` row. The component's first stamp makes it, as does the first mutation
- * that starts a field, so every field and seal finds it, and a read before any finds none and
- * seals nothing.
- */
+/** {@link Sealed} */
 export class Secret {
-  /** Bytes of the deployment's secret. */
   static readonly BYTES = 32;
 
   static async find(this: void, db: QueryCtx["db"]): Promise<Uint8Array | undefined> {
@@ -20,7 +14,7 @@ export class Secret {
     return key === null ? undefined : new Uint8Array(key.secret);
   }
 
-  /** {@link Sealed}: the keys a page's bounds and capabilities are sealed under, none before the secret. */
+  /** {@link Sealed} */
   static async span(
     this: void,
     db: QueryCtx["db"],
@@ -36,7 +30,7 @@ export class Secret {
     };
   }
 
-  /** {@link Capability}: the key every capability is sealed under, derived from the secret. */
+  /** {@link Capability} */
   static caps(this: void, secret: Uint8Array): Uint8Array {
     return Hasher.keyed(Keyed.CAPABILITY, secret).fixed(Uint8Array.of(0)).finish();
   }
@@ -51,7 +45,7 @@ export class Secret {
     return secret;
   }
 
-  /** {@link Rotated}: a deployment that has minted none keeps none. */
+  /** {@link Rotated} */
   static async rotate(this: void, db: MutationCtx["db"]): Promise<void> {
     const key = await db.query("keys").first();
     if (key === null) return;

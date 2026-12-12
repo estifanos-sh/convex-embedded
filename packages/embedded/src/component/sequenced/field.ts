@@ -88,8 +88,7 @@ export class Field {
   #viewing: Ids | undefined;
   #folded: Container[] | undefined;
   readonly #read = new Map<string, Logged[]>();
-  /** {@link Shown}: the snapshot of a field a settle opened, until it reads the rendered rows past
-   * its cursor, and the counter of each writer's last flagged row it asked for meanwhile. */
+  /** {@link Shown} */
   #shown: { kind: "unread"; snapshot: bigint; flagged: Map<string, number> } | { kind: "read" } = {
     kind: "read",
   };
@@ -110,8 +109,7 @@ export class Field {
     this.lists = { held: tail.seeds, marks: tail.marks, tail };
   }
 
-  /** {@link Walk}: the field over a copy of its tail, which a run's later records raise as they
-   * render, reading the pages this one read. */
+  /** {@link Walk} */
   again(): Field {
     return new Field(
       this.db,
@@ -125,8 +123,7 @@ export class Field {
     );
   }
 
-  /** {@link TailLaw}; `started`, the fields of its row a write started when read, answers a field
-   * never started without reading it ({@link Started}). */
+  /** {@link TailLaw} {@link Started} */
   static async open(
     this: void,
     db: QueryCtx["db"],
@@ -144,9 +141,7 @@ export class Field {
     return new Field(db, ref, kind, root, rendered, tail, entered);
   }
 
-  /** {@link Shown}: the field as a settle folds it, holding of the rows flagged rendered past its
-   * cursor only the digest the last names; a writer's last flagged row answers whether a row of the
-   * slice is shown ({@link Field.knows}), and only a fold that renders reads them all. */
+  /** {@link Shown} */
   static async settle(
     this: void,
     db: QueryCtx["db"],
@@ -223,8 +218,7 @@ export class Field {
     );
   }
 
-  /** {@link Shown}: whether the field shows `logged`, its own flag or its writer's last flagged
-   * row answering for the rendered rows a settle has not read. */
+  /** {@link Shown} */
   async knows({ row, rendered }: Logged): Promise<boolean> {
     const writer = row.writer.hex;
     this.#known ??= this.shown;
@@ -322,12 +316,7 @@ export class Field {
     return this.floor.past(stated).length > 0 || (ranged && this.seeded.past(stated).length > 0);
   }
 
-  /** {@link Reads}, {@link Dead}, {@link Listed}, {@link Unplaced}: the head the run of `writer`'s
-   * record at `counter` reads on this field, and a Head of the record compiles at, `pushed` the
-   * record's row where it names the field: what is shown with the writer's rows that row's frontier
-   * names on top, or, where it names none, its rows before `counter`, and the cuts that move what
-   * is shown there; none where the run reads the row as stored, the row's frontier below the floor
-   * or a range of it behind the seed, or a row the head names cannot be placed. */
+  /** {@link Reads} {@link Dead} {@link Listed} {@link Unplaced} */
   async head(
     writer: string,
     counter: number,
@@ -521,8 +510,7 @@ export class Field {
     return routes;
   }
 
-  /** {@link RenderedLaw}, {@link Forced}, {@link Walk}, {@link Marks}: `beside`, rows no step
-   * shows that a text route places under `rows`, so each op lands on what its writer saw. */
+  /** {@link RenderedLaw} {@link Forced} {@link Walk} {@link Marks} */
   async cuts(
     rows: readonly Logged[],
     regions: readonly Row[],
@@ -640,7 +628,7 @@ export class Field {
     return held;
   }
 
-  /** {@link AbsorbedLaw}: each writer's rows a view of `named` absorbs, past what `slot` holds. */
+  /** {@link AbsorbedLaw} */
   #absorbing(
     slot: string,
     named: View,
@@ -725,7 +713,7 @@ export class Field {
     });
   }
 
-  /** {@link Removed}: `value`, as what is shown past the tail `rows` renders it. */
+  /** {@link Removed} */
   async presented(value: Value | undefined, rows: readonly Logged[]): Promise<Value | undefined> {
     const writes = this.#routed(rows).filter(({ slot }) => slot === Routes.presence);
     if (this.root?.removed !== true && writes.length === 0) return value;
@@ -747,8 +735,7 @@ export class Field {
     );
   }
 
-  /** {@link Unwritten}: a slot waits only on the verdicts of the slots above it, and one under a
-   * slot found gone reads nothing. */
+  /** {@link Unwritten} */
   async #unreached(
     cuts: readonly Cut[],
     regions: readonly Row[],
@@ -873,14 +860,14 @@ export class Field {
     if (skipped.size > 0) throw new UnplacedRow();
   }
 
-  /** {@link Unplaced}: a list op naming an item the rows before it do not hold. */
+  /** {@link Unplaced} */
   static #unheld(this: void, error: unknown): never {
     if (error instanceof ConvexError && record(error.data)?.code === "EMBEDDED_INVALID_ARGUMENT")
       throw new UnplacedRow();
     throw error;
   }
 
-  /** {@link Unplaced}: the view, or nothing where a row it names cannot be placed. */
+  /** {@link Unplaced} */
   async through(after: View, pending?: Row, own = pending?.writer.hex): Promise<Cut[] | undefined> {
     try {
       return await this.view(after, pending, this.shown, own);
@@ -890,7 +877,7 @@ export class Field {
     }
   }
 
-  /** {@link Walk}, {@link Unplaced}: `unplaced`, the first step that names a row it cannot place. */
+  /** {@link Walk} {@link Unplaced} */
   async walk(
     steps: readonly (readonly [View, View])[],
     own?: string,
@@ -1036,7 +1023,7 @@ export class Field {
     return cuts;
   }
 
-  /** {@link Marks}: the rows past `named` that the frontiers of `rows` name. */
+  /** {@link Marks} */
   async #beside(rows: readonly Logged[], named: View): Promise<Logged[]> {
     const seen = new View();
     for (const { row } of rows)
@@ -1308,7 +1295,7 @@ export class Field {
     return await this.#ids(this.tail.keys).key(id);
   }
 
-  /** {@link Unplaced}, {@link Highest}: the slot's whole fragment past the tail `units`, read at `view`. */
+  /** {@link Unplaced} {@link Highest} */
   async whole(slot: string, units: readonly Unit[], view: View): Promise<Placer> {
     const placing = await Placer.whole(
       this.#ids(this.tail.keys),

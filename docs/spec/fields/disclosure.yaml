@@ -127,3 +127,10 @@ Unlanded:
 Behind:
   rule: Mutations called after a waiting one run behind it, in order, as Convex's client runs them.
   from: [principles.Convex]
+
+Compared:
+  rule: >-
+    A capability a request names is compared with the one the deployment would issue for its
+    identity, field and snapshot at a cost that does not depend on how many leading characters
+    match, so no refusal tells a forger how near a guess came.
+  from: [Capability, principles.Authorization]

@@ -94,7 +94,7 @@ export class Registers {
     return best;
   }
 
-  /** {@link Removed}: whether a view renders the field, or nothing where no write it knows says. */
+  /** {@link Removed} */
   static async present(
     this: void,
     db: QueryCtx["db"],
@@ -122,9 +122,7 @@ export class Registers {
     return winner === undefined ? undefined : winner.value !== undefined;
   }
 
-  /** {@link Adopted}: each key's winner is the newest write `known` answers, `by_key` holding a
-   * key's writes in `order`; the read steps past a key at its first write the winner overwrote,
-   * so a key costs the writes down to that one, not its history. */
+  /** {@link Adopted} */
   static async all(
     this: void,
     db: QueryCtx["db"],

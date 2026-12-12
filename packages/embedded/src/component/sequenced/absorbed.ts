@@ -107,8 +107,7 @@ export class Absorbed {
     };
   }
 
-  /** {@link AbsorbedLaw}: a row of `writer` at `counter` whose every slot's runs hold it crosses
-   * no further. */
+  /** {@link AbsorbedLaw} */
   static covers(
     this: void,
     absorbed: ReadonlyMap<string, { readonly after: View; readonly through: View }>,
@@ -130,7 +129,7 @@ export class Absorbed {
     counter > Math.max(this.after.get(writer), this.state.get(writer)) &&
     counter <= this.through.get(writer);
 
-  /** {@link Unwritten}: a row it absorbs that writes its slot and `knows` holds. */
+  /** {@link Unwritten} */
   reached(knows: Known): boolean {
     const first = (writer: string, counter: number, rise: number, len: number): boolean =>
       knows(writer, rise < 0 ? counter + rise * (len - 1) : counter);

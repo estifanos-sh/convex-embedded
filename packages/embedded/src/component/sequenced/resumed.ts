@@ -3,7 +3,6 @@ import type { Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Values } from "../../sequence/values";
 
-/** The index key of the last document a collect step deleted, whose next step resumes at it. */
 export class Resumed {
   private constructor(private readonly key: NonNullable<ReturnType<typeof Values.object>>) {}
 

@@ -11,21 +11,15 @@ import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Flipped } from "../../../../../docs/spec/fields/log.yaml";
 
-/** What a receipt's `fields` adds before its first entry: its key and its array. */
 const FIELDS_BYTES = "fields".length + 1 + 2;
-/** What a receipt's `bare` adds before its first entry: its key, its pages and the first page. */
 const BARE_BYTES = "bare".length + 1 + 2 + 2;
-/** What a held `corrections` adds before its first entry: its key, its pages and the first page. */
 const CORRECTIONS_BYTES = "corrections".length + 1 + 2 + 2;
-/** What another page of corrections adds. */
 const PAGE_BYTES = 2;
 /** {@link Reminted} */
 const KEYED_BYTES = "keyed".length + 1 + 2 + 2;
 
 const INDEX = "by_writer_and_through_and_from";
 
-/** The receipts of a document as a call reads them: its documents, one or a receipt's parts, and
- * the `through` they are filed under. */
 interface Filed {
   readonly docs: readonly Doc<"receipts">[];
   readonly from: number;
@@ -33,33 +27,23 @@ interface Filed {
   readonly entries: readonly Receipt[];
 }
 
-/**
- * {@link Resend}: a writer's receipts, one document a component call that settled records, each
- * record's at its place from the document's `from`, filed under its last counter, `through`; a
- * document a call files again keeps the `through` of the one it replaces ({@link Retired}), so a
- * counter's receipt is the one at its place in the document of the least `through` at or past it
- * whose `from` is the greatest at or below it. A call files its records' receipts as they settle
- * and writes them at its close, starting another document only where the next would carry one
- * past Convex's document bounds.
- */
+/** {@link Resend} {@link Retired} */
 export class Receipts {
   #read: Filed | null = null;
   readonly #filed: Receipt[] = [];
   #bytes = 0;
 
-  /** `under`: the `through` every document it files keeps, where it files receipts again. */
   constructor(
     private readonly db: MutationCtx["db"],
     private readonly writer: string,
     private readonly under?: number,
   ) {}
 
-  /** The receipt document holding `receipt` alone, which a receipt must fit as Convex stores it. */
   static alone(this: void, writer: string, receipt: Receipt): Record<string, unknown> {
     return { writer, from: receipt.counter, through: receipt.counter, entries: [receipt] };
   }
 
-  /** `counter`'s receipt, none once `acked` passed it or its document retired ({@link Resend}). */
+  /** {@link Resend} */
   async find(counter: number, acked = -1): Promise<Receipt | null> {
     if (counter <= acked) return null;
     const filed = await this.#holding(counter);
@@ -102,8 +86,6 @@ export class Receipts {
     return filed;
   }
 
-  /** Of the documents filed under `through`, the first of the one whose `from` is the greatest at
-   * or below `counter`: a document filed again, or the first of a receipt's parts. */
   async #slice(through: number, counter: number): Promise<Doc<"receipts"> | null> {
     const last = await this.db
       .query("receipts")
@@ -121,7 +103,6 @@ export class Receipts {
       .first();
   }
 
-  /** Files a settled record's receipt, the next counter after the last filed. */
   async file(receipt: Receipt): Promise<void> {
     const bytes = DocumentSize.value(receipt);
     const last = this.#filed.at(-1);
@@ -164,13 +145,7 @@ export class Receipts {
       });
   }
 
-  /**
-   * {@link Resend}: a receipt past a document's bounds alone as the documents it fills in order,
-   * each holding its counter, claim, seed and outcome and the next slice of its lists that fits:
-   * its inserts' and verdicts' text, its fields, its bare fields and its corrections; the first
-   * its error and the rest of its effects. A record's receipt so costs a document a document's
-   * bytes it holds.
-   */
+  /** {@link Resend} */
   static #parts(this: void, writer: string, receipt: Receipt): Receipt[] {
     const { effects, error, fields = [], bare: paged = [], held, keyed: rows, ...head } = receipt;
     const bare = Paged.decode(paged);
@@ -212,7 +187,6 @@ export class Receipts {
       const room =
         LIMITS.documentBytes - DocumentSize.measure(Receipts.alone(writer, part), LIMITS.longestId);
       let left = room;
-      // Both texts are ASCII, a byte a character: hosted ids and one verdict letter each.
       const text = (from: string): [string, string] => {
         const taken = from.slice(0, Math.max(0, left));
         left -= taken.length;
@@ -293,7 +267,6 @@ export class Receipts {
     return parts;
   }
 
-  /** A receipt of `parts` as one, each list's slices in order. */
   static #merged(this: void, parts: readonly Receipt[]): Receipt {
     const [first] = parts;
     if (first === undefined) throw Receipts.#unfit();
@@ -334,9 +307,7 @@ export class Receipts {
     });
   }
 
-  /** Keeps each record's held verdicts, those {@link Verdicts} answers, and the fields its call
-   * held bare, on its receipt, one patch a document, so a resend is answered them ({@link Resend},
-   * {@link Resent}). */
+  /** {@link Verdicts} {@link Resend} {@link Resent} */
   async hold(
     verdicts: readonly {
       counter: number;
@@ -370,8 +341,7 @@ export class Receipts {
     if (filed !== null) await this.#patch(filed, entries);
   }
 
-  /** `filed` holding `entries`, packed again as a call files them where they no longer fit its
-   * one document ({@link Resend}). */
+  /** {@link Resend} */
   async #patch(filed: Filed, entries: Receipt[]): Promise<void> {
     const [doc] = filed.docs;
     if (
@@ -414,11 +384,7 @@ export class Receipts {
     await this.#patch(filed, entries);
   }
 
-  /** Names `field` among the fields `counter`'s receipt answers, where it is held, moving that
-   * receipt into a document of its own and halving the rest of its document around it, so the
-   * receipts of a call whose records flip one by one are each written again at most a logarithmic
-   * number of times ({@link Resend}), each part under the document's own `through`, which the
-   * retire that would have taken the document takes with it ({@link Retired}). */
+  /** {@link Resend} {@link Retired} */
   async refuse(counter: number, field: string): Promise<void> {
     const filed = await this.#holding(counter);
     const at = filed === null ? -1 : counter - filed.from;
@@ -443,13 +409,7 @@ export class Receipts {
     await this.#insert(entries.slice(low, high), filed.through);
   }
 
-  /**
-   * {@link Retired}: the writer's receipt documents `acked` passed whole and `after` had not, as
-   * many as the transaction holds short of the line at which Convex warns of it; where it stopped
-   * short with a document left, the counter the next step retires past, which repeats the last
-   * `through` it deleted, so the rest of a receipt in parts is not skipped; the document `acked`
-   * stops inside keeps no held rows of a record it covers ({@link Reminted}).
-   */
+  /** {@link Retired} {@link Reminted} */
   static async retire(
     this: void,
     ctx: MutationCtx,

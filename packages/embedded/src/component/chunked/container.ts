@@ -1,10 +1,4 @@
-/**
- * One container of a chunked field as a reader holds it (build2.md §5): its kind, its router, a
- * list's or tree's id index, a keyed container's directory or a rich text's value directory, and
- * the chunks, index chunks, entry chunks and value chunks it read. Each is a `chunkBodies` document by its number, which the field's one
- * `next` counter gives, so one index finds every one, its parts joined ({@link Parted}). A fold
- * reads them through {@link reader}.
- */
+/** {@link Parted} */
 import { ConvexError } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -27,17 +21,13 @@ import { Parts } from "./parts";
 import type { Reads } from "./store";
 import type { Named, Paged, Parted } from "../../../../../docs/spec/fields/log.yaml";
 
-/** {@link Paged}: a chunk is written again past 4 KB (build2.md §5), or past its run bound. */
+/** {@link Paged} */
 export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
 
-/** What a container's document holds: a chunk, a list's or tree's index chunk, or a chunk its
- * directory shelves, a keyed container's entry chunk or a rich text's value chunk. */
 export type Payload = "chunk" | "ids" | "slots";
 
 const listed = (content: Content): boolean => content === "list" || content === "tree";
 
-/** A container's first state when it holds nothing: one empty chunk of incarnation 1 under a
- * router, a list's or tree's empty index chunk, or a keyed container's empty entry chunk. */
 interface Empty {
   readonly router: Router;
   readonly index: Index;
@@ -55,13 +45,8 @@ export class Container {
   readonly #ids = new Map<Inc, Ids>();
   readonly #slots = new Map<Inc, Slots>();
   readonly #values = new Map<Inc, MarkValues>();
-  /** Each document's bytes as stored: a fold reads and writes the decoded documents themselves,
-   * so none is held twice decoded. */
   readonly #stored = new Map<Inc, Uint8Array>();
-  /** Documents read, for the counted gates. */
   reads = 0;
-  /** The documents a fold asked {@link reader} for that this reader had not read: the field reads
-   * them and runs the fold's record again. */
   readonly missing = new Map<Inc, Payload>();
   /** {@link Named} */
   #named: ReadonlyMap<Inc, string> | undefined;
@@ -74,7 +59,6 @@ export class Container {
     public valued: Valued,
     private readonly field: string,
     private readonly store: Reads,
-    /** The chunk the container's head holds inline, its router's first, and its bytes. */
     head?: { chunk: Chunk; bytes: Uint8Array },
   ) {
     this.content = Fold.content(kind);
@@ -83,8 +67,6 @@ export class Container {
     this.#stored.set(head.chunk.inc, head.bytes);
   }
 
-  /** A container as its field's control stores it: its router, the directory beside it, and the
-   * chunk the root holds inline; a nested container holds none. */
   static read(
     this: void,
     kind: Kind,
@@ -117,8 +99,6 @@ export class Container {
     return read;
   }
 
-  /** The first state of a container of `kind` that holds nothing, its documents numbered past
-   * `next`. */
   static empty(this: void, kind: Kind, next: Next): Empty {
     const content = Fold.content(kind);
     next.inc += 1;
@@ -160,8 +140,6 @@ export class Container {
     };
   }
 
-  /** The bytes a control holds beside a container's router: a list's or tree's index, a keyed
-   * container's directory, a rich text's value directory, none for a text. */
   static shelved(
     this: void,
     content: Content,
@@ -187,8 +165,6 @@ export class Container {
     return out.finish();
   }
 
-  /** The documents a fold of this container reads: the ones this reader holds, which the fold
-   * moves in place; one it does not hold is {@link missing}. */
   get reader(): Required<Chunks> {
     return {
       read: (inc) => this.#reached(this.#chunks, inc, "chunk"),
@@ -216,7 +192,6 @@ export class Container {
     }
   }
 
-  /** Reads each document `wanted` names that it does not hold, together. */
   async load(wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
     const unread: [Inc, Payload][] = [];
     for (const [number, part] of wanted) {
@@ -305,7 +280,6 @@ export class Container {
     return shelves.some((shelf) => shelf.number === number && shelf.version === 0);
   }
 
-  /** A document read past the reader's own reads. */
   hold(number: Inc, part: Payload, bytes: Uint8Array): void {
     if (this.holds(number, part)) return;
     this.reads += 1;
@@ -313,15 +287,12 @@ export class Container {
     this.#decode(number, part, bytes);
   }
 
-  /** A held document standing as `bytes` spell it, its bytes as stored kept: what a splice of the
-   * row's value reads as the document stood when the field opened. */
   stand(number: Inc, part: Payload, bytes: Uint8Array): void {
     if (!this.holds(number, part))
       throw new EmbeddedInvariantError(`chunked: document ${number} stood before it was read`);
     this.#decode(number, part, bytes);
   }
 
-  /** Each held document whose state is not its bytes as stored, spelled as it stands. */
   moved(): { readonly inc: Inc; readonly holding: Payload; readonly bytes: Uint8Array }[] {
     const out: { inc: Inc; holding: Payload; bytes: Uint8Array }[] = [];
     const each = (number: Inc, holding: Payload, bytes: Uint8Array): void => {
@@ -353,7 +324,6 @@ export class Container {
       );
   }
 
-  /** Every document of the container: its chunks, index chunks and entry chunks. */
   async all(): Promise<void> {
     const wanted = new Map<Inc, Payload>();
     for (const entry of this.router.entries) wanted.set(entry.inc, "chunk");
@@ -363,13 +333,11 @@ export class Container {
     await this.load(wanted);
   }
 
-  /** A document's bytes as stored, read once. */
   async document(number: Inc, holding: Payload): Promise<Uint8Array> {
     await this.load(new Map([[number, holding]]));
     return this.bytes(number);
   }
 
-  /** A held document's bytes as stored, or as the last {@link wrote} wrote them. */
   bytes(number: Inc): Uint8Array {
     return this.#held(this.#stored, number);
   }
@@ -378,33 +346,26 @@ export class Container {
     return this.#chunks.get(inc);
   }
 
-  /** An index chunk this reader read, as a fold holds it now. */
   idsAt(number: Inc): Ids | undefined {
     return this.#ids.get(number);
   }
 
-  /** A keyed chunk this reader read, as a fold holds it now. */
   slotsAt(number: Inc): Slots | undefined {
     return this.#slots.get(number);
   }
 
-  /** Its chunks in router order, every one read. */
   get chunks(): Chunk[] {
     return this.router.entries.map((entry) => this.#held(this.#chunks, entry.inc));
   }
 
-  /** Its index chunks in index order, every one read. */
   get ids(): Ids[] {
     return this.index.shelves.map((shelf) => this.#held(this.#ids, shelf.number));
   }
 
-  /** Its entry chunks in directory order, every one read. */
   get slots(): Slots[] {
     return this.directory.shelves.map((shelf) => this.#held(this.#slots, shelf.number));
   }
 
-  /** The value chunks that hold the ids `chunks` name, in id order: each one it has not read is
-   * {@link missing}. */
   named(chunks: readonly Chunk[]): MarkValues[] {
     const numbers = new Set<Inc>();
     for (const chunk of chunks)
@@ -424,8 +385,6 @@ export class Container {
     return held;
   }
 
-  /** What a fold wrote, held as the container now stands, each document encoded once: the bytes
-   * its bound check encoded, `encoded`, kept as they are. */
   wrote(
     chunks: readonly Chunk[],
     ids: readonly Ids[],

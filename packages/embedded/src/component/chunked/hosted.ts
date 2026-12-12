@@ -1,13 +1,4 @@
-/**
- * A hosted (c) run's write of a chunked field (build3.md §6, build5.md §4.2, §8): `S` is the head
- * opened on the row's value and the hosted writer's own unfolded rows, read
- * on a stale snapshot, which the run's handler read rendered ({@link Host.view}); the write is
- * `diff(render(S) → written)` under the field's hosted writer, one row past the
- * `hosted:{field}` counter, folded in the run's transaction or, where that fold does not take it,
- * logged and flagged hosted so the table pass finds it; a row its control does not render opens
- * `S` as the first state of that value ({@link Reseeded}).
- * A flip of a hosted record writes a log line, never a marker: no device holds it.
- */
+/** {@link Reseeded} */
 import type { Value } from "convex/values";
 
 import type {
@@ -35,19 +26,12 @@ export interface Hosted {
   readonly rowId: string;
   readonly name: string;
   readonly kind: Kind;
-  /** The row's value before the run's write. */
   readonly value: Value;
-  /** The row's `embedded` entry for the field, read with `value`. */
   readonly entry?: Version;
   readonly written: Value;
-  /** The hosted counter on the snapshot the handler read the field on, when it read it: `S` holds
-   * only the own rows logged below it, the ones the handler read. */
   readonly seen?: number;
 }
 
-/** What a hosted run's handler reads of a field: the hosted counter on its snapshot, and the
- * render of `S` where the hosted writer has unfolded rows there, else none, the row's value
- * standing for it. */
 export interface Viewed {
   readonly counter: number;
   readonly value?: Value;
@@ -56,9 +40,6 @@ export interface Viewed {
 export class Host {
   constructor(private readonly store: Store) {}
 
-  /** `S`'s documents on a stale snapshot: the counter and every document {@link Host.write}'s
-   * `S` reads for `value`, read by the one function it reads them with. A {@link Snapshot} answers
-   * no read its recording did not make. */
   static async read(
     this: void,
     reads: Reads,
@@ -80,10 +61,7 @@ export class Host {
     return (await reads.status(field, new Authors(field).hosted.hex)) !== null;
   }
 
-  /** {@link Viewed}, read on a stale snapshot: the hosted run's reads of the field answer its own
-   * earlier runs' unfolded rows, as a device's view answers its own records; a field not started
-   * that holds items answers its first state, so the run's write names each item's `_id` as a
-   * device's does ({@link HostedLaw}). */
+  /** {@link HostedLaw} */
   static async view(
     this: void,
     reads: Reads,
@@ -103,10 +81,7 @@ export class Host {
       : { counter, value: await stood.field.render() };
   }
 
-  /** `S` adopted per `value` with the hosted writer's own rows below `seen` applied, every
-   * document read; a field not started stands at the first state of `value`, as a push's check
-   * opens it, its own rows those logged on that seed, which the fold that starts it folds
-   * ({@link HostedLaw}). */
+  /** {@link HostedLaw} */
   static async #stand(
     this: void,
     reads: Reads,
@@ -145,10 +120,7 @@ export class Host {
     return { field: opened, started: stored !== undefined, own, rows };
   }
 
-  /** The run's row, for the fold of its field to fold in the run's transaction ({@link HostedLaw}); `unchanged` where it writes what `S` renders. On a field not
-   * started it is compiled on the first state of what the row held before the handler wrote, that
-   * value's digest its seed, as a device's record on it is. `snap` stands for `S` by
-   * {@link Behind}, or none, the run then reading `S` in its transaction. */
+  /** {@link HostedLaw} {@link Behind} */
   async write(hosted: Hosted, snap?: Snap): Promise<"unchanged" | Owned> {
     const counter = await this.store.hosted(hosted.field);
     const stale = snap === undefined ? undefined : new Snapshot(snap);
@@ -173,8 +145,7 @@ export class Host {
       : { writer, records, seed: field.control.seed };
   }
 
-  /** Whether `stale` stands for `S`: a field it holds not started is one the transaction holds not
-   * started, which a push's hold may have started since ({@link HostedLaw}). */
+  /** {@link HostedLaw} */
   async #trusts(
     stale: Snapshot,
     hosted: Hosted,

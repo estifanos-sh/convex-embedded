@@ -1,15 +1,4 @@
-/**
- * One container of a field as a fold moves it: the {@link Container} as its reader read it and the
- * fold that applies records to it, whose journal puts back a record another container of the same
- * write refuses, and `S` read as its fold holds it.
- *
- * Its value is spliced from the row's ({@link Part.spliced}): the row holds the value the chunks
- * rendered as the field opened, so only the chunks this reader read render again and every other
- * one's part of the row's value stands as it was. A text's, rich text's and list's part is as many
- * chars or items as its router entry counts; a keyed container's, the entries of the row's value
- * whose names its chunk holds; a tree's nodes are placed again only where a chunk an op reached
- * lost, gained or moved them.
- */
+/** {@link Named} */
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
@@ -29,19 +18,17 @@ import { Scalars, type Span } from "../../sequence/chunk/text";
 import type { Applied } from "../../sequence/chunk/valued";
 import { Values } from "../../sequence/values";
 import { BOUND, type Container } from "./container";
+import type { Named } from "../../../../../docs/spec/fields/log.yaml";
+import type { Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 
-/** Where a chunk's part of a container's value comes from: the chunk, when this reader read it,
- * or chars or items `from` to `to` of the row's value. */
 type Piece = { readonly chunk: Chunk } | { readonly from: number; readonly to: number };
 
-/** A tree's node as a splice moves it: its rendered object less its `children`, and those. */
 interface Branch {
   readonly id: string;
   shown: Record<string, Value>;
   children: Branch[];
 }
 
-/** An item where a chunk an op reached holds it. */
 interface Keyed {
   readonly key: Span;
   readonly item: Item;
@@ -55,8 +42,6 @@ const sameKey = (a: Span, b: Span): boolean => a.off === b.off && Runs.equal(a.r
 
 export class Part {
   #fold: Fold;
-  /** The router as the container stood when its field opened, by which the row's value splits
-   * into each chunk's part. */
   readonly #before: Router;
 
   constructor(
@@ -86,7 +71,6 @@ export class Part {
     );
   }
 
-  /** One record's ops on this container, or the fold's refusal, the record put back. */
   record(ops: readonly Op[], own: number, rank?: Rank): Error | undefined {
     this.#fold.ranked(rank);
     try {
@@ -96,18 +80,14 @@ export class Part {
     }
   }
 
-  /** The last record put back, as its fold's journal holds it. */
   undo(): void {
     this.#fold.revert();
   }
 
-  /** The container as `S` holds it: the fold's own objects, read through, never written. */
   get view(): View {
     return this.#fold.view();
   }
 
-  /** Writes back what the fold touched, re-keying and splitting past {@link BOUND}, at
-   * `version`. */
   finish(next: Next, version: number): { folded: Folded; applied: Applied } {
     const folded = this.#fold.finish(BOUND, next, version);
     const reader = this.container.reader;
@@ -139,10 +119,7 @@ export class Part {
     return { folded, applied };
   }
 
-  /** The container's value as `S` holds it before the fold's finish, from `old`, its value as the
-   * row held it when the field opened: a keyed container's own, each nested container's key its
-   * presence, which the field places. None when a tree's node stands again whose subtree no chunk
-   * this reader read names ({@link Part.#tree}). */
+  /** {@link Named} */
   spliced(old: Value): Value | undefined {
     switch (this.container.content) {
       case "text":
@@ -158,8 +135,6 @@ export class Part {
     }
   }
 
-  /** Each chunk's part in router order: the chunk when this reader read it, else its chars or
-   * items of the row's value, by the router as the field opened. */
   #pieces(): Piece[] {
     const at = new Map<Inc, readonly [number, number]>();
     let offset = 0;
@@ -175,7 +150,6 @@ export class Part {
     });
   }
 
-  /** The text of `pieces`, and where each part of the row's value stands in it. */
   static #joined(
     old: string,
     pieces: readonly Piece[],
@@ -208,8 +182,6 @@ export class Part {
     return Part.#joined(old, this.#pieces())[0];
   }
 
-  /** A rich text's: its text as a text's, its marks each key's stretches from the chunks read and
-   * from the row's marks over the rest, joined where they meet. */
   #marks(old: Value): Value {
     const [held, marks] = Marks.written(old);
     const pieces = this.#pieces();
@@ -271,8 +243,6 @@ export class Part {
     return out;
   }
 
-  /** A keyed container's own value: each chunk this reader read its entries, every other one the
-   * entries of the row's value whose names it holds. */
   #keyed(old: Value): Value {
     const keyeds = new Keyeds(this.container.kind);
     const olds = keyeds.entries(old);
@@ -293,12 +263,7 @@ export class Part {
     return keyeds.render([new Slots(0, entries)]);
   }
 
-  /** A tree's value: each node a chunk an op reached lost or moved taken out of the row's value
-   * with its subtree, each it changed given its value, and each it gained or moved placed again
-   * under its parent, among its siblings by key, read through the index. A node whose parent
-   * stands nowhere is retracted and renders nowhere. None when a node stands again that the row's
-   * value did not hold and a chunk held already: retracted then, its subtree is in chunks no op
-   * reached. */
+  /** {@link Retracted} */
   #tree(old: Value): Value | undefined {
     const root: Branch = { id: "", shown: {}, children: [] };
     const branches = new Map<string, Branch>();
@@ -401,8 +366,6 @@ export class Part {
     return out;
   }
 
-  /** `branch` among `parent`'s children at `key`, its siblings in key order: a sibling's key the
-   * chunks an op reached hold, or its index entry's. */
   #hang(parent: Branch, branch: Branch, key: Span, after: ReadonlyMap<string, Keyed>): void {
     const router = this.#fold.router;
     const at = Key.char(key.run, key.off);

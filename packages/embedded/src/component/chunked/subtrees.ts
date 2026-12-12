@@ -1,11 +1,4 @@
-/**
- * A tree's correction reduced to what it changes (Principle 7): between the head's value and the
- * handler's, each sibling array that differs is taken from the last node of its common prefix to
- * the first of its common suffix, with its parent; each node whose own value changed is taken; and
- * every taken node's ancestors are taken to carry it. The diff then reads the index entries of the
- * taken nodes alone, never the rest of the tree, and an untaken node keeps its key, its parent and
- * its value, as the whole diff would leave it ({@link Diff}: `tree`).
- */
+/** {@link Diff} */
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
@@ -16,16 +9,12 @@ import type { Vertex } from "../../sequence/chunk/tree";
 import { Values } from "../../sequence/values";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 
-/** A node of the head's value: its id's text, its value without `_id` and `parent`, and its place
- * in pre-order. */
 interface Was {
   readonly id: string;
   readonly value: Value;
   readonly at: number;
 }
 
-/** A node of the handler's value: the id its `_id` names (none for a new node), its value
- * without `_id` and `parent`, its parent and its children. */
 interface Now {
   readonly id: ItemId | undefined;
   readonly value: Readonly<Record<string, Value>>;
@@ -62,8 +51,6 @@ export class Subtrees {
         this.#take(up);
   }
 
-  /** The taken nodes' standing, in the head's pre-order: each one's key and parent its index
-   * entry's, read through `fold`. */
   standing(fold: Fold): Vertex[] {
     const out: Vertex[] = [];
     const viewed = [...this.#viewed]
@@ -84,8 +71,6 @@ export class Subtrees {
     return out;
   }
 
-  /** The taken nodes of the handler's value as a flat write in pre-order, each naming its
-   * parent by its place. */
   get written(): Value[] {
     const out: Value[] = [];
     const places = new Map<Now, number>();
@@ -113,9 +98,6 @@ export class Subtrees {
     if (node.id !== undefined) this.#viewed.add(node.id.text);
   }
 
-  /** One sibling array, the head's ids `olds` and the handler's `nows` under `parent` (none: the
-   * root): when they differ, the stretch between their common prefix and suffix, a kept node on
-   * each side, and the parent, whose drops of the array's nodes need it kept. */
   #stretch(olds: readonly string[], parent: Now | undefined, nows: readonly Now[]): void {
     const same = (was: string | undefined, now: Now | undefined): boolean =>
       was !== undefined && now?.id?.text === was;
@@ -137,7 +119,6 @@ export class Subtrees {
     if (parent !== undefined) this.#take(parent);
   }
 
-  /** The head's nodes, rendered in pre-order, each naming its parent but a root. */
   #old(nodes: readonly Value[]): void {
     for (const node of nodes) {
       const fields = Values.object(node);
@@ -152,7 +133,6 @@ export class Subtrees {
     }
   }
 
-  /** The handler's nodes as roots, each holding its children in the write's order. */
   static #now(nodes: readonly Value[]): Now[] {
     const roots: Now[] = [];
     const placed: Now[] = [];

@@ -7,10 +7,6 @@ import type { Version } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
-/** How a held field's row stands before the push patches it: the row it shares with the hold's
- * other fields of it, the row's size with every such field's value and version entry left out,
- * the bytes the field's key and value take in the row as it stands, none where it holds no value,
- * and whether the row holds no value of the field. */
 export interface Framed {
   readonly row: string;
   readonly base: number;
@@ -18,14 +14,7 @@ export interface Framed {
   readonly absent?: true;
 }
 
-/**
- * {@link Replay}, {@link Hold}: the push's one patch of each row a hold reaches, measured as
- * Convex counts a patch's write, at the row's new size (convex-backend `database/src/writes.rs`
- * `Writes::update`): a field the hold shows takes its folded value where the fold answered one
- * and its version entry, one it does not show restored from a seat takes the seat's base, and
- * every other keeps what the row holds as it stands, not the value the hold was handed. A row
- * whose fields the hold neither shows nor restores is not written.
- */
+/** {@link Replay} {@link Hold} */
 export class Patched {
   readonly #rows = new Map<string, { bytes: number; written: boolean }>();
 
@@ -64,21 +53,18 @@ export class Patched {
     row.written ||= shown || restored;
   }
 
-  /** The bytes the push's patches write. */
   get bytes(): number {
     let bytes = 0;
     for (const row of this.#rows.values()) if (row.written) bytes += row.bytes;
     return bytes;
   }
 
-  /** The largest row the push's patches leave. */
   get largest(): number {
     let largest = 0;
     for (const row of this.#rows.values()) if (row.written) largest = Math.max(largest, row.bytes);
     return largest;
   }
 
-  /** The documents the push's patches write: one a row. */
   get documents(): number {
     let documents = 0;
     for (const row of this.#rows.values()) if (row.written) documents += 1;

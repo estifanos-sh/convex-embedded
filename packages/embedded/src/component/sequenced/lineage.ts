@@ -14,30 +14,18 @@ import type {
   Row,
   Shared,
   Unhosted,
+  FieldRef,
+  Lookup,
 } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Calls } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Named as NamedLaw } from "../../../../../docs/spec/storage/ids.md";
 
-/**
- * Rows' lineage ({@link Row}) and the fields they name: a
- * row a replica inserted offline is named by the id that replica minted for it, every other row
- * by its hosted id, and a collaborative field by its `fieldRef`, the lineage key of its table,
- * its row's lineage id and its name, which never changes for the field's life. Each insert of a
- * replica-minted id files its row in its `mints` page, and its lineage where a collaborative value
- * may name it ({@link Filed}), and binds the id's prefix to the root of the replica that minted
- * it, which a reclaim's fresh replica keeps, so the records it moves still insert there.
- */
+/** {@link Row} {@link Filed} */
 export class Lineage {
-  /** The documents `hosted` reads for a minted id at most: its page, within one range of a run. */
   static readonly DOCS = 1;
 
   constructor(protected readonly db: QueryCtx["db"]) {}
 
-  /**
-   * A minted id's parts (`Minted`): its table, random prefix and counter, or `undefined` for text no
-   * replica mints. A `mints` page files its counter as a number, so a counter past what one holds
-   * exactly names no minted id.
-   */
   protected static minted(this: void, lineage: string) {
     const split = Minted.split(lineage);
     if (split < 0) return undefined;
@@ -49,7 +37,7 @@ export class Lineage {
       : undefined;
   }
 
-  /** `fieldRef`: `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(lineage) ‖ lp(field)))`, in hex. */
+  /** {@link FieldRef} */
   static ref(this: void, table: string, lineage: string, field: string): string {
     const parts = [table, lineage, field].map((part) => new TextEncoder().encode(part));
     const body = new Uint8Array(parts.reduce((sum, part) => sum + 4 + part.length, 0));
@@ -72,7 +60,6 @@ export class Lineage {
       .unique();
   }
 
-  /** Each row's lineage id: the id the replica that inserted it minted, or its hosted id. */
   async of(rows: readonly { table: string; id: string }[]): Promise<string[]> {
     return await Promise.all(
       rows.map(async ({ table, id }) => (await this.#inserted(table, id))?.lineage ?? id),
@@ -103,10 +90,7 @@ export class Lineage {
     return known;
   }
 
-  /**
-   * Whether a value its row stores holds each id at the position its rendering does: a set's
-   * members render in lineage order, which a hosted write's order need not be.
-   */
+  /** {@link Rendered} */
   static aligned(this: void, kind: Kind): boolean {
     switch (kind.kind) {
       case "set":
@@ -137,7 +121,7 @@ export class Lineage {
     );
   }
 
-  /** {@link Calls}; a string elsewhere that `hosted` names only costs a stamp. */
+  /** {@link Calls} */
   static hosting(
     this: void,
     value: Value | undefined,
@@ -153,7 +137,6 @@ export class Lineage {
     return visit(value);
   }
 
-  /** Writes into `value` itself, so a caller hands it a copy it owns. */
   static rewrite(
     this: void,
     value: Value | undefined,
@@ -168,13 +151,7 @@ export class Lineage {
     return root[""];
   }
 
-  /**
-   * The hosted id each lineage id of `rows` names, or `null` for one no replay has inserted yet.
-   * Each insert of a minted id files its row in the `mints` page of its counter, so that page alone
-   * answers for it, found or not, and the pages are read as {@link spans} reads them: a value naming
-   * a thousand rows reads a page per 32 counters, in one index range a run of pages. `held`, ids the
-   * caller already knows, only joins runs.
-   */
+  /** {@link Lookup} {@link Shared} */
   async hosted(
     rows: readonly { table: string; lineage: string }[],
     held: readonly { table: string; lineage: string }[] = [],
@@ -200,13 +177,7 @@ export class Lineage {
     });
   }
 
-  /**
-   * {@link Shared}: the index ranges a lookup of `rows` reads, one for each run of consecutive
-   * `mints` pages `rows` and `held` reach under one prefix, from the first page a row of `rows`
-   * reaches to the last, and none for a run only `held` reaches. A page only `held` reaches within a
-   * run is read again, so ids a call found before never split a record's run, as the device's meter
-   * counts a range for each run its record's ids reach.
-   */
+  /** {@link Shared} */
   static spans(
     this: void,
     rows: readonly { table: string; lineage: string }[],
@@ -238,10 +209,6 @@ export class Lineage {
     );
   }
 
-  /**
-   * The runs of consecutive pages of `pages`, each from the first page `read` keeps to the last,
-   * and none for a run it keeps none of.
-   */
   protected static runs(
     this: void,
     pages: readonly number[],
@@ -265,7 +232,7 @@ export class Lineage {
     return runs;
   }
 
-  /** {@link Rendered}: the values `cuts` place, where a lineage id can sit; a text or presence cut places none. */
+  /** {@link Rendered} */
   static values(this: void, cuts: readonly Cut[]): unknown[] {
     return cuts.flatMap((cut) => {
       switch (cut.kind) {
@@ -282,7 +249,6 @@ export class Lineage {
     });
   }
 
-  /** The minted ids `values` hold anywhere, each with the table that minted it. */
   static minting(
     this: void,
     values: readonly unknown[],
@@ -300,10 +266,7 @@ export class Lineage {
     return rows;
   }
 
-  /**
-   * The pairs of the minted ids `values` hold anywhere, each a lineage some replay inserted
-   * ({@link NamedLaw}): the deployment's walk keeps those its field's validator types `v.id`.
-   */
+  /** {@link NamedLaw} */
   async pairs(values: readonly unknown[]): Promise<Named[]> {
     const rows = Lineage.minting(values);
     if (rows.size === 0) return [];
@@ -316,7 +279,6 @@ export class Lineage {
   }
 }
 
-/** A run of one prefix's consecutive `mints` pages a lookup reads in one index range. */
 export interface Span {
   table: string;
   prefix: string;
@@ -324,7 +286,6 @@ export interface Span {
   last: number;
 }
 
-/** A pair a feed answer or an opened snapshot names: a hosted id and its row's minted lineage. */
 export const namedValidator = () =>
   v.object({ table: v.string(), id: v.string(), lineage: v.string() });
 export type Named = Infer<ReturnType<typeof namedValidator>>;

@@ -17,7 +17,6 @@ export class Admissions {
   #capabilities: Promise<Capabilities> | undefined;
   #receipts: Receipts | undefined;
 
-  /** `held`: the admission row as the push call holds it before this component call's records. */
   constructor(
     private readonly ctx: MutationCtx,
     private readonly held: Admission | undefined,
@@ -40,18 +39,16 @@ export class Admissions {
     return this.#from;
   }
 
-  /** {@link Held}: the admission row as the last record opened leaves it. */
+  /** {@link Held} */
   get admission(): Admission {
     return this.#replicas === undefined ? (this.held ?? null) : this.#replicas.admission;
   }
 
-  /** What a field's write is checked against: the secret, read at a call's first such check. */
   capabilities(): Promise<Capabilities> {
     this.#capabilities ??= Secret.find(this.ctx.db).then((secret) => new Capabilities(secret));
     return this.#capabilities;
   }
 
-  /** The call's receipts of `writer`'s records, written at its close ({@link Receipts}). */
   receipts(writer: string): Receipts {
     this.#receipts ??= new Receipts(this.ctx.db, writer);
     return this.#receipts;

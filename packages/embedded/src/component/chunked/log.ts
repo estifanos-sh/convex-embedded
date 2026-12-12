@@ -1,14 +1,4 @@
-/**
- * The push's log of a call (build3.md §1, build5.md §3, §4.2, wfold.md 6a): one row document a
- * field its hold did not fold ({@link Hold}), insert-only, naming the wake its call scheduled,
- * and its writer's status entry while it is
- * the writer's first; the writer's forgotten markers deleted by id, each one the call's stale check
- * saw, so the transaction reads no marker range and meets no fold inserting another; and the
- * deployment's counter for the writer and the newest counter it logged written into its admission
- * row, which the push holds already; and the writer's `S` once each row applied, kept on the row,
- * which its next call's check reads in place of its rows ({@link Applied}). Nothing shared is read
- * or written.
- */
+/** {@link Hold} {@link Applied} */
 import { ConvexError, type CommitTsPlaceholder } from "convex/values";
 
 import { commitTsPlaceholder } from "../../lib/commit";
@@ -26,42 +16,29 @@ export interface Entry {
   readonly writer: string;
   readonly rows: readonly {
     readonly field: string;
-    /** The field's row's hosted id. */
     readonly rowId: string;
-    /** The field's name in its row. */
     readonly name: string;
     readonly records: ArrayBuffer;
-    /** The counter of the row's last record. */
     readonly last: number;
-    /** Its key in its transaction: the counter of the call's first record it holds plus one, beside
-     * a hosted row a record of the call logged ({@link Cursor}). */
+    /** {@link Cursor} */
     readonly seq: number;
     readonly wake?: string;
     readonly pair?: Pair;
     readonly seed?: string;
-    /** The writer's `S` once the row's records applied, which the log keeps beside it. */
     readonly kept?: Kept;
     readonly principal?: string;
   }[];
-  /** Markers whose refusals a fence made durable, all of whose counters `acked` covers (build4.md
-   * §2). */
   readonly forget: readonly Id<"chunkMarkers">[];
-  /** The deployment's counter after the call's corrections. */
   readonly deployed?: number;
-  /** The newest counter of the call's records whose rows its hold folded, which it never logs
-   * ({@link Hold}): its writer's `logged` counts them as it counts logged rows ({@link Behind}). */
+  /** {@link Hold} {@link Behind} */
   readonly held?: number;
-  /** The newest counter the writer's admission row named on the stale snapshot the call's view
-   * trusted, `null` for none, and the state's stamp there: the transaction reads both again here,
-   * and a call whose view predated its writer's last call, or a reset, rolls back whole
-   * ({@link Behind}). */
+  /** {@link Behind} */
   readonly trusted?: { readonly logged: number | null; readonly stamp: string };
 }
 
 /** {@link Hold} */
 export type Marked = Pick<Entry["rows"][number], "field" | "rowId" | "last">;
 
-/** {@link Entry} but the rows it inserts: what a call's log writes whatever its hold folds. */
 export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
 
 export class Log {
@@ -76,10 +53,7 @@ export class Log {
     return await this.insert(logging.writer, logging.rows);
   }
 
-  /** What the log writes whatever its hold folds, so the hold measures it as it writes it
-   * ({@link Hold}): the trusted view checked again, the forgotten markers
-   * and the writer's admission row, `held` the newest counter of every row the call logged or
-   * held. */
+  /** {@link Hold} */
   async mark(logging: Marks, stood = true, admitted?: Doc<"admissions">): Promise<void> {
     if (
       logging.trusted !== undefined &&
@@ -114,7 +88,6 @@ export class Log {
       await this.store.patch("admissions", admission._id, held);
   }
 
-  /** Each of `rows` inserted, one document a row, as {@link Log.document} spells it. */
   async insert(writer: string, rows: Entry["rows"]): Promise<Id<"chunkRows">[]> {
     const ids: Id<"chunkRows">[] = [];
     for (const row of rows)
@@ -124,9 +97,7 @@ export class Log {
     return ids;
   }
 
-  /** The document `row` is logged as, with its kept state where that still fits a document: a
-   * row its kept state would take past a document's bytes goes without it, and the next check
-   * then reads the writer's rows, as it does for a row logged with none. */
+  /** {@link Applied} */
   static document(
     this: void,
     writer: string,
@@ -156,8 +127,7 @@ export class Log {
       : logged;
   }
 
-  /** {@link Replay}: the bytes Convex counts {@link insert}'s write of `row` at, its id and its
-   * wake's at the longest an id spells, before the call schedules the wake it names. */
+  /** {@link Replay} */
   static bytes(
     this: void,
     writer: string,

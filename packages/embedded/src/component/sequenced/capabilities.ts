@@ -6,13 +6,12 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
 import { Stamp } from "../stamp";
 import { Secret } from "./secret";
-import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
+import type { Capability, Compared } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Refused } from "../../../../../docs/spec/sync/reset.md";
 
 export const CAPABILITY_CODES = ["capabilityMissing", "capabilityForeign"] as const;
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
 
-/** A capability refusal as its `ConvexError` carries it. */
 export type CapabilityRefusal = {
   code: "EMBEDDED_INVALID_ARGUMENT";
   refusal: CapabilityCode;
@@ -23,10 +22,9 @@ export type CapabilityRefusal = {
 export class Capabilities {
   #caps: Seal | undefined;
 
-  /** `secret` is absent until the deployment's first field mints it. */
   constructor(private readonly secret: Uint8Array | undefined) {}
 
-  /** {@link Refused}: refused unless the state is current and holds its secret. */
+  /** {@link Refused} */
   static async open(this: void, db: QueryCtx["db"]): Promise<Capabilities> {
     await new Stamp(db).ensure();
     const secret = await Secret.find(db);
@@ -53,7 +51,7 @@ export class Capabilities {
     if (cap === undefined || upTo === undefined) return "capabilityMissing";
     if (this.secret === undefined) return "capabilityForeign";
     const expected = this.cap(identity, field, upTo);
-    // Compared in constant time: how far a forged capability matches says nothing.
+    /** {@link Compared} */
     let difference = expected.length ^ cap.length;
     for (let at = 0; at < expected.length; at += 1)
       difference |= expected.charCodeAt(at) ^ cap.charCodeAt(at);

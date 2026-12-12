@@ -1,15 +1,4 @@
-/**
- * What a device and a settle read of a chunked field, each a query that writes nothing:
- *
- * - the chunk answer (build5.md §2.3, §2.4): the control's version, the row's version and digest it
- *   read, the digest of the value the field was born from, and the chunks that differ from the
- *   device's version, the first state of the row's value where the control does not render it
- *   ({@link Reseeded}), or "no control" for an unstarted field;
- * - the status of a (writer, field): its first own row by `first()` on `by_own`, so Convex records
- *   the range only to that row and a later row of the field re-runs nothing (build5.md §3, wfold.md
- *   6a): the row's first counter, and the last a narrowed fold folded of it;
- * - a writer's markers, one range by writer.
- */
+/** {@link Reseeded} {@link Slice} */
 import type { Value } from "convex/values";
 
 import type {
@@ -19,6 +8,7 @@ import type {
   Repointed,
   Reseeded,
   Unlanded,
+  Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
@@ -34,22 +24,14 @@ import { type Version, sameVersion, unseeded } from "./version";
 
 interface Named {
   readonly control: Version;
-  /**
-   * The digest of the value the field's first state was born from, by which a device whose
-   * seed was taken from another value refuses the records keyed on it ({@link Unlanded}).
-   */
+  /** {@link Unlanded} */
   readonly seed: string;
   /** {@link Rekeyed} */
   readonly seeded?: Version;
   readonly row: { readonly version?: Version; readonly digest: string };
-  /** The asking writer's index in the field's dictionary, once a fold gave it one. */
   readonly own?: number;
-  /** What each member writer the asker named answers on the chunks' own snapshot, as its
-   * status query does: its status, the push its admission is decided through and its index
-   * in the field's dictionary ({@link Indexed}). */
+  /** {@link Indexed} */
   readonly members?: readonly Member[];
-  /** The asking writer's status on the chunks' own snapshot, null where every row of its is
-   * folded into them: the device forgets a pending record by it on landing the chunks. */
   readonly status?: Status | null;
 }
 
@@ -59,18 +41,13 @@ export type Chunks =
   | (Named & {
       readonly kind: "started";
       readonly router: Uint8Array;
-      /** The root's id index or directory, beside its router. */
       readonly directory?: Uint8Array;
-      /** Each nested container's router and directory, by its address. */
       readonly nested: readonly Nested[];
-      /** Every document of its containers whose version is past the device's: chunks, index
-       * chunks and keyed chunks alike, each by its number. */
       readonly chunks: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
-      /** The re-key maps of incarnations the router no longer holds, for a device past them. */
       readonly maps: readonly Uint8Array[];
       /** {@link Reseeded} */
       readonly adopted: boolean;
-      /** The row's value a field marked raw holds, in place of its chunks ({@link Raw}). */
+      /** {@link Raw} */
       readonly raw?: Value;
     });
 
@@ -81,7 +58,6 @@ export interface Member {
   readonly index?: number;
 }
 
-/** A member the answer names: its `ready` is not the field's, so a call reads it once. */
 export interface Asked {
   readonly writer: string;
   readonly ready: number | undefined;
@@ -236,22 +212,18 @@ export class Answers {
     return row.through === undefined ? { counter } : { counter, through: row.through };
   }
 
-  /** The push through which the writer's admission is decided, none before its first. */
   async ready(writer: string): Promise<number | undefined> {
     return (await this.admitted(writer))?.ready;
   }
 
-  /** The push through which the writer's admission is decided and the least clock its next
-   * record may mint from ({@link Ahead}), none before its first. */
+  /** {@link Ahead} */
   async admitted(writer: string): Promise<{ ready: number; clock: number } | undefined> {
     const admission = await this.reads.admission(writer);
     if (admission === null || admission.readyThrough < 0) return undefined;
     return { ready: admission.readyThrough, clock: admission.clock };
   }
 
-  /** The writer's admission as its markers read answers it: the push through which it is decided
-   * and the least clock its next record may mint from ({@link Ahead}), none before its first, and
-   * whether the deployment sealed it, admitting nothing more of it ({@link Sealed}). */
+  /** {@link Ahead} {@link Sealed} */
   async standing(writer: string): Promise<{ ready?: number; clock?: number; sealed?: true }> {
     const admission = await this.reads.admission(writer);
     if (admission === null) return {};
@@ -263,12 +235,11 @@ export class Answers {
     };
   }
 
-  /** {@link Sealed}: whether the deployment sealed the writer. */
+  /** {@link Sealed} */
   async sealed(writer: string): Promise<boolean> {
     return (await this.reads.admission(writer))?.sealed === true;
   }
 
-  /** The index the field's dictionary gives the writer, none before its first fold there. */
   async index(field: string, writer: string): Promise<number | undefined> {
     return (await this.reads.name(field, writer))?.index;
   }

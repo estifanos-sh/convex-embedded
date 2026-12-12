@@ -1,13 +1,4 @@
-/**
- * A record's ops by the container each lands in ({@link Composed}):
- *
- * ```text
- * addressed = uv(n) (uv(keys) str(key)* lp(row))*
- * ```
- *
- * `row` is a chunk row (`sequence/chunk/op.ts`, Row), its container's address beside it, the root
- * (`[]`) first, its record's writer's places spelled under the writer's tie, which no byte spells.
- */
+/** {@link Composed} */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
@@ -16,7 +7,6 @@ import type { Tie } from "../../sequence/chunk/tie";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 export class Addressed {
-  /** `edits` as their writer of tie `own` spells them. */
   static encode(this: void, edits: readonly Edited[], own: Tie): Uint8Array {
     const out = new Bytes();
     Addressed.#write(out, edits, own);

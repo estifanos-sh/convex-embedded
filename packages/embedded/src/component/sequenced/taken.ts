@@ -1,12 +1,7 @@
 import { hostedError } from "../../lib/error";
 import type { Resend } from "../../../../../docs/spec/mutations/admission.yaml";
 
-/**
- * {@link Resend}: the hosted id each of a record's device inserts took, by its ordinal, as one
- * string joined by `,`, an insert the run made no row for empty: its device names each insert's
- * table, so a receipt keeps a record's inserts in the bytes of their ids and in no array Convex
- * bounds. A hosted id holds no `,`.
- */
+/** {@link Resend} */
 export class Taken {
   static encode(this: void, inserts: readonly { ordinal: number; id: string }[]): string {
     const ids: string[] = [];
@@ -19,7 +14,6 @@ export class Taken {
     return ids.join(",");
   }
 
-  /** Each insert's id by its ordinal, `null` where the run made it no row. */
   static decode(this: void, text: string): (string | null)[] {
     return text.length === 0 ? [] : text.split(",").map((id) => (id === "" ? null : id));
   }

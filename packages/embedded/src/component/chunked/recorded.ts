@@ -1,12 +1,9 @@
-/**
- * {@link Reads} that keeps every document it read, and every read no document it kept answers,
- * which the check query answers as its `Snap`.
- */
+/** {@link Behind} */
 import type { Doc, Id } from "../server";
 import { type Held, type Snap, asked } from "./snapshot";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
-import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
 
 const empty = (): Held => ({
   heads: [],
@@ -19,13 +16,11 @@ const empty = (): Held => ({
   counters: [],
 });
 
-/** {@link Reads} that keeps what it read. */
 export class Recorded implements Reads {
   readonly held: Held = empty();
   readonly #kept = new Set<string>();
-  /** Each read no document it kept answers by its key alone: one that found none, and each range. */
   readonly #asked = new Set<string>();
-  /** Whether the check took its writer's kept state in place of its rows ({@link Applied}). */
+  /** {@link Applied} */
   kept = false;
 
   constructor(private readonly reads: Reads) {}
@@ -51,13 +46,11 @@ export class Recorded implements Reads {
     return doc;
   }
 
-  /** A read answering at most one document by its key: the document kept, or the read when none. */
   #one<T extends { _id: string }>(into: T[], doc: T | null, key: string): T | null {
     if (doc === null) this.#asked.add(key);
     return this.#keep(into, doc);
   }
 
-  /** A read answering a range or the first of one: the read, and what it answered. */
   #range<T extends { _id: string }>(into: T[], docs: readonly (T | null)[], key: string): void {
     this.#asked.add(key);
     for (const doc of docs) this.#keep(into, doc);

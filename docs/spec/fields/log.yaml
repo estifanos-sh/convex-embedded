@@ -2636,3 +2636,22 @@ Follow:
     (fields/merge.yaml, Holds; `follow_row`; sync/driver.yaml, Follow). The follow is asked only
     for rows a held query returned (fields/disclosure.yaml, Capability).
   from: [fields/merge.Holds, fields/merge.Floor, sync/driver.Follow, principles.OnePath]
+
+Identified:
+  rule: >-
+    A writer's dictionary index a check read is handed to the fold with the control version it was
+    read beside, and the fold takes it unread only while the control stands at that version
+    (Hold). A version names its dictionary only where a fold issued it: the first version
+    (counter 0, an empty nonce) is where every control a fold starts idle stands again after a
+    collection, so it identifies no dictionary and an index read beside it is read again.
+  from: [Hold, principles.Deterministic]
+
+Passed:
+  rule: >-
+    A hosted run schedules one wake for each table it logged hosted rows into, whatever the
+    number of its rows or fields. The wake lists the table's fields that hold an unfolded hosted
+    row on a stale snapshot, one `first()` of the `by_hosted` index a field by skip scan, so it
+    reads a document a field and never the rows of one, and it wakes the folds of at most the
+    transaction line's fields a job (runtime/limits/transactions.yaml, Line), then itself for the
+    rest.
+  from: [Hosted, runtime/limits/transactions.Line, principles.Cost]

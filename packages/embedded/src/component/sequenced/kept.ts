@@ -1,10 +1,9 @@
 import { lis } from "../../sequence/diff";
 import type { Spliced } from "../../../../../docs/spec/fields/log.yaml";
 
-/** {@link Spliced}: the items a cut keeps, as their indices before and after, in order. */
+/** {@link Spliced} */
 export class Kept {
   readonly pairs: [number, number][] = [];
-  /** The keys read, diagonals advanced and items compared, with the anchors' search at its most. */
   work = 0;
 
   constructor(
@@ -30,7 +29,6 @@ export class Kept {
     this.#gap(i0, a.length, j0, b.length);
   }
 
-  /** Each key's index where it occurs once, in order of first occurrence, and -1 where it repeats. */
   #sole(keys: readonly string[]): Map<string, number> {
     const sole = new Map<string, number>();
     keys.forEach((key, at) => sole.set(key, sole.has(key) ? -1 : at));
@@ -84,7 +82,6 @@ export class Kept {
     for (let rest = Math.min(n, m) - shared; rest > 0; rest -= 1) keep(x1 - rest, y1 - rest);
   }
 
-  /** The script's length and its middle snake, from `(x, y)` to `(u, v)` within the window. */
   #middle(
     xs: readonly number[],
     x0: number,

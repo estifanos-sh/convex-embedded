@@ -1,12 +1,4 @@
-/**
- * A push's check of its records on a field (build2.md §2, build5.md §2.5, §4.2, §4.3; wmint2.md
- * C10, C11): `S` is the stale head opened on the row's value ({@link Reseeded}), the writer's own
- * unfolded rows and the call's earlier records. The handler runs at `render(S + edit)` in the
- * application; a record whose write is `render(S + ops)` is applied as authored, and any other is
- * replaced: logged as its ops and then a correction minted under `Author { writer: pusher, minter:
- * Deployment }` at the admission row's counter, at kept anchors. The deployment never takes a base
- * from the device (wbase.md §1): `S` is its own.
- */
+/** {@link Reseeded} */
 import type { Value } from "convex/values";
 
 import { type Edited, Fold } from "../../sequence/chunk/fold";
@@ -34,36 +26,27 @@ import type {
   Rekeyed,
   Reseeded,
   Unlanded,
+  Identified,
 } from "../../../../../docs/spec/fields/log.yaml";
 
-/** How a record of the call stands after its check. */
 export type Verdict =
   | { readonly kind: "applied"; readonly logged: Logged }
   | { readonly kind: "replaced"; readonly logged: Logged }
   | { readonly kind: "refused"; readonly code: string };
 
-/** The field's `S` on the push's side, from the check's documents, which each record of the call
- * moves on. */
 export class Head {
   #counter: number;
-  /** The pusher's tie, derived from its writer: a row spells none for its own places. */
   readonly tie: Tie;
 
   private constructor(
     readonly field: Field,
-    /** Whether a fold started the field: an unstarted one stands at its first state. */
     readonly started: boolean,
     readonly own: number,
     readonly writer: string,
-    /** The deployment's counter for this writer, from its admission row (build5.md §4.2). */
     counter: number,
     private readonly snap: Snapshot,
-    /** The row's value, which the chunks render as the control stands once adopted. */
     private readonly value: Value,
-    /** The writer's dictionary index and the version of the control it was read beside, where
-     * the dictionary indexes the writer, which a hold takes unread at that version: never
-     * {@link FIRST}, which every control a fold starts idle stands at again after a collection, so
-     * only a version a fold issued identifies the dictionary it was read in. */
+    /** {@link Identified} */
     readonly indexed?: { readonly index: number; readonly version: Version },
   ) {
     this.#counter = counter;
@@ -74,22 +57,11 @@ export class Head {
     return this.#counter;
   }
 
-  /** A head opened again in one call mints past the keys the call's earlier heads minted, which
-   * its admission row does not hold until the call ends. */
   carry(counter: number): void {
     this.#counter = Math.max(this.#counter, counter);
   }
 
-  /** `S` before the call's first record: adopted, then the writer's own unfolded rows; or, given
-   * `kept`, a state the call kept of it ({@link Applied}), standing as that left it. Every read
-   * past the check's reads `further`'s documents at `S`'s control version, or rolls the call back
-   * whole ({@link Snapshot}). An
-   * unstarted field stands at its first state, its adoption finished under the bound as the fold
-   * that starts it finishes it, the state a device seeding it keys against ({@link Born}). A
-   * writer the field's dictionary does not index is judged at `PENDING`; on a field born in the
-   * call ({@link Asked.born}), which no dictionary will hold, at one past the index its first
-   * state adopts the row's value under, so the bare row's `_id`s name an index its start reserves
-   * and every writer after it passes ({@link Born}). */
+  /** {@link Applied} {@link Born} */
   static async open(
     this: void,
     snap: Snap,
@@ -142,9 +114,7 @@ export class Head {
     );
   }
 
-  /** The restored pair (build5.md §2.5): a call keyed against a row version other than the one
-   * the control last wrote into the row, by a device whose control version is not the control's
-   * either ({@link Versioned}). */
+  /** {@link Versioned} */
   restored(pair: Pair | undefined, entry: Version | undefined): boolean {
     const { version, row } = this.field.control;
     if (pair === undefined || !this.started) return false;
@@ -155,8 +125,7 @@ export class Head {
     );
   }
 
-  /** A call keyed against its seed of a value the field's first state is not the seed of, a plain
-   * write having replaced it before the field started ({@link Unlanded}). */
+  /** {@link Unlanded} */
   moved(pair: Pair | undefined): boolean {
     return (
       pair?.control === undefined &&
@@ -175,18 +144,11 @@ export class Head {
     return pair?.control !== undefined && pair.control.counter > this.field.control.version.counter;
   }
 
-  /** `render(S)`: the value with the chunks `S` moved rendered again, the rest as the row holds
-   * it, so a check renders no chunk it did not read (T1). */
   async render(): Promise<Value> {
     return await this.field.spliced(this.value);
   }
 
-  /** A record's ops checked and applied to `S`, as the {@link Check} that decides it: a char,
-   * item or node any author but the pusher's device minted (C11), a place under a writer's index
-   * whose tie is not that writer's or whose index the dictionary does not give, a tie another
-   * writer's holds ({@link Field.tied}), or at a key `S` holds (build5.md §4.3), each an invariant;
-   * one its fold refuses (a tree past its depth), with that refusal's code; and every record on a
-   * field whose row holds a value its kind does not take, `raw` ({@link Raw}). */
+  /** {@link Raw} */
   async admit(edits: readonly Edited[]): Promise<Check> {
     if (this.field.raw) return { kind: "raw" };
     const own = Author.device(this.own);
@@ -226,8 +188,6 @@ export class Head {
     return refused === undefined ? { kind: "taken" } : { kind: "fold", code: Head.#code(refused) };
   }
 
-  /** Which of {@link admit}'s cases refused: an invariant's names it, on which kind of field, for
-   * which pusher's index. */
   reason(check: Check): string {
     switch (check.kind) {
       case "raw":
@@ -270,8 +230,6 @@ export class Head {
       : "EMBEDDED_INVARIANT";
   }
 
-  /** The correction that takes `S + ops` to what the handler wrote, minted under the pusher's
-   * deployment author from its counter, applied to `S` and spelled as the row logs it. */
   async correct(written: Value): Promise<Edited[]> {
     const field = this.field;
     const counter = { next: this.#counter };
@@ -283,10 +241,7 @@ export class Head {
     return Field.spell(edits, this.own);
   }
 
-  /** {@link Respelled}: the correction that takes `S + ops` to `written`, the same value naming
-   * rows by their hosted ids, through `beside`, where each list item it respells stands just
-   * before the one it replaces: so the item it puts keys before that one's key, and what a later
-   * record places after the minted item stays after it. */
+  /** {@link Respelled} */
   async respell(beside: Value, written: Value): Promise<Edited[]> {
     const put = await this.correct(beside);
     const dropped = await this.correct(written);
@@ -299,7 +254,6 @@ export class Head {
     return [...out.values()];
   }
 
-  /** A record judged: refused, applied, or replaced by its correction. */
   async verdict(
     counter: number,
     ops: readonly Edited[],
@@ -318,9 +272,7 @@ export class Head {
     return this.snap;
   }
 
-  /** What the call's log keeps of the writer's `S` once its records applied ({@link Applied}):
-   * none once an outside write's adoption moved it or left its row's value raw ({@link Raw}), or
-   * when its documents pass half a document. */
+  /** {@link Applied} {@link Raw} */
   get kept(): Kept | undefined {
     const field = this.field;
     if (field.adopting || field.raw) return undefined;

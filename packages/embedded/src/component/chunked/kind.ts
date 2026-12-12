@@ -1,7 +1,3 @@
-/**
- * A field's declared kind as an application's call carries it: plain JSON, decoded once at the
- * component's boundary.
- */
 import { v } from "convex/values";
 
 import { EmbeddedInvalidArgumentError } from "../../lib/error";
@@ -42,7 +38,6 @@ export function decodeKind(input: unknown): Kind | undefined {
   }
 }
 
-/** {@link decodeKind}, a call's kind it cannot read refused. */
 export function ensureKind(input: unknown): Kind {
   const kind = decodeKind(input);
   if (kind === undefined) throw new EmbeddedInvalidArgumentError("chunked: an undeclared kind");

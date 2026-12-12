@@ -224,7 +224,7 @@ export class Ranks {
     }
   }
 
-  /** {@link Dead}: the first item past `left`, with the buried pages before it read. */
+  /** {@link Dead} */
   async #uncover(span: Span, left: Id | undefined): Promise<Id | undefined> {
     const { fragment, leaves } = span;
     for (;;) {

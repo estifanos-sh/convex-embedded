@@ -191,7 +191,7 @@ export class Tail {
     };
   }
 
-  /** {@link Delta}: what this call added to the tail it was handed. */
+  /** {@link Delta} */
   get delta(): Tailed {
     return this.#since(this.#added.values());
   }
@@ -260,8 +260,7 @@ export class Tail {
     this.#absorbs.add(absorbed.slot);
   }
 
-  /** {@link AbsorbedLaw}: drops each row whose every op's slot holds it in its runs, as a tail
-   * handed on does, so a view routes only the rows past them. */
+  /** {@link AbsorbedLaw} */
   shed(): void {
     if (this.absorbed.size === 0) return;
     for (const [writer, held] of this.#rows)
@@ -285,7 +284,7 @@ export class Tail {
     return at(held);
   }
 
-  /** {@link Delta}: the bounds, digest and `writer`'s last row a write that does not compile reads. */
+  /** {@link Delta} */
   static slim(this: void, held: Tailed, writer: string): Tailed {
     const { covered, fixed, shown, digest, opened, rows } = held;
     const mine = Hex.decode(writer);

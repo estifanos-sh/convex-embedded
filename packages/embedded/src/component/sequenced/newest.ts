@@ -2,8 +2,7 @@ import type { Known } from "./fragment";
 import { Registers, type Write } from "./keyed";
 import type { Keyed } from "../../../../../docs/spec/fields/log.yaml";
 
-/** {@link Keyed}: the newest of `writes` that `known` answers, for each register, indexed once a
- * view so a register's lookup costs nothing in the writes the view holds. */
+/** {@link Keyed} */
 export class Newest {
   readonly #held = new Map<string, Write>();
 

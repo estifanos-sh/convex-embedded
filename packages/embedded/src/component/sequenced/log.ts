@@ -18,6 +18,7 @@ import type {
   Spelled,
   Stated,
   Unshown,
+  Exit,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Frontier } from "../../../../../docs/spec/fields/merge.yaml";
@@ -27,7 +28,7 @@ import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 const SLICE_BYTES = 2_097_152;
 const SLICE_OPS = 2048;
 
-/** {@link Feed}, {@link Tail}: what one call's feed reads may still spend, every field's together. */
+/** {@link Feed} {@link Tail} */
 export interface Allowance {
   readonly bytes: number;
   readonly documents: number;
@@ -44,7 +45,7 @@ export interface Logged {
   readonly rendered?: boolean | undefined;
 }
 
-/** Whether a field shows a logged row ({@link Shown}). */
+/** {@link Shown} */
 export type Knows = (logged: Logged) => boolean | Promise<boolean>;
 
 export interface Mark {
@@ -64,22 +65,20 @@ export interface Past {
 
 const OWN = 9_223_372_036_854_775_807n;
 
-/** The cursor of a field no fold has passed a row of. */
 export const ORIGIN: Past = { ts: 0n, seq: 0 };
 
 /** {@link Cursor} */
 export class Log {
   static readonly OWN = OWN;
-  /** {@link Cursor}: the place of a row's cursor past every line of its transaction, which a walk
-   * past it reads from the next transaction on, one index range. */
+  /** {@link Cursor} */
   static readonly CLOSED = Number.MAX_SAFE_INTEGER;
-  /** What one page of a field's log reads at most, so the tails a walk reads (`server/budget.ts`, `TAILS`) leave its page room. */
+  /** {@link Tail} */
   static readonly PAGE: Allowance = {
     bytes: SLICE_BYTES,
     documents: 2048,
     ranges: 512,
   };
-  /** {@link Tail}: a field's reads past its rows: `moved`, `fieldLive`, `fieldRendered`, two log ranges, `Showing.get`. */
+  /** {@link Tail} */
   static readonly FIELD = { documents: 5, ranges: 7 } as const;
 
   static decode(this: void, doc: Doc<"fieldLog">): Logged {
@@ -123,8 +122,7 @@ export class Log {
     });
   }
 
-  /** {@link Spelled}: `row` closed over its base and whole, and its named spelling's lead over it,
-   * which {@link Log.spelling} ends with the whole row's ops. */
+  /** {@link Spelled} */
   static async spelled(
     this: void,
     db: QueryCtx["db"],
@@ -143,7 +141,7 @@ export class Log {
     return { row: Bytes.buffer(closed.encode()), lead: Bytes.buffer(closed.lead(base)) };
   }
 
-  /** {@link Spelled}: a log document's named spelling, as a feed sends it. */
+  /** {@link Spelled} */
   static spelling(this: void, doc: Doc<"fieldLog">): ArrayBuffer {
     return Bytes.buffer(Row.spelled(Bytes.of(doc.lead), Bytes.of(doc.row)));
   }
@@ -185,8 +183,7 @@ export class Log {
     return at === undefined || ts > at ? digest : undefined;
   }
 
-  /** {@link Shown}: the digest the last row flagged rendered past `past` names, of those the
-   * root's `at` does not stand over. */
+  /** {@link Shown} */
   static async digested(
     this: void,
     db: QueryCtx["db"],
@@ -220,7 +217,7 @@ export class Log {
     return undefined;
   }
 
-  /** {@link Shown}: the counter of `writer`'s last row flagged rendered, by `by_flagged`. */
+  /** {@link Shown} */
   static async flagged(
     this: void,
     db: QueryCtx["db"],
@@ -307,7 +304,7 @@ export class Log {
     return out;
   }
 
-  /** {@link Born}: every row of a field its transaction started, which no bound at a snapshot reads. */
+  /** {@link Born} */
   static async born(
     this: void,
     db: QueryCtx["db"],
@@ -327,7 +324,7 @@ export class Log {
     };
   }
 
-  /** {@link Born}: a row its own transaction logged stands at that transaction's commit. */
+  /** {@link Born} */
   static stamped(this: void, db: MutationCtx["db"], ts: bigint): Doc<"fieldLog">["ts"] {
     return ts === OWN ? db.vars.commitTs : ts;
   }
@@ -351,8 +348,7 @@ export class Log {
     );
   }
 
-  /** {@link Exit}: an application row's oldest log row past `past` over every field, by key, one
-   * range past a closed cursor ({@link Cursor}). */
+  /** {@link Exit} */
   static async after(
     this: void,
     db: QueryCtx["db"],
@@ -376,8 +372,7 @@ export class Log {
     );
   }
 
-  /** {@link Slice}: an application row's log rows past `past` at or below `snapshot`, every field's
-   * in one order by key, one range past a closed cursor ({@link Cursor}). */
+  /** {@link Slice} */
   static async *row(
     this: void,
     db: QueryCtx["db"],
@@ -399,8 +394,7 @@ export class Log {
       );
   }
 
-  /** {@link Slice}: whether a slice that took `taken` rows of `bytes` and `ops` stops before the
-   * next. */
+  /** {@link Slice} */
   static full(this: void, taken: number, bytes: number, ops: number, limit: number): boolean {
     return taken > 0 && (bytes > SLICE_BYTES || ops > SLICE_OPS || taken >= limit);
   }
@@ -490,7 +484,7 @@ export class Log {
     return fed(false);
   }
 
-  /** {@link Tail}: a feed page's allowance within `room`, its first row exempt only where `room` holds a whole page. */
+  /** {@link Tail} */
   static within(
     this: void,
     room: { readonly bytes: number; readonly documents: number; readonly ranges: number },
@@ -507,7 +501,7 @@ export class Log {
     };
   }
 
-  /** {@link Tail}: whether `left` holds another field's read. */
+  /** {@link Tail} */
   static affords(this: void, left: Allowance): boolean {
     return (
       left.documents > Log.FIELD.documents &&
@@ -530,8 +524,7 @@ export class Log {
     return rendered !== null;
   }
 
-  /** {@link Seeded}: the digest of the value the deployment's first row took the empty value to,
-   * none where the field's log holds no deployment row at counter 1. */
+  /** {@link Seeded} */
   static async first(this: void, db: QueryCtx["db"], field: string): Promise<string | undefined> {
     const first = await db
       .query("fieldLog")

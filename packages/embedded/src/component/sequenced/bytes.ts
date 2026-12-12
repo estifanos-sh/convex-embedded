@@ -1,4 +1,3 @@
-/** Convex hands bytes as an `ArrayBuffer`; the engine reads and writes `Uint8Array`. */
 export class Bytes {
   static buffer(this: void, bytes: Uint8Array): ArrayBuffer {
     return bytes.slice().buffer;
@@ -16,7 +15,6 @@ export class Bytes {
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  /** `u64be(value)`, as the protocol's grammars frame a seq or a counter. */
   static u64(this: void, value: number | bigint): Uint8Array {
     const out = new Uint8Array(8);
     new DataView(out.buffer).setBigUint64(0, BigInt(value));

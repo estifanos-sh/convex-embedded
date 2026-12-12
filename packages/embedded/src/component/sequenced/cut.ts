@@ -80,7 +80,7 @@ const own = (item: Value | undefined): string => {
 
 /** {@link Rendered} */
 export class Cuts {
-  /** {@link Spliced}: each splice, last first. */
+  /** {@link Spliced} */
   static spliced(
     this: void,
     path: readonly (string | number)[],

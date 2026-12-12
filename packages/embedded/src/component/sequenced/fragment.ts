@@ -224,12 +224,10 @@ export class Fragment {
     }
   }
 
-  /** `next`'s runs, the pages after this fragment's last, appended to it as pages from `page` on. */
   join(next: Fragment, page: number): void {
     this.#graft(this.runs.length, next, page);
   }
 
-  /** `page`'s runs, a page read after its neighbours, set in straight after `after` as page `at`. */
   splice(after: Id | undefined, page: Fragment, at: number): void {
     const place =
       after === undefined ? 0 : this.#after(after, "a page's neighbour its fragment lacks");
@@ -257,7 +255,6 @@ export class Fragment {
     }
   }
 
-  /** The page of the run holding `id`, a run placed since reading as the page before it. */
   page(id: Id): number {
     const found = this.#find(id);
     if (found === undefined) throw broken("an id its fragment does not hold");
@@ -269,7 +266,6 @@ export class Fragment {
     return 0;
   }
 
-  /** The scalars `knows` shows from `first` through `last`. */
   shown(first: Id, last: Id, knows: Known): number {
     let scalars = 0;
     for (const run of this.#within(first, last)) {
@@ -338,7 +334,7 @@ export class Fragment {
       : Fragment.#slice(run, from, to);
   }
 
-  /** {@link Runs}: the part of `run` whose inserting dots `knows` lacks. */
+  /** {@link Runs} */
   static past(this: void, run: Run, knows: Known): Run | undefined {
     const [lo, hi] = known(run.writer, run.counter, run.rise, run.len, knows);
     const [from, to] = run.rise >= 0 ? [hi, run.len] : [0, lo];
@@ -427,7 +423,7 @@ export class Fragment {
     return { ...low, len: low.len + high.len, text: a.text + b.text, down: !up, rise, deleters };
   }
 
-  /** {@link Runs}: `a` and `b`, the run after it in the text, as one run. */
+  /** {@link Runs} */
   static joined(this: void, a: Run, b: Run): Run | undefined {
     return Fragment.#joined(a, b, false);
   }
@@ -589,7 +585,7 @@ export class Fragment {
     return hi - lo;
   }
 
-  /** {@link Edges}: the UTF-16 units of what {@link width} counts. */
+  /** {@link Edges} */
   static units(this: void, run: Run, knows: Known): number {
     const [lo, hi] = Fragment.#shown(run, knows);
     if (hi - lo === run.len) return run.text.length;

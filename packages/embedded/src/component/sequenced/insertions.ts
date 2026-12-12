@@ -3,9 +3,8 @@ import { LIMITS } from "../../lib/limits";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Lineage } from "./lineage";
 import { Taken } from "./taken";
-import type { Filed } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Filed, Lookup } from "../../../../../docs/spec/fields/lineage.yaml";
 
-/** The rows a record files in one `mints` page. */
 interface Page {
   table: string;
   prefix: string;
@@ -15,17 +14,12 @@ interface Page {
 
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
-/** A `mints` page as a settle holds it: its row, `null` while none is filed. */
 interface Held {
   id: Id<"mints"> | null;
   rows: Doc<"mints">["rows"];
 }
 
-/**
- * Row lineage as a replay's inserts write it, one a settle: each prefix's minter and each `mints`
- * page is read once a settle, however many of its records insert under it, and a record's pages
- * of one prefix in one index range for each run of consecutive pages.
- */
+/** {@link Filed} */
 export class Insertions extends Lineage {
   readonly #minters = new Map<string, Promise<string | null>>();
   readonly #pages = new Map<string, Held>();
@@ -34,17 +28,6 @@ export class Insertions extends Lineage {
     super(db);
   }
 
-  /**
-   * File the rows a record's replay inserted, each under the id its replica minted: `minted`, the
-   * record's inserts as its envelope joins them, and `taken`, the hosted id each took by its place
-   * (`Taken`), an insert the run made no row for empty. Each id must be one minted for a table
-   * and name no other row. Each `(table, prefix, counter)` names one row, and each prefix belongs
-   * to `owner`, the root of the replica that first inserted under it. A lineage id is its table,
-   * prefix and counter, so the `mints` page of its counter alone says whether a row holds it; a
-   * row the replay inserted is new to this transaction, so no filing names it yet. Each page and
-   * prefix the rows share is read and written once. Only a row of `filed`, a table a
-   * collaborative value may name, files its `insertions` row ({@link Filed}).
-   */
   async insert(
     minted: string,
     taken: string,
@@ -56,7 +39,7 @@ export class Insertions extends Lineage {
     const randoms = new Set<string>();
     const ids = Taken.decode(taken);
     const rows: { table: string; id: string; ordinal: number; lineage: string }[] = [];
-    // A record's ids run on under one prefix, page after page: each is keyed once, not once an id.
+    /** {@link Filed} */
     let random: string | undefined;
     let last: Page | undefined;
     for (const [ordinal, lineage] of (minted.length === 0 ? [] : minted.split(",")).entries()) {
@@ -121,14 +104,7 @@ export class Insertions extends Lineage {
       throw claimRefused(`A replay claims an id under ${random}, minted by another replica.`);
   }
 
-  /**
-   * Reads the `mints` pages of `pages` this settle holds none of: each run of consecutive pages of
-   * one prefix in one index range, from its first page unheld to its last, so a record's thousand
-   * ids under one prefix read their pages in one range, not one a page. A range read counts each
-   * page it returns (convex `crates/database/src/query/index_range.rs` 35d5052382, `start_next`),
-   * so a held page within a run is read again, as the device's meter counts every page a record
-   * reaches.
-   */
+  /** {@link Lookup} */
   async #read(pages: Iterable<Page>): Promise<void> {
     const prefixes = new Map<string, { table: string; prefix: string; pages: number[] }>();
     for (const { table, prefix, page } of pages) {

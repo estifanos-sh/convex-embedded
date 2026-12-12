@@ -39,7 +39,6 @@ interface Visit {
   readonly pages: Map<number, Hit>;
 }
 
-/** The node and page documents a field's trees have read; neither is ever patched. */
 export interface Read {
   readonly nodes: Map<string, Promise<Doc<"fieldNodes">>>;
   readonly bodies: Map<string, Promise<string>>;
@@ -294,7 +293,6 @@ export class Tree {
     }
   }
 
-  /** The page holding `key`, or with `before` the page whose keys end at it. */
   async page(key: string, before: boolean): Promise<Hit | undefined> {
     let entries: readonly Entry[] = this.#top.entries;
     let lo = Keys.MIN;

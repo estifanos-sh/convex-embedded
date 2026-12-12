@@ -3,8 +3,7 @@ import { Records } from "../chunked/records";
 import { Log, type Past } from "./log";
 import type { Cursor, Slice, Unmoved } from "../../../../../docs/spec/fields/log.yaml";
 
-/** A line of an application row's log: a field-log row, or one record of a held field's chunk
- * row, each at its key in the row's one order ({@link Cursor}). */
+/** {@link Cursor} */
 export type Line =
   | { readonly kind: "log"; readonly key: Past; readonly doc: Doc<"fieldLog"> }
   | {
@@ -16,26 +15,20 @@ export type Line =
       readonly row: Doc<"chunkRows">;
     };
 
-/** {@link Slice}: the logs a row's table declares a field of, the only ones its walk reads. */
+/** {@link Slice} */
 export interface Logs {
   readonly logged: boolean;
   readonly held: boolean;
 }
 
-/** {@link Slice}: an application row's log over its field-log fields and its held fields alike, by
- * key: a record of a device's chunk row at its counter plus one, as its field-log rows key, and a
- * hosted chunk row at its own key, so a cut through one key holds a record in every field it wrote
- * or in none. A chunk row a narrowed fold folded part of stands at its first record's key, below
- * the cut it is read past, so its records are read from the cut's transaction on and each past the
- * cut taken. */
+/** {@link Slice} */
 export class Lines {
   constructor(
     private readonly db: QueryCtx["db"],
     private readonly logs: Logs = { logged: true, held: true },
   ) {}
 
-  /** {@link Cursor}: the keys of `row`'s records past `through`, the counter its last fold
-   * folded. */
+  /** {@link Cursor} */
   static keys(this: void, row: Doc<"chunkRows">): Past[] {
     const through = row.through ?? Number.NEGATIVE_INFINITY;
     return Records.decode(row.records, row.writer).records.flatMap(({ counter }) =>
@@ -43,7 +36,7 @@ export class Lines {
     );
   }
 
-  /** {@link Cursor}: the key of `row`'s record `counter`. */
+  /** {@link Cursor} */
   static key(
     this: void,
     row: Pick<Doc<"chunkRows">, "ts" | "seq" | "hosted">,
@@ -53,7 +46,6 @@ export class Lines {
     return row.hosted === undefined ? { ts, seq: counter + 1 } : { ts, seq: row.seq };
   }
 
-  /** Every line of the row past `past` at or below `snapshot`, in key order. */
   async *walk(table: string, rowId: string, past: Past, snapshot: bigint): AsyncGenerator<Line> {
     const logs = (
       this.logs.logged
@@ -79,8 +71,7 @@ export class Lines {
     }
   }
 
-  /** {@link Slice}: the row's oldest line past `past`, its key and the wake it names, and `held`
-   * where a held field's chunk row holds a line past it ({@link Unmoved}). */
+  /** {@link Slice} {@link Unmoved} */
   async first(
     table: string,
     rowId: string,
@@ -105,8 +96,7 @@ export class Lines {
     return first === null || !held ? first : { ...first, held: true };
   }
 
-  /** {@link Cursor}: the row's chunk rows from `past`'s transaction on, or past it where `past` is
-   * closed. */
+  /** {@link Cursor} */
   #rows(rowId: string, past: Past, snapshot?: bigint): AsyncIterable<Doc<"chunkRows">> {
     return this.db.query("chunkRows").withIndex("by_row", (q) => {
       const from =
@@ -117,8 +107,7 @@ export class Lines {
     });
   }
 
-  /** The row's chunk lines past `past`, a transaction's records sorted by key before any is
-   * yielded, for one call's rows of two fields interleave. */
+  /** {@link Cursor} */
   async *#chunks(rowId: string, past: Past, snapshot: bigint): AsyncGenerator<Line> {
     let held: Line[] = [];
     let ts: bigint | undefined;

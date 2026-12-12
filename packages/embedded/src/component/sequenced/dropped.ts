@@ -1,11 +1,8 @@
 import { record as recordOf } from "../../lib/record";
 import type { Dropped } from "./collect";
+import type { Collected } from "../../../../../docs/spec/fields/log.yaml";
 
-/**
- * The rows a run dropped as the bytes the component's `collect` takes: one value however many
- * rows, for Convex bounds an array at `arrayItems` elements and a run may drop as many rows as it
- * may write.
- */
+/** {@link Collected} */
 export class Rows {
   static encode(this: void, rows: readonly Dropped[]): ArrayBuffer {
     return new TextEncoder().encode(JSON.stringify(rows)).buffer;

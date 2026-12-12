@@ -1,10 +1,6 @@
-/**
- * The hosted table pass (build5.md §8): a hosted run schedules one wake a table it logged hosted
- * rows into; that job reads the table's fields with unfolded hosted rows, stale, one `first()` a
- * field by the skip scan of `by_hosted`, and wakes at most the Line's fields a job, then itself
- * for the rest.
- */
+/** {@link Passed} */
 import type { Reads } from "./store";
+import type { Passed } from "../../../../../docs/spec/fields/log.yaml";
 
 export class Tabled {
   constructor(private readonly reads: Reads) {}

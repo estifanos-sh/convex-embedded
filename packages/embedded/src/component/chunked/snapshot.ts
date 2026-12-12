@@ -1,18 +1,10 @@
-/**
- * A reader's documents carried across the component boundary: the check query reads a field on
- * its stale snapshot through `Recorded`, which keeps every document it read and every read no kept
- * document answers, and the push reads the same documents again through {@link Snapshot}, so the
- * field's state the handler runs at is built by one implementation (`field.ts`) on both sides, and
- * no document crosses twice. A read the recording never made is never answered as absent: past it,
- * the push reads its chunks at `S`'s control version, or reads `S` again whole.
- */
+/** {@link Behind} */
 import { ConvexError, type Infer, v } from "convex/values";
 
 import type { Applied, Behind, Born } from "../../../../../docs/spec/fields/log.yaml";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, Id } from "../server";
-import type { Check } from "./check";
 import type { Further } from "./further";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
@@ -28,11 +20,8 @@ export const snapValidator = () =>
     markers: v.array(v.any()),
     admissions: v.array(v.any()),
     counters: v.optional(v.array(v.any())),
-    /** Each read no kept document answers by its key alone ({@link asked}). */
     asked: v.array(v.string()),
-    /** The check took its writer's kept state in place of its rows. */
     kept: v.optional(v.literal(true)),
-    /** The call's ops name a state past this snapshot's, so the push reads `S` in its transaction. */
     behind: v.optional(v.literal(true)),
   });
 export type Snap = Infer<ReturnType<typeof snapValidator>>;
@@ -48,10 +37,6 @@ export interface Held {
   counters: Doc<"chunkHosted">[];
 }
 
-/** A read's key: its name and arguments. A read whose answer is one document by that key (a
- * control, a document's parts, a map, a dictionary entry, a kept state, a counter, an admission, a
- * document by id) is implied by the document; one that found none, and every range or first of
- * one, is kept by its key. */
 export const asked = (read: string, ...args: readonly (string | number | bigint | Cursor)[]) =>
   [
     read,
@@ -60,19 +45,15 @@ export const asked = (read: string, ...args: readonly (string | number | bigint 
     ),
   ].join("\u0000");
 
-/** {@link Reads} over a `Recorded` reader's documents: a read the recording did not make reads,
- * given `further`, a field's documents at its control's version, and otherwise refuses: an
- * invariant with no `further`, and with it, for a read `further` cannot answer, the push's
- * {@link Behind} unread, which reads `S` again whole. */
+/** {@link Behind} */
 export class Snapshot implements Reads {
   readonly #held: Held;
-  /** Each document's parts, in order. */
   readonly #bodies = new Map<string, Doc<"chunkBodies">[]>();
   readonly #maps = new Map<string, Doc<"chunkMaps">>();
   readonly #asked: ReadonlySet<string>;
   readonly snapshot: bigint;
   readonly #behind: boolean;
-  /** Whether the check took its writer's kept state in place of its rows ({@link Applied}). */
+  /** {@link Applied} */
   readonly kept: boolean;
 
   constructor(
@@ -91,7 +72,6 @@ export class Snapshot implements Reads {
     for (const doc of this.#held.maps) this.#maps.set(`${doc.inc} ${doc.field}`, doc);
   }
 
-  /** A field's documents and its writer's, read once a call ({@link Check.writer}), as one snap. */
   static join(this: void, snap: Snap, writer: Snap): Snap {
     return {
       ...snap,
@@ -101,9 +81,7 @@ export class Snapshot implements Reads {
     };
   }
 
-  /** The snap of `field` on a row a record of the call inserts, as a check would read it at
-   * `snapshot`: no control and no row or kept state of `writer`, for no transaction before the
-   * call holds the row's id ({@link Born}). */
+  /** {@link Born} */
   static born(this: void, field: string, writer: string, snapshot: bigint): Snap {
     return {
       snapshot,
@@ -118,9 +96,7 @@ export class Snapshot implements Reads {
     };
   }
 
-  /** {@link Behind}: an unstarted field's snap read again in the transaction, `again`, which
-   * found no control there either, over `stale`, whose writer's rows and kept state it stands
-   * on. */
+  /** {@link Behind} */
   static again(this: void, stale: Snap, again: Snap): Snap {
     return {
       ...stale,
@@ -141,8 +117,6 @@ export class Snapshot implements Reads {
     for (const parts of touched) parts.sort((a, b) => compare(a.part ?? 0, b.part ?? 0));
   }
 
-  /** `key`'s read as the recording made it; a read of a field's documents on a field whose control
-   * it found none of finds none, for an unstarted field holds no document. */
   #read(key: string, field?: string): void {
     if (this.#asked.has(key)) return;
     if (field !== undefined && this.#asked.has(asked("head", field))) return;
@@ -166,8 +140,6 @@ export class Snapshot implements Reads {
     return this.#one(found, asked("head", field));
   }
 
-  /** Each document's parts: the ones the recording read, and past them `further`'s at the field's
-   * control version, the call's `S` read again whole when that control moved. */
   async parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]> {
     const unread: number[] = [];
     for (const inc of incs)
@@ -271,7 +243,6 @@ export class Snapshot implements Reads {
     return typeof doc.ts === "bigint" ? doc.ts : 0n;
   }
 
-  /** The writer's held row of the field furthest in cursor order `way`. */
   #end(field: string, writer: string, way: 1 | -1): Doc<"chunkRows"> | null {
     const ts = Snapshot.#ts;
     let end: Doc<"chunkRows"> | null = null;
@@ -315,8 +286,7 @@ export class Snapshot implements Reads {
     );
   }
 
-  /** {@link Behind}: whether the push reads `S` again in its transaction, given the newest counter
-   * its writer's admission row names there. */
+  /** {@link Behind} */
   async behind(writer: string, logged?: number): Promise<boolean> {
     if (this.#behind) return true;
     return (await this.admission(writer))?.logged !== logged;

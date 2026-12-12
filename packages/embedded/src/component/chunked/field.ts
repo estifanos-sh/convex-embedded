@@ -1,18 +1,4 @@
-/**
- * A started field as one reader holds it: its control (the owner chain, its root container's head:
- * router, the directory beside it and the head chunk, build3.md §8, and each nested container's
- * router and directory), its containers ({@link Part}), the re-key maps it read, and the writer
- * dictionary's count. Every reader of a field (the check, a hosted run, the chunk answer, the
- * fold) opens it with the row it reads ({@link Row}): a row whose value the control does not
- * render was written outside, and the field opens as the first state of that value laid past the
- * control, its version derived from both, so every reader of that row holds the same keys and the
- * field's next fold writes them ({@link Reseeded}).
- *
- * A field holds one value of its kind ({@link Plain}), in the containers {@link Composed} gives it.
- * A reader of any kind reads only the documents its ops reach (a record stopped at one it has not
- * read is put back, the document read, and folded again) and splices the rest of its value from
- * the row's ({@link Part.spliced}). A first state's adoption reads every document.
- */
+/** {@link Reseeded} {@link Plain} {@link Composed} */
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
@@ -55,7 +41,7 @@ import { writerTie } from "./records";
 import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest, reseeded } from "./version";
-import type { Composed, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Composed, Plain, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Assigned, Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
@@ -65,23 +51,18 @@ import type {
   Parted,
   Raw,
   Reseeded,
+  Adopted,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
-/** The index a reader gives a writer the field has not indexed yet: past every index a head holds,
- * as `own` sorts (`sequence/chunk/key.ts`, Who), and the same for every reader. */
+/** {@link Indexed} */
 export const PENDING = 2 ** 30;
 
-/** What {@link Field.tied} found: every tie its writer's, one not, or an index no writer holds. */
-/** What {@link Field.tied} found: `untied` names the index and the tie its place spells beside
- * the one the field derives for it. */
 export type Tied =
   | { readonly kind: "tied" | "crowded" | "unnamed" }
   | { readonly kind: "untied"; readonly index: number; readonly spelled: Tie; readonly held: Tie };
 
-/** One adoption of a window's chain ({@link Adopted}): the writer and dictionary index it mints
- * under, the row's value it took the chunks to and its digest, its ops, and whether a view logged
- * it (`chunkAdoptions`), none where this reader derived it from the row's value past the log. */
+/** {@link Adopted} */
 export interface Adoption {
   readonly writer: Writer;
   readonly index: number;
@@ -90,7 +71,6 @@ export interface Adoption {
   readonly edits: Edited[];
 }
 
-/** The ops whose spans put a key into a chunk. */
 const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
 
 const incOf = (run: Run): Inc => {
@@ -115,13 +95,11 @@ const utf8 = (text: string): number => {
 
 const EMPTY = DocumentSize.value("");
 
-/** The bytes a value counts against its row's document bound, as Convex measures it, past the
- * empty string the row's rest counts in its place (`server/folds.ts`): a text's UTF-8. */
+/** {@link Bounded} */
 const sized = (value: Value): number => DocumentSize.value(value) - EMPTY;
 
 const named = (address: Address): string => address.join("\u0000");
 
-/** The kind declared at `address` under a field of `kind`. */
 const declared = (kind: Kind, address: Address): Kind => {
   let at: Kind | undefined = kind;
   for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
@@ -129,32 +107,22 @@ const declared = (kind: Kind, address: Address): Kind => {
   return at;
 };
 
-/** What judging a record before it applies found (build4.md §4, build5.md §4.3). */
 export interface Judged {
-  /** An insert, a put or a node at a key the state holds. */
   readonly held: boolean;
-  /** The value's bytes once applied ({@link Bounded}): a text's exactly; any other kind's at most,
-   * what its record adds counted and what its drops and sets take away of the items the state
-   * holds taken off, a tree's descendants, a keyed edit's old value and a mark's left to the
-   * render that ends the fold. */
+  /** {@link Bounded} */
   readonly bytes: number;
 }
 
-/** An item a record's drops or sets name, as the state holds it before the record. */
 interface Taken {
   readonly item: Item;
   dropped: boolean;
   readonly keys: Set<string>;
 }
 
-/** A control as a reader holds it, stored or an unstarted field's first state in memory, but its
- * containers' state, which a reader holds decoded. */
 export type Control = Omit<Fields<"chunkHeads">, "state" | "parts">;
 
-/** A control document as a transaction holds it: read, or written by its fold. */
 export type Stored = Fields<"chunkHeads"> & { readonly _id: Id<"chunkHeads"> };
 
-/** Where a field's value renders: its row and field name. */
 export interface Place {
   readonly field: string;
   readonly table: string;
@@ -162,7 +130,6 @@ export interface Place {
   readonly name: string;
 }
 
-/** A document of an unstarted field's containers that its control does not hold inline. */
 export interface Body {
   readonly inc: number;
   readonly holding: Payload;
@@ -184,11 +151,9 @@ export interface First {
   readonly maps: readonly { readonly inc: Inc; readonly map: Uint8Array }[];
 }
 
-/** What a fold of one container wrote, and the container, which holds each document's bytes. */
 export interface Written {
   readonly address: Address;
   readonly folded: Folded;
-  /** A rich text's value chunks its finish wrote and emptied. */
   readonly applied: Wrote;
   readonly container: Container;
 }
@@ -198,26 +163,16 @@ export class Field {
   readonly #mapped = new Set<Inc>();
   readonly #parts = new Map<string, Part>();
   readonly #root: Part;
-  /** Whether an outside write's adoption moved the chunks, every document then read: the row's
-   * value is no longer `render` of the routers the field opened with. */
   #adopted = false;
-  /** The tie of each writer index read, by the writer the dictionary gives it; none for an index
-   * it gives none. */
   readonly #ties = new Map<number, Tie | undefined>();
   /** {@link Reseeded} */
   #first: First | undefined;
-  /** The adoptions {@link Field.adopted} applied, oldest first, and the digest the last left. */
   #chain: Adoption[] = [];
   #reached: string | undefined;
-  /** The last value digested and its digest: a reader seeding a field from its row's value and
-   * adopting that value, or a fold rendering the value it was handed, digests it once. */
   #digested: { readonly value: Value; readonly digest: string } | undefined;
-  /** {@link Raw}: the row holds a value its kind does not take, adopted whole. */
+  /** {@link Raw} */
   #raw: boolean;
-  /** The root's chunk its control holds inline as the field opened or a fold last wrote it, none
-   * when it holds none. */
   inlined: Inc | undefined;
-  /** The next number, past every one a re-key or a split made. */
   next: number;
   bytes: number;
 
@@ -270,7 +225,6 @@ export class Field {
     return part;
   }
 
-  /** Its containers, the root first. */
   get parts(): Part[] {
     return [...this.#parts.values()];
   }
@@ -279,9 +233,7 @@ export class Field {
     return this.#root.container.router;
   }
 
-  /** Its containers' state as they stand: the root's router, the directory beside it and the
-   * head chunk inline while the whole state fits one part and this reader holds the chunk, none
-   * for a keyed root ({@link Parted}), and each nested container's router and directory. */
+  /** {@link Parted} */
   get state(): State {
     const [root, ...nested] = this.parts;
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
@@ -302,23 +254,17 @@ export class Field {
     return new State(state.router, state.directory, undefined, shelved);
   }
 
-  /** Whether the field is a text, whose readers read only what its ops reach. */
   get text(): boolean {
     return this.kind.kind === "text";
   }
 
-  /** Documents read, for the counted gates. */
   get reads(): number {
     let reads = 0;
     for (const part of this.#parts.values()) reads += part.container.reads;
     return reads;
   }
 
-  /** The field's control and its containers' state, its parts at number 0 joined when it has
-   * more than one ({@link Parted}), or none for an unstarted field. Opened with a row value the
-   * control does not render, it is the first state of that value laid past the control, that
-   * value adopted into it ({@link Reseeded}). `read`: the control as the caller's transaction read
-   * it, read here when not given. */
+  /** {@link Parted} {@link Reseeded} */
   static async open(
     store: Reads,
     field: string,
@@ -460,9 +406,7 @@ export class Field {
     };
   }
 
-  /** {@link Assigned}: `value` as its first state renders it ({@link Born}), each list item and
-   * tree node it holds without an `_id` named by the one that state gives it and each parent by
-   * that `_id`: what a row inserted holding `value` holds. A value naming every item stands. */
+  /** {@link Assigned} {@link Born} */
   static async named(this: void, kind: Kind, value: Value, adopted?: number): Promise<Value> {
     if (!Schema.unnamed(kind, value)) return value;
     const place = { field: "", table: "", rowId: "", name: "" };
@@ -478,8 +422,6 @@ export class Field {
     return await field.render();
   }
 
-  /** An unstarted field as its first state `first` stands, which a device keys against until a
-   * fold starts it, and that fold starts it from, holding its documents unread. */
   static seeded(this: void, store: Reads, first: First, kind: Kind, value: Value): Field {
     const { control, state } = first;
     const field = new Field(control, state, kind, store);
@@ -501,7 +443,6 @@ export class Field {
       await this.finish(this.control.version.counter + 1);
   }
 
-  /** The container whose router, index, directory or value directory names document `inc`. */
   #holder(inc: Inc): Container {
     for (const part of this.#parts.values()) {
       const container = part.container;
@@ -520,7 +461,6 @@ export class Field {
     return this.control.field;
   }
 
-  /** A chunk of the root container, read once. */
   async load(inc: Inc): Promise<Chunk> {
     const root = this.#root.container;
     await root.load(new Map([[inc, "chunk"]]));
@@ -529,7 +469,6 @@ export class Field {
     return chunk;
   }
 
-  /** The maps a stale incarnation goes through, read once each. */
   async #map(inc: Inc): Promise<void> {
     if (this.#mapped.has(inc)) return;
     for (const part of this.#parts.values()) if (part.container.router.holds(inc)) return;
@@ -544,8 +483,6 @@ export class Field {
     for (const entry of map.entries) await this.#map(entry.inc);
   }
 
-  /** Loads what `edits`' keys reach: the maps their stale keys go through and the chunks they
-   * land in. What an op reaches through an id or a name its fold reads ({@link Field.#loaded}). */
   async need(edits: readonly Edited[], own: number): Promise<void> {
     for (const edited of edits) {
       const part = this.#part(edited.address);
@@ -559,8 +496,6 @@ export class Field {
     }
   }
 
-  /** `attempt` run again until it stops at no document a container had not read, each one it
-   * stopped at read (and the maps an index chunk's entries go through) between. */
   async #loaded<T>(attempt: () => T): Promise<T> {
     for (;;) {
       try {
@@ -577,8 +512,6 @@ export class Field {
     }
   }
 
-  /** Each document `wanted` names that `container` has not read, read together, and the maps the
-   * entries of each index chunk among them go through. */
   async #read(container: Container, wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
     const unread: [Inc, Payload][] = [];
     for (const [number, holding] of wanted) {
@@ -606,8 +539,6 @@ export class Field {
           await this.#map(incOf(entry.run));
   }
 
-  /** Whether every chunk `edits` reach is one this state holds: ops keyed against a later state
-   * name an incarnation a stale snapshot has not stored yet. */
   async knows(edits: readonly Edited[], own: number): Promise<boolean> {
     for (const edited of edits) {
       const part = this.#parts.get(named(edited.address));
@@ -622,7 +553,6 @@ export class Field {
     return true;
   }
 
-  /** Every document of every container, and the maps their indexes' keys go through. */
   async all(): Promise<Chunk[]> {
     for (const part of this.#parts.values()) {
       const container = part.container;
@@ -634,21 +564,15 @@ export class Field {
     return this.#root.container.chunks;
   }
 
-  /** `S` by address, every document read. */
   get #views(): Views {
     return { view: (address) => this.#part(address).view };
   }
 
-  /** The field's value as `S` stands, rendered from every document. */
   async render(): Promise<Value> {
     await this.all();
     return Fold.render(this.kind, this.#views);
   }
 
-  /** `render(S)` before the fold's finish, spliced from `value`, the row's value as the field
-   * opened ({@link Part.spliced}): the root's keyed chunks that hold its nested containers' keys
-   * read first, whose presence no value spells, and a tree whose splice cannot place a node
-   * rendered from every document of its container. */
   async spliced(opened: Value): Promise<Value> {
     if (this.#raw) return opened;
     if (this.#adopted) return Fold.render(this.kind, this.#views);
@@ -680,8 +604,6 @@ export class Field {
     }
   }
 
-  /** The root's keyed chunks that hold each nested container's key and the keys of the maps on
-   * its way, read: their presence entries render the key, and no value spells them. */
   #presence(): void {
     const root = this.#root;
     if (root.container.content !== "keyed") return;
@@ -692,15 +614,11 @@ export class Field {
       }
   }
 
-  /** Reads the root's keyed chunks {@link spliced} needs whatever the value: a check, which holds
-   * no value, reads them for the push. */
   async present(): Promise<void> {
     await this.#loaded(() => this.#presence());
   }
 
-  /** The ops that take `S`, every document read, to `written`, minted under `author`'s
-   * `counter` and its writer's tie `tie`; `kept`, the first state's adoption, keeping each `_id`
-   * it names ({@link Born}). */
+  /** {@link Born} */
   diff(
     written: Value,
     author: Author,
@@ -711,8 +629,7 @@ export class Field {
     return Fold.diff(this.kind, this.#views, written, author, tie, counter, kept);
   }
 
-  /** {@link Raw}: whether the row holds a value its kind does not take, as the control holds it or
-   * as {@link Field.adopted} adopted it. */
+  /** {@link Raw} */
   get raw(): boolean {
     return this.#raw;
   }
@@ -722,10 +639,7 @@ export class Field {
     return this.#chain;
   }
 
-  /** {@link Born}: a writer for the adoption at index `own` of the value digested `held`: the
-   * first of the adoption's chain whose ops meet no other index under its tie, as a push's are
-   * refused where they do ({@link Indexed}); every reader derives the same one from the same
-   * documents. None for a value its kind does not take ({@link Raw}). */
+  /** {@link Born} {@link Indexed} {@link Raw} */
   async #derive(
     value: Value,
     held: string,
@@ -741,10 +655,7 @@ export class Field {
     }
   }
 
-  /** The ops that take every document's `S` to `value`, minted under the adoption's writer at
-   * index `own` with `tie`: none when its kind does not take `value` ({@link Raw}), its diff
-   * refusing it as an argument's form. The first state's, over the containers {@link Field.first}
-   * laid, keeps each `_id` its value names ({@link Born}). */
+  /** {@link Raw} {@link Born} */
   #taken(value: Value, own: number, tie: Tie): Edited[] | undefined {
     const first = this.#first !== undefined && this.#chain.length === 0;
     try {
@@ -755,7 +666,6 @@ export class Field {
     }
   }
 
-  /** One adoption applied at its index, or none where its fold refuses its ops. */
   async #take(adoption: Adoption): Promise<boolean> {
     this.#ties.set(adoption.index, adoption.writer.tie);
     const refused = await this.#loaded(() => this.#record(adoption.edits, adoption.index));
@@ -767,7 +677,6 @@ export class Field {
     return true;
   }
 
-  /** `value`'s {@link digest}, hashed only where it is not the value this field last digested. */
   digest(value: Value, known?: string): string {
     if (this.#digested?.value !== value) {
       this.#digested = { value, digest: known ?? digest(value) };
@@ -797,7 +706,6 @@ export class Field {
     return adoption.edits;
   }
 
-  /** Whether `piece`'s first char, or any char of it a segment after holds, stands already. */
   #holds(text: Text, router: Router, piece: Span): boolean {
     const index = text.upper(router, Key.char(piece.run, piece.off)) - 1;
     const seg = text.segs[index];
@@ -817,7 +725,6 @@ export class Field {
     );
   }
 
-  /** The UTF-8 bytes of the chars of `piece` the state holds. */
   #covered(text: Text, piece: Span): number {
     let bytes = 0;
     for (const seg of text.segs) {
@@ -829,17 +736,11 @@ export class Field {
     return bytes;
   }
 
-  /** A record's ops judged on the state before they apply: no op is applied. */
   async judge(edits: readonly Edited[], own: number): Promise<Judged> {
     return await this.#loaded(() => this.#judged(edits, own));
   }
 
-  /** Whether every place `edits` spell under a writer's index carries that writer's tie: the
-   * pusher's `tie` at its own index `own`, and at every other the tie of the writer the dictionary
-   * gives it, or this field's adoption's; and whether no other writer a place names or a placed
-   * key's chunk holds carries the pusher's tie, two ties colliding. A row spells those ties, which
-   * the fold derives and never trusts ({@link Indexed}); `unnamed` where an index is neither,
-   * `crowded` where a placed key's chunk holds another writer under the pusher's tie. */
+  /** {@link Indexed} */
   async tied(edits: readonly Edited[], own: number, tie: Tie): Promise<Tied> {
     for (const edited of edits)
       for (const op of edited.ops)
@@ -876,8 +777,6 @@ export class Field {
     return { kind: unnamed ? "unnamed" : "tied" };
   }
 
-  /** Whether an index but `own` carries `tie` among the places `edits` spell or in a chunk a key
-   * they put lands in, every tie read from the chunks alone. */
   #collides(edits: readonly Edited[], own: number, tie: Tie): boolean {
     const tables = new Map<Inc, Map<number, Tie>>();
     for (const edited of edits) {
@@ -898,7 +797,6 @@ export class Field {
     return false;
   }
 
-  /** Whether a chunk `span` puts a key in holds an index but `own` under `tie`. */
   static #crowds(
     this: void,
     fold: Fold,
@@ -919,7 +817,6 @@ export class Field {
     return false;
   }
 
-  /** The tie each writer index a chunk's keys name carries there. */
   static #tables(this: void, text: Text): Map<number, Tie> {
     const ties = new Map<number, Tie>();
     for (const seg of text.segs)
@@ -960,8 +857,7 @@ export class Field {
     return { held, bytes };
   }
 
-  /** {@link Bounded}: the item a drop or a set names as the state holds it before the record,
-   * noted once in `taken` with whether a drop takes it whole or the keys sets assign anew. */
+  /** {@link Bounded} */
   static #taking(
     this: void,
     part: Part,
@@ -985,7 +881,6 @@ export class Field {
     else noted.keys.add(op.key);
   }
 
-  /** The bytes an op adds to the value. */
   static #added(op: Op): number {
     switch (op.kind) {
       case "insert":
@@ -1007,10 +902,7 @@ export class Field {
     }
   }
 
-  /** A record applied to every container it reaches, or refused whole: its trees' first, so one
-   * past its {@link Depth} puts back only trees, and its texts' last, whose chunks {@link need}
-   * read. A record that stops at a document its reader has not read is put back from every
-   * container. */
+  /** {@link Depth} */
   #record(edits: readonly Edited[], own: number, rank?: Rank): Error | undefined {
     const done: Part[] = [];
     try {
@@ -1030,7 +922,6 @@ export class Field {
     return undefined;
   }
 
-  /** `edits` by container: trees, then lists and keyed containers, then texts and rich texts. */
   #ordered(edits: readonly Edited[]): Edited[] {
     const rank = (edited: Edited): number => {
       const content = this.#part(edited.address).container.content;
@@ -1039,8 +930,6 @@ export class Field {
     return [...edits].sort((a, b) => rank(a) - rank(b));
   }
 
-  /** A record's ops applied, its bytes the ones {@link judge} found; a record the fold refuses is
-   * put back whole and its refusal answered. */
   async apply(
     edits: readonly Edited[],
     own: number,
@@ -1052,8 +941,6 @@ export class Field {
     return refused;
   }
 
-  /** Writes back every document the fold touched in each container, re-keying and splitting past
-   * the chunk bound, at `version`: a rich text's value chunks its finish reaches read first. */
   async finish(version: number): Promise<Written[]> {
     for (const part of this.#parts.values())
       await part.container.load(new Map(part.fold.reached.map((number) => [number, "slots"])));
@@ -1070,19 +957,13 @@ export class Field {
     return written;
   }
 
-  /** The value as a fold leaves it before its finish, spliced from `old`, the row's value, its
-   * bytes counted again. */
   async value(old: Value): Promise<Value> {
     const value = await this.spliced(old);
     this.bytes = sized(value);
     return value;
   }
 
-  /** The ops that take `S` to `written` ({@link Diff}), minted under `author`'s `counter`, one
-   * entry a container they change: a keyed container's on its value spliced from `value`, the
-   * row's as the field opened; a text's, a rich text's and a list's on the chunks that cover the
-   * units between the common prefix and suffix of that value and `written`'s, one unit past each;
-   * a tree's on every document of its container. */
+  /** {@link Diff} */
   async correction(
     opened: Value,
     written: Value,
@@ -1176,8 +1057,6 @@ export class Field {
     );
   }
 
-  /** A text's, rich text's or list's value and its written one as units: chars, chars with the
-   * marks over each, or items; and the written one's units `from` to `to` as a value of the kind. */
   static #units(
     content: string,
     old: Value,
@@ -1232,7 +1111,6 @@ export class Field {
     };
   }
 
-  /** Each char of a rich text spelled with the marks over it. */
   static #styled(text: string, marks: readonly Shown[]): string[] {
     const chars = Array.from(text);
     const over: string[][] = chars.map(() => []);
@@ -1243,8 +1121,6 @@ export class Field {
     return chars.map((char, at) => `${char}\u0001${(over[at] ?? []).sort().join("\u0001")}`);
   }
 
-  /** The chunks of `part` that cover units `from` to `to` of its value as `S` stands, each with
-   * the unit it starts at, and the unit past the last. */
   #covering(
     part: Part,
     from: number,
@@ -1265,12 +1141,11 @@ export class Field {
     return { entries, past: at };
   }
 
-  /** Whether an outside write's adoption moved `S`, which no kept state of a writer stands on. */
   get adopting(): boolean {
     return this.#adopted;
   }
 
-  /** {@link Applied}: the documents `S` moved past their bytes as stored, each as it stands. */
+  /** {@link Applied} */
   get moved(): Moved[] {
     return this.parts.flatMap((part) =>
       part.container.moved().map((doc) => ({
@@ -1282,9 +1157,7 @@ export class Field {
     );
   }
 
-  /** {@link Applied}: `S` as a kept state left it, each document it moved read as stored and
-   * standing as it moved it, reached as a record's ops reach it, and the maps a moved index chunk's
-   * entries go through read. */
+  /** {@link Applied} */
   async stand(kept: Pick<Kept, "docs" | "bytes">): Promise<void> {
     for (const doc of kept.docs) {
       const part = this.#part(doc.address);
@@ -1300,14 +1173,10 @@ export class Field {
     this.bytes = kept.bytes;
   }
 
-  /** A text's ops applied to `S` one by one. */
   step(op: Op, own: number): void {
     this.#root.fold.step(op, [own]);
   }
 
-  /** Ops minted on a state that resolved the writer of index `own`, spelled as its row logs
-   * them: that writer's keys and ids by its name, {@link OWN}, which the fold resolves to its
-   * index. */
   static spell(this: void, edits: readonly Edited[], own: number): Edited[] {
     const author = (held: Author): Author =>
       held.who === own ? new Author(OWN, held.minter) : held;

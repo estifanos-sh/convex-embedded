@@ -11,11 +11,9 @@ import type {
   Reminted,
 } from "../../../../../docs/spec/mutations/admission.yaml";
 
-/** What a push carries of the mutation a record ran, which its claim names. */
 export const envelopeValidator = () =>
   v.object({
     replicaId: v.string(),
-    /** The replica's one counter across its fields: the record's. */
     mutationId: v.number(),
     logicalFingerprint: v.string(),
     runtime: v.string(),

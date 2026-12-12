@@ -18,6 +18,7 @@ import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Epoch } from "../../../../../docs/spec/sync/reset.md";
 
 export const settledValidator = () =>
   v.union(
@@ -29,14 +30,9 @@ export const settledValidator = () =>
   );
 export type Settled = Infer<ReturnType<typeof settledValidator>>;
 
-/**
- * What an applied record's run did besides its collaborative fields, which its receipt keeps so a
- * resend is answered alike: the row each device insert took (by the device's ordinal), each
- * function it scheduled and upload URL it made, and the revision it made for each checkpoint.
- */
+/** {@link Resend} */
 export const effectsValidator = () =>
   v.object({
-    /** The hosted id each device insert took, by its ordinal (`Taken`). */
     inserts: v.string(),
     schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
     uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
@@ -44,7 +40,7 @@ export const effectsValidator = () =>
   });
 export type Effects = Infer<ReturnType<typeof effectsValidator>>;
 
-/** {@link AnsweredPush}: a record's effects as its answer carries them, each empty list absent. */
+/** {@link AnsweredPush} */
 export const answeredEffectsValidator = () =>
   v.object({
     inserts: v.optional(effectsValidator().fields.inserts),
@@ -54,10 +50,7 @@ export const answeredEffectsValidator = () =>
   });
 export type AnsweredEffects = Infer<ReturnType<typeof answeredEffectsValidator>>;
 
-/**
- * The epoch of the deployment's state a device's store replicated, which every push that writes
- * names: `null` before any reset.
- */
+/** {@link Epoch} */
 export const epochValidator = () => v.union(v.string(), v.null());
 
 export const errorValidator = () =>
@@ -69,7 +62,7 @@ export const errorValidator = () =>
   });
 export type Refused = Infer<ReturnType<typeof errorValidator>>;
 
-/** {@link AnsweredLaw}: a field whose row the record's push refused. */
+/** {@link AnsweredLaw} */
 export const committedValidator = () => v.object({ field: v.string() });
 export type Committed = Infer<ReturnType<typeof committedValidator>>;
 
@@ -92,8 +85,7 @@ export const heldAnswerValidator = () =>
   });
 export type HeldAnswer = Infer<ReturnType<typeof heldAnswerValidator>>;
 
-/** {@link Resend}: a record's held verdicts as one value (`Judged`): a letter each, in its held
- * fields' order, the code its refused ones carry, and each correction by its verdict's place. */
+/** {@link Resend} */
 export const judgedValidator = () =>
   v.object({
     each: v.string(),
@@ -117,8 +109,7 @@ export const keyedValidator = () =>
 export type Keyed = Infer<ReturnType<typeof keyedValidator>>;
 export type HeldVerdicts = Infer<ReturnType<typeof judgedValidator>>;
 
-/** {@link Resent}: a field the record's call held bare, as its push answered it unstarted: the
- * row's digest and the index the judge gave the pusher. */
+/** {@link Resent} */
 export const bareValidator = () =>
   v.object({ field: v.string(), digest: v.string(), own: v.optional(v.number()) });
 export type Bare = Infer<ReturnType<typeof bareValidator>>;
@@ -173,19 +164,15 @@ export const answerValidator = () =>
         backlog: v.number(),
       }),
     ),
-    /** {@link Resent}: the push call gathers these into its answer's chunks. */
+    /** {@link Resent} */
     bare: v.optional(pagedValidator(bareValidator())),
   });
 export type Answered = Infer<ReturnType<typeof answerValidator>>;
 
-/**
- * {@link Held}: a replica's admission row as a push call holds it, read once by the call's admit
- * and handed to each settle after it, each answering the row as it leaves it; `null` while the
- * replica has none.
- */
+/** {@link Held} */
 export const admissionValidator = () => v.union(v.null(), admissionRowValidator());
 
-/** {@link Held}: the row an {@link admissionValidator} holds, beside its id. */
+/** {@link Held} */
 export const admissionRowValidator = () =>
   v.object({
     _id: v.id("admissions"),
@@ -199,7 +186,6 @@ export const admissionRowValidator = () =>
   });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;
 
-/** A refused record's answer, whether its replica's admission row admitted it, and the row it left. */
 export const admittedValidator = () =>
   v.object({
     ...answerValidator().fields,
@@ -221,7 +207,7 @@ export const feedValidator = () =>
     shown: v.optional(v.number()),
   });
 
-/** {@link Tail}: a followed field's tail, as a page's answer carries it. */
+/** {@link Tail} */
 export const tailedValidator = () =>
   v.object({
     field: v.string(),

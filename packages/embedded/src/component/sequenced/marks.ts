@@ -1,10 +1,7 @@
 import type { Doc, QueryCtx } from "../server";
 import type { Listed } from "../../../../../docs/spec/fields/log.yaml";
 
-/**
- * A slot's marks, newest first ({@link Listed}), read once as one descending stream however many
- * of a push's folds walk them: they write no mark, so what it read stands.
- */
+/** {@link Listed} */
 export class Marks {
   readonly #read: Promise<Doc<"fieldSeeded"> | null>[] = [];
   #stream: AsyncIterator<Doc<"fieldSeeded">> | undefined;

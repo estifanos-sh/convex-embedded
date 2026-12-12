@@ -1,29 +1,21 @@
 import type { Doc, QueryCtx } from "../server";
 import { ORIGIN, Log, type Past } from "./log";
-import type {
-  Control,
-  Reads,
-  Shown,
-  Started,
-  Wedged,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Control, Shown, Started, Wedged } from "../../../../../docs/spec/fields/log.yaml";
 
-/** A cut of a row's log fields: every row at or below `(ts, seq)` in the row's log. */
 export type Key = Past;
 
-/** {@link Started}, {@link Control}: of an application row, the fields a write started, the key its
- * last fold folded every field through, and whether its log holds a row past that key. */
+/** {@link Started} {@link Control} */
 export interface Begun {
   readonly fields: ReadonlySet<string>;
   readonly through: Key;
   readonly past: boolean;
 }
 
-/** {@link Control}: an application row's control document and the field-log fields it settles. */
+/** {@link Control} */
 export class Controls {
   constructor(private readonly db: QueryCtx["db"]) {}
 
-  /** {@link Control}: the key the row's last fold folded every field through. */
+  /** {@link Control} */
   static through(this: void, control: Doc<"rowControls">): Key {
     return control.through === undefined ? ORIGIN : Log.past(control.through);
   }
@@ -53,8 +45,7 @@ export class Controls {
       .first();
   }
 
-  /** {@link Started}, {@link Reads}: for each owner, its row's {@link Begun}, read once a row: one
-   * range for the started fields, its control, and the first log row past the fold's key. */
+  /** {@link Started} */
   async started(
     owners: readonly ({ table: string; rowId: string } | undefined)[],
   ): Promise<(Begun | undefined)[]> {
@@ -71,10 +62,7 @@ export class Controls {
     );
   }
 
-  /** {@link Reads}, {@link Shown}: whether a started field shows every row of `writer` below
-   * `counter`, decided by the last of them, which shows those before it by prefix: none, one
-   * flagged, or one the row's last fold folded. Read only where the row's log holds a row past the
-   * fold: one row, by `by_dot` below `counter`. */
+  /** {@link Shown} */
   async shows(
     { fields, through, past }: Begun,
     field: string,

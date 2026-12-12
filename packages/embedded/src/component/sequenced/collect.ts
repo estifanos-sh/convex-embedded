@@ -52,10 +52,7 @@ export class Collect {
     this.#snapshot = ctx.meta.getSnapshotTs();
   }
 
-  /**
-   * {@link Fence}: the passes that delete the fences each of `rows`, which this call of the log
-   * just fenced, supersedes: `arrayItems` rows a pass, each with the call's snapshot.
-   */
+  /** {@link Fence} */
   async fenced(pass: Pass, rows: readonly { table: string; rowId: string }[]): Promise<void> {
     for (let at = 0; at < rows.length; at += LIMITS.arrayItems)
       await pass.start({
@@ -65,10 +62,7 @@ export class Collect {
       });
   }
 
-  /**
-   * The passes for every row a run dropped: as many as a pass document holds, each an insert and a
-   * schedule, whatever the rows.
-   */
+  /** {@link Collected} */
   async start(pass: Pass, rows: readonly Dropped[]): Promise<void> {
     const room = LIMITS.documentBytes - LIMITS.componentRowBytes;
     let chunk: Dropped[] = [];
@@ -111,12 +105,7 @@ export class Collect {
       .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId));
   }
 
-  /**
-   * One bounded slice of the pass: from where `work` resumes, each row that holds documents still
-   * has its fields' deleted, and the step answers the work that is left, resuming after the last
-   * document it deleted or at the range its transaction had no room left for, or `null` once every
-   * row is cleared.
-   */
+  /** {@link Collected} */
   async step(work: Work): Promise<Work | null> {
     if (work.pass === "fence") return await this.#superseded(work);
     let documents = 0;
@@ -163,12 +152,7 @@ export class Collect {
     return null;
   }
 
-  /**
-   * {@link Fence}: one bounded slice of a fence pass: of each row from where `work` resumes, the
-   * fences of the newest commit at or before the snapshot of the call that fenced it, which that
-   * call's fence superseded, and the work that is left, resuming at the commit it was deleting, or
-   * `null` once every row is done.
-   */
+  /** {@link Fence} */
   async #superseded(work: Extract<Work, { pass: "fence" }>): Promise<Work | null> {
     let documents = 0;
     for (let row = work.resume?.row ?? 0; row < work.rows.length; row += 1) {
@@ -203,11 +187,7 @@ export class Collect {
 
   static readonly #RANGES = 15;
 
-  /**
-   * The queries that read a field's documents of one table in index order from `after`, the last
-   * document a step deleted (none from the start): the rest of its last key's prefix, then each
-   * prefix past it, so a read never walks the tombstones of what earlier steps deleted.
-   */
+  /** {@link Collected} */
   #range(range: number, field: string, after: Resumed | undefined): Keyed[] {
     const { db } = this;
     switch (range) {

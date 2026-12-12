@@ -26,7 +26,7 @@ import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml"
 const below = (op: Op, depth: number): Op => ({ ...op, path: op.path.slice(depth) });
 const PART = LIMITS.documentBytes / 2;
 
-/** {@link Unplaced}: the engine's refusals of a row its fold cannot place. */
+/** {@link Unplaced} */
 const UNHELD = new Set([
   "sequence: an item its list does not hold",
   "sequence: an op whose ids or kind the field does not hold",
@@ -286,14 +286,13 @@ export class Lists {
       .query("fieldLists")
       .withIndex("by_cursor", (q) => q.eq("field", field).eq("slot", slot).gt("ts", ts))
       [Symbol.asyncIterator]();
-    // Both ranges' first reads are issued together so Convex fetches them in one batch.
     const [held, opened] = await Promise.all([same?.next(), later.next()]);
     if (same !== undefined && held !== undefined)
       for (let next = held; next.done !== true; next = await same.next()) yield next.value;
     for (let next = opened; next.done !== true; next = await later.next()) yield next.value;
   }
 
-  /** {@link Listed}: a row the seed cannot fold refuses it, and nothing is spent in its place. */
+  /** {@link Listed} */
   static #seed(
     this: void,
     kind: Kind,
@@ -313,7 +312,7 @@ export class Lists {
     return seed;
   }
 
-  /** {@link Depth}: a route's path is the keys from its field to the list. */
+  /** {@link Depth} */
   static #level(this: void, path: Path): number {
     return Fold.TOP + path.length;
   }
@@ -329,7 +328,7 @@ export class Lists {
     return out;
   }
 
-  /** {@link Listed}: a seed folds a row of a writer that joined behind it as naming the seed. */
+  /** {@link Listed} */
   static #put(this: void, fold: Fold, row: Row, seeded: View): void {
     for (const [writer, counter] of row.frontier.entries)
       if (writer.hex !== row.writer.hex) fold.spend(writer, counter);

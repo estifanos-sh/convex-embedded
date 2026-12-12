@@ -10,35 +10,27 @@ import type { Doc, Id, QueryCtx } from "../server";
 import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
 import type { Cursor } from "./version";
-import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Hold } from "../../../../../docs/spec/fields/log.yaml";
 
-/** A row range's documents by field, by the range's key. */
 type Ranges<T> = Map<string, Promise<Map<string, T[]>>>;
 
-/** A row's range: its hosted id, and the first and last field the caller named of it. */
 interface Span {
   readonly rowId: string;
   readonly first: string;
   readonly last: string;
 }
 
-/** {@link Reads} over a Convex query's `ctx.db`. */
 export class ConvexReads implements Reads {
   readonly snapshot: bigint;
   readonly #heads: Ranges<Doc<"chunkHeads">> = new Map();
   readonly #names: Ranges<Doc<"chunkNames">> = new Map();
   readonly #own: Ranges<Doc<"chunkRows">> = new Map();
-  /** Each document a row range read, by its id: its table and field. */
   readonly #fields = new Map<string, string>();
-  /** Each table and field the transaction wrote a document of, which later reads read alone. */
   readonly #written = new Set<string>();
   readonly #narrowed = new Map<string, boolean>();
 
-  /** Each row's range, by its hosted id. */
   readonly #rows = new Map<string, Span>();
 
-  /** `rowIds`: each field's row's hosted id, where the caller reads the fields of a row
-   * together. */
   constructor(
     protected readonly ctx: QueryCtx,
     private readonly rowIds: ReadonlyMap<string, string> = new Map(),
@@ -54,8 +46,6 @@ export class ConvexReads implements Reads {
     }
   }
 
-  /** `field`'s documents of the row range `read`, keyed `key` beside the row: none where the
-   * caller named no row for it or the transaction wrote one of its documents. */
   async #rowed<T extends { _id: string; field: string }>(
     ranges: Ranges<T>,
     table: Chunked,
@@ -85,8 +75,6 @@ export class ConvexReads implements Reads {
     return (await held).get(field) ?? [];
   }
 
-  /** A write of a document of `table`: of `field`, under `writer` in a table a row range reads by
-   * writer, or the document `id`. Later reads of its field there read it alone. */
   protected wrote(table: Chunked, field: string | undefined, writer: string, id?: string): void {
     const key = ConvexReads.#keyed.has(table) ? writer : "";
     const written =
@@ -98,7 +86,6 @@ export class ConvexReads implements Reads {
     if (written !== undefined) this.#written.add(written);
   }
 
-  /** The tables whose row ranges read one writer's documents. */
   static readonly #keyed: ReadonlySet<Chunked> = new Set(["chunkNames", "chunkRows"]);
 
   async head(field: string): Promise<Doc<"chunkHeads"> | null> {
@@ -231,7 +218,6 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  /** The writer's unfolded rows of `field`, read with the row's where the caller named it. */
   #owned(field: string, writer: string): Promise<Doc<"chunkRows">[] | undefined> {
     return this.#rowed(this.#own, "chunkRows", field, writer, ({ rowId, first, last }) =>
       this.ctx.db
@@ -327,9 +313,7 @@ export class ConvexReads implements Reads {
     return minted === null ? 0 : minted.index + 1;
   }
 
-  /** Read once a row while the store stands: only a settle's link writes the control's narrowing
-   * and failure, never a fold, so a hold of the row's many fields reads one range for them all, the
-   * one `Meter.NARROWED` holds back for a row. */
+  /** {@link Hold} */
   async narrowed(table: string, rowId: string): Promise<boolean> {
     const key = `${table}\u0000${rowId}`;
     const known = this.#narrowed.get(key);
