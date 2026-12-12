@@ -26,6 +26,10 @@
 //! - F53: a close whose unit a full disk fails after `n` and `10n` rows: the handle stays fenced,
 //!   a commit refused `EMBEDDED_CLOSED`; space back, it closes and a second close answers alike
 //!   (`docs/spec/storage/close.md`, Target, Settled). Alone as `unclosed`.
+//! - F54: `3n` and `30n` rows a page landed, a third naming a row whose push settled before its
+//!   page answered, a third a row whose push is still queued and a third left as they landed,
+//!   migrated: an index read by the id each names finds each
+//!   (`docs/spec/storage/ids.md`, Settled, Reached). Alone as `named`.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -67,9 +71,9 @@ use super::store::{
     Carry, carry_failing, cleared as probe_cleared, cut as probe_cut, cut_held as probe_cut_held,
     cut_sent as probe_cut_sent, doubled as probe_doubled, doubled_full as probe_doubled_full,
     elsewhere as probe_elsewhere, emptied as probe_emptied, filed as probe_filed,
-    foreign as probe_foreign, retyping as probe_retyping, revived as probe_revived,
-    rotted as probe_rotted, stranded as probe_stranded, uncarried as probe_uncarried,
-    unkept as probe_unkept, wiped as probe_wiped,
+    foreign as probe_foreign, named as probe_named, retyping as probe_retyping,
+    revived as probe_revived, rotted as probe_rotted, stranded as probe_stranded,
+    uncarried as probe_uncarried, unkept as probe_unkept, wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -362,6 +366,38 @@ fn cut_held(dir: &std::path::Path, n: usize) -> Result<bool, String> {
     ) & cut_sent(dir, n)?)
 }
 
+/// storage/ids.md, Settled, Reached, Unnamed: a migration writes each row naming the rows it names
+/// where the store files them.
+fn named(dir: &std::path::Path, n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        probe_named(dir, n).map_err(fail)?,
+        probe_named(dir, 10 * n).map_err(fail)?,
+    );
+    Ok(super::none(
+        "F54",
+        "outbox migration cut over: rows naming a settled row, unread by its hosted id",
+        "rows",
+        n as u64,
+        small.0,
+        large.0,
+    ) & super::none(
+        "F54",
+        "outbox migration cut over: rows naming a queued insert, unread once it settles",
+        "rows",
+        n as u64,
+        small.1,
+        large.1,
+    ) & super::none(
+        "F54",
+        "outbox migration cut over: rows carried as they landed, unread by the row each names",
+        "rows",
+        n as u64,
+        small.2,
+        large.2,
+    ))
+}
+
 /// storage/migration.md, Policy: the cut calls had sent their held records, and the target holds
 /// their field no more as replicated text.
 fn cut_sent(dir: &std::path::Path, n: usize) -> Result<bool, String> {
@@ -483,6 +519,7 @@ fn store(n: usize) -> Result<bool, String> {
         large.2,
     );
     pass &= cut_held(&dir, n)?;
+    pass &= named(&dir, n)?;
     pass &= cleared(&dir, n)?;
     pass &= whole(
         "F12",
@@ -1679,6 +1716,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("elsewhere") => Some(elsewhere(10)),
         Some("doubled") => Some(doubled(1)),
         Some("unclosed") => Some(unclosed(10)),
+        Some("named") => Some(named(&std::env::temp_dir().join("device-harness"), 10)),
         Some("corrupt") => Some(super::corrupt::run(
             &std::env::temp_dir().join("device-harness"),
         )),

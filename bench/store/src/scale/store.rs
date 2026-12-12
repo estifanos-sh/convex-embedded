@@ -19,6 +19,10 @@
 //! - `settle-k` (S8): one push of `n` inserted rows, each then patched by a later push, refused,
 //!   counted in allocations: a settlement decodes the queued push and finds each row's image once,
 //!   so it costs `n` times what a row costs (held linear, not flat).
+//! - `settle refiled` (S18): one push of `n` inserted rows, none naming another, settled with the
+//!   hosted id of each, counted in allocations, with the bytes they asked and the engine's
+//!   operations printed beside them: each row is refiled once, so it costs `n` times what a row
+//!   costs (held linear).
 //! - `pull-known` (S4, S10): a settlement answering 16 rows the replica already holds as they are
 //!   pulled, each of `n` fields, counted in allocations: a known row is probed, not rendered, so
 //!   it is flat in the row.
@@ -69,7 +73,7 @@ pub mod landed;
 pub mod notes;
 pub use commit::commit;
 pub use corrupt::{Flaw, Recovery, corrupt};
-pub use cut::{cut_held, cut_sent, foreign, resumed};
+pub use cut::{cut_held, cut_sent, foreign, named, resumed};
 use damage::{applied, io, local, newer, reopen, requeued, unanswered};
 pub use damage::{carry_failing, cleared, cut, image, put, stranded, uncarried, wiped};
 pub use kept::{

@@ -5,10 +5,10 @@ use crate::fixture::device::{TABLE, schema};
 use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
-    AuthoritativeRow, EmbeddedStore, FileStoreInput, Membership, Rejection, RemoteMember,
-    RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, ResultEntry,
-    ResultRow, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema,
-    TableDef, TablePlacement, Value,
+    AuthoritativeRow, EmbeddedStore, FileStoreInput, Membership, Rejection, RemoteIdMap,
+    RemoteMember, RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite,
+    ResultEntry, ResultRow, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
+    StoreSchema, TableDef, TablePlacement, Value,
 };
 use storage::{
     SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState,
@@ -161,6 +161,64 @@ pub fn settled(dir: &Path, n: usize) -> Result<u64, StorageError> {
     });
     refused?;
     Ok(usage.blocks)
+}
+
+/// What a settlement costs that files each of the `n` rows its push inserted under its hosted id,
+/// none naming another row and each carried as the deployment holds it: its allocations, the bytes they asked and the engine's operations
+/// (docs/spec/storage/ids.md, Settled).
+pub fn refiled(dir: &Path, n: usize) -> Result<(u64, u64, u64), StorageError> {
+    let store = open_notes(dir, &format!("scale-settle-refiled-{n}"))?;
+    let seq = mutate(&store, "first", n, true)?;
+    let ids = (0..n)
+        .map(|at| RemoteIdMap {
+            table: NOTES.to_owned(),
+            server_document_id: convex_id(at),
+            local_document_id: note(at),
+        })
+        .collect();
+    let projections = (0..n)
+        .map(|at| {
+            let mut row = Object::new();
+            row.insert("_creationTime", Value::Float64(1.0));
+            row.insert("text", number(at));
+            AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: Some(note(at)),
+                server_document_id: convex_id(at),
+                plain_hash: format!("{at:064x}"),
+                row: Some(value::Shared::from(&Value::Object(row))),
+                logical_clock: Some(2),
+                received_time: 1,
+            }
+        })
+        .collect();
+    let before = store.maintenance().counters().operations;
+    let (usage, settled) = HEAP.measure(|| {
+        settle(
+            &store,
+            "first",
+            seq,
+            RemoteSettlementOutcome::Applied {
+                ids,
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections,
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: Some(2),
+            },
+        )
+    });
+    settled?;
+    let held = store.doc().count().read(NOTES)?;
+    let refiled = store.doc().image(NOTES, &convex_id(0))?.is_some()
+        && store.doc().image(NOTES, &note(0))?.is_none();
+    if !refiled || usize::try_from(held).ok() != Some(n) {
+        return Err(StorageError::Invariant(format!(
+            "settle refiled: {held} of {n} rows held, the first under its hosted id: {refiled}"
+        )));
+    }
+    let operations = store.maintenance().counters().operations - before;
+    Ok((usage.blocks, usage.allocated, operations))
 }
 
 /// A keystroke-sized title: the same length whichever keystroke wrote it.
@@ -927,6 +985,19 @@ pub fn settles(dir: &Path) -> Result<bool, StorageError> {
         200,
         settled(dir, 200)?,
         settled(dir, 2_000)?,
+    );
+    let (small, large) = (refiled(dir, 200)?, refiled(dir, 2_000)?);
+    println!(
+        "settle refiled: {} and {} bytes asked, {} and {} engine operations",
+        small.1, large.1, small.2, large.2
+    );
+    flat &= super::super::linear(
+        "S18",
+        "settle refiled",
+        "allocations a settlement filing its rows under their hosted ids",
+        200,
+        small.0,
+        large.0,
     );
     flat &= super::super::flat(
         "S4",
