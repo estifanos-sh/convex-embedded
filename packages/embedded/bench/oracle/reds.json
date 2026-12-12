@@ -102,26 +102,6 @@
   {
     "side": "device",
     "kind": "text",
-    "axis": "items",
-    "op": "write",
-    "counter": "chars walked",
-    "growth": 6.6,
-    "owner": "wcharwalk",
-    "cause": "verified: a write splits the piece it lands in, walking to the cut from the nearer end, at most half a chunk's chars (a piece holds at most a chunk's bytes); 2,000 three-byte chars are 1.5 chunks, so the run's writes cut the small size's pieces short and the big size's stay full; at 5,000 -> 50,000 chars it is 1.9x (mean 132 -> 250 a write, max 442 -> 329)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "items",
-    "op": "write:held",
-    "counter": "chars walked",
-    "growth": 3.3,
-    "owner": "wcharwalk",
-    "cause": "verified: as write, a held write's split walks at most half a chunk's chars; at 5,000 -> 50,000 chars it is 1.2x (mean 146 -> 170 a write)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
     "axis": "history",
     "op": "reopen:held",
     "counter": "keys compared",

@@ -36,8 +36,9 @@ export type Axis = "items" | "history" | "records" | "queued" | "writers";
 
 /** Each axis's `s`; every other axis stands at {@link BASE} while one grows to `10s`. The items
  * start past a chunk's bound (`component/chunked/container.ts`, `BOUND`: 4,096 bytes), a list's
- * 400 items about three chunks and a text's 2,000 characters (three bytes each) one and a half,
- * so the chunk a write touches is full at both sizes and only what grows past it grows. */
+ * 400 items about three chunks and a text's 5,000 characters (three bytes each) about four, so
+ * the run's own writes leave the chunk a write touches full at both sizes and only what grows
+ * past it grows. */
 export const AXES: readonly (readonly [Axis, number])[] = [
   ["items", 400],
   ["history", 20],
@@ -55,7 +56,7 @@ const CHAINED = 8;
  * run of several. */
 const ANSWER = ["_embedded/transport/notes:split", `_embedded/transport/notes:${Transport.RUN}`];
 /** A text's `s` on the items axis, in characters. */
-const CHARACTERS = 2000;
+const CHARACTERS = 5000;
 /** A map's `s` on the items axis, in keys: its `10s` stays under Convex's 1,024 fields an
  * object. */
 const KEYED = 40;

@@ -54,7 +54,7 @@ const AXES: [(Axis, usize); 5] = [
     (Axis::Queued, 20),
     (Axis::Writers, 20),
 ];
-const CHARACTERS: usize = 2000;
+const CHARACTERS: usize = 5000;
 /// A map's `s` on the items axis, in keys (`growth.ts`, `KEYED`).
 const KEYED: usize = 40;
 const KINDS: [Kind; 7] = [
