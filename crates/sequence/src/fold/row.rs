@@ -7,7 +7,7 @@ use crate::id::{Id, SAFE, WRITER, Writer};
 use crate::op::{Path, Step};
 
 /// docs/spec/fields/conflicts.yaml, Origins
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Side {
     Left,
     Right,

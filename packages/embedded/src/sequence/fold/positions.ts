@@ -2,6 +2,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { Id, WRITER, Writer } from "../id";
+import { Sorted } from "../sorted";
 import { Starts } from "../starts";
 import { type At, type Kind, Tree } from "../tree";
 import type { Writers } from "../codec";
@@ -9,7 +10,7 @@ import type { Side } from "./row";
 import { FLOOR, NONE } from "./rows";
 import type { Work } from "./work";
 import type { Replaced, Seed } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Origins, Siblings } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export const ROOT = 0;
 
@@ -23,11 +24,27 @@ export interface Node {
   readonly id: Id;
   parent: number;
   side: Side;
-  left: number;
-  right: number;
-  next: number;
   row: number;
 }
+
+/** {@link Siblings} */
+interface Kid {
+  readonly parent: number;
+  readonly side: Side;
+  readonly id: Id;
+  readonly node: number;
+}
+
+const SIDES: readonly Side[] = ["left", "right"];
+const LEAST = new Id(new Writer(new Uint8Array(WRITER)), 0);
+const MOST = new Id(new Writer(new Uint8Array(WRITER).fill(0xff)), Number.MAX_SAFE_INTEGER);
+
+const kids = (a: Kid | undefined, b: Kid | undefined): number => {
+  if (a === undefined || b === undefined) return a === b ? 0 : a === undefined ? -1 : 1;
+  if (a.parent !== b.parent) return a.parent - b.parent;
+  if (a.side !== b.side) return a.side === "left" ? -1 : 1;
+  return Id.compare(a.id, b.id);
+};
 
 export interface Run {
   first: number;
@@ -96,12 +113,10 @@ export class Positions {
       id: new Id(new Writer(new Uint8Array(WRITER)), 0),
       parent: NONE,
       side: "right",
-      left: NONE,
-      right: NONE,
-      next: NONE,
       row: NONE,
     },
   ];
+  readonly #kids = new Sorted<Kid>(kids);
   readonly #ids = new Map<string, number>();
   readonly #order = new Tree(RUNS);
   readonly #free = new Map<number, number[]>();
@@ -179,9 +194,6 @@ export class Positions {
           id,
           parent: offset === 0 ? ROOT : node - 1,
           side: offset === 0 ? side : "right",
-          left: NONE,
-          right: NONE,
-          next: NONE,
           row: FLOOR,
         });
         if (offset > 0) out.#link(node - 1, "right", node);
@@ -328,10 +340,21 @@ export class Positions {
   }
 
   #link(parent: number, side: Side, node: number): void {
-    const holder = this.node(parent);
-    this.node(node).next = side === "left" ? holder.left : holder.right;
-    if (side === "left") holder.left = node;
-    else holder.right = node;
+    this.#kids.add({ parent, side, id: this.node(node).id, node });
+  }
+
+  *#children(node: number, side: Side, above?: Id): Generator<number> {
+    for (const kid of this.#kids.from({ parent: node, side, id: above ?? LEAST, node: NONE })) {
+      if (kid.parent !== node || kid.side !== side) return;
+      if (above === undefined || Id.compare(kid.id, above) > 0) yield kid.node;
+    }
+  }
+
+  *#childrenBack(node: number, side: Side): Generator<number> {
+    for (const kid of this.#kids.down({ parent: node, side, id: MOST, node: NONE })) {
+      if (kid.parent !== node || kid.side !== side) return;
+      yield kid.node;
+    }
   }
 
   insert(
@@ -347,7 +370,7 @@ export class Positions {
     for (let offset = 0; offset < len; offset++) {
       const node = start + offset;
       const id = first.add(offset);
-      this.nodes[node] = { id, parent, side: on, left: NONE, right: NONE, next: NONE, row };
+      this.nodes[node] = { id, parent, side: on, row };
       this.#link(parent, on, node);
       this.#ids.set(id.key, node);
       [parent, on] = [node, "right"];
@@ -357,67 +380,54 @@ export class Positions {
     return start;
   }
 
-  #among(
-    node: number,
-    side: Side,
-    [low, high]: readonly [number | undefined, number | undefined],
-    work: Work,
-  ): (readonly [number, number])[] {
-    const held = this.node(node);
-    let at = side === "left" ? held.left : held.right;
-    const found: (readonly [number, number])[] = [];
-    while (at !== NONE) {
-      work.steps += 1;
-      const [rank] = this.before(at, work);
-      if ((low === undefined || rank > low) && (high === undefined || rank < high))
-        found.push([rank, at]);
-      at = this.node(at).next;
-    }
-    return found.sort((a, b) => a[0] - b[0]);
-  }
-
   #seat(
     [left, right, side]: readonly [number, number, Side],
     first: Id,
     work: Work,
   ): At | undefined {
     const anchor = side === "left" ? right : left;
-    const holder = this.node(anchor);
     const after = (node: number): At | undefined => {
       if (node === ROOT) return this.#order.start();
       const at = this.#at(node, work);
       return at === undefined ? undefined : this.#order.after(at);
     };
     const ahead = (): At | undefined => (side === "left" ? this.#at(right, work) : after(left));
-    if ((side === "left" ? holder.left : holder.right) === NONE) return ahead();
+    if (this.#children(anchor, side).next().done === true) return ahead();
     const low = left === ROOT ? undefined : this.before(left, work)[0];
     const high = right === NONE ? undefined : this.before(right, work)[0];
     const inverted = low !== undefined && high !== undefined && low >= high;
-    const bounds = [
+    const [from, to] = [
       inverted && side === "left" ? undefined : low,
       inverted && side === "right" ? undefined : high,
-    ] as const;
-    const siblings = this.#among(anchor, side, bounds, work);
-    const larger = siblings.find(([, node]) => Id.compare(this.node(node).id, first) > 0);
+    ];
+    const between = (nodes: Iterable<number>): number | undefined => {
+      for (const node of nodes) {
+        work.steps += 1;
+        const [rank] = this.before(node, work);
+        if ((from === undefined || rank > from) && (to === undefined || rank < to)) return node;
+      }
+      return undefined;
+    };
+    const larger = between(this.#children(anchor, side, first));
     if (larger !== undefined) {
-      let opening = larger[1];
+      let opening = larger;
       for (
-        let inner = this.#among(opening, "left", bounds, work)[0];
+        let inner = between(this.#children(opening, "left"));
         inner !== undefined;
-        inner = this.#among(opening, "left", bounds, work)[0]
+        inner = between(this.#children(opening, "left"))
       )
-        opening = inner[1];
+        opening = inner;
       return this.#at(opening, work);
     }
-    const last = siblings.at(-1);
-    if (side === "right" && last !== undefined) {
-      let closing = last[1];
+    const last = side === "right" ? between(this.#childrenBack(anchor, side)) : undefined;
+    if (last !== undefined) {
+      let closing = last;
       for (
-        let inner = this.#among(closing, "right", bounds, work).at(-1);
+        let inner = between(this.#childrenBack(closing, "right"));
         inner !== undefined;
-        inner = this.#among(closing, "right", bounds, work).at(-1)
+        inner = between(this.#childrenBack(closing, "right"))
       )
-        closing = inner[1];
+        closing = inner;
       return after(closing);
     }
     return ahead();
@@ -434,17 +444,8 @@ export class Positions {
   }
 
   unseat(node: number, work: Work): void {
-    const { parent, side, next } = this.node(node);
-    const held = this.node(parent);
-    const head = side === "left" ? held.left : held.right;
-    if (head === node) {
-      if (side === "left") held.left = next;
-      else held.right = next;
-    } else {
-      let at = head;
-      while (at !== NONE && this.node(at).next !== node) at = this.node(at).next;
-      if (at !== NONE) this.node(at).next = next;
-    }
+    const { parent, side, id } = this.node(node);
+    this.#kids.delete({ parent, side, id, node });
     const [at] = this.before(node, work);
     work.sought += 1;
     this.#order.write(at, at + 1, { kind: "remove" });
@@ -480,16 +481,17 @@ export class Positions {
   }
 
   bare(node: number, row: number): boolean {
-    const held = this.node(node);
-    for (let child of [held.left, held.right])
-      for (; child !== NONE; child = this.node(child).next)
+    for (const side of SIDES)
+      for (const child of this.#children(node, side))
         if (this.node(child).row !== row) return false;
     return true;
   }
 
   leaf(node: number): boolean {
-    const held = this.node(node);
-    return held.left === NONE && held.right === NONE;
+    return (
+      this.#children(node, "left").next().done === true &&
+      this.#children(node, "right").next().done === true
+    );
   }
 
   /** {@link Origins} */
@@ -503,12 +505,11 @@ export class Positions {
       work.passed += 1;
       right = this.next(right, work);
     }
-    let child = this.node(left).right;
-    while (child !== NONE && !known(child)) {
+    for (const child of this.#children(left, "right")) {
+      if (known(child)) return [left, right, "left"];
       work.passed += 1;
-      child = this.node(child).next;
     }
-    return [left, right, child === NONE ? "right" : "left"];
+    return [left, right, "right"];
   }
 
   /** {@link Replaced} */

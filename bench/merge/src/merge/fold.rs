@@ -3184,7 +3184,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "outnamed" => outnamed(rest.first()),
         Some((command, _)) if command == "deepest" => deepest(),
         Some((command, rest)) if command == "typing" => typing(rest),
-        Some((command, _)) if command == "laws" => laws::run(),
+        Some((command, rest)) if command == "laws" => laws::run(rest.first().map(String::as_str)),
         Some((command, rest)) if command == "dependents" => dependents(rest.first()),
         Some((command, rest)) if command == "unwritten" => unwritten(rest.first()),
         Some((command, rest)) if command == "cleared" => cleared(rest.first()),
@@ -3200,7 +3200,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | deepest | typing <n> | laws | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
+        _ => Err("usage: bench-merge merge fold gate <steps> <writers>... | deepest | typing <n> | laws [gap] | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

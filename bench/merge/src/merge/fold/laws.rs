@@ -33,13 +33,17 @@
 //!   meets.
 //! - `pending` (Q13): `n` records each marking a stretch, held, then a purge that covers none of
 //!   them: flat, as a purge reads only the marks it has not met.
+//! - `gap` (Seat): a text `ab`, then the records of 100 and 1,000 writers each inserting a char
+//!   between `a` and `b` knowing only `ab`, received one at a time: flat, as a seat finds the first
+//!   sibling of larger id by its id instead of ranking every sibling. `fold laws gap` runs it
+//!   alone.
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     reason = "a measurement harness: its ranks, sizes and counts stay far below 2^32"
 )]
 
-use sequence::fold::{Fold, Frontier, Op, Work};
+use sequence::fold::{Fold, Frontier, Op, Row, Work};
 use sequence::{Change, Edit, Id, Kind, Step, Writer};
 use serde_json::json;
 use value::{Object, Value};
@@ -303,6 +307,39 @@ fn chains(len: u64) -> Result<Cost, Fail> {
     typist.put(&insert(500, "k"))
 }
 
+/// A text `ab` settled, then a room of `n` writers each inserting one char between `a` and `b` on
+/// that frontier alone, so every insert is concurrent with every other in one gap
+/// (docs/spec/fields/conflicts.yaml, Seat): a fold receiving their records settled, one at a time,
+/// an insert's cost.
+fn gap(n: u64) -> Result<Cost, Fail> {
+    let mut typist = Typist::new(Kind::Text);
+    typist.put(&insert(0, "ab"))?;
+    let frontier = Frontier::new(vec![(typist.writer, typist.counter)]);
+    let mut total = Cost::default();
+    for at in 0..n {
+        let writer = Writer::replica(&format!("gap {at}"));
+        let mut own = Typist::new(Kind::Text);
+        own.put(&insert(0, "ab"))?;
+        let ops = own
+            .fold
+            .author(None, (&writer, 1), (&writer, 0), &insert(1, "x"))
+            .map_err(|error| error.to_string())?;
+        let row = Row {
+            writer,
+            counter: 1,
+            stamp: at + 2,
+            frontier: frontier.clone(),
+            ops,
+        };
+        let fold = &mut typist.fold;
+        let start = fold.work;
+        let (usage, done) = HEAP.measure(|| fold.apply(&row));
+        done.map_err(|error| error.to_string())?;
+        total.add(&usage, &start, &fold.work);
+    }
+    Ok(total.per(n))
+}
+
 /// A rich text `2n` long with the stretch of key `k` over ranks `k..k + n`.
 fn overlapping(n: u64) -> Result<(Typist, Cost), Fail> {
     let mut typist = rich_text(2 * n)?;
@@ -551,10 +588,31 @@ fn mark_lines(n: u64) -> Result<Vec<String>, Fail> {
 }
 
 const COUNTED: &[&str] = &["allocations", "fold work"];
+
+fn gap_lines() -> Result<Vec<String>, Fail> {
+    Ok(lines(
+        "Seat",
+        "fold gap writers",
+        COUNTED,
+        (100, 1_000),
+        (gap(100)?, gap(1_000)?),
+        2,
+    ))
+}
 const ALL: &[&str] = &["allocations", "bytes allocated", "fold work"];
 
 #[expect(clippy::too_many_lines, reason = "one line per gate")]
-pub(super) fn run() -> Result<bool, Fail> {
+pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
+    if let Some(row) = only {
+        if row != "gap" {
+            return Err(format!("fold laws: no row {row}").into());
+        }
+        let out = gap_lines()?;
+        for line in &out {
+            println!("{line}");
+        }
+        return Ok(out.iter().all(|line| line.ends_with("\"pass\":true}")));
+    }
     let ((placed, settled, whole), (placed_m, settled_m, whole_m)) = (scans(600)?, scans(6_000)?);
     println!(
         "{}",
@@ -600,6 +658,7 @@ pub(super) fn run() -> Result<bool, Fail> {
             (settled, settled_m),
             2,
         ),
+        gap_lines()?,
         lines(
             "G9",
             "fold chains",

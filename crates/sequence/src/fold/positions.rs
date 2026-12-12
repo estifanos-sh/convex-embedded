@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use crate::chunk::Chosen;
-use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::codec::Writers;
@@ -33,11 +32,44 @@ struct Chain {
     side: Side,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct Links {
-    left: u32,
-    right: u32,
-    next: u32,
+const LEAST: Id = Id {
+    writer: Writer([0; WRITER]),
+    clock: 0,
+};
+
+const MOST: Id = Id {
+    writer: Writer([u8::MAX; WRITER]),
+    clock: u64::MAX,
+};
+
+/// docs/spec/fields/conflicts.yaml, Siblings
+struct Kids<'a> {
+    held: std::collections::btree_map::Range<'a, (u32, Side, Id), u32>,
+    chained: Option<(Id, u32)>,
+}
+
+impl Iterator for Kids<'_> {
+    type Item = (Id, u32);
+
+    fn next(&mut self) -> Option<(Id, u32)> {
+        let mut held = self.held.clone();
+        match (held.next(), self.chained) {
+            (Some(((_, _, id), _)), Some(chained)) if chained.0 < *id => self.chained.take(),
+            (Some(_), _) => self.held.next().map(|((_, _, id), kid)| (*id, *kid)),
+            (None, _) => self.chained.take(),
+        }
+    }
+}
+
+impl DoubleEndedIterator for Kids<'_> {
+    fn next_back(&mut self) -> Option<(Id, u32)> {
+        let mut held = self.held.clone();
+        match (held.next_back(), self.chained) {
+            (Some(((_, _, id), _)), Some(chained)) if chained.0 > *id => self.chained.take(),
+            (Some(_), _) => self.held.next_back().map(|((_, _, id), kid)| (*id, *kid)),
+            (None, _) => self.chained.take(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -250,7 +282,7 @@ impl Shifts {
 pub(super) struct Positions {
     rows: Handles,
     chains: BTreeMap<u32, Chain>,
-    links: FxHashMap<u32, Links>,
+    kids: BTreeMap<(u32, Side, Id), u32>,
     slots: Chosen<Writer, u32>,
     minted: Vec<(Writer, BTreeMap<u64, u32>)>,
     live: usize,
@@ -271,7 +303,7 @@ impl Positions {
         Self {
             rows: Handles::new(NONE),
             chains: BTreeMap::from([(ROOT, root)]),
-            links: FxHashMap::default(),
+            kids: BTreeMap::new(),
             slots: Chosen::from_iter([(Writer([0; WRITER]), 0)]),
             minted: vec![(Writer([0; WRITER]), BTreeMap::new())],
             live: 0,
@@ -343,30 +375,31 @@ impl Positions {
         self.rows.len()
     }
 
-    fn plain(&self, node: u32) -> Links {
-        let inside = self
-            .chain(node)
-            .is_some_and(|(first, chain)| node - first + 1 < chain.len);
-        Links {
-            left: NONE,
-            right: if inside { node + 1 } else { NONE },
-            next: NONE,
+    fn chained(&self, node: u32) -> Option<u32> {
+        self.chain(node)
+            .filter(|(first, chain)| node - first + 1 < chain.len)
+            .map(|_| node + 1)
+    }
+
+    fn kids(&self, node: u32, side: Side, above: Option<&Id>) -> Kids<'_> {
+        let from = above.map_or(std::ops::Bound::Included((node, side, LEAST)), |above| {
+            std::ops::Bound::Excluded((node, side, *above))
+        });
+        let chained = match side {
+            Side::Left => None,
+            Side::Right => self.chained(node).map(|kid| (self.id(kid), kid)),
+        };
+        Kids {
+            held: self
+                .kids
+                .range((from, std::ops::Bound::Included((node, side, MOST)))),
+            chained: chained.filter(|(id, _)| above.is_none_or(|above| id > above)),
         }
     }
 
-    fn held(&self, node: u32) -> Links {
-        self.links
-            .get(&node)
-            .copied()
-            .unwrap_or_else(|| self.plain(node))
-    }
-
-    fn put(&mut self, node: u32, links: Links) {
-        if links == self.plain(node) {
-            self.links.remove(&node);
-        } else {
-            self.links.insert(node, links);
-        }
+    fn adopt(&mut self, parent: u32, side: Side, node: u32) {
+        let id = self.id(node);
+        self.kids.insert((parent, side, id), node);
     }
 
     fn split(&mut self, node: u32) {
@@ -377,7 +410,6 @@ impl Positions {
             return;
         }
         let before = node - 1;
-        let links = self.held(before);
         let offset = node - first;
         if let Some(held) = self.chains.get_mut(&first) {
             held.len = offset;
@@ -394,15 +426,14 @@ impl Positions {
             },
         );
         self.minted[chain.writer as usize].1.insert(clock, node);
-        self.put(before, links);
+        self.adopt(before, Side::Right, node);
     }
 
     fn mint(&mut self, (parent, side): (u32, Side), first: &Id, start: u32, len: u32) {
         let writer = self.writer(&first.writer);
         if side == Side::Right && parent != ROOT && parent + 1 == start {
-            let free = !self.links.contains_key(&parent);
             let held = self.chain(parent).filter(|(at, chain)| {
-                free && at + chain.len == start
+                at + chain.len == start
                     && chain.writer == writer
                     && chain.clock + u64::from(chain.len) == first.clock
             });
@@ -424,7 +455,7 @@ impl Positions {
             },
         );
         self.minted[writer as usize].1.insert(first.clock, start);
-        self.link(parent, side, start);
+        self.adopt(parent, side, start);
     }
 
     /// docs/spec/fields/merge.yaml, Seed
@@ -505,7 +536,7 @@ impl Positions {
             if let Some(chain) = out.chains.get_mut(&start) {
                 chain.parent = parent;
             }
-            out.link(parent, side, start);
+            out.adopt(parent, side, start);
         }
         let (mut first, mut shown) = (1, true);
         let mut place = out.start();
@@ -688,19 +719,6 @@ impl Positions {
         reached
     }
 
-    fn link(&mut self, parent: u32, side: Side, node: u32) {
-        let mut above = self.held(parent);
-        let head = match side {
-            Side::Left => &mut above.left,
-            Side::Right => &mut above.right,
-        };
-        let next = std::mem::replace(head, node);
-        self.put(parent, above);
-        let mut own = self.held(node);
-        own.next = next;
-        self.put(node, own);
-    }
-
     #[cfg(feature = "counters")]
     fn placed_at(&self, node: u32) -> Placed {
         let (parent, side) = self.parent(node);
@@ -744,31 +762,6 @@ impl Positions {
         start
     }
 
-    fn among(
-        &self,
-        node: u32,
-        side: Side,
-        (low, high): (Option<u64>, Option<u64>),
-        work: &mut Work,
-    ) -> Vec<(u64, u32)> {
-        let links = self.held(node);
-        let mut at = match side {
-            Side::Left => links.left,
-            Side::Right => links.right,
-        };
-        let mut found = Vec::new();
-        while at != NONE {
-            work.steps += 1;
-            let rank = self.before(at, work).0;
-            if low.is_none_or(|low| rank > low) && high.is_none_or(|high| rank < high) {
-                found.push((rank, at));
-            }
-            at = self.held(at).next;
-        }
-        found.sort_unstable();
-        found
-    }
-
     fn seat(
         &self,
         (left, right, side): (u32, u32, Side),
@@ -778,11 +771,6 @@ impl Positions {
         let anchor = match side {
             Side::Left => right,
             Side::Right => left,
-        };
-        let links = self.held(anchor);
-        let children = match side {
-            Side::Left => links.left,
-            Side::Right => links.right,
         };
         let after = |node: u32, work: &mut Work| {
             if node == ROOT {
@@ -795,7 +783,7 @@ impl Positions {
             Side::Left => self.at(right, work),
             Side::Right => after(left, work),
         };
-        if children == NONE {
+        if self.kids(anchor, side, None).next().is_none() {
             return ahead(work);
         }
         let mut low = (left != ROOT).then(|| self.before(left, work).0);
@@ -806,25 +794,34 @@ impl Positions {
                 Side::Right => high = None,
             }
         }
-        let siblings = self.among(anchor, side, (low, high), work);
-        if let Some((_, larger)) = siblings.iter().find(|(_, node)| self.id(*node) > *first) {
-            let mut opening = *larger;
-            while let Some((_, node)) = self.among(opening, Side::Left, (low, high), work).first() {
-                opening = *node;
+        let mut between = |(_, node): &(Id, u32)| {
+            work.steps += 1;
+            let rank = self.before(*node, work).0;
+            low.is_none_or(|low| rank > low) && high.is_none_or(|high| rank < high)
+        };
+        if let Some((_, larger)) = self.kids(anchor, side, Some(first)).find(&mut between) {
+            let mut opening = larger;
+            while let Some((_, node)) = self.kids(opening, Side::Left, None).find(&mut between) {
+                opening = node;
             }
             return self.at(opening, work);
         }
-        match (side, siblings.last()) {
-            (Side::Right, Some((_, last))) => {
-                let mut closing = *last;
-                while let Some((_, node)) =
-                    self.among(closing, Side::Right, (low, high), work).last()
+        let last = match side {
+            Side::Left => None,
+            Side::Right => self.kids(anchor, side, None).rev().find(&mut between),
+        };
+        match last {
+            Some((_, mut closing)) => {
+                while let Some((_, node)) = self
+                    .kids(closing, Side::Right, None)
+                    .rev()
+                    .find(&mut between)
                 {
-                    closing = *node;
+                    closing = node;
                 }
                 after(closing, work)
             }
-            _ => ahead(work),
+            None => ahead(work),
         }
     }
 
@@ -843,26 +840,8 @@ impl Positions {
     pub(super) fn unseat(&mut self, node: u32, work: &mut Work) {
         self.split(node);
         let (parent, side) = self.parent(node);
-        let next = self.held(node).next;
-        let mut above = self.held(parent);
-        let head = match side {
-            Side::Left => &mut above.left,
-            Side::Right => &mut above.right,
-        };
-        if *head == node {
-            *head = next;
-            self.put(parent, above);
-        } else {
-            let mut at = *head;
-            while at != NONE && self.held(at).next != node {
-                at = self.held(at).next;
-            }
-            if at != NONE {
-                let mut links = self.held(at);
-                links.next = next;
-                self.put(at, links);
-            }
-        }
+        let id = self.id(node);
+        self.kids.remove(&(parent, side, id));
         let (at, _) = self.before(node, work);
         work.sought += 1;
         self.order.write(at, at + 1, &mut Write::Remove);
@@ -891,7 +870,7 @@ impl Positions {
                 chain.parent = parent;
                 chain.side = on;
             }
-            self.link(parent, on, node);
+            self.adopt(parent, on, node);
             (parent, on) = (node, Side::Right);
         }
         work.sought += 1;
@@ -914,26 +893,18 @@ impl Positions {
             self.minted[chain.writer as usize].1.remove(&chain.clock);
             self.live -= 1;
         }
-        self.links.remove(&node);
         self.release(node);
     }
 
     pub(super) fn bare(&self, node: u32, row: u32) -> bool {
-        let held = self.held(node);
-        [held.left, held.right].into_iter().all(|mut child| {
-            while child != NONE {
-                if self.rows.get(child) != row {
-                    return false;
-                }
-                child = self.held(child).next;
-            }
-            true
-        })
+        self.kids(node, Side::Left, None)
+            .chain(self.kids(node, Side::Right, None))
+            .all(|(_, kid)| self.rows.get(kid) == row)
     }
 
     pub(super) fn leaf(&self, node: u32) -> bool {
-        let node = self.held(node);
-        node.left == NONE && node.right == NONE
+        self.kids(node, Side::Left, None).next().is_none()
+            && self.kids(node, Side::Right, None).next().is_none()
     }
 
     /// docs/spec/fields/conflicts.yaml, Origins
@@ -948,12 +919,12 @@ impl Positions {
             work.passed += 1;
             right = self.next(right, work);
         }
-        let mut child = self.held(left).right;
-        while child != NONE && !known(child) {
-            work.passed += 1;
-            child = self.held(child).next;
-        }
-        let side = if child == NONE {
+        let child = self.kids(left, Side::Right, None).find(|(_, kid)| {
+            let held = known(*kid);
+            work.passed += u64::from(!held);
+            held
+        });
+        let side = if child.is_none() {
             Side::Right
         } else {
             Side::Left
@@ -1012,8 +983,8 @@ impl Positions {
         each("positions");
         drop(std::mem::take(&mut self.chains));
         each("chains");
-        drop(std::mem::take(&mut self.links));
-        each("links");
+        drop(std::mem::take(&mut self.kids));
+        each("kids");
         drop(std::mem::take(&mut self.minted));
         drop(std::mem::take(&mut self.slots));
         each("minted");

@@ -85,6 +85,20 @@ export class Sorted<K> {
     }
   }
 
+  *down(key: K): Generator<K> {
+    let at = this.#bucket(key);
+    let held = this.#buckets.peek(at);
+    if (held === undefined) return;
+    const slot = this.#find(held.keys, key);
+    let end = this.#holds(held.keys, slot, key) ? slot + 1 : slot;
+    while (held !== undefined) {
+      yield* held.keys.slice(0, end).reverse();
+      at -= 1;
+      held = at < 0 ? undefined : this.#buckets.peek(at);
+      end = held?.keys.length ?? 0;
+    }
+  }
+
   get first(): K | undefined {
     return this.#buckets.peek(0)?.keys[0];
   }
