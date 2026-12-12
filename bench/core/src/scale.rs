@@ -27,6 +27,8 @@
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,
 //!   (`carry.rs`, the `device` feature).
+//! - `decided <pack> [dir]`: replicated mutations refused offline while `keys.state` loads, each
+//!   settled as the device's own and the core idle after it (`decided.rs`, the `device` feature).
 //! - `paired <pack> <socket> [dir]`: two principals' devices sharing one room end to end, over
 //!   the same deployment and links played in process (`paired.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
@@ -161,6 +163,7 @@ mod child;
 mod cleared;
 mod closed;
 mod collected;
+mod decided;
 mod deleted;
 mod denied;
 mod device;
@@ -339,6 +342,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("auth") => auth::auth(&args[1..]),
         Some("failover") => failover::run(&args[1..]),
         Some("carry") => carry::run(&args[1..]),
+        Some("decided") => decided::run(&args[1..]),
         Some("ceiling") => ceiling::run(&args[1..]),
         Some("schedule") => scheduled::run(&args[1..]),
         Some("sign") => sign::run(&args[1..]),

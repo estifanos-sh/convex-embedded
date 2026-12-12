@@ -190,6 +190,7 @@ impl Core {
                 Done::Returned(_) => false,
             };
         deployment
+            && self.reaches()
             && !ran.members
             && !request.internal
             && request.job.is_none()
