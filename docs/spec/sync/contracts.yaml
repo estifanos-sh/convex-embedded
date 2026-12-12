@@ -4,8 +4,10 @@ Derived:
   rule: >-
     `tools/generate.ts` derives each identity from what a compiler, the encoder or the declarations
     say, never source text: comments, formatting, body-only refactors and the words of a code's
-    description (errors/codes.yaml, Stable) never rotate one, a signature or declaration edit always
-    does, and no version is kept by hand.
+    description (errors/codes.yaml, Stable) or of an error's message never rotate one, a signature
+    or declaration edit always does, and no version is kept by hand. An error whose crate an
+    identity digests writes its `Display` by hand, since a compiler reports the attribute a derived
+    one reads its message from.
   from: []
 
 Identities:

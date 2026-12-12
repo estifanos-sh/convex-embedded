@@ -1,109 +1,143 @@
+use std::fmt;
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum StorageError {
     /// The log-structured engine refused or failed an operation.
-    #[error("engine: {0}")]
     Engine(lsm::Error),
 
-    #[error("commit outcome is indeterminate; reopen before resolving its outcome: {0}")]
     CommitIndeterminate(#[source] Box<Self>),
 
     /// A call on a store instance a failed durable sync ended. Only a reopen serves again.
-    #[error(
-        "the store instance ended after a durable sync failed or a store job panicked; reopen it"
-    )]
     Ended,
 
     /// A call on a store its host closed, in the words Convex's client refuses a call after
     /// `close` with.
-    #[error("{}", value::Codes::embedded_closed())]
     Closed,
 
     /// An engine or binding assumption broke (docs/spec/errors/codes.yaml, Invariant); a store
     /// job that panicked also ended the instance.
-    #[error("invariant broke: {0}")]
     Invariant(String),
 
-    #[error("invalid identifier: {0:?}")]
     InvalidIdent(String),
 
-    #[error("reserved column name: {0}")]
     ReservedColumn(String),
 
     /// The store holds bytes this engine cannot read: a corrupt manifest, a missing contract or
     /// generation, a record no codec decodes. An open empties such a store and opens it afresh,
     /// its outbox kept (docs/spec/storage/layout.md, Emptied).
-    #[error("incompatible store: {0}")]
     IncompatibleStore(String),
 
     /// The store was written under another physical layout, such as an older release's. An open
     /// empties such a store and opens it afresh, its outbox kept.
-    #[error("store written under another layout: {0}")]
     Layout(String),
 
     /// The outbox holds what this build cannot read: the open is refused and every byte is left,
     /// the store's own too (docs/spec/storage/outbox.md, Incompatible).
-    #[error("incompatible outbox: {0}")]
     Outbox(String),
 
     /// Input the store refuses as it stands; an assumption of its own that broke is
     /// [`Self::Invariant`].
-    #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
     /// A row of a candidate generation the target schema refuses, named with its table and the
     /// remedy: the migration stops before its cutover, and the active generation is kept.
-    #[error("{0}")]
     Rejected(String),
 
     /// What a held page disclosed or a write names that this device does not hold yet: a field held
     /// only as a manifest, a row, a file's bytes (docs/spec/errors/codes.yaml, Unheld).
-    #[error("{0} is not held on this device; its state has not been loaded")]
     Unheld(String),
 
     /// Input the caller passed that the API does not accept: a plan naming an identity outside
     /// the field it edits.
-    #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
     /// Input Convex refuses with a documented error, carried in Convex's own words: a filter's
     /// field path or evaluation.
-    #[error("{0}")]
     Convex(String),
 
     /// An append no admitting path takes, named by the one refusal vocabulary, and the bound it
     /// crossed in the words the deployment refuses it with.
-    #[error("admission refused {}: {}", .0.code(), .1)]
     Inadmissible(crate::types::Refusal, String),
 
     /// A bound Convex imposes, crossed, in Convex's words, which Convex raises as a plain `Error`:
     /// `limitExceeded` as any refusal of a bound (docs/spec/errors/codes.yaml, Inadmissible;
     /// docs/spec/errors/names.yaml, Convex).
-    #[error("{0}")]
     Exceeded(String),
 
     /// docs/spec/errors/codes.yaml, Desync
-    #[error("{}: {table} {row_id} has no {lacks}", value::Codes::embedded_desync())]
     Desync {
         table: String,
         row_id: String,
         lacks: &'static str,
     },
 
-    #[error("decode: expected {expected} at column {index}, got {got}")]
     Decode {
         expected: &'static str,
         index: usize,
         got: String,
     },
 
-    #[error("system clock is before the unix epoch")]
     Clock,
 
-    #[error("storage owner lease: {0}")]
     Owner(#[from] std::io::Error),
+}
+
+/// docs/spec/sync/contracts.yaml, Derived
+impl fmt::Display for StorageError {
+    #[expect(
+        clippy::use_debug,
+        reason = "docs/engineering/size.yaml, Errors; docs/spec/sync/contracts.yaml, Derived"
+    )]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Engine(error) => write!(f, "engine: {error}"),
+            Self::CommitIndeterminate(error) => write!(
+                f,
+                "commit outcome is indeterminate; reopen before resolving its outcome: {error}"
+            ),
+            Self::Ended => f.write_str(
+                "the store instance ended after a durable sync failed or a store job panicked; reopen it",
+            ),
+            Self::Closed => f.write_str(value::Codes::embedded_closed()),
+            Self::Invariant(what) => write!(f, "invariant broke: {what}"),
+            Self::InvalidIdent(name) => write!(f, "invalid identifier: {name:?}"),
+            Self::ReservedColumn(name) => write!(f, "reserved column name: {name}"),
+            Self::IncompatibleStore(what) => write!(f, "incompatible store: {what}"),
+            Self::Layout(what) => write!(f, "store written under another layout: {what}"),
+            Self::Outbox(what) => write!(f, "incompatible outbox: {what}"),
+            Self::Unsatisfiable(what) => write!(f, "unsatisfiable: {what}"),
+            Self::Rejected(words) | Self::Convex(words) | Self::Exceeded(words) => {
+                f.write_str(words)
+            }
+            Self::Unheld(what) => write!(
+                f,
+                "{what} is not held on this device; its state has not been loaded"
+            ),
+            Self::InvalidArgument(what) => write!(f, "invalid argument: {what}"),
+            Self::Inadmissible(refusal, words) => {
+                write!(f, "admission refused {}: {words}", refusal.code())
+            }
+            Self::Desync {
+                table,
+                row_id,
+                lacks,
+            } => write!(
+                f,
+                "{}: {table} {row_id} has no {lacks}",
+                value::Codes::embedded_desync()
+            ),
+            Self::Decode {
+                expected,
+                index,
+                got,
+            } => write!(f, "decode: expected {expected} at column {index}, got {got}"),
+            Self::Clock => f.write_str("system clock is before the unix epoch"),
+            Self::Owner(error) => write!(f, "storage owner lease: {error}"),
+        }
+    }
 }
 
 impl StorageError {

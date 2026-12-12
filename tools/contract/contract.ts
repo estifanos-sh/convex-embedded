@@ -57,6 +57,8 @@ export const FILES = {
 } as const;
 
 type Ids = Record<(typeof NAMES)[number], string>;
+// The message a derived `Display` states, as rustdoc reports the attribute that declares it.
+const MESSAGE = /^#\[error\(\s*"((?:[^"\\]|\\.)*)"/;
 
 /** Every file the contract writes, relative to the checkout. */
 export const paths = (): string[] => [...Object.values(FILES), ...Object.values(RECORDS)];
@@ -324,20 +326,27 @@ export class Contract {
   }
 
   /**
-   * Fail when a code's description reaches an identity. Each description is reworded wherever a
-   * compiled surface holds its text, as a build of the reworded source would hold it, and an
-   * identity that then moves digests it (docs/spec/sync/contracts.yaml, Derived). A description is
-   * a diagnostic default, never a signature (docs/spec/errors/codes.yaml, Stable), and the store's
-   * layout and the component's stamp name the wire identity (docs/spec/sync/reset.md, Stamp): one
-   * that digests a description turns a wording fix into a reset of every deployment and an
-   * emptying of every store.
+   * Fail when words reach an identity: a code's description, or the message an `#[error]`
+   * attribute states. Each is reworded wherever a compiled surface holds its text, as a build of
+   * the reworded source would hold it, and an identity that then moves digests it
+   * (docs/spec/sync/contracts.yaml, Derived). A description is a diagnostic default, never a
+   * signature (docs/spec/errors/codes.yaml, Stable), and rustdoc reports an item's attributes, a
+   * derived `Display`'s message among them. The store's layout and the component's stamp name the
+   * wire identity (docs/spec/sync/reset.md, Stamp): a copy edit that rotates it resets every
+   * deployment and empties every store.
    */
   described(): void {
     const texts = Object.values(this.declaration.data.codes).map((about) =>
       JSON.stringify(about).slice(1, -1),
     );
-    const reword = (held: string): string =>
-      texts.reduce((text, about) => text.replaceAll(about, `${about}, reworded`), held);
+    const reword = (held: string): string => {
+      const message = MESSAGE.exec(held)?.[1];
+      const stated =
+        message !== undefined && /[A-Za-z]/.test(message.replaceAll(/\{[^}]*\}/g, ""))
+          ? held.replace(message, `${message}, reworded`)
+          : held;
+      return texts.reduce((text, about) => text.replaceAll(about, `${about}, reworded`), stated);
+    };
     const each = (value: unknown): unknown => {
       if (typeof value === "string") return reword(value);
       if (Array.isArray(value)) return value.map(each);
@@ -360,7 +369,7 @@ export class Contract {
     const moved = NAMES.filter((name) => reworded[name] !== ids[name]);
     if (moved.length > 0) {
       throw new Error(
-        `rewording a code's description moves the ${moved.join(", ")} identity: a description in \`packages/embedded/src/contract/codes.ts\` reaches a compiled surface as a constant's value or a literal type`,
+        `rewording a code's description or an \`#[error]\` message moves the ${moved.join(", ")} identity: a description in \`packages/embedded/src/contract/codes.ts\` reaches a compiled surface as a constant's value or a literal type, or an error states its message in an attribute, where a hand-written \`Display\` keeps it out of the surface`,
       );
     }
   }
