@@ -170,7 +170,9 @@ export class Admission {
     this.#expect("listed again", await this.#listed(device), true);
     await this.#seat(device, "reset", keyring);
     this.#expect("the sibling a Reset dismissed", await this.#listed(sibling), false);
+    this.#expect("its public after the Reset commits", await this.#published(sibling), false);
     this.#expect("the Reset's signer", await this.#listed(device), true);
+    this.#expect("the signer's public kept", await this.#published(device), true);
     const foreign = "44".repeat(32);
     this.#expect(
       "another principal lists a key",

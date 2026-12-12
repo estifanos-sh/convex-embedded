@@ -6,11 +6,18 @@
  * re-key admitted; and in the owner's account log a `Reset` by its recovery member, which leaves
  * joined only that member and the device it keeps, so a later entry of the call a dismissed device
  * signs is refused with every entry before it, and the call without it is admitted. Counts the
- * documents each append reads and writes.
+ * documents each append reads and writes. The directory rows the account's devices write, a row's
+ * principal its partition key and the log's its user as the product sends each, go at the commit
+ * of the `Reset` that dismisses or the `Remove` that removes their device, with its published
+ * public, and no other row does ({@link Admitted}, {@link Requested}).
  */
 import { Hex } from "../../src/lib/digest";
 import { LIMITS } from "../../src/lib/limits";
-import type { Op, Public } from "../../src/lib/sealed";
+import { Partition } from "../../src/lib/partition";
+import { Published } from "../../src/lib/published";
+import { type Op, type Public, writePublic } from "../../src/lib/sealed";
+import { Writer } from "../../src/lib/writer";
+import * as directory from "../../src/component/directory";
 import { append, entries, escrow, join } from "../../src/component/keyrings";
 import { Keyrings } from "../../src/component/keyring";
 import { Versions, type Ctx } from "../oracle/store";
@@ -18,6 +25,8 @@ import { Ring, type Wrapped, published, wrapping } from "../ring";
 import { Signer } from "../signer";
 import type { Appended, Attributed, Invited, Paged } from "../../../../docs/spec/sync/keys.yaml";
 import type { Suited } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
+import type { Requested } from "../../../../docs/spec/sync/seal.yaml";
 
 const ZERO = new Uint8Array(32);
 const MEMBERS = 200;
@@ -746,6 +755,44 @@ export class KeyringAppends {
     );
   }
 
+  /** A public of its own for the device `key`, as it publishes one beside its row. */
+  static #public(this: void, key: Uint8Array): Uint8Array<ArrayBuffer> {
+    const { suite, key: bytes } = published();
+    bytes.fill(0).set(key);
+    const out = new Writer();
+    writePublic(out, { suite, key: bytes });
+    return out.finish().slice();
+  }
+
+  /** `user`'s device `key` writing its directory row, as `directory.write` is sent it. */
+  async #list(user: string, key: Uint8Array): Promise<Outcome> {
+    return await this.#call(directory.write, {
+      principal: Partition.encode(user),
+      user,
+      key: Hex.encode(key),
+      replica: Hex.encode(key.slice(0, 16)),
+      published: KeyringAppends.#public(key).buffer,
+    });
+  }
+
+  /** {@link Admitted}, {@link Requested}: whether `user`'s device `key` is listed, and published. */
+  async #listed(what: string, user: string, key: Uint8Array, wanted: boolean): Promise<void> {
+    const listed = await this.#call(directory.listed, { key: Hex.encode(key) });
+    const named = await this.#call(directory.published, {
+      principal: Partition.encode(user),
+      name: Published.decode(KeyringAppends.#public(key)),
+    });
+    const seen = {
+      listed: listed.value === true,
+      published: named.admitted && named.value !== null,
+    };
+    const pass = listed.admitted && seen.listed === wanted && seen.published === wanted;
+    if (!pass) this.#failed += 1;
+    this.#lines.push(
+      `gate ${JSON.stringify({ gate: `keyrings ${what}`, ...seen, expected: wanted, pass })}`,
+    );
+  }
+
   /** The documents of `table` the newest version holds. */
   #held(table: string): number {
     return this.#store.count(table);
@@ -1023,6 +1070,14 @@ export class KeyringAppends {
       }),
       true,
     );
+    for (const [user, signer] of [
+      [owner.user, owner.signer],
+      [owner.user, dropped],
+      [owner.user, keep],
+      [forger.user, forger.signer],
+    ] as const)
+      this.#expect("a device lists its key", await this.#list(user, signer.key), true);
+    await this.#listed("a device listed before the Reset", owner.user, dropped.key, true);
     const reset = [
       ...(await signed(
         recovery,
@@ -1057,6 +1112,20 @@ export class KeyringAppends {
       await this.#append(owner.user, { root: ring.root, entries: reset }),
       true,
     );
+    await this.#listed("a device the Reset dismissed", owner.user, dropped.key, false);
+    await this.#listed(
+      "the root's device the Reset dismissed",
+      owner.user,
+      owner.signer.key,
+      false,
+    );
+    await this.#listed("the device the Reset keeps", owner.user, keep.key, true);
+    await this.#listed(
+      "another principal's device past the Reset",
+      forger.user,
+      forger.signer.key,
+      true,
+    );
     this.#expect(
       "an Add the dismissed device signs after the Reset",
       await this.#append(owner.user, {
@@ -1082,6 +1151,33 @@ export class KeyringAppends {
         entries: await signed(keep, device(dropped)),
       }),
       true,
+    );
+    this.#expect(
+      "the device added again lists its key",
+      await this.#list(owner.user, dropped.key),
+      true,
+    );
+    await this.#listed("the device added again", owner.user, dropped.key, true);
+    this.#expect(
+      "a Remove of that device",
+      await this.#append(owner.user, {
+        root: ring.root,
+        entries: await signed(keep, { op: "remove", member: { kind: "device", key: dropped.key } }),
+      }),
+      true,
+    );
+    await this.#listed("the device its Remove removed", owner.user, dropped.key, false);
+    await this.#listed("the Remove's signer", owner.user, keep.key, true);
+    await this.#listed(
+      "another principal's device past the Remove",
+      forger.user,
+      forger.signer.key,
+      true,
+    );
+    this.#expect(
+      "the removed device lists its key again",
+      await this.#list(owner.user, dropped.key),
+      false,
     );
   }
 }
