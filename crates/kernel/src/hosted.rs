@@ -543,7 +543,7 @@ impl Core {
         let owed = match self.store.fields().unshown(1) {
             Ok(rows) => !rows.is_empty(),
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
                 return;
             }
         };
@@ -601,7 +601,7 @@ impl Core {
                 let unsent: Vec<u32> = self.hosted.placing.keys().copied().collect();
                 self.hosted.placing.clear();
                 self.refuse_unsent(&unsent, &crate::failed(&failure));
-                self.failure.get_or_insert(failure);
+                self.broken.fail(failure);
                 return;
             }
         };
@@ -655,7 +655,7 @@ impl Core {
             .filter(|(call, _)| barred.contains(call))
             .map(|(call, _)| (*call, None));
         self.hosted.anchors.extend(held);
-        self.failure.get_or_insert(failure);
+        self.broken.fail(failure);
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried

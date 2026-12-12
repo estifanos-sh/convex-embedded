@@ -2,7 +2,7 @@
 
 use crate::client::Arrived;
 use crate::reads::Reads;
-use binding::{CoreCall, CoreInput, Failure, Message, Mode, Reader, Reply};
+use binding::{CoreCall, CoreEffect, CoreInput, Failure, Message, Mode, Reader, Reply};
 use remote::Operations;
 use storage::StorageError;
 use value::Time;
@@ -138,7 +138,7 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Listened; docs/spec/sync/peers.yaml, Book
+    /// docs/spec/runtime/kernel.yaml, Listened, Broken; docs/spec/sync/peers.yaml, Book
     pub(super) fn found(&mut self, input: &CoreInput<'_>) {
         let written = match input {
             CoreInput::Found { key, addresses } => {
@@ -153,7 +153,13 @@ impl Core {
                         self.peers.found(key);
                         self.store.book().found(key, &addresses).map(|_| ())
                     }
-                    _ => Err(partial()),
+                    _ => {
+                        self.outbox.effect(&CoreEffect::Trace {
+                            span: "peers.found".to_owned(),
+                            error: partial().message(),
+                        });
+                        Ok(())
+                    }
                 }
             }
             CoreInput::Browsed => self.store.book().browsed(),
@@ -169,7 +175,7 @@ impl Core {
             _ => Ok(()),
         };
         if let Err(error) = written {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
     }
 

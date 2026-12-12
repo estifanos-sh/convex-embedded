@@ -47,7 +47,7 @@ impl Core {
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
         if let Err(error) = self.admit() {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
         self.stand_keys();
         self.hold();
@@ -56,7 +56,7 @@ impl Core {
         self.wake_actions(now);
         self.stand_keys();
         if let Err(error) = self.outbox.sealer.keep() {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
         self.linked_keys(now);
     }
@@ -68,7 +68,7 @@ impl Core {
                 self.rendered(now, moved);
             }
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
     }
@@ -92,10 +92,10 @@ impl Core {
             return;
         };
         if let Err(error) = self.peers.offline(&self.store) {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
         if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted) {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
         self.keep(frames);
     }
@@ -116,7 +116,7 @@ impl Core {
                 Some(withheld)
             }
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
                 None
             }
         };
@@ -124,7 +124,7 @@ impl Core {
             Ok(true) => client.wanted(now),
             Ok(false) => {}
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
         let (reads, appends, reloaded) = self.outbox.sealer.wanted();
@@ -142,7 +142,7 @@ impl Core {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.failure.get_or_insert_with(|| error.into());
+                    self.broken.fail(error.into());
                 }
             }
         }
@@ -163,7 +163,7 @@ impl Core {
             }
             Ok(false) => {}
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
@@ -174,7 +174,7 @@ impl Core {
                 client.placed(now, moved, (&mut self.outbox, &mut self.watches));
             }
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
         if let Err(error) = self.peers.carry(
@@ -183,7 +183,7 @@ impl Core {
             client,
             (&mut self.outbox, &mut self.watches),
         ) {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
         let report = client.report();
         let down = (report.tick.as_ref()).is_some_and(|tick| tick.connected == Some(false));
@@ -197,7 +197,7 @@ impl Core {
     #[inline(never)]
     fn conclude(&mut self, now: Time) -> Step {
         if let Err(error) = self.admit() {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
         self.settled_turn(now);
         self.serve();
@@ -236,7 +236,7 @@ impl Core {
                 }
             }
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
     }
@@ -287,7 +287,7 @@ impl Core {
         }
         let mut shares = sealer::Shares::default();
         if let Err(error) = self.outbox.sealer.present(&mut shares) {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
         for (link, token) in shares.0 {
             self.outbox.effect(&CoreEffect::Share { link, token });
@@ -307,11 +307,9 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn, Slotted
     #[inline(never)]
     pub(super) fn reply(&mut self, now: Time, mut step: Step) -> Vec<u8> {
-        // docs/spec/storage/close.md, Steps
-        let closing = !self.is_open() && self.failure == Some(self.refused().into());
-        if self.ending() || closing {
-            // docs/spec/runtime/kernel.yaml, Reopened
-            self.failure = None;
+        // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/close.md, Steps
+        if self.ending() || !self.is_open() && self.broken.is(&self.refused().into()) {
+            self.broken.clear();
         }
         self.outbox.flush(&self.store);
         self.release_firsts();
@@ -338,7 +336,7 @@ impl Core {
                 .reports
                 .turn(&self.store, &mut self.peers, &mut self.outbox)
             {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
             let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
             match turned {
@@ -349,7 +347,7 @@ impl Core {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.failure.get_or_insert_with(|| error.into());
+                    self.broken.fail(error.into());
                 }
             }
         }
@@ -363,7 +361,7 @@ impl Core {
         #[cfg(feature = "counters")]
         let _encode = storage::Phase::enter("reply encode");
         if effects.is_empty()
-            && let Some(error) = self.failure.take()
+            && let Some(error) = self.broken.take()
         {
             return Reply::failed(&error);
         }
@@ -408,7 +406,7 @@ impl Core {
             Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
                 Ok(wake) => Step::Idle { wake },
                 Err(error) => {
-                    self.failure.get_or_insert_with(|| error.into());
+                    self.broken.fail(error.into());
                     IDLE
                 }
             },
@@ -422,7 +420,7 @@ impl Core {
             },
             Ok(step) => step,
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
                 Step::Busy
             }
         }

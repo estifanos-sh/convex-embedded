@@ -34,6 +34,30 @@ Owes:
     action's wake is all it waits for.
   from: [Turn, storage/maintenance.Unit, principles.Events, principles.Explicit]
 
+Broken:
+  rule: >-
+    A turn's reply is a failure only for what broke of the device's own: a step of the turn whose
+    store failed it, kept as the core's one state from the first step that failed, written only
+    where a step hands its store's error on, until a reply that releases no effect carries it and
+    ends the store on its host (storage/end.md, Turn). An instance's end is the reopen's instead
+    (Reopened), and a stopping core's own refusal breaks nothing (storage/close.md, Steps). What
+    the core is handed from outside it refuses where it arrives and for that alone, by the code its
+    call settles with, or traced in its span where no call carries it (runtime/calls.yaml, Trace),
+    and the turn serves on: a resolve whose key is not 32 bytes or whose addresses end inside one
+    is traced `peers.found` and holds nothing (sync/peers.yaml, Book).
+  from:
+    [
+      Turn,
+      Reopened,
+      storage/end.Turn,
+      storage/close.Steps,
+      runtime/calls.Trace,
+      sync/peers.Book,
+      principles.NoLoss,
+      principles.Typed,
+      principles.Explicit,
+    ]
+
 Woken:
   rule: >-
     `Idle` names the one monotonic instant the host's single timer wakes the core at, replacing any

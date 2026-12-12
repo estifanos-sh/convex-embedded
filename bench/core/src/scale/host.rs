@@ -4,7 +4,10 @@
 //! effects it performs itself, whatever the answers hold. A byte payload crossing the boundary is
 //! copied once: the appended piece a call carries is read from its frame in place, and a reply's
 //! pieces are written once into the buffer the platform owns. Then H7: a turn the platform cannot
-//! take ends the store (docs/spec/storage/end.md, Turn), so a call it carried never hangs.
+//! take ends the store (docs/spec/storage/end.md, Turn), so a call it carried never hangs. Then H8: a
+//! resolve the core refuses by its form (a key that is not 32 bytes, an address cut short) is
+//! refused alone and traced, the store serving the flushes after it
+//! (docs/spec/runtime/kernel.yaml, Broken).
 
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Sender};
@@ -16,7 +19,7 @@ use binding::{
     CoreAnswer, CoreCall, CoreEffect, CoreInput, Failure, FetchRequest, Header, Reply, Upload,
 };
 use host::abi::c::{CemBuffer, CemPerformer, CemSlice, cem_buffer_free};
-use host::{Host, Once, Performer, Turn};
+use host::{Host, Once, Performer, Settled, Turn};
 use kernel::Outbox;
 use value::{Message, Value, Writer};
 
@@ -201,22 +204,16 @@ impl Performer for Untaken {
 
 const UNTAKEN_HANG: Duration = Duration::from_secs(10);
 
-/// Whether the platform hears its store fail once a flush settles in a turn it cannot take.
-fn untaken(dir: &std::path::Path, refuses: bool) -> Result<bool, String> {
-    let path = dir.join(if refuses {
-        "refused.store"
-    } else {
-        "dropped.store"
-    });
-    std::fs::remove_dir_all(&path).ok();
-    let (heard, hearing) = mpsc::channel();
+/// A store at `path` whose turns `performer` takes.
+fn open(path: &std::path::Path, performer: Box<dyn Performer>) -> Result<Host, String> {
+    std::fs::remove_dir_all(path).ok();
     let (opened, opening) = mpsc::channel();
     Host::open(
         path.to_string_lossy().into_owned(),
         None,
         None,
         crate::KEY,
-        Box::new(Untaken { refuses, heard }),
+        performer,
         Once::new(
             Box::new(move |host| {
                 opened.send(host).ok();
@@ -229,10 +226,45 @@ fn untaken(dir: &std::path::Path, refuses: bool) -> Result<bool, String> {
             },
         ),
     );
-    let host = opening
+    opening
         .recv_timeout(UNTAKEN_HANG)
         .map_err(|_| "the store never opened".to_owned())?
-        .map_err(|failure| failure.message)?;
+        .map_err(|failure| failure.message)
+}
+
+/// What the store answered `ask`, none when it never did.
+fn asked(ask: impl FnOnce(Settled<()>)) -> Option<Result<(), Failure>> {
+    let (told, telling) = mpsc::channel();
+    ask(Once::new(
+        Box::new(move |done| {
+            told.send(done).ok();
+        }),
+        || Ok(()),
+    ));
+    telling.recv_timeout(UNTAKEN_HANG).ok()
+}
+
+fn close(host: Host) {
+    asked(|stopped| host.close(stopped));
+}
+
+/// Waits out the turn that takes what `host` was given, and the turn after it: the loop takes a
+/// suspend only after the turn of the inputs before it, and a resume runs the next at once
+/// (docs/spec/runtime/host.yaml, Loop).
+fn turned(host: Host) {
+    asked(|suspended| host.suspend(suspended));
+    asked(|resumed| host.resume(resumed));
+}
+
+/// Whether the platform hears its store fail once a flush settles in a turn it cannot take.
+fn untaken(dir: &std::path::Path, refuses: bool) -> Result<bool, String> {
+    let path = dir.join(if refuses {
+        "refused.store"
+    } else {
+        "dropped.store"
+    });
+    let (heard, hearing) = mpsc::channel();
+    let host = open(&path, Box::new(Untaken { refuses, heard }))?;
     host.give(vec![CoreInput::Flush { call: 0 }])
         .map_err(|failure| failure.message)?;
     let failed = loop {
@@ -242,14 +274,7 @@ fn untaken(dir: &std::path::Path, refuses: bool) -> Result<bool, String> {
             Err(_) => break None,
         }
     };
-    let (stopped, stopping) = mpsc::channel();
-    host.close(Once::new(
-        Box::new(move |closed| {
-            stopped.send(closed).ok();
-        }),
-        || Ok(()),
-    ));
-    stopping.recv_timeout(UNTAKEN_HANG).ok();
+    close(host);
     println!(
         "H7 host: a flush whose turn the platform {}: {}",
         if refuses { "refused" } else { "dropped" },
@@ -262,6 +287,143 @@ fn untaken(dir: &std::path::Path, refuses: bool) -> Result<bool, String> {
         ),
     );
     Ok(failed.is_some())
+}
+
+enum Served {
+    Settled(u32),
+    Traced(String),
+    Failed(Failure),
+}
+
+/// A platform that takes every turn, telling the calls it settled and the spans it traced.
+struct Taken {
+    heard: Sender<Served>,
+}
+
+impl Performer for Taken {
+    fn perform(&mut self, turn: Turn) -> Result<(), Failure> {
+        let Some(reply) = turn.reply() else {
+            return Ok(());
+        };
+        let heard = &self.heard;
+        Reply::decode(&reply, &mut |input| {
+            input.bool()?;
+            if input.bool()? {
+                input.f64()?;
+            }
+            while !input.rest().is_empty() {
+                match CoreEffect::decode(input)? {
+                    CoreEffect::Settle {
+                        call,
+                        answer: CoreAnswer::Done,
+                    } => {
+                        heard.send(Served::Settled(call)).ok();
+                    }
+                    CoreEffect::Trace { span, .. } => {
+                        heard.send(Served::Traced(span)).ok();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn failed(&mut self, failure: &Failure) {
+        self.heard.send(Served::Failed(failure.clone())).ok();
+    }
+}
+
+const FLUSHES: [u32; 2] = [7, 8];
+
+/// Whether a store handed a resolve of `key` at `addresses` serves the flushes after it, each
+/// behind a resolve of a key it does not want, and traces the resolve exactly when `refused`.
+fn resolved(
+    dir: &std::path::Path,
+    name: &str,
+    (key, addresses): (Vec<u8>, Vec<u8>),
+    refused: bool,
+) -> Result<bool, String> {
+    let (heard, hearing) = mpsc::channel();
+    let host = open(
+        &dir.join(format!("{}.store", name.replace(' ', "-"))),
+        Box::new(Taken { heard }),
+    )?;
+    host.give(vec![CoreInput::Found { key, addresses }])
+        .map_err(|failure| failure.message)?;
+    turned(host);
+    turned(host);
+    let mut settled = 0;
+    let mut traced = Vec::new();
+    let mut failed = None;
+    'flushes: for call in FLUSHES {
+        let given = host
+            .give(vec![CoreInput::Found {
+                key: vec![9; 32],
+                addresses: Vec::new(),
+            }])
+            .and_then(|_| host.give(vec![CoreInput::Flush { call }]));
+        if given.is_err() {
+            break;
+        }
+        loop {
+            match hearing.recv_timeout(UNTAKEN_HANG) {
+                Ok(Served::Settled(done)) if done == call => {
+                    settled += 1;
+                    break;
+                }
+                Ok(Served::Settled(_)) => {}
+                Ok(Served::Traced(span)) => traced.push(span),
+                Ok(Served::Failed(failure)) => {
+                    failed = Some(failure);
+                    break 'flushes;
+                }
+                Err(_) => break 'flushes,
+            }
+        }
+        turned(host);
+    }
+    close(host);
+    for heard in hearing.try_iter() {
+        match heard {
+            Served::Failed(failure) => failed = Some(failure),
+            Served::Traced(span) => traced.push(span),
+            Served::Settled(_) => {}
+        }
+    }
+    let spans: &[&str] = if refused { &["peers.found"] } else { &[] };
+    let pass = failed.is_none() && settled == FLUSHES.len() && traced == spans;
+    println!(
+        "H8 host: a resolve of {name}: {}, {settled} of {} flushes after it settled, traced [{}]: {}",
+        failed.as_ref().map_or_else(
+            || "the store served on".to_owned(),
+            |failure| format!(
+                "the store failed {}",
+                failure.code.as_deref().unwrap_or("untyped")
+            ),
+        ),
+        FLUSHES.len(),
+        traced.join(", "),
+        if pass { "pass" } else { "RED" },
+    );
+    Ok(pass)
+}
+
+/// Whether each malformed resolve is refused alone, and a whole one of an unwanted key ignored.
+fn resolves(dir: &std::path::Path) -> Result<bool, String> {
+    let mut held = true;
+    for (name, resolve, refused) in [
+        ("a 31-byte key", (vec![7; 31], vec![0; 18]), true),
+        ("a cut address", (vec![7; 32], vec![0; 17]), true),
+        (
+            "a whole key it does not want",
+            (vec![7; 32], vec![0; 18]),
+            false,
+        ),
+    ] {
+        held &= resolved(dir, name, resolve, refused)?;
+    }
+    Ok(held)
 }
 
 #[expect(
@@ -349,7 +511,14 @@ pub(crate) fn run() -> ExitCode {
             "H7 host: a dropped turn was answered, so the refused case is no longer the only way out"
         );
     }
-    if by_effects && by_rows && by_piece && by_reply && by_crossing && by_untaken {
+    let by_resolved = match resolves(&dir) {
+        Ok(held) => held,
+        Err(error) => {
+            eprintln!("the store handed a resolve: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if by_effects && by_rows && by_piece && by_reply && by_crossing && by_untaken && by_resolved {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

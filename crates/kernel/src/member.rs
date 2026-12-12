@@ -118,7 +118,7 @@ impl Core {
         work: &mut dyn FnMut(&EmbeddedStore) -> Result<(), StorageError>,
     ) {
         if let Err(error) = self.stored(work) {
-            self.failure.get_or_insert_with(|| error.into());
+            self.broken.fail(error.into());
         }
     }
 

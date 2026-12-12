@@ -56,7 +56,7 @@ impl Core {
                 &self.tally,
             );
             if let Err(error) = self.identity.negotiated(session, accepted, &mut stage) {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
     }
@@ -137,7 +137,7 @@ impl Core {
                 }
             }
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
         self.place();

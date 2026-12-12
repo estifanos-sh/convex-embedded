@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod acks;
+mod broken;
 mod calls;
 mod client;
 mod dispatch;
@@ -218,8 +219,8 @@ pub struct Core {
     session_token: Option<String>,
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads
     answers: Vec<binding::ReadAnswer>,
-    /// docs/spec/runtime/kernel.yaml, Owes
-    failure: Option<Failure>,
+    /// docs/spec/runtime/kernel.yaml, Broken
+    broken: broken::Broken,
     asked: Asked,
     phase: Phase,
     /// docs/spec/runtime/kernel.yaml, Reopened
@@ -457,7 +458,7 @@ impl Core {
             tally: Tally::default(),
             session_token: None,
             answers: Vec::new(),
-            failure: None,
+            broken: broken::Broken::default(),
             asked: Asked::default(),
             phase: Phase::Open,
             opened: Opened {

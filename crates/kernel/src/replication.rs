@@ -175,11 +175,11 @@ impl Replication {
     }
 }
 
-fn queued(store: &EmbeddedStore, failure: &mut Option<Failure>) -> Queued {
+fn queued(store: &EmbeddedStore, broken: &mut crate::broken::Broken) -> Queued {
     match store.remote().pending().queued() {
         Ok(queued) => queued,
         Err(error) => {
-            failure.get_or_insert_with(|| error.into());
+            broken.fail(error.into());
             Queued::default()
         }
     }
@@ -461,7 +461,7 @@ impl Core {
                 self.rendered(now, moved);
             }
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.into());
+                self.broken.fail(error.into());
             }
         }
     }
@@ -717,7 +717,7 @@ impl Core {
             ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None)),
         };
         // docs/spec/runtime/kernel.yaml, Counted
-        let queued = queued(&self.store, &mut self.failure);
+        let queued = queued(&self.store, &mut self.broken);
         // docs/spec/runtime/kernel.yaml, Counted
         let inflight = queued
             .count
