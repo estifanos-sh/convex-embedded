@@ -339,6 +339,107 @@ fn ungrown() -> Result<[bool; 2], String> {
     Ok(outcomes)
 }
 
+/// docs/spec/sync/keys.yaml, Condition, Ordered: an owner that signed an `Invite` on its
+/// audience's keyring and is answered the append in order, the deployment's head its entry: as
+/// the keyring stood, and after an entry of suite 3 at its length stopped it before that answer
+/// came. Whether the first takes its entry, its log one longer and kept, and the second takes
+/// none, its log and its store as the stop left them and its next seal refused unsuited, where an
+/// append's answer that pushes this device's own entries past a stop grows a log it neither signs
+/// on nor seals under.
+fn unappended() -> Result<[bool; 2], String> {
+    let vault = super::attacks::vault([111; 32], "unappended", 1)?;
+    let root = vault.deployment.root;
+    let (_, length) = tip(&vault.held, &root)?;
+    let mut outcomes = [false; 2];
+    for (stopped, outcome) in outcomes.iter_mut().enumerate() {
+        let mut owning = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
+        owning.invite((TABLE, "unappended"), URL)?;
+        let appends = owning.appends();
+        let append = appends.first().ok_or("an invite that appended nothing")?;
+        let signed = entries_of(append);
+        let last = signed.last().ok_or("an invite that appended no entry")?;
+        let head = seal::read(last, Entry::decode)
+            .and_then(|entry| entry.digest())
+            .map_err(fail)?;
+        if stopped == 1 {
+            owning.answer(vec![outrun(&root, length)]);
+        }
+        let mut answer = value::Object::with_capacity(3);
+        answer.insert("root", Value::String(Hex::encode(&root)));
+        answer.insert("head", Value::String(Hex::encode(&head)));
+        answer.insert("length", super::number(length + signed.len()));
+        owning.answer(vec![remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: Ok(Value::Object(answer)),
+        }]);
+        let grown = owning.log((TABLE, "unappended")).len();
+        let kept: usize = owning
+            .kept()
+            .logs
+            .iter()
+            .filter(|(kept, _)| *kept == root)
+            .map(|(_, entries)| entries.len())
+            .sum();
+        let refused = owning
+            .seal((TABLE, "unappended"), super::FIELD, b"after")
+            .is_err_and(|refusal| refusal == "unsuited");
+        *outcome = if stopped == 1 {
+            grown == length && kept == 0 && refused
+        } else {
+            grown == length + signed.len() && kept == signed.len() && !refused
+        };
+    }
+    Ok(outcomes)
+}
+
+/// docs/spec/sync/keys.yaml, Condition, Rooted: a device that signed its account's root and is
+/// answered the append in order: as its keyring stood, and after an entry of suite 3 at the
+/// root's own place stopped that keyring before the answer came. Whether the first holds its
+/// account and keeps its root, and the second holds no account, keeps the stop and no entry and
+/// is refused unsuited, where a rooting that sets a fresh keyring in the stopped one's place ends
+/// a stop no answer ends.
+fn unreplaced() -> Result<[bool; 2], String> {
+    let mut outcomes = [false; 2];
+    for (stopped, outcome) in outcomes.iter_mut().enumerate() {
+        let mut device = Sealing::load(&[112; 32], "solo", KeyringsHeld::default())?;
+        device.root()?;
+        let appends = device.appends();
+        let append = appends.first().ok_or("no account root appended")?;
+        let signed = entries_of(append);
+        let first = signed.first().ok_or("an account root of no entry")?;
+        let root = seal::read(first, Entry::decode)
+            .and_then(|entry| entry.digest())
+            .map_err(fail)?;
+        if stopped == 1 {
+            device.answer(vec![outrun(&root, 0)]);
+        }
+        device.answer(vec![remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: super::head(append).map_err(remote::KeyringRefusal::plain),
+        }]);
+        let refusal = device
+            .state_when(true)
+            .err()
+            .and_then(|failure| failure.refusal);
+        let kept = device.kept();
+        let logged = kept.logs.iter().any(|(kept, _)| *kept == root);
+        let stops: Vec<(Digest, u32)> = kept
+            .stops
+            .iter()
+            .map(|stop| (stop.root, stop.suite))
+            .collect();
+        *outcome = if stopped == 1 {
+            !device.account()
+                && !logged
+                && stops == [(root, 3)]
+                && refusal.as_deref() == Some("unsuited")
+        } else {
+            device.account() && logged && stops.is_empty() && refusal.is_none()
+        };
+    }
+    Ok(outcomes)
+}
+
 /// docs/spec/sync/keys.yaml, Condition, Held: a store that holds a stop under a root and is
 /// handed a split under it, and one that holds a split and is handed a stop. Whether each keep is
 /// refused and writes nothing, where a store that takes both holds a keyring in two conditions;
@@ -392,7 +493,8 @@ fn exclusive(dir: &Path) -> Result<[bool; 4], String> {
     Ok([unsplit, unstopped, refused, moved])
 }
 
-pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 20], String> {
+#[expect(clippy::too_many_lines, reason = "one gate after another")]
+pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 24], String> {
     let unrooted = unrooted()?;
     let unagreed = unagreed()?;
     let reparted = reparted(dir)?;
@@ -400,6 +502,8 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 20], String
     let reagreed = reagreed(dir)?;
     let unordered = unordered()?;
     let ungrown = ungrown()?;
+    let unappended = unappended()?;
+    let unreplaced = unreplaced()?;
     let exclusive = exclusive(dir)?;
     Ok([
         (
@@ -465,6 +569,22 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 20], String
         (
             "audience keyring stopped at an undeclared suite and answered a verified entry in the stop's place is no longer",
             u64::from(ungrown[1]),
+        ),
+        (
+            "audience keyring answered in order an append its device signed takes the entry and keeps it",
+            u64::from(unappended[0]),
+        ),
+        (
+            "audience keyring stopped at an undeclared suite and then answered in order an append its device signed takes no entry and keeps none",
+            u64::from(unappended[1]),
+        ),
+        (
+            "account keyring answered in order the root its device signed is held and kept",
+            u64::from(unreplaced[0]),
+        ),
+        (
+            "account keyring stopped at an undeclared suite in its root's place and then answered in order the root its device signed stays stopped, keeps no entry and is refused unsuited",
+            u64::from(unreplaced[1]),
         ),
         (
             "store that holds a stop under a root refuses a split under it and writes nothing",

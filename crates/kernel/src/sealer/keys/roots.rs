@@ -3,7 +3,7 @@
 use super::{
     Account, Anchor, Asked, Audience, BTreeMap, Code, Debt, Digest, EmbeddedStore, Entropy, Entry,
     Failure, Found, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent,
-    KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Ring, Rooted,
+    KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Rooted,
     Value, Wrap, deleted, encoded, gone, keyed, kind_byte, kind_name, owing, rescuer, text,
 };
 
@@ -260,12 +260,9 @@ impl Keys {
             owed,
         } = rooting;
         let Some(name) = name else {
-            if self
-                .rings
-                .get(&root)
-                .is_none_or(|ring| ring.entries.is_empty())
-            {
-                let mut ring = Ring::default();
+            // docs/spec/sync/keys.yaml, Condition
+            let ring = self.rings.entry(root).or_default();
+            if ring.entries.is_empty() {
                 for entry in &entries {
                     ring.push(entry.clone())?;
                 }
@@ -274,7 +271,6 @@ impl Keys {
                     .insert(root, Log::verify(&ring.entries, &Holdings::default())?);
                 self.holdings.index(&root, 0);
                 ring.kept = ring.stored.len();
-                self.rings.insert(root, ring);
                 self.logs.entry(self.user.clone()).or_default().insert(root);
                 self.unkept.logs.push((root, entries));
             }

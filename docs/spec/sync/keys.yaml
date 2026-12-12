@@ -352,7 +352,11 @@ Split:
     entries so raises no split: the keyring stays stopped. A keyring that is stopped or split
     takes no entry an answer holds past its kept length, an entry this version reads in the stop's
     place and all: its log is no longer for any answer, a log this device will neither sign on
-    nor seal under (Condition). A split is kept with its log alike,
+    nor seal under (Condition). The rule is one, whichever path brings the entry: this device's own
+    entries, an append the deployment answers in order after the stop or the split, are taken no
+    more than another's, what the append owed owed again (Ordered), and the root its device signed
+    of an account whose keyring stopped at that root's place is not taken either, the device
+    holding no account and refused `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited). A split is kept with its log alike,
     under the log's root, with each device its entries are held against (Succeeded), written in the
     commit that keeps the turn that raised it, so a store opened again holds every split it held
     and the device signs and wraps nothing it would not have before it closed: no open ends a

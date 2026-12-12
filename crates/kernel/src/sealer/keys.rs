@@ -252,8 +252,13 @@ impl Ring {
         self.pushed(stored, true)
     }
 
-    /// docs/spec/sync/keys.yaml, Staged
+    /// docs/spec/sync/keys.yaml, Staged, Condition
     fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
+        match &self.condition {
+            Condition::Active => {}
+            Condition::Split { .. } => return Err(seal::SealError::split()),
+            Condition::Unsuited(suite) => return Err(seal::SealError::unsuited(*suite)),
+        }
         let entry = seal::read(&stored.bytes, Entry::decode)?;
         let audience = matches!(self.name(), Some(Name::Audience { .. }));
         match &entry.body.op {
@@ -479,7 +484,6 @@ impl Ring {
             ordered: self.ordered.take(),
             behind: self.behind,
             kept: self.kept.min(length),
-            condition: std::mem::take(&mut self.condition),
             ..Self::default()
         };
         for (at, entry) in stored.into_iter().enumerate() {
@@ -487,6 +491,7 @@ impl Ring {
                 break;
             }
         }
+        rebuilt.condition = std::mem::take(&mut self.condition);
         rebuilt.filed.clear();
         rebuilt.reading = reading;
         *self = rebuilt;
@@ -1684,6 +1689,17 @@ fn unrootable(error: &seal::SealError) -> Failure {
             "this user's principal is longer than a signed keyring entry holds",
         );
         failure.refusal = Some("limitExceeded".to_owned());
+        return failure;
+    }
+    // docs/spec/fields/sealed.yaml, Suited
+    if let seal::SealError::Unsuited(suite) = error {
+        let mut failure = Failure::coded(
+            "EMBEDDED_SEALED",
+            format!(
+                "this device's keyring stopped at suite {suite}, which this version does not read"
+            ),
+        );
+        failure.refusal = Some("unsuited".to_owned());
         return failure;
     }
     Failure::coded(
