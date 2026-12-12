@@ -19,11 +19,13 @@
 //! while its fold refuses it, so it stands in no chunk and the deployment marks it refused, as a
 //! fold that commits before its push's answer lands does (docs/spec/fields/log.yaml, Flipped). A
 //! top-level text starts as its seed under the bound
-//! (`chunked/field.ts`, `Field.first`), every other kind adopts the row's value.
+//! (`chunked/field.ts`, `Field.first`), every other kind adopts the row's value. A plain write
+//! that moves a started field's row re-seeds it: the row's value laid as a first state past the
+//! control, the answer naming that version `seeded`, and a call keyed against a version below it
+//! committing nothing, answered rekeyed (docs/spec/fields/log.yaml, Reseeded, Rekeyed).
 //!
-//! It stands in for none of the deployment's own reads: no stale snapshot, no settle window, no
-//! plain write left for an adoption. The TypeScript oracle (`packages/embedded/bench/oracle`)
-//! drives those over the real component.
+//! It stands in for none of the deployment's own reads: no stale snapshot, no settle window. The
+//! TypeScript oracle (`packages/embedded/bench/oracle`) drives those over the real component.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,6 +60,10 @@ const BOUND: Bound = storage::held::BOUND;
 /// own writer, as each server mutation's run is, under an index no device holds, which a history
 /// of more than `OUTSIDE` writers reaches.
 const OUTSIDE: u32 = 100;
+
+/// The dictionary index of the first re-seed's adoption, past every band another writer's index
+/// is drawn from (docs/spec/fields/log.yaml, Reseeded).
+const ADOPTED: u32 = 10_000;
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -132,6 +138,25 @@ pub(super) struct Deployment {
     /// docs/spec/fields/log.yaml, Flipped: the counters the last call logged that its fold
     /// refused, each answered applied.
     pub flipped: Vec<i64>,
+    /// docs/spec/fields/log.yaml, Reseeded
+    seeded: Option<u32>,
+}
+
+/// What a call commits: its records' verdicts, or nothing, rolled back whole
+/// (docs/spec/fields/log.yaml, Rekeyed).
+pub(super) enum Called {
+    Ran(Vec<Verdict>),
+    Rekeyed,
+}
+
+impl Called {
+    /// The verdicts of a call no re-seed can reach.
+    pub(super) fn ran(self) -> Out<Vec<Verdict>> {
+        match self {
+            Self::Ran(verdicts) => Ok(verdicts),
+            Self::Rekeyed => Err("a call rekeyed with no re-seed".to_owned()),
+        }
+    }
 }
 
 /// How the deployment judges a record (docs/spec/fields/log.yaml, Flipped).
@@ -196,6 +221,7 @@ impl Deployment {
             unkeyed: BTreeSet::new(),
             kept: Vec::new(),
             flipped: Vec::new(),
+            seeded: None,
         }
     }
 
@@ -225,7 +251,12 @@ impl Deployment {
         }
         self.first = Some(storage::held::digest(&self.value));
         if matches!(self.kind, Kind::Text) {
-            return self.born();
+            self.born()?;
+            self.started = true;
+            self.version += 1;
+            self.kept.clear();
+            self.value = self.render()?;
+            return Ok(());
         }
         let born = Containers::seed(self.kind.clone(), &self.value, &self.name).map_err(held)?;
         self.next = born
@@ -273,33 +304,35 @@ impl Deployment {
         Ok(())
     }
 
-    /// A text's first state: the row's text at offsets `0..n` of run `[Inc(1)]`, cut by the fold's
-    /// own re-key under the bound, as `Field.first` and a device's `Chars::seed` build it.
+    /// A text's first state: the row's text at offsets `0..n` of run `[Inc(i)]`, `i` one past
+    /// the field's counter, cut by the fold's own re-key under the bound, as `Field.seed` and a
+    /// device's `Chars::seed` build it.
     fn born(&mut self) -> Out<()> {
         let text = match &self.value {
             Value::String(text) => text.as_str(),
             _ => "",
         };
-        let run: Run = Rc::from([El::inc(1)].as_slice());
+        let inc = self.next + 1;
+        let run: Run = Rc::from([El::inc(inc)].as_slice());
         let segs = if text.is_empty() {
             Vec::new()
         } else {
             vec![Seg::new(run, 0, text.to_owned())]
         };
-        let chunk = Chunk::new(1, Text::new(segs));
+        let chunk = Chunk::new(inc, Text::new(segs));
         let chars = u32::try_from(chunk.text.chars()).map_err(|e| e.to_string())?;
         let router = Router::new(vec![Entry {
-            inc: 1,
+            inc,
             version: 0,
             chars,
         }]);
         let empty = Containers::empty(Kind::Text).map_err(held)?;
         let mut reader = Docs::default();
-        reader.chunks.insert(1, chunk);
+        reader.chunks.insert(inc, chunk);
         let maps = reader.maps.clone();
         let mut fold = Fold::new(Content::Text, router, &maps, &mut reader);
-        fold.chunk(1).map_err(|e| e.to_string())?;
-        let mut next = 1;
+        fold.chunk(inc).map_err(|e| e.to_string())?;
+        let mut next = inc;
         let folded = fold
             .finish(&BOUND, &mut next, 0)
             .map_err(|e| e.to_string())?;
@@ -327,10 +360,6 @@ impl Deployment {
             .map(|held| held.kind.clone())
             .collect();
         self.docs = vec![docs];
-        self.started = true;
-        self.version += 1;
-        self.kept.clear();
-        self.value = self.render()?;
         Ok(())
     }
 
@@ -373,8 +402,10 @@ impl Deployment {
     /// The chunk answer the field's read gives the writer at `index`, as `writer`: with `since`,
     /// the control version the device last landed, only the chunks and the re-key maps a later
     /// fold wrote, a map only of an incarnation no router holds, and none at all at the current
-    /// version or while the field stands raw, as the component's `Answers.chunks` does.
+    /// version or while the field stands raw, as the component's `Answers.chunks` does; a device
+    /// at a version a re-seed replaced takes every chunk (docs/spec/fields/log.yaml, Reseeded).
     pub(super) fn chunks(&self, writer: Writer, index: u32, since: Option<u32>) -> Out<Chunks> {
+        let since = since.filter(|since| self.seeded.is_none_or(|seeded| *since >= seeded));
         if !self.started {
             return Ok(Chunks::Unstarted {
                 page: self.page(),
@@ -457,7 +488,10 @@ impl Deployment {
                 nonce: u64::from(self.version) + 1,
             },
             seed: self.first.unwrap_or_default(),
-            seeded: None,
+            seeded: self.seeded.map(|seeded| Version {
+                counter: u64::from(seeded),
+                nonce: u64::from(seeded) + 1,
+            }),
             page: self.page(),
             writer,
             own: self.named.contains(&index).then_some(index),
@@ -570,13 +604,72 @@ impl Deployment {
 
     /// A plain mutation's write of the whole field, `write` drawn over the row: one of a field not
     /// started moves the row and starts nothing (docs/spec/fields/log.yaml, Hosted); one of a
-    /// started field folds as a server mutation's does.
+    /// started field that moves the row overwrites the field, the fold after it laying the
+    /// row's value as a first state past the control (docs/spec/fields/log.yaml, Reseeded).
     pub(super) fn plain(&mut self, write: &mut dyn FnMut(&Value) -> Value) -> Out<()> {
-        if self.started {
-            return self.outside(write);
+        let value = write(&self.value);
+        if !self.started {
+            self.value = value;
+            self.version += 1;
+            return Ok(());
         }
-        self.value = write(&self.value);
+        if value == self.value {
+            return Ok(());
+        }
         self.version += 1;
+        self.seeded = Some(self.version);
+        self.first = Some(storage::held::digest(&value));
+        self.raw = None;
+        self.maps.clear();
+        self.kept.clear();
+        self.value = value;
+        if matches!(self.kind, Kind::Text) {
+            self.born()?;
+            self.value = self.render()?;
+            return Ok(());
+        }
+        let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+        hasher.value(&self.value);
+        let digest = value::Hex::encode(&hasher.finish());
+        let nonce = (u64::from(self.version) + 1).to_string();
+        let adopter = Writer::adopt(
+            &self.name,
+            (u64::from(self.version), &nonce),
+            digest.get(..32).unwrap_or(&digest),
+        );
+        let index = self
+            .ties
+            .keys()
+            .copied()
+            .filter(|index| *index >= ADOPTED)
+            .max()
+            .map_or(ADOPTED, |index| index + 1)
+            .max(sequence::chunk::fold::reserve(&self.kind, &self.value));
+        self.ties.insert(index, adopter.tie());
+        let laid = Containers::laid(
+            self.kind.clone(),
+            &self.value,
+            (adopter.tie(), index),
+            &mut self.next,
+        )
+        .map_err(held)?;
+        self.addresses = laid
+            .containers
+            .values()
+            .map(|held| held.address.clone())
+            .collect();
+        self.contents = laid.containers.values().map(|held| held.content).collect();
+        self.kinds = laid
+            .containers
+            .values()
+            .map(|held| held.kind.clone())
+            .collect();
+        self.docs = laid
+            .containers
+            .values()
+            .map(|held| held.head.clone())
+            .collect();
+        self.value = self.render()?;
         Ok(())
     }
 
@@ -703,7 +796,9 @@ impl Deployment {
     /// (`Head.moved`, docs/spec/fields/log.yaml, Unlanded): its ops dropped,
     /// a handler that leaves the field or writes it as it read it retracted, one that writes more
     /// replaced by the correction from `S` to what it wrote, each to `unkeyed`; such a call that
-    /// logs nothing starts nothing, as no row of it is logged.
+    /// logs nothing starts nothing, as no row of it is logged. A call keyed against a control
+    /// version a re-seed replaced, one of whose records no receipt answers, commits nothing
+    /// (docs/spec/fields/log.yaml, Rekeyed).
     #[expect(
         clippy::too_many_lines,
         reason = "a call's receipts, its admission and its fold, each counted"
@@ -714,9 +809,22 @@ impl Deployment {
         (records, pairs): (&[Pushed], &[(String, Pair)]),
         (judge, handler, seed): Judges<'_>,
         more: &mut dyn FnMut(i64, &Value) -> Value,
-    ) -> Out<Vec<Verdict>> {
+    ) -> Out<Called> {
         self.taken = None;
         self.flipped.clear();
+        let replaced = self.seeded.is_some_and(|seeded| {
+            pairs.iter().any(|(_, pair)| {
+                pair.control
+                    .is_some_and(|control| control.counter < u64::from(seeded))
+            })
+        });
+        if replaced
+            && records
+                .iter()
+                .any(|(_, counter, _)| !self.receipts.contains_key(&(tie, *counter)))
+        {
+            return Ok(Called::Rekeyed);
+        }
         let first = if self.started {
             self.first
         } else {
@@ -856,7 +964,7 @@ impl Deployment {
                     .or_insert_with(|| (judged, seed(*counter), edits.clone()));
             }
         }
-        Ok(verdicts)
+        Ok(Called::Ran(verdicts))
     }
 
     /// `records` folded at the current version, each admitted first where `admit` asks (a

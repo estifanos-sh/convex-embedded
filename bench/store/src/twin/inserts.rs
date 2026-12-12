@@ -229,18 +229,22 @@ fn flown(
     let author = (device.index, device.writer.tie());
     let records = (&call.records[..ran], call.pairs.as_slice());
     let mut verdicts = match nest {
-        Nest::Blocks => deployment.push(
-            author,
-            records,
-            (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
-            &mut |_, value| hosted(value),
-        )?,
-        Nest::Nodes | Nest::Items => deployment.push(
-            author,
-            records,
-            (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
-            &mut |_, expected| expected.clone(),
-        )?,
+        Nest::Blocks => deployment
+            .push(
+                author,
+                records,
+                (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
+                &mut |_, value| hosted(value),
+            )?
+            .ran()?,
+        Nest::Nodes | Nest::Items => deployment
+            .push(
+                author,
+                records,
+                (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
+                &mut |_, expected| expected.clone(),
+            )?
+            .ran()?,
     };
     verdicts.resize(call.records.len(), Verdict::NotRun);
     let at = since(device);

@@ -307,12 +307,14 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
         .held
         .fly(&mut copy.fields, &[(NAME.to_owned(), counter)], minted.2)
         .map_err(|error| format!("its call: {error}"))?;
-    let verdicts = deployment.push(
-        (copy.index, copy.writer.tie()),
-        (call.records.as_slice(), call.pairs.as_slice()),
-        (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
-        &mut |_, expected| expected.clone(),
-    )?;
+    let verdicts = deployment
+        .push(
+            (copy.index, copy.writer.tie()),
+            (call.records.as_slice(), call.pairs.as_slice()),
+            (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
+            &mut |_, expected| expected.clone(),
+        )?
+        .ran()?;
     if verdicts.iter().any(|verdict| *verdict != Verdict::Applied) {
         return Err(format!("the copy's push answered {verdicts:?}"));
     }

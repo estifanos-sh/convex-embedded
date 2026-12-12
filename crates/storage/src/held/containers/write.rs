@@ -606,15 +606,15 @@ impl Containers {
     }
 
     /// docs/spec/fields/merge.yaml, Born: the ops that take the empty head to `value` as one
-    /// outside write under the writer of `tie` at the index [`fold::reserve`] gives, minted from
-    /// `counter`, every item it names by an `_id` put under that id.
+    /// outside write under the writer of `tie` at `index`, minted from `counter`, every item it
+    /// names by an `_id` put under that id.
     pub(super) fn adopting(
         &self,
         value: &Value,
-        tie: Tie,
+        (tie, index): (Tie, u32),
         counter: &mut i64,
     ) -> Result<Vec<Edited>, StorageError> {
-        let author = Author::device(Who::Index(fold::reserve(&self.kind, value)));
+        let author = Author::device(Who::Index(index));
         fold::diff(
             &self.kind,
             &self.shown(&Layer::new()),

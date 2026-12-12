@@ -80,7 +80,7 @@ use std::time::Instant;
 
 use remote::held::{
     Answer, Chunks, Code, Delivery, Fields, Held, Marker, Page, Resumed, Settled, Transition,
-    Verdict,
+    Verdict, Version,
 };
 use sequence::Writer;
 use serde_json::Value as Json;
@@ -88,7 +88,7 @@ use storage::held::{Field, Mutation, Phase};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 use value::Value;
 
-use deployment::{Deployment, Judge, Ran as Wrote, held};
+use deployment::{Called, Deployment, Judge, Ran as Wrote, held};
 use history::{Handler, History, SIZES, Step};
 use model::Model;
 use values::{By, Intent, Tokens, hosted, observe, shown};
@@ -364,6 +364,9 @@ struct Device {
     at: u32,
     /// Its call the deployment committed whose answer has not landed.
     flight: Option<Flight>,
+    /// The version the last started answer it landed names `seeded`, none since its store opened,
+    /// as the driver's held state keeps it (docs/spec/fields/log.yaml, Reseeded).
+    seeded: Option<Version>,
     /// What its last fence synced of what the twin keeps beside the store, which a power cut
     /// takes it back to.
     fenced: Option<Fenced>,
@@ -383,7 +386,14 @@ struct Fenced {
 
 /// A call the deployment committed, its answer held on the wire: what the device lands, and what
 /// the deployment's state was at the commit, which the device's view stands on once it does.
-struct Flight {
+/// A call on the wire: committed, or rolled back whole, a record of it keyed against a state a
+/// re-seed replaced (docs/spec/fields/log.yaml, Rekeyed).
+enum Flight {
+    Committed(Box<Committed>),
+    Rekeyed,
+}
+
+struct Committed {
     version: u32,
     page: Page,
     /// The digest of the value the field was born from at the commit, and the row then.
@@ -415,6 +425,32 @@ fn replaced<T>(records: &[(String, i64, T)], verdicts: &[Verdict]) -> Vec<i64> {
             (*verdict == Verdict::Replaced).then_some(*counter)
         })
         .collect()
+}
+
+/// What a landing says of the field's re-seed (docs/spec/fields/log.yaml, Reseeded): nothing,
+/// for it carries no started answer, or the `seeded` its last started answer names.
+#[derive(Clone, Copy)]
+enum Told {
+    Unsaid,
+    Said(Option<Version>),
+}
+
+/// The `seeded` the last started answer among `chunks` names.
+fn seeded<'c>(chunks: impl Iterator<Item = &'c Chunks>) -> Told {
+    chunks.fold(Told::Unsaid, |said, chunks| match chunks {
+        Chunks::Started { seeded, .. } => Told::Said(*seeded),
+        Chunks::Unstarted { .. } => said,
+    })
+}
+
+impl Told {
+    /// The `seeded` a device holds after landing it over `held`.
+    const fn over(self, held: Option<Version>) -> Option<Version> {
+        match self {
+            Self::Unsaid => held,
+            Self::Said(seeded) => seeded,
+        }
+    }
 }
 
 fn at() -> FieldAt<'static> {
@@ -514,6 +550,7 @@ impl Device {
             archived: BTreeSet::new(),
             at: 0,
             flight: None,
+            seeded: None,
             fenced: None,
             copy: None,
         };
@@ -594,12 +631,14 @@ impl Device {
     }
 
     /// Whether the field's seed is of another value than the one of digest `first` the field was
-    /// born from, once it started.
-    fn foreign(&mut self, first: Option<u128>) -> Out<bool> {
-        Ok(match first {
-            Some(first) => self.field()?.foreign(first),
-            None => false,
-        })
+    /// born from, once it started, or a started answer of `chunks` names another `seeded` than the
+    /// last one it landed (docs/spec/fields/log.yaml, Reseeded).
+    fn foreign(&mut self, first: Option<u128>, landing: Told) -> Out<bool> {
+        Ok(landing.over(self.seeded) != self.seeded
+            || match first {
+                Some(first) => self.field()?.foreign(first),
+                None => false,
+            })
     }
 
     fn field(&mut self) -> Out<&mut Field> {
@@ -851,6 +890,7 @@ impl Device {
                 .collect(),
         );
         self.held = driver;
+        self.seeded = None;
         self.queue = queue;
         self.fields.insert(NAME.to_owned(), field);
         self.store = Some(store);
@@ -891,6 +931,8 @@ struct System<'a> {
     /// docs/spec/sync/reclaim.yaml, Copies, Taken
     restores: u64,
     takens: u64,
+    /// docs/spec/fields/log.yaml, Rekeyed: the calls answered rekeyed.
+    rekeys: u64,
     /// docs/spec/fields/log.yaml, Flipped: the markers the deployment holds, each until a call
     /// forgets it, delivered with every landing and ahead of every answer; the next marker's id.
     markers: Vec<Marker>,
@@ -1104,6 +1146,7 @@ struct Ran {
     /// docs/spec/sync/reclaim.yaml, Copies, Taken
     restores: u64,
     takens: u64,
+    rekeys: u64,
 }
 
 impl<'a> System<'a> {
@@ -1135,6 +1178,7 @@ impl<'a> System<'a> {
             marks: 0,
             restores: 0,
             takens: 0,
+            rekeys: 0,
             markers: Vec::new(),
             marker: 0,
         }
@@ -1174,6 +1218,7 @@ impl<'a> System<'a> {
             marks: self.marks,
             restores: self.restores,
             takens: self.takens,
+            rekeys: self.rekeys,
         }
     }
 
@@ -1423,7 +1468,8 @@ impl<'a> System<'a> {
             markers: self.markers.clone(),
             ..Transition::default()
         };
-        let foreign = device.foreign(self.deployment.first())?;
+        let landing = seeded(transition.chunks.iter().map(|(_, chunks)| chunks));
+        let foreign = device.foreign(self.deployment.first(), landing)?;
         let was = device.rekeyed();
         let answer = transition
             .chunks
@@ -1467,6 +1513,7 @@ impl<'a> System<'a> {
             self.say(format!("d{} holds its chunk answer back", d + 1));
             return Ok(());
         }
+        device.seeded = landing.over(device.seeded);
         let page = self.deployment.page();
         self.took(d, version, &page, "main")
     }
@@ -1549,12 +1596,15 @@ impl<'a> System<'a> {
         }
         let flown = self.fly(d, false);
         let flight = self.guard(flown)?;
-        self.say(format!(
-            "d{} flew, committed at {}: {}",
-            d + 1,
-            flight.version,
-            flight.said.join(", ")
-        ));
+        self.say(match &flight {
+            Flight::Committed(committed) => format!(
+                "d{} flew, committed at {}: {}",
+                d + 1,
+                committed.version,
+                committed.said.join(", ")
+            ),
+            Flight::Rekeyed => format!("d{} flew, rekeyed", d + 1),
+        });
         self.device(d)?.flight = Some(flight);
         Ok(())
     }
@@ -1806,9 +1856,12 @@ impl<'a> System<'a> {
         let sent = (call.records.as_slice(), call.pairs.as_slice());
         self.markers
             .retain(|marker| !call.forget.contains(&marker.id));
-        let mut verdicts =
+        let Called::Ran(mut verdicts) =
             self.deployment
-                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?;
+                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?
+        else {
+            return Ok(Flight::Rekeyed);
+        };
         let flipped = std::mem::take(&mut self.deployment.flipped);
         if !flipped.is_empty() {
             self.marker += 1;
@@ -1825,7 +1878,8 @@ impl<'a> System<'a> {
         if lost {
             verdicts = self
                 .deployment
-                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?;
+                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?
+                .ran()?;
         }
         let taken = self.deployment.taken.take();
         let version = self.deployment.version;
@@ -1903,7 +1957,7 @@ impl<'a> System<'a> {
             said.push(format!("#{counter} answered taken"));
         }
         self.model.send(&format!("copy main fl{d}"))?;
-        Ok(Flight {
+        Ok(Flight::Committed(Box::new(Committed {
             version,
             page: self.deployment.page(),
             first: self.deployment.first(),
@@ -1917,12 +1971,33 @@ impl<'a> System<'a> {
             ops,
             bare,
             taken,
-        })
+        })))
     }
 
-    /// The device lands its call's answer: its records' fates, the chunks the answer carries, and
-    /// its view the deployment's state at the commit.
+    /// The device lands its call's answer.
     fn answer(&mut self, d: usize, flight: Flight) -> Out<String> {
+        match flight {
+            Flight::Committed(committed) => self.committed(d, *committed),
+            Flight::Rekeyed => self.rekeyed(d),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Rekeyed: the call committed nothing, and each of its records
+    /// stays queued, keyed again on the field's next answer.
+    fn rekeyed(&mut self, d: usize) -> Out<String> {
+        self.rekeys += 1;
+        let device = self.devices.get_mut(d).ok_or("no device")?;
+        device
+            .held
+            .answer(&mut device.fields, Answer::Rekeyed)
+            .map_err(|error| format!("its rekey: {error}"))?;
+        device.persist()?;
+        Ok("rekeyed, nothing committed".to_owned())
+    }
+
+    /// The device lands its committed call's answer: its records' fates, the chunks the answer
+    /// carries, and its view the deployment's state at the commit.
+    fn committed(&mut self, d: usize, flight: Committed) -> Out<String> {
         let kind = self.history.kind;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         for (counter, fate, folded) in &flight.fates {
@@ -1935,7 +2010,13 @@ impl<'a> System<'a> {
                 kept.folded = *folded;
             }
         }
-        let foreign = device.foreign(flight.first)?;
+        let landing = seeded(
+            flight
+                .receipt
+                .iter()
+                .chain(flight.taken.is_none().then_some(&flight.chunks)),
+        );
+        let foreign = device.foreign(flight.first, landing)?;
         let was = device.rekeyed();
         let answer = Aligned::answer(&flight.chunks);
         self.aligned.followed += Aligned::folds(&flight.chunks);
@@ -2015,8 +2096,11 @@ impl<'a> System<'a> {
         let device = self.devices.get_mut(d).ok_or("no device")?;
         if device.held.deferring().iter().any(|name| name == NAME) {
             said.push("holds its chunks back".to_owned());
-        } else if flight.taken.is_none() {
-            self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
+        } else {
+            device.seeded = landing.over(device.seeded);
+            if flight.taken.is_none() {
+                self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
+            }
         }
         if let Some(counter) = flight.taken {
             said.push(self.rotate(d, counter)?);
@@ -2249,17 +2333,19 @@ impl<'a> System<'a> {
             self.device(d)?.online = true;
             // A call carries one writer's records (docs/spec/sync/reclaim.yaml, Owners).
             loop {
-                let (queued, takens, reminted) = (
+                let (queued, takens, reminted, rekeys) = (
                     self.device(d)?.queue.len(),
                     self.takens,
                     self.deployment.reminted,
+                    self.rekeys,
                 );
                 self.push(d, false)?;
                 let left = self.device(d)?.queue.len();
                 if left == 0
                     || (left == queued
                         && self.takens == takens
-                        && self.deployment.reminted == reminted)
+                        && self.deployment.reminted == reminted
+                        && self.rekeys == rekeys)
                 {
                     break;
                 }
@@ -2804,7 +2890,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 10];
+    let mut answered = [0u64; 11];
     let mut aligned = Aligned::default();
     let mut phased = Phased::default();
     let mut first = None;
@@ -2832,6 +2918,7 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[7] += ran.restores;
         answered[8] += ran.takens;
         answered[9] += ran.moved;
+        answered[10] += ran.rekeys;
         aligned.add(ran.aligned);
         phased.merge(&ran.phased);
         let (counted, cut) = inserts::rekeyed(seed);
@@ -2916,7 +3003,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} answered from a receipt minted again, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {} restored copies, {} answered taken, {} ran at head, {} failure class(es), {} listed; wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} answered from a receipt minted again, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {} restored copies, {} answered taken, {} ran at head, {} rekeyed, {} failure class(es), {} listed; wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
@@ -2928,6 +3015,7 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[7],
         answered[8],
         answered[9],
+        answered[10],
         unlisted + kept,
         classes.len() - unlisted,
         f64::from(runs) / wall,

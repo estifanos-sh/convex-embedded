@@ -174,12 +174,14 @@ fn answered(
     call: &Call,
 ) -> Out<Vec<(i64, Code)>> {
     let index = device.index;
-    let verdicts = deployment.push(
-        (index, device.writer.tie()),
-        (call.records.as_slice(), call.pairs.as_slice()),
-        (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
-        &mut |_, expected| expected.clone(),
-    )?;
+    let verdicts = deployment
+        .push(
+            (index, device.writer.tie()),
+            (call.records.as_slice(), call.pairs.as_slice()),
+            (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
+            &mut |_, expected| expected.clone(),
+        )?
+        .ran()?;
     let chunks = deployment.chunks(device.writer, index, since(device))?;
     let settled = device
         .held

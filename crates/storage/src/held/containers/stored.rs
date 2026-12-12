@@ -36,19 +36,23 @@ impl Containers {
         let origin = digest.first_chunk().copied().map(u128::from_be_bytes);
         let digest = Hex::encode(&digest);
         let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
-        let mut seeded = Self::born(kind, value, adopter.tie())?;
+        let index = sequence::chunk::fold::reserve(&kind, value);
+        let mut seeded = Self::laid(kind, value, (adopter.tie(), index), &mut 0)?;
         let named = seeded.names(value);
         seeded.origin = origin.map(|digest| Origin { digest, named });
         Ok(seeded)
     }
 
-    /// The first state of a field of `kind` whose row holds `value`, adopted under the writer of
-    /// `tie` ([`Containers::seed`]).
-    pub(super) fn born(kind: Kind, value: &Value, tie: Tie) -> Result<Self, StorageError> {
-        let mut next = 0;
-        let mut seeded = Self::first(kind, &mut next)?;
+    /// docs/spec/fields/merge.yaml, Born; docs/spec/fields/log.yaml, Reseeded
+    pub fn laid(
+        kind: Kind,
+        value: &Value,
+        adopter: (Tie, u32),
+        next: &mut Inc,
+    ) -> Result<Self, StorageError> {
+        let mut seeded = Self::first(kind, next)?;
         let mut counter = 0;
-        let edits = match seeded.adopting(value, tie, &mut counter) {
+        let edits = match seeded.adopting(value, adopter, &mut counter) {
             Ok(edits) => edits,
             Err(StorageError::InvalidArgument(_)) => {
                 seeded.raw_as(Some(Box::new(value.clone())));
@@ -57,10 +61,7 @@ impl Containers {
             Err(error) => return Err(error),
         };
         if !edits.is_empty() {
-            seeded.headed(
-                &Draft::new(0, Mutation::default(), 0, 0, edits),
-                Some(&mut next),
-            )?;
+            seeded.headed(&Draft::new(0, Mutation::default(), 0, 0, edits), Some(next))?;
         }
         seeded.unsaved_shapes = seeded.containers.keys().copied().collect();
         seeded.unsaved_directories = seeded.containers.keys().copied().collect();

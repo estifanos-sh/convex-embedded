@@ -55,12 +55,14 @@ pub(super) fn hosted(value: &Value) -> Value {
 
 fn answered(device: &mut Device, deployment: &mut Deployment, call: &Call) -> Out<()> {
     let index = device.index;
-    let verdicts = deployment.push(
-        (index, device.writer.tie()),
-        (call.records.as_slice(), call.pairs.as_slice()),
-        (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
-        &mut |_, value| hosted(value),
-    )?;
+    let verdicts = deployment
+        .push(
+            (index, device.writer.tie()),
+            (call.records.as_slice(), call.pairs.as_slice()),
+            (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
+            &mut |_, value| hosted(value),
+        )?
+        .ran()?;
     let chunks = deployment.chunks(device.writer, index, since(device))?;
     let settled = device
         .held

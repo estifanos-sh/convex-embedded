@@ -95,12 +95,14 @@ pub(super) fn pushed(
     deployment.start()?;
     let read = deployment.render()?;
     let whom = (device.index, device.writer.tie());
-    let verdicts = deployment.push(
-        whom,
-        (call.records.as_slice(), call.pairs.as_slice()),
-        (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
-        &mut |_, _| wrote(&read),
-    )?;
+    let verdicts = deployment
+        .push(
+            whom,
+            (call.records.as_slice(), call.pairs.as_slice()),
+            (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
+            &mut |_, _| wrote(&read),
+        )?
+        .ran()?;
     let said = format!("{verdicts:?}");
     let chunks = deployment.chunks(device.writer, device.index, None)?;
     let settled = device
