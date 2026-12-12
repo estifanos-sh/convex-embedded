@@ -86,7 +86,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var dismissedSlash: Int?
   private var keyAt: ContinuousClock.Instant?
   private var observer: CFRunLoopObserver?
-  private let empty = UILabel()
 
   var accessory: UIView { formatting.bar }
 
@@ -119,11 +118,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     collection.dropDelegate = self
     collection.dragInteractionEnabled = true
     view.addSubview(collection)
-    empty.text = "Tap to start writing"
-    empty.textColor = .placeholderText
-    empty.font = .preferredFont(forTextStyle: .body)
-    empty.textAlignment = .center
-    collection.backgroundView = empty
     let below = UITapGestureRecognizer(target: self, action: #selector(tappedBelow(_:)))
     below.delegate = self
     collection.addGestureRecognizer(below)
@@ -263,7 +257,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         refill(line.id)
       }
     }
-    empty.isHidden = !lines.isEmpty || !content.whole || head != nil
     switch hold {
     case .aimed(let target, let held)
     where places[target.id] == nil && !content.follows(target.id) && target.id != head:
