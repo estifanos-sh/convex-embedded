@@ -22,65 +22,101 @@ struct RootScreen: View {
 }
 
 /// Sign-in with a username and a passkey (`convex/auth.ts`): a free username makes an account with
-/// a new passkey, a taken one asks for its passkey.
+/// a new passkey, a taken one asks for its passkey. The field and its button beside the mosaic on a
+/// screen wider than tall, under it on a phone, low within a thumb's reach.
 private struct SignInScreen: View {
   let app: AppModel
   @State private var name = ""
+  /// Whether the screen, keyboard or not, is wide enough to set the form beside the mosaic.
+  @State private var beside = false
   @FocusState private var focused: Bool
+  @Environment(\.horizontalSizeClass) private var size
 
   private var entered: Bool {
     if case .entry = app.auth { true } else { false }
   }
 
   var body: some View {
-    let blank = name.trimmingCharacters(in: .whitespaces).isEmpty
-    NavigationStack {
-      Form {
-        Section {
-          TextField("Username", text: $name)
-            .textContentType(.username)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.go)
-            .focused($focused)
-            .onSubmit(submit)
-            .disabled(entered)
-        } header: {
-          Text("Your pages on every device, online or not.")
-            .font(.body).textCase(nil)
-        } footer: {
-          VStack(alignment: .leading, spacing: Theme.spaceXs) {
-            if let failure = app.signInFailure {
-              Text(failure).foregroundStyle(.red)
-            }
-            Text("A new username creates an account. One you already have asks for its passkey.")
-          }
+    Group {
+      if beside {
+        HStack(spacing: 0) {
+          form
+            .frame(maxWidth: 380)
+            .padding(.horizontal, Theme.spaceXxl)
+            .containerRelativeFrame(.horizontal) { width, _ in width * 0.44 }
+            .frame(maxHeight: .infinity)
+          Mosaic(tile: Mosaic.wide)
+            .clipShape(.rect(cornerRadius: 22, style: .continuous))
+            .padding([.vertical, .trailing], Theme.spaceLg)
         }
-        Section {
-          Button(action: submit) {
-            HStack(spacing: Theme.spaceSm) {
-              if entered { ProgressView() }
-              Text(entered ? "Waiting for your passkey…" : "Continue with passkey")
-            }
-            .foregroundStyle(blank || entered ? Color.secondary : Theme.contentOnAccent)
-            .frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.large)
-          .disabled(blank || entered)
-          .listRowInsets(EdgeInsets())
-          .listRowBackground(Color.clear)
+      } else {
+        VStack(spacing: 0) {
+          Mosaic(tile: size == .regular ? Mosaic.wide : Mosaic.phone)
+            .clipShape(.rect(cornerRadius: 28, style: .continuous))
+            .padding(.horizontal, Theme.spaceMd)
+          form
+            .frame(maxWidth: 440)
+            .padding(.horizontal, Theme.spaceXxl)
+            .padding(.top, Theme.spaceXxxl - 4)
+            .padding(.bottom, Theme.spaceXl)
         }
       }
-      .frame(maxWidth: 520)
-      .frame(maxWidth: .infinity)
-      .background(Color(uiColor: .systemGroupedBackground))
-      .navigationTitle("Sign in")
     }
-    .onAppear { focused = true }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background {
+      Theme.backgroundPrimary
+        .ignoresSafeArea()
+        .onGeometryChange(for: Bool.self) { proxy in
+          proxy.size.width >= Mosaic.beside && proxy.size.width > proxy.size.height
+        } action: { beside = $0 }
+    }
+  }
+
+  private var form: some View {
+    let blank = name.trimmingCharacters(in: .whitespaces).isEmpty
+    let failure = app.signInFailure
+    return VStack(spacing: Theme.spaceLg) {
+      VStack(alignment: .leading, spacing: Theme.spaceSm) {
+        TextField("Username", text: $name)
+          .textContentType(.username)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .submitLabel(.go)
+          .focused($focused)
+          .onSubmit(submit)
+          .disabled(entered)
+          .padding(.horizontal, Theme.spaceLg)
+          .frame(height: 50)
+          .background(Theme.backgroundSecondary, in: .rect(cornerRadius: 12, style: .continuous))
+          .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .strokeBorder(failure == nil ? Theme.lineStandard : Theme.contentError)
+          }
+        if let failure {
+          Text(failure)
+            .font(.footnote)
+            .foregroundStyle(Theme.contentError)
+            .padding(.horizontal, Theme.spaceXs)
+        }
+      }
+      Button(action: submit) {
+        HStack(spacing: Theme.spaceSm) {
+          if entered { ProgressView().tint(Theme.brandContent) }
+          Text(entered ? "Waiting for your passkey…" : "Continue with passkey")
+        }
+        .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.borderedProminent)
+      .buttonBorderShape(.capsule)
+      .controlSize(.large)
+      .tint(Theme.brandBase)
+      .disabled(blank)
+      .allowsHitTesting(!entered)
+    }
   }
 
   private func submit() {
+    guard !entered, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
     Task { await app.signIn(name) }
   }
 }
@@ -97,7 +133,7 @@ private struct WorkspaceScreen: View {
       if size == .regular {
         NavigationSplitView {
           HomeScreen(app: app, workspace: workspace)
-            .navigationSplitViewColumnWidth(min: Theme.layoutSidebarMin, ideal: Theme.layoutSidebar, max: Theme.layoutSidebarMax)
+            .navigationSplitViewColumnWidth(min: Theme.layoutSidebarIosMin, ideal: Theme.layoutSidebarIos, max: Theme.layoutSidebarMax)
         } detail: {
           NavigationStack {
             Detail(app: app, workspace: workspace, route: workspace.detail)

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app mark's two nodes and their link, from the 100-unit mark scaled into the 72 dp a launcher shows of the 108 dp canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.72"
+        android:scaleY="0.72"
+        android:translateX="18"
+        android:translateY="18">
+        <path
+            android:pathData="M28,66 C62,66 38,34 72,34"
+            android:strokeColor="#FBF8EF"
+            android:strokeLineCap="round"
+            android:strokeWidth="7" />
+        <path
+            android:fillColor="#FBF8EF"
+            android:pathData="M16,66 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0 Z M60,34 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0 Z" />
+    </group>
+</vector>

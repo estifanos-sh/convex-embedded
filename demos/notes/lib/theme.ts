@@ -58,6 +58,18 @@ export interface Palette {
   };
   /** The shadow color of each elevation level; dark has none, its levels are lighter surfaces. */
   readonly shadow: { readonly e1: string; readonly e2: string; readonly e3: string };
+  /** The app icon's orange, and the content on it: the sign-in's button. */
+  readonly brand: { readonly base: string; readonly content: string };
+  /** The sign-in mosaic's colors, one for each of `lib/mosaic.ts`' blobs. */
+  readonly mosaic: {
+    readonly ember: string;
+    readonly amber: string;
+    readonly brick: string;
+    readonly gold: string;
+    readonly flame: string;
+    readonly ochre: string;
+    readonly sand: string;
+  };
   /** The device and person marks' six hues, in the order `lib/mark.ts` indexes them. */
   readonly device: Readonly<Record<Hue, string>>;
   /** Obsolete: a person's mark is a `device` hue (`lib/mark.ts`). */
@@ -132,6 +144,16 @@ export const palettes: Readonly<Record<Scheme, Palette>> = {
       sealed: "#17191a0f",
     },
     shadow: { e1: "#17191a1f", e2: "#17191a29", e3: "#17191a38" },
+    brand: { base: "#e4532f", content: "#ffffff" },
+    mosaic: {
+      ember: "#e4532f",
+      amber: "#f2a33b",
+      brick: "#962c1a",
+      gold: "#d9b64a",
+      flame: "#ec783c",
+      ochre: "#c8963c",
+      sand: "#f5be6e",
+    },
     device: {
       fuchsia: "#b5179e",
       ochre: "#a86a12",
@@ -214,6 +236,16 @@ export const palettes: Readonly<Record<Scheme, Palette>> = {
       sealed: "#eef0ec14",
     },
     shadow: { e1: "#00000000", e2: "#00000000", e3: "#00000000" },
+    brand: { base: "#e4532f", content: "#ffffff" },
+    mosaic: {
+      ember: "#c84628",
+      amber: "#d68c32",
+      brick: "#782416",
+      gold: "#be9e40",
+      flame: "#d26834",
+      ochre: "#b08032",
+      sand: "#d6a05a",
+    },
     device: {
       fuchsia: "#cb5dbb",
       ochre: "#b98841",
@@ -334,6 +366,9 @@ export const layout = {
   sidebar: 264,
   sidebarMin: 220,
   sidebarMax: 360,
+  /** The iPad sidebar, which holds a toolbar of round glass buttons. */
+  sidebarIos: 320,
+  sidebarIosMin: 280,
   inspector: 360,
   column: 720,
   gutter: 24,

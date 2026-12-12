@@ -42,7 +42,8 @@ export function Button({
 }: {
   label: string;
   onPress: () => void;
-  kind?: "primary" | "secondary" | "tonal" | "plain";
+  /** `brand` is the app icon's orange, the sign-in's one action. */
+  kind?: "primary" | "brand" | "secondary" | "tonal" | "plain";
   glyph?: Sense;
   busy?: boolean;
   disabled?: boolean;
@@ -54,7 +55,9 @@ export function Button({
     ? colors.content.disabled
     : kind === "primary"
       ? colors.content.onAccent
-      : colors.content.primary;
+      : kind === "brand"
+        ? colors.brand.content
+        : colors.content.primary;
   return (
     <Pressable
       accessibilityRole="button"
@@ -69,7 +72,7 @@ export function Button({
         styles.button,
         styles[kind],
         ios && pressed && styles.pressed,
-        off && (kind === "primary" || kind === "tonal") && styles.off,
+        off && kind !== "secondary" && kind !== "plain" && styles.off,
         busy && styles.busy,
       ]}
     >
@@ -402,6 +405,7 @@ function sheet(colors: Palette) {
       borderCurve: "continuous",
     },
     primary: { backgroundColor: colors.accent.base },
+    brand: { backgroundColor: colors.brand.base },
     secondary: ios
       ? { backgroundColor: colors.background.secondary }
       : { borderWidth: 1, borderColor: colors.line.emphasis },

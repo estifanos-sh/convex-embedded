@@ -5,6 +5,7 @@
     <uses-feature android:name="android.hardware.nfc.hce" android:required="false" />
     <application
         android:name=".NotesApplication"
+        android:icon="@mipmap/ic_launcher"
         android:label="Embedded"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Notes">

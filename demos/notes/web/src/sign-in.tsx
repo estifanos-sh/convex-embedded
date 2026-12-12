@@ -2,18 +2,19 @@ import { useSignInWithUsernamePasskey } from "@convex-dev/auth/methods/username-
 import { useEffect, useState, type ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { api } from "~convex/_generated/api";
 
 import { explain, type Refused } from "../../lib/passkey";
+import { Mosaic } from "./mosaic";
 
 /**
  * Signing in with a username and a passkey (`convex/auth.ts`): a free username makes an account
  * with a new passkey, a taken one asks for its passkey, and the browser offers its stored passkeys
- * in the field itself. A browser's keys load once it is signed in, so its mark first shows on the
+ * in the field itself. The field and its button sit beside the mosaic on a wide screen and under
+ * it on a narrow one. A browser's keys load once it is signed in, so its mark first shows on the
  * sidebar after this screen.
  */
 export function SignIn(): ReactElement {
@@ -29,52 +30,44 @@ export function SignIn(): ReactElement {
     document.title = "Sign in";
   }, []);
   return (
-    <main className="flex min-h-svh items-center justify-center bg-muted p-6">
-      <Card className="w-full max-w-sm">
-        <CardHeader className="text-center">
-          <CardTitle className="text-xl">
-            <h1>Sign in</h1>
-          </CardTitle>
-          <CardDescription>Your pages on every device, online or not.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              setRefused(null);
-              void signIn({ username: draft }).then((result) => {
-                if (result.status === "error") setRefused(result.userError);
-              });
-            }}
-          >
-            <FieldGroup>
-              <Field data-invalid={message === null ? undefined : true}>
-                <FieldLabel htmlFor="username">Username</FieldLabel>
-                <Input
-                  id="username"
-                  autoComplete="username webauthn"
-                  autoFocus
-                  required
-                  disabled={pending}
-                  aria-invalid={message === null ? undefined : true}
-                  value={draft}
-                  onChange={(event) => setDraft(event.currentTarget.value)}
-                />
-                {message === null ? null : <FieldError>{message}</FieldError>}
-              </Field>
-              <Field>
-                <Button type="submit" disabled={pending || draft.trim() === ""}>
-                  {pending ? <Spinner data-icon="inline-start" /> : null}
-                  {pending ? "Waiting for your passkey…" : "Continue with passkey"}
-                </Button>
-                <FieldDescription className="text-center">
-                  A new username creates an account. One you already have asks for its passkey.
-                </FieldDescription>
-              </Field>
-            </FieldGroup>
-          </form>
-        </CardContent>
-      </Card>
+    <main className="flex min-h-svh flex-col bg-background p-3 [--primary-foreground:var(--brand-content)] [--primary:var(--brand-base)] [--ring:var(--brand-base)] md:landscape:flex-row-reverse">
+      <Mosaic className="min-h-48 flex-1 rounded-3xl md:landscape:rounded-xl" />
+      <div className="flex justify-center px-3 pt-7 pb-5 md:landscape:w-[44%] md:landscape:items-center md:landscape:p-6">
+        <form
+          className="w-full max-w-[360px]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setRefused(null);
+            void signIn({ username: draft }).then((result) => {
+              if (result.status === "error") setRefused(result.userError);
+            });
+          }}
+        >
+          <FieldGroup className="gap-3">
+            <Field data-invalid={message === null ? undefined : true}>
+              <FieldLabel htmlFor="username" className="sr-only">
+                Username
+              </FieldLabel>
+              <Input
+                id="username"
+                placeholder="Username"
+                autoComplete="username webauthn"
+                autoFocus
+                required
+                disabled={pending}
+                aria-invalid={message === null ? undefined : true}
+                value={draft}
+                onChange={(event) => setDraft(event.currentTarget.value)}
+              />
+              {message === null ? null : <FieldError>{message}</FieldError>}
+            </Field>
+            <Button type="submit" disabled={pending || draft.trim() === ""}>
+              {pending ? <Spinner data-icon="inline-start" /> : null}
+              {pending ? "Waiting for your passkey…" : "Continue with passkey"}
+            </Button>
+          </FieldGroup>
+        </form>
+      </div>
     </main>
   );
 }

@@ -65,6 +65,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -202,18 +205,11 @@ fun SignInScreen(app: AppModel) {
     val scope = rememberCoroutineScope()
     val activity = LocalContext.current
     var name by remember { mutableStateOf("") }
-    val submit = { if (name.isNotBlank()) scope.launch { app.signIn(name.trim(), activity) } }
-    val failure = (app.auth as? AppModel.Auth.Failed)?.message
     val entered = app.auth is AppModel.Auth.Entry
-    Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Column(Modifier.widthIn(max = 480.dp)) {
-            Text("Sign in", style = MaterialTheme.typography.headlineLarge)
-            Spacer(Modifier.height(8.dp))
-            Text("Your pages on every device, online or not.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(32.dp))
+    val submit = { if (name.isNotBlank() && !entered) scope.launch { app.signIn(name.trim(), activity) } }
+    val failure = (app.auth as? AppModel.Auth.Failed)?.message
+    val form = @Composable {
+        Column(Modifier.widthIn(max = 380.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
@@ -221,18 +217,35 @@ fun SignInScreen(app: AppModel) {
                 singleLine = true,
                 enabled = !entered,
                 isError = failure != null,
-                supportingText = { Text(failure ?: "A new username creates an account. One you already have asks for its passkey.") },
+                supportingText = failure?.let { { Text(it) } },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = { submit() }, enabled = name.isNotBlank() && !entered, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Button(
+                onClick = { submit() },
+                enabled = name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.brandBase, contentColor = palette.brandContent),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
                 if (entered) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(18.dp), color = palette.brandContent, strokeWidth = 2.dp)
                     Spacer(Modifier.width(12.dp))
                 }
                 Text(if (entered) "Waiting for your passkey…" else "Continue with passkey")
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        if (maxWidth >= Mosaic.beside && maxWidth > maxHeight) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(0.44f).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) { form() }
+                Mosaic.Field(Mosaic.wide, Modifier.weight(1f).fillMaxHeight().padding(top = 16.dp, end = 16.dp, bottom = 16.dp).clip(RoundedCornerShape(16.dp)))
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                Mosaic.Field(Mosaic.phone, Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(28.dp)))
+                Box(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 20.dp), contentAlignment = Alignment.Center) { form() }
             }
         }
     }

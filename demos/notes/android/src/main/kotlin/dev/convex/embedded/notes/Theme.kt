@@ -46,6 +46,15 @@ class Palette(
     val shadowE1: Color,
     val shadowE2: Color,
     val shadowE3: Color,
+    val brandBase: Color,
+    val brandContent: Color,
+    val mosaicEmber: Color,
+    val mosaicAmber: Color,
+    val mosaicBrick: Color,
+    val mosaicGold: Color,
+    val mosaicFlame: Color,
+    val mosaicOchre: Color,
+    val mosaicSand: Color,
     val deviceFuchsia: Color,
     val deviceOchre: Color,
     val deviceLapis: Color,
@@ -125,6 +134,15 @@ object Theme {
         shadowE1 = Color(0x1F17191A),
         shadowE2 = Color(0x2917191A),
         shadowE3 = Color(0x3817191A),
+        brandBase = Color(0xFFE4532F),
+        brandContent = Color(0xFFFFFFFF),
+        mosaicEmber = Color(0xFFE4532F),
+        mosaicAmber = Color(0xFFF2A33B),
+        mosaicBrick = Color(0xFF962C1A),
+        mosaicGold = Color(0xFFD9B64A),
+        mosaicFlame = Color(0xFFEC783C),
+        mosaicOchre = Color(0xFFC8963C),
+        mosaicSand = Color(0xFFF5BE6E),
         deviceFuchsia = Color(0xFFB5179E),
         deviceOchre = Color(0xFFA86A12),
         deviceLapis = Color(0xFF2B59C3),
@@ -201,6 +219,15 @@ object Theme {
         shadowE1 = Color(0x00000000),
         shadowE2 = Color(0x00000000),
         shadowE3 = Color(0x00000000),
+        brandBase = Color(0xFFE4532F),
+        brandContent = Color(0xFFFFFFFF),
+        mosaicEmber = Color(0xFFC84628),
+        mosaicAmber = Color(0xFFD68C32),
+        mosaicBrick = Color(0xFF782416),
+        mosaicGold = Color(0xFFBE9E40),
+        mosaicFlame = Color(0xFFD26834),
+        mosaicOchre = Color(0xFFB08032),
+        mosaicSand = Color(0xFFD6A05A),
         deviceFuchsia = Color(0xFFCB5DBB),
         deviceOchre = Color(0xFFB98841),
         deviceLapis = Color(0xFF6486D3),
@@ -274,6 +301,8 @@ object Theme {
     val layoutSidebar = 264.dp
     val layoutSidebarMin = 220.dp
     val layoutSidebarMax = 360.dp
+    val layoutSidebarIos = 320.dp
+    val layoutSidebarIosMin = 280.dp
     val layoutInspector = 360.dp
     val layoutColumn = 720.dp
     val layoutGutter = 24.dp
