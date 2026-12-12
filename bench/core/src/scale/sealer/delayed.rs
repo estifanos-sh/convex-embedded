@@ -22,7 +22,7 @@ use kernel::Sealing;
 
 /// A store the deployment delivered the vault `vault` and `user`'s membership row `row` of it,
 /// keeping `held` as a device's store keeps its keyrings.
-fn stocked(
+pub(super) fn stocked(
     dir: &Path,
     name: &str,
     (vault, row, user): (&str, &str, &str),

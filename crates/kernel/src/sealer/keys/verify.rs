@@ -335,7 +335,7 @@ impl Keys {
     pub(super) fn verify_accounts(&mut self) {
         let empty = Holdings::default();
         for root in std::mem::take(&mut self.touched) {
-            let Some(ring) = self.rings.get(&root).filter(|ring| !ring.split) else {
+            let Some(ring) = self.rings.get(&root).filter(|ring| !ring.split()) else {
                 continue;
             };
             if let Some(Name::Account { user }) = ring.name() {
@@ -375,7 +375,7 @@ impl Keys {
                 }
                 if let Some(suite) = unsuited {
                     let tip = self.holdings.accounts.get(root).map(|log| *log.tip());
-                    ring.stop(*root, tip, suite, &mut self.unkept);
+                    let _: bool = ring.stop(*root, tip, suite, &mut self.unkept);
                 }
                 if ring.kept < usize::try_from(length).unwrap_or(usize::MAX) {
                     self.unanchored.insert(*root);
@@ -694,7 +694,7 @@ impl Keys {
         } else {
             (outer, prior.as_deref().map(|prior| &prior.ring))
         };
-        if ring.entries.is_empty() || ring.split {
+        if ring.entries.is_empty() || ring.split() {
             return;
         }
         for (id, recipients) in ring.filed.drain(..) {
@@ -727,13 +727,13 @@ impl Keys {
         match verified {
             // docs/spec/sync/keys.yaml, Staged
             Ok(()) | Err(seal::SealError::Unread(_)) => {}
-            Err(seal::SealError::Split) => ring.split = true,
+            Err(seal::SealError::Split) => ring.part(),
             // docs/spec/fields/sealed.yaml, Suited
             Err(seal::SealError::Unsuited(suite)) => ring.stopped(suite, &mut self.unkept),
             // docs/spec/sync/keys.yaml, Anchored
             Err(seal::SealError::Behind(account)) => {
                 // docs/spec/fields/sealed.yaml, Suited
-                match self.rings.get(&account).and_then(|ring| ring.unsuited) {
+                match self.rings.get(&account).and_then(Ring::unsuited) {
                     Some(suite) => ring.stopped(suite, &mut self.unkept),
                     None => {
                         self.waiting
@@ -754,10 +754,10 @@ impl Keys {
                 // docs/spec/sync/keys.yaml, Split
                 match refused {
                     Some((authored, signer)) => {
+                        ring.part();
                         if authored {
-                            ring.apart.insert(signer);
+                            ring.convict(signer);
                         }
-                        ring.split = true;
                     }
                     None => ring.refused(length),
                 }
@@ -935,7 +935,7 @@ impl Keys {
             .unwrap_or_default()
             .iter()
             .map(|entry| &entry.body.signer)
-            .chain(&audience.ring.apart)
+            .chain(audience.ring.apart())
             .filter_map(|signer| log.signs_for(&self.holdings, signer))
             .collect();
         added

@@ -181,6 +181,7 @@ impl Keys {
         };
         let rooted = !ring.entries.is_empty();
         let mut kept = 0_usize;
+        let mut stopped = false;
         let mut branch = None;
         for entry in entries {
             let Some(at) = number(entry.get("at")) else {
@@ -192,19 +193,19 @@ impl Keys {
             if at < ring.length() {
                 let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
                 if held.is_some_and(|held| held.bytes != bytes) {
-                    diverged(ring, &mut branch, at, bytes);
-                    if !ring.split {
-                        ring.split = true;
+                    if !ring.split() {
+                        ring.part();
                         kept += 1;
                     }
-                } else if account && ring.split && held.is_some() && at + 1 == ring.length() {
+                    diverged(ring, &mut branch, at, bytes);
+                } else if account && ring.split() && held.is_some() && at + 1 == ring.length() {
                     // docs/spec/sync/keys.yaml, Added
-                    ring.split = false;
+                    ring.agree();
                     kept += 1;
                 }
                 continue;
             }
-            if ring.split {
+            if ring.split() {
                 diverged(ring, &mut branch, at, bytes);
                 continue;
             }
@@ -229,23 +230,18 @@ impl Keys {
                 bytes: bytes.to_vec(),
                 recipients: Vec::new(),
             });
-            match ring.pushed(held, whole) {
-                Ok(()) => kept += 1,
-                // docs/spec/fields/sealed.yaml, Suited
-                Err(seal::SealError::Unsuited(suite)) => {
-                    let tip = ring.tip();
-                    ring.stop(root, tip, suite, &mut self.unkept);
-                    break;
-                }
-                Err(_) => break,
+            if let Err(error) = ring.pushed(held, whole) {
+                stopped = ring.unread(root, &error, &mut self.unkept);
+                break;
             }
+            kept += 1;
         }
         if ring.root() != Some(root) {
             // docs/spec/sync/keys.yaml, Rooted
             if !rooted {
                 ring.clear();
             }
-            return named;
+            return named || stopped;
         }
         // docs/spec/sync/keys.yaml, Ordered
         let read = number(value.get("length"));
@@ -253,7 +249,7 @@ impl Keys {
         if let Some(read) = read {
             ring.behind = ring.behind.min(read.max(ring.length()));
         }
-        let moved = named || kept > 0 || (stalled && ring.behind <= ring.length());
+        let moved = named || kept > 0 || stopped || (stalled && ring.behind <= ring.length());
         let named = ring.name().cloned();
         let Some(Name::Account { user }) = named else {
             return moved;

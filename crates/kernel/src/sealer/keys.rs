@@ -151,11 +151,18 @@ struct Ring {
     /// docs/spec/sync/keys.yaml, Held
     kept: usize,
     /// docs/spec/sync/keys.yaml, Split
-    split: bool,
-    /// docs/spec/sync/keys.yaml, Split
-    unsuited: Option<u32>,
+    condition: Condition,
+}
+
+/// docs/spec/sync/keys.yaml, Split
+#[derive(Default)]
+enum Condition {
+    #[default]
+    Active,
     /// docs/spec/sync/keys.yaml, Succeeded
-    apart: BTreeSet<[u8; 32]>,
+    Split { apart: BTreeSet<[u8; 32]> },
+    /// docs/spec/fields/sealed.yaml, Suited
+    Unsuited(u32),
 }
 
 /// docs/spec/sync/sealer.yaml, Holdings
@@ -289,7 +296,7 @@ impl Ring {
     fn settled(&self, verified: u64) -> bool {
         self.proposed.is_none()
             && self.ordered.is_none()
-            && !self.split
+            && self.active()
             && self.length() >= self.behind
             && verified == self.length()
     }
@@ -338,11 +345,77 @@ impl Ring {
     }
 
     /// docs/spec/sync/keys.yaml, Split
-    fn stop(&mut self, root: Digest, tip: Option<Digest>, suite: u32, unkept: &mut KeyringsHeld) {
-        if self.unsuited.is_none() {
-            self.unsuited = Some(suite);
-            unkept.stops.push(KeyringStop { root, tip, suite });
+    const fn active(&self) -> bool {
+        matches!(self.condition, Condition::Active)
+    }
+
+    /// docs/spec/sync/keys.yaml, Split
+    const fn split(&self) -> bool {
+        matches!(self.condition, Condition::Split { .. })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Suited
+    const fn unsuited(&self) -> Option<u32> {
+        match self.condition {
+            Condition::Unsuited(suite) => Some(suite),
+            Condition::Active | Condition::Split { .. } => None,
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded
+    fn apart(&self) -> impl Iterator<Item = &[u8; 32]> {
+        match &self.condition {
+            Condition::Split { apart } => Some(apart),
+            Condition::Active | Condition::Unsuited(_) => None,
+        }
+        .into_iter()
+        .flatten()
+    }
+
+    /// docs/spec/sync/keys.yaml, Split
+    fn part(&mut self) {
+        if !self.split() {
+            self.condition = Condition::Split {
+                apart: BTreeSet::new(),
+            };
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded
+    fn convict(&mut self, signer: [u8; 32]) {
+        if let Condition::Split { apart } = &mut self.condition {
+            apart.insert(signer);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Added
+    fn agree(&mut self) {
+        self.condition = Condition::Active;
+    }
+
+    /// docs/spec/sync/keys.yaml, Split
+    fn stop(
+        &mut self,
+        root: Digest,
+        tip: Option<Digest>,
+        suite: u32,
+        unkept: &mut KeyringsHeld,
+    ) -> bool {
+        if !self.active() {
+            return false;
+        }
+        self.condition = Condition::Unsuited(suite);
+        unkept.stops.push(KeyringStop { root, tip, suite });
+        true
+    }
+
+    /// docs/spec/fields/sealed.yaml, Suited
+    fn unread(&mut self, root: Digest, error: &seal::SealError, unkept: &mut KeyringsHeld) -> bool {
+        let seal::SealError::Unsuited(suite) = error else {
+            return false;
+        };
+        let tip = self.tip();
+        self.stop(root, tip, *suite, unkept)
     }
 
     /// docs/spec/sync/keys.yaml, Split
@@ -383,8 +456,7 @@ impl Ring {
             ordered: self.ordered.take(),
             behind: self.behind,
             kept: self.kept.min(length),
-            split: self.split,
-            unsuited: self.unsuited,
+            condition: std::mem::take(&mut self.condition),
             ..Self::default()
         };
         for (at, entry) in stored.into_iter().enumerate() {
@@ -1033,7 +1105,7 @@ impl Keys {
                     members: count(log.map_or_default(Log::count)),
                     sealers: kinds(log, Kind::Sealer),
                     senders: 0,
-                    split: ring.split,
+                    split: ring.split(),
                     newest: self
                         .account
                         .as_ref()
@@ -1052,7 +1124,7 @@ impl Keys {
                 members: kinds(log, Kind::Account),
                 sealers: kinds(log, Kind::Sealer),
                 senders: count(audience.records.values().map(BTreeMap::len).sum()),
-                split: audience.ring.split,
+                split: audience.ring.split(),
                 newest: log
                     .and_then(Log::newest)
                     .is_some_and(|newest| audience.opened.contains_key(&newest)),
@@ -1154,10 +1226,12 @@ impl Keys {
             }
         }
         for (_, root, ring) in audiences {
-            ring.unsuited = stops.remove(root);
+            if let Some(suite) = stops.remove(root) {
+                ring.condition = Condition::Unsuited(suite);
+            }
         }
         for (root, suite) in stops {
-            self.rings.entry(root).or_default().unsuited = Some(suite);
+            self.rings.entry(root).or_default().condition = Condition::Unsuited(suite);
         }
     }
 
@@ -1307,7 +1381,7 @@ fn diverged(ring: &mut Ring, branch: &mut Option<Branch>, at: u64, bytes: &[u8])
             .and_then(|at| ring.entries.get(at))
             .is_some_and(|kept| kept.body.signer == signer && kept.body.prev == prev);
     if equivocated || before.is_some_and(|before| before != signer) {
-        ring.apart.insert(signer);
+        ring.convict(signer);
     }
     *branch = Some((at, digest, signer));
 }

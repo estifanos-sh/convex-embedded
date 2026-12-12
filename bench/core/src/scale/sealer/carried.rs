@@ -1129,6 +1129,101 @@ fn unmoved() -> Result<[bool; 2], String> {
     Ok([approved, reset])
 }
 
+/// docs/spec/sync/keys.yaml, Split, Generation: an owner of two members whose audience's keyring
+/// is answered an entry of suite 3 past its tip. Whether that answer moves the keys, so a read or
+/// a write that waits on the keyring is told; whether a member's removal is refused unsuited as
+/// its write is made; and whether a removal owed all the same signs nothing onto the stopped log,
+/// where a ring that counts itself settled re-keys at the tip it stopped at.
+fn halted() -> Result<[bool; 3], String> {
+    let vault = super::attacks::vault([94; 32], "halted", 2)?;
+    let root = vault.deployment.root;
+    let held = super::copied(&vault.held);
+    let (_, length) = tip(&held, &root)?;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+    owning
+        .seal((TABLE, "halted"), super::FIELD, b"before")
+        .map_err(|refusal| format!("an owner that seals nothing to its audience: {refusal}"))?;
+    let moved = owning.answer(vec![outrun(&root, length)]);
+    let refusal = owning.removable((TABLE, "halted"), "member1").err();
+    let rekeyed = owning.remove((TABLE, "halted"), "member1")?;
+    let signed = !owning.appends().is_empty();
+    Ok([
+        moved,
+        refusal.as_deref() == Some("unsuited"),
+        !rekeyed && !signed,
+    ])
+}
+
+/// docs/spec/sync/keys.yaml, Added, Generation: an owner that pins a friend's account and owes
+/// the friend's add to its audience: with the friend's account log as the store keeps it, and
+/// read past an entry naming a public of suite 3. Whether the first signs the friend's `Add` and
+/// the second signs none, where an add that reads the stopped log's key wraps the audience's
+/// generation to one the unread entry may have replaced.
+fn unadded(dir: &Path) -> Result<[bool; 2], String> {
+    let mut outcomes = Vec::with_capacity(2);
+    for (stopped, name) in [
+        (false, "scale-sealer-added"),
+        (true, "scale-sealer-unadded"),
+    ] {
+        let mut entropy = Entropy::new([95; 32]);
+        let mut owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+        let friend = Account::new(&mut entropy, "friend").map_err(fail)?;
+        let root = friend.root().map_err(fail)?;
+        owner.pin(&[root]).map_err(fail)?;
+        let mut held = KeyringsHeld::default();
+        owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+        friend.held(&mut entropy, false, &mut held).map_err(fail)?;
+        let vault = super::super::store::numbered_id(240, 0);
+        let row = super::super::store::numbered_id(241, 0);
+        audience(&mut entropy, &vault, &owner, &[], &mut held).map_err(fail)?;
+        let (signed, length) = tip(&held, &root)?;
+        let store = super::delayed::stocked(dir, name, (&vault, &row, "friend"), &held)?;
+        let mut device = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
+        device.directory("friend", &[root]);
+        if stopped {
+            let fresh = seal::Device::new(&[96; 32]).map_err(fail)?;
+            let approved = Entry::signed(
+                &friend.device,
+                signed,
+                None,
+                Op::Approved {
+                    member: fresh.key(),
+                    proof: [0; 32],
+                    public: later(),
+                },
+            )
+            .map_err(fail)?;
+            let mut answer = Object::with_capacity(2);
+            answer.insert("length", super::number(length + 1));
+            answer.insert(
+                "entries",
+                Value::Array(vec![super::entry_answer(
+                    length,
+                    &KeyringEntry {
+                        bytes: encoded(&approved, Entry::encode),
+                        recipients: Vec::new(),
+                    },
+                )]),
+            );
+            device.answer(vec![remote::KeyringAnswer::Read {
+                key: format!("entries:{}", Hex::encode(&root)),
+                result: Ok(Value::Object(answer)),
+            }]);
+        }
+        device.owe((TABLE, &vault), "friend", (super::MEMBERS, &row), false);
+        device.advance(&store)?;
+        outcomes.push(
+            ops(&device.appends())
+                .iter()
+                .any(|op| matches!(op, Op::Add { member, .. } if member.key == root)),
+        );
+    }
+    match outcomes.as_slice() {
+        [added, unadded] => Ok([*added, !*unadded]),
+        _ => Err("an add run other than twice".to_owned()),
+    }
+}
+
 /// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split, Held: a member whose
 /// store is kept and opened again, no answer since: as it stood, and after its audience's keyring
 /// was answered an entry of suite 3 past its tip. Whether its next seal is admitted after the
@@ -1362,9 +1457,13 @@ fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
     ])
 }
 
-/// docs/spec/sync/keys.yaml, Split: what a log that refuses an entry keeps of it.
-fn stops() -> Result<[(&'static str, u64); 2], String> {
+/// docs/spec/sync/keys.yaml, Split, Generation: what a keyring stopped at an undeclared suite
+/// leaves: the log that refused the entry as it was, nothing signed onto it, and the write that
+/// would re-key it or wrap a stopped account refused.
+fn stops(dir: &Path) -> Result<[(&'static str, u64); 7], String> {
     let unmoved = unmoved()?;
+    let halted = halted()?;
+    let unadded = unadded(dir)?;
     Ok([
         (
             "account log that refuses an `Approved` naming a public of an undeclared suite seats no device it named",
@@ -1373,6 +1472,26 @@ fn stops() -> Result<[(&'static str, u64); 2], String> {
         (
             "account log that refuses a `Reset` naming a public of an undeclared suite keeps its devices",
             u64::from(unmoved[1]),
+        ),
+        (
+            "answer that stops a keyring at an entry of an undeclared suite moves the keys",
+            u64::from(halted[0]),
+        ),
+        (
+            "removal from an audience whose keyring stopped at an undeclared suite is refused unsuited",
+            u64::from(halted[1]),
+        ),
+        (
+            "removal owed to an audience whose keyring stopped at an undeclared suite signs nothing",
+            u64::from(halted[2]),
+        ),
+        (
+            "add of a user whose pinned account no entry stopped is signed",
+            u64::from(unadded[0]),
+        ),
+        (
+            "add of a user whose pinned account stopped at an undeclared suite signs nothing",
+            u64::from(unadded[1]),
         ),
     ])
 }
@@ -1494,7 +1613,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         .into_iter()
         .chain(trust(&dir)?)
         .chain(suites(&dir)?)
-        .chain(stops()?)
+        .chain(stops(&dir)?)
     {
         pass &= held == 1;
         lines.push(super::super::gate(

@@ -252,7 +252,7 @@ impl Keys {
         let unsuited = self
             .audiences
             .get(&name)
-            .and_then(|held| held.ring.unsuited);
+            .and_then(|held| held.ring.unsuited());
         match (unopened, unsuited) {
             (Unopened::Unheld(_), Some(suite)) => Unopened::Unsuited(suite),
             (unopened, _) => unopened,

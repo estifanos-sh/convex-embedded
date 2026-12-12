@@ -184,10 +184,7 @@ impl Bench {
                 match held.ring.push(entry) {
                     Ok(()) => {}
                     Err(seal::SealError::Unsuited(suite)) => {
-                        if let Some(root) = held.ring.root() {
-                            let tip = held.ring.tip();
-                            held.ring.stop(root, tip, suite, &mut self.keys.unkept);
-                        }
+                        held.ring.stopped(suite, &mut self.keys.unkept);
                         break;
                     }
                     Err(_) => break,

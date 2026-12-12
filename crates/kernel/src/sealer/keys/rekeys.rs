@@ -113,10 +113,13 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Generation
     pub(crate) fn outpaced(&self, name: &(String, String), user: &str) -> Option<u32> {
+        let audience = self.audiences.get(name)?;
+        if let Some(suite) = audience.ring.unsuited() {
+            return Some(suite);
+        }
         if user == self.user {
             return None;
         }
-        let audience = self.audiences.get(name)?;
         let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
         let user = Name::Account {
             user: user.to_owned(),
@@ -132,7 +135,7 @@ impl Keys {
                     .get(*member)
                     .is_none_or(|account| !account.names(&user))
             })
-            .find_map(|member| self.rings.get(member)?.unsuited)
+            .find_map(|member| self.rings.get(member)?.unsuited())
     }
 
     /// docs/spec/sync/keys.yaml, Added
@@ -355,7 +358,7 @@ impl Keys {
                         .get(*by)
                         .is_some_and(|account| !account.device(device))
                     && self.holdings.accounts.contains_key(*member)
-                    && self.rings.get(*member).is_none_or(|ring| !ring.split)
+                    && self.rings.get(*member).is_none_or(|ring| !ring.split())
             })
             .map(|(member, _, _)| Member {
                 kind: Kind::Account,
@@ -372,11 +375,7 @@ impl Keys {
                     && log.rooted(named, member).is_ok())
         }) {
             // docs/spec/sync/keys.yaml, Added, Generation
-            if self
-                .rings
-                .get(member)
-                .is_some_and(|ring| ring.split || ring.unsuited.is_some())
-            {
+            if self.rings.get(member).is_some_and(|ring| !ring.active()) {
                 return Ok(false);
             }
             let (_, public) = self

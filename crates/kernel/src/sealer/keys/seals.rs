@@ -58,7 +58,7 @@ impl Keys {
             .entry(name.clone())
             .or_insert_with(Audience::new);
         // docs/spec/fields/sealed.yaml, Suited
-        if let Some(suite) = held.ring.unsuited {
+        if let Some(suite) = held.ring.unsuited() {
             return Err(Unopened::Unsuited(suite));
         }
         if self.behind.contains(&name) {
@@ -146,7 +146,7 @@ impl Keys {
             .log
             .as_ref()
             .ok_or(Unopened::Unheld("verified keyring"))?;
-        if held.failed || held.ring.split || !log.names(&named) {
+        if held.failed || held.ring.split() || !log.names(&named) {
             return Err(Unopened::Unheld("verified keyring"));
         }
         if !held.ring.reading.is_empty() || log.removing() {

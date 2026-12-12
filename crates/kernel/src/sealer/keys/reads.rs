@@ -359,7 +359,7 @@ impl Keys {
                 continue;
             };
             if verified >= ordered.length
-                || audience.ring.split
+                || !audience.ring.active()
                 || audience.ring.length() < ordered.length
             {
                 let ordered = audience.ring.ordered.take();
@@ -372,7 +372,7 @@ impl Keys {
             let Some(ordered) = ring.ordered.as_ref() else {
                 continue;
             };
-            if verified >= ordered.length || ring.split || ring.length() < ordered.length {
+            if verified >= ordered.length || !ring.active() || ring.length() < ordered.length {
                 let ordered = ring.ordered.take();
                 settled.extend(ordered.map(|ordered| (None, Some(*root), ordered, verified)));
             }

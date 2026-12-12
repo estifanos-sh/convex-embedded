@@ -133,13 +133,12 @@ impl Keys {
                 .rootings
                 .values()
                 .any(|rooting| rooting.name.as_ref() == Some(name));
-            if !audience.ring.split || audience.next.is_some() || audience.refused || rooting {
+            if !audience.ring.split() || audience.next.is_some() || audience.refused || rooting {
                 continue;
             }
             let apart: BTreeSet<Digest> = audience
                 .ring
-                .apart
-                .iter()
+                .apart()
                 .filter_map(|signer| log.signs_for(&self.holdings, signer))
                 .collect();
             if apart.contains(&own)

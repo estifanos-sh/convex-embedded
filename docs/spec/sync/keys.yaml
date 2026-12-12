@@ -183,11 +183,14 @@ Generation:
     generation, and a device whose seal waits on it signs that re-key; a device looks again only at
     the audiences that account is named in. A member whose account log stopped at an undeclared
     suite (Split) has no newest verified generation to re-key to: this version reads none past the
-    stop, and the one before it may be replaced there, so no re-key wraps that account. A device's
+    stop, and the one before it may be replaced there, so no re-key wraps that account, and no
+    `Add` of it is signed, the add pending as one of a split account's is (Added). A device's
     run that deletes a membership row, or moves one to another user or audience, so removing a
     user from an audience another member account of which stopped so, is refused `EMBEDDED_SEALED`
     `unsuited` as it makes that write, writing nothing and owing no `Remove`; the stopped account's
-    own removal is admitted, its re-key wrapping that account nothing. A removal committed before
+    own removal is admitted, its re-key wrapping that account nothing. Where the audience's own
+    keyring stopped, that run is refused alike whomever it removes, its own user too: this version
+    appends nothing to that log. A removal committed before
     the log stopped stays owed and re-keys nothing while the log stands stopped. D's place in I is
     read from I's own log at the entry's
     anchor, so a device I adds or keeps at that account generation after the audience's `Key` is
@@ -333,7 +336,10 @@ Split:
     suite this version does not declare, or naming a public of one, is no split and is held
     against no one: a later version wrote it, so the keyring stops at the entry before it,
     opens what its generations before reach, and seals and re-keys nothing more, each refused
-    `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited). An audience entry anchored past
+    `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited): a keyring is active, split or
+    stopped, one of the three, and only an active one is settled for an append this device would
+    sign (Ordered). The answer that stops a keyring moves the keys as an entry it admits does, so
+    whatever waits on that keyring is told then. An audience entry anchored past
     where an account's log stopped so stops its own keyring alike, where it would wait on a
     length this version never verifies (Anchored). A stop is kept with its log (Held), in the
     user's partition under the log's root: the suite named and the tip the log stopped at, none

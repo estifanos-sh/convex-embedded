@@ -112,7 +112,7 @@ impl Keys {
             });
         };
         // docs/spec/sync/keys.yaml, Succeeded
-        if held.ring.split {
+        if held.ring.split() {
             return Err(if held.next.is_some() || !held.refused {
                 wait("keyring the deployment's log agrees with")
             } else {

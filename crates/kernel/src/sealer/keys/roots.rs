@@ -343,8 +343,9 @@ impl Keys {
         };
         let root = self.pins.get(user)?;
         let log = self.holdings.accounts.get(root)?;
-        let split = self.rings.get(root).is_some_and(|ring| ring.split);
-        if split || !log.names(&named) || (verified && !pins.pinned(root)) {
+        // docs/spec/sync/keys.yaml, Generation
+        let unread = self.rings.get(root).is_some_and(|ring| !ring.active());
+        if unread || !log.names(&named) || (verified && !pins.pinned(root)) {
             return None;
         }
         let (_, public) = log.key()?;
