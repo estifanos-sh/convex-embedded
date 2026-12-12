@@ -164,7 +164,7 @@ impl Peers {
 
     /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn wants(&self, key: &[u8; 32]) -> bool {
-        self.rooms.seats(key)
+        self.browsing.contains(key) || self.rooms.seats(key)
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
@@ -555,9 +555,12 @@ impl Peers {
             return Ok(());
         }
         let after: BTreeSet<[u8; 32]> = match &self.listing {
-            Some(listing) => self
-                .rooms
-                .keys()
+            // docs/spec/sync/peers.yaml, Members
+            Some(listing) => store
+                .book()
+                .wanted(&listing.principal)?
+                .into_keys()
+                .chain(self.rooms.keys())
                 .filter(|key| *key != listing.key)
                 .collect(),
             None => BTreeSet::new(),
