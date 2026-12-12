@@ -2422,7 +2422,7 @@ fn lay_text(
                     }
                 }
                 let mut keys: HashSet<(Run, i64)> = HashSet::new();
-                let mut inserts = Vec::new();
+                let mut inserts: Vec<(Span, String)> = Vec::new();
                 for seg in &chunk.text.segs {
                     for (k, c) in seg.text.chars().enumerate() {
                         let off = seg.off + i64::try_from(k).map_err(|_| broken("offset"))?;
@@ -2436,8 +2436,26 @@ fn lay_text(
                             None => false,
                         };
                         keys.insert(key);
-                        if !stands {
-                            inserts.push((Run::clone(&seg.run), off, c));
+                        if stands {
+                            continue;
+                        }
+                        match inserts.last_mut() {
+                            Some((span, text))
+                                if span.run == seg.run
+                                    && span.off + i64::try_from(span.len).unwrap_or(i64::MAX)
+                                        == off =>
+                            {
+                                span.len += 1;
+                                text.push(c);
+                            }
+                            _ => inserts.push((
+                                Span {
+                                    run: Run::clone(&seg.run),
+                                    off,
+                                    len: 1,
+                                },
+                                c.to_string(),
+                            )),
                         }
                     }
                 }
@@ -2445,10 +2463,10 @@ fn lay_text(
                 if !deletes.is_empty() {
                     ops.push(Op::Delete { spans: deletes });
                 }
-                for (run, off, c) in inserts {
+                for (span, text) in inserts {
                     ops.push(Op::Insert {
-                        spans: vec![Span { run, off, len: 1 }],
-                        text: c.to_string(),
+                        spans: vec![span],
+                        text,
                     });
                 }
             }

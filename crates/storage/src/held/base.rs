@@ -176,9 +176,10 @@ impl Chars {
                 unseen.excluded.extend(*first..first + len);
             }
         }
-        for (handle, removals) in self.dead.past(version) {
-            let hidden = removals
-                .iter()
+        for handle in self.dead.past(version) {
+            let hidden = self
+                .dead
+                .removals(handle)
                 .all(|(sequence, of)| !sees(writer, version, client, *of, *sequence));
             if hidden {
                 *unseen.shown.entry(handle).or_default() += 1;

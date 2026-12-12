@@ -257,9 +257,7 @@ impl Chars {
                             cell.set_text(&text);
                             cell.hidden = cell.hidden.max(1);
                         })?;
-                        for handle in first..first + len {
-                            self.dead.first(handle, (landing.sequence, None));
-                        }
+                        self.dead.first(first, len, (landing.sequence, None));
                     }
                 }
             }

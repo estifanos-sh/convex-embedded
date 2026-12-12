@@ -957,9 +957,7 @@ impl Chars {
             let n = (i64::from(keyed.rest) + 1).min(end - off);
             let n32 = u32::try_from(n).map_err(|_| lost("length"))?;
             if keyed.state == State::Gap {
-                for handle in keyed.handle..keyed.handle + n32 {
-                    self.dead.push(handle, (sequence, client));
-                }
+                self.dead.push(keyed.handle, n32, (sequence, client));
             } else {
                 if keyed.state == State::Own {
                     for handle in keyed.handle..keyed.handle + n32 {
@@ -973,9 +971,7 @@ impl Chars {
                     piece.hidden += 1;
                 })?;
                 hid.push((keyed.handle, n32));
-                for handle in keyed.handle..keyed.handle + n32 {
-                    self.dead.insert(handle, vec![(sequence, client)]);
-                }
+                self.dead.insert(keyed.handle, n32, (sequence, client));
             }
             off += n;
         }
@@ -1102,9 +1098,7 @@ impl Chars {
             while handle < end {
                 let run = self.run(handle, end)?;
                 if self.headed(handle, run, State::Head, State::Gap)? {
-                    for each in handle..handle + run {
-                        self.dead.insert(each, vec![(record.sequence, None)]);
-                    }
+                    self.dead.insert(handle, run, (record.sequence, None));
                 } else {
                     self.view.change(handle, cells(run)?, &mut |piece| {
                         piece.hidden = piece.hidden.saturating_sub(1);
@@ -1154,10 +1148,11 @@ impl Chars {
         self.images.remove(&counter);
         self.unsaved.left(counter);
         for delete in record.deletes() {
-            for handle in delete.handle..delete.handle + delete.len {
-                self.dead
-                    .push(handle, (record.sequence, Some(record.client)));
-            }
+            self.dead.push(
+                delete.handle,
+                delete.len,
+                (record.sequence, Some(record.client)),
+            );
         }
         self.unhide(&record)
     }
