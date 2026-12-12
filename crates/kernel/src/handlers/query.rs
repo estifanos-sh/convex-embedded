@@ -1747,8 +1747,7 @@ fn system_key(table: &str) -> &str {
     }
 }
 
-/// The row a search page's cursor stands on: its (score, creation time, id), the score held as
-/// the `f32` it ranked at (docs/spec/search/rank.yaml, Cursor).
+/// docs/spec/search/rank.yaml, Cursor
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the cursor wrote an f32 score as f64, which narrows back exactly"

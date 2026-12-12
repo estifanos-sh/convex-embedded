@@ -1,22 +1,3 @@
-//! A table's full-text indexes, inside its documents' partition ([`super::documents`]) under
-//! `[SEARCH][index]`, each kept in the transaction that writes the row:
-//!
-//! - postings: `[POSTINGS][term][number]` → the term's frequency in the row, the row by the
-//!   number its table gave it, which the row carries ([`super::documents`]), read only by ranges:
-//!   a rewrite or delete of a row tokenizes the row it replaces ([`Layout::entry`] over the stored
-//!   bytes, the one function that indexed them) for the terms it held;
-//! - heads: `[HEADS][number]` → the row's id, creation time, token count and filter values, which
-//!   a query reads for each row its postings name;
-//! - totals: `[TOTALS]` → how many rows the index holds and their tokens, BM25's `N` and length sum;
-//! - documents: `[DOCUMENTS][term]` → how many rows hold the term, its document frequency, so a
-//!   query weighs and chooses its terms a key each, never by their postings;
-//! - filters: `[FILTERS][position][value][number]` → nothing, the rows holding each filter
-//!   field's value by number, which a filtered query walks beside its terms' postings in the
-//!   numbers' order, reading the heads of only the rows every filter admits.
-//!
-//! Frequencies, counts, lengths and widths are LEB128 varints. The index is a set of engine keys,
-//! so the engine's own compaction merges its segments and nothing rebuilds it on open.
-
 use std::cmp::Ordering;
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
@@ -498,25 +479,17 @@ impl<'i> Tiebreak<'i> {
     }
 }
 
-/// One term's postings, or one filter value's, read a chunk at a time by [`Search::next`].
 pub(crate) struct Postings {
-    /// Every posting's key less its row's number.
     prefix: Key,
     upper: Vec<u8>,
-    /// Whether a posting holds its term's frequency; a filter value's hold nothing.
     weighed: bool,
-    /// The last key read, which the next chunk starts past, and its row's number; `spare` is the
-    /// buffer the chunk after reads its last key into, so a cursor allocates its keys once.
     from: Option<(Vec<u8>, u64)>,
     spare: Vec<u8>,
-    /// How many keys the next chunk reads: [`CHUNK`], or after a seek one, doubling back to it,
-    /// so a seek reads the posting it lands on and not a chunk past it.
     chunk: usize,
     buffer: std::collections::VecDeque<Hit>,
     done: bool,
 }
 
-/// The keys one chunk of a cursor reads.
 const CHUNK: usize = 256;
 
 impl Postings {
@@ -533,8 +506,6 @@ impl Postings {
         }
     }
 
-    /// Skips every posting of a row numbered below `number`: the next [`Search::next`] reads on
-    /// from `number`'s, unread past the chunk it holds.
     pub(crate) fn seek(&mut self, number: u64) {
         while self.buffer.front().is_some_and(|hit| hit.number < number) {
             self.buffer.pop_front();
@@ -548,14 +519,12 @@ impl Postings {
         {
             return;
         }
-        // The key of row `before` bounds the next read: no number falls between it and `number`.
         let key = self.prefix.clone().ordinal(before).into_bytes();
         self.from = Some((key, before));
         self.chunk = 1;
     }
 }
 
-/// One search index of one partition of a table's documents.
 pub(crate) struct Search<'k, 't> {
     keys: &'k mut Keys<'t>,
     base: Key,
@@ -759,8 +728,6 @@ impl<'k, 't> Search<'k, 't> {
         Postings::new(self.base.clone().tag(POSTINGS).text(term), true)
     }
 
-    /// The rows whose filter field at `position` holds the value whose order key is `value`, to
-    /// read in row order with [`Search::next`].
     pub(crate) fn filtered(&self, position: usize, value: &[u8]) -> Postings {
         Postings::new(self.filter_key(position, value), false)
     }

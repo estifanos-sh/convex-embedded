@@ -184,8 +184,6 @@ impl Chars {
                 *unseen.shown.entry(handle).or_default() += 1;
             }
         }
-        // Records commit in counter order at rising sequences, so those a base at `version` may
-        // not see are a suffix of them ([`Chars::window`]).
         for record in self
             .records
             .values()
@@ -232,8 +230,6 @@ impl Chars {
         }
     }
 
-    /// Whether B(`version`, `client`) is the view, so a write's edit of it leaves the view
-    /// rendering as the value written.
     #[must_use]
     pub fn sees_view(&self, version: u64, client: u32) -> bool {
         self.unseen(version, client).none()

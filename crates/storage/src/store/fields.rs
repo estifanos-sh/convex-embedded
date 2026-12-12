@@ -4208,9 +4208,7 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// The queued push that carries `writer`'s row `dot`, as its deferral names it: its record
-    /// counter is `dot - 1`, found by key in that writer's commit sequences, the one push decoded
-    /// (docs/spec/storage/outbox.md: the queue's layout stays as it is).
+    /// docs/spec/storage/outbox.md
     pub(super) fn fields_record(
         &self,
         writer: &Writer,

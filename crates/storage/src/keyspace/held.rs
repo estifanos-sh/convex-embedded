@@ -19,8 +19,6 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::held::{Doc, Dot, Draft, Flush, Kept, Place as Author, Stored, Tip};
 
-/// What [`Keys::places_in`] hands each field: its place, its place's key bytes, and its first
-/// entry's key past the place.
 pub(crate) type Placed<'p> =
     dyn FnMut(FieldPlace, &[u8], Fields<'_>) -> Result<(), StorageError> + 'p;
 
@@ -160,8 +158,6 @@ impl Keys<'_> {
         Ok(own)
     }
 
-    /// Each held field of `identity` that holds a pending record, by its place, and whether one
-    /// of them is its own.
     pub(crate) fn held_recorded(
         &self,
         identity: &str,
@@ -173,9 +169,6 @@ impl Keys<'_> {
         })
     }
 
-    /// Each field `table` keeps an entry of under `identity`, keyed by its place first: its place,
-    /// that place's key bytes, and its first entry's key past the place. One seek a field, past
-    /// the entries of the one before, so a walk costs the fields, never their entries.
     pub(crate) fn places_in(
         &self,
         table: Table,
@@ -216,10 +209,7 @@ impl Keys<'_> {
         }
     }
 
-    /// Those of `writers` some held field of `identity` holds an own pending record of, answered
-    /// or not, each once, by the writer the record was minted under (docs/spec/sync/reclaim.yaml,
-    /// Owners): of each field holding an own record, only the counters its head's owners give one
-    /// of `writers` are read, ended once every one of `writers` was seen.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub(crate) fn held_writers(
         &self,
         identity: &str,

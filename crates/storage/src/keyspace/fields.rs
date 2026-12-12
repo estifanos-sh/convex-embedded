@@ -370,8 +370,6 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// Those of `writers` some field of `identity` holds a row of no answer settled, each once:
-    /// one seek a field, and one a writer under it, ended once every one of `writers` was seen.
     pub(crate) fn field_pending_writers(
         &self,
         identity: &str,
@@ -420,8 +418,7 @@ impl Keys<'_> {
             .fixed(&own.0)
             .fixed(&[0xFF; 8]);
         let mut other = false;
-        // Each side of `own`'s rows read away from them, so no entry an answer of `own` deleted
-        // is walked (docs/spec/principles.yaml, Cost).
+        // docs/spec/principles.yaml, Cost
         for (after, order) in [
             (below.as_bytes(), lsm::Order::Desc),
             (past.as_bytes(), lsm::Order::Asc),
@@ -465,7 +462,6 @@ impl Keys<'_> {
         Ok(last)
     }
 
-    /// Each field of `identity` holding a deferred record: one seek a field.
     pub(crate) fn field_deferred_places(
         &self,
         identity: &str,

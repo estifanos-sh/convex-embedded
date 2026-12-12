@@ -33,8 +33,7 @@ pub struct Recorded<'a> {
     pub emptied: bool,
 }
 
-/// docs/spec/storage/fields/cost.md, Rendered: a field's value as a read rendered it, under the
-/// sequence and filed state it rendered at.
+/// docs/spec/storage/fields/cost.md, Rendered
 #[derive(Clone, Debug)]
 pub struct Rendition {
     stamp: (u64, Option<u64>),
@@ -646,19 +645,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/fields/base.yaml, Device: the field as a read of its row shows it, `row` the
-    /// value the row holds: the view while it holds a pending record, `null` for the kind's empty
-    /// value where the deployment ran its latest and the row holds no key, and with none, once a
-    /// started answer laid its head, the head's render where `row` is that value, its list and
-    /// tree items with or without the `_id`s the head names them by, as the deployment's read
-    /// renders it. None on a seed no started answer laid, where the row holds another value,
-    /// which the head trails until its chunks land, or where it holds none: the row's value
-    /// stands. `at` is the sequence its document shows while its view waits filed unrendered
-    /// ([`Self::view`]).
-    ///
-    /// A field holding no record of any writer keeps the render it took in `rendering`, stamped
-    /// with its sequence and `at`, which the next read under the same stamp takes in place of
-    /// rendering again (docs/spec/storage/fields/cost.md, Rendered).
+    /// docs/spec/fields/base.yaml, Device
     pub fn shows(
         &mut self,
         row: Option<&Value>,
@@ -743,8 +730,6 @@ impl Field {
         }
     }
 
-    /// Whether it holds any pending record, its own or another writer's a session or a room
-    /// placed: what its store keeps under its records.
     #[must_use]
     pub fn holding(&self) -> bool {
         self.pending()
@@ -824,9 +809,7 @@ impl Field {
         }
     }
 
-    /// docs/spec/storage/fields/cost.md, Rendered: whether a write of the text `written` at
-    /// `version` leaves the view rendering as `written` itself, so its commit renders nothing
-    /// again: a text not raw, its base the view, and a value no key state maps to `null`.
+    /// docs/spec/storage/fields/cost.md, Rendered
     #[must_use]
     pub fn writes_view(&self, written: &Value, version: u64) -> bool {
         match (self, written) {

@@ -71,12 +71,7 @@ fn broken(what: &str, name: &str) -> StorageError {
 }
 
 impl Txn<'_> {
-    /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
-    /// index's rows with the mutation's staged rows laid over them, the first
-    /// [`value::Limits::SEARCH_RESULTS`] of that order past the row `spec.after` stands on, with
-    /// the stored rows of the first `rows` of those: a page reads the bodies it returns, never the
-    /// rows before its cursor (docs/spec/search/cost.yaml, Search). Ranking and rows are one read,
-    /// so a row answers as it stood when it was scored.
+    /// docs/spec/search/cost.yaml, Search
     #[inline(never)]
     pub(super) fn search_read(
         &self,
@@ -378,11 +373,7 @@ fn stored_documents(
         .map_or(Ok(0), |search| search.documents(term))
 }
 
-/// Scores every stored row the `scored` terms' postings hold and every `wanted` filter admits,
-/// document at a time: the terms' postings merged in row order and intersected with each filter
-/// value's, each skipping past the rows another refuses, so only an admitted row's head is read,
-/// once, and its score summed over its terms in byte order, as Tantivy's sum adds it, and offered
-/// to `ranking`, which keeps its best (docs/spec/search/cost.yaml, Search).
+/// docs/spec/search/cost.yaml, Search
 fn merged(
     search: &mut search::Search<'_, '_>,
     scored: &[(String, Weight)],
@@ -405,7 +396,7 @@ fn merged(
         filters.push((postings, front));
     }
     while let Some(number) = heads.iter().flatten().map(|hit| hit.number).min() {
-        // docs/spec/search/rank.yaml, Match: the first row past `number` every filter admits.
+        // docs/spec/search/rank.yaml, Match
         let mut target = number;
         for (postings, front) in &mut filters {
             if front.is_some_and(|front| front < target) {

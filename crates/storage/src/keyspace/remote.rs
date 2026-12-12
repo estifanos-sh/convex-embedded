@@ -369,7 +369,6 @@ impl Keys<'_> {
         Ok(queued)
     }
 
-    /// The commit sequence and header of the first push queued at or past `at`.
     fn remote_first(
         &mut self,
         identity: &str,
@@ -395,10 +394,7 @@ impl Keys<'_> {
         Ok(first)
     }
 
-    /// The mutation id of the push queued in the commit sequences `from..=through`, one writer's,
-    /// under the record counter `counter`, the last so where several are: the writer's counters
-    /// rise with the queue, so one seek a step, galloping from the first and halving back, finds
-    /// it, never a walk of the queue (docs/spec/principles.yaml, Cost).
+    /// docs/spec/principles.yaml, Cost
     pub(crate) fn remote_counter(
         &mut self,
         identity: &str,

@@ -760,12 +760,10 @@ pub struct SearchSpec<'a> {
     /// The mutation's staged rows of the table, and the ids it staged deletes of.
     pub staged: Vec<SearchRow<'a>>,
     pub deleted: Vec<String>,
-    /// The row a page's cursor stands on: the read answers only the rows ranked after it
-    /// (docs/spec/search/rank.yaml, Cursor).
+    /// docs/spec/search/rank.yaml, Cursor
     pub after: Option<SearchHit>,
 }
 
-/// A ranked row: its id, score and creation time, the place a cursor stands on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchHit {
     pub id: String,
@@ -781,8 +779,6 @@ pub struct SearchRow<'a> {
     pub fields: &'a [u8],
 }
 
-/// A search read's answer: every row ranked after its stand, and the stored rows of the leading
-/// ones, read in the transaction that ranked them.
 #[derive(Debug, Clone)]
 pub struct SearchRanked {
     pub hits: Vec<SearchHit>,

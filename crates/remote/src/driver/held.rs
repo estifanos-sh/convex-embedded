@@ -151,15 +151,14 @@ type Row = (String, String);
 /// docs/spec/sync/remote.yaml, Transited
 type Versions = BTreeMap<String, Option<Version>>;
 
-/// docs/spec/sync/driver.yaml, Follow: a held row's follow, and the held fields it reads.
+/// docs/spec/sync/driver.yaml, Follow
 #[derive(Default)]
 struct RowFollow {
     names: BTreeSet<String>,
     follow: Follow,
 }
 
-/// docs/spec/sync/remote.yaml, Transited: each held field's wire reference, and the field each
-/// wire reference names, so an answer naming a reference finds its field by key.
+/// docs/spec/sync/remote.yaml, Transited
 #[derive(Default)]
 struct Wired {
     wires: BTreeMap<String, String>,
@@ -251,8 +250,7 @@ pub(crate) struct Watch {
     waiting: BTreeSet<Row>,
     /// docs/spec/fields/feeds.yaml, Reasked
     reasked: BTreeSet<Row>,
-    /// docs/spec/sync/peers.yaml, Ranked: the held fields placing others' records as of the last
-    /// hold, the fields a transition's current reads are among.
+    /// docs/spec/sync/peers.yaml, Ranked
     placing: BTreeSet<String>,
     /// docs/spec/sync/remote.yaml, Transited
     seen: u64,
@@ -293,7 +291,7 @@ impl Watch {
             .map_or(&Follow::Unasked, |followed| &followed.follow)
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: `name` read by `row`'s follow.
+    /// docs/spec/sync/driver.yaml, Follow
     fn file(&mut self, name: &str, row: &Row) {
         if let Some(was) = self.rows.insert(name.to_owned(), row.clone())
             && was != *row
@@ -308,7 +306,7 @@ impl Watch {
             .insert(name.to_owned());
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: the held fields `row`'s follow reads.
+    /// docs/spec/sync/driver.yaml, Follow
     fn names(&self, row: &Row) -> impl Iterator<Item = &String> {
         self.follows
             .get(row)
@@ -317,7 +315,7 @@ impl Watch {
             .flatten()
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: `name` read by no row's follow.
+    /// docs/spec/sync/driver.yaml, Follow
     fn unfile(&mut self, name: &str) {
         if let Some(row) = self.rows.remove(name)
             && let Some(followed) = self.follows.get_mut(&row)
@@ -330,7 +328,7 @@ impl Watch {
         matches!(self.follow(name), Follow::Refused { .. })
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: `name`'s row's follow answered.
+    /// docs/spec/sync/driver.yaml, Follow
     fn answered(&mut self, name: &str) -> RemoteResult<()> {
         let follow = self
             .rows
@@ -349,8 +347,7 @@ impl Watch {
         Ok(())
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: each answered read's result, lifted once, for a row's
-    /// fields share its one follow.
+    /// docs/spec/sync/driver.yaml, Follow
     fn lift(
         session: &mut Session,
         answered: &BTreeMap<Want, SubscriberId>,
@@ -367,8 +364,7 @@ impl Watch {
         lifted
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: each answered row's follow answer taken apart once,
-    /// its items zipped with the fields it asked in order, by field.
+    /// docs/spec/sync/driver.yaml, Follow
     fn zipped<'v>(
         &self,
         answered: &BTreeMap<Want, SubscriberId>,
@@ -549,9 +545,7 @@ impl Watch {
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Transited: the held fields placing others' records whose
-    /// chunks read stands answered unchanged at this transition, found among those placing at
-    /// the last hold and those Held marked since, never by a walk of every open read.
+    /// docs/spec/sync/remote.yaml, Transited
     fn current(
         &self,
         session: &mut Session,
@@ -586,7 +580,6 @@ impl Watch {
         current
     }
 
-    /// The open chunks reads of `name`, whatever version and writer each asks at.
     fn chunks_of(&self, name: &str) -> impl Iterator<Item = (&Want, &Open)> {
         let from = Want::Chunks(name.to_owned(), None, [0; sequence::WRITER]);
         let to = Want::Chunks(
@@ -724,7 +717,13 @@ impl Watch {
     pub(crate) fn handed(&mut self, granted: Vec<(String, String, String)>) {
         for (table, local, hosted) in granted {
             for row in [(table.clone(), local), (table, hosted)] {
-                let unheld = matches!(self.follows.get(&row), Some(RowFollow { follow: Follow::Unheld { .. }, .. }));
+                let unheld = matches!(
+                    self.follows.get(&row),
+                    Some(RowFollow {
+                        follow: Follow::Unheld { .. },
+                        ..
+                    })
+                );
                 if self.waiting.remove(&row) || unheld {
                     self.reasked.insert(row);
                 }
@@ -991,7 +990,7 @@ impl Watch {
                 wants.remove(want);
                 wants.is_empty()
             });
-            // docs/spec/sync/driver.yaml, Follow: a row's fields share its one subscription.
+            // docs/spec/sync/driver.yaml, Follow
             if last {
                 self.queries.remove(&query);
                 self.back.remove(&query);
@@ -1010,7 +1009,7 @@ impl Watch {
         self.subscribe_all(session, vec![(want, grant)], args)
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: `wants` read by one subscription of `args`.
+    /// docs/spec/sync/driver.yaml, Follow
     fn subscribe_all(
         &mut self,
         session: &mut Session,

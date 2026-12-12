@@ -103,9 +103,7 @@ pub struct Written {
     pub kept: Vec<RetainedRevision>,
 }
 
-/// docs/spec/storage/durability.md, Cached: whether the places of the fields the store keeps
-/// were read in, and the fields holding a pending record opened: once, at the first touch after
-/// open.
+/// docs/spec/storage/durability.md, Cached
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Cache {
     #[default]
@@ -116,20 +114,14 @@ enum Cache {
 /// The store's held fields, by reference.
 #[derive(Default)]
 pub struct Holds {
-    /// The fields in memory (docs/spec/storage/fields/cost.md, Resident): each holding a pending
-    /// record, each the last local write touched, each a transition took chunks into while the
-    /// driver follows it, and each a change under way named; any other the store holds is opened
-    /// when a change first names it.
+    /// docs/spec/storage/fields/cost.md, Resident
     pub fields: BTreeMap<String, Field>,
-    /// Where each field the store holds renders, opened or not.
     pub places: BTreeMap<String, HeldPlace>,
-    /// docs/spec/storage/fields/cost.md, Resident: the fields the last local write touched.
+    /// docs/spec/storage/fields/cost.md, Resident
     written: BTreeSet<String>,
-    /// docs/spec/storage/fields/cost.md, Rendered: each settled field's render as a read took it,
-    /// dropped once a change names the field, it leaves memory or a transaction rolls back.
+    /// docs/spec/storage/fields/cost.md, Rendered
     renderings: BTreeMap<String, Rendition>,
-    /// docs/spec/storage/fields/cost.md, Resident: the fields a transition took chunks into,
-    /// until the driver's follows end.
+    /// docs/spec/storage/fields/cost.md, Resident
     followed: BTreeSet<String>,
     /// Each field's landings as (the store's landing token, the field's own sequence), in order,
     /// a field read in from the store first at token 0 with the sequence it reopened at
@@ -178,12 +170,10 @@ enum Undo {
         to: String,
         row: String,
     },
-    /// It retired the field `name`'s first landings `retired`, which the floor passed.
     Retired {
         name: String,
         retired: Vec<(u64, u64)>,
     },
-    /// It put the field `name` out of memory, which held `landings`.
     Out {
         name: String,
         landings: Vec<(u64, u64)>,
@@ -352,13 +342,7 @@ impl Holds {
         }
     }
 
-    /// docs/spec/storage/fields/cost.md, Resident: each of the fields `names` nothing keeps in
-    /// memory leaves it, its store holding it as it stands: it holds no pending record of any
-    /// writer (all of which are opened at the first touch), keeps no
-    /// landing or gap for a client behind the floor, waits filed unrendered under no sequence,
-    /// and it is neither the last local write's nor followed. Its next touch opens it again
-    /// (Reopen), which renders its view at the next pass that names it, so a view its row may
-    /// not show yet leaves as safely as one it shows.
+    /// docs/spec/storage/fields/cost.md, Resident
     fn put_out<'n>(&mut self, names: impl IntoIterator<Item = &'n String>) {
         for name in names {
             if self.written.contains(name)
@@ -388,8 +372,7 @@ impl Holds {
         }
     }
 
-    /// docs/spec/storage/fields/cost.md, Resident: a transition took chunks into the fields
-    /// `names`, which stay in memory until the driver's follows end.
+    /// docs/spec/storage/fields/cost.md, Resident
     fn follow(&mut self, names: &[String]) {
         for name in names {
             if self.fields.contains_key(name) {
@@ -398,8 +381,7 @@ impl Holds {
         }
     }
 
-    /// docs/spec/storage/fields/cost.md, Resident: the driver follows the field `name` no more,
-    /// or none with no name, and each leaves memory unless something else keeps it.
+    /// docs/spec/storage/fields/cost.md, Resident
     pub(super) fn unfollow(&mut self, name: Option<&String>) {
         let followed = match name {
             Some(name) => self.followed.take(name).into_iter().collect(),
@@ -473,10 +455,6 @@ impl Holds {
         Some((shown.map_or(version, |shown| version.min(shown)), shown))
     }
 
-    /// The fields `names` keep no landing below the floor: the device acknowledges each under one
-    /// client, at its sequence at the floor's token, for the core's clients' tokens are store
-    /// tokens and one floor covers them all, and each retires its landings the floor passed but
-    /// the last, which names its sequence at the floor.
     fn collect(&mut self, names: &[&String]) -> Result<(), StorageError> {
         for name in names {
             self.retire(name);
@@ -497,8 +475,6 @@ impl Holds {
         Ok(())
     }
 
-    /// The field `name`'s landings at or below the floor but the last, which no client can name
-    /// a version before.
     fn retire(&mut self, name: &str) {
         let Some(floor) = self.floor else {
             return;
@@ -893,8 +869,6 @@ fn argument<'a>(
 /// names may have moved.
 type Shown = Option<Vec<String>>;
 
-/// Of the fields `before` names, those a pass's work answered it moved, every one where it
-/// knows none.
 fn answering(before: &BTreeMap<String, u64>, shown: Shown) -> BTreeMap<String, u64> {
     match shown {
         Some(shown) => before
@@ -1431,11 +1405,7 @@ impl Txn<'_> {
         Ok(waiting)
     }
 
-    /// The held fields, read in from the store at the first touch after it opened: the place of
-    /// each, and each holding a pending record opened, as it was flushed, folding nothing; any
-    /// other is opened by [`Self::held_open`] when a change first names it
-    /// (docs/spec/storage/fields/cost.md, Resident). A field a rollback took back is read again
-    /// so at its next touch (docs/spec/storage/durability.md, Cached).
+    /// docs/spec/storage/fields/cost.md, Resident
     fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {
         let mut holds = self.store().held.lock();
         if holds.cache == Cache::Loaded {
@@ -1465,8 +1435,7 @@ impl Txn<'_> {
         Ok(holds)
     }
 
-    /// docs/spec/storage/fields/cost.md, Reopen: each of the fields `names` its store holds that
-    /// memory does not, opened as it was flushed; answers those it opened.
+    /// docs/spec/storage/fields/cost.md, Reopen
     fn held_open<'n>(
         &self,
         holds: &mut Holds,
@@ -1572,8 +1541,6 @@ impl Txn<'_> {
                 _ => None,
             };
             match sealed {
-                // A field holding no record is opened when first named, so a take-over that ran
-                // while it was out of memory takes it over here, moving nothing.
                 Some(sealed) if !field.pending() => {
                     field.retaken(own, &sealed, &|_| false)?;
                 }

@@ -466,9 +466,6 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// The own held rows of `writers` that name a row of `low` they stand above, which `lowers`
-    /// lowers. A row is lowered only by another writer's row it names, so a writer's own rows,
-    /// which a burst of its refusals names alone, are never read for it.
     fn fields_standing(
         &self,
         at: Place<'_>,

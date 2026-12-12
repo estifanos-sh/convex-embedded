@@ -302,11 +302,9 @@ pub(crate) struct Search {
     pub(crate) index: String,
     pub(crate) query: String,
     pub(crate) filters: Vec<(String, Value)>,
-    /// The last row the stream examined, which its next read starts past
-    /// (docs/spec/search/rank.yaml, Cursor).
+    /// docs/spec/search/rank.yaml, Cursor
     pub(crate) after: Option<storage::SearchHit>,
-    /// Whether the stream began at a page's cursor, so it ends at the last candidate rather than
-    /// failing past it (docs/spec/search/rank.yaml, Candidates).
+    /// docs/spec/search/rank.yaml, Candidates
     pub(crate) resumed: bool,
     /// docs/spec/runtime/dispatch.yaml, Searched
     pub(crate) inputs: Option<SearchInputs>,

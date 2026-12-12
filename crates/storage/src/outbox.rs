@@ -3002,8 +3002,7 @@ struct Reread {
     pace: Pace,
 }
 
-/// docs/spec/storage/outbox.md, Compact: a compaction's whole work, the bytes appended may grow
-/// the file by before it ends, and the bytes appended since its last share.
+/// docs/spec/storage/outbox.md, Compact
 #[derive(Clone, Copy)]
 struct Pace {
     work: u64,
@@ -6088,10 +6087,6 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
     })
 }
 
-/// What the rewrite probe counted over its round trips: the most bytes the kept files held after
-/// a round, and the bytes written to the files of calls (frames and the zeros they write ahead,
-/// compactions' regions and reserves) and to the kept files (each compaction's rewrite of the
-/// rows renames reached), with the compactions run and the zeros its reserves wrote.
 #[cfg(feature = "counters")]
 pub struct Rebound {
     pub held: u64,
@@ -7886,8 +7881,6 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
     Ok((revived, lost))
 }
 
-/// What the tail probe hands each append and step to: its name, the counts of the outbox's files,
-/// and the operation.
 #[cfg(feature = "counters")]
 pub type Measure<'a> = dyn FnMut(
         &'static str,
@@ -7896,9 +7889,6 @@ pub type Measure<'a> = dyn FnMut(
     ) -> Result<(), StorageError>
     + 'a;
 
-/// The tail probe: `held` calls appended and left unsent, then `rounds` round trips of a
-/// replicated write, each a call and then its `settled`, with a host's step after each append;
-/// `measure` runs each append and each step, named, beside the counts of the outbox's files.
 #[cfg(feature = "counters")]
 pub fn tails(held: usize, rounds: usize, measure: &mut Measure<'_>) -> Result<(), StorageError> {
     let memory = lsm::MemoryIo::new();

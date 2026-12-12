@@ -622,13 +622,11 @@ pub struct Held {
     pub heard: Option<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Owners
     admitted: BTreeMap<Writer, u64>,
-    /// docs/spec/sync/pages.yaml, Applied: by the ts each retraction was answered at, so a
-    /// release takes only those due.
+    /// docs/spec/sync/pages.yaml, Applied
     retracting: BTreeSet<(u64, String, i64)>,
-    /// docs/spec/sync/reclaim.yaml, Wait: each held field's chunk answer waiting on its writer's
-    /// admission, with the ts it was read at.
+    /// docs/spec/sync/reclaim.yaml, Wait
     deferred: BTreeMap<String, (Chunks, u64)>,
-    /// docs/spec/fields/log.yaml, Flipped: how many held records each marker still flips.
+    /// docs/spec/fields/log.yaml, Flipped
     flipping: BTreeMap<u64, usize>,
     pub counts: Counts,
 }
@@ -951,8 +949,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/sync/link.yaml, Folded: the fields marked since the last `changed`, or `None`
-    /// when every field counts as marked.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub const fn dirtied(&self) -> Option<&BTreeSet<String>> {
         self.dirty.as_ref()
@@ -975,7 +972,7 @@ impl Held {
         self.flight.is_some()
     }
 
-    /// docs/spec/sync/pages.yaml, Applied: whether a retraction is due through `through`.
+    /// docs/spec/sync/pages.yaml, Applied
     #[must_use]
     pub fn retracts(&self, through: u64) -> bool {
         self.retracting
@@ -1214,7 +1211,7 @@ impl Held {
             fence,
             whole,
         };
-        // docs/spec/sync/link.yaml, Called: the call's records run as one.
+        // docs/spec/sync/link.yaml, Called
         if !call.records.is_empty() {
             call.runs.push(call.records.len());
         }

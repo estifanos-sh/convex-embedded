@@ -863,7 +863,6 @@ pub struct Containers {
     /// insert reuses the room a landing's removals left, where an ordered map's nodes of whole
     /// records split and merge again; what reads them in order sorts their dots.
     pub foreign: FxHashMap<Dot, Draft>,
-    /// Each of `foreign` by the sequence it was placed at, which a base past a version seeks.
     placed_at: std::collections::BTreeSet<(u64, Dot)>,
     /// The room writers the field holds items of, each under its slot
     /// (docs/spec/sync/peers.yaml, Indexed).
