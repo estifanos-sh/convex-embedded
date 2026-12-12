@@ -694,6 +694,8 @@ impl<'a> Entries<'a> {
         } else {
             self.lower = edge;
         }
+        self.run.clear();
+        self.keys.clear();
         self.pass = Pass::Fresh;
     }
 
