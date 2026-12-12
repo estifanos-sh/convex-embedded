@@ -59,21 +59,24 @@ struct PageScreen: View {
   }
 
   private func canvas(wide: Bool) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: Theme.spaceSm) {
-        PageNotice(workspace: workspace, page: page)
-        TogetherLine(connection: app.connection, together: together)
-        Meta(page: page)
-        if let icon = page.row?.icon, !icon.isEmpty {
-          Text(icon).font(.system(size: 40))
+    let inset = wide ? Theme.spaceXxxl - Theme.spaceLg : Theme.spaceXs
+    return VStack(alignment: .leading, spacing: 0) {
+      BlockEditor(
+        content: page.body, selection: page.selection, perf: app.perf,
+        header: VStack(alignment: .leading, spacing: Theme.spaceSm) {
+          PageNotice(workspace: workspace, page: page)
+          TogetherLine(connection: app.connection, together: together)
+          Meta(page: page)
+          if let icon = page.row?.icon, !icon.isEmpty {
+            Text(icon).font(.system(size: 40))
+          }
+          LeadField(page: page)
         }
-        LeadField(page: page)
-      }
-      .padding(.horizontal, wide ? Theme.spaceXxxl : Theme.spaceXl)
-      .padding(.top, Theme.spaceSm)
-      .padding(.bottom, Theme.spaceSm)
-      BlockEditor(content: page.body, selection: page.selection, perf: app.perf)
-        .padding(.horizontal, wide ? Theme.spaceXxxl - Theme.spaceLg : Theme.spaceXs)
+        .padding(.horizontal, (wide ? Theme.spaceXxxl : Theme.spaceXl) - inset)
+        .padding(.vertical, Theme.spaceSm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      )
+      .padding(.horizontal, inset)
     }
     .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
     .frame(maxWidth: .infinity)

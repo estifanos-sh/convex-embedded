@@ -2,17 +2,21 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A document's body as a list of blocks, each its own text input, laid out only while on screen.
-struct BlockEditor: UIViewControllerRepresentable {
+/// A document's body as a list of blocks, each its own text input, laid out only while on screen,
+/// under `header`, which scrolls with them.
+struct BlockEditor<Header: View>: UIViewControllerRepresentable {
   let content: Body
   let selection: Selection
   let perf: Perf
+  let header: Header
 
   func makeUIViewController(context: Context) -> EditorController {
-    EditorController(content: content, selection: selection, perf: perf)
+    EditorController(content: content, selection: selection, perf: perf, header: AnyView(header))
   }
 
-  func updateUIViewController(_ controller: EditorController, context: Context) {}
+  func updateUIViewController(_ controller: EditorController, context: Context) {
+    controller.header = AnyView(header)
+  }
 }
 
 /// The block editor: it shows the rows, keeps the caret, and turns each thing a person does into
@@ -91,8 +95,20 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   private let formatting = Toolbar()
 
-  init(content: Body, selection: Selection, perf: Perf) {
+  /// What the page shows above its blocks: the list's section header, so it scrolls with them and a
+  /// focused block is scrolled into view below it.
+  var header: AnyView {
+    didSet { headerView?.contentConfiguration = Self.hosting(header) }
+  }
+  private weak var headerView: UICollectionViewListCell?
+
+  private static func hosting(_ header: AnyView) -> UIHostingConfiguration<AnyView, EmptyView> {
+    UIHostingConfiguration { header }.margins(.all, 0)
+  }
+
+  init(content: Body, selection: Selection, perf: Perf, header: AnyView) {
     self.content = content
+    self.header = header
     picking = selection
     self.perf = perf
     super.init(nibName: nil, bundle: nil)
@@ -105,7 +121,14 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     var list = UICollectionLayoutListConfiguration(appearance: .plain)
     list.showsSeparators = false
     list.backgroundColor = .clear
-    collection = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: list))
+    list.headerMode = .supplementary
+    // A plain list pins its section header; this one scrolls away with the page.
+    let layout = UICollectionViewCompositionalLayout { _, environment in
+      let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
+      for item in section.boundarySupplementaryItems { item.pinToVisibleBounds = false }
+      return section
+    }
+    collection = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
     collection.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     collection.backgroundColor = .clear
     collection.keyboardDismissMode = .interactive
@@ -146,6 +169,16 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       case .rule: view.dequeueConfiguredReusableCell(using: rules, for: path, item: id)
       case .media: view.dequeueConfiguredReusableCell(using: media, for: path, item: id)
       }
+    }
+    let heads = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
+      elementKind: UICollectionView.elementKindSectionHeader
+    ) { [unowned self] cell, _, _ in
+      cell.contentConfiguration = Self.hosting(header)
+      cell.backgroundConfiguration = .clear()
+      headerView = cell
+    }
+    source.supplementaryViewProvider = { view, _, path in
+      view.dequeueConfiguredReusableSupplementary(using: heads, for: path)
     }
     formatting.choose = { [weak self] kind in self?.choose(kind) }
     picking.act = { [weak self] act in self?.pick(act) }
@@ -862,7 +895,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    collection.indexPathForItem(at: touch.location(in: collection)) == nil
+    let at = touch.location(in: collection)
+    return collection.indexPathForItem(at: at) == nil && headerView?.frame.contains(at) != true
   }
 
   // MARK: Toolbar
