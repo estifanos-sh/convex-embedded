@@ -1,4 +1,4 @@
-//! Own records whose rank moved, folded again by the names they touched.
+//! docs/spec/fields/held.yaml, Reranked
 
 use crate::error::StorageError;
 use crate::held::record::Dot;
@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use super::{Containers, Draft, Layer, rejoin};
 
-/// A name of a keyed container, by the container's place.
 type Named = (usize, Arc<[u8]>);
 
 impl Containers {
@@ -38,17 +37,7 @@ impl Containers {
         self.fresh()
     }
 
-    /// `lean/Embedded/Rerank.lean`: record `dot`, which folded framed at `was` and ranks higher
-    /// now, folded again by name. Where each of its ops only adds to a name that every pending
-    /// record only adds to, and the floor there admits it at both ranks alike, nothing moves
-    /// (`rerank_sums`). Otherwise the names it touched are put back to the head's, with every
-    /// name a record touching one of them touches, and those records alone fold again over the
-    /// view in rank order (`rerank_names`); at a name every one of them only reset, only the top
-    /// reset joins (`top_decides`). A record the fine index does not hold at a name
-    /// folded nothing there: the head's floor, which the rank-ordered fold meets as well, skipped
-    /// it, or a reset ranked above it, which that fold folds after it, overwrote it. Answers false,
-    /// having moved nothing, where a record reaches a container other than a keyed one, strips a
-    /// prefix, or ranks no higher than it did.
+    /// docs/spec/fields/held.yaml, Reranked
     fn rerank(&mut self, dot: Dot, was: Option<Framed>) -> Result<bool, StorageError> {
         let Some(record) = self.pending(dot) else {
             return Ok(true);
@@ -79,14 +68,7 @@ impl Containers {
         Ok(count.is_some())
     }
 
-    /// `lean/Embedded/Rerank.lean`, `depart_names`: `record`, which left pending, leaves the
-    /// view by name. Where its every edit is a keyed container's, the view stands folded with
-    /// nothing landed since, and the head holds the floor the view holds at each name it
-    /// touched, the names it touched are put back to the head's, with every name a record
-    /// touching one of them touches, and those records alone fold again over the view in rank
-    /// order. The floors decide which records the fine index holds at a name: one a floor
-    /// skipped there folded nothing and is not held, and folds nothing again where the head
-    /// holds that floor. Answers false, having moved nothing, otherwise.
+    /// docs/spec/fields/held.yaml, Reranked
     pub(super) fn departed(&mut self, record: &Draft) -> Result<bool, StorageError> {
         if self.refold.stale()
             || !self.landed.is_empty()
@@ -113,11 +95,7 @@ impl Containers {
         Ok(self.refold(queue, FxHashSet::default())?.is_some())
     }
 
-    /// `lean/Embedded/Rerank.lean`, `fold_stuck`: whether `record` folded nothing over the view,
-    /// so its leaving moves nothing there: each of its ops puts or sums a name of a keyed
-    /// container whose floor in the head is of the principal it is framed by and admits it not,
-    /// and every record ranked below it that touched that name is framed, so the floor it met
-    /// there in rank order was the head's or one above it.
+    /// docs/spec/fields/held.yaml, Reranked
     fn stuck(&self, record: &Draft) -> Result<bool, StorageError> {
         let Some(framed) = record.framing() else {
             return Ok(false);
@@ -171,10 +149,7 @@ impl Containers {
         Ok(true)
     }
 
-    /// The names `queue` holds put back to the head's, with every name a record touching one of
-    /// them touches, and `records` with every record touching one of those folded again over the
-    /// view in rank order (`lean/Embedded/Rerank.lean`, `refold_names`). Answers how many folded
-    /// again, or none, having moved nothing, where a container scans.
+    /// docs/spec/fields/held.yaml, Reranked
     fn refold(
         &mut self,
         mut queue: Vec<Named>,
@@ -233,9 +208,6 @@ impl Containers {
         Ok(Some(count))
     }
 
-    /// Every name `record`'s ops touch, by keyed container: the heads they default and the
-    /// entry they put, sum or take. None where an edit reaches another kind of container or an
-    /// op strips a prefix, whose names are a range.
     pub(super) fn touched(&self, record: &Draft) -> Result<Option<Vec<Named>>, StorageError> {
         let mut out = Vec::new();
         for edited in &record.edits {
@@ -269,9 +241,7 @@ impl Containers {
         Ok(Some(out))
     }
 
-    /// Whether every op of `record` only adds to a name every pending record only adds to,
-    /// where no pending record strips a prefix and the floor at the name admits the op at `was`
-    /// exactly when it does at `now` (`lean/Embedded/Rerank.lean`, `rerank_sums`).
+    /// docs/spec/fields/held.yaml, Reranked
     fn summed(&self, record: &Draft, was: Framed, now: Framed) -> Result<bool, StorageError> {
         for edited in &record.edits {
             let Some(at) = self.slot(&edited.address) else {
@@ -309,14 +279,12 @@ impl Containers {
         Ok(true)
     }
 
-    /// Name `name`'s slot in container `at` as the head holds it.
     fn head_slot(&self, at: usize, name: &[u8]) -> Option<&Slot> {
         let head = self.containers.get(&at).map(|held| &held.head)?;
         let number = head.directory.find(name).ok()?;
         head.slots.get(&number)?.slot(name)
     }
 
-    /// Name `name`'s slot in container `at` as the view shows it.
     fn slot_at(&self, at: usize, name: &[u8]) -> Option<&Slot> {
         let (view, head) = (
             self.view.get(&at)?,
@@ -334,7 +302,6 @@ impl Containers {
             .slot(name)
     }
 
-    /// Name `name` of container `at` put back in the view to the head's entry and floor.
     fn restore(&mut self, at: usize, name: &Arc<[u8]>) -> Result<(), StorageError> {
         let head = &self
             .containers

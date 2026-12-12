@@ -4,12 +4,10 @@
 
 use std::collections::BTreeMap;
 
-/// Each run of held indexes, by its highest index, to its lowest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Runs(BTreeMap<u32, u32>);
 
 impl Runs {
-    /// The lowest index of the run holding `at`, none where no run holds it.
     fn low(&self, at: u32) -> Option<u32> {
         self.0
             .range(at..)
@@ -22,7 +20,6 @@ impl Runs {
         self.low(at).is_some()
     }
 
-    /// `at` is held, joining the runs beside it.
     pub fn hold(&mut self, at: u32) {
         if self.holds(at) {
             return;
@@ -42,7 +39,6 @@ impl Runs {
         self.0.insert(high, low);
     }
 
-    /// `at` is held no more, splitting its run.
     pub fn free(&mut self, at: u32) {
         let Some((&high, &low)) = self.0.range(at..).next() else {
             return;
@@ -59,9 +55,7 @@ impl Runs {
         }
     }
 
-    /// The highest index from `top` down to `floor` no run holds, none where every one is held:
-    /// the run holding `top`, if any, is stepped over whole, and the index below it is free, for
-    /// runs are maximal.
+    /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub fn highest(&self, top: u32, floor: u32) -> Option<u32> {
         match self.low(top) {
@@ -70,7 +64,6 @@ impl Runs {
         }
     }
 
-    /// How many runs it holds.
     #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()

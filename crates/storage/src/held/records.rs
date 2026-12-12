@@ -1,6 +1,3 @@
-//! The held field's pending records, dense by counter: a keystroke's record takes a slot of a
-//! page, not a share of a search tree's node.
-
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ops::RangeFrom;
@@ -9,20 +6,10 @@ use super::record::Record;
 use super::view::{Handle, lost};
 use crate::error::StorageError;
 
-/// Slots a page holds. A page is allocated whole and never grown, so a record costs its slot and
-/// no copy of the records before it; a small page leaves few slots unheld past the last record.
 const PAGE: usize = 4;
 
-/// No record: below every counter.
 const NONE: i64 = i64::MIN;
 
-/// A counter's slot: its record, or the path link of one that left or never came. A held
-/// record keeps its slot's link itself (`Record::link`), so a slot takes a record's 40 bytes.
-///
-/// A link is the distance back from the slot to the record holding inserts it answers to: none
-/// while its own record holds inserts, else to a lower counter with none holding inserts between
-/// (through records that left since, which answer to the one before them). A link past the first
-/// page's first slot answers to no record.
 #[derive(Clone, Debug)]
 enum Slot {
     Held(Record),
@@ -54,31 +41,18 @@ impl Slot {
     }
 }
 
-/// The distance back from `counter` to `to`, saturated: a link that long passes every slot held.
 fn distance(counter: i64, to: i64) -> u32 {
     u32::try_from(counter.saturating_sub(to)).unwrap_or(u32::MAX)
 }
 
-/// The counter of the slot `at` past `base`.
 fn counter(base: i64, at: usize) -> i64 {
     base.saturating_add(i64::try_from(at).unwrap_or(i64::MAX))
 }
 
-/// Records by counter, from the first page a held one stands in to the last record pushed.
-///
-/// Every record is pushed above every record held, and a view's handles are minted in commit
-/// order, so the first handle of a record's inserts rises with its counter: the record whose
-/// insert holds a cell is the last record holding inserts whose first handle is at or below it,
-/// a binary search over the slots. A reopen breaks the rise only for a minted row whose chars
-/// the head or a gap already holds (`View::place` keeps that cell's handle, minted at install, in
-/// the head's order): its chars are keyed, which this search never answers for, and are local
-/// again only once a realign unkeys a sent row, where a search that misses is the typed fault
-/// [`Records::local`] reports.
+/// docs/spec/fields/held.yaml, Handles
 #[derive(Clone, Debug, Default)]
 pub struct Records {
-    /// The counter of the first page's first slot.
     base: i64,
-    /// The counter past the last slot.
     end: i64,
     pages: VecDeque<Box<[Slot; PAGE]>>,
     held: usize,
@@ -120,7 +94,6 @@ impl Records {
         self.slot_mut(*counter)?.record_mut()
     }
 
-    /// Holds `record` at `counter`, which stands above every record held.
     pub fn push(&mut self, counter: i64, record: Record) -> Result<(), StorageError> {
         if self.pages.is_empty() {
             (self.base, self.end) = (counter, counter);
@@ -155,7 +128,6 @@ impl Records {
         self.end += 1;
     }
 
-    /// Takes the record `counter` out; a first page none of whose slots holds a record goes.
     pub fn remove(&mut self, counter: &i64) -> Option<Record> {
         let before = self.find(counter - 1);
         let slot = self.slot_mut(*counter)?;
@@ -184,14 +156,11 @@ impl Records {
         Some(record)
     }
 
-    /// The counter `counter`'s slot answers to through its link, or [`NONE`].
     fn target(&self, counter: i64) -> i64 {
         self.slot(counter)
             .map_or(NONE, |slot| counter - i64::from(slot.link().get()))
     }
 
-    /// The greatest counter at or below `counter` whose record is held and holds inserts, or
-    /// [`NONE`]. Each slot it passes through answers to that record from then on.
     fn find(&self, counter: i64) -> i64 {
         let from = counter.min(self.end - 1);
         if self.slot(from).is_none() {
@@ -226,8 +195,7 @@ impl Records {
         record.inserts().first().map(|insert| insert.handle)
     }
 
-    /// The record whose insert holds `handle`, when one may: the last holding inserts whose first
-    /// handle is at or below it.
+    /// docs/spec/fields/held.yaml, Handles
     #[must_use]
     pub fn owner(&self, handle: Handle) -> Option<i64> {
         let (mut low, mut high) = (self.base, self.end);
@@ -244,9 +212,7 @@ impl Records {
         (at != NONE).then_some(at)
     }
 
-    /// The record whose insert holds the local cell `handle`, the index of its char there, and
-    /// the cells from it to that insert's end. A local cell outlives no record: one whose record
-    /// left is an invariant fault, never the char of the record before it.
+    /// docs/spec/fields/held.yaml, Handles
     pub fn local(&self, handle: Handle) -> Result<(i64, u32, u32), StorageError> {
         self.owner(handle)
             .and_then(|counter| {
@@ -256,7 +222,6 @@ impl Records {
             .ok_or_else(|| lost("record of a local cell"))
     }
 
-    /// The slots from `from` on, each with its counter.
     fn slots(&self, from: i64) -> impl DoubleEndedIterator<Item = (i64, &Slot)> {
         let at = usize::try_from(from.saturating_sub(self.base)).unwrap_or(0);
         let (page, within) = (at / PAGE, at % PAGE);
@@ -276,7 +241,6 @@ impl Records {
             })
     }
 
-    /// The records from `from.start` on, in counter order, each with its counter.
     pub fn range(&self, from: RangeFrom<i64>) -> impl DoubleEndedIterator<Item = (i64, &Record)> {
         self.slots(from.start)
             .filter_map(|(counter, slot)| Some((counter, slot.record()?)))
@@ -305,7 +269,6 @@ impl Records {
             .filter_map(|(counter, slot)| Some((counter, slot.record_mut()?)))
     }
 
-    /// Every record, in counter order, each with its counter.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (i64, &Record)> {
         self.range(self.base..)
     }

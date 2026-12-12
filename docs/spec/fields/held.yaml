@@ -1,0 +1,197 @@
+# Held: how a device keeps a held field's view, its pending records and their rows.
+
+Aligned:
+  rule: >-
+    A re-key aligns a text's seed with the log's by the fewest deletes and inserts that take one to
+    the other, so each stretch the two keep takes the log's key and anchors the inserts that
+    followed it. The alignment costs the two texts' length times the chars they differ by and holds
+    memory of their length.
+  from: [principles.Cost]
+  source:
+    - name: Myers, An O(ND) Difference Algorithm and Its Variations
+      what: the bisection of a shortest edit script in linear space (section 4b), as diff-match-patch's diff_bisect runs it
+      url: https://doi.org/10.1007/BF01840446
+
+Minted:
+  rule: >-
+    A call keys the first unsent records, in counter order, that are still local: each gap of the
+    view between two keyed cells, a gap's key included, takes one minted run for every char of
+    those records it holds, in view order, and each record's row is then its deletes, in the keys
+    their targets hold now, and its insert's spans in the minted keys. A delete whose target the
+    head no longer holds is no work, and its row names it not. A record of a container field is
+    keyed when it is written, so a mint only marks it minted.
+  from: [fields/log.Stage]
+
+Sized:
+  rule: >-
+    A call carries the longest prefix of the minted unsent records, in counter order, whose rows fit
+    Convex's document bound less what the document holds beside them, each row counted with the
+    record's framing; the records already on the wire stand before them. A record whose row alone is
+    past the bound is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing.
+  from: [runtime/limits/documents.Document]
+
+Reissued:
+  rule: >-
+    A record on the wire that the deployment answered not run, or whose call closed, is minted again
+    with its row unchanged, so it leads the next call byte for byte.
+  from: [sync/push.Lost]
+
+Released:
+  rule: >-
+    A minted record the deployment never logged goes back to local with its row dropped, for the
+    next call to mint under the writer it carries. That happens only where the writer changes, for a
+    rotation's minted unsent rows and for a call refused `EMBEDDED_REPLAY_RECLAIMED`. Each insert of
+    a text is anchored again on the cell before it as the view stands that is no later record's, for
+    its first anchor may have gone with the gap it was once the local after; a container field's
+    record keeps its ops, which were keyed when written under the keys and ids its fold holds in the
+    view.
+  from: [fields/log.Stage, sync/reclaim.Rotate]
+
+Stepped:
+  rule: >-
+    A mint, a size and a send start at the first record not on the wire, the bound moved past every
+    record sent since, so each record is stepped over once, until a record before the bound leaves
+    the wire again.
+  from: [principles.Cost]
+
+Anchored:
+  rule: >-
+    An unsent insert stands right after the cell its first char followed when it was authored: a key,
+    a local char of an earlier unsent record, or none at the start. Replaying the unsent records in
+    counter order over the head and the minted rows rebuilds the order the edits made, a reopen
+    placing the head first, then the minted rows by key, then each unsent record after its anchor. A
+    cell that leaves the view, with the record that held it or a realign that takes seed cells out,
+    leaves each insert that followed it following the nearest cell before it that no record from its
+    own on owns.
+  from: [Cells, fields/base.Restart]
+
+Cells:
+  rule: >-
+    A held text's view holds its cells in display order in one counted tree, each keyed (a head
+    char, an own char the head does not hold yet, or the key of a gap) or local (an unsent own char),
+    and hidden while a pending record deletes it. Keyed cells stand in key order, so a key is found
+    by a search of the keyed cells alone, and a keyed cell is placed before the first keyed cell past
+    it and after every local of its gap. A cell it holds already is left where it stands, raised to
+    the head's when the head places it, for a seed's keys name the chars of the value each side
+    seeded from. A cell's handle is minted once and never reused.
+  from: [fields/log.Viewed, principles.Cost]
+
+Handles:
+  rule: >-
+    A record is pushed above every record held and a view's handles are minted in commit order, so
+    the first handle of a record's inserts rises with its counter, and the record whose insert holds
+    a local cell is the last holding inserts whose first handle is at or below it, a binary search
+    over the records. A local cell outlives no record: one whose record left is an invariant fault,
+    never the char of the record before it.
+  from: [principles.Cost, Cells]
+
+Gap:
+  rule: >-
+    A key the head no longer holds stays in the view as a hidden gap while a local char of its gap
+    follows it, hidden once by each landing that deleted it, which the view keeps with the cell. The
+    gap goes once no local follows it, or once the floor passes every landing that deleted it and
+    every live client sees it deleted. A head delete takes a cell out unless a local of its gap
+    follows it, which keeps it as the gap's key; a folded record's gaps are forgotten, its targets
+    losing its hide. A reopen places each run a kept landing took out back as a gap holding its
+    chars, hidden once, before the unsent records are placed, so a record that took out a char a
+    landing took out too hides it again, as the live field did.
+  from: [Cells, mutations/revisions.Shown, principles.NoLoss]
+
+Floored:
+  rule: >-
+    A held field keeps each landing above its floor, the least transition a live client
+    acknowledged or its document shows, the head with none, for a client that is behind it, and
+    drops each landing at or below it. A client that applied a transition acknowledges it, and a
+    client whose port closed names no version any more.
+  from: [fields/base.Device, fields/base.Restart]
+
+Moved:
+  rule: >-
+    A held field's view has moved when a cell it shows was placed, taken out, hidden, shown again or
+    given other chars since it last answered, or, in a container field, when a fold wrote it or put
+    a document of it back to the head's. A landing or a verdict that leaves every shown cell as it
+    was moves nothing to render, a store decides from this and not from a render whether the row
+    shows a new view, and only a write of the row clears it. A field whose row may not show its
+    view is marked stale, so the next answer says it moved.
+  from: [fields/log.Unrendered]
+
+Jumped:
+  rule: >-
+    A head change that leaves a name of a keyed container apart from the view's base moves the view
+    by what the pending records did to that name: nothing where a pending record overwrites it over
+    the floors the head holds; the head's entry where none touched it, or they only read it and it
+    stands in both; the view's sum moved by the difference where they only add to it and it stands
+    in both; any other name folds its readers again. Two adds commute, and a record above one that
+    overwrites a name leaves what the records below it did to it unseen.
+  from: [fields/log.Viewed, fields/conflicts.Keyed, fields/conflicts.Exact]
+
+Reranked:
+  rule: >-
+    An own record whose rank moved, or that leaves pending, moves the view by the names its ops
+    touched: where every op only adds to a name that every pending record only adds to and the floor
+    there admits it at both ranks alike, nothing moves; otherwise those names go back to the head's
+    with every name a record touching one of them touches, and those records alone fold again over
+    the view in rank order, the one reset at the top of a name deciding it. A record the fine index
+    does not hold at a name folded nothing there, for the head's floor skipped it or a reset ranked
+    above it overwrote it. Where a record reaches a container that is not a keyed one, strips a
+    prefix, or ranks no higher than it did, nothing moves by name and the view folds every record
+    again.
+  from: [fields/log.Viewed, sync/peers.Ranked]
+  lean:
+    - Embedded.rerank_sums
+    - Embedded.rerank_names
+    - Embedded.top_decides
+    - Embedded.depart_names
+    - Embedded.fold_stuck
+    - Embedded.refold_names
+
+Flushed:
+  rule: >-
+    A flush writes what changed since the last one, so it costs what it touched: the header, the
+    pages and nodes a fold changed, the path from each page it wrote up to its root, and it takes
+    out the ones they replaced, never the chunk whole. A page or node the last flush wrote keeps its
+    id until a write changes it. A record that leaves the field takes its row out and writes again
+    each row that names its local chars; a landing kept no more takes its copy out, and one put since
+    the last flush is written not at all. A container's directory is written only when a fold lays
+    its chunks out anew, never for a write inside one, and a read of a paged document refuses an id
+    it read twice, so a cycle is refused and the read costs the documents it names. A reopen reads
+    the head's chunks as the answer carried them and folds nothing.
+  from: [fields/log.Paged, principles.Cost]
+
+Paired:
+  rule: >-
+    A re-key pairs a list's or a tree's seed items with the log's by `_id` where the log was born
+    from the seed's value or from one that named its items by the `_id`s the log placed, and by
+    exact identity alone where it was born from another value; the longest run of pairs in the
+    log's order anchors an insert and the rest move. On a log born from another value, an item of
+    the log that no seed item pairs with may be a seed item changed since, so an op naming an
+    unpaired seed item, a drop included, or a key placed right after it, is refused for the view to
+    fold every record again, never dropped as an op of nothing.
+  from: [fields/log.Rekeyed, fields/log.Reseeded]
+
+Retracted:
+  rule: >-
+    A record the deployment answered retracted stays in the view until the rows its call wrote are
+    released, across a reopen.
+  from: [fields/log.Stage]
+
+Stale:
+  rule: >-
+    A fold over a container field's view reads each document once, so it moves the documents it
+    reads out of the view rather than copying them and hands them back as it leaves them. A fold
+    that fails part way leaves the view without what it moved: the view is then stale, and the next
+    fold takes every record again over the head.
+  from: [fields/log.Viewed, principles.Cost]
+
+Undone:
+  rule: >-
+    The ops that take a container's head after a landing back to what the landing replaced put each
+    item the landing moved or changed back at its key with its value, a tree's under its parent, put
+    back each item it dropped, parents before their children, and drop each item it added. A
+    landing that replaced a container's router is taken back through the maps that stood with that
+    router, so a retired incarnation never stands again. A whole landing, whose documents share
+    incarnations with the ones it replaced but none of their content, keeps the replaced documents
+    instead of ops, and a mark stretch whose value the replaced head does not hold is a refusal,
+    never an op that would unmark it. The ops are made when a base before the landing first asks for
+    them, not at every landing.
+  from: [mutations/revisions.Shown, fields/log.Viewed]

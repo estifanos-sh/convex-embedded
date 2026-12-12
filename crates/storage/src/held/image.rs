@@ -7,9 +7,6 @@ use super::Chars;
 use super::record::Record;
 use super::view::Handle;
 
-/// What the view holds now that a record's image leaves out: the chars of the records after it,
-/// the cells each landing after it placed, as disjoint runs by their first handle, and a hide for
-/// each delete of those records and each cell those landings took out.
 struct Later {
     chars: BTreeSet<Handle>,
     hides: BTreeMap<Handle, u32>,
@@ -17,7 +14,6 @@ struct Later {
 }
 
 impl Later {
-    /// Whether a landing after it placed a cell of `cells`.
     fn placed(&self, cells: std::ops::Range<Handle>) -> bool {
         self.placed
             .range(..cells.end)
@@ -27,8 +23,7 @@ impl Later {
 }
 
 impl Chars {
-    /// The image of the record `counter`: the one kept for it when a record before it left the
-    /// view, else the view with every later record taken off and every landing since undone.
+    /// docs/spec/mutations/revisions.yaml, Shown
     #[must_use]
     pub fn image(&self, counter: i64) -> String {
         if let Some(kept) = self.images.get(&counter) {
@@ -50,10 +45,7 @@ impl Chars {
         self.shown(&later)
     }
 
-    /// Keeps the image of each record after `counter` that keeps none yet, before the view loses
-    /// what they showed (`counter` leaving it, or a realign taking seed cells out): one walk down
-    /// the records from the last to the lowest that keeps none, one render each, each written
-    /// with its record's row. The records below that one keep theirs, so the walk stops there.
+    /// docs/spec/mutations/revisions.yaml, Shown
     pub(super) fn freeze(&mut self, counter: i64) {
         let mut imaged = self.images.range(counter + 1..).map(|(each, _)| *each);
         let walked = &mut self.work.walked;
@@ -102,7 +94,6 @@ impl Chars {
         }
     }
 
-    /// The landings past `at` through `through`.
     fn since(&self, later: &mut Later, at: u64, through: u64) {
         if at >= through {
             return;

@@ -1,4 +1,4 @@
-//! A field's first state, its flush and its open.
+//! docs/spec/fields/held.yaml, Flushed
 
 use crate::error::StorageError;
 use crate::held::flush::{
@@ -69,7 +69,7 @@ impl Containers {
         Ok(seeded)
     }
 
-    /// The field held raw at `raw`, or no longer: a change moves its view.
+    /// docs/spec/fields/log.yaml, Raw
     pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
         if self.raw != raw {
             self.unkeep();
@@ -79,9 +79,7 @@ impl Containers {
         self.raw = raw;
     }
 
-    /// `record` folded into the head as a fold of the deployment's would: each document it moved
-    /// replaced in the head, the view folding again over it. Answers each container it moved as
-    /// it stood before, for a base before it.
+    /// docs/spec/fields/log.yaml, Viewed
     pub(super) fn headed(
         &mut self,
         record: &Draft,
@@ -178,11 +176,7 @@ impl Containers {
         Ok(landing)
     }
 
-    /// [`Containers::headed`] of a record of one container where no live client trails the
-    /// landing, so none bases before it and it keeps nothing of the head as it stood: the head's
-    /// documents are moved into the fold and written where they stand, so a page no other copy
-    /// holds is never copied (amp-engine.md R2), and only the documents the fold wrote are saved
-    /// again. A record refused in its one container folds nothing of it, so the head stands.
+    /// docs/spec/fields/log.yaml, Viewed
     fn headed_alone(&mut self, record: &Draft, next: Option<&mut Inc>) -> Result<(), StorageError> {
         self.hold_edits(record)?;
         let mut over = Layer::new();
@@ -302,7 +296,7 @@ impl Containers {
             .unwrap_or(self.sequence)
     }
 
-    /// The sequence its document shows while its view waits filed unrendered.
+    /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub const fn shown_at(&self) -> Option<u64> {
         self.shown_at
@@ -334,20 +328,20 @@ impl Containers {
         self.token = token;
     }
 
-    /// The landings kept for a client behind the floor.
+    /// docs/spec/fields/held.yaml, Floored
     #[must_use]
     pub fn trailing(&self) -> usize {
         self.retained.len()
     }
 
-    /// `client` applied the transition at `sequence` (build5.md §9.2).
+    /// docs/spec/fields/held.yaml, Floored
     pub fn ack(&mut self, client: u32, sequence: u64) {
         let held = self.acks.entry(client).or_insert(sequence);
         *held = (*held).max(sequence);
         self.collect();
     }
 
-    /// `client`'s port closed: it names no version any more.
+    /// docs/spec/fields/held.yaml, Floored
     pub fn leave(&mut self, client: u32) {
         self.acks.remove(&client);
         if self.kept.as_ref().is_some_and(|kept| kept.client == client) {
@@ -365,7 +359,7 @@ impl Containers {
         }
     }
 
-    /// Whether its store holds it as it stands.
+    /// docs/spec/fields/held.yaml, Flushed
     #[must_use]
     pub fn flushed(&self) -> bool {
         self.unsaved_docs.is_empty()
@@ -381,8 +375,7 @@ impl Containers {
             && self.seed != Seed::Stood
     }
 
-    /// What changed since the last flush, for its store to write ([`crate::held::Chars::flush`]'s
-    /// layout, a doc of each container by its place among the field's).
+    /// docs/spec/fields/held.yaml, Flushed
     #[expect(
         clippy::too_many_lines,
         reason = "docs/spec/fields/kinds.yaml, Composed"
@@ -554,8 +547,7 @@ impl Containers {
         Ok(())
     }
 
-    /// The field its store's entries hold, of `kind`: the head's docs as stored, the records
-    /// pending, none on the wire. It folds the view on its first read.
+    /// docs/spec/fields/held.yaml, Flushed
     #[expect(
         clippy::too_many_lines,
         reason = "docs/spec/fields/kinds.yaml, Composed"
@@ -679,8 +671,6 @@ impl Containers {
         Ok(field)
     }
 
-    /// Container `at`'s head holding the value directory `valued` and the value chunks `values`
-    /// a fold into it wrote, each chunk it no longer shelves dropped, every one saved again.
     fn revalue(
         &mut self,
         at: usize,

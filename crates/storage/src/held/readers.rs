@@ -19,12 +19,8 @@ use super::record::{Dot, Place};
 
 type Read = (usize, Doc);
 
-/// A read as the ordered sets key it: its container above its document's kind above the
-/// document's number or its item's writer, which an item key holds below [`WRITER_BITS`] and a
-/// number below bit 32, in one word; and its item's counter. Each kind is one range in one order.
 type Key = (u64, i64);
 
-/// The bit a [`Key`]'s kind starts at.
 const KIND: u32 = WRITER_BITS;
 
 /// The bit a [`Key`]'s container starts at: a field's containers number below the 2^27 this
@@ -59,7 +55,6 @@ fn key((at, doc): &Read) -> Key {
     }
 }
 
-/// The read `key` keys: every read has one key and every key one read.
 fn read((word, item): Key) -> Read {
     let at = usize::try_from(word >> AT).unwrap_or_default();
     let number = word & ((1 << KIND) - 1);
@@ -76,15 +71,10 @@ fn read((word, item): Key) -> Read {
     (at, doc)
 }
 
-/// The kind of an item's entry read in a [`Key`].
 const ENTRY: u64 = 4;
 
-/// The kind of a [`Key`] for a scan, the last kind.
 const SCAN: u64 = 6;
 
-/// A record's place in one `u32`, in the order of [`Place`]: this device's own first, then each
-/// member writer's slot one past its number, which never reaches `u32::MAX`
-/// ([`super::session::TOP`]), so every place has one word and every word one place.
 pub(super) const fn placed(place: Place) -> u32 {
     match place {
         Place::Own => 0,
@@ -101,8 +91,6 @@ pub(super) const fn place(placed: u32) -> Place {
 
 const _: () = assert!(super::session::TOP < u32::MAX - 1);
 
-/// One reader of a document: the read's [`Key`], the reader's rank and its record, ordered as
-/// the three in turn, in 56 bytes where the tuple of them takes 72.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Filed {
     key: u64,
@@ -150,8 +138,6 @@ impl Filed {
 pub(super) const FIRST_RANK: Rank = (0, 0, 0, i64::MIN);
 pub(super) const FIRST_DOT: Dot = Dot::own(i64::MIN);
 
-/// One record's reads: the rank it holds, the documents it read, by their keys, and the reads of
-/// its keyed names and items the fine index files.
 struct Held {
     rank: Rank,
     reads: Vec<Key>,
@@ -168,8 +154,6 @@ impl Held {
     }
 }
 
-/// What a record read, no longer kept: the rank its reads were filed at, its documents, and its
-/// fine index's reads.
 pub(super) type Unnoted = (Rank, Vec<(usize, Lookup)>);
 
 #[derive(Default)]
@@ -192,8 +176,6 @@ impl Readers {
             .map(|filed| (filed.rank(), filed.dot()))
     }
 
-    /// Room for `reads` more documents and `readings` more fine reads of record `dot`, ranked
-    /// `rank` when it read nothing yet, so its reads take one exact allocation each.
     pub(super) fn reserve(&mut self, rank: Rank, dot: Dot, reads: usize, readings: usize) {
         if reads + readings > 0 {
             let held = self.held.entry(dot).or_insert_with(|| Held::new(rank));
@@ -202,8 +184,6 @@ impl Readers {
         }
     }
 
-    /// Record `dot`, ranked `rank` when it read nothing yet, read `reading` of container `at`;
-    /// answers the rank the fine index files it at.
     pub(super) fn note_reading(
         &mut self,
         rank: Rank,
@@ -217,7 +197,6 @@ impl Readers {
         held.readings.last().map(|read| (rank, read))
     }
 
-    /// Record `dot`, ranked `rank`, read `doc`.
     pub(super) fn note(&mut self, rank: Rank, dot: Dot, doc: Read) {
         let at = key(&doc);
         #[cfg(feature = "counters")]
@@ -233,7 +212,6 @@ impl Readers {
         drop(setting);
     }
 
-    /// What `dot` read, no longer kept: its documents pushed onto `out`.
     pub(super) fn unnote(&mut self, dot: Dot, out: &mut Vec<Read>) -> Option<Unnoted> {
         let Held {
             rank,
@@ -247,8 +225,6 @@ impl Readers {
         Some((rank, readings))
     }
 
-    /// `dot` ranks `rank` from now on; answers the rank it held and its fine reads, which the fine
-    /// index files again, when it moved.
     pub(super) fn refile(&mut self, dot: Dot, rank: Rank) -> Option<(Rank, &[(usize, Lookup)])> {
         let held = self.held.get_mut(&dot)?;
         if held.rank == rank {
@@ -263,8 +239,6 @@ impl Readers {
         Some((from, held.readings.as_slice()))
     }
 
-    /// The read index's records' table as it is allocated: the records it holds without growing,
-    /// and the bytes of a slot.
     #[cfg(feature = "counters")]
     pub(super) fn room(&self) -> Room {
         Room {
@@ -273,17 +247,14 @@ impl Readers {
         }
     }
 
-    /// Whether any record read `doc`.
     pub(super) fn read(&self, doc: &Read) -> bool {
         self.readers(key(doc)).next().is_some()
     }
 
-    /// The records that read `doc`.
     pub(super) fn of<'a>(&'a self, doc: &Read) -> impl Iterator<Item = Dot> + 'a {
         self.readers(key(doc)).map(|(_, dot)| dot)
     }
 
-    /// The records that read `doc` ranked from `low`, below `high` when one is given.
     pub(super) fn above<'a>(
         &'a self,
         doc: &Read,
@@ -299,19 +270,15 @@ impl Readers {
             .map(Filed::dot)
     }
 
-    /// The least rank among the records that read `doc`.
     pub(super) fn first(&self, doc: &Read) -> Option<Rank> {
         self.widest.set(self.widest.get().max(1));
         self.readers(key(doc)).next().map(|(rank, _)| rank)
     }
 
-    /// The most readers one lookup of a first reader looked at since the last call: one, the head
-    /// of the ordered set.
     pub(super) fn widest(&self) -> u64 {
         self.widest.take()
     }
 
-    /// What `dot` read.
     pub(super) fn reads(&self, dot: Dot) -> impl Iterator<Item = Read> + '_ {
         self.held
             .get(&dot)
@@ -319,7 +286,6 @@ impl Readers {
             .flat_map(|held| held.reads.iter().copied().map(read))
     }
 
-    /// The item entries record `dot`'s fold wrote, by container, at the rank it holds.
     pub(super) fn wrote(&self, dot: Dot) -> impl Iterator<Item = (Rank, usize, ItemId)> + '_ {
         self.held.get(&dot).into_iter().flat_map(|held| {
             held.readings
@@ -331,7 +297,6 @@ impl Readers {
         })
     }
 
-    /// `dot`, which `rank` ranks when it read nothing yet, reads each of `now` in place of `was`.
     pub(super) fn replace(
         &mut self,
         rank: Rank,
@@ -353,7 +318,6 @@ impl Readers {
         }
     }
 
-    /// Every record that read `doc` reads `read` in its place.
     pub(super) fn rename(&mut self, doc: &Read, read: Read) {
         let (from, to) = (key(doc), key(&read));
         let readers: Vec<(Rank, Dot)> = self.readers(from).collect();
@@ -418,7 +382,6 @@ impl Readers {
         walked
     }
 
-    /// Every record that read `doc` reads `read` too.
     pub(super) fn also(&mut self, doc: &Read, read: Read) {
         let to = key(&read);
         let readers: Vec<(Rank, Dot)> = self.readers(key(doc)).collect();
@@ -434,7 +397,6 @@ impl Readers {
         }
     }
 
-    /// The records that read `doc`, no longer kept as its readers.
     pub(super) fn take(&mut self, doc: &Read) -> Vec<Dot> {
         let at = key(doc);
         let readers: Vec<(Rank, Dot)> = self.readers(at).collect();

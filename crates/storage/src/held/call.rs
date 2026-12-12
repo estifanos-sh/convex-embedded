@@ -1,5 +1,4 @@
-//! A call's rows (wmint2.md C2, C3; build5.md §10): the sweep that keys a writer's unsent records
-//! against its view, and the prefix of them one call carries.
+//! docs/spec/fields/held.yaml, Minted
 
 use std::collections::BTreeMap;
 
@@ -16,20 +15,15 @@ use super::record::{Pair, Phase};
 use super::view::{Handle, State, lost};
 use crate::error::StorageError;
 
-/// What a sweep keyed: the records it minted, the cells it keyed, and the writer's counter before
-/// it, which a crash before the call's fence returns to (C4).
 #[derive(Clone, Debug, Default)]
 pub struct Sweep {
     pub minted: Vec<i64>,
     pub keyed: Vec<Handle>,
     pub base: i64,
-    /// Cells the sweep passed in its gaps that stay local: other records' unsent chars.
     pub passed: u64,
     pub gaps: u64,
 }
 
-/// The variants a control runs in place of the contract (wmint2.md, Controls); a bench build
-/// alone carries them.
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default)]
 #[expect(
@@ -37,14 +31,9 @@ pub struct Sweep {
     reason = "each control an independent switch a gate turns on alone"
 )]
 pub struct Controls {
-    /// `NEIGHBOR=visible`: mint between the visible keyed cells either side, passing ghosts.
     pub visible: bool,
-    /// `EMPTY=root`: a mint with no neighbour goes into the seed's incarnation, standing or not.
     pub root: bool,
-    /// `ADOPT=0`: a re-key does not move the view's cells.
     pub unadopted: bool,
-    /// Own by writer (main's `⊔ own`): a base holds every call of this device, not the caller's
-    /// alone (build5.md §9.5).
     pub writer: bool,
 }
 
@@ -56,12 +45,10 @@ pub struct Controls {
 /// docs/spec/fields/log.yaml, Bounded
 const ROW_DOCUMENT: usize = 512;
 
-/// What the row's framing adds to each record's ops: its counter 10, the ops' length 3, two flags,
-/// and its stamp 10 and chain 8.
+/// docs/spec/fields/held.yaml, Sized
 pub(super) const RECORD_FRAME: usize = 33;
 
-/// The most bytes of records' ops and their framing a call's row of a field carries: Convex's
-/// document bound, less what its document holds beside them.
+/// docs/spec/fields/held.yaml, Sized
 pub const ROW_BOUND: usize = (1 << 20) - ROW_DOCUMENT;
 
 #[cold]
@@ -77,10 +64,7 @@ pub(super) fn oversized(bytes: usize, bound: usize) -> StorageError {
 }
 
 impl Chars {
-    /// C2: keys the local records among the first `limit` unsent ones, in counter order. Each gap
-    /// of the view, between two keyed cells (a ghost is one), takes one minted run for every char
-    /// of those records it holds, in view order; each record's row is then its deletes and its
-    /// insert's spans in those keys.
+    /// docs/spec/fields/held.yaml, Minted
     pub fn mint(&mut self, limit: usize, writer: Option<Writer>) -> Result<Sweep, StorageError> {
         let mut sweep = Sweep {
             base: self.offs,
@@ -124,8 +108,7 @@ impl Chars {
         Ok(sweep)
     }
 
-    /// Keys the chars of the local records `chosen`: each gap of the view, between two keyed
-    /// cells, takes one minted run for every char of theirs it holds, in view order.
+    /// docs/spec/fields/held.yaml, Minted
     pub(super) fn key(
         &mut self,
         chosen: &[i64],
@@ -248,8 +231,7 @@ impl Chars {
         Ok(())
     }
 
-    /// A minted record's row: its deletes in the keys its targets hold now, a target the head no
-    /// longer holds being no work, then its insert's chars in record order.
+    /// docs/spec/fields/held.yaml, Minted
     fn row(&self, counter: i64) -> Result<Vec<Op>, StorageError> {
         let record = self.records.get(&counter).ok_or_else(|| lost("record"))?;
         let mut ops = Vec::new();
@@ -290,9 +272,7 @@ impl Chars {
         Ok(ops)
     }
 
-    /// C3: how many of the minted unsent records, in counter order, one call carries: the longest
-    /// prefix whose rows fit `bound` bytes. A record alone past it is refused. Records on the
-    /// wire stand before them.
+    /// docs/spec/fields/held.yaml, Sized
     pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
         let mut bytes = 0;
         let mut taken = 0;
@@ -324,8 +304,7 @@ impl Chars {
         Ok(taken)
     }
 
-    /// A record on the wire the deployment answered not run, or whose call closed: minted again
-    /// with its row unchanged, so it leads the next call byte for byte (build5.md §1, C9).
+    /// docs/spec/fields/held.yaml, Reissued
     pub fn keep(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter)
             && record.stage.phase() == Phase::Sent
@@ -335,12 +314,7 @@ impl Chars {
         }
     }
 
-    /// C6: a minted record the deployment never logged goes back to its anchors, its chars local
-    /// again and its row dropped, for the next sweep to mint. Reached only where the writer
-    /// changes: rotation's minted unsent rows, and a call refused RECLAIMED. Each insert is
-    /// anchored again on the cell before it as the view stands that is no later record's
-    /// ([`Chars::lead`]), for its first anchor may have gone with the gap it was once the local
-    /// after.
+    /// docs/spec/fields/held.yaml, Released
     pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
         let Some(record) = self.records.get(&counter) else {
             return Ok(());
@@ -457,7 +431,6 @@ impl Chars {
         Ok(())
     }
 
-    /// The first `count` minted records go on the wire: their rows, in counter order.
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Op>)> {
         let mut out = Vec::new();
         let from = self.unsent();
@@ -476,8 +449,7 @@ impl Chars {
 }
 
 impl Chars {
-    /// The first record not on the wire, the bound moved past every record sent since: each
-    /// record is stepped over once, until one before the bound leaves the wire again.
+    /// docs/spec/fields/held.yaml, Stepped
     fn unsent(&mut self) -> i64 {
         let mut stepped = 0;
         let first = self

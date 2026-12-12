@@ -1,4 +1,4 @@
-//! Minting, stamping and sending the own records.
+//! docs/spec/fields/held.yaml, Minted
 
 use std::rc::Rc;
 
@@ -28,7 +28,6 @@ impl Containers {
         Ok(())
     }
 
-    /// Slot `slot`'s writer holds `index`: every record and the view name it so.
     pub(super) fn slotted(&mut self, slot: u32, index: u32) {
         if self.indexes.insert(slot, index) == Some(index) {
             return;
@@ -38,9 +37,7 @@ impl Containers {
         self.rename(ready, session::index(slot), index);
     }
 
-    /// This writer holds `own` in the field's dictionary, given by its first landing: the index
-    /// the view held its keys and ids under, `UNINDEXED`, is renamed where the view holds it
-    /// (Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn owned(&mut self, own: u32) {
         let ready = self.ready();
         self.readdress(own);
@@ -48,7 +45,6 @@ impl Containers {
         self.rename(ready, UNINDEXED, own);
     }
 
-    /// Every record naming slot `slot` by its index names it by `index`.
     pub(super) fn reindex(&mut self, slot: u32, index: u32) {
         self.unkeep();
         for record in self.records.values_mut().chain(self.foreign.values_mut()) {
@@ -62,14 +58,11 @@ impl Containers {
         }
     }
 
-    /// Whether the view stands folded with every move under it, as a naming renames it; a stale
-    /// view folds every record again for its own cause.
     pub(super) fn ready(&mut self) -> bool {
         !self.refold.stale() && self.fresh().is_ok()
     }
 
-    /// The view's writer index `from` put as `to` where it stands ([`Containers::renamed`]) when
-    /// it was `ready`; a rename that fails leaves it to fold every record again.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn rename(&mut self, ready: bool, from: u32, to: u32) {
         self.unkeep();
         if ready && self.renamed(from, to).is_err() {
@@ -86,8 +79,7 @@ impl Containers {
             .is_some_and(|slot| self.indexes.contains_key(&slot))
     }
 
-    /// C2 for a field whose records are keyed when written: the first `limit` unsent records,
-    /// in counter order, are minted, each local one now; answers those it minted now.
+    /// docs/spec/fields/held.yaml, Minted
     pub fn mint(&mut self, limit: usize) -> Vec<i64> {
         let mut minted = Vec::new();
         let from = self.unsent();
@@ -107,8 +99,7 @@ impl Containers {
         minted
     }
 
-    /// The first record not on the wire, the bound moved past every record sent since: each
-    /// record is stepped over once, until one before the bound leaves the wire again.
+    /// docs/spec/fields/held.yaml, Stepped
     pub(super) fn unsent(&mut self) -> i64 {
         let mut stepped = 0;
         let first = self
@@ -134,8 +125,7 @@ impl Containers {
         }
     }
 
-    /// C3: how many of the minted unsent records, in counter order, one call carries: the longest
-    /// prefix whose rows fit `bound` bytes. A record alone past it is refused.
+    /// docs/spec/fields/held.yaml, Sized
     pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
         let mut bytes = 0;
         let mut taken = 0;
@@ -158,7 +148,6 @@ impl Containers {
         Ok(taken)
     }
 
-    /// The first `count` minted records go on the wire: their ops, in counter order.
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Edited>)> {
         let mut out = Vec::new();
         let from = self.unsent();
@@ -175,8 +164,7 @@ impl Containers {
         out
     }
 
-    /// A record on the wire the deployment answered not run, or whose call closed: it leads the
-    /// next call byte for byte.
+    /// docs/spec/fields/held.yaml, Reissued
     pub fn keep(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter)
             && record.stage.phase() == Phase::Sent
@@ -186,9 +174,7 @@ impl Containers {
         }
     }
 
-    /// C6: a minted record the deployment never logged goes back to local, for the next call to
-    /// mint under the writer it carries. Its ops were keyed when written, under the keys and ids
-    /// its fold holds in the view, so they stay.
+    /// docs/spec/fields/held.yaml, Released
     pub fn release(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter)
             && record.stage.phase() != Phase::Local
@@ -297,10 +283,7 @@ impl Containers {
         Ok(())
     }
 
-    /// The retired writers none of whose records the field holds leave it once a dictionary named
-    /// them, or a status showed none will ([`crate::held::Field::unlisted`]). A named one stays
-    /// spent, so a member's frame naming its items by this member's place and its tie reads them
-    /// under that index ([`Containers::member_index`]).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub(super) fn retire_spent(&mut self) {
         let records = &self.records;
         let left = self
@@ -309,7 +292,7 @@ impl Containers {
         self.unsaved_owners |= left;
     }
 
-    /// The retired writer `writer` leaves ([`crate::held::Field::unlisted`]).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub(crate) fn unlist(&mut self, writer: Writer) {
         self.unsaved_owners |= self.owners.spend(&|_, retired| retired.writer != writer);
     }
@@ -366,9 +349,7 @@ impl Containers {
         self.refold.mark(moved);
     }
 
-    /// The view as it showed once the record `counter` was written: the head taken back over
-    /// every landing since, and over it the own records through `counter`, pending or left since,
-    /// and the placed ones the view held then.
+    /// docs/spec/mutations/revisions.yaml, Shown
     // docs/spec/mutations/revisions.yaml, Shown
     pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
         self.fresh()?;
@@ -385,7 +366,6 @@ impl Containers {
     }
 }
 
-/// Each item id `op` names put through `id`.
 fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
     match op {
         Op::Put { items, .. } => {

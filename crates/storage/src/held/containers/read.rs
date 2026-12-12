@@ -1,4 +1,4 @@
-//! The reads the view traces, and its reads of a client's base and edits.
+//! docs/spec/fields/base.yaml, Device
 
 use crate::error::StorageError;
 use crate::held::fine::Lookup;
@@ -28,7 +28,6 @@ use super::{Room, Tables};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Containers {
-    /// The documents each record's fold read, kept beside it.
     pub(super) fn note(&mut self, traced: &Traces) {
         for run in traced.docs.chunk_by(|a, b| a.0 == b.0) {
             let Some(&(dot, _, _)) = run.first() else {
@@ -71,14 +70,10 @@ impl Containers {
         }
     }
 
-    /// `name` of container `at` as the fine index keeps it, shared with every record that touched
-    /// it before, kept once.
     pub(super) fn shared(&self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
         Arc::clone(self.fine.held(at, name).unwrap_or(name))
     }
 
-    /// `traced`, noted, emptied and kept for the next fold: its buffers keep their capacity, so a
-    /// placement allocates none for what its fold read.
     pub(super) fn recycle(&mut self, mut traced: Box<Traces>) {
         traced.empty();
         self.traces = Some(traced);
@@ -92,8 +87,6 @@ impl Containers {
         }
     }
 
-    /// The documents a record's fold read, no longer kept beside it: the kept `unnoted` buffer
-    /// holds them until the next record leaves.
     pub(super) fn unnote(&mut self, dot: Dot) {
         self.folds.items.loose.remove(&dot);
         self.unnoted.clear();
@@ -105,7 +98,6 @@ impl Containers {
         }
     }
 
-    /// Record `dot` ranks `rank` from now on, in the read index and the fine one alike.
     pub(super) fn refile(&mut self, dot: Dot, rank: Rank) {
         self.unkeep();
         if let Some((was, readings)) = self.readers.refile(dot, rank) {
@@ -169,33 +161,31 @@ impl Containers {
         Ok(())
     }
 
-    /// Whether its view moved since this last answered, once what moved under it folds again: a
-    /// fold wrote it, or a document of it went back to the head's. A landing moves the head,
-    /// which its sequence shows.
+    /// docs/spec/fields/held.yaml, Moved
     pub fn moved(&mut self) -> Result<bool, StorageError> {
         self.fresh()?;
         Ok(self.shifted.take())
     }
 
-    /// Its row may not show its view: the next pass that names it renders it.
+    /// docs/spec/fields/held.yaml, Moved
     pub fn stale(&self) {
         self.shifted.set(true);
     }
 
-    /// The field's plain value as the device shows it: head ⊕ pending.
+    /// docs/spec/fields/log.yaml, Viewed
     pub fn read(&mut self) -> Result<Value, StorageError> {
         self.fresh()?;
         fold::render(&self.kind, &self.shown(&self.view)).map_err(crate::fields::engine)
     }
 
-    /// The field's plain value as `client`'s base at `version` shows it ([`Containers::base`]).
+    /// docs/spec/fields/base.yaml, Device
     pub fn based(&mut self, version: u64, client: u32) -> Result<Value, StorageError> {
         self.fresh()?;
         let windowed = self.base(version, client)?;
         fold::render(&self.kind, &self.under(windowed)).map_err(crate::fields::engine)
     }
 
-    /// Whether `client` sees a call of `of` committed at `sequence` in its base at `version`.
+    /// docs/spec/fields/base.yaml, Device
     pub(super) const fn sees(version: u64, client: u32, of: u32, sequence: u64) -> bool {
         sequence <= version || of == client
     }
@@ -228,9 +218,7 @@ impl Containers {
         Ok(true)
     }
 
-    /// `kept` past the records laid since it stood, each one its client sees that edits its
-    /// window folded over it: whether it took them all, none widening the window, ranking below
-    /// a record it folded or refused by the fold.
+    /// docs/spec/fields/base.yaml, Device
     fn extend(&self, kept: &mut Kept) -> Result<bool, StorageError> {
         let laid: Vec<&Draft> = self
             .records
@@ -274,12 +262,7 @@ impl Containers {
         Ok(true)
     }
 
-    /// B(`version`, `client`) folded from the head. The window holds each container a landing
-    /// past `version` changed, and those of every record a landing past it folded or the client
-    /// did not see, closed so that a record the client saw edits only the window's containers or
-    /// none. Each of those is taken back over the head, newest landing first, a sequence
-    /// container's by the ops that undo it and a keyed one's by the docs it replaced, and over
-    /// that every record the client saw that edits one, in rank order.
+    /// docs/spec/fields/base.yaml, Device
     fn rebase(&self, version: u64, client: u32) -> Result<Kept, StorageError> {
         let (base, last) = self.taken(version, &|record| {
             Self::sees(version, client, record.client, record.sequence)
@@ -293,10 +276,7 @@ impl Containers {
         })
     }
 
-    /// The containers as they stood at sequence `version` to the records `seen` names: the head
-    /// taken back over every landing past it and the records it names folded over that, those
-    /// pending and those that left since, as [`Containers::rebase`] lays them; and the rank of
-    /// the last it folded.
+    /// docs/spec/fields/base.yaml, Device
     pub(super) fn taken(
         &self,
         version: u64,
@@ -388,13 +368,11 @@ impl Containers {
         Ok((base, last))
     }
 
-    /// The kept base no longer stands: the head, a landing past it, or a pending record's rank,
-    /// ops or place moved.
+    /// docs/spec/fields/base.yaml, Device
     pub(super) fn unkeep(&mut self) {
         self.kept = None;
     }
 
-    /// The call's base counted, when its window held a container.
     pub(super) fn counted(&mut self, windowed: bool) {
         if let (true, Some(kept)) = (windowed, &self.kept)
             && !kept.base.window.is_empty()
@@ -405,7 +383,6 @@ impl Containers {
         }
     }
 
-    /// Whether `record` edits a container of `window`.
     fn edits_in(&self, record: &Draft, window: &BTreeSet<usize>) -> bool {
         record.edits.iter().any(|edited| {
             self.slot_in(record, edited)
@@ -413,7 +390,6 @@ impl Containers {
         })
     }
 
-    /// Every container `record` edits joins `window`: whether one was not in it.
     fn spread(&self, record: &Draft, window: &mut BTreeSet<usize>) -> bool {
         let mut grew = false;
         for edited in &record.edits {
@@ -424,8 +400,6 @@ impl Containers {
         grew
     }
 
-    /// The containers as the kept base shows them when `windowed`: each of its window from its
-    /// fold over the head, the rest from the view.
     pub(super) fn under(&self, windowed: bool) -> Shown<'_> {
         let base = self
             .kept
@@ -435,8 +409,6 @@ impl Containers {
         self.over(base)
     }
 
-    /// The containers as `base` shows them: each of its window from its fold over the head, the
-    /// rest from the view.
     pub(super) fn over<'a>(&'a self, base: Option<&'a Base>) -> Shown<'a> {
         let mut shown = self.stacked(&|at| match base {
             Some(base) if base.window.contains(&at) => [base.over.get(&at), None],
@@ -457,10 +429,7 @@ impl Containers {
         shown
     }
 
-    /// The landings past `version` and the other clients' calls committed past it: when there are
-    /// any, the kernel runs the handler again on [`Containers::write`] (build5.md §9.3).
-    /// Records commit in counter order at rising sequences, so those past `version` are a
-    /// suffix of them, the only ones it steps over.
+    /// docs/spec/fields/base.yaml, Device
     #[must_use]
     pub fn window(&self, version: u64, client: u32) -> usize {
         let mut stepped = 0;
@@ -514,10 +483,6 @@ impl Containers {
         Ok(edits)
     }
 
-    /// The field's value as one fold of every pending record again over the head shows it, and how
-    /// many index entries of the field's trees and names of its keyed containers the view holds
-    /// apart from that fold (a node's parent or its heights; a name's entry or floor): what a
-    /// gate holds the view to.
     #[cfg(feature = "counters")]
     pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
         let mut over = Layer::new();
@@ -577,9 +542,6 @@ impl Containers {
         Ok((value, apart))
     }
 
-    /// The pending tables as allocated, for the bench's floor (`arch/held-floor.md`): the placed
-    /// records' and the read index's hashed tables, and the entries of the rank order and the
-    /// unsaved records.
     #[cfg(feature = "counters")]
     pub fn tables(&self) -> Tables {
         Tables {
@@ -593,14 +555,11 @@ impl Containers {
         }
     }
 
-    /// What [`Containers::write`] folds again before its diff, alone: what a gate counts apart.
     #[cfg(feature = "counters")]
     pub fn freshen(&mut self) -> Result<(), StorageError> {
         self.fresh()
     }
 
-    /// The diff [`Containers::write`] folds, alone and minting nothing: what a gate counts apart
-    /// from its fold.
     #[cfg(feature = "counters")]
     pub fn diffed(
         &mut self,

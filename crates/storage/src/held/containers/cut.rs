@@ -1,4 +1,4 @@
-//! What a jump or a re-cut moves in the view, and the folds it takes again.
+//! docs/spec/fields/held.yaml, Jumped
 
 use crate::error::StorageError;
 use crate::held::fine::Stance;
@@ -24,9 +24,7 @@ use super::{
 };
 
 impl Containers {
-    /// What the landed records did to each name of a container, `named` and `clashed` taking the
-    /// containers whose names they read and those where a pending record below a landed one read a
-    /// name it touched.
+    /// docs/spec/fields/held.yaml, Jumped
     pub(super) fn adding<'a>(
         &self,
         traced: &'a Traces,
@@ -52,9 +50,7 @@ impl Containers {
         adds
     }
 
-    /// The containers whose items the landed records touched, `last` naming each document by the
-    /// rank of the last that read it; of those, the ones where a pending record below a landed
-    /// one read an item it touched go in `clashed`.
+    /// docs/spec/fields/log.yaml, Itemized
     pub(super) fn itemized(
         &self,
         last: &FxHashMap<(usize, Read), Rank>,
@@ -81,8 +77,7 @@ impl Containers {
         itemized
     }
 
-    /// Each container's index chunks a jump replaced, cut again at the head's; the items whose
-    /// entries they leave apart from the head's.
+    /// docs/spec/fields/log.yaml, Itemized
     pub(super) fn recuts(
         &mut self,
         was: &Layer,
@@ -111,9 +106,7 @@ impl Containers {
         Ok(changed)
     }
 
-    /// Each item of a list or a tree whose key or value the head holds apart from the head the
-    /// view was folded over with the landed records folded into it (`over`), by its container; an
-    /// item the old chunk held twice is apart. Where the view held each is kept for its reset.
+    /// docs/spec/fields/log.yaml, Itemized
     pub(super) fn items_changed(
         &mut self,
         was: &Layer,
@@ -262,9 +255,7 @@ impl Containers {
         taken
     }
 
-    /// Whether every pending record that read `doc` folded after each landed record that touched
-    /// it: by container where the landed records touched its items or names, none clashing, else
-    /// by the rank of the last landed record that read it.
+    /// docs/spec/fields/held.yaml, Jumped
     pub(super) fn after(&self, landing: &Effects<'_>, doc: (usize, Read)) -> bool {
         match doc {
             (at, Read::Chunk(_)) if landing.itemized.contains(&at) => {
@@ -281,12 +272,7 @@ impl Containers {
         }
     }
 
-    /// What a jump that left name `name` of container `at` apart from the view's base (`now`
-    /// against the head's `then`) does to the view: nothing where a pending record overwrites
-    /// it over the floors the head holds ([`Containers::overwrites`]); the head's entry where no
-    /// pending record touched it, or where they only read it and it stands in both; the view's
-    /// sum moved by the difference where they only add to it and it stands in both; else its
-    /// readers fold again.
+    /// docs/spec/fields/held.yaml, Jumped
     pub(super) fn jumped(
         &self,
         at: usize,
@@ -312,12 +298,7 @@ impl Containers {
         }
     }
 
-    /// What a landing does to name `name` of container `at`, which the landed records' fold
-    /// (`now`) leaves apart from the head's (`then`): with no record leaving, as
-    /// [`Containers::jumped`] says; with records leaving, the view's sum moved by the difference
-    /// where the landed records only added to it and the pending ones only add to it, the view's
-    /// entry kept where a pending record above every landed one overwrites it, else the head's
-    /// entry where no pending record read it. Any other name folds its readers again.
+    /// docs/spec/fields/held.yaml, Jumped
     fn landed(
         &self,
         at: usize,
@@ -402,12 +383,7 @@ impl Containers {
             })
     }
 
-    /// Keyed documents a jump cut: each old document kept its first name and the documents made
-    /// from it (`group`, with every one the jump replaced) hold what it held. The view's copies
-    /// of the old documents, moved by what the jump changed as [`Containers::jumped`] says, are
-    /// cut again at the head's directory, and each record that read an old document reads the
-    /// documents its names stand in now. Answers whether the view stands so; it is left as it
-    /// was when not.
+    /// docs/spec/fields/log.yaml, Repointed
     pub(super) fn split(
         &mut self,
         was: &Layer,
@@ -468,9 +444,7 @@ impl Containers {
         true
     }
 
-    /// What the jump changed in the names of `group`'s documents, as [`Containers::jumped`]
-    /// moves each one, for the old documents the view holds (`stood`); none when a name must fold
-    /// its readers again.
+    /// docs/spec/fields/log.yaml, Repointed
     pub(super) fn cut_moves(
         &self,
         before: &Docs,
@@ -514,8 +488,7 @@ impl Containers {
         Some(moves)
     }
 
-    /// Each record that read an old document of `group`, with that document and the documents
-    /// the names of its ops stand in now; none when an op names a range.
+    /// docs/spec/fields/log.yaml, Repointed
     pub(super) fn cut_reads(
         &self,
         before: &Docs,
@@ -559,9 +532,7 @@ impl Containers {
         Some(reads)
     }
 
-    /// The view's copies of the old documents `stood` with `moves` applied, cut at the head's
-    /// directory, their pages shared with the cut parts but for the one page each cut falls in;
-    /// they are left as they were when a sum cannot move.
+    /// docs/spec/fields/log.yaml, Repointed
     pub(super) fn cut_view(&mut self, at: usize, stood: &[Inc], moves: Vec<Move>) -> bool {
         let Some(heads) = self.containers.get(&at).map(|held| &held.head) else {
             return false;
@@ -631,14 +602,7 @@ impl Containers {
         true
     }
 
-    /// Whether keyed document `number` of container `at` stands as the view holds it, each name
-    /// the landed records' fold over it (`over`) leaves apart from the head's one of three ways:
-    /// landed records only added to it and no pending record overwrote or read it, the view
-    /// holding the sum with the landed adds counted again over the head, which the head's sum
-    /// already holds, so it is put back by the difference; a pending record above every landed
-    /// one overwrites it in the document the head holds it in, so the view shows what that one
-    /// leaves; or no pending record read it, so the view holds the head's. Any other name folds
-    /// its readers again.
+    /// docs/spec/fields/held.yaml, Jumped
     pub(super) fn settled(
         &mut self,
         was: &Layer,
@@ -782,8 +746,6 @@ impl Containers {
                 continue;
             }
             let incs: Vec<Inc> = parts.iter().map(|part| part.inc).collect();
-            // Parts equal to the head's are what the landed records' fold left, so the candidates
-            // loop finds them alike and leaves their readers unfolded.
             if alike
                 && !self.itemwise(at, &doc.1)
                 && let Some(folded) = over.get_mut(&at)
@@ -862,12 +824,7 @@ impl Containers {
         Ok(())
     }
 
-    /// The view's index chunks of container `at` that a jump replaced (`numbers`, as the head now
-    /// holds them), cut again at the head's: each holding the head's entries, and the view's own
-    /// where the view's index chunk that held the item before held it. `before` is the container
-    /// as it stood at the view's last fold, `folded` its index chunks the landed records changed
-    /// or a jump replaced as they left them; an item whose entry they leave apart from the head's
-    /// is `changed`, and holds the head's.
+    /// docs/spec/fields/log.yaml, Itemized
     pub(super) fn recut(
         &mut self,
         at: usize,
@@ -969,8 +926,6 @@ impl Containers {
         Ok(())
     }
 
-    /// Whether document `doc` stands in `over`, or where `over` does not hold it the head, as the
-    /// head holds it now.
     pub(super) fn alike(
         &self,
         over: &Layer,
@@ -1014,8 +969,6 @@ impl Containers {
     }
 }
 
-/// The live entries of `group`'s documents in `docs`, in name order: the documents hold ranges
-/// of names apart, so they are read one after another by their first.
 fn ordered<'a>(
     docs: &'a Docs,
     group: &BTreeSet<Inc>,
@@ -1033,8 +986,6 @@ fn ordered<'a>(
         .filter_map(|slot| Some((&*slot.name, slot.value.as_ref()?)))
 }
 
-/// `rest`, whose first element is element `base` of the whole, cut into the documents `plan` ends
-/// at, halving so the pages are looked at once a level of the plan, not once a document.
 fn parted_at(rest: Pages<Slot>, plan: &[(Inc, usize)], base: usize, cut: &mut Vec<Slots>) {
     match plan {
         [] => {}

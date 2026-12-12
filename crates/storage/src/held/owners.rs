@@ -31,7 +31,6 @@ pub struct Retired {
 }
 
 impl Retired {
-    /// The index the view holds its items under.
     #[must_use]
     pub fn holds(&self) -> u32 {
         self.index.unwrap_or(self.held)
@@ -40,11 +39,9 @@ impl Retired {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Owners {
-    /// The writer the device writes under now, none before the field first wrote under one.
     pub writer: Option<Writer>,
-    /// The writers it succeeded whose records the field still holds, oldest first.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub retired: Vec<Retired>,
-    /// The current writer, once a frame of the field was built while it wrote under it.
     pub framed: Option<Writer>,
     /// Each writer it succeeded that left `retired` once the field held none of its records,
     /// where the dictionary had named it and a frame of the field named it, by its tie and that
@@ -53,9 +50,7 @@ pub struct Owners {
     /// given that name (docs/spec/sync/peers.yaml, Indexed; `lean/Embedded/Cut.lean`,
     /// `framed_found`).
     pub spent: BTreeMap<Tie, u32>,
-    /// Every index of the space past the dictionary's a writer is held under: each retired
-    /// writer's held index and, in a field a session holds writers of, each session writer's
-    /// (`session::Members`), one set, so the highest none holds is one walk.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) taken: Runs,
 }
 
@@ -77,7 +72,6 @@ pub(super) fn exhausted() -> StorageError {
 }
 
 impl Owners {
-    /// The retired writer whose record `counter` is, none for the current writer's.
     #[must_use]
     pub fn of(&self, counter: i64) -> Option<&Retired> {
         self.retired
@@ -85,14 +79,12 @@ impl Owners {
             .find(|retired| counter <= retired.through)
     }
 
-    /// The retired writer that minted own item id counter `counter` before it retired, none for
-    /// the current writer's.
     #[must_use]
     pub fn minter(&self, counter: i64) -> Option<&Retired> {
         self.retired.iter().find(|retired| counter < retired.minted)
     }
 
-    /// The writer record `counter` was written under.
+    /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
     pub fn writer_of(&self, counter: i64) -> Option<Writer> {
         self.of(counter)
@@ -100,7 +92,6 @@ impl Owners {
             .or(self.writer)
     }
 
-    /// The retired writer `writer`, if it is one.
     pub fn named(&mut self, writer: Writer) -> Option<&mut Retired> {
         self.retired
             .iter_mut()
@@ -140,11 +131,7 @@ impl Owners {
         Ok(Some(retired))
     }
 
-    /// Whether the current writer can retire: an index is left to hold it under.
-    ///
-    /// # Errors
-    ///
-    /// `EMBEDDED_INADMISSIBLE` `limitExceeded` where every index of the space is held.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub fn retirable(&self) -> Result<(), StorageError> {
         if self.writer.is_none() {
             return Ok(());
@@ -155,14 +142,12 @@ impl Owners {
             .ok_or_else(exhausted)
     }
 
-    /// The held indexes taken, retired writers' and session writers' alike.
     #[must_use]
     pub const fn taken(&self) -> &Runs {
         &self.taken
     }
 
-    /// The index this device's own writer of tie `tie` is held under, a retired or a spent one's;
-    /// none for any other.
+    /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub fn index_of(&self, tie: Tie) -> Option<u32> {
         self.retired
@@ -172,8 +157,7 @@ impl Owners {
             .or_else(|| self.spent.get(&tie).copied())
     }
 
-    /// A frame of the field was built, naming each writer it holds by this member's place and its
-    /// tie; whether that marked one not marked before.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub fn frame(&mut self) -> bool {
         let mut marked = self.writer.is_some() && self.framed != self.writer;
         self.framed = self.writer;
@@ -184,8 +168,7 @@ impl Owners {
         marked
     }
 
-    /// The retired writers `kept` keeps stay, and each other one leaves; one named by the
-    /// dictionary and by a frame stays spent.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn spend(&mut self, kept: &dyn Fn(usize, &Retired) -> bool) -> bool {
         let before = self.retired.len();
         let mut at = 0;
@@ -206,10 +189,7 @@ impl Owners {
         self.retired.len() != before
     }
 
-    /// The retired writers none of whose records the field holds leave it: a retired writer's
-    /// counters lie past the one retired before it, through its own `through`, and `holds` tells
-    /// whether the field holds a record in an inclusive range of them. One a dictionary named
-    /// stays spent ([`Self::spend`]); whether any left.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn retire_unheld(&mut self, holds: &dyn Fn(i64, i64) -> bool) -> bool {
         let mut floors = Vec::with_capacity(self.retired.len());
         let mut floor = i64::MIN;
@@ -235,7 +215,7 @@ impl Owners {
             .any(|retired| retired.index.is_none())
     }
 
-    /// The retired writers no dictionary named yet.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn unnamed_writers(&self) -> impl Iterator<Item = Writer> + '_ {
         self.retired
             .iter()
@@ -243,7 +223,6 @@ impl Owners {
             .map(|retired| retired.writer)
     }
 
-    /// `opt(raw 16) opt(raw 16) uv(retired) (raw 16 opt(u32) u32 zig zig bool)* uv(spent) (u64 u32)*`
     pub fn encode(&self, out: &mut Bytes) {
         out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
         out.option(self.framed.as_ref(), &mut |out, writer| out.raw(&writer.0));

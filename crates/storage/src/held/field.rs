@@ -1,7 +1,4 @@
-//! A held field of any kind: a text as its keyed chars ([`Chars`]), whose records are keyed by a
-//! call's sweep, and every other kind as its containers ([`Containers`]), whose records are keyed
-//! when written. Each answers the same calls of the store and the replication driver, so nothing
-//! outside the kind's own code tells them apart.
+//! docs/spec/fields/log.yaml, Viewed
 
 use rustc_hash::FxHashSet;
 use sequence::chunk::fold::Edited;
@@ -20,7 +17,6 @@ pub enum Field {
     Kinds(Box<Containers>),
 }
 
-/// A pending record as the driver reads it, of either representation.
 #[derive(Clone, Copy, Debug)]
 pub struct Recorded<'a> {
     pub counter: i64,
@@ -107,7 +103,7 @@ impl Field {
         }
     }
 
-    /// A started answer laid the head: no record keys against a seed from then on.
+    /// docs/spec/fields/log.yaml, Rekeyed
     pub const fn started(&mut self) {
         match self {
             Self::Text(chars) => chars.origin = None,
@@ -156,7 +152,6 @@ impl Field {
         }
     }
 
-    /// The field of `kind` its store's entries hold.
     pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
         if Tip::decode(&stored.head)?.containers {
             return Ok(Self::Kinds(Box::new(Containers::open(
@@ -199,7 +194,7 @@ impl Field {
         }
     }
 
-    /// The store's landing sequence: one a local commit, one an applied fold.
+    /// docs/spec/fields/base.yaml, Restart
     #[must_use]
     pub const fn sequence(&self) -> u64 {
         match self {
@@ -208,7 +203,7 @@ impl Field {
         }
     }
 
-    /// The writer index the field's dictionary gave this device, once an answer named it.
+    /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub const fn own(&self) -> Option<u32> {
         match self {
@@ -272,7 +267,7 @@ impl Field {
         Ok((released, refused))
     }
 
-    /// [`Self::retaken`]'s moves: each sealed writer's records, then the field's own writer's.
+    /// docs/spec/sync/reclaim.yaml, Owners
     fn take(
         &mut self,
         own: Writer,
@@ -354,7 +349,6 @@ impl Field {
         Ok((minted, unkeyed))
     }
 
-    /// The minted records past `from` through `to` no answer reached.
     fn unanswered_minted(&self, from: i64, to: i64) -> Vec<i64> {
         self.recorded()
             .filter(|record| record.counter > from && record.counter <= to)
@@ -460,8 +454,6 @@ impl Field {
         Ok(unkeyed)
     }
 
-    /// Whether the field holds a record of its current writer no answer reached and no call
-    /// carries.
     #[must_use]
     pub fn unanswered(&self) -> bool {
         self.recorded()
@@ -509,7 +501,7 @@ impl Field {
         }
     }
 
-    /// The writer own record `counter` was written under, whose call carries it.
+    /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
     pub fn writer_of(&self, counter: i64) -> Option<Writer> {
         self.owners().writer_of(counter)
@@ -553,7 +545,7 @@ impl Field {
         }
     }
 
-    /// A chunk answer held the field raw at `raw`, or no longer.
+    /// docs/spec/fields/log.yaml, Raw
     pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
         match self {
             Self::Text(chars) => chars.raw_as(raw),
@@ -656,8 +648,6 @@ impl Field {
         Ok(self.shown(value, self.keyed()))
     }
 
-    /// `value` as a view whose key `keyed` states shows it: `null` for the kind's empty value on a
-    /// view holding no key.
     fn shown(&self, value: Value, keyed: Option<bool>) -> Value {
         if keyed == Some(false) && value == self.empty() {
             Value::Null
@@ -722,10 +712,7 @@ impl Field {
         Ok(Texts { held })
     }
 
-    /// Whether its view may have moved since this last answered, at the landing sequence `since`:
-    /// a text's where a cell it shows changed ([`super::view::View::moved`]), or while it shows none, as a
-    /// record's verdict may key it or not; a kind's where a fold wrote its view
-    /// ([`Containers::moved`]) or a landing moved its head.
+    /// docs/spec/fields/held.yaml, Moved
     pub fn moved(&mut self, since: u64) -> Result<bool, StorageError> {
         match self {
             Self::Text(chars) => Ok(chars.view.moved() | (chars.view.total().shown == 0)),
@@ -742,7 +729,6 @@ impl Field {
         }
     }
 
-    /// Whether it holds a record the deployment has not folded.
     #[must_use]
     pub fn pending(&self) -> bool {
         match self {
@@ -760,7 +746,6 @@ impl Field {
             }
     }
 
-    /// Its pending records, in counter order.
     pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
         match self {
             Self::Text(chars) => Box::new(chars.records.iter().map(|(counter, record)| Recorded {
@@ -821,7 +806,7 @@ impl Field {
         }
     }
 
-    /// The landings past `version` and the other clients' calls committed past it.
+    /// docs/spec/fields/base.yaml, Device
     #[must_use]
     pub fn window(&self, version: u64, client: u32) -> usize {
         match self {
@@ -864,8 +849,6 @@ impl Field {
             (false, true) => Emptied::Written,
             (false, false) => Emptied::No,
         };
-        // A write that changes nothing leaves the view at `written`, so only an empty one can
-        // move the key.
         let spare = (emptied != Emptied::No).then(|| mutation.clone());
         let made = match self {
             Self::Text(chars) => chars.write(written, version, client, mutation)?,
@@ -910,8 +893,6 @@ impl Field {
         Ok(counter)
     }
 
-    /// `written` with each item its read gave from the row's document `doc`, naming no `_id`,
-    /// named by the one the field holds there ([`Containers::named`]); none where it names none so.
     pub fn named(&self, written: &Value, doc: &Value) -> Result<Option<Value>, StorageError> {
         match self {
             Self::Text(_) => Ok(None),
@@ -957,7 +938,7 @@ impl Field {
         }
     }
 
-    /// The view as it showed once the record `counter` was written.
+    /// docs/spec/mutations/revisions.yaml, Shown
     // docs/spec/mutations/revisions.yaml, AfterImage
     pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
         if let Some(raw) = self.raw() {
@@ -984,8 +965,7 @@ impl Field {
         }
     }
 
-    /// C2: the first `limit` unsent records minted under the writer whose call carries them and
-    /// the pair they keyed against; answers those minted now.
+    /// docs/spec/fields/held.yaml, Minted
     pub fn mint(
         &mut self,
         limit: usize,
@@ -1035,7 +1015,7 @@ impl Field {
         last
     }
 
-    /// C3: how many of the minted unsent records one call carries within `bound` bytes.
+    /// docs/spec/fields/held.yaml, Sized
     pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
         match self {
             Self::Text(chars) => chars.size(bound),
@@ -1043,8 +1023,6 @@ impl Field {
         }
     }
 
-    /// The minted record `counter`'s rows, each container's at its address; none when it is not
-    /// minted.
     #[must_use]
     pub fn rows(&self, counter: i64) -> Option<Vec<Edited>> {
         match self {
@@ -1066,7 +1044,6 @@ impl Field {
         }
     }
 
-    /// The minted record `counter` goes on the wire.
     pub fn sent(&mut self, counter: i64) {
         match self {
             Self::Text(chars) => {
@@ -1086,8 +1063,7 @@ impl Field {
         }
     }
 
-    /// A record on the wire the deployment answered not run, or whose call closed: it leads the
-    /// next call byte for byte.
+    /// docs/spec/fields/held.yaml, Reissued
     pub fn keep(&mut self, counter: i64) {
         match self {
             Self::Text(chars) => chars.keep(counter),
@@ -1103,7 +1079,7 @@ impl Field {
         }
     }
 
-    /// C6: a minted record the deployment never logged goes back to local.
+    /// docs/spec/fields/held.yaml, Released
     pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => chars.release(counter),
@@ -1114,7 +1090,7 @@ impl Field {
         }
     }
 
-    /// The landings and gaps kept for a client behind the floor.
+    /// docs/spec/fields/held.yaml, Floored
     #[must_use]
     pub fn trailing(&self) -> usize {
         match self {
@@ -1153,7 +1129,7 @@ impl Field {
         }
     }
 
-    /// Its document shows the sequence `at` while its view waits filed, none once it renders.
+    /// docs/spec/fields/base.yaml, Restart
     pub fn show(&mut self, at: Option<u64>) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => chars.show(at),
@@ -1164,7 +1140,7 @@ impl Field {
         }
     }
 
-    /// `client` applied the transition at `sequence` (build5.md §9.2).
+    /// docs/spec/fields/held.yaml, Floored
     pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => chars.ack(client, sequence),
@@ -1175,7 +1151,7 @@ impl Field {
         }
     }
 
-    /// `client`'s port closed: it names no version any more.
+    /// docs/spec/fields/held.yaml, Floored
     pub fn leave(&mut self, client: u32) -> Result<(), StorageError> {
         match self {
             Self::Text(chars) => chars.leave(client),
@@ -1260,8 +1236,7 @@ impl Field {
         }
     }
 
-    /// Whether member `place`'s writer `writer` holds an index here; a text field holds no placed
-    /// record.
+    /// docs/spec/sync/peers.yaml, Indexed
     #[must_use]
     pub fn indexed(&self, place: u32, writer: Writer) -> bool {
         match self {
@@ -1270,7 +1245,7 @@ impl Field {
         }
     }
 
-    /// Each record a room frame placed: its dot and the writer it pushes under.
+    /// docs/spec/sync/peers.yaml, Placed
     #[must_use]
     pub fn placed(&self) -> Vec<(Dot, Writer)> {
         match self {
@@ -1308,7 +1283,7 @@ impl Field {
         }
     }
 
-    /// Whether its store holds it as it stands.
+    /// docs/spec/fields/held.yaml, Flushed
     #[must_use]
     pub fn flushed(&self) -> bool {
         match self {
@@ -1317,7 +1292,7 @@ impl Field {
         }
     }
 
-    /// What changed since the last flush, for its store to write.
+    /// docs/spec/fields/held.yaml, Flushed
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
         match self {
             Self::Text(chars) => chars.flush(),
@@ -1326,8 +1301,6 @@ impl Field {
     }
 }
 
-/// The 16 B digest of `value` as the deployment answers it beside a chunk answer's row version:
-/// its encoding's under [`Domain::PLAIN`].
 #[must_use]
 pub fn digest(value: &Value) -> u128 {
     let mut hasher = Hasher::new(Domain::PLAIN);
@@ -1360,7 +1333,6 @@ fn alike(view: &Value, row: &Value) -> bool {
     }
 }
 
-/// Whether the item `row` is `view`, with or without its `_id`.
 fn item_alike(view: &Value, row: &Value) -> bool {
     let (Value::Object(view), Value::Object(row)) = (view, row) else {
         return view == row;
@@ -1378,10 +1350,7 @@ pub struct Texts {
 }
 
 impl Texts {
-    /// `id` as the view names its row: `pair`, the other id of the row's lineage pair, where the
-    /// view holds it and not `id`, or where `id` is the id the row was minted under (`minted`),
-    /// `pair` its hosted id, and the view holds neither, as a settled row is named; none where
-    /// `id` stands as written.
+    /// docs/spec/fields/lineage.yaml, Pair
     #[must_use]
     pub fn spelled(&self, id: &str, pair: &str, minted: bool) -> Option<String> {
         (!self.held.contains(id) && (minted || self.held.contains(pair))).then(|| pair.to_owned())

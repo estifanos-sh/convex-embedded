@@ -15,10 +15,7 @@ use super::record::{Answer, Delete, Phase, Target, Version};
 use super::view::{Handle, State, lost};
 use crate::error::StorageError;
 
-/// The fewest symbols' deletes and inserts that take one sequence to another, by Myers'
-/// bisection in linear space (Myers, "An O(ND) Difference Algorithm and Its Variations", 1986,
-/// §4b, as diff-match-patch's `diff_bisect` runs it): its cost is the two sequences' length times
-/// the symbols they differ by, and its memory their length. A symbol is a text's char.
+/// docs/spec/fields/held.yaml, Aligned
 #[derive(Default)]
 pub(super) struct Snakes {
     forward: Vec<isize>,
@@ -26,7 +23,6 @@ pub(super) struct Snakes {
     pub(super) counted: Counted,
 }
 
-/// What a seeded re-key's alignment did, which [`Folds`](crate::held::Folds) sums.
 #[derive(Default)]
 pub(super) struct Counted {
     pub(super) aligned: u64,
@@ -37,7 +33,6 @@ pub(super) struct Counted {
 }
 
 impl Counted {
-    /// What it counted, summed into the view's `folds`.
     pub(super) fn add(&self, folds: &mut crate::held::Folds) {
         folds.aligned += self.aligned;
         folds.keyed += self.keyed;
@@ -48,8 +43,7 @@ impl Counted {
 }
 
 impl Snakes {
-    /// Each stretch `ours` and `theirs` keep, from their offsets in the seed and in the log,
-    /// pushed onto `matched` as the seed's symbol, the log's, and its length, in no order.
+    /// docs/spec/fields/held.yaml, Aligned
     pub(super) fn align(
         &mut self,
         (ours, mine): (&[u32], usize),
@@ -94,8 +88,6 @@ impl Snakes {
         self.counted.edits += (whole - 2 * kept) as u64;
     }
 
-    /// Where a shortest edit of `ours` into `theirs`, which share no first and no last char,
-    /// crosses its middle, as a place in each strictly inside them; none when they share no char.
     fn split(&mut self, ours: &[u32], theirs: &[u32]) -> Option<(usize, usize)> {
         let (wide, tall) = (ours.len().cast_signed(), theirs.len().cast_signed());
         let most = (wide + tall + 1) / 2;
@@ -175,7 +167,6 @@ impl Snakes {
     }
 }
 
-/// A split strictly inside both texts, so each half is shorter than the whole.
 fn inside((across, down): (isize, isize), (wide, tall): (isize, isize)) -> Option<(usize, usize)> {
     let whole = (across <= 0 && down <= 0) || (across >= wide && down >= tall);
     let within = across >= 0 && down >= 0 && across <= wide && down <= tall;
@@ -183,8 +174,6 @@ fn inside((across, down): (isize, isize), (wide, tall): (isize, isize)) -> Optio
 }
 
 impl Snakes {
-    /// The stretches `ours` and `theirs` keep across their whole length, as the seed's symbol,
-    /// the log's, and its length, in order.
     pub(super) fn whole(&mut self, ours: &[u32], theirs: &[u32]) -> Vec<(usize, usize, usize)> {
         let mut matched = Vec::new();
         self.counted.aligned += 1;
@@ -322,8 +311,7 @@ impl Chars {
         Ok(())
     }
 
-    /// The chars of the record `counter`, on the wire keyed on the seed, local again where they
-    /// stand: its row goes as it was sent, for the push to judge, and names no key the view holds.
+    /// docs/spec/fields/log.yaml, Rekeyed
     fn unkey(&mut self, counter: i64) -> Result<(), StorageError> {
         let inserts: Vec<(Handle, u32)> = self
             .records
@@ -411,9 +399,7 @@ impl Chars {
         })
     }
 
-    /// The seed's cells `gone` leave the view: each record's deletes of them go, and an unsent
-    /// insert that followed one follows the nearest cell before it that is neither gone nor a
-    /// later record's.
+    /// docs/spec/fields/held.yaml, Anchored
     fn unhold(&mut self, cells: &[Handle], gone: &FxHashSet<Handle>) -> Result<(), StorageError> {
         let mut first: Option<(Handle, usize)> = None;
         for cell in cells.iter().filter(|cell| gone.contains(cell)) {
@@ -460,7 +446,6 @@ impl Chars {
     }
 }
 
-/// The cells `from..to` of `delete`, its target moved with them.
 fn struck(delete: &Delete, from: u32, to: u32) -> Delete {
     let (by, len) = (from, u64::from(to - from));
     Delete {

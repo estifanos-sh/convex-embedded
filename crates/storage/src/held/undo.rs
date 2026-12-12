@@ -20,9 +20,7 @@ use super::containers::Docs;
 use super::view::lost;
 use crate::error::StorageError;
 
-/// The ops that take `now`, a container's head after a landing, back to `was`, what the landing
-/// replaced, over the chunks it wrote, `touched`. A mark stretch of `was` whose value `was` does
-/// not hold is a refusal, never an op that would unmark it.
+/// docs/spec/fields/held.yaml, Undone
 pub(super) fn undone(
     (content, kind): (Content, Option<&Kind>),
     was: &Docs,
@@ -151,15 +149,12 @@ fn chars(
     Ok(ops)
 }
 
-/// Where `docs`' index chunk of `id` places it, when `docs` holds that chunk.
 fn placed<'a>(docs: &'a Docs, id: &ItemId) -> Option<&'a Placed> {
     let number = docs.index.find(id).ok()?;
     docs.ids.get(&number).and_then(|ids| ids.get(id))
 }
 
-/// A list's or a tree's items: each the landing moved or changed put back at its key with its
-/// value (a tree's under its parent), each it dropped put back, parents before their children,
-/// and each it added dropped.
+/// docs/spec/fields/held.yaml, Undone
 fn items<'a>(
     (content, declared): (Content, &Kind),
     was: &Docs,
@@ -253,16 +248,12 @@ fn items<'a>(
     Ok(ops)
 }
 
-/// The segments of `chunks` in their order.
 fn segs_forward<'a>(chunks: &[&'a Chunk]) -> impl DoubleEndedIterator<Item = &'a Seg> {
     chunks.iter().flat_map(|chunk| chunk.text.segs.iter())
 }
 
-/// An item of a list's chunks with its key: the key's run and offset.
 type Keyed<'a> = (&'a Run, i64, &'a Item);
 
-/// Where the items `olds` and `news` hold apart from those they share at either end, as `same`
-/// answers, start, and how many of each there are.
 fn middle(
     olds: &[&Chunk],
     news: &[&Chunk],
@@ -288,7 +279,6 @@ fn middle(
     (prefix, lo - prefix - suffix, ln - prefix - suffix)
 }
 
-/// The items of `chunks` in their order, each with its key.
 fn forward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = Keyed<'a>> {
     chunks.iter().flat_map(|chunk| {
         let keys = chunk
@@ -301,7 +291,6 @@ fn forward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = Keyed<'a>> {
     })
 }
 
-/// [`forward`] from the last item back.
 fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = Keyed<'a>> {
     chunks.iter().rev().flat_map(|chunk| {
         let keys = chunk.text.segs.iter().rev().flat_map(|seg| {
@@ -314,7 +303,6 @@ fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = Keyed<'a>> {
     })
 }
 
-/// How many ancestors `id` stands under.
 fn depth(id: &ItemId, parent: &dyn Fn(&ItemId) -> Option<ItemId>) -> usize {
     let mut depth = 0;
     let mut at = *id;
@@ -325,7 +313,6 @@ fn depth(id: &ItemId, parent: &dyn Fn(&ItemId) -> Option<ItemId>) -> usize {
     depth
 }
 
-/// The sets that take an object item's value `now` back to `item`'s.
 fn sets(item: &Item, now: &Value, ops: &mut Vec<Op>) {
     let (Value::Object(then), Value::Object(now)) = (&item.value, now) else {
         return;

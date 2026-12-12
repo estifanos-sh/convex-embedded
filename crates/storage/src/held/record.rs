@@ -1,5 +1,4 @@
-//! A pending record of the held field: the inserts it placed, each by the cell its first char
-//! followed, and the cells it deletes, by identity (wmint2.md C1).
+//! docs/spec/fields/held.yaml, Anchored
 
 use std::num::NonZeroU32;
 
@@ -7,9 +6,7 @@ use sequence::chunk::key::Run;
 
 use super::view::Handle;
 
-/// The cell an insert followed when it was authored, as it stands: none, a key, or a local char of
-/// an earlier unsent record. An insert is placed right after it, so replaying the unsent records
-/// in counter order over the head and the minted rows rebuilds the order the edits made.
+/// docs/spec/fields/held.yaml, Anchored
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Anchor {
     Start,
@@ -19,11 +16,8 @@ pub enum Anchor {
 
 #[derive(Clone, Debug)]
 pub struct Insert {
-    /// One past the cell its first char followed when it was authored, none at the start; its
-    /// anchor is that cell's identity as it stands. Held one past so an insert takes 12 bytes.
     after: Option<NonZeroU32>,
     pub len: u32,
-    /// Its first char's cell in the view, which holds its text.
     pub handle: Handle,
 }
 
@@ -43,26 +37,22 @@ impl Insert {
             .and_then(NonZeroU32::new)
     }
 
-    /// The cell its first char followed, none at the start.
     #[must_use]
     pub fn after(&self) -> Option<Handle> {
         self.after.map(|past| past.get() - 1)
     }
 
-    /// Its first char follows `after` from now on.
     pub fn follow(&mut self, after: Option<Handle>) {
         self.after = Self::past(after);
     }
 }
 
-/// Consecutive cells a delete names: keys of one run, or local chars of one record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Key(Run, i64, u64),
     Local(i64, u32, u64),
 }
 
-/// A delete's cells: the first one's handle in the view and their identity when it was authored.
 #[derive(Clone, Debug)]
 pub struct Delete {
     pub handle: Handle,
@@ -70,8 +60,7 @@ pub struct Delete {
     pub target: Target,
 }
 
-/// A field's version: the control's fold counter and that fold's own random bits, an identity
-/// compared for equality only (build5.md §2.1).
+/// docs/spec/fields/merge.yaml, Versioned
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Version {
     pub counter: u64,
@@ -139,7 +128,7 @@ pub enum Answer {
     #[default]
     Unanswered,
     Answered,
-    /// It stays in the view until the rows its call wrote are released, across a reopen.
+    /// docs/spec/fields/held.yaml, Retracted
     Retracted,
 }
 
@@ -245,7 +234,6 @@ pub enum Place {
     Member(u32),
 }
 
-/// A record's identity: its writer's slot and its counter there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Dot {
     pub place: Place,
@@ -269,7 +257,6 @@ impl Dot {
         }
     }
 
-    /// Its counter, when it is this device's own record.
     #[must_use]
     pub const fn owned(self) -> Option<i64> {
         match self.place {
@@ -287,12 +274,9 @@ pub struct Mutation {
     pub time: f64,
 }
 
-/// What a record carries once a call made or minted it, which a local keystroke never does: boxed
-/// apart so a record that only deletes holds no room for it.
 #[derive(Clone, Debug, Default)]
 pub struct Pushed {
     pub mutation: Mutation,
-    /// Its row once a call minted it: its deletes, then its insert's spans.
     pub row: Vec<sequence::chunk::op::Op>,
     /// The writer the call that minted it pushed under, whose status and markers settle it after a
     /// rotation (docs/spec/sync/reclaim.yaml, Rotate).
@@ -319,7 +303,6 @@ pub enum Emptied {
 }
 
 impl Emptied {
-    /// Its byte in its record's store.
     #[must_use]
     pub const fn byte(self) -> u8 {
         match self {
@@ -346,7 +329,6 @@ impl Emptied {
         self.byte() | if retracted { RETRACTED } else { 0 }
     }
 
-    /// The removal and the retraction a record's [`Self::flags`] byte holds.
     #[must_use]
     pub const fn unflag(flags: u8) -> Option<(Self, bool)> {
         match Self::decode(flags & !RETRACTED) {
@@ -358,27 +340,18 @@ impl Emptied {
 
 const RETRACTED: u8 = 4;
 
-/// What a record holds past its first insert and outside a keystroke's footprint: its other
-/// inserts, its deletes and what a call carries, behind the one pointer a record keeps for them.
 #[derive(Clone, Debug, Default)]
 struct More {
-    /// Every insert, the first included, once it holds more than one.
     inserts: Vec<Insert>,
     deletes: Vec<Delete>,
     pushed: Option<Box<Pushed>>,
 }
 
-/// A pending record. Its counter is its place in [`super::Records`], so it holds none; a
-/// keystroke's one insert lies in its own footprint, and everything else behind one pointer, so
-/// a keystroke's record takes 40 bytes.
 #[derive(Clone, Debug)]
 pub struct Record {
-    /// The client whose call authored it, and the landing sequence its local commit took.
     pub client: u32,
-    /// Its slot's path link in [`super::Records`], which nothing else reads.
     pub(super) link: std::cell::Cell<u32>,
     pub sequence: u64,
-    /// Its one insert while it holds one, else of no chars.
     first: Insert,
     more: Option<Box<More>>,
     pub stage: Stage,
@@ -446,18 +419,14 @@ impl Record {
             .map_or_else(Pair::default, |pushed| pushed.pair)
     }
 
-    /// What it carries, made on the first write.
     pub fn carried(&mut self) -> &mut Pushed {
         self.more().pushed.get_or_insert_with(Box::default)
     }
 
-    /// What it carries, once a call made or minted it.
     pub fn carried_mut(&mut self) -> Option<&mut Pushed> {
         self.more.as_mut()?.pushed.as_deref_mut()
     }
 
-    /// Its inserts in the order of their chars, each holding the record's chars after those of
-    /// the ones before it.
     #[must_use]
     pub fn inserts(&self) -> &[Insert] {
         match &self.more {
@@ -475,7 +444,6 @@ impl Record {
         }
     }
 
-    /// Holds `insert` after its other inserts; one of no chars holds nothing.
     pub fn push_insert(&mut self, insert: Insert) {
         if insert.len == 0 {
             return;
@@ -494,7 +462,6 @@ impl Record {
         more.inserts.push(insert);
     }
 
-    /// Each insert with the record's index of its first char.
     pub fn indexed(&self) -> impl Iterator<Item = (u32, &Insert)> {
         self.inserts().iter().scan(0, |index, insert| {
             let at = *index;
@@ -503,7 +470,6 @@ impl Record {
         })
     }
 
-    /// The cells it deletes, by identity.
     #[must_use]
     pub fn deletes(&self) -> &[Delete] {
         self.more.as_ref().map_or(&[], |more| &more.deletes)
@@ -517,7 +483,6 @@ impl Record {
         self.more().deletes.push(delete);
     }
 
-    /// Its deletes from now on.
     pub fn set_deletes(&mut self, deletes: Vec<Delete>) {
         if deletes.is_empty() && self.more.is_none() {
             return;
@@ -525,14 +490,11 @@ impl Record {
         self.more().deletes = deletes;
     }
 
-    /// Chars its inserts hold.
     #[must_use]
     pub fn chars(&self) -> u32 {
         self.inserts().iter().map(|insert| insert.len).sum()
     }
 
-    /// The index of the char its insert holds at `handle`, and the cells from it to that insert's
-    /// end.
     #[must_use]
     pub fn index(&self, handle: Handle) -> Option<(u32, u32)> {
         self.indexed().find_map(|(at, insert)| {
@@ -541,7 +503,6 @@ impl Record {
         })
     }
 
-    /// The handle of its char `index`.
     #[must_use]
     pub fn handle(&self, index: u32) -> Option<Handle> {
         self.indexed().find_map(|(at, insert)| {

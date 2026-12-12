@@ -19,14 +19,13 @@ use crate::held::view::lost;
 
 use super::{Containers, Docs, Undo};
 
-/// Writer index `from` put as `to` in keys and ids.
+/// docs/spec/sync/peers.yaml, Indexed
 #[derive(Clone, Copy)]
 struct Rename {
     from: Who,
     to: Who,
 }
 
-/// What a renamed index chunk no longer routes, for the chunk it routes to.
 #[derive(Clone)]
 enum Moved {
     Entry(Placed),
@@ -34,10 +33,8 @@ enum Moved {
     Set(Assigned),
 }
 
-/// A container's head documents renamed: its chunks, its ids, and the ids taken to another.
 type Renamed = (Vec<(Inc, Chunk)>, Vec<(Inc, Ids)>, Vec<(Inc, Moved)>);
 
-/// A retained landing renamed: its sequence, and its replaced docs and undo by place.
 type Relanded = (u64, Vec<(usize, Docs)>, Vec<(usize, Undo)>);
 
 impl Moved {
@@ -84,8 +81,6 @@ impl Rename {
             .collect();
     }
 
-    /// `text` renamed, whether it named the writer, and whether its segments still stand in key
-    /// order.
     fn text(self, text: &mut Text, router: &Router) -> Result<(bool, bool), StorageError> {
         if !text.segs.iter().any(|seg| self.names(&seg.run)) {
             return Ok((false, true));
@@ -106,7 +101,6 @@ impl Rename {
         Ok((true, ordered))
     }
 
-    /// Whether `chunk` names the writer, read without changing it.
     fn touches(self, chunk: &Chunk) -> bool {
         chunk.text.segs.iter().any(|seg| self.names(&seg.run))
             || chunk.ahead.segs.iter().any(|seg| self.names(&seg.run))
@@ -116,7 +110,6 @@ impl Rename {
                 .is_some_and(|held| held.list.iter().any(|item| self.named(&item.id)))
     }
 
-    /// Whether `ids` names the writer, read without changing it.
     fn touches_ids(self, ids: &Ids) -> bool {
         let hung = |hung: &Hung| matches!(hung, Hung::Under(id) if self.named(id));
         ids.entries.iter().any(|placed| {
@@ -133,10 +126,7 @@ impl Rename {
         }) || ids.sets.iter().any(|set| self.named(&set.id))
     }
 
-    /// `chunk` renamed where it stands, and whether it named the writer. A key's name is read
-    /// only once the rest of it is equal (`lean/Embedded/Named.lean`, `last_keeps`), so a chunk
-    /// left out of key order is two writers' ties colliding, refused for the view to fold every
-    /// record again.
+    /// docs/spec/sync/peers.yaml, Indexed
     fn chunk(self, chunk: &mut Chunk, router: &Router) -> Result<bool, StorageError> {
         let (text, ordered) = self.text(&mut chunk.text, router)?;
         let (ahead, ahead_ordered) = self.text(&mut chunk.ahead, router)?;
@@ -155,8 +145,6 @@ impl Rename {
         Ok(text || ahead || items)
     }
 
-    /// `ids` renamed and put back in id order, whether it named the writer, and what it renamed
-    /// that `index` routes to another chunk, taken out of it.
     fn ids(self, ids: &mut Ids, index: &Index) -> Result<(bool, Vec<(Inc, Moved)>), StorageError> {
         let hung = |hung: &Hung| matches!(hung, Hung::Under(id) if self.named(id));
         let entries = ids.entries.iter().any(|placed| {
@@ -231,9 +219,6 @@ impl Rename {
         Ok((true, moved))
     }
 
-    /// `docs` renamed where it stands, whether it named the writer, and the work it walked: its
-    /// chunks keyed by `router` and its ids routed by `index` where it holds neither, an id
-    /// routed to an ids document it lacks put in `fill`'s copy of that document.
     fn docs(
         self,
         docs: &mut Docs,
@@ -280,7 +265,6 @@ impl Rename {
         Ok((changed, walked))
     }
 
-    /// Whether `docs` names the writer, read without changing it.
     fn touches_docs(self, docs: &Docs) -> bool {
         docs.chunks.values().any(|chunk| self.touches(chunk))
             || docs.ids.values().any(|ids| self.touches_ids(ids))
@@ -370,8 +354,6 @@ impl Containers {
         Ok(())
     }
 
-    /// Whether the head holds a key or id under writer index `index`: one walk of its documents,
-    /// at a change of writer alone.
     pub(super) fn heads(&self, index: u32) -> bool {
         let rename = Rename {
             from: Who::Index(index),
@@ -481,10 +463,7 @@ impl Containers {
         Ok(())
     }
 
-    /// The retained landings' documents and ops naming writer index `from`, each put as `to` in a
-    /// copy, by landing and place, over `renamed`, the head's copies; and the work walked. An id
-    /// a replaced document routes to an ids document it lacks goes in that document as it stood
-    /// before the landing: the next landing's replaced one, else the renamed head's.
+    /// docs/spec/sync/peers.yaml, Indexed
     fn renamed_landings(
         &self,
         rename: Rename,

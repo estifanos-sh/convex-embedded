@@ -1,9 +1,4 @@
-//! The held field's view (arch/writers wmint2.md C1): its cells in display order in one counted
-//! tree, each keyed (a head char, an own char the head does not hold yet, or the key of a gap
-//! whose char the head no longer holds) or local (an unsent own char), and hidden while a pending
-//! record deletes it. Keyed cells stand in key order, so a key is found by a search of the keyed
-//! cells alone; a keyed cell is placed before the first keyed cell past it, after every local of
-//! its gap.
+//! docs/spec/fields/held.yaml, Cells
 
 use std::cell::Cell as Flag;
 use std::cmp::Ordering;
@@ -20,7 +15,6 @@ use sequence::tree::{At, Total, Tree, Unit, Write};
 use super::BOUND;
 use crate::error::StorageError;
 
-/// A cell's identity in the tree, minted once and never reused.
 pub type Handle = u32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,12 +23,11 @@ pub enum Cell {
     Local { record: i64, index: u32 },
 }
 
-/// What a keyed cell is to the view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     Head,
     Own,
-    /// A key the head no longer holds, kept while a local of its gap follows it.
+    /// docs/spec/fields/held.yaml, Gap
     Gap,
 }
 
@@ -56,14 +49,6 @@ impl State {
     }
 }
 
-/// A run of the view's cells, 32 bytes. A keyed piece's key is a run the view's `Origins` hold and
-/// an offset past theirs, so no piece holds a run's pointer of its own; a local piece names nothing
-/// but its handles, by which `Records` finds the record and index of each of its cells, so one
-/// piece can hold the chars of several records typed one after another.
-///
-/// Its chars lie in its own footprint while they take at most four bytes (a typed char always
-/// does), else in a text its pieces share, from `start` to where `tail` says: a cut copies
-/// neither side, and a text no other piece holds grows in place when a join lands at its end.
 #[derive(Clone, Debug)]
 pub struct Piece {
     #[expect(
@@ -73,14 +58,9 @@ pub struct Piece {
     shared: Option<Rc<String>>,
     pub first: Handle,
     pub len: u32,
-    /// The pending records deleting it, and one more for a gap.
     pub hidden: u32,
-    /// A keyed piece's origin.
     origin: u32,
-    /// Its state in the low two bits, whether it is keyed in the next, and a keyed piece's first
-    /// cell's offset past its origin's above them.
     word: u32,
-    /// Its chars while they lie here, else the end of its chars in the shared text.
     tail: [u8; 4],
     start: u32,
 }
@@ -89,7 +69,6 @@ const _: () = assert!(size_of::<Piece>() <= 40);
 
 const KEYED: u32 = 4;
 
-/// Chars stepped over to find a byte offset in a piece's text, which the bench reads.
 #[cfg(feature = "counters")]
 pub static WALKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -108,7 +87,6 @@ pub static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 #[cfg(feature = "counters")]
 pub static WROTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The bytes of the `len` chars `bytes` starts with.
 fn width(bytes: &[u8], len: u32) -> usize {
     let mut at = 0;
     for _ in 0..len {
@@ -123,7 +101,6 @@ fn width(bytes: &[u8], len: u32) -> usize {
     at
 }
 
-/// The byte offset of char `at` of `text`, which holds `len` chars, walked from its nearer end.
 fn offset(text: &str, len: u32, at: u32) -> usize {
     let back = len.saturating_sub(at);
     walked(at.min(back));
@@ -171,7 +148,6 @@ impl Piece {
         Self::new(first, len, 0, State::Own.bits(), text)
     }
 
-    /// Its chars.
     #[must_use]
     pub fn text(&self) -> &str {
         match &self.shared {
@@ -188,7 +164,6 @@ impl Piece {
         }
     }
 
-    /// The `n` chars from its char `from`, each end walked from the nearer end of its chars.
     #[must_use]
     pub fn chars(&self, from: u32, n: u32) -> &str {
         let text = self.text();
@@ -199,7 +174,6 @@ impl Piece {
         text.get(at..to).unwrap_or_default()
     }
 
-    /// Its chars become `text`, which holds `len` of them.
     pub fn set_text(&mut self, text: &str) {
         match inline(text) {
             Some(tail) => {
@@ -216,7 +190,6 @@ impl Piece {
         self.start = 0;
     }
 
-    /// The end of its chars in its shared text.
     fn end(&self) -> usize {
         u32::from_ne_bytes(self.tail) as usize
     }
@@ -235,7 +208,6 @@ impl Piece {
         self.word = (self.word & !3) | state.bits();
     }
 
-    /// A keyed piece's origin and its first cell's offset past the origin's.
     const fn origin(&self) -> Option<(u32, i32)> {
         if self.keyed() {
             Some((
@@ -247,20 +219,16 @@ impl Piece {
         }
     }
 
-    /// Keyed by `origin`, its first cell `past` that origin's offset.
     const fn key_to(&mut self, origin: u32, past: i32) {
         self.origin = origin;
         self.word = pack(past, self.state());
     }
 
-    /// Local: its cells name their records by their handles.
     fn unkey_to(&mut self) {
         self.word = self.state().bits();
         self.origin = 0;
     }
 
-    /// Cuts its chars before char `at`, answering the rest's as a piece holds them and, for a
-    /// local, where they start in the shared text: a shared text's two sides share it.
     #[expect(clippy::rc_buffer, reason = "the shared text a piece holds")]
     fn split_text(&mut self, at: u32) -> (Option<Rc<String>>, [u8; 4], u32) {
         let text = self.text();
@@ -285,7 +253,6 @@ impl Piece {
         }
     }
 
-    /// `next`'s chars, which follow its own, joined onto them.
     fn join(&mut self, next: &Self) {
         let after = next.text();
         if self.shared.is_none() {
@@ -317,13 +284,10 @@ impl Piece {
     }
 }
 
-/// A keyed piece's word: its offset past its origin's, which is negative for cells of the run
-/// below the origin's first, above its state.
 const fn pack(past: i32, state: State) -> u32 {
     u32::from_ne_bytes(past.wrapping_shl(3).to_ne_bytes()) | KEYED | state.bits()
 }
 
-/// `text` as a piece's footprint holds it, when it fits there.
 fn inline(text: &str) -> Option<[u8; 4]> {
     let mut tail = [0; 4];
     tail.get_mut(..text.len())?.copy_from_slice(text.as_bytes());
@@ -345,22 +309,17 @@ const PAST: u32 = 1 << 28;
 /// docs/spec/fields/kinds.yaml, Commands
 const HANDLES: u32 = 1 << 29;
 
-/// Whether `past` lies within [`PAST`] either way.
 fn packs(past: i64) -> bool {
     past.unsigned_abs() < u64::from(PAST)
 }
 
-/// A run the view's keyed pieces name, and the offset they count theirs from.
 #[derive(Clone, Debug)]
 struct Origin {
     run: Run,
     off: i64,
-    /// The view's cells keyed by it: it goes with the last.
     cells: u64,
 }
 
-/// The runs keyed pieces name, by the origin a piece holds: a piece cut, joined or changed keeps
-/// its origin, so a keystroke into a keyed piece copies no run's pointer.
 #[derive(Clone, Debug, Default)]
 struct Origins {
     slots: Vec<Option<Origin>>,
@@ -372,7 +331,6 @@ impl Origins {
         self.slots.get(origin as usize)?.as_ref()
     }
 
-    /// An origin for `cells` cells of `run` from `off`.
     fn add(&mut self, run: Run, off: i64, cells: u64) -> Result<u32, StorageError> {
         let origin = Some(Origin { run, off, cells });
         if let Some(at) = self.free.pop()
@@ -392,7 +350,6 @@ impl Origins {
         }
     }
 
-    /// `cells` of the origin's cells leave the view; the last leaving takes it out.
     fn release(&mut self, origin: u32, cells: u64) {
         let Some(slot) = self.slots.get_mut(origin as usize) else {
             return;
@@ -507,13 +464,11 @@ impl Unit for Piece {
     }
 }
 
-/// A keyed cell the view holds.
 #[derive(Clone, Copy, Debug)]
 pub struct Keyed {
     pub handle: Handle,
     pub state: State,
     pub hidden: u32,
-    /// The cells after it in its piece: the same run at the next offsets.
     pub rest: u32,
 }
 
@@ -522,11 +477,8 @@ pub struct View {
     pub tree: Tree<Piece>,
     next: Handle,
     pub router: Router,
-    /// Keys compared by the view's searches.
     pub compared: u64,
-    /// Whether its row shows the text as it stands: no cell it shows was placed, taken out,
-    /// hidden, shown again or given other chars since [`View::moved`] last answered. A view
-    /// built afresh has not been shown.
+    /// docs/spec/fields/held.yaml, Moved
     rendered: Flag<bool>,
     origins: Origins,
 }
@@ -538,7 +490,6 @@ pub(super) fn lost(what: &str) -> StorageError {
     StorageError::Invariant(format!("the held view holds no {what}"))
 }
 
-/// The `len` scalars of `text` from scalar `from`.
 fn scalars(text: &str, from: usize, len: usize) -> &str {
     let at = byte(text, from);
     let rest = text.get(at..).unwrap_or_default();
@@ -565,13 +516,12 @@ impl View {
         self.tree.total()
     }
 
-    /// Whether a cell it shows changed since this last answered, which its row then shows: a
-    /// landing or a verdict that leaves every shown cell as it was moves nothing to render.
+    /// docs/spec/fields/held.yaml, Moved
     pub fn moved(&self) -> bool {
         !self.rendered.replace(true)
     }
 
-    /// Its row may not show it: the next [`View::moved`] answers that it moved.
+    /// docs/spec/fields/held.yaml, Moved
     pub fn stale(&self) {
         self.rendered.set(false);
     }
@@ -587,7 +537,6 @@ impl View {
         out
     }
 
-    /// The handle the next placed cell takes: every cell placed since holds one at or past it.
     #[must_use]
     pub const fn handles(&self) -> Handle {
         self.next
@@ -606,7 +555,6 @@ impl View {
         }
     }
 
-    /// For the bench: `room` handles left below [`HANDLES`].
     #[cfg(feature = "counters")]
     pub const fn crowd(&mut self, room: u32) {
         self.next = HANDLES.saturating_sub(room);
@@ -619,7 +567,6 @@ impl View {
         Ok(first)
     }
 
-    /// The position of `handle` among every cell.
     pub fn locate(&self, handle: Handle) -> Result<u64, StorageError> {
         let at = self.tree.find(handle).ok_or_else(|| lost("handle"))?;
         let (before, ()) = self.tree.prefix(at);
@@ -631,21 +578,18 @@ impl View {
         Ok((self.tree.span(at), at.item))
     }
 
-    /// The handle of the cell at position `items`, shown or not.
     #[must_use]
     pub fn at(&self, items: u64) -> Option<Handle> {
         let found = self.tree.seek(&|sum| sum.items, items)?;
         Some(self.tree.span(found.at).first + found.at.item)
     }
 
-    /// The handle of the shown char at `index`.
     #[must_use]
     pub fn shown(&self, index: u64) -> Option<Handle> {
         let found = self.tree.seek(&|sum| sum.shown, index)?;
         Some(self.tree.span(found.at).first + found.at.item)
     }
 
-    /// Keyed cells before position `items`, and shown chars before it.
     #[must_use]
     pub fn before(&self, items: u64) -> (u64, u64) {
         let Some(found) = self.tree.seek(&|sum| sum.items, items) else {
@@ -660,14 +604,11 @@ impl View {
         )
     }
 
-    /// The `index`th keyed cell, hidden ones counted.
     #[must_use]
     pub fn keyed_at(&self, index: u64) -> Option<(&Piece, u32, u64)> {
         self.keyed(index)
     }
 
-    /// The `index`th keyed cell, hidden ones counted: its piece, its item in it, and its
-    /// position among every cell.
     fn keyed(&self, index: u64) -> Option<(&Piece, u32, u64)> {
         let found = self.tree.seek(&|sum| sum.keyed, index)?;
         let piece = self.tree.span(found.at);
@@ -678,8 +619,6 @@ impl View {
         ))
     }
 
-    /// The first keyed cell whose key is not below `key`: its index among keyed cells and
-    /// whether its key is `key`.
     fn lower(&mut self, key: &Key<'_>) -> Result<(u64, bool), StorageError> {
         let (mut lo, mut hi) = (0, self.tree.total().keyed);
         let mut compared = 0;
@@ -708,7 +647,6 @@ impl View {
         Ok((lo, equal))
     }
 
-    /// The keyed cell at `run`, `off`, when the view holds it.
     pub fn held(&mut self, run: &Run, off: i64) -> Result<Option<Keyed>, StorageError> {
         if !self.router.holds(inc_of(run)?) {
             return Ok(None);
@@ -726,16 +664,11 @@ impl View {
         }))
     }
 
-    /// Places the keyed cells of `seg` the view does not hold, each before the first keyed cell
-    /// past it; one it holds is left where it stands, raised to `Head` with the head's chars when
-    /// `state` is: a seed's keys name the chars of the value each side seeded from, so a device
-    /// that seeded from a value the deployment's start did not holds them under other chars.
-    /// Answers the cells placed.
+    /// docs/spec/fields/held.yaml, Cells
     pub fn place(&mut self, seg: &Seg, state: State) -> Result<usize, StorageError> {
         self.place_into(seg, state, &mut Vec::new())
     }
 
-    /// Places `seg`, pushing each run of its cells as `(first handle, length)` onto `cells`.
     pub fn place_into(
         &mut self,
         seg: &Seg,
@@ -813,8 +746,7 @@ impl View {
         Ok(placed)
     }
 
-    /// Places a gap's key the head no longer holds, hidden, so the locals after it keep their
-    /// gap.
+    /// docs/spec/fields/held.yaml, Gap
     pub fn place_gap(&mut self, run: &Run, off: i64) -> Result<Handle, StorageError> {
         let seg = Seg {
             run: Run::clone(run),
@@ -847,9 +779,6 @@ impl View {
         }
     }
 
-    /// Places local cells of `text` at position `items`, answering the first one's handle: a
-    /// record's chars, which `Records` finds by it. Placed right after the local cells placed
-    /// before them, they join their piece.
     pub fn place_local(&mut self, items: u64, text: &str) -> Result<Handle, StorageError> {
         let len = u32::try_from(text.chars().count()).map_err(|_| StorageError::crowded())?;
         let first = self.alloc(len)?;
@@ -886,10 +815,6 @@ impl View {
         }
     }
 
-    /// The origin `cells` cells of `run` from `off`, between positions `items` and `after`, take,
-    /// and the offset of the first past it: the piece before them's or the piece after them's,
-    /// when it names the same run, so one run holds one origin however its segments arrive or
-    /// are keyed.
     fn origin(
         &mut self,
         items: u64,
@@ -918,7 +843,6 @@ impl View {
         Ok((self.origins.add(Run::clone(run), off, cells)?, 0))
     }
 
-    /// The keyed cells among the `len` from `handle` leave their origins.
     fn release(&mut self, handle: Handle, len: usize) {
         let end = u64::from(handle) + u64::try_from(len).unwrap_or(u64::MAX);
         let mut at = handle;
@@ -935,7 +859,6 @@ impl View {
         }
     }
 
-    /// A keyed piece's run and its first cell's offset; none for a local.
     #[must_use]
     pub fn key(&self, piece: &Piece) -> Option<(&Run, i64)> {
         let (origin, past) = piece.origin()?;
@@ -943,8 +866,7 @@ impl View {
         Some((&held.run, held.off + i64::from(past)))
     }
 
-    /// Applies `change` to the `len` cells from `handle`, piece by piece. A piece it shows or
-    /// hides, or whose shown chars it changes, leaves the view moved ([`View::moved`]).
+    /// docs/spec/fields/held.yaml, Moved
     pub fn change(
         &mut self,
         handle: Handle,
@@ -968,7 +890,7 @@ impl View {
         Ok(())
     }
 
-    /// Takes the `len` cells from `handle` out of the order; one it showed leaves the view moved.
+    /// docs/spec/fields/held.yaml, Moved
     pub fn remove(&mut self, handle: Handle, len: usize) -> Result<(), StorageError> {
         if self.shows(handle, len) {
             self.stale();
@@ -977,7 +899,6 @@ impl View {
         self.each(handle, len, &mut Write::Remove)
     }
 
-    /// Whether any of the `len` cells from `handle` is shown.
     fn shows(&self, handle: Handle, len: usize) -> bool {
         let end = u64::from(handle) + u64::try_from(len).unwrap_or(u64::MAX);
         let mut at = handle;
@@ -1016,7 +937,6 @@ impl View {
         Ok(())
     }
 
-    /// The text of the `len` cells from `handle`, in handle order.
     #[must_use]
     pub fn text(&self, handle: Handle, len: u32) -> String {
         let mut out = String::new();
@@ -1033,7 +953,7 @@ impl View {
         out
     }
 
-    /// Whether the cell after `handle` is a local: a gap a head delete must keep.
+    /// docs/spec/fields/held.yaml, Gap
     pub fn local_follows(&self, handle: Handle) -> Result<bool, StorageError> {
         let items = self.locate(handle)?;
         Ok(self
@@ -1042,7 +962,6 @@ impl View {
             .is_some_and(|found| !self.tree.span(found.at).keyed()))
     }
 
-    /// Every piece in order.
     pub fn pieces(&self) -> impl Iterator<Item = &Piece> {
         self.tree.spans()
     }
@@ -1056,8 +975,6 @@ impl View {
         self.tree.kept(&|sum| sum.shown > 0, back)
     }
 
-    /// The keyed cells of incarnation `inc` in key order, a piece's cells at a time: each one's
-    /// first handle, key and length.
     pub fn of(&mut self, inc: Inc) -> Result<Vec<(Handle, Run, i64, u32)>, StorageError> {
         let run: Run = Rc::from([El::inc(inc)].as_slice());
         let (mut index, _) = self.lower(&Key {
@@ -1081,7 +998,6 @@ impl View {
         Ok(out)
     }
 
-    /// The chunk of `inc` as the head holds it.
     pub fn chunk(&mut self, inc: Inc) -> Result<Chunk, StorageError> {
         let mut segs: Vec<Seg> = Vec::new();
         for (handle, run, off, len) in self.of(inc)? {
@@ -1100,7 +1016,6 @@ impl View {
         Ok(Chunk::new(inc, Text::new(segs)))
     }
 
-    /// Re-keys the `len` cells from `handle` to `run`, `off`.
     pub fn rekey(
         &mut self,
         handle: Handle,
@@ -1124,7 +1039,6 @@ impl View {
         )
     }
 
-    /// The `len` cells from `handle` local again: chars of the record whose inserts hold them.
     pub fn unkey(&mut self, handle: Handle, len: usize) -> Result<(), StorageError> {
         self.release(handle, len);
         self.each(
@@ -1135,7 +1049,6 @@ impl View {
     }
 }
 
-/// The chars of a shown piece, told apart from other chars without a copy of them.
 fn digest(text: &str) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(text.as_bytes());

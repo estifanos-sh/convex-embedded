@@ -1,4 +1,4 @@
-//! A client's write and jump, and the re-key of records a seed held.
+//! docs/spec/fields/base.yaml, Device
 
 use crate::error::StorageError;
 use crate::held::fine::Lookup;
@@ -25,9 +25,7 @@ use super::{Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces,
 use crate::held::align::Snakes;
 
 impl Containers {
-    /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
-    /// `version`: a record of the diff, or none when it changes nothing. Its keys and ids are
-    /// minted now.
+    /// docs/spec/fields/base.yaml, Device
     pub fn write(
         &mut self,
         written: &Value,
@@ -287,8 +285,6 @@ impl Containers {
         self.rekeyed(Vec::new(), None, (false, None), None, &held)
     }
 
-    /// The index the head holds own record `counter`'s writer's cells under: a retired writer's
-    /// own, else `held`'s.
     fn holding(&self, counter: i64, held: &dyn Fn(i64) -> u32) -> u32 {
         self.owners
             .of(counter)
@@ -584,7 +580,6 @@ impl Containers {
         }
     }
 
-    /// Whether `value` names an item of one of the lists and trees by `_id`.
     pub(super) fn names(&self, value: &Value) -> bool {
         self.sequences().any(|(address, _)| {
             items(value, address)
@@ -766,7 +761,6 @@ impl Containers {
         Ok(Some(out))
     }
 
-    /// The lists and trees among the containers, by address, each whether it is a tree.
     fn sequences(&self) -> impl Iterator<Item = (&[String], bool)> {
         self.containers
             .values()
@@ -778,8 +772,7 @@ impl Containers {
             })
     }
 
-    /// Each record `refused` names by its place in `records`, with what the seed showed once it
-    /// held it.
+    /// docs/spec/fields/log.yaml, Rekeyed
     fn unkeyed(
         &self,
         records: &[&Draft],
@@ -819,8 +812,6 @@ impl Containers {
         Ok(out)
     }
 
-    /// The heads a jump of the empty field laid at `addresses`, taken back out, beside the maps
-    /// the answer carried for each.
     fn answered(
         mut self,
         addresses: Vec<Vec<String>>,
@@ -850,11 +841,7 @@ impl Containers {
             .collect()
     }
 
-    /// A head lands as a clean jump: each container's docs the answer carries, by its address,
-    /// replace the head's,
-    /// its maps join the head's, the records stay pending. `own` is this writer's index once
-    /// the field's dictionary gave it one; a key or id the pending records minted under `Who::OWN`
-    /// names it from then on.
+    /// docs/spec/fields/log.yaml, Viewed; docs/spec/fields/log.yaml, Carried
     pub fn jump(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
@@ -863,11 +850,7 @@ impl Containers {
         self.replace(heads, own, self.origin.is_some())
     }
 
-    /// [`Containers::jump`]; `whole` replaces every document the heads carry: a seed's heads, and
-    /// the first started answer over the device's own seed (`origin`), share incarnation numbers
-    /// and entries with the head they replace but not its content. Otherwise a document carried at the entry or shelf the head already holds it at is the
-    /// one the head holds, as the deployment's answer past the device's version leaves it out
-    /// (`Answers.chunks`), and stays as it is.
+    /// docs/spec/fields/log.yaml, Viewed; docs/spec/fields/log.yaml, Carried
     // docs/spec/fields/log.yaml, Carried
     #[expect(
         clippy::too_many_lines,
@@ -1054,7 +1037,6 @@ impl Containers {
     }
 }
 
-/// The entry `router` names chunk `inc` by: the fold that last wrote it and its chars.
 fn standing(router: &Router, inc: Inc) -> Option<Entry> {
     if !router.holds(inc) {
         return None;
@@ -1073,7 +1055,6 @@ pub struct Unkeyed {
     pub refusal: StorageError,
 }
 
-/// A fold's refusal and its failure alike.
 fn folded(fold: Result<Option<StorageError>, StorageError>) -> Result<(), StorageError> {
     match fold {
         Ok(None) => Ok(()),
@@ -1081,7 +1062,6 @@ fn folded(fold: Result<Option<StorageError>, StorageError>) -> Result<(), Storag
     }
 }
 
-/// `refusal` once more, for a record it refuses beside the one it refused.
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -1095,7 +1075,6 @@ pub(crate) fn again(refusal: &StorageError) -> StorageError {
     }
 }
 
-/// The items of the list or tree at `address` of `value`, none where it holds none.
 fn items<'a>(value: &'a Value, address: &[String]) -> &'a [Value] {
     match address.iter().try_fold(value, |at, key| at.get(key)) {
         Some(Value::Array(items)) => items,
@@ -1107,7 +1086,6 @@ fn unnamed_object(item: &Value) -> bool {
     matches!(item, Value::Object(_)) && item.get("_id").is_none()
 }
 
-/// An item as its row's document holds it before an answer names it: without its `_id`.
 fn unnamed(item: &Value) -> Value {
     let mut out = item.clone();
     if let Value::Object(fields) = &mut out {
@@ -1116,8 +1094,7 @@ fn unnamed(item: &Value) -> Value {
     out
 }
 
-/// `id` under `index` where this writer minted it before the field's dictionary gave it an index,
-/// the view holding it under `from`, none otherwise.
+/// docs/spec/sync/peers.yaml, Indexed
 pub(super) fn spelled(id: ItemId, (from, index): (u32, u32)) -> Option<ItemId> {
     (id.author.who() == Who::Index(from)).then(|| ItemId {
         author: Author::new(Who::Index(index), id.author.minter()),
@@ -1125,7 +1102,6 @@ pub(super) fn spelled(id: ItemId, (from, index): (u32, u32)) -> Option<ItemId> {
     })
 }
 
-/// Each item id `op` expects, or names as a parent, put through `id`; whether one moved.
 pub(super) fn expected(op: &mut Op, id: &mut dyn FnMut(&mut ItemId) -> bool) -> bool {
     match op {
         Op::Drop { id: item }

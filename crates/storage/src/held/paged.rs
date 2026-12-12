@@ -1,11 +1,4 @@
-//! A list chunk and an index chunk as the store holds them (arch/chunk-parts.md): a header at the
-//! chunk's number naming the root of each of its page trees, and one document a node and one a
-//! page, each at an id the field mints. A flush writes the header, the pages and nodes a fold
-//! changed since the last one (the path from each page it wrote up to its root), and takes out the
-//! ones they replaced, so it costs the path a write changed, never the chunk whole (Principle 7).
-//! A page or node the last flush wrote carries its id until a write changes it, and the store's
-//! documents are held here as ids alone: holding the pages themselves would share each with the
-//! tree, so every later write would copy its whole path before it wrote.
+//! docs/spec/fields/held.yaml, Flushed
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::{Chunk, read_segments, segments};
@@ -18,7 +11,6 @@ use value::{Fault, Reader, Refusal, Writer as Bytes};
 use super::flush::Doc;
 use crate::StorageError;
 
-/// An element of a paged tree: how its page is spelled and read.
 trait Element: Clone + Weighed {
     fn write(page: &Page<Self>) -> Result<Vec<u8>, sequence::Error>;
     fn read(reader: &mut Reader<'_>, inc: Inc, tree: bool) -> Result<Vec<Self>, Refusal>;
@@ -64,18 +56,13 @@ impl Element for Placed {
     }
 }
 
-/// What a flush writes for one paged document: the header, and each page or node put or taken
-/// out.
 pub(crate) type Written = Vec<(Doc, Inc, Option<Vec<u8>>)>;
 
-/// A node the store holds: whether its children are pages, and their ids.
 struct Node {
     leaf: bool,
     kids: Box<[u32]>,
 }
 
-/// The pages and nodes the store holds of one paged document, by id, and the id of each of its
-/// trees' roots as the last flush wrote them.
 #[derive(Default)]
 struct Held {
     nodes: FxHashMap<u32, Node>,
@@ -83,8 +70,6 @@ struct Held {
     roots: [Option<u32>; 2],
 }
 
-/// One flush of a paged document: the parts the store holds, those of them its trees still
-/// reach, and what it writes.
 struct Flushed<'a> {
     held: &'a mut Held,
     reached: FxHashSet<u32>,
@@ -101,9 +86,6 @@ impl Flushed<'_> {
         Ok(id)
     }
 
-    /// The id of `tree`'s node: the one the store holds it at, else a new one, written with
-    /// every page and node under it the store does not hold. A node the store holds holds only
-    /// what the store does under it, for a write to anything under it clears its id.
     fn put<T: Element>(&mut self, tree: &Tree<T>) -> Result<u32, StorageError> {
         if let Some(id) = tree.stored().filter(|id| self.held.nodes.contains_key(id)) {
             self.reached.insert(id);
@@ -155,9 +137,6 @@ impl Flushed<'_> {
         Ok(id)
     }
 
-    /// The node `id` of a tree the last flush wrote taken out, with each page and node under it
-    /// its tree no longer reaches: a node it reaches holds only what it reaches, so the walk is
-    /// the path the write replaced.
     fn take(&mut self, id: u32) {
         if self.reached.contains(&id) {
             return;
@@ -175,8 +154,6 @@ impl Flushed<'_> {
         }
     }
 
-    /// `pages`' root put and named in `header`, and the root the last flush wrote at `was` taken
-    /// out past what the new one reaches: the new root's id.
     fn tree<T: Element>(
         &mut self,
         header: &mut Bytes,
@@ -199,7 +176,6 @@ impl Flushed<'_> {
     }
 }
 
-/// The pages the store holds of each paged document, by container, kind and number.
 #[derive(Default)]
 pub(crate) struct Paged {
     held: FxHashMap<(usize, Doc, Inc), Held>,
@@ -207,7 +183,6 @@ pub(crate) struct Paged {
 }
 
 impl Paged {
-    /// The chunk `inc` of container `at` written, or taken out when it is none.
     pub(super) fn chunk(
         &mut self,
         at: usize,
@@ -239,7 +214,6 @@ impl Paged {
         Ok(out)
     }
 
-    /// The index chunk `number` of container `at` written, or taken out when it is none.
     pub(crate) fn ids(
         &mut self,
         at: usize,
@@ -271,12 +245,10 @@ impl Paged {
         Ok(out)
     }
 
-    /// A page or node the store holds at `id`: every later id is minted past it.
     pub(super) fn stored(&mut self, id: u32) {
         self.next = self.next.max(id.saturating_add(1));
     }
 
-    /// The list chunk `inc` of container `at` its header and `pages` hold.
     pub(super) fn read_chunk(
         &mut self,
         at: usize,
@@ -312,7 +284,6 @@ impl Paged {
         ))
     }
 
-    /// The index chunk `number` of container `at` its header and `pages` hold.
     pub(super) fn read_ids(
         &mut self,
         at: usize,
@@ -342,8 +313,6 @@ impl Paged {
     }
 }
 
-/// One paged document read: the store's pages and nodes, the parts it read of them, the ids it
-/// read, and how its pages spell their elements.
 struct Read<'a, 'b> {
     pages: &'a FxHashMap<u32, &'b [u8]>,
     held: Held,
@@ -353,7 +322,6 @@ struct Read<'a, 'b> {
 }
 
 impl<'b> Read<'_, 'b> {
-    /// The tree a header names next, none when it names none.
     fn root<T: Element>(&mut self, header: &mut Reader<'_>) -> Result<Option<Tree<T>>, Refusal> {
         if !header.bool()? {
             return Ok(None);
@@ -362,8 +330,7 @@ impl<'b> Read<'_, 'b> {
         self.node(id).map(Some)
     }
 
-    /// The node at `id` and everything under it: an id read again is refused, so a cycle is
-    /// too, and the read costs the documents it names.
+    /// docs/spec/fields/held.yaml, Flushed
     fn node<T: Element>(&mut self, id: u32) -> Result<Tree<T>, Refusal> {
         let mut reader = Reader::new(self.doc(id)?);
         let leaf = reader.bool()?;
@@ -412,8 +379,6 @@ impl<'b> Read<'_, 'b> {
     }
 }
 
-/// What taking out a paged document writes: its header and each of its pages and nodes taken
-/// out.
 fn gone(doc: Doc, number: Inc, held: Held) -> Written {
     let mut out = Written::with_capacity(held.nodes.len() + held.pages.len() + 1);
     out.push((doc, number, None));

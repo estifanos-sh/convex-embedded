@@ -15,16 +15,13 @@ use super::record::{Delete, Insert, Mutation, Record, Target};
 use super::view::{Cell, Handle, Piece, fits, lost};
 use crate::error::StorageError;
 
-/// The edit a write makes of B: the cell before the run of B it deletes, that run as runs of
-/// handles each of one piece, and the text it inserts after that cell.
 struct Edit {
     after: Option<Handle>,
     struck: Vec<(Handle, u32)>,
     text: String,
 }
 
-/// What B(V, client) holds apart from the view: the cells landings and records it does not see
-/// inserted, and how many of the deletes it does not see each cell holds.
+/// docs/spec/fields/base.yaml, Device
 #[derive(Default)]
 struct Unseen {
     excluded: FxHashSet<Handle>,
@@ -37,16 +34,12 @@ impl Unseen {
     }
 }
 
-/// One piece's cells of B as runs of consecutive shown chars, from the front or from the back:
-/// each its text and first handle. A base the view is (nothing unseen) is the piece whole or
-/// nothing, read without a char's lookup.
 struct Runs<'a> {
     piece: &'a Piece,
     text: &'a str,
     unseen: &'a Unseen,
     own: bool,
     back: bool,
-    /// Byte bounds of the piece's text still to walk, and the handle at the first of them.
     from: usize,
     to: usize,
     first: Handle,
@@ -79,7 +72,6 @@ impl<'a> Runs<'a> {
         (self.own || !self.unseen.excluded.contains(&handle)) && self.piece.hidden <= unhidden
     }
 
-    /// The char before the bytes still to walk, from the back: its byte offset.
     fn before(&self) -> Option<usize> {
         let (at, _) = self
             .text
@@ -89,7 +81,6 @@ impl<'a> Runs<'a> {
         Some(self.from + at)
     }
 
-    /// The char at the front of the bytes still to walk: its length in bytes.
     fn ahead(&self) -> Option<usize> {
         let char = self.text.get(self.from..self.to)?.chars().next()?;
         Some(char.len_utf8())
@@ -142,7 +133,6 @@ impl<'a> Iterator for Runs<'a> {
 impl Chars {
     cfg_select! {
         feature = "counters" => {
-            /// Own by writer under the bench's control, by call otherwise.
             const fn writer(&self) -> bool {
                 self.controls.writer
             }
@@ -164,7 +154,6 @@ impl Chars {
             .is_none_or(|(run, _)| self.authored(run))
     }
 
-    /// What B(`version`, `client`) does not see of the view.
     fn unseen(&self, version: u64, client: u32) -> Unseen {
         let writer = self.writer();
         let mut unseen = Unseen::default();
@@ -214,8 +203,6 @@ impl Chars {
         unseen
     }
 
-    /// B's chars as runs, each of one piece, in order or from the last: each its text and first
-    /// handle, read off the view where they lie.
     fn runs<'a>(
         &'a self,
         unseen: &'a Unseen,
@@ -236,17 +223,14 @@ impl Chars {
         self.unseen(version, client).none()
     }
 
-    /// render(B(`version`, `client`)).
+    /// docs/spec/fields/base.yaml, Device
     #[must_use]
     pub fn base(&self, version: u64, client: u32) -> String {
         let unseen = self.unseen(version, client);
         self.runs(&unseen, false).map(|(text, _)| text).collect()
     }
 
-    /// The landings past `version` other than `client`'s own (build5.md §9.3): when there are
-    /// any, the kernel runs the handler again on [`Chars::write`]. Records commit in counter
-    /// order at rising sequences, so those past `version` are a suffix of them, the only ones it
-    /// steps over.
+    /// docs/spec/fields/base.yaml, Device
     #[must_use]
     pub fn window(&self, version: u64, client: u32) -> usize {
         let writer = self.writer();
@@ -345,8 +329,7 @@ impl Chars {
         Ok(edit)
     }
 
-    /// Writes the whole value `argument` as `client`'s call in `mutation`, against its base at
-    /// `version`: a record of the edit, or none when the argument is the base.
+    /// docs/spec/fields/base.yaml, Device
     pub fn write(
         &mut self,
         argument: &Value,
@@ -381,9 +364,7 @@ impl Chars {
         Ok(Some(counter))
     }
 
-    /// The `len` cells of B from `handle`, all of one piece, the write deletes, a run of one
-    /// identity at a time. One the head no longer holds is hidden all the same, so the client's
-    /// later bases lack it; its row names it not (no work at the deployment).
+    /// docs/spec/fields/base.yaml, Device
     fn strike_cells(
         &mut self,
         record: &mut Record,
@@ -423,7 +404,7 @@ impl Chars {
         Ok(())
     }
 
-    /// The field's plain value as the device shows it: head ⊕ pending.
+    /// docs/spec/fields/log.yaml, Viewed
     #[must_use]
     pub fn read(&self) -> Value {
         Value::String(self.render())
@@ -445,7 +426,7 @@ fn unstrung() -> StorageError {
     StorageError::InvalidArgument("a text's value is a string".to_owned())
 }
 
-/// Whether `client` sees a call of `of` committed at `sequence` in its base at `version`.
+/// docs/spec/fields/base.yaml, Device
 const fn sees(writer: bool, version: u64, client: u32, of: Option<u32>, sequence: u64) -> bool {
     if writer && of.is_some() {
         return true;

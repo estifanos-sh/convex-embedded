@@ -1,7 +1,4 @@
-//! The held field in its store (`keyspace/held.rs`): what changed since the last flush, written
-//! as it changed, so a flush costs what it touched. The head's chunks are kept as the answer
-//! carried them, a chunk a fold changed on the device written again from the view, and a reopen
-//! reads them as they are (build.md, Lane 7: it folds nothing).
+//! docs/spec/fields/held.yaml, Flushed
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,18 +19,14 @@ use super::session::Members;
 use super::view::lost;
 use crate::error::StorageError;
 
-/// A document of a held field the store keeps by its number.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub enum Doc {
     Chunk = 0,
     Map = 1,
     Ids = 2,
     Slots = 3,
-    /// A container's router and id index, at number 0.
     Container = 4,
-    /// A page of a list chunk or an index chunk, at the id its header names.
     Page = 5,
-    /// A container's directory as it lays its chunks out, at number 0.
     Directory = 6,
     /// The row's value while the deployment holds the field raw, at container 0 and number 0
     /// (docs/spec/fields/log.yaml, Raw).
@@ -76,7 +69,6 @@ impl Doc {
     }
 }
 
-/// [`Doc::Shown`]'s entry: the sequence its document shows, none to take it out.
 pub(super) fn shown_doc(shown: Option<u64>) -> (u32, Doc, Inc, Option<Vec<u8>>) {
     (
         0,
@@ -86,7 +78,6 @@ pub(super) fn shown_doc(shown: Option<u64>) -> (u32, Doc, Inc, Option<Vec<u8>>) 
     )
 }
 
-/// The sequence [`Doc::Shown`]'s entry holds.
 pub(super) fn shown_of(bytes: &[u8]) -> Result<u64, StorageError> {
     <[u8; 8]>::try_from(bytes)
         .map(u64::from_be_bytes)
@@ -123,7 +114,6 @@ pub(super) fn token_of(bytes: &[u8]) -> Result<(u64, Option<Version>), StorageEr
     })
 }
 
-/// A kept landing's number among a field's documents: its sequence.
 pub(super) fn landing_number(sequence: u64) -> Result<Inc, StorageError> {
     Inc::try_from(sequence).map_err(|_| lost("a landing's sequence"))
 }
@@ -201,7 +191,6 @@ impl Tip {
     }
 }
 
-/// A container's router and id index as its store holds them.
 pub fn shape(router: &Router, index: &Index) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
     router.write(&mut out);
@@ -234,7 +223,6 @@ pub(super) fn unaddressed(bytes: &[u8]) -> Result<Vec<String>, StorageError> {
     read(&mut reader).map_err(|refusal| StorageError::unread("a held address", &refusal))
 }
 
-/// [`shape`]'s bytes read back.
 pub fn unshape(bytes: &[u8]) -> Result<(Router, Index), StorageError> {
     let mut reader = Reader::new(bytes);
     let read = |reader: &mut Reader<'_>| -> Result<_, Refusal> {
@@ -246,9 +234,7 @@ pub fn unshape(bytes: &[u8]) -> Result<(Router, Index), StorageError> {
     read(&mut reader).map_err(|refusal| StorageError::unread("a held container", &refusal))
 }
 
-/// A container's directory as its store holds it: each chunk's number and least name, in order.
-/// A chunk's version and entries are the fold's own, which the device never reads, so the store
-/// writes the directory only when a fold lays its chunks out anew, never for a write inside one.
+/// docs/spec/fields/held.yaml, Flushed
 #[must_use]
 pub fn laid(directory: &Directory) -> Vec<u8> {
     let mut out = Bytes::new();
@@ -260,7 +246,6 @@ pub fn laid(directory: &Directory) -> Vec<u8> {
     out.finish()
 }
 
-/// [`laid`]'s bytes read back, each chunk's version and entries 0.
 pub fn unlaid(bytes: &[u8]) -> Result<Directory, StorageError> {
     let mut reader = Reader::new(bytes);
     let read = |reader: &mut Reader<'_>| -> Result<_, Refusal> {
@@ -280,8 +265,6 @@ pub fn unlaid(bytes: &[u8]) -> Result<Directory, StorageError> {
     read(&mut reader).map_err(|refusal| StorageError::unread("a held directory", &refusal))
 }
 
-/// Whether `now` lays its chunks out as `was` does: the same chunks, in order, each from the
-/// same least name.
 #[must_use]
 pub fn relaid(was: &Directory, now: &Directory) -> bool {
     was.shelves().len() != now.shelves().len()
@@ -292,14 +275,12 @@ pub fn relaid(was: &Directory, now: &Directory) -> bool {
             .any(|(was, now)| was.number != now.number || was.first != now.first)
 }
 
-/// A map's bytes.
 pub fn mapped(map: &Map) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
     map.write(&mut out).map_err(crate::fields::engine)?;
     Ok(out.finish())
 }
 
-/// [`mapped`]'s bytes read back.
 pub fn unmapped(bytes: &[u8]) -> Result<Map, StorageError> {
     let mut reader = Reader::new(bytes);
     Map::read(&mut reader)
@@ -307,8 +288,6 @@ pub fn unmapped(bytes: &[u8]) -> Result<Map, StorageError> {
         .map_err(|refusal| StorageError::unread("a held map", &refusal))
 }
 
-/// What one flush writes: the head, each doc put or taken out, each pending record put or taken
-/// out.
 #[derive(Clone, Debug, Default)]
 pub struct Flush {
     pub head: Vec<u8>,
@@ -316,7 +295,6 @@ pub struct Flush {
     pub records: Vec<(Dot, Option<Vec<u8>>)>,
 }
 
-/// A held field's entries as its store read them.
 #[derive(Clone, Debug, Default)]
 pub struct Stored {
     pub head: Vec<u8>,
@@ -324,25 +302,15 @@ pub struct Stored {
     pub records: Vec<(Dot, Vec<u8>)>,
 }
 
-/// What the field changed that its store does not hold yet, and what finds the records a change
-/// reaches.
 #[derive(Clone, Debug, Default)]
 pub struct Unsaved {
-    /// Each chunk to write: as an answer carried it, or none to write again from the view.
     chunks: BTreeMap<Inc, Option<Chunk>>,
     maps: Vec<Map>,
-    /// Whether the router changed: a flush of records alone writes no container document.
     routed: bool,
-    /// Whether the field's raw value changed.
     raw: bool,
-    /// Records changed below `saved`, and those that left the field.
     records: BTreeSet<i64>,
-    /// The last counter its store holds: every record above it was committed since, so a commit
-    /// enters no set.
     saved: i64,
-    /// The records whose stored row names a local char of each record.
     refs: FxHashMap<i64, Vec<i64>>,
-    /// The kept landings put or taken out, by sequence.
     arrived: BTreeSet<u64>,
     /// Whether the field's writers changed (docs/spec/sync/reclaim.yaml, Owners).
     owned: bool,
@@ -385,8 +353,7 @@ impl Unsaved {
         self.records.extend(counters);
     }
 
-    /// `counter` left the field: its own row goes, and every row naming its local chars is
-    /// written again.
+    /// docs/spec/fields/held.yaml, Flushed
     pub(super) fn left(&mut self, counter: i64) {
         self.records.insert(counter);
         if let Some(refs) = self.refs.remove(&counter) {
@@ -398,8 +365,7 @@ impl Unsaved {
         self.arrived.insert(sequence);
     }
 
-    /// The landing at `sequence` is kept no more: its store's copy goes, and one put since the
-    /// last flush, which its store never held, is written not at all.
+    /// docs/spec/fields/held.yaml, Flushed
     pub(super) fn unarrived(&mut self, sequence: u64) {
         if !self.arrived.remove(&sequence) {
             self.arrived.insert(sequence);
@@ -414,7 +380,6 @@ impl Unsaved {
         }
     }
 
-    /// Whether nothing changed since the last flush or open, `counter` the field's last record.
     pub(super) fn clean(
         &self,
         counter: i64,
@@ -433,7 +398,6 @@ impl Unsaved {
             && counter <= self.saved
     }
 
-    /// Everything stands as stored, its last record `counter`: what an open from the store leaves.
     pub(super) fn stored(
         &mut self,
         counter: i64,
@@ -454,7 +418,7 @@ impl Unsaved {
 }
 
 impl Chars {
-    /// The field held raw at `raw`, or no longer: its next flush writes the change.
+    /// docs/spec/fields/log.yaml, Raw
     pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
         if self.raw != raw {
             self.unsaved.raw = true;
@@ -479,15 +443,14 @@ impl Chars {
         .encode()
     }
 
-    /// Whether its store holds it as it stands.
+    /// docs/spec/fields/held.yaml, Flushed
     #[must_use]
     pub fn flushed(&self) -> bool {
         self.unsaved
             .clean(self.counter, (self.shown_at, self.token, self.control))
     }
 
-    /// What changed since the last flush, for its store to write; the field holds it as stored
-    /// after.
+    /// docs/spec/fields/held.yaml, Flushed
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
         self.retire_spent();
         let mut flush = Flush {
@@ -570,7 +533,6 @@ impl Chars {
 }
 
 impl Saved {
-    /// The field its store's entries hold.
     pub fn decode(stored: &Stored) -> Result<Self, StorageError> {
         let writing = Tip::decode(&stored.head)?;
         let mut router = Router::default();

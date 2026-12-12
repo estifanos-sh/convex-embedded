@@ -1,4 +1,4 @@
-//! The view's fold of the pending records over the head, and its landing.
+//! docs/spec/fields/log.yaml, Viewed
 
 use super::Refold;
 use crate::error::StorageError;
@@ -32,11 +32,6 @@ pub(super) enum Cut<'a> {
 }
 
 impl Containers {
-    /// Folds `records` into `over`, the containers' overlay of `ground` (none, or the view a fold
-    /// leaves as it is) over the head, in the order given, each
-    /// document a record's fold read named in `traced` beside its counter and container; answers
-    /// the first refusal a record's fold answered, having folded nothing of it. A container
-    /// `before` holds folds through the maps it held.
     pub(super) fn fold_into(
         &self,
         before: &Layer,
@@ -177,13 +172,7 @@ impl Containers {
         Ok(refusal)
     }
 
-    /// The view as head ⊕ pending once more: every record folded again when it is stale, and
-    /// otherwise only the closure of what moved under it: each document a jump replaced or a
-    /// record that left had read, the records that read one, the documents those read, and so on;
-    /// those documents put back to the head's and those records folded again in counter order. A
-    /// record that now reads a document another record outside the closure read joins it, and
-    /// the closure folds again. One that fails part way leaves the view stale, so the next folds
-    /// every record again.
+    /// docs/spec/fields/log.yaml, Viewed
     pub(super) fn fresh(&mut self) -> Result<(), StorageError> {
         let freshened = self.refresh();
         self.refold.mark(freshened.is_err());
@@ -192,7 +181,6 @@ impl Containers {
         Ok(())
     }
 
-    /// What a jump or a leaving record moved since the view's last fold, as the view now holds it.
     pub(super) fn cleared(&mut self) {
         self.dirty.clear();
         self.replaced.clear();
@@ -204,8 +192,6 @@ impl Containers {
         self.was.clear();
     }
 
-    /// The view folded again from the head, every pending record in rank order, its read index
-    /// and writers noted afresh.
     fn rebuild(&mut self) -> Result<(), StorageError> {
         self.unkeep();
         let mut over = Layer::new();
@@ -345,8 +331,7 @@ impl Containers {
         }
     }
 
-    /// Record `dot` joins the closure: what it read leaves the index and seeds the documents it
-    /// read, and each entry it wrote may lower that entry's least writer ([`Joins::wrote`]).
+    /// docs/spec/fields/log.yaml, Viewed
     fn join(
         &mut self,
         dot: Dot,
@@ -402,8 +387,6 @@ impl Containers {
         );
     }
 
-    /// Document `doc` of container `at` in the view put back to the head's: an index entry to the
-    /// head's entry for its item, in the view's index chunk that holds it.
     pub(super) fn unfold(&mut self, at: usize, doc: Read) -> Result<(), StorageError> {
         let container = self.containers.get(&at).ok_or_else(|| lost("container"))?;
         let view = self.view.entry(at).or_default();
@@ -485,14 +468,7 @@ impl Containers {
         Ok(())
     }
 
-    /// What the jumps since the view's last fold moved under it. The records that left pending
-    /// since, folded or refused, are folded again over the head as it stood then (`was`, each
-    /// document a jump added read as absent): a document they read or a jump replaced that they
-    /// leave as the head holds it now, which no pending record before one of them read, stands in the view as it is (every pending record that read it
-    /// folded after them already); any other folds again. An index is compared entry by entry,
-    /// the view's index chunks a jump replaced are cut again at the head's, and so are its keyed
-    /// documents a jump split ([`Containers::resplit`]). With no jump and
-    /// no record left since, nothing moved, and it touches nothing.
+    /// docs/spec/fields/log.yaml, Itemized
     pub(super) fn land(&mut self) -> Result<(), StorageError> {
         if self.landed.is_empty()
             && self.replaced.is_empty()
@@ -589,9 +565,6 @@ impl Containers {
     }
 }
 
-/// A refresh's closure as it is taken ([`Containers::refresh`]): the documents still to take,
-/// the records one names, the records joined and what they wrote. Emptied and kept between
-/// refreshes, so a refold allocates for them only where its closure outgrows every one before.
 #[derive(Default)]
 pub(super) struct Closure {
     seeds: Vec<(usize, Read)>,
@@ -600,9 +573,6 @@ pub(super) struct Closure {
     joins: Joins,
 }
 
-/// What a closure knows of the entries it joins through (flat-tree.md §4.3): the least rank of a
-/// joined record's write of each entry, the least writer each entry's readers were taken from,
-/// and the entries it reached that no record wrote.
 #[derive(Default)]
 struct Joins {
     lows: FxHashMap<(usize, ItemId), Rank>,
@@ -611,8 +581,6 @@ struct Joins {
 }
 
 impl Closure {
-    /// Emptied for the next refresh, its buffers keeping their capacity: the seeds and readers
-    /// are empty when a closure is taken.
     fn clear(&mut self) {
         self.again.clear();
         self.joins.lows.clear();
@@ -638,7 +606,6 @@ impl Joins {
     }
 }
 
-/// Each document a jump added, as the head held it before the jump: absent, read empty.
 fn absent(added: &FxHashSet<(usize, Read)>) -> Layer {
     let mut absent = Layer::new();
     for &(at, doc) in added {
@@ -659,8 +626,6 @@ fn absent(added: &FxHashSet<(usize, Read)>) -> Layer {
     absent
 }
 
-/// `folded` written into container `at`'s `docs`, each document it wrote named in `written`;
-/// answers the fold's tables for the next.
 fn written(
     docs: &mut Docs,
     mut folded: Folded,

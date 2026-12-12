@@ -1,17 +1,4 @@
-//! A held field of every kind but text (rich, list, tree, map, set, count; arch/writers
-//! kinds-api.md): its containers, root first, each the head the deployment last answered (its
-//! router, chunks, maps and a tree's id index or a keyed container's directory) and the device's
-//! view of it, head ⊕ pending: the fold the deployment runs, over the head, of each pending
-//! record's ops in counter order. A record is keyed when it is written (its diff mints against
-//! the view), so its ops are what its row sends; a record refused or folded leaves the view by
-//! the view's fold again without it. A head is installed as a clean jump: its containers' docs
-//! replaced, the pending records kept. The view folds again only what a jump or a record leaving
-//! moved: each document it replaced, the records whose fold read one, and every document those
-//! read, in rank order over the head. A record leaving moves a document under the pending records
-//! below it only where they read one item or one name it touched, and two adds to a name never
-//! move each other. Each record's fold keeps what takes the view back over it,
-//! so a record another session member placed below one folded already costs the records ranked
-//! above it: those are taken back, newest first, and folded again after it.
+//! docs/spec/fields/log.yaml, Viewed
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,7 +55,6 @@ pub use follow::Written;
 pub use write::Unkeyed;
 pub(crate) use write::again;
 
-/// A hashed table as allocated: the items it holds without growing, and the bytes of a slot.
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Room {
@@ -76,9 +62,6 @@ pub struct Room {
     pub slot: usize,
 }
 
-/// A member's pending tables as allocated ([`Containers::tables`]): the placed records' table,
-/// the read index's records' table, and the bytes of an entry of the rank order and of the
-/// unsaved records, ordered sets whose nodes hold eleven entries.
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tables {
@@ -88,8 +71,6 @@ pub struct Tables {
     pub unsaved: usize,
 }
 
-/// One container as an answer carries it: what replaced since the device's version, and the maps
-/// of the incarnations re-keyed since.
 #[derive(Clone, Debug, Default)]
 pub struct Head {
     pub router: Router,
@@ -99,12 +80,10 @@ pub struct Head {
     pub index: Index,
     pub directory: Directory,
     pub maps: Vec<Map>,
-    /// A rich text's value directory and the value chunks past the device's version.
     pub valued: Valued,
     pub values: Vec<Values>,
 }
 
-/// One container's documents.
 #[derive(Clone, Debug, Default)]
 pub struct Docs {
     pub router: Router,
@@ -155,17 +134,12 @@ impl Chunks for Docs {
     }
 }
 
-/// What a fold over the view reads: the view's docs where the pending records changed them,
-/// moved out of the view rather than copied and handed back as the fold leaves them, else the
-/// ground's (the view under a fold that leaves it as it is) or the head's, copied. A fold reads
-/// each document once, so one it moved is never read again. A fold over it that fails leaves
-/// the view without what it moved: the view is then stale.
+/// docs/spec/fields/held.yaml, Stale
 struct Over<'a> {
     view: &'a mut Docs,
     ground: Option<&'a Docs>,
     head: &'a Docs,
     moved: FxHashSet<Read>,
-    /// The value chunks it moved out of the view, which a rich text's fold reads once each.
     valued: FxHashSet<Inc>,
 }
 
@@ -265,9 +239,7 @@ impl Docs {
             .unwrap_or_else(|| Chunk::new(inc, Text::default()))
     }
 
-    /// An empty container of `content` as the deployment starts it (`Container.empty`), its
-    /// documents numbered past `next`, the field's one counter: one incarnation, a list's or a
-    /// tree's holding no item beside its one index chunk, and a keyed one's one chunk.
+    /// docs/spec/fields/merge.yaml, Born
     fn empty(content: Content, next: &mut Inc) -> Result<Self, StorageError> {
         *next += 1;
         let number = *next;
@@ -333,8 +305,6 @@ impl Docs {
             .unwrap_or(fold::FIRST)
     }
 
-    /// The entries of the values `chunks` name, each in a copy of the value chunk that holds it:
-    /// what takes a landing back reads a mark's value by, once the head may hold it no longer.
     pub(super) fn named<'a>(
         &self,
         chunks: impl Iterator<Item = &'a Chunk>,
@@ -394,7 +364,6 @@ pub struct Draft {
     pub stage: Stage,
     pub writer: Option<Writer>,
     pub pair: Pair,
-    /// The room author whose frame placed it ([`session::ROOMED`]), none for this device's own.
     pub author: Option<u32>,
     /// The slot the field holds a placed record's writer under, which its dot names it by
     /// (docs/spec/sync/peers.yaml, Indexed); 0 for this device's own.
@@ -408,12 +377,9 @@ pub struct Draft {
     pub emptied: Emptied,
 }
 
-/// A pending record's place in the fold: a room record's by its room rank ([`room_rank`]), and an
-/// own record writing no room row past every room record, by its counter, its store's, none two
-/// alike.
+/// docs/spec/sync/peers.yaml, Ranked
 pub(super) type Rank = (u64, u32, u64, i64);
 
-/// A room record's principal and room rank ([`Draft::room`]).
 pub type Roomed = ([u8; PRINCIPAL], sequence::room::Rank);
 
 /// docs/spec/sync/peers.yaml, Ranked: a room record's place in the fold, its room rank's
@@ -434,23 +400,18 @@ fn room_rank(rank: &sequence::room::Rank) -> Rank {
     )
 }
 
-/// A name a jump moves in the view: the entry it takes (none when it is a sum) and the difference
-/// its sum moves by.
 type Move = (Arc<[u8]>, Option<Value>, i64);
 
-/// What a jump does to a name the pending records touched, as [`Containers::jumped`] decides.
+/// docs/spec/fields/held.yaml, Jumped
 enum Moved {
     Fold,
     Keep,
     Put(Option<Value>, i64),
 }
 
-/// The author an own record writing no room row ranks as.
 const ALONE: u32 = u32::MAX;
 
-/// A head's landing, kept while a live client can still name a version before it: each keyed
-/// container's docs it replaced as they stood before, what takes each sequence container back
-/// over it, and the records of this device it folded.
+/// docs/spec/fields/held.yaml, Floored
 #[derive(Clone, Debug, Default)]
 struct Landed {
     replaced: Vec<(usize, Docs)>,
@@ -458,10 +419,7 @@ struct Landed {
     folded: Vec<Rc<Draft>>,
 }
 
-/// What takes a sequence container back over a landing: the docs it replaced, and the chunks it
-/// wrote with the index that places their items, as they stood after it. Its ops ([`undone`])
-/// walk both, so they are made when a base before the landing first asks for them, not at every
-/// landing, which no write may ever base before.
+/// docs/spec/fields/held.yaml, Undone
 #[derive(Clone, Debug)]
 struct Undo {
     at: usize,
@@ -484,10 +442,6 @@ impl Undo {
 }
 
 impl Landed {
-    /// Its bytes in its store, what the landing touched and no more: `uv(replaced) (u32(at)
-    /// docs)* lp(edits) uv(folded) lp(record)*`, a keyed container's replaced docs as
-    /// [`write_docs`] lays them, the ops taking each sequence container back as an own record's
-    /// edits, and each record it folded as [`Draft::encode`] keeps it.
     fn encode(&self, containers: &BTreeMap<usize, Container>) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.count(self.replaced.len());
@@ -552,11 +506,7 @@ impl Landed {
         Ok(landing)
     }
 
-    /// What takes container `at` back over this landing: `was`, the docs it replaced, for a keyed
-    /// one or a `whole` landing, else the ops that take `now` back to them over the chunks it
-    /// wrote, `touched`. A whole landing's documents share incarnations with those it replaced but
-    /// none of their content (a seed's and a log born from another value name one index under two
-    /// ties), so no ops take one to the other.
+    /// docs/spec/fields/held.yaml, Undone
     fn keep(
         &mut self,
         (at, content): (usize, Content),
@@ -593,53 +543,30 @@ impl Landed {
     }
 }
 
-/// Work the view did, counted: what the gates read in place of time.
 #[derive(Debug, Default)]
 pub struct Folds {
-    /// Records the view folded, and the folds it ran again from the head.
     pub records: u64,
     pub rebuilt: u64,
-    /// Of the records a closure folded again, those that read a document a jump or a leaving
-    /// record moved, and those that read one a record folded again had read.
     pub moved: u64,
     pub spread: u64,
-    /// Records a mint or a send stepped over to reach the unsent ones.
     pub stepped: u64,
-    /// The most readers one lookup of a document's first reader looked at.
     pub widest: u64,
-    /// Items a landing left apart from the head the view was folded over, the items put back
-    /// to the head's in the view's chunks, the items and chunks a landing's comparison walked,
-    /// and the records folded by a fold of every record again.
     pub changed: u64,
     pub resets: u64,
     pub walked: u64,
     pub chunks: u64,
     pub whole: u64,
-    /// Records a question whether one stands folded again, for reading every part of a re-cut
-    /// chunk, or a crossing placement, or a released one, or a first send's chain.
     pub tightened: u64,
-    /// Own records whose rank moved that folded nothing again, their sums standing at both ranks
-    /// alike, and the records a move folded again by the names it touched.
     pub summed: u64,
     pub reranked: u64,
-    /// Entries a closure's records read that no pending record writes, left as the view holds
-    /// them (flat-tree.md §4.3).
     pub unwritten: u64,
-    /// Records folded by a fold of every record again that a writer's naming caused (Indexed),
-    /// the records a status or a landing named a writer's index under, and the placed
-    /// readers below the asking record that `stands` looked at, over the documents it read.
     pub named: u64,
     /// The documents, the segments and entries in them, and the pending records' reads a
     /// naming walked to rename the view where it stands (Indexed), and the head's documents a
     /// retiring or named writer's rename read (docs/spec/sync/reclaim.yaml, Owners).
     pub renamed: u64,
-    /// List and tree chunks a re-cut of the deployment's made the view cut again, and items a
-    /// landing took from one chunk of the view and put in another.
     pub recut: u64,
     pub across: u64,
-    /// Calls diffed against a base the view stood past (a landing or a record they did not see
-    /// since their version), the records their bases folded, the records pending at them, and
-    /// the bases folded again from the head rather than extended.
     pub bases: u64,
     pub based: u64,
     pub pending: u64,
@@ -655,8 +582,6 @@ pub struct Folds {
     pub span: u64,
     pub edits: u64,
     pub steps: u64,
-    /// What a list's and a tree's items cost a landing, in the box the counters are in so the
-    /// field stays small.
     items: Itemwise,
 }
 
@@ -672,8 +597,7 @@ pub(super) struct Base {
     folded: u64,
 }
 
-/// B(version, client) kept past the call it answered, standing at sequence `at`, `last` the rank
-/// of the last record it folded.
+/// docs/spec/fields/base.yaml, Device
 pub(super) struct Kept {
     version: u64,
     client: u32,
@@ -682,28 +606,20 @@ pub(super) struct Kept {
     base: Base,
 }
 
-/// What each record's fold read, beside its counter and container: documents, and the keyed
-/// names by their exact bytes.
 #[derive(Default)]
 struct Traces {
     docs: Vec<(Dot, usize, Read)>,
     spans: Vec<(Dot, usize, std::ops::Range<usize>)>,
     names: Names,
-    /// The documents the folds wrote, by container.
     written: Vec<(usize, Read)>,
     /// docs/spec/fields/kinds.yaml, Composed
     order: Vec<(usize, usize, usize)>,
-    /// The documents a fold moved out of the view, empty between folds, and the tables a fold
-    /// builds: kept so a fold allocates none for them.
     moved: FxHashSet<Read>,
     scratch: Scratch,
-    /// The name a placement's check spells each of its record's names into
-    /// ([`Containers::unfloored`]).
     spelling: Vec<u8>,
 }
 
 impl Traces {
-    /// Emptied for the next fold, its buffers keeping their capacity.
     fn empty(&mut self) {
         self.docs.clear();
         self.spans.clear();
@@ -719,7 +635,6 @@ impl Traces {
         }
     }
 
-    /// Each name a record read, with its record's counter and container.
     fn each(&self) -> impl Iterator<Item = (Dot, usize, &Arc<[u8]>, Touch)> {
         self.spans.iter().flat_map(|(dot, at, range)| {
             self.names
@@ -729,14 +644,8 @@ impl Traces {
     }
 }
 
-/// What the landed records did to each name of a container: whether they only added to it, and
-/// the rank of the last.
 type Adds<'a> = FxHashMap<usize, FxHashMap<&'a [u8], (bool, Rank)>>;
 
-/// What a landing's records did, as the view's comparison with the head reads it: the rank of
-/// the last that read each document, the containers whose names and whose items they touched,
-/// those where a pending record below one of them read what it touched, what they did to each
-/// name, and whether any left pending.
 struct Effects<'a> {
     last: &'a FxHashMap<(usize, Read), Rank>,
     named: &'a FxHashSet<usize>,
@@ -746,11 +655,8 @@ struct Effects<'a> {
     leaving: bool,
 }
 
-/// What the view follows a list's or a tree's items by.
 #[derive(Debug, Default)]
 struct Itemwise {
-    /// Where the view held each item of a list or a tree a landing changed, before the landing
-    /// put it back to the head's.
     resets: FxHashMap<(usize, ItemId), Option<Placed>>,
     /// The pending records of a list or a tree that read every part a re-cut chunk's parts their
     /// ops might reach, not the ones their folds read (docs/spec/fields/log.yaml, Itemized), and
@@ -762,12 +668,9 @@ struct Itemwise {
 /// docs/spec/fields/log.yaml, Unlanded: whose state the head is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seed {
-    /// A chunk answer laid it, or confirmed the seed, as the store holds.
     Landed,
-    /// The device's own seed of the row's value, which no chunk answer confirmed: a record keyed
-    /// against it waits, and the answer re-keys it.
+    /// docs/spec/fields/log.yaml, Rekeyed
     Own,
-    /// An answer confirmed the seed since the last flush.
     Stood,
 }
 
@@ -779,7 +682,6 @@ enum Refold {
     #[default]
     Fresh,
     Stale,
-    /// A writer's naming calls for it.
     Renamed,
 }
 
@@ -810,58 +712,31 @@ pub struct Containers {
     blanks: Box<[Docs; 2]>,
     view: Layer,
     refold: Refold,
-    /// The documents each pending record's fold read, by container, and the records that read
-    /// each one, ordered by rank.
     readers: Readers,
-    /// What the last fold read, emptied: a placement's fold and a refresh's reuse its buffers.
     traces: Option<Box<Traces>>,
-    /// What the last refresh's closure took, emptied: the next one reuses its buffers.
     closure: Option<Box<folds::Closure>>,
-    /// What a frame's rows are read through, reset for each: a placement allocates none for
-    /// its ties, runs and tables.
     rows: session::Rows,
-    /// What each pending record's fold read of a keyed container by name, ordered by rank.
     fine: Box<Fine>,
-    /// The pending records by rank.
     ranks: BTreeMap<Rank, Dot>,
-    /// The documents the view folds again from the head; those a jump replaced since its last
-    /// fold, which fold again unless the landed records leave them as the head holds them; and
-    /// the containers whose router, index or directory a jump replaced; and the chunks a jump
-    /// retired, by container.
     dirty: FxHashSet<(usize, Read)>,
-    /// What the last record that left the read index had read, kept so each one that leaves
-    /// fills the same buffer.
     unnoted: Vec<(usize, Read)>,
     replaced: FxHashSet<(usize, Read)>,
-    /// Of those, the ones the head did not hold before the jump: a pending record that read
-    /// one read its absence, so it folds again unless the landed records wrote it.
     added: FxHashSet<(usize, Read)>,
     reshaped: BTreeSet<usize>,
     retired: BTreeSet<(usize, Inc)>,
     /// docs/spec/fields/kinds.yaml, Composed
     parted: FxHashSet<(usize, ItemId)>,
-    /// Each container a jump replaced since the view's last fold as it stood then: its router,
-    /// index, directory and maps, and each document a jump replaced as it stood.
     was: Layer,
-    /// The records that left pending since the view's last fold, own and placed, folded or
-    /// refused.
     landed: Vec<Rc<Draft>>,
-    /// The sequence at the last landing the records laid through it never folded over
-    /// ([`Containers::whole`]): such a record leaving folds the view again whole.
     unfolded: u64,
     pub own: Option<u32>,
-    /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
     pub tie: Tie,
     /// The writer `own` and `tie` are, and each writer it succeeded whose records the field still
     /// holds (docs/spec/sync/reclaim.yaml, Owners).
     pub owners: Owners,
     pub counter: i64,
-    /// The writer's key counter: the next key or id a diff mints.
     pub offs: i64,
     pub records: BTreeMap<i64, Draft>,
-    /// Each room record placed over the view, by its dot. Hashed, not ordered: a placement's
-    /// insert reuses the room a landing's removals left, where an ordered map's nodes of whole
-    /// records split and merge again; what reads them in order sorts their dots.
     pub foreign: FxHashMap<Dot, Draft>,
     placed_at: std::collections::BTreeSet<(u64, Dot)>,
     /// The room writers the field holds items of, each under its slot
@@ -870,14 +745,10 @@ pub struct Containers {
     /// The index of the field's dictionary each room writer holds, by its slot, once a status
     /// answer named it (docs/spec/sync/peers.yaml, Indexed).
     indexes: BTreeMap<u32, u32>,
-    /// Whether a fold wrote the view, or put a document of it back to the head's, since the
-    /// field's row last showed it, which [`Containers::moved`] answers and clears: a store
-    /// decides from it, not from a render, whether the row shows a new view, and only a write
-    /// of the row clears it.
+    /// docs/spec/fields/held.yaml, Moved
     shifted: std::cell::Cell<bool>,
-    /// Records a window stepped over.
     pub windowed: std::cell::Cell<u64>,
-    /// Every record below it is on the wire: where a mint, a size or a send starts.
+    /// docs/spec/fields/held.yaml, Stepped
     unsent: i64,
     pub sequence: u64,
     /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
@@ -888,7 +759,6 @@ pub struct Containers {
     token: u64,
     opened: u64,
     retained: BTreeMap<u64, Landed>,
-    /// The last call's base, for its client's next call past the same version.
     kept: Option<Box<Kept>>,
     pub acks: BTreeMap<u32, u64>,
     pub folds: Box<Folds>,
@@ -900,11 +770,8 @@ pub struct Containers {
     pub origin: Option<Origin>,
     /// docs/spec/fields/log.yaml, Reseeded
     pub control: Option<Version>,
-    /// What changed since the last flush: each doc by container, kind and number, each
-    /// container's shape, each record.
     unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
     unsaved_shapes: BTreeSet<usize>,
-    /// Each container whose directory a fold laid out anew.
     unsaved_directories: BTreeSet<usize>,
     unsaved_records: Vec<Dot>,
     unsaved_maps: Vec<(usize, Map)>,
@@ -913,23 +780,17 @@ pub struct Containers {
     /// (docs/spec/mutations/revisions.yaml, Shown).
     unsaved_landings: BTreeSet<u64>,
     stored_landings: BTreeSet<u64>,
-    /// Whether the field's raw value changed, whether its writers did, whether the sequence its
-    /// document shows did, and whether the token of its last landing did.
     unsaved_raw: bool,
     unsaved_owners: bool,
     unsaved_shown: bool,
     pub(crate) unsaved_token: bool,
-    /// The pages the store holds of each list chunk and index chunk.
     paged: Paged,
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: the value a seed was taken from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Origin {
-    /// Its 16 B digest, which a record keyed on the seed carries in its pair.
     pub digest: u128,
-    /// Whether it named its items by `_id`, which the log placed, so the seed's items hold the
-    /// log's ids and not the positions of their value.
     pub named: bool,
 }
 
@@ -1063,13 +924,12 @@ impl Views for Shown<'_> {
 }
 
 impl Containers {
-    /// The field as no answer holds it yet: each container empty.
+    /// docs/spec/fields/merge.yaml, Born
     pub fn empty(kind: Kind) -> Result<Self, StorageError> {
         Self::first(kind, &mut 0)
     }
 
-    /// The field's containers empty, numbered from the field's one counter `next` in address order
-    /// as the deployment's first state numbers them.
+    /// docs/spec/fields/merge.yaml, Born
     pub(super) fn first(kind: Kind, next: &mut Inc) -> Result<Self, StorageError> {
         let mut containers = BTreeMap::new();
         let mut slots = FxHashMap::default();
@@ -1420,8 +1280,7 @@ impl Containers {
         self.own.unwrap_or(UNINDEXED)
     }
 
-    /// The slot session writer `member` is held under, taken where the field holds none, past
-    /// every held index a retired writer of this device's own holds.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn slot_of(&mut self, member: (u32, Tie)) -> Result<u32, StorageError> {
         let before = self.members.find(member);
         let slot = self.members.slot(member, &mut self.owners)?;
@@ -1429,10 +1288,7 @@ impl Containers {
         Ok(slot)
     }
 
-    /// The index this member holds session writer `member` under: this device's own writers'
-    /// where `member` is one of them, current, retired or spent, else its slot's dictionary
-    /// index or its slot's own. A room frame names this device's own writers by their ties
-    /// ([`session::ROOMED`]).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn member_index(&mut self, member: (u32, Tie)) -> Result<u32, StorageError> {
         if member.0 == session::ROOMED {
             if member.1 == self.tie {
@@ -1450,9 +1306,7 @@ impl Containers {
             .unwrap_or_else(|| session::index(slot)))
     }
 
-    /// The writers `owners` names, the tie its current one mints under this field's, and the
-    /// session writers `members` holds by slot, whose indexes the owners' set holds beside the
-    /// retired writers'.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(crate) fn writes(&mut self, owners: &Owners, members: session::Members) {
         self.owners.clone_from(owners);
         for index in members.indexes() {
@@ -1462,15 +1316,12 @@ impl Containers {
         self.tie = owners.writer.map_or_default(|writer| writer.tie());
     }
 
-    /// The index the view holds the items of own record `counter`'s writer under.
     pub fn held_of(&self, counter: i64) -> u32 {
         self.owners
             .of(counter)
             .map_or_else(|| self.own_index(), Retired::holds)
     }
 
-    /// The index a pending record's own writer's name (`Who::OWN`) folds as: its writer's, for
-    /// an own record; a placed record names its author by member index.
     pub(super) fn names_of(&self, record: &Draft) -> u32 {
         match record.author {
             Some(_) => self.own_index(),
@@ -1478,7 +1329,6 @@ impl Containers {
         }
     }
 
-    /// The author own record `counter`'s keys and ids are minted under.
     pub(super) fn author_of(&self, counter: i64) -> (Author, Tie) {
         match self.owners.of(counter) {
             Some(retired) => (
@@ -1489,7 +1339,6 @@ impl Containers {
         }
     }
 
-    /// The pending record `dot` names, own or placed.
     pub(super) fn pending(&self, dot: Dot) -> Option<&Draft> {
         match dot.owned() {
             Some(counter) => self.records.get(&counter),
@@ -1497,12 +1346,10 @@ impl Containers {
         }
     }
 
-    /// The rank of pending record `dot`, the least where none is.
     pub(super) fn rank_of(&self, dot: Dot) -> Rank {
         self.pending(dot).map_or_default(Draft::rank)
     }
 
-    /// Every pending record, own and placed, in rank order.
     pub(super) fn ranked(&self) -> Vec<&Draft> {
         self.ranks
             .values()
@@ -1510,13 +1357,10 @@ impl Containers {
             .collect()
     }
 
-    /// One container's docs where `over` changed them, `under`'s elsewhere, as the views read them.
     pub(super) fn shown<'a>(&'a self, over: &'a Layer) -> Shown<'a> {
         self.stacked(&|at| [over.get(&at), None])
     }
 
-    /// The containers as the views read them through the layers `layers` names for each, laid on
-    /// the head: each doc from the first that holds it.
     pub(super) fn stacked<'a>(
         &'a self,
         layers: &dyn Fn(usize) -> [Option<&'a Docs>; 2],
@@ -1538,7 +1382,6 @@ impl Containers {
     }
 }
 
-/// Entries by the head's index chunk that takes them: one by one, and as whole pages.
 type Routed = (
     FxHashMap<Inc, Vec<Placed>>,
     FxHashMap<Inc, Vec<Page<Placed>>>,
@@ -1598,12 +1441,9 @@ fn routed(
     Ok((cut, grafts))
 }
 
-/// The index a fold reads `Who::OWN` as while the field's dictionary has given this writer none: the
-/// view holds the writer's own keys and ids under it, so a diff over the view names them so.
+/// docs/spec/sync/peers.yaml, Indexed
 const UNINDEXED: u32 = u32::MAX;
 
-/// Whether entry `was`, through `maps`, stands at `now`'s key, the two alike otherwise: a re-key
-/// of the deployment's fold writes each entry it moved again at its new key.
 fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, StorageError> {
     let Some(now) = now.filter(|now| now.node == was.node) else {
         return Ok(false);
@@ -1622,10 +1462,7 @@ fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, Stor
     Ok(matches!(pieces.as_slice(), [key] if key.run == now.run && key.off == now.off))
 }
 
-/// The parts `incs` of retired chunk `inc` that a record's `spans`, keyed under its call's table
-/// of one place `own`, translate into through `maps`, pushed onto `reached` in the order first
-/// reached: a key that names a part already, a span's ends where `inc`'s map holds both, its every
-/// piece otherwise.
+/// docs/spec/fields/log.yaml, Repointed
 fn reach(
     maps: &Maps,
     inc: Inc,
@@ -1677,7 +1514,6 @@ fn reach(
     Ok(())
 }
 
-/// The item key `placed` names through `maps`.
 fn standing_key(maps: &Maps, placed: &Placed) -> Result<Span, StorageError> {
     let span = Span {
         run: Run::clone(&placed.run),
@@ -1696,7 +1532,6 @@ fn standing_key(maps: &Maps, placed: &Placed) -> Result<Span, StorageError> {
     }
 }
 
-/// The item `chunk` holds at `key`.
 fn item_at<'a>(
     chunk: &'a Chunk,
     router: &Router,
@@ -1712,7 +1547,6 @@ fn item_at<'a>(
         .and_then(|piece| chunk.items.as_ref()?.list.get(piece.at)))
 }
 
-/// The items of a list's chunk, each with its key.
 fn keyed(chunk: &Chunk) -> impl Iterator<Item = (&Run, i64, &Item)> {
     let keys = chunk
         .text
@@ -1723,7 +1557,6 @@ fn keyed(chunk: &Chunk) -> impl Iterator<Item = (&Run, i64, &Item)> {
         .map(|((run, off), item)| (run, off, item))
 }
 
-/// The items an op names by id: the one it drops, moves, sets or hangs, and a node's parent.
 fn names(op: &Op) -> bool {
     match op {
         Op::Drop { .. }
@@ -1824,7 +1657,6 @@ impl Draft {
         }
     }
 
-    /// Its dot: its writer's slot and its counter there.
     #[must_use]
     pub const fn dot(&self) -> Dot {
         Dot {
@@ -1836,8 +1668,6 @@ impl Draft {
         }
     }
 
-    /// Its ops as the call's row carries them, each container's at its address, its writer's
-    /// tie `own`.
     pub fn row(&self, own: Tie) -> Result<Vec<u8>, StorageError> {
         sequence::chunk::op::Addressed {
             edits: self.edits.clone(),
@@ -1846,10 +1676,6 @@ impl Draft {
         .map_err(crate::fields::engine)
     }
 
-    /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) u8(emptied, retracted) opt(u32 author)
-    /// [u32(slot) opt(writer) bool(landed) where placed] opt(raw(principal 8) u32 u32 u64 u32 u32 u32) u64(sequence) edits opt(opt(writer) pair)`, its edits as its author's frame spells
-    /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
-    /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.i64(self.counter);
@@ -1973,8 +1799,6 @@ impl Draft {
     }
 }
 
-/// A keyed container's docs a landing replaced, or a whole landing's: `lp(shape) lp(directory) uv(chunks) (u32 lp)*
-/// uv(ids) (u32 lp)* uv(slots) (u32 lp)*`.
 fn write_docs(out: &mut Bytes, docs: &Docs) -> Result<(), StorageError> {
     out.bytes(&crate::held::flush::shape(&docs.router, &docs.index)?);
     out.bytes(&crate::held::flush::laid(&docs.directory));
@@ -2030,8 +1854,6 @@ fn read_docs(reader: &mut Reader<'_>, listed: bool) -> Result<Docs, StorageError
     Ok(docs)
 }
 
-/// `docs` over `into`: each doc it holds replaces `into`'s, and its router, index and directory
-/// when it holds any.
 fn merge(into: &mut Docs, docs: &Docs) {
     for (inc, chunk) in &docs.chunks {
         into.chunks.insert(*inc, chunk.clone());
@@ -2053,7 +1875,6 @@ fn merge(into: &mut Docs, docs: &Docs) {
     }
 }
 
-/// Whether `over` holds document `doc`.
 fn holds(over: &Layer, (at, doc): (usize, Read)) -> bool {
     let over = over.get(&at);
     match doc {

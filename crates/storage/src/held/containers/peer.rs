@@ -1,4 +1,4 @@
-//! Records entering and leaving the view: room placed, room ranked, decided.
+//! docs/spec/sync/peers.yaml, Placed, Ranked
 
 use crate::error::StorageError;
 use crate::held::record::{Dot, Mutation, Place};
@@ -352,7 +352,6 @@ impl Containers {
         Ok(false)
     }
 
-    /// The keyed container at `address` and its kind, none where it is not one.
     fn keyed_at(&self, address: &[String]) -> Result<Option<(usize, &Kind)>, StorageError> {
         let Some(at) = self.slot(address) else {
             return Ok(None);

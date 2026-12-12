@@ -1,8 +1,4 @@
-//! The held field as its store keeps it (wmint2.md C4): the head's chunks under their router and
-//! maps, each pending record's row (its anchors and chars while unsent, its minted row once a
-//! call keyed it), the writer's counter and index. Opening it places the head, then the minted
-//! rows by key, then the unsent records in counter order after their anchors: the order the live
-//! view held.
+//! docs/spec/fields/held.yaml, Anchored
 
 use sequence::Writer;
 use sequence::chunk::ChosenSet;
@@ -22,8 +18,6 @@ use super::view::{Cell, Handle, State, inc_of, lost};
 use super::{Arrived, Chars};
 use crate::error::StorageError;
 
-/// A pending record as its row holds it: its anchors and chars while unsent, its row once
-/// minted.
 #[derive(Clone, Debug)]
 pub struct Kept {
     pub counter: i64,
@@ -34,23 +28,18 @@ pub struct Kept {
     pub inserts: Vec<(Anchor, String)>,
     pub deletes: Vec<Target>,
     pub minted: Option<Minted>,
-    /// The chars of its minted row a folded delete took from the view before the row's own
-    /// answer came: its insert was refused (commit order), the answer not yet landed.
     pub gone: Vec<u32>,
-    /// The landing sequence its commit took.
     pub sequence: u64,
     /// docs/spec/mutations/revisions.yaml, Shown: its image, once a record before it left the
     /// view.
     pub image: Option<String>,
 }
 
-/// A kept record's minted row, sent again byte for byte after a crash past the call's fence.
+/// docs/spec/fields/held.yaml, Reissued
 #[derive(Clone, Debug)]
 pub struct Minted {
     pub row: Vec<Op>,
-    /// The writer its row was minted under.
     pub writer: Option<Writer>,
-    /// The pair its row keyed against.
     pub pair: Pair,
     /// docs/spec/fields/log.yaml, Prepared
     pub retracted: bool,
@@ -78,7 +67,6 @@ pub struct Saved {
     pub own: Option<u32>,
     pub owners: Owners,
     pub raw: Option<value::Value>,
-    /// The digest of the value the head was seeded from ([`Chars::origin`]).
     pub origin: Option<u128>,
     /// docs/spec/fields/log.yaml, Reseeded
     pub control: Option<Version>,
@@ -91,7 +79,6 @@ pub struct Saved {
 }
 
 impl Chars {
-    /// The anchor an insert's first char follows, as that cell stands.
     fn anchor(&self, after: Option<Handle>) -> Result<Anchor, StorageError> {
         let Some(handle) = after else {
             return Ok(Anchor::Start);
@@ -102,7 +89,6 @@ impl Chars {
         })
     }
 
-    /// The cells a delete names as they stand; a cell the head no longer holds is none.
     fn targets(&self, delete: &Delete, out: &mut Vec<Target>) -> Result<(), StorageError> {
         for k in 0..delete.len {
             let handle = delete.handle + k;
@@ -130,7 +116,6 @@ impl Chars {
         Ok(())
     }
 
-    /// The pending record `counter`'s row.
     pub fn kept(&self, counter: i64, record: &Record) -> Result<Kept, StorageError> {
         let mut inserts = Vec::with_capacity(record.inserts().len());
         if record.stage.phase() == Phase::Local {
@@ -177,7 +162,6 @@ impl Chars {
         })
     }
 
-    /// The keyed runs of the `cells` that stand in the view, each with its chars when `chars`.
     fn keyed(&self, cells: &[(Handle, u32)], chars: bool, out: &mut Vec<(Span, String)>) {
         for (first, len) in cells {
             let mut handle = *first;
@@ -219,7 +203,6 @@ impl Chars {
         }
     }
 
-    /// The landing kept at `sequence` as its store holds it.
     pub(super) fn landing(&self, sequence: u64, arrived: &Arrived) -> Remnant {
         let mut placed = Vec::new();
         self.keyed(&arrived.placed, false, &mut placed);
@@ -232,9 +215,7 @@ impl Chars {
         }
     }
 
-    /// Each run the landings kept in its store took out back as gaps holding their chars, hidden
-    /// once, before the unsent records are placed, so a record that took out a char a landing took
-    /// out too hides it again, as the live field did.
+    /// docs/spec/fields/held.yaml, Gap
     fn gaps(&mut self, landings: &[Remnant]) -> Result<(), StorageError> {
         for landing in landings {
             for (span, text) in &landing.removed {
@@ -315,15 +296,10 @@ impl Chars {
         Ok(())
     }
 
-    /// The bytes of a pending record's row (`kept = zig(counter) lp(mutation id) u64(time bits)
-    /// bool(removed) uv(inserts) (anchor lp(text))* uv(deletes) target* opt(lp(row) opt(writer) pair) uv(gone)
-    /// u32* u64(sequence) opt(lp(image))`, a `pair` being `opt(u64 u64)` for its control's version, then for its row's, then
-    /// `opt(raw 16)` for its seed's digest).
     pub fn encode(&self, counter: i64, record: &Record) -> Result<Vec<u8>, StorageError> {
         self.kept(counter, record)?.encode()
     }
 
-    /// The field as its store would hold it now.
     pub fn save(&self) -> Result<Saved, StorageError> {
         let mut chunks: Vec<Chunk> = Vec::new();
         for piece in self.view.pieces() {
@@ -375,8 +351,7 @@ impl Chars {
             .map_err(crate::fields::engine)
     }
 
-    /// The field its store held: the head, the minted rows by key, then the unsent records after
-    /// their anchors, in counter order.
+    /// docs/spec/fields/held.yaml, Anchored
     pub fn open(saved: &Saved) -> Result<Self, StorageError> {
         let mut field = Self::install(saved.router.clone(), &saved.chunks, saved.maps.clone())?;
         field.offs = saved.offs;
@@ -471,7 +446,6 @@ impl Chars {
         }
     }
 
-    /// Places a minted row's own chars by their keys, as they stand.
     fn place_row(&mut self, record: &mut Record, row: &[Op]) -> Result<(), StorageError> {
         for op in row {
             let Op::Insert { spans, text } = op else {
@@ -756,7 +730,6 @@ impl Kept {
         })
     }
 
-    /// The earlier records whose local chars it names.
     pub(super) fn locals(&self) -> impl Iterator<Item = i64> + '_ {
         let anchors = self.inserts.iter().filter_map(|(anchor, _)| match anchor {
             Anchor::Local(record, _) => Some(*record),
@@ -802,7 +775,6 @@ fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) -> Result<(), StorageErro
 }
 
 impl Remnant {
-    /// Its bytes: `u64(sequence) uv(placed) key* uv(removed) (key lp(chars))*`.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.u64(self.sequence);

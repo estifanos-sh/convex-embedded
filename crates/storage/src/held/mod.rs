@@ -1,10 +1,4 @@
-//! A collaborative field as the device holds it under hybrid H (arch/writers build5.md, lane 7):
-//! the head the deployment last answered, in chunks of keyed chars under a router, and the
-//! device's pending records over it, kept as the positions they were authored at until a call
-//! mints their keys (wmint2.md C1, C2). The view is head ⊕ pending: the fold the deployment runs,
-//! with each pending record's inserts placed in their gaps and its deletes hiding what they name,
-//! so a record refused or folded leaves the view by its own overlay alone. Nothing in the product
-//! reaches it yet.
+//! docs/spec/fields/held.yaml, Cells
 
 mod align;
 mod base;
@@ -81,7 +75,6 @@ pub const BOUND: Bound = Bound {
     runs: Bound::RUNS,
 };
 
-/// The one chunk a seed's cut reads, moved out rather than copied.
 struct Seed(Option<Chunk>);
 
 impl Chunks for Seed {
@@ -93,7 +86,6 @@ impl Chunks for Seed {
     }
 }
 
-/// Work a call did, counted: what the gates read in place of time.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Work {
     pub placed: u64,
@@ -101,25 +93,18 @@ pub struct Work {
     pub hidden: u64,
     pub translated: u64,
     pub rekeyed: u64,
-    /// Records a mint or a send stepped over to reach the unsent ones.
     pub stepped: u64,
-    /// Records a refusal walked: to keep the images of those after it, and to find the unsent
-    /// inserts that followed its chars.
     pub walked: u64,
 }
 
-/// The cells one landing inserted, by handle runs, kept while a live client can still name a
-/// version before it (build5.md §9.2). `client` is the device's own call that committed it, none
-/// for another writer's.
+/// docs/spec/fields/held.yaml, Floored
 #[derive(Clone, Debug, Default)]
 pub struct Landed {
     pub client: Option<u32>,
     pub inserted: Vec<(Handle, u32)>,
 }
 
-/// What one landing changed in the view while a record stood pending, kept until no pending
-/// record precedes it, and in its store beside the held rows: the runs of cells it placed, and
-/// the cells it took out of the head.
+/// docs/spec/fields/held.yaml, Floored
 #[derive(Clone, Debug, Default)]
 pub struct Arrived {
     pub placed: Vec<(Handle, u32)>,
@@ -129,32 +114,26 @@ pub struct Arrived {
 pub struct Chars {
     pub view: View,
     pub maps: Maps,
-    /// The writer index the field's dictionary gave this device, once an answer named it.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub own: Option<u32>,
-    /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
     pub tie: Tie,
     /// The writer `own` and `tie` are, and each writer it succeeded whose records the field still
     /// holds, its keys told apart by their tie (docs/spec/sync/reclaim.yaml, Owners).
     pub owners: Owners,
-    /// The device's last record counter.
     pub counter: i64,
-    /// The writer's key counter: the offset its next minted run starts at.
     pub offs: i64,
     pub records: Records,
-    /// Records a window stepped over.
     pub windowed: std::cell::Cell<u64>,
-    /// Every record below it is on the wire: where a mint, a size or a send starts.
+    /// docs/spec/fields/held.yaml, Stepped
     unsent: i64,
     pub work: Work,
-    /// The store's landing sequence: one a local commit, one an applied fold.
+    /// docs/spec/fields/base.yaml, Restart
     pub sequence: u64,
-    /// The landings above the floor, by sequence.
+    /// docs/spec/fields/held.yaml, Floored
     pub retained: BTreeMap<u64, Landed>,
-    /// The cells landings took out, kept in the view as gaps, each with every landing that
-    /// deleted it (sequence, own client): a base restores one only when it sees none of them, and
-    /// the floor collects one once it passes any.
+    /// docs/spec/fields/held.yaml, Gap
     pub dead: dead::Dead,
-    /// Each live client's acknowledged transition; the floor is their least, the head with none.
+    /// docs/spec/fields/held.yaml, Floored
     pub acks: BTreeMap<u32, u64>,
     /// docs/spec/mutations/revisions.yaml, Shown: the landings after the first pending record's
     /// commit, or after the state its document shows ([`Chars::keeps`]), by the sequence each
@@ -190,14 +169,13 @@ impl Chars {
         Self::born(value, &BOUND)
     }
 
-    /// [`Chars::seed`] under the bound the deployment's first state is cut by.
+    /// docs/spec/fields/merge.yaml, Born
     pub fn born(value: &str, bound: &Bound) -> Result<Self, StorageError> {
         let (router, chunks, _) = Self::first(value, bound)?;
         Self::install(router, &chunks, Maps::default())
     }
 
-    /// The first state [`Chars::born`] builds of `value` as an answer carries it: its router, its
-    /// chunks in router order, and the maps of the fold's re-key under `bound`.
+    /// docs/spec/fields/merge.yaml, Born
     pub fn first(
         value: &str,
         bound: &Bound,
@@ -228,7 +206,6 @@ impl Chars {
         Ok((folded.router, chunks, folded.maps))
     }
 
-    /// The field as an answer's chunks, in router order.
     pub fn install(router: Router, chunks: &[Chunk], maps: Maps) -> Result<Self, StorageError> {
         let mut field = Self {
             view: View::new(router),
@@ -273,8 +250,6 @@ impl Chars {
         self.view.render()
     }
 
-    /// A record for a local commit of `client`'s call in `mutation`: the next counter, and the
-    /// landing it takes.
     fn commit(&mut self, client: u32, mutation: Mutation) -> (i64, Record) {
         self.counter += 1;
         self.sequence += 1;
@@ -284,8 +259,6 @@ impl Chars {
         (self.counter, record)
     }
 
-    /// Inserts `text` before the shown char at `at`: a record whose chars are local, anchored at
-    /// the cell before them, that no pushed mutation carries.
     pub fn insert(&mut self, at: u64, text: &str) -> Result<i64, StorageError> {
         #[cfg(feature = "counters")]
         let started = crate::Phase::enter("insert record");
@@ -326,8 +299,6 @@ impl Chars {
         Ok(())
     }
 
-    /// Deletes the `len` shown chars from `at`: a record that hides each cell it names, that no
-    /// pushed mutation carries.
     pub fn delete(&mut self, at: u64, len: u64) -> Result<i64, StorageError> {
         let (counter, mut record) = self.commit(0, Mutation::default());
         self.strike(&mut record, at, len)?;
@@ -359,8 +330,6 @@ impl Chars {
         Ok(())
     }
 
-    /// The cell at `handle` as it stands, and the cells from it its identity runs on through: the
-    /// rest of its piece for a key, the rest of its record's insert as well for a local char.
     pub fn cell(&self, handle: Handle) -> Result<(Cell, u32), StorageError> {
         let (piece, item) = self.view.piece(handle)?;
         let rest = piece.len - item;
@@ -377,17 +346,12 @@ impl Chars {
         Ok((Cell::Keyed { run, off }, rest))
     }
 
-    /// The handle of a local cell, by its record and index.
     #[must_use]
     pub fn local(&self, record: i64, index: u32) -> Option<Handle> {
         self.records.get(&record)?.handle(index)
     }
 
-    /// Applies what the deployment folded: each record's ops by its writer's index, in commit
-    /// order, then the maps its re-keys made and the router it wrote. `own` is this writer's
-    /// index once the field's dictionary gave it one, which its own keys take before anything is
-    /// placed against them. A record of this device's raises its own cells to the head; a delete
-    /// takes a cell out unless a local of its gap follows it, which keeps it as the gap's key.
+    /// docs/spec/fields/log.yaml, Viewed
     pub fn apply(
         &mut self,
         records: &[(u32, Option<i64>, &[Op])],
@@ -461,8 +425,7 @@ impl Chars {
         Ok(())
     }
 
-    /// Whether the view holds a char the current writer keyed under its name (`Who::OWN`): one
-    /// walk of its pieces, at a change of writer alone.
+    /// docs/spec/sync/peers.yaml, Indexed
     fn unnamed_chars(&self) -> bool {
         self.view.pieces().any(|piece| match self.view.key(piece) {
             Some((run, _)) => run.iter().any(|element| {
@@ -506,9 +469,7 @@ impl Chars {
         }
     }
 
-    /// The retired writers none of whose records the field holds leave it once a dictionary named
-    /// them, or a status showed none will ([`super::Field::unlisted`]) (Containers'
-    /// `retire_spent`).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub(super) fn retire_spent(&mut self) {
         let records = &self.records;
         let left = self.owners.retire_unheld(&|from, through| {
@@ -522,16 +483,14 @@ impl Chars {
         }
     }
 
-    /// The retired writer `writer` leaves ([`Field::unlisted`]).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub(super) fn unlist(&mut self, writer: Writer) {
         if self.owners.spend(&|_, retired| retired.writer != writer) {
             self.unsaved.owned();
         }
     }
 
-    /// `run` with each key a writer of this device minted under its name (`Who::OWN`), told by
-    /// its tie, under the index the field's dictionary gave that writer; one not yet given keeps
-    /// the name.
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn named(&self, run: &Run) -> Run {
         let index = |tie: Tie| {
             if tie == self.tie {
@@ -567,8 +526,7 @@ impl Chars {
             .collect()
     }
 
-    /// The author the writer `writer` of this device mints keys under: the current one's, or a
-    /// retired one's by its index once named and its tie.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub(super) fn author_as(&self, writer: Option<Writer>) -> (Author, Tie) {
         match writer.and_then(|writer| {
             self.owners
@@ -815,7 +773,6 @@ impl Chars {
         Ok(())
     }
 
-    /// Whether `run` is a run this device's writer minted.
     fn authored(&self, run: &[El]) -> bool {
         author(run).is_some_and(|author| {
             author.who() == Who::OWN
@@ -828,8 +785,7 @@ impl Chars {
         })
     }
 
-    /// The least transition a live client acknowledged or its document shows, or the head with
-    /// none.
+    /// docs/spec/fields/held.yaml, Floored
     #[must_use]
     pub fn floor(&self) -> u64 {
         self.acks
@@ -865,27 +821,26 @@ impl Chars {
         self.collect()
     }
 
-    /// The landings and gaps kept for a client behind the floor.
+    /// docs/spec/fields/held.yaml, Floored
     #[must_use]
     pub fn trailing(&self) -> usize {
         self.retained.len() + self.dead.len()
     }
 
-    /// `client` applied the transition at `sequence` (build5.md §9.2).
+    /// docs/spec/fields/held.yaml, Floored
     pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
         let held = self.acks.entry(client).or_insert(sequence);
         *held = (*held).max(sequence);
         self.collect()
     }
 
-    /// `client`'s port closed: it names no version any more.
+    /// docs/spec/fields/held.yaml, Floored
     pub fn leave(&mut self, client: u32) -> Result<(), StorageError> {
         self.acks.remove(&client);
         self.collect()
     }
 
-    /// Drops the landings at or below the floor, and the gaps every live client sees deleted
-    /// that no local needs.
+    /// docs/spec/fields/held.yaml, Gap
     fn collect(&mut self) -> Result<(), StorageError> {
         let floor = self.floor();
         self.retained = self.retained.split_off(&(floor + 1));
@@ -932,7 +887,6 @@ impl Chars {
         Ok(())
     }
 
-    /// Drops the landings its store keeps no more ([`Chars::keeps`]).
     fn unarrive(&mut self) {
         for sequence in self.arrived.leave(self.keeps()) {
             self.unsaved.unarrived(sequence);
@@ -960,8 +914,7 @@ impl Chars {
         Ok(out)
     }
 
-    /// The head no longer holds the cells of `span`: each stays as a gap, naming the landing at
-    /// `sequence`, until the floor passes a landing that deleted it.
+    /// docs/spec/fields/held.yaml, Gap
     fn unhead(
         &mut self,
         span: &Span,
@@ -999,10 +952,7 @@ impl Chars {
         Ok(())
     }
 
-    /// Every key a writer of this device of tie `tie` minted under its name (`Who::OWN`) names
-    /// that writer's index `own` from now on: the view's cells, every record's deletes of them,
-    /// the rows minted but not sent, and the stored row of every local record anchored on one;
-    /// `own` is this field's own index when `tie` is the current writer's.
+    /// docs/spec/sync/peers.yaml, Indexed
     fn resolve(&mut self, tie: Tie, own: u32) -> Result<(), StorageError> {
         let named = |element: &El| {
             element
@@ -1132,14 +1082,11 @@ impl Chars {
         self.collect()
     }
 
-    /// The cells from `handle` before `end` that stand in its piece.
     fn run(&self, handle: Handle, end: Handle) -> Result<u32, StorageError> {
         let (piece, item) = self.view.piece(handle)?;
         Ok((piece.len - item).min(end - handle))
     }
 
-    /// Moves the `len` cells from `handle`, all of one piece, from `from` to `to` when they are
-    /// keyed and stand in `from`, their chunk written again: whether they moved.
     fn headed(
         &mut self,
         handle: Handle,
@@ -1160,8 +1107,7 @@ impl Chars {
         Ok(true)
     }
 
-    /// C5: a folded record's ghosts are forgotten. Its targets lose its hide, and a gap's key
-    /// no local follows any more goes.
+    /// docs/spec/fields/held.yaml, Gap
     pub fn forget(&mut self, counter: i64) -> Result<(), StorageError> {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
@@ -1202,9 +1148,7 @@ impl Chars {
         Ok(())
     }
 
-    /// The `len` gap keys from `handle`, of one piece hidden `hidden` times, one delete no longer
-    /// hides: each gone when nothing else keeps it, else shown one hide less. Only the last can
-    /// have a local after it; the others are followed by the next key of the piece.
+    /// docs/spec/fields/held.yaml, Gap
     fn ungap(&mut self, handle: Handle, len: u32, hidden: u32) -> Result<(), StorageError> {
         let last = handle + len - 1;
         let follows = self.view.local_follows(last)?;
@@ -1241,10 +1185,7 @@ impl Chars {
         self.refuse_where(counters, &|_, _| true)
     }
 
-    /// Each of the records `counters` that `leaves` leaves as [`Chars::refuse`] has it, in counter
-    /// order, at the cost of one refusal plus what each takes out: the images of the records
-    /// after the first frozen once, and the unsent inserts that followed their chars found in one
-    /// walk of the records after it.
+    /// docs/spec/fields/held.yaml, Anchored
     fn refuse_where(
         &mut self,
         counters: &[i64],
@@ -1274,9 +1215,7 @@ impl Chars {
         }
     }
 
-    /// The record `counter` leaves the view as [`Chars::refuse`] has it, each local cell it takes
-    /// into `gone`, which the caller hands [`Chars::follow`] once a batch of refusals is done: the
-    /// caller froze the images of the records after the batch's first.
+    /// docs/spec/fields/held.yaml, Anchored
     fn vacate(&mut self, counter: i64, gone: &mut FxHashSet<Handle>) -> Result<(), StorageError> {
         self.images.remove(&counter);
         let Some(record) = self.records.remove(&counter) else {
@@ -1321,11 +1260,7 @@ impl Chars {
         Ok(())
     }
 
-    /// Each unsent insert whose first char followed one of the cells `gone`, which left the view,
-    /// follows the nearest cell before it that is no record's from its own on, as its record saw
-    /// it. Every cell `gone` is a seed's or a record's from `from` on, and an unsent insert
-    /// follows a key or a char of a record before its own ([`Chars::lead`]), so only the
-    /// records after `from` are walked.
+    /// docs/spec/fields/held.yaml, Anchored
     fn follow(&mut self, gone: &FxHashSet<Handle>, from: i64) -> Result<(), StorageError> {
         if gone.is_empty() {
             return Ok(());
@@ -1355,10 +1290,7 @@ impl Chars {
         Ok(())
     }
 
-    /// The nearest cell before `handle` an unsent insert of the record `counter` follows: none
-    /// of the record's own cells `own`, nor a local char of it or of a record after it, so that
-    /// the unsent records, placed again in counter order each right after its anchor, show as
-    /// they stand (a reopen places a record only after every one its anchor names).
+    /// docs/spec/fields/held.yaml, Anchored
     pub(super) fn lead(
         &self,
         handle: Handle,
@@ -1381,9 +1313,7 @@ impl Chars {
         Ok(None)
     }
 
-    /// Re-keys every keyed cell of an incarnation a map retired into the incarnations that stand
-    /// after every map of `made` (a catch-up's maps chain across its folds), and takes the router
-    /// the last fold wrote.
+    /// docs/spec/fields/log.yaml, Repointed
     fn adopt(&mut self, made: Vec<Map>, router: Router) -> Result<(), StorageError> {
         #[cfg(feature = "counters")]
         if self.controls.unadopted {
@@ -1436,7 +1366,6 @@ impl Chars {
         Ok(())
     }
 
-    /// The incarnation a cell's key names, for a report.
     pub fn inc(run: &[El]) -> Result<u32, StorageError> {
         inc_of(run)
     }

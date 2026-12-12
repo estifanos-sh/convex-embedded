@@ -25,8 +25,6 @@ use crate::error::StorageError;
 use crate::held::align::Snakes;
 use crate::held::view::lost;
 
-/// A container's cells in key order, each a char's or an item's key, and each run's stretches
-/// by offset, so a key finds its cell.
 #[derive(Default)]
 struct Cells {
     segs: Vec<(Run, i64, usize)>,
@@ -76,7 +74,6 @@ impl Cells {
         cells.sorted()
     }
 
-    /// The key of cell `cell`.
     fn key(&self, cell: usize) -> Option<(&Run, i64)> {
         let at = self
             .starts
@@ -87,7 +84,6 @@ impl Cells {
         (within < *len).then(|| (run, off + count(within)))
     }
 
-    /// The cell of the key `run` and `off`, none where no cell holds it.
     fn cell(&self, run: &Run, off: i64) -> Option<usize> {
         let stretches = self.runs.get(run)?;
         let at = stretches
@@ -99,43 +95,29 @@ impl Cells {
     }
 }
 
-/// A key on the log, none where the log holds no image of one.
 type Image = Option<(Run, i64)>;
 
-/// A key a record minted over the seed: the seed cells before it, and once its record is
-/// rewritten, the key it takes on the log.
 struct Own {
     gap: usize,
     image: Image,
     parent: Hung,
 }
 
-/// One container's map from the seed to the log.
 struct Lane {
     seed: Cells,
     log: Cells,
-    /// Each seed cell's log cell, where the two values hold one char or item alike.
     image: Vec<Option<u32>>,
-    /// The nearest seed cell at or before each that the log keeps in order, and the nearest at
-    /// or after each, one past the last answering none: what an insert lands between.
     before: Vec<Option<u32>>,
     after: Vec<Option<u32>>,
-    /// The seed's items by id, and the log's ids by cell.
     ids: FxHashMap<ItemId, usize>,
     logged: Vec<ItemId>,
-    /// The keys the records minted, in the seed's key order, and each run's by offset.
     own: Vec<Own>,
     by: FxHashMap<Run, Vec<(i64, usize)>>,
-    /// Those a rewritten record took to the log.
     done: BTreeSet<usize>,
-    /// The log's router, which a key minted on it is minted through.
     router: Router,
-    /// A list's or a tree's lane on a log born from another value, whose items pair by exact
-    /// identity alone.
+    /// docs/spec/fields/held.yaml, Paired
     foreign: bool,
-    /// On such a log, an item of the log no seed item pairs with, which may be one a seed item
-    /// with no pair names, changed since: an op naming that seed item, or a key placed right
-    /// after it, is refused.
+    /// docs/spec/fields/held.yaml, Paired
     stray: bool,
     siblings: Option<Siblings>,
 }
@@ -160,8 +142,7 @@ pub(super) struct Rekey {
     lanes: Vec<Lane>,
 }
 
-/// The landed log a re-key reads: the heads its answer carried by address, read in place, which
-/// the field then jumps to.
+/// docs/spec/fields/log.yaml, Rekeyed
 pub(super) struct Theirs<'a> {
     pub(super) heads: &'a [(Vec<String>, Head)],
     pub(super) foreign: bool,
@@ -170,7 +151,6 @@ pub(super) struct Theirs<'a> {
     pub(super) bare: Option<(u32, u32)>,
 }
 
-/// A container's chunks in its router's order, and that router.
 struct Laid<'a> {
     router: &'a Router,
     chunks: Vec<&'a Chunk>,
@@ -203,7 +183,6 @@ impl<'a> Laid<'a> {
         }
     }
 
-    /// The container's text in its router's order.
     fn joined(&self) -> Text {
         Text {
             segs: Pages::joined(self.chunks.iter().map(|chunk| &chunk.text.segs)),
@@ -212,10 +191,7 @@ impl<'a> Laid<'a> {
 }
 
 impl Rekey {
-    /// The map from `seed`'s cells to `theirs`, read once: each text's chars by the alignment of
-    /// the two texts ([`aligned`]), each list's and tree's items by exact identity ([`paired`]),
-    /// and the keys `records` minted over the seed in its key order, each beside the index the
-    /// seed's head holds its writer's cells under.
+    /// docs/spec/fields/log.yaml, Rekeyed
     pub(super) fn new(
         seed: &Containers,
         theirs: &Theirs<'_>,
@@ -244,7 +220,6 @@ impl Rekey {
         for held in seed.containers.values() {
             let (address, content, ours) = (&held.address, &held.content, &held.head);
             let mine = Laid::docs(ours);
-            // A container the answer does not carry stays the seed's through the jump.
             let (now, foreign, maps) = match head(address) {
                 Some(head) => (Laid::head(head), theirs.foreign, head.maps.as_slice()),
                 None => (Laid::docs(ours), false, &[][..]),
@@ -284,10 +259,7 @@ impl Rekey {
         })
     }
 
-    /// `record`'s ops on the log: each key or id it names taken through the map, each key it
-    /// minted minted again on the log under `author` from `counter`, its own keys read under
-    /// `own`, the index the head holds its writer's cells under; or its refusal, which leaves the
-    /// map as it stood.
+    /// docs/spec/fields/log.yaml, Rekeyed
     pub(super) fn record(
         &mut self,
         record: &Draft,
@@ -377,8 +349,7 @@ impl Lane {
         }
     }
 
-    /// A text's lane: each char the alignment of the seed's text and the log's keeps takes the
-    /// log's key, each an anchor, for the alignment keeps them in order.
+    /// docs/spec/fields/held.yaml, Aligned
     fn chars(
         (ours, now): (&Laid<'_>, &Laid<'_>),
         retie: Option<(Tie, Tie)>,
@@ -407,10 +378,7 @@ impl Lane {
         Ok(lane)
     }
 
-    /// A list's or a tree's lane: on a log born from the seed's value, or from one that named its
-    /// items by the `_id`s the log placed, an item pairs with the log's of its id, read as the
-    /// items stream past, none collected; on one born from another value, by [`paired`]. The
-    /// pairs the longest run of them in order keeps anchor an insert, the rest move.
+    /// docs/spec/fields/held.yaml, Paired
     fn items(
         (ours, now): (&Laid<'_>, &Laid<'_>),
         (foreign, tree): (bool, Option<&Docs>),
@@ -459,8 +427,6 @@ impl Lane {
                 parents.push((parent.map_or(Hung::Root, Hung::Under), item.id));
             }
             let spelled = bare.and_then(|bare| spelled(item.id, bare));
-            // The head holds an unindexed writer's items under `UNINDEXED`, or its member index in
-            // a peer session; its records name them `Who::OWN`.
             if spelled.is_some() {
                 let own = ItemId {
                     author: Author::new(Who::OWN, item.id.author.minter()),
@@ -597,7 +563,6 @@ impl Lane {
         Ok(())
     }
 
-    /// The seed cells before the key `run` and `off`, at least `floor`.
     fn gap(
         &self,
         router: &Router,
@@ -638,8 +603,6 @@ impl Lane {
         Some((Run::clone(run), off))
     }
 
-    /// The log key of the key `run` and `off` names: a seed cell's image, or the key a rewritten
-    /// record took for one it minted; none where the log holds no image of it.
     fn image_of(&self, run: &Run, off: i64) -> Option<(Run, i64)> {
         if let Some(cell) = self.seed.cell(run, off) {
             return self.seed_image(u32::try_from(cell).ok()?);
@@ -648,11 +611,7 @@ impl Lane {
         own.image.clone()
     }
 
-    /// What a minted stretch from own key `first` to `last` lands between on the log: the
-    /// nearest key before it with an image, the seed's kept in order or a rewritten record's,
-    /// and the nearest after it. A key lands right after the one before it ([`Lane::next`]), so
-    /// on a foreign log holding a stray that key being a seed item with no pair, whose place on
-    /// the log is unknown, refuses the stretch rather than land it after an earlier one.
+    /// docs/spec/fields/held.yaml, Paired
     fn anchors(&self, first: usize, last: usize) -> Result<(Image, Image), StorageError> {
         let gap = |at: usize| self.own.get(at).map_or_default(|own| own.gap);
         let image = |at: usize| self.own.get(at).and_then(|own| own.image.clone());
@@ -717,9 +676,6 @@ impl Lane {
         Ok((left, right))
     }
 
-    /// The nearer of `right` and the log's first cell after `left` (its first where `left` is
-    /// none), so a key minted between `left` and it lands right after `left`: [`mint`] between two
-    /// keys others' cells stand between places it anywhere among them.
     fn next(&self, left: Option<&(Run, i64)>, right: Image) -> Result<Image, StorageError> {
         let (mut lo, mut hi) = (0, self.log.len);
         if let Some((run, off)) = left {
@@ -758,7 +714,6 @@ impl Lane {
         })
     }
 
-    /// A stretch a record minted, minted again on the log between what it lands between.
     fn place(
         &mut self,
         span: &Span,
@@ -811,8 +766,6 @@ impl Lane {
         })
     }
 
-    /// The log keys `spans` name, each stretch of consecutive ones a span; none for a key the
-    /// log holds no image of.
     fn mapped(&self, spans: &[Span]) -> Vec<Span> {
         let mut out: Vec<Span> = Vec::new();
         for span in spans {
@@ -843,9 +796,7 @@ impl Lane {
         moved
     }
 
-    /// The log's id of the item `id` names: a seed item's image, none where the log no longer
-    /// holds it or, on a log born from another value, holds no pair of it; an id a record minted
-    /// as it is.
+    /// docs/spec/fields/held.yaml, Paired
     fn image_id(&self, id: &ItemId) -> Option<ItemId> {
         let Some(cell) = self.ids.get(id) else {
             return Some(*id);
@@ -858,10 +809,7 @@ impl Lane {
             .copied()
     }
 
-    /// [`Lane::image_id`] for an op on the item, refused where a log born from another value
-    /// holds no pair of it and a stray, a drop included: the stray may be the item changed
-    /// since, which no pair names, so dropping nothing would lose the drop. Where every item of
-    /// the log pairs, the log no longer holds it and the op is one of nothing.
+    /// docs/spec/fields/held.yaml, Paired
     fn id(&self, id: &ItemId) -> Result<Option<ItemId>, StorageError> {
         match self.image_id(id) {
             None if self.stray => Err(unpaired()),
@@ -869,9 +817,7 @@ impl Lane {
         }
     }
 
-    /// The log's id of the parent `id` names, the seed's own where the log no longer holds it, so
-    /// the fold judges a node placed under it; refused on a log born from another value, whose
-    /// ids the seed's do not name.
+    /// docs/spec/fields/held.yaml, Paired
     fn parent(&self, id: Option<ItemId>) -> Result<Option<ItemId>, StorageError> {
         id.map(|id| match self.image_id(&id) {
             Some(image) => Ok(image),
@@ -881,7 +827,6 @@ impl Lane {
         .transpose()
     }
 
-    /// `op` on the log; none where it names nothing the log holds an image of.
     fn op(
         &mut self,
         op: &Op,
@@ -981,7 +926,6 @@ fn owned(op: &Op, own: u32) -> Result<Op, StorageError> {
     Ok(op)
 }
 
-/// The keys `op` mints: an insert's chars, a put's or a nest's items, a move's or a hang's one.
 fn placements(op: &Op) -> &[Span] {
     match op {
         Op::Insert { spans, .. } | Op::Put { spans, .. } | Op::Nest { spans, .. } => spans,
@@ -1045,7 +989,6 @@ fn paired(
     image
 }
 
-/// A sum of an item's whole value but `_id` and `parent`, folded without building it.
 fn class_sum(value: &Value) -> u64 {
     let mut sum = value::Writer::summing();
     match value {
@@ -1063,8 +1006,6 @@ fn class_sum(value: &Value) -> u64 {
     sum.summed()
 }
 
-/// Whether two values have one [`class`]. A NaN is unequal to itself though the encoding holds
-/// every NaN as one, so an unequal pair is settled by the encoding.
 fn same_class(a: &Value, b: &Value) -> bool {
     let keep = |key: &&str| *key != "_id" && *key != "parent";
     let equal = match (a, b) {
@@ -1084,7 +1025,6 @@ fn same_class(a: &Value, b: &Value) -> bool {
     equal || class(a) == class(b)
 }
 
-/// An item's whole value but `_id` and `parent`.
 fn class(value: &Value) -> Vec<u8> {
     match value {
         Value::Object(fields) if fields.get("_id").is_some() || fields.get("parent").is_some() => {
@@ -1100,8 +1040,7 @@ fn class(value: &Value) -> Vec<u8> {
     }
 }
 
-/// The pairs of `image` the longest run of them in the log's order keeps, by patience: what an
-/// insert may land between, for a pair others moved out of order anchors nothing.
+/// docs/spec/fields/held.yaml, Paired
 fn ordered_pairs(image: &[Option<u32>]) -> Vec<bool> {
     let mut tails: Vec<(u32, u32)> = Vec::new();
     let mut back: Vec<Option<u32>> = vec![None; image.len()];
@@ -1254,8 +1193,7 @@ fn aligned(
     Ok(matched)
 }
 
-/// Each stretch of chars `now` holds under the keys the seed's `segs` hold them by, through
-/// `maps`: the log's char, the seed's, and its length, in the log's order.
+/// docs/spec/fields/held.yaml, Aligned
 fn shared(
     segs: &[&Seg],
     now: &Text,
@@ -1330,7 +1268,6 @@ impl Containers {
     }
 }
 
-/// The tie of the writer at the dictionary's index 0, as a key of a text among `chunks` holds it.
 fn first_tie<'a>(mut chunks: impl Iterator<Item = &'a Chunk>) -> Option<Tie> {
     let first = Author::device(Who::Index(0));
     chunks
@@ -1345,11 +1282,6 @@ fn first_tie<'a>(mut chunks: impl Iterator<Item = &'a Chunk>) -> Option<Tie> {
         .and_then(El::tie)
 }
 
-/// `text` with the place its adoption minted under the tie `from` minted under `to` instead: the
-/// keys of the same value born under `to` ([`Containers::ties`]). A first state adopts a text
-/// into its empty container as one run minted between no chars, whose place is the only one of
-/// the writer at the dictionary's index 0, so it is that place minted again under the other tie
-/// that each run holding it takes. The segments that share a run share its copy.
 fn retied(text: &Text, from: Tie, to: Tie) -> Result<Text, StorageError> {
     let author = Author::device(Who::Index(0));
     let router = Router::new(vec![sequence::chunk::router::Entry {
