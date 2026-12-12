@@ -1104,6 +1104,84 @@ fn leaf_lines(n: usize) -> Out<Vec<String>> {
     Ok(out)
 }
 
+/// A list of 100 values rotated, or a tree of 100 roots whose last moves under the first and back,
+/// by `n` writes each folded into the head and flushed offline: the bytes of the documents the
+/// store holds after them, and those of the pending records it keeps beside them.
+fn retained(tree_shape: bool, n: usize) -> Out<(u64, u64)> {
+    const LIVE: usize = 100;
+    let nodes = |moved: bool| -> Value {
+        let mut roots: Vec<Value> = (0..LIVE).map(|at| node(at, Vec::new())).collect();
+        if moved {
+            let last = roots.pop().unwrap_or(Value::Null);
+            roots[0] = node(0, vec![last]);
+        }
+        crate::nested::flat(&Value::Array(roots))
+    };
+    let mut field = if tree_shape {
+        seeded(tree(), &nodes(false))?
+    } else {
+        seeded(
+            Kind::List(Box::new(Kind::Value)),
+            &Value::Array((0..LIVE).map(int).collect()),
+        )?
+    };
+    let mut docs = std::collections::BTreeMap::new();
+    let mut records = std::collections::BTreeMap::new();
+    for at in 0..n {
+        let written = if tree_shape {
+            nodes(at % 2 == 0)
+        } else {
+            Value::Array((0..LIVE).map(|item| int((item + at + 1) % LIVE)).collect())
+        };
+        let version = field.sequence;
+        let counter = field
+            .write(&written, version, 0, Mutation::default())
+            .map_err(held)?
+            .ok_or("the write authors nothing")?;
+        field.fold(counter).map_err(held)?;
+        let flush = field.flush().map_err(held)?;
+        for (number, doc, inc, bytes) in flush.docs {
+            let key = format!("{number}:{doc:?}:{inc:?}");
+            match bytes {
+                Some(bytes) => docs.insert(key, bytes.len()),
+                None => docs.remove(&key),
+            };
+        }
+        for (dot, bytes) in flush.records {
+            let key = format!("{dot:?}");
+            match bytes {
+                Some(bytes) => records.insert(key, bytes.len()),
+                None => records.remove(&key),
+            };
+        }
+    }
+    let sum = |held: &std::collections::BTreeMap<String, usize>| wide(held.values().sum());
+    Ok((sum(&docs), sum(&records)))
+}
+
+/// The documents' bytes of each shape after 100, 1,000 and 10,000 writes, printed as a size
+/// report; run alone (`chunk laws retained`), for 10,000 writes a shape fold and flush in turn.
+fn retained_report() -> Out<()> {
+    const SIZES: [usize; 3] = [100, 1_000, 10_000];
+    for (name, tree_shape) in [("list rotations", false), ("tree moves", true)] {
+        let mut held = Vec::new();
+        for n in SIZES {
+            held.push(retained(tree_shape, n)?);
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "report": format!("chunk retained {name}"),
+                "live": 100,
+                "writes": SIZES,
+                "document bytes": held.iter().map(|at| at.0).collect::<Vec<_>>(),
+                "pending record bytes": held.iter().map(|at| at.1).collect::<Vec<_>>(),
+            })
+        );
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the laws in the order they print, each at its two sizes"
@@ -1266,6 +1344,9 @@ pub(super) fn run(only: Option<&str>) -> Out<()> {
         Some("keystroke") => keystroke_lines()?,
         Some("composed") => composed_lines()?,
         Some("hidden") => hidden_lines()?,
+        Some("retained") => {
+            return retained_report();
+        }
         Some(other) => return Err(format!("chunk laws: no row {other}")),
     };
     let red: Vec<&String> = lines

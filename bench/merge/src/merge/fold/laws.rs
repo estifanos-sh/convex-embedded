@@ -52,7 +52,7 @@ use sequence::{Change, Edit, Id, Kind, Step, Writer};
 use serde_json::json;
 use value::{Object, Value};
 
-use super::{Fail, counters, less, shifted};
+use super::{Fail, counters, key, less, shifted};
 use crate::HEAP;
 
 /// What an operation cost: the allocator's blocks and bytes, its peak, and the fold's work.
@@ -470,6 +470,184 @@ fn appends(n: u64) -> Result<Cost, Fail> {
     }))
 }
 
+/// What a field's value is made of in the retention rows: a list or a tree of 100 maps, or a rich
+/// text of 100 chars, whatever the number of records that moved or marked them.
+#[derive(Clone, Copy)]
+enum Retained {
+    List,
+    Tree,
+    Marks,
+    Keys,
+    Retracts,
+    Churn,
+}
+
+/// A field of 100 live items or chars that `n` records each move one item or mark one stretch
+/// again, its seed's bytes as the product writes it (nothing purges a seed) and purged at the
+/// floor of every settled row.
+#[expect(clippy::too_many_lines, reason = "one arm for each shape")]
+fn retained(shape: Retained, n: u64) -> Result<(u64, u64), Fail> {
+    const LIVE: u64 = 100;
+    let mut typist = match shape {
+        Retained::Marks => {
+            let mut typist = rich_text(LIVE)?;
+            for at in 0..n {
+                typist.put(&mark(0, 5, "b", Value::Boolean(at % 2 == 0)))?;
+            }
+            typist
+        }
+        Retained::Keys => {
+            let mut typist = Typist::new(Kind::Map(vec![
+                ("c".to_owned(), Kind::Cell),
+                ("n".to_owned(), Kind::Count),
+            ]));
+            for at in 0..n {
+                typist.put(&[
+                    Edit {
+                        path: vec![key("c")],
+                        change: Change::Cell {
+                            value: Value::Float64(at as f64),
+                        },
+                    },
+                    Edit {
+                        path: vec![key("n")],
+                        change: Change::Count { delta: 1 },
+                    },
+                ])?;
+            }
+            typist
+        }
+        Retained::Retracts => {
+            let mut typist = Typist::new(counts());
+            for at in 0..LIVE {
+                typist.put(&root(Change::Place {
+                    parent: None,
+                    rank: at as u32,
+                    values: vec![counted(at)],
+                }))?;
+            }
+            for at in 0..n {
+                let id = typist.next(0);
+                typist.put(&root(Change::Place {
+                    parent: None,
+                    rank: 0,
+                    values: vec![counted(at)],
+                }))?;
+                typist.put(&root(Change::Retract {
+                    parent: None,
+                    rank: 0,
+                    id,
+                }))?;
+            }
+            typist
+        }
+        Retained::Churn => {
+            let mut typist = rich_text(LIVE)?;
+            for _ in 0..n {
+                typist.put(&insert(0, "x"))?;
+                typist.put(&root(Change::Delete { rank: 0, len: 1 }))?;
+            }
+            typist
+        }
+        Retained::List | Retained::Tree => {
+            let tree = matches!(shape, Retained::Tree);
+            let mut typist = Typist::new(if tree {
+                Kind::Tree(Box::new(Kind::Map(Vec::new())))
+            } else {
+                counts()
+            });
+            let mut order = std::collections::VecDeque::new();
+            for at in 0..LIVE {
+                order.push_back(typist.next(0));
+                let value = if tree {
+                    Value::Object(Object::with_capacity(0))
+                } else {
+                    counted(at)
+                };
+                typist.put(&root(Change::Place {
+                    parent: None,
+                    rank: at as u32,
+                    values: vec![value],
+                }))?;
+            }
+            let last = (LIVE - 1) as u32;
+            let (first, mover) = (order[0], order[LIVE as usize - 1]);
+            for at in 0..n {
+                let change = if tree && at % 2 == 0 {
+                    Change::Move {
+                        from: None,
+                        at: last,
+                        to: Some(first),
+                        rank: 0,
+                        id: mover,
+                    }
+                } else if tree {
+                    Change::Move {
+                        from: Some(first),
+                        at: 0,
+                        to: None,
+                        rank: last,
+                        id: mover,
+                    }
+                } else {
+                    let id = order.pop_front().ok_or("a list of no items")?;
+                    order.push_back(id);
+                    Change::Move {
+                        from: None,
+                        at: 0,
+                        to: None,
+                        rank: last,
+                        id,
+                    }
+                };
+                typist.put(&root(change))?;
+            }
+            typist
+        }
+    };
+    let bytes = |typist: &Typist| -> Result<u64, Fail> {
+        Ok(typist
+            .fold
+            .encode()
+            .map_err(|error| error.to_string())?
+            .len() as u64)
+    };
+    let seed = bytes(&typist)?;
+    purge(&mut typist);
+    Ok((seed, bytes(&typist)?))
+}
+
+/// The seed bytes of each shape after 100, 1,000 and 10,000 records over a live value of 100,
+/// printed as a size report: the product's seed, and the seed after a purge at the floor of every
+/// settled row (which no product path runs). Size is reported, never gated.
+fn retained_report() -> Result<(), Fail> {
+    const SIZES: [u64; 3] = [100, 1_000, 10_000];
+    for (name, shape) in [
+        ("list moves", Retained::List),
+        ("tree moves", Retained::Tree),
+        ("marks", Retained::Marks),
+        ("keys", Retained::Keys),
+        ("list retracts", Retained::Retracts),
+        ("text churn", Retained::Churn),
+    ] {
+        let mut seeds = Vec::new();
+        for n in SIZES {
+            seeds.push(retained(shape, n)?);
+        }
+        println!(
+            "{}",
+            json!({
+                "report": format!("fold retained {name}"),
+                "live": 100,
+                "records": SIZES,
+                "seed bytes": seeds.iter().map(|seed| seed.0).collect::<Vec<_>>(),
+                "seed bytes purged": seeds.iter().map(|seed| seed.1).collect::<Vec<_>>(),
+            })
+        );
+    }
+    Ok(())
+}
+
 /// A floor at every settled row, the purge it runs.
 fn purge(typist: &mut Typist) -> Cost {
     let floor = typist.fold.frontier();
@@ -673,6 +851,10 @@ pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
         let out = match row {
             "gap" => gap_lines()?,
             "stale" => stale_lines()?,
+            "retained" => {
+                retained_report()?;
+                return Ok(true);
+            }
             _ => return Err(format!("fold laws: no row {row}").into()),
         };
         for line in &out {
@@ -680,6 +862,7 @@ pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
         }
         return Ok(out.iter().all(|line| line.ends_with("\"pass\":true}")));
     }
+    retained_report()?;
     let ((placed, settled, whole), (placed_m, settled_m, whole_m)) = (scans(600)?, scans(6_000)?);
     println!(
         "{}",
