@@ -48,7 +48,7 @@ pub use keyspace::documents::keyed;
 pub use keyspace::keyrings::{
     KeyringAudience, KeyringDeleted, KeyringEntry, KeyringHeal, KeyringJoin, KeyringLink,
     KeyringMember, KeyringMint, KeyringOwed, KeyringPin, KeyringPredecessor, KeyringProposed,
-    KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld,
+    KeyringRecipient, KeyringSender, KeyringStop, KeyringUnsent, KeyringWrap, KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:

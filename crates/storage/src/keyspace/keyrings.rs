@@ -80,6 +80,8 @@ const CONFIRMED: u8 = 13;
 const HEALS: u8 = 14;
 const PREDECESSOR: u8 = 15;
 const MINTS: u8 = 16;
+/// docs/spec/sync/keys.yaml, Split
+const STOPS: u8 = 17;
 
 /// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,10 +238,18 @@ pub struct KeyringProposed {
     pub staged: Vec<Vec<u8>>,
 }
 
+/// docs/spec/sync/keys.yaml, Split
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyringStop {
+    pub root: [u8; 32],
+    pub tip: Option<[u8; 32]>,
+    pub suite: u32,
+}
+
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
-/// Kept, `cleared`, `sent`, `undeleted`, `unmembered`, `answered`, `unjoined`, `unminted` and
-/// `anchored` name the owes, unsent marks, pending deletes, membership rows, unanswered appends,
-/// joins, mints and anchors that end.
+/// Kept, `cleared`, `sent`, `undeleted`, `unmembered`, `answered`, `unjoined`, `unminted`,
+/// `anchored` and `unstopped` name the owes, unsent marks, pending deletes, membership rows,
+/// unanswered appends, joins, mints, anchors and stops that end.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
@@ -269,6 +279,8 @@ pub struct KeyringsHeld {
     pub healed: Vec<KeyringAudience>,
     pub predecessors: Vec<KeyringPredecessor>,
     pub unpredecessors: Vec<[u8; 32]>,
+    pub stops: Vec<KeyringStop>,
+    pub unstopped: Vec<[u8; 32]>,
 }
 
 #[cold]
@@ -601,6 +613,22 @@ impl Keys<'_> {
         self.delete(key);
     }
 
+    pub(crate) fn keyrings_stop(&mut self, principal: &str, stop: &KeyringStop) {
+        let key = self
+            .keyrings(STOPS, principal)
+            .fixed(&stop.root)
+            .into_bytes();
+        let record = Record::with_capacity(48)
+            .int(i64::from(stop.suite))
+            .opt_bytes(stop.tip.as_ref().map(<[u8; 32]>::as_slice));
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_unstop(&mut self, principal: &str, root: &[u8; 32]) {
+        let key = self.keyrings(STOPS, principal).fixed(root).into_bytes();
+        self.delete(key);
+    }
+
     pub(crate) fn keyrings_answered(&mut self, principal: &str, root: &[u8; 32]) {
         let key = self.keyrings(PROPOSED, principal).fixed(root).into_bytes();
         self.delete(key);
@@ -802,6 +830,16 @@ impl Keys<'_> {
             held.predecessors.push(KeyringPredecessor {
                 device: root_of(fields.fixed(32)?)?,
                 queued: u64::try_from(Values::new(bytes).int()?).map_err(|_| malformed())?,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(STOPS, principal, &mut |mut fields, bytes| {
+            let root = root_of(fields.fixed(32)?)?;
+            let mut values = Values::new(bytes);
+            held.stops.push(KeyringStop {
+                root,
+                suite: u32::try_from(values.int()?).map_err(|_| malformed())?,
+                tip: values.opt_bytes()?.map(root_of).transpose()?,
             });
             Ok(())
         })

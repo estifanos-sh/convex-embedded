@@ -25,7 +25,7 @@ impl Keyrings<'_> {
     /// those the partition holds of it, every wrap and sender record, and the owes and unsent
     /// marks begun and ended, each pin taken, the pending deletes and membership rows begun and
     /// ended, the unanswered appends begun and answered, the joins, mints, link pins and owed
-    /// anchors begun and ended, and the device the keys are held under.
+    /// anchors and stops begun and ended, and the device the keys are held under.
     pub fn keep(&self, principal: &str, kept: &KeyringsHeld) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -111,6 +111,12 @@ impl Keyrings<'_> {
                     }
                     for device in &kept.unpredecessors {
                         keys.keyrings_unpredecessor(principal, device);
+                    }
+                    for stop in &kept.stops {
+                        keys.keyrings_stop(principal, stop);
+                    }
+                    for root in &kept.unstopped {
+                        keys.keyrings_unstop(principal, root);
                     }
                     Ok(())
                 })

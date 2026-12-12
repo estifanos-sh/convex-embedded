@@ -373,8 +373,9 @@ impl Keys {
                 if refused {
                     ring.refused(length);
                 }
-                if unsuited.is_some() {
-                    ring.unsuited = unsuited;
+                if let Some(suite) = unsuited {
+                    let tip = self.holdings.accounts.get(root).map(|log| *log.tip());
+                    ring.stop(*root, tip, suite, &mut self.unkept);
                 }
                 if ring.kept < usize::try_from(length).unwrap_or(usize::MAX) {
                     self.unanchored.insert(*root);
@@ -728,16 +729,12 @@ impl Keys {
             Ok(()) | Err(seal::SealError::Unread(_)) => {}
             Err(seal::SealError::Split) => ring.split = true,
             // docs/spec/fields/sealed.yaml, Suited
-            Err(seal::SealError::Unsuited(suite)) => ring.unsuited = Some(suite),
+            Err(seal::SealError::Unsuited(suite)) => ring.stopped(suite, &mut self.unkept),
             // docs/spec/sync/keys.yaml, Anchored
             Err(seal::SealError::Behind(account)) => {
                 // docs/spec/fields/sealed.yaml, Suited
-                match self
-                    .rings
-                    .get(&account)
-                    .and_then(|stopped| stopped.unsuited)
-                {
-                    Some(suite) => ring.unsuited = Some(suite),
+                match self.rings.get(&account).and_then(|ring| ring.unsuited) {
+                    Some(suite) => ring.stopped(suite, &mut self.unkept),
                     None => {
                         self.waiting
                             .entry(account)

@@ -229,10 +229,16 @@ impl Keys {
                 bytes: bytes.to_vec(),
                 recipients: Vec::new(),
             });
-            if ring.pushed(held, whole).is_err() {
-                break;
+            match ring.pushed(held, whole) {
+                Ok(()) => kept += 1,
+                // docs/spec/fields/sealed.yaml, Suited
+                Err(seal::SealError::Unsuited(suite)) => {
+                    let tip = ring.tip();
+                    ring.stop(root, tip, suite, &mut self.unkept);
+                    break;
+                }
+                Err(_) => break,
             }
-            kept += 1;
         }
         if ring.root() != Some(root) {
             // docs/spec/sync/keys.yaml, Rooted
@@ -477,6 +483,8 @@ impl Keys {
             && self.unkept.healed.is_empty()
             && self.unkept.predecessors.is_empty()
             && self.unkept.unpredecessors.is_empty()
+            && self.unkept.stops.is_empty()
+            && self.unkept.unstopped.is_empty()
         {
             return Ok(());
         }

@@ -21,7 +21,7 @@ use std::path::Path;
 use kernel::Sealing;
 use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public};
 use seal::{Entropy, Invitation};
-use storage::{KeyringEntry, KeyringsHeld};
+use storage::{KeyringEntry, KeyringStop, KeyringsHeld};
 use value::{Digest, Hex, Object, Value};
 
 use super::invites::{Recorded, URL, decoded, entries_of, kept, member_wrap};
@@ -853,8 +853,10 @@ fn outpaced(
 /// device public of suite 3, and that device's audience entry anchored at it, the entry read
 /// before the account's log with `early` and after it without. Whether the owner's next seal is
 /// refused unsuited, where a device that waits for the account log to reach the anchor never
-/// answers, and one that takes the log for read holds the entry against its signer.
-fn superseded(early: bool) -> Result<bool, String> {
+/// answers, and one that takes the log for read holds the entry against its signer. With
+/// `reopened`, the owner's store is kept there and opened again, no answer since, before that
+/// seal (docs/spec/sync/keys.yaml, Held).
+fn superseded(early: bool, reopened: Option<&Path>) -> Result<bool, String> {
     let vault = super::attacks::vault([78; 32], "superseded", 1)?;
     let other = vault.others.first().ok_or("an audience of no members")?;
     let held = super::copied(&vault.held);
@@ -874,6 +876,9 @@ fn superseded(early: bool) -> Result<bool, String> {
         },
     )
     .map_err(fail)?;
+    let store = reopened
+        .map(|dir| super::keyed(dir, "scale-sealer-superseded", &held))
+        .transpose()?;
     let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
     owning
         .seal((TABLE, "superseded"), super::FIELD, b"before")
@@ -885,6 +890,9 @@ fn superseded(early: bool) -> Result<bool, String> {
     } else {
         owning.answer(answers.into());
         owning.extend((TABLE, "superseded"), entry);
+    }
+    if let Some(store) = &store {
+        owning = super::restart(owning, &vault.owner.seed, "owner", store, [86; 32])?;
     }
     Ok(owning
         .seal((TABLE, "superseded"), super::FIELD, b"after")
@@ -925,6 +933,158 @@ fn unwrapped() -> Result<[bool; 4], String> {
             *stopped == (None, true),
         ]),
         _ => Err("a removal run other than three times".to_owned()),
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Split, Held, Generation: an owner of two members whose store is
+/// kept and opened again, no answer since: as it stood, and after the first member's account log
+/// was read past an entry naming a public of suite 3. Whether the second member's removal is
+/// admitted and re-keys after the first reopen, and is refused unsuited and re-keys nothing after
+/// the second, where a stop held only beside the answer that delivered it ends with the process;
+/// and whether the store holds no stop after the first and, after the second, that log's alone,
+/// at the tip it verified and naming suite 3.
+fn reremoved(dir: &Path) -> Result<[bool; 3], String> {
+    let mut outcomes = Vec::with_capacity(2);
+    for (stopped, name) in [
+        (false, "scale-sealer-unstopped"),
+        (true, "scale-sealer-restopped"),
+    ] {
+        let vault = super::attacks::vault([82; 32], "reremoved", 2)?;
+        let held = super::copied(&vault.held);
+        let fresh = seal::Device::new(&[83; 32]).map_err(fail)?;
+        let other = vault.others.first().ok_or("an audience of no members")?;
+        let root = other.root().map_err(fail)?;
+        let (verified, _) = tip(&held, &root)?;
+        let (_, _, [own, account]) = outpaced(&vault, &held, fresh.key())?;
+        let store = super::keyed(dir, name, &held)?;
+        let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+        owning
+            .seal((TABLE, "reremoved"), super::FIELD, b"before")
+            .map_err(|refusal| format!("an owner that seals nothing to its audience: {refusal}"))?;
+        owning.answer(if stopped {
+            vec![own, account]
+        } else {
+            vec![own]
+        });
+        let mut owning = super::restart(owning, &vault.owner.seed, "owner", &store, [84; 32])?;
+        let refusal = owning.removable((TABLE, "reremoved"), "member1").err();
+        let rekeyed = owning.remove((TABLE, "reremoved"), "member1")?;
+        let stops = store
+            .keyrings()
+            .held("bench")
+            .map_err(|error| error.to_string())?
+            .stops;
+        let kept = if stopped {
+            stops
+                == [KeyringStop {
+                    root,
+                    tip: Some(verified),
+                    suite: 3,
+                }]
+        } else {
+            stops.is_empty()
+        };
+        outcomes.push((refusal, rekeyed, kept));
+    }
+    match outcomes.as_slice() {
+        [beside, refused] => Ok([
+            (&beside.0, beside.1) == (&None, true),
+            refused.0.as_deref() == Some("unsuited") && !refused.1,
+            beside.2 && refused.2,
+        ]),
+        _ => Err("a removal run other than twice".to_owned()),
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Split; docs/spec/fields/sealed.yaml, Suited: an owner of two members
+/// whose store holds a stop of the first member's account log that names suite 2, as a version
+/// that did not declare it kept it. Whether the open drops the stop: the second member's removal
+/// admitted and re-keyed, and the store holding no stop after the next keep, where a stop that
+/// outlives the version it was read by refuses beside that account for good.
+fn declared(dir: &Path) -> Result<bool, String> {
+    let vault = super::attacks::vault([89; 32], "declared", 2)?;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let root = other.root().map_err(fail)?;
+    let mut held = super::copied(&vault.held);
+    let (verified, _) = tip(&held, &root)?;
+    held.stops.push(KeyringStop {
+        root,
+        tip: Some(verified),
+        suite: seal::Suite::NEWEST.number(),
+    });
+    let store = super::keyed(dir, "scale-sealer-declared", &held)?;
+    let mut owning = Sealing::reopen(&vault.owner.seed, "owner", &store, [90; 32])?;
+    owning
+        .seal((TABLE, "declared"), super::FIELD, b"before")
+        .map_err(|refusal| format!("an owner that seals nothing to its audience: {refusal}"))?;
+    let refusal = owning.removable((TABLE, "declared"), "member1").err();
+    let rekeyed = owning.remove((TABLE, "declared"), "member1")?;
+    owning.keep(&store)?;
+    let dropped = store
+        .keyrings()
+        .held("bench")
+        .map_err(|error| error.to_string())?
+        .stops
+        .is_empty();
+    Ok(refusal.is_none() && rekeyed && dropped)
+}
+
+/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split, Held: a member whose
+/// store is kept and opened again, no answer since: as it stood, and after its audience's keyring
+/// was answered an entry of suite 3 past its tip. Whether its next seal is admitted after the
+/// first reopen and refused unsuited after the second, where a device that kept the entries
+/// before the stop and not the stop seals on under the generation it holds.
+fn resealed(dir: &Path) -> Result<[bool; 2], String> {
+    let mut outcomes = Vec::with_capacity(2);
+    for (stopped, name) in [
+        (false, "scale-sealer-unstopped-seal"),
+        (true, "scale-sealer-restopped-seal"),
+    ] {
+        let mut vault = super::attacks::vault([87; 32], "resealed", 1)?;
+        let root = vault.deployment.root;
+        let other = vault.others.first().ok_or("an audience of no members")?;
+        let accounts = [&vault.owner, other];
+        let held = super::member(
+            &mut vault.entropy,
+            other,
+            Some(&vault.owner),
+            &accounts,
+            &vault.held,
+            (root, &vault.key),
+        )?;
+        let (_, length) = tip(&held, &root)?;
+        let store = super::keyed(dir, name, &held)?;
+        let mut author = Sealing::load(&other.seed, "member0", held)?;
+        author.seal((TABLE, "resealed"), super::FIELD, b"before")?;
+        if stopped {
+            let mut later = value::Writer::new();
+            later.u32(3);
+            let mut answer = Object::with_capacity(2);
+            answer.insert("length", super::number(length + 1));
+            answer.insert(
+                "entries",
+                Value::Array(vec![super::entry_answer(
+                    length,
+                    &KeyringEntry {
+                        bytes: later.finish(),
+                        recipients: Vec::new(),
+                    },
+                )]),
+            );
+            author.answer(vec![remote::KeyringAnswer::Read {
+                key: format!("entries:{}", Hex::encode(&root)),
+                result: Ok(Value::Object(answer)),
+            }]);
+        }
+        let mut author = super::restart(author, &other.seed, "member0", &store, [88; 32])?;
+        outcomes.push(author.seal((TABLE, "resealed"), super::FIELD, b"after"));
+    }
+    match outcomes.as_slice() {
+        [admitted, refused] => Ok([
+            admitted.is_ok(),
+            refused.as_ref().is_err_and(|refusal| refusal == "unsuited"),
+        ]),
+        _ => Err("a seal run other than twice".to_owned()),
     }
 }
 
@@ -1021,12 +1181,16 @@ fn agreed() -> Result<(bool, bool, bool), String> {
 
 /// docs/spec/fields/sealed.yaml, Suited: what a device does past an envelope, an entry or a
 /// member's account of a suite it does not declare.
-fn suites() -> Result<[(&'static str, u64); 14], String> {
+fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
     let suited = suited()?;
     let stopped = stopped()?;
     let outdated = outdated()?;
-    let superseded = (superseded(false)?, superseded(true)?);
+    let resuperseded = superseded(false, Some(dir))?;
+    let superseded = (superseded(false, None)?, superseded(true, None)?);
     let unwrapped = unwrapped()?;
+    let reremoved = reremoved(dir)?;
+    let resealed = resealed(dir)?;
+    let declared = declared(dir)?;
     Ok([
         (
             "envelope of an undeclared suite is unsuited before its shape is read",
@@ -1083,6 +1247,34 @@ fn suites() -> Result<[(&'static str, u64); 14], String> {
         (
             "removal of the member whose account stopped at an undeclared suite is admitted and re-keys",
             u64::from(unwrapped[3]),
+        ),
+        (
+            "removal beside members whose accounts no log stopped is admitted and re-keys after a reopen",
+            u64::from(reremoved[0]),
+        ),
+        (
+            "removal beside a member whose account stopped at an undeclared suite is refused unsuited after a reopen",
+            u64::from(reremoved[1]),
+        ),
+        (
+            "seal to a keyring no entry stopped is admitted after a reopen",
+            u64::from(resealed[0]),
+        ),
+        (
+            "seal past an entry of an undeclared suite is refused unsuited after a reopen",
+            u64::from(resealed[1]),
+        ),
+        (
+            "seal past an entry anchored at an account stopped at an undeclared suite is refused unsuited after a reopen",
+            u64::from(resuperseded),
+        ),
+        (
+            "stop is kept with its log, at the tip it verified and naming the suite, and none beside a log no entry stopped",
+            u64::from(reremoved[2]),
+        ),
+        (
+            "kept stop naming a suite this version declares is dropped at the open",
+            u64::from(declared),
         ),
     ])
 }
@@ -1200,7 +1392,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ),
     ];
     let mut pass = true;
-    for (name, held) in seeds.into_iter().chain(trust(&dir)?).chain(suites()?) {
+    for (name, held) in seeds.into_iter().chain(trust(&dir)?).chain(suites(&dir)?) {
         pass &= held == 1;
         lines.push(super::super::gate(
             format!("sealer: rooms: {name}"),

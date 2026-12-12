@@ -335,7 +335,11 @@ Split:
     opens what its generations before reach, and seals and re-keys nothing more, each refused
     `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited). An audience entry anchored past
     where an account's log stopped so stops its own keyring alike, where it would wait on a
-    length this version never verifies (Anchored).
+    length this version never verifies (Anchored). A stop is kept with its log (Held), in the
+    user's partition under the log's root: the suite named and the tip the log stopped at, none
+    when its first entry stopped it, so a store opened again holds every stop it held, refusing
+    alike with no answer since. No answer ends a stop; a version that declares the suite a kept
+    stop names drops it at its open and reads on.
   from: [Keyring, sync/peers.Link, fields/sealed.Suited]
 
 Succeeded:
@@ -1259,7 +1263,7 @@ Held:
     entries as its verifier admits them, a wrap once it opens under a key the device holds, a sender
     record once its signature and its key verify under the generation it names; until then each is
     held in memory alone and a store never holds one that did not), each
-    `Key` beside the recipients it filed (Staged), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
+    `Key` beside the recipients it filed (Staged), each stop a log came to (Split), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
     the device key its slot holds, so a store copied without its slot opens nothing. Each log entry
     is filed with the chain digest and era its verification reached at it, so a room reads a frame's
     anchor in one point read and keeps no copy of the log (sync/peers.yaml, Room). Offline, every

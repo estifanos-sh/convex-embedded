@@ -29,7 +29,8 @@ use seal::{
 };
 use storage::{
     EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed,
-    KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
+    KeyringRecipient, KeyringSender, KeyringStop, KeyringUnsent, KeyringWrap, KeyringsHeld,
+    StorageError,
 };
 use value::{Digest, Hex, Limits, Object, RowId, Value, Writer};
 
@@ -151,7 +152,7 @@ struct Ring {
     kept: usize,
     /// docs/spec/sync/keys.yaml, Split
     split: bool,
-    /// docs/spec/fields/sealed.yaml, Suited
+    /// docs/spec/sync/keys.yaml, Split
     unsuited: Option<u32>,
     /// docs/spec/sync/keys.yaml, Succeeded
     apart: BTreeSet<[u8; 32]>,
@@ -246,11 +247,7 @@ impl Ring {
 
     /// docs/spec/sync/keys.yaml, Staged
     fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
-        let entry = seal::read(&stored.bytes, Entry::decode).inspect_err(|error| {
-            if let seal::SealError::Unsuited(suite) = error {
-                self.unsuited = Some(*suite);
-            }
-        })?;
+        let entry = seal::read(&stored.bytes, Entry::decode)?;
         let audience = matches!(self.name(), Some(Name::Audience { .. }));
         match &entry.body.op {
             Op::Key { id, .. } if !whole && audience => {
@@ -337,6 +334,22 @@ impl Ring {
         match &mut self.log {
             Some(log) => log.extend(&self.entries, held),
             None => Ok(()),
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Split
+    fn stop(&mut self, root: Digest, tip: Option<Digest>, suite: u32, unkept: &mut KeyringsHeld) {
+        if self.unsuited.is_none() {
+            self.unsuited = Some(suite);
+            unkept.stops.push(KeyringStop { root, tip, suite });
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Split
+    fn stopped(&mut self, suite: u32, unkept: &mut KeyringsHeld) {
+        if let Some(root) = self.root() {
+            let tip = self.log.as_ref().map(|log| *log.tip());
+            self.stop(root, tip, suite, unkept);
         }
     }
 
@@ -1126,6 +1139,28 @@ impl Keys {
         label.clone_into(&mut self.label);
     }
 
+    /// docs/spec/sync/keys.yaml, Split
+    fn restop(
+        &mut self,
+        held: Vec<KeyringStop>,
+        audiences: &mut [((String, String), Digest, Ring)],
+    ) {
+        let mut stops = BTreeMap::new();
+        for KeyringStop { root, suite, .. } in held {
+            if seal::Suite::decode(suite).is_ok() {
+                self.unkept.unstopped.push(root);
+            } else {
+                stops.insert(root, suite);
+            }
+        }
+        for (_, root, ring) in audiences {
+            ring.unsuited = stops.remove(root);
+        }
+        for (root, suite) in stops {
+            self.rings.entry(root).or_default().unsuited = Some(suite);
+        }
+    }
+
     /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn load(
         partition: String,
@@ -1166,6 +1201,7 @@ impl Keys {
                 None => {}
             }
         }
+        keys.restop(held.stops, &mut audiences);
         keys.touched = keys.rings.keys().copied().collect();
         keys.verify_accounts();
         keys.adopt(&mut wraps.values().flatten());
