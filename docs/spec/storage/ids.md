@@ -48,7 +48,10 @@ page or a watch reading it names each row it names where the store files that ro
 ## Reached
 
 A write naming a minted id now filed under its hosted id stores the hosted id, and any call handed one
-(`get`, `normalizeId`, a write, any argument) reaches it by lineage.
+(`get`, `normalizeId`, a write, any argument) reaches it by lineage. A room's render is such a write
+(docs/spec/sync/peers.yaml, Released): a frame keeps the ids its author's run wrote, so the row it
+renders names each settled one by its hosted id and records each still minted in `[Refs]`, as a
+batch's write does, and an index on the field finds the row by the id its reads hold.
 
 ## Renamed
 

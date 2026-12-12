@@ -7,11 +7,16 @@
 //! field's rows file into its field log as a member's frame's rows do (Placed), and a count adds
 //! the sums standing there over its landed value.
 
+use std::borrow::Cow;
+
 use value::{Object, Value};
 
 use super::fields::Roomed;
 use super::origin::Projection;
-use super::{CommitOptions, CommitSource, OriginKind, Rendered, RowKey, StorageError, Txn};
+use super::{
+    CommitOptions, CommitSource, DeleteIn, DocWrite, OriginKind, Rendered, RowKey, StorageError,
+    Txn, WriteBatch,
+};
 use crate::keyspace::counts::Count;
 use crate::room::Shown;
 use crate::types::Origin;
@@ -243,22 +248,11 @@ impl Txn<'_> {
                 _ => {}
             }
         }
-        let moved = match (&held, present) {
-            (Some((now, at)), true) if *now == fields && at.to_bits() == created.to_bits() => false,
-            (_, true) => {
-                let encoded = Value::Object(fields).encode();
-                let doc = runtime.layout.data.doc(&encoded, created, &[])?;
-                self.documents(&runtime, |documents| {
-                    documents.write(id, doc, held.is_none())
-                })?;
-                true
-            }
-            (Some(_), false) => {
-                self.documents(&runtime, |documents| documents.delete(id).map(drop))?;
-                true
-            }
-            (None, false) => false,
-        };
+        let moved = self.room_written(
+            (table, id),
+            held.as_ref(),
+            present.then_some((fields, created)),
+        )?;
         if moved {
             written.push(RowKey {
                 table: table.to_owned(),
@@ -274,6 +268,42 @@ impl Txn<'_> {
             self.origin_base_forget(table, id)?;
         }
         Ok((present, inserted, moved))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/ids.md, Reached
+    fn room_written(
+        &self,
+        (table, id): (&str, &str),
+        held: Option<&(Object, f64)>,
+        rendered: Option<(Object, f64)>,
+    ) -> Result<bool, StorageError> {
+        let mut batch = match (held, rendered) {
+            (Some((now, at)), Some((fields, created)))
+                if *now == fields && at.to_bits() == created.to_bits() =>
+            {
+                return Ok(false);
+            }
+            (_, Some((fields, created))) => WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: table.to_owned(),
+                    id: id.to_owned(),
+                    data: Cow::Owned(Value::Object(fields).encode()),
+                    creation_time: created,
+                    insert: held.is_none(),
+                }],
+                ..WriteBatch::default()
+            },
+            (Some(_), None) => WriteBatch {
+                deletes: vec![DeleteIn {
+                    table: table.to_owned(),
+                    id: id.to_owned(),
+                }],
+                ..WriteBatch::default()
+            },
+            (None, None) => return Ok(false),
+        };
+        self.rows_write(&mut batch, CommitSource::Remote)?;
+        Ok(true)
     }
 
     /// docs/spec/sync/peers.yaml, Released: the row's landed copy. Its record's where it keeps

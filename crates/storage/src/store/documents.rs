@@ -739,6 +739,22 @@ impl Txn<'_> {
         Ok(result)
     }
 
+    /// docs/spec/storage/ids.md, Reached; docs/spec/sync/peers.yaml, Released
+    pub(super) fn rows_write<'b>(
+        &self,
+        batch: &'b mut WriteBatch<'_>,
+        source: CommitSource,
+    ) -> Result<(&'b WriteBatch<'b>, BatchRows<'b>), StorageError> {
+        self.refs_note(batch)?;
+        let batch: &'b WriteBatch<'_> = batch;
+        let rows = BatchRows::new(batch);
+        if source == CommitSource::Local {
+            self.origin_bases_capture(batch, &rows)?;
+        }
+        self.write_rows(batch, &rows)?;
+        Ok((batch, rows))
+    }
+
     #[inline(never)]
     fn write_rows(&self, batch: &WriteBatch, rows: &BatchRows<'_>) -> Result<(), StorageError> {
         for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
@@ -792,17 +808,11 @@ impl Txn<'_> {
         let _rows = crate::Phase::enter("rows");
         self.store().validate_batch_placement(batch, options)?;
         self.held_fell(&batch.deletes)?;
-        self.refs_note(batch)?;
         for mapping in &batch.id_mappings {
             Ident::decode(&mapping.table)?;
         }
-
-        let rows = BatchRows::new(batch);
-        if options.source == CommitSource::Local {
-            self.origin_bases_capture(batch, &rows)?;
-        }
-        self.write_rows(batch, &rows)?;
-        for mapping in &batch.id_mappings {
+        let (written, rows) = self.rows_write(batch, options.source)?;
+        for mapping in &written.id_mappings {
             if mapping.mapping == IdMappingContent::Local
                 && rows.fresh(&mapping.table, &mapping.local_id)
             {
@@ -812,27 +822,27 @@ impl Txn<'_> {
             let mapping = self.id_mapping_kept(mapping)?;
             self.id_write(&mapping)?;
         }
-        for job in &batch.schedules {
+        for job in &written.schedules {
             self.schedule_write(job)?;
         }
-        if let Some(completion) = &batch.completes {
+        if let Some(completion) = &written.completes {
             self.schedule_complete_held(completion)?;
         }
-        for cancel in &batch.cancels {
+        for cancel in &written.cancels {
             if options.source == CommitSource::Device {
                 self.schedule_cancel_local(&cancel.job_id, cancel.now_ms)?;
             } else {
                 self.schedule_cancel(&cancel.job_id, cancel.now_ms)?;
             }
         }
-        for storage_id in &batch.file_deletes {
+        for storage_id in &written.file_deletes {
             self.file_delete(storage_id)?;
         }
         let mut result = self.write_commit(Vec::new(), options)?;
         #[cfg(feature = "counters")]
         let _dirty = crate::Phase::enter("dirty");
         if options.source == CommitSource::Local {
-            self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
+            self.write_dirty_heads_for_batch(result.commit_seq, written, &rows)?;
         }
         if options.changes == CommitChanges::Rows {
             let written = std::mem::take(&mut batch.doc_writes)
