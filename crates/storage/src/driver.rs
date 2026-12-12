@@ -599,6 +599,11 @@ impl Driver {
     }
 
     #[cfg(feature = "counters")]
+    pub(crate) fn closing(&self) -> Result<[u64; 2], lsm::Error> {
+        self.engine.closing()
+    }
+
+    #[cfg(feature = "counters")]
     pub(crate) fn census(&self) -> Result<[u64; 3], lsm::Error> {
         let [keys, versions] = self.engine.census()?;
         let [live, frozen] = self.engine.logs()?;

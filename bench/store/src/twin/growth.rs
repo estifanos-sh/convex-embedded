@@ -72,8 +72,25 @@ const SLACK: f64 = 2.0;
 /// value: a sync, a reopen, and a push or a refused write's push, whose answer from the twin's
 /// deployment carries every chunk of the field (`twin/deployment.rs`, `chunks`).
 const LANDS: [&str; 5] = ["push", "refuse", "sync", "sync:held", "reopen:held"];
+/// A held device's close before its reopen, its counts judged by `twin tails` per byte of what it
+/// closes: the entry bytes held unfolded and the bytes the merges under way owe
+/// (docs/spec/storage/close.md, Steps), as the engine states them before the close. The growth
+/// sweep judges its file bytes so too, its other counters a close at a time.
+const CLOSE: &str = "close:held";
+/// The held device's open after its close, which runs a due compaction of the outbox whole, its
+/// writes within the bytes the open read (docs/spec/storage/outbox.md, Compact).
+const REOPEN: &str = "reopen:held";
+/// A maintenance step a device's commits handed out, run as its own unit after the operation
+/// whose commits owed it, as the kernel runs it (`crates/kernel/src/instance.rs`, `maintain`).
+/// Judged by its bound in `twin tails`, never by the growth sweep: its size is its budget's, not
+/// the axis's.
+const MAINTAIN: &str = "step";
 
-const COUNTERS: [&str; 9] = [
+/// The bytes an operation's file reads fetched, which bound a reopen's writes ([`REOPEN`]); the
+/// growth sweep leaves it out.
+const FETCHED: &str = "file fetched";
+
+const COUNTERS: [&str; 10] = [
     "allocations",
     "allocated",
     "engine ops",
@@ -83,12 +100,17 @@ const COUNTERS: [&str; 9] = [
     "file reads",
     "ops sent",
     "answer bytes",
+    FETCHED,
 ];
 
 type Spent = [u64; COUNTERS.len()];
 
 thread_local! {
     static SPENT: Cell<Spent> = const { Cell::new([0; COUNTERS.len()]) };
+    /// A close's counts and the bytes it closes, judged apart from the open after it.
+    static CLOSED: Cell<Option<(Spent, u64)>> = const { Cell::new(None) };
+    /// The maintenance steps run since the step's meter last looked, each with its frames.
+    static STEPPED: Cell<Vec<(Spent, u64)>> = const { Cell::new(Vec::new()) };
 }
 
 fn spend(counts: &[(usize, u64)]) {
@@ -112,7 +134,7 @@ pub(super) fn wire(ops: u64, answer: u64) {
 pub(super) struct Probe {
     heap: heap::Usage,
     engine: [u64; 2],
-    files: [u64; 3],
+    files: [u64; 4],
 }
 
 impl Probe {
@@ -123,15 +145,16 @@ impl Probe {
         })
     }
 
-    fn files() -> [u64; 3] {
+    fn files() -> [u64; 4] {
         storage::FILES
             .read()
             .iter()
-            .fold([0, 0, 0], |[writes, bytes, reads], tally| {
+            .fold([0, 0, 0, 0], |[writes, bytes, reads, fetched], tally| {
                 [
                     writes + tally.writes,
                     bytes + tally.bytes,
                     reads + tally.reads,
+                    fetched + tally.fetched,
                 ]
             })
     }
@@ -144,12 +167,11 @@ impl Probe {
         }
     }
 
-    /// The work since [`Self::now`], `store` the same store or none.
-    pub(super) fn add(self, store: Option<&EmbeddedStore>) {
+    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 8] {
         let heap = bench_trace::HEAP.thread();
         let engine = Self::engine(store);
         let files = Self::files();
-        spend(&[
+        [
             (0, heap.blocks.saturating_sub(self.heap.blocks)),
             (1, heap.allocated.saturating_sub(self.heap.allocated)),
             (2, engine[0].saturating_sub(self.engine[0])),
@@ -157,7 +179,40 @@ impl Probe {
             (4, files[0].saturating_sub(self.files[0])),
             (5, files[1].saturating_sub(self.files[1])),
             (6, files[2].saturating_sub(self.files[2])),
-        ]);
+            (9, files[3].saturating_sub(self.files[3])),
+        ]
+    }
+
+    /// The work since [`Self::now`], `store` the same store or none.
+    pub(super) fn add(self, store: Option<&EmbeddedStore>) {
+        spend(&self.since(store));
+    }
+
+    /// A maintenance step's work since [`Self::now`], `store` the same store, set aside with the
+    /// frames it did for the step's meter to judge as [`MAINTAIN`]. A step that did nothing is none.
+    pub(super) fn stepped(self, store: Option<&EmbeddedStore>, frames: u64) {
+        if frames == 0 {
+            return;
+        }
+        let mut spent = [0; COUNTERS.len()];
+        for (at, count) in self.since(store) {
+            spent[at] = count;
+        }
+        STEPPED.with(|stepped| {
+            let mut held = stepped.take();
+            held.push((spent, frames));
+            stepped.set(held);
+        });
+    }
+
+    /// A close's work since [`Self::now`], set aside with `closes`, the bytes it closes, for the
+    /// step's meter to judge as [`CLOSE`].
+    pub(super) fn closed(self, closes: u64) {
+        let mut spent = [0; COUNTERS.len()];
+        for (at, count) in self.since(None) {
+            spent[at] = count;
+        }
+        CLOSED.set(Some((spent, closes)));
     }
 }
 
@@ -181,6 +236,14 @@ impl Meter {
     }
 
     pub(super) fn end(&mut self, step: usize, before: Spent, bytes: u64, records: u64) {
+        let closed = CLOSED.take();
+        for (counts, frames) in STEPPED.take() {
+            self.samples.entry(MAINTAIN).or_default().push(Sample {
+                counts,
+                bytes: frames,
+                records: 1,
+            });
+        }
         let Some(Some(label)) = self.labels.get(step) else {
             return;
         };
@@ -188,6 +251,16 @@ impl Meter {
         let mut counts = [0; COUNTERS.len()];
         for ((count, now), before) in counts.iter_mut().zip(now).zip(before) {
             *count = now.saturating_sub(before);
+        }
+        if let Some((closed, closes)) = closed {
+            for (count, closed) in counts.iter_mut().zip(closed) {
+                *count = count.saturating_sub(closed);
+            }
+            self.samples.entry(CLOSE).or_default().push(Sample {
+                counts: closed,
+                bytes: closes,
+                records: 1,
+            });
         }
         self.samples.entry(label).or_default().push(Sample {
             counts,
@@ -381,12 +454,16 @@ fn judge(
     found: &mut dyn FnMut(&str, &str, &Judged),
 ) -> usize {
     let mut pairs = 0;
-    for (op, at) in small {
+    for (op, at) in small.iter().filter(|(op, _)| **op != MAINTAIN) {
         let grown = big.get(op).map_or(&[][..], Vec::as_slice);
-        for (index, counter) in COUNTERS.iter().enumerate() {
+        for (index, counter) in COUNTERS
+            .iter()
+            .enumerate()
+            .filter(|(_, counter)| **counter != FETCHED)
+        {
             let units = |sample: &Sample| {
                 let records = sample.records.max(1) as f64;
-                if LANDS.contains(op) {
+                if LANDS.contains(op) || (*op == CLOSE && *counter == "file bytes") {
                     records * sample.bytes.max(1) as f64
                 } else {
                     records
@@ -680,13 +757,56 @@ const COUNTED: [&str; 6] = [
     "ops sent",
 ];
 
+/// A step's or a reopen's written bytes against their bound (`twin tails`): a step's one
+/// `lsm::STEP` write, a reopen's bytes the open read. Answers whether one wrote past it.
+fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
+    let count = |sample: &Sample, name: &str| {
+        COUNTERS
+            .iter()
+            .position(|counter| *counter == name)
+            .and_then(|at| sample.counts.get(at).copied())
+            .unwrap_or(0)
+    };
+    let bound = |sample: &Sample| match op {
+        MAINTAIN => Some(lsm::STEP as u64),
+        REOPEN => Some(count(sample, FETCHED)),
+        _ => None,
+    };
+    let Some(most) = at
+        .iter()
+        .skip(1)
+        .filter_map(|sample| Some((count(sample, "file bytes"), bound(sample)?)))
+        .max_by_key(|(written, _)| *written)
+    else {
+        return false;
+    };
+    let over = at
+        .iter()
+        .skip(1)
+        .filter(|sample| bound(sample).is_some_and(|bound| count(sample, "file bytes") > bound))
+        .count();
+    println!(
+        "tails: {}{kind} {op} written within its bound: {over} over, most written {} of {}",
+        if over > 0 { "RED " } else { "" },
+        most.0,
+        most.1,
+    );
+    over > 0
+}
+
 /// `twin tails [kind] [rounds]`: the tail gate's rule over the growth sweep's histories, `rounds`
 /// probe rounds at the items axis's `s`, every round the same size (`neutral` writes), so an
 /// operation's counts are judged as they are, not by units: the held device's unsent records grow
 /// a round at a time and would read as a falling cost. Its first round, a first touch, is left out.
 /// Every counter prints p50, p99, p999, max and mean an operation and the round that paid the max;
 /// a counted one ([`COUNTED`]) whose max exceeds [`TAIL`] times its p50 by at least [`SLACK`]
-/// counts is red. Answers whether none was.
+/// counts is red. A close ([`CLOSE`]) is judged per kilobyte of what it closes, its file bytes
+/// too, since a close that finishes a merge under way writes that merge, not its own share. A
+/// reopen's writes ([`REOPEN`]) are judged by the bytes the open read: one that wrote more is red.
+/// A maintenance step ([`MAINTAIN`]) is judged by its bound, one `lsm::STEP` write of what it
+/// builds (docs/spec/storage/maintenance.md, Bounded): most steps only buffer, and the one that
+/// writes a block writes it whole, so its p50 says nothing of its bound.
+/// Answers whether none was.
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
     let mut reds = 0;
@@ -708,13 +828,19 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
             }
         };
         for (op, at) in &samples {
+            reds += usize::from(bounded(kind.name(), op, at));
             for (index, counter) in COUNTERS.iter().enumerate() {
                 let mut units: Vec<(f64, usize)> = at
                     .iter()
                     .enumerate()
                     .skip(1)
                     .map(|(round, sample)| {
-                        (sample.counts.get(index).copied().unwrap_or(0) as f64, round)
+                        let count = sample.counts.get(index).copied().unwrap_or(0) as f64;
+                        if *op == CLOSE {
+                            (count * 1000.0 / sample.bytes.max(1) as f64, round)
+                        } else {
+                            (count, round)
+                        }
                     })
                     .collect();
                 if units.iter().all(|(unit, _)| *unit == 0.0) {
@@ -730,7 +856,14 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
                 let (max, round) = units.last().copied().unwrap_or((0.0, 0));
                 let mean = units.iter().map(|unit| unit.0).sum::<f64>() / n as f64;
                 let p50 = q(500);
-                let red = COUNTED.contains(counter) && max > TAIL * p50 && max - p50 >= SLACK;
+                let judged = if *op == MAINTAIN {
+                    false
+                } else if *op == REOPEN {
+                    COUNTED.contains(counter) && *counter != "file writes"
+                } else {
+                    COUNTED.contains(counter) || (*op == CLOSE && *counter == "file bytes")
+                };
+                let red = judged && max > TAIL * p50 && max - p50 >= SLACK;
                 reds += usize::from(red);
                 println!(
                     "tails: {}{} {op} {counter}: p50 {} p99 {} p999 {} max {} (round {round}), mean {}, max/p50 {} over {n}",

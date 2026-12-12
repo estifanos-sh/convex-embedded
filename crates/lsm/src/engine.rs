@@ -685,6 +685,15 @@ impl Engine {
         Ok(tally)
     }
 
+    /// docs/spec/storage/close.md, Steps; docs/spec/storage/maintenance.md, Owed
+    #[cfg(feature = "counters")]
+    pub fn closing(&self) -> Result<[u64; 2], Error> {
+        let state = self.state()?;
+        let held = state.live.work() + Self::folding(&state);
+        let owed = state.merges.iter().map(|run| run.left).sum();
+        Ok([held, owed])
+    }
+
     /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn census(&self) -> Result<[u64; 2], Error> {

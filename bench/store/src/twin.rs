@@ -462,6 +462,27 @@ fn opened(db: &str, index: u32, opens: u8) -> Out<EmbeddedStore> {
 }
 
 impl Device {
+    /// The steps its commits handed out, each taken behind them as its own unit, as the kernel's
+    /// host loop takes them (`crates/kernel/src/instance.rs`, `maintain`), so a merge the tier
+    /// rule calls is paid at its commits' pace (docs/spec/storage/maintenance.md, Debt) and not by
+    /// the close at the file bound. No idle step runs: the twin's turns never stand idle.
+    fn maintain(&self) -> Out<()> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let maintenance = store.maintenance();
+        loop {
+            let due = maintenance.due();
+            if due == 0 {
+                break;
+            }
+            let probe = growth::Probe::now(Some(store));
+            let step = maintenance.step(due).map_err(held)?;
+            probe.stepped(Some(store), step.frames);
+        }
+        Ok(())
+    }
+
     fn new(kind: &sequence::Kind, row: &Value, index: u32, dir: &std::path::Path) -> Out<Self> {
         let writer = Writer::replica(&format!("twin device {index}"));
         let mut field = Field::seed(kind, Some(row), NAME).map_err(held)?;
@@ -763,7 +784,10 @@ impl Device {
     ) -> Out<Option<String>> {
         if let Some(store) = self.store.take() {
             if close {
+                let [unfolded, owed] = store.maintenance().closing().map_err(held)?;
+                let probe = growth::Probe::now(None);
                 store.close().map_err(held)?;
+                probe.closed(unfolded + owed);
             }
             drop(store);
         }
@@ -1160,7 +1184,12 @@ impl<'a> System<'a> {
             self.say(step.line());
             self.carried = 0;
             let before = growth::Meter::begin();
-            let took = self.take(step);
+            let took = self.take(step).and_then(|()| {
+                self.devices
+                    .iter()
+                    .try_for_each(Device::maintain)
+                    .map_err(|error| Failure::of(at, error))
+            });
             self.count();
             if let Some(meter) = &mut self.growth {
                 meter.end(
