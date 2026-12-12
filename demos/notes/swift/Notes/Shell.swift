@@ -97,6 +97,7 @@ private struct SignInScreen: View {
             .font(.footnote)
             .foregroundStyle(Theme.contentError)
             .padding(.horizontal, Theme.spaceXs)
+          if let detail = app.signInDetail { Details(code: detail).padding(.horizontal, Theme.spaceXs) }
         }
       }
       Button(action: submit) {

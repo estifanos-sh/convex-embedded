@@ -207,7 +207,7 @@ fun SignInScreen(app: AppModel) {
     var name by remember { mutableStateOf("") }
     val entered = app.auth is AppModel.Auth.Entry
     val submit = { if (name.isNotBlank() && !entered) scope.launch { app.signIn(name.trim(), activity) } }
-    val failure = (app.auth as? AppModel.Auth.Failed)?.message
+    val failure = (app.auth as? AppModel.Auth.Failed)?.failure
     val form = @Composable {
         Column(Modifier.widthIn(max = 380.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             OutlinedTextField(
@@ -217,7 +217,7 @@ fun SignInScreen(app: AppModel) {
                 singleLine = true,
                 enabled = !entered,
                 isError = failure != null,
-                supportingText = failure?.let { { Text(it) } },
+                supportingText = failure?.let { { Column { Text(it.message); if (it is Failure.Unsaid) Details(it.code) } } },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 modifier = Modifier.fillMaxWidth(),

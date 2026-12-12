@@ -129,7 +129,12 @@ final class SignIn: AuthProvider, @unchecked Sendable {
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try JSONEncoder().encode(
       JSON.object(["path": .string(path), "args": .object(args), "format": .string("json")]))
-    let (data, _) = try await URLSession.shared.data(for: request)
+    let data: Data
+    do {
+      (data, _) = try await URLSession.shared.data(for: request)
+    } catch is URLError {
+      throw Failure(message: "You're offline. Sign in once you're back online.")
+    }
     let reply = try JSONDecoder().decode(JSON.self, from: data)
     guard reply["status"] == .string("success"), let value = reply["value"] else {
       throw Failure(message: "The server refused the sign-in. Try again.")
@@ -288,8 +293,15 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
   }
 
   func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-    let cancelled = (error as? ASAuthorizationError)?.code == .canceled
-    answer?.resume(throwing: cancelled ? Failure(message: "The passkey was not used.") : error)
+    // The ceremony's own failures carry no code, so each is said, in the words the web and React
+    // Native apps give Convex Auth's names for them (demos/notes/lib/passkey.ts).
+    let said: String =
+      switch (error as? ASAuthorizationError)?.code {
+      case .canceled?: "Signing in was cancelled. Try again."
+      case .matchedExcludedCredential?: "This device already holds a passkey for this site. Sign in with it instead."
+      default: "This passkey request couldn't be verified. Try again."
+      }
+    answer?.resume(throwing: Failure(message: said))
     answer = nil
   }
 
@@ -320,7 +332,7 @@ final class AppModel {
     /// Signing in again as the name this device signed in with last.
     case restore
     case signedOut
-    case failed(String)
+    case failed(Failure)
     /// Signing in as a name just given, the sign-in this number names.
     case entry(Int)
     case signedIn(Workspace)
@@ -344,7 +356,11 @@ final class AppModel {
   /// Where this device's peer session stands: how many of the user's other devices it links to.
   private(set) var session: SessionState = .closed
   var signInFailure: String? {
-    if case .failed(let message) = auth { message } else { nil }
+    if case .failed(let failure) = auth { failure.message } else { nil }
+  }
+  /// The typed code under a sign-in failure the demo has no words for.
+  var signInDetail: String? {
+    if case .failed(let failure) = auth { failure.detail } else { nil }
   }
   @ObservationIgnored private let provider: SignIn
   @ObservationIgnored private var entries = 0
@@ -409,7 +425,7 @@ final class AppModel {
     guard case .entry(entry) = auth else { return }
     switch result {
     case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
-    case .failure(let error): auth = .failed(Failure(error).message)
+    case .failure(let error): auth = .failed(Failure(error))
     }
   }
 

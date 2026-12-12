@@ -7,8 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { api } from "~convex/_generated/api";
 
-import { explain, type Refused } from "../../lib/passkey";
+import { decodeCode, explain, type Refused } from "../../lib/passkey";
 import { Mosaic } from "./mosaic";
+import { Details } from "./ui";
 
 /**
  * Signing in with a username and a passkey (`convex/auth.ts`): a free username makes an account
@@ -60,6 +61,7 @@ export function SignIn(): ReactElement {
                 onChange={(event) => setDraft(event.currentTarget.value)}
               />
               {message === null ? null : <FieldError>{message}</FieldError>}
+              {shown?.error === "OTHER_ERROR" ? <Details code={decodeCode(shown)} /> : null}
             </Field>
             <Button type="submit" disabled={pending || draft.trim() === ""}>
               {pending ? <Spinner data-icon="inline-start" /> : null}

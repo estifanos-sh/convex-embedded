@@ -100,7 +100,10 @@ class AppModel(private val context: Context) {
 
         data object SignedOut : Auth
 
-        data class Failed(val message: String) : Auth
+        data class Failed(val failure: Failure) : Auth {
+            val message: String
+                get() = failure.message
+        }
 
         /** Signing in or up as a username just given, with a passkey. */
         class Entry : Auth
@@ -181,7 +184,7 @@ class AppModel(private val context: Context) {
             },
             {
                 if (asked == Auth.Restore) Auth.SignedOut
-                else Auth.Failed((it as? SignInRefused)?.message ?: explain(it).message)
+                else Auth.Failed((it as? SignInRefused)?.let { refused -> Failure.Said(refused.message ?: "") } ?: explain(it))
             },
         )
     }

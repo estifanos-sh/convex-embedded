@@ -36,9 +36,29 @@ export function explain(refused: Refused): string | null {
     case "WEBAUTHN_UNSUPPORTED":
       return "This device doesn't support passkeys.";
     case "OTHER_ERROR":
-      return "Something went wrong. Try again.";
+      return "That didn’t work";
     default:
       refused satisfies never;
       return null;
   }
+}
+
+/**
+ * The typed code under a refusal the ceremony could not name (`OTHER_ERROR`), read off the error it
+ * caught: an `EmbeddedError`'s code, or the code a `ConvexError`'s data names. Its line says only
+ * "That didn't work", so the code goes under Details.
+ */
+export function decodeCode(refused: Refused): string | undefined {
+  if (refused.error !== "OTHER_ERROR") return undefined;
+  const cause = refused.cause;
+  if (typeof cause !== "object" || cause === null) return undefined;
+  if ("code" in cause && typeof cause.code === "string") return cause.code;
+  if (!("data" in cause)) return undefined;
+  const data = cause.data;
+  return typeof data === "object" &&
+    data !== null &&
+    "code" in data &&
+    typeof data.code === "string"
+    ? data.code
+    : undefined;
 }

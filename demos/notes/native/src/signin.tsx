@@ -15,10 +15,10 @@ import { account, drill } from "./client";
 import { Mosaic } from "./mosaic";
 import { useSignInWithUsernamePasskey } from "./passkey";
 import { ios, palettes, space, text, useScheme, type Palette } from "./theme";
-import { Button, Field } from "./ui";
+import { Button, Details, Field } from "./ui";
 
 import { Mosaic as Tiles } from "../../lib/mosaic";
-import { explain } from "../../lib/passkey";
+import { decodeCode, explain, type Refused } from "../../lib/passkey";
 
 /**
  * The first screen: a username and a passkey (`convex/auth.ts`) beside the mosaic on a screen wider
@@ -32,7 +32,8 @@ export function SignInScreen() {
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const [name, setName] = useState("");
-  const [refused, setRefused] = useState<string | null>(null);
+  const [failed, setFailed] = useState<Refused | null>(null);
+  const refused = failed === null ? null : explain(failed);
   const { signIn, pending } = useSignInWithUsernamePasskey(api.auth);
   useEffect(() => {
     account.state.write({
@@ -40,9 +41,9 @@ export function SignInScreen() {
       pending,
       refused,
       signIn: (username) => {
-        setRefused(null);
+        setFailed(null);
         void signIn({ username }).then((result) => {
-          if (result.status === "error") setRefused(explain(result.userError));
+          if (result.status === "error") setFailed(result.userError);
         });
       },
     });
@@ -75,6 +76,7 @@ export function SignInScreen() {
             {refused}
           </Text>
         )}
+        {failed?.error === "OTHER_ERROR" ? <Details code={decodeCode(failed)} /> : null}
       </View>
       <Button
         busy={pending}
