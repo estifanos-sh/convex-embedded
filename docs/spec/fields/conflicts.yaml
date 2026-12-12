@@ -16,7 +16,9 @@ Framed:
     A room row's writes stand in the room's order, whatever order they commit in: a held field's
     record a room frame carried is ranked under the room's principal by its frame's room rank
     `(era, depth, room author, room turn)` and its op index (sync/peers.Ranked), and its push states
-    it. A move to a fresh writer and counter (sync/reclaim.Rotate) moves no rank, so every end
+    it. A held field's log row keeps the partition key of the principal whose device logged it
+    (sync/auth/partitions.yaml, Partition), which ranks its framed records. A move to a fresh writer
+    and counter (sync/reclaim.Rotate) moves no rank, so every end
     orders the two alike. A framed put, remove, unset or clear stands only past the floor its name
     holds, the rank of the last framed reset applied there, or of an unset at a name above it; a
     framed count difference sums only past that floor too, and leaves it. A framed reset sets the

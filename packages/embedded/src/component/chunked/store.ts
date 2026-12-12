@@ -70,8 +70,7 @@ export interface Store extends Reads, Writes {
   folds(field: string, after: number): Promise<Doc<"chunkFolds">[]>;
   /** {@link Floor} */
   kept(field: string): AsyncIterable<Doc<"chunkFolds">>;
-  /** The first dictionary index a writer may take: past the one the latest reset minted the rows'
-   * items again under (docs/spec/sync/reset.md, Ids), 0 before any. */
+  /** docs/spec/sync/reset.md, Ids */
   floor(): Promise<number>;
   /** {@link Hold} */
   narrowed(table: string, rowId: string): Promise<boolean>;
@@ -87,10 +86,7 @@ export class ConvexStore extends ConvexReads implements Store {
     super(writer, rowIds);
   }
 
-  /** A mutation reads a field's control alone: its row's range would put every control of the row
-   * in the transaction's read set, and a fold of a sibling field, which patches only its own
-   * control and may leave the row unwritten, would then conflict with it (docs/spec/fields/log.yaml,
-   * Hold). */
+  /** docs/spec/fields/log.yaml, Hold */
   override head(field: string): Promise<Doc<"chunkHeads"> | null> {
     return this.writer.db
       .query("chunkHeads")

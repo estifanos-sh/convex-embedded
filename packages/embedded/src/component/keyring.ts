@@ -1387,8 +1387,7 @@ export class Keyrings {
       await ctx.db.insert("senders", { keyring, ...sender });
       return;
     }
-    // A device sends its own record again after a restart lost the answer: the same bytes are
-    // the record it already filed (docs/spec/sync/keys.yaml, Appended).
+    // docs/spec/sync/keys.yaml, Ordered
     if (Hex.encode(held.bytes) !== Hex.encode(sender.bytes))
       throw refused(`a second sender record ${sender.sender}`);
   }

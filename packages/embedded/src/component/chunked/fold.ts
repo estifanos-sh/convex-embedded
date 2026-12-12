@@ -143,8 +143,7 @@ export class Folder {
   #born = false;
   /** {@link Hold} */
   #held = false;
-  /** Each record this fold took in, applied or refused, in its order
-   * (docs/spec/sync/peers.yaml, Ranked). */
+  /** docs/spec/sync/peers.yaml, Ranked */
   readonly #taken: { writer: string; counter: number }[] = [];
   readonly #named = new Map<string, number | undefined>();
   readonly #landed: Landed[] = [];
@@ -154,8 +153,7 @@ export class Folder {
     private readonly rooms?: { readonly order: Roomed; readonly room: string },
   ) {}
 
-  /** Each record this fold took in, applied or refused, in its order: what its unit's marks and
-   * its cell's source name (docs/spec/sync/peers.yaml, Ranked). */
+  /** docs/spec/sync/peers.yaml, Ranked */
   get taken(): readonly { writer: string; counter: number }[] {
     return this.#taken;
   }

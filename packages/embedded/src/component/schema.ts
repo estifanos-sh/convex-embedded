@@ -79,12 +79,7 @@ export default defineSchema({
     .index("by_dot", ["field", "writer", "counter"])
     .index("by_rendered", ["field", "verdict", "ts", "seq"])
     .index("by_flagged", ["field", "verdict", "writer", "counter"]),
-  /**
-   * The greatest clock the deployment's writer minted in a field a reset cleared, kept past it so
-   * the field's next start mints past every `_id` read before (docs/spec/sync/reset.md, Ids); the
-   * start takes it, and the collection of the field's row deletes it (docs/spec/fields/log.yaml,
-   * Collected).
-   */
+  /** docs/spec/sync/reset.md, Ids; docs/spec/fields/log.yaml, Collected */
   fieldClocks: defineTable({ field: v.string(), clock: v.number() }).index("by_field", ["field"]),
   fieldRoots: defineTable({
     field: v.string(),
@@ -131,8 +126,7 @@ export default defineSchema({
     table: v.string(),
     rowId: v.string(),
     term: v.number(),
-    /** `digest`: the wedge pair the settle failed under, which every settle under the same pair
-     * exits on (docs/spec/fields/log.yaml, Wedged). */
+    /** docs/spec/fields/log.yaml, Wedged */
     link: v.union(
       v.object({ kind: v.literal("idle") }),
       v.object({
@@ -218,11 +212,7 @@ export default defineSchema({
     parts: v.array(v.id("fieldSeeds")),
   }).index("by_slot", ["field", "slot", "ts", "seq"]),
 
-  /**
-   * The writers a replica's root has pushed as ({@link Bound}), each beside the one it succeeded
-   * (`prior`). Written once, by the writer's first admitted push; never changed, so an identity
-   * read reads it by `hex` where no push writes (docs/spec/sync/drift.yaml, Diverged).
-   */
+  /** {@link Bound}; docs/spec/sync/drift.yaml, Diverged */
   ancestry: defineTable({
     root: v.string(),
     writer: v.bytes(),
@@ -236,12 +226,7 @@ export default defineSchema({
     .index("by_root", ["root"])
     .index("by_hex", ["hex"])
     .index("by_prior", ["prior"]),
-  /**
-   * Each writer's admission: its cursor, its clock, and the counter its device last acknowledged. A replica's writer is its device's; a field's hosted
-   * writer has one too. Indexed by its cursor within its writer, so an identity read reads it only
-   * below the counter it names, which no push admitted past that moves
-   * (docs/spec/sync/drift.yaml, Diverged).
-   */
+  /** docs/spec/sync/drift.yaml, Diverged */
   admissions: defineTable({
     writer: v.string(),
     /** docs/spec/sync/auth/partitions.yaml, Partition */
@@ -275,26 +260,14 @@ export default defineSchema({
   contracts: defineTable({
     wire: v.string(),
     status: contractStatusValidator(),
-    /** The application's mutations a reset schedules, as function handles
-     * (docs/spec/sync/reset.md, Minted, Folded). */
+    /** docs/spec/sync/reset.md, Minted, Folded */
     handles: v.optional(handlesValidator()),
   }),
 
-  /**
-   * The dictionary index the latest reset minted the rows' items again under, one document, which
-   * every later reset mints past and every field's dictionary indexes its writers past
-   * (docs/spec/sync/reset.md, Ids): apart from the `contracts` row, which an operator's import of
-   * the stamp replaces whole, and cleared by no reset.
-   */
+  /** docs/spec/sync/reset.md, Ids */
   minted: defineTable({ index: v.number() }),
 
-  /**
-   * The answered writes of one log row (`row`, its id) a reset cleared unfolded, its field wedged:
-   * the writer (hex), the field, the records' counters and their code, no content
-   * (docs/spec/sync/reset.md, Denied). Kept beside the epoch, as no reset clears it: an identity
-   * read naming the epoch answers the asking writer's, which its device archives `rejected` before
-   * its store empties.
-   */
+  /** docs/spec/sync/reset.md, Denied */
   denials: defineTable({
     row: v.string(),
     writer: v.string(),
@@ -305,14 +278,7 @@ export default defineSchema({
     .index("by_row", ["row"])
     .index("by_writer", ["writer"]),
 
-  /**
-   * The reset's progress, one document beside the `stamp` it runs under (`Stamp.start`): its next
-   * slice `job`, the `slice` it counted, the one that runs, and the `status` where that slice resumes: the
-   * cleared table the slice before it was deleting and the creation time of the last row it
-   * deleted there, or, where it `read` the log for rows no settle folded yet, the log and the row
-   * it stopped at; and, `parked`, the field whose settle it waits on there, whose fold schedules the next,
-   * `job` then the settle the slice scheduled (docs/spec/sync/reset.md, Folded).
-   */
+  /** docs/spec/sync/reset.md, Folded, Slices, Job */
   slices: defineTable({
     stamp: v.id("contracts"),
     job: v.id("_scheduled_functions"),
@@ -391,19 +357,14 @@ export default defineSchema({
     rowId: v.string(),
     name: v.string(),
     version: versionValidator(),
-    /** The version the application row's entry carries: the one a fold last wrote there
-     * (docs/spec/fields/merge.yaml, Versioned). */
+    /** docs/spec/fields/merge.yaml, Versioned */
     row: v.optional(versionValidator()),
     digest: v.string(),
-    /** The first part of its containers' state (`chunked/state.ts`): the root's router, the
-     * directory beside it and its head chunk, and each nested container's router and directory
-     * (docs/spec/fields/kinds.yaml, Composed); the rest are `chunkBodies` parts at number 0
-     * (docs/spec/fields/log.yaml, Parted). */
+    /** docs/spec/fields/log.yaml, Parted; docs/spec/fields/kinds.yaml, Composed */
     state: v.bytes(),
     /** docs/spec/storage/component/trees.md, Paged */
     parts: v.optional(v.number()),
-    /** The row holds a value its kind does not take, adopted whole (docs/spec/fields/log.yaml,
-     * Raw): the containers stand as the last value of its kind left them. */
+    /** docs/spec/fields/log.yaml, Raw */
     raw: v.optional(v.literal(true)),
     next: v.number(),
     writers: v.number(),
@@ -430,16 +391,14 @@ export default defineSchema({
     next: v.number(),
     records: v.bytes(),
   }).index("by_counter", ["field", "counter", "part"]),
-  /** A document of a field's containers by its number, its first part without `part` and the
-   * rest in order after it (docs/spec/fields/log.yaml, Parted). */
+  /** docs/spec/fields/log.yaml, Parted */
   chunkBodies: defineTable({
     field: v.string(),
     inc: v.number(),
     part: v.optional(v.number()),
     chunk: v.bytes(),
   }).index("by_inc", ["field", "inc", "part"]),
-  /** The re-key map that retired incarnation `inc`, `version` the control's counter of the fold
-   * that wrote it, the answers past which carry it (docs/spec/fields/log.yaml, Repointed). */
+  /** docs/spec/fields/log.yaml, Repointed */
   chunkMaps: defineTable({
     field: v.string(),
     inc: v.number(),
@@ -448,9 +407,7 @@ export default defineSchema({
   })
     .index("by_inc", ["field", "inc"])
     .index("by_version", ["field", "version"]),
-  /** A writer's index in a field's dictionary; `rowId`, its row's hosted id, which a push reads
-   * every field of a row by, as every chunk table but the containers' documents keys it
-   * (docs/spec/fields/log.yaml, Behind). */
+  /** docs/spec/fields/log.yaml, Behind */
   chunkNames: defineTable({
     field: v.string(),
     rowId: v.string(),
@@ -464,8 +421,7 @@ export default defineSchema({
   chunkRows: defineTable({
     field: v.string(),
     rowId: v.string(),
-    /** The field's name in its row, which a settle walking the row's log folds it under
-     * (docs/spec/fields/log.yaml, Slice). */
+    /** docs/spec/fields/log.yaml, Slice */
     name: v.string(),
     ts: v.commitTs(),
     seq: v.number(),
@@ -478,11 +434,9 @@ export default defineSchema({
     wake: v.optional(v.string()),
     /** docs/spec/fields/hosted.yaml, Write */
     hosted: v.optional(v.string()),
-    /** The partition key of the principal whose device logged it, which ranks its framed
-     * records (docs/spec/fields/conflicts.yaml, Keyed). */
+    /** docs/spec/fields/conflicts.yaml, Framed */
     principal: v.optional(v.string()),
-    /** Its writer's `S` past the field's control once this row's records applied, as the call's
-     * log kept it beside its newest row (docs/spec/fields/log.yaml, Applied). */
+    /** docs/spec/fields/log.yaml, Applied */
     kept: v.optional(keptValidator()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
@@ -568,18 +522,7 @@ export default defineSchema({
     .index("by_writer", ["writer"])
     .index("by_key", ["key"]),
 
-  /**
-   * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an
-   * account's user, an audience's table and row), its tip's digest and length, and its `status`:
-   * `staged` before its first `Key`, then `keyed` by its newest generation's id, the one its wraps
-   * are held for ({@link Retained}); an audience's root names the root it `succeeds`, and is
-   * `succeeded` by the root whose first `Key` lands after it ({@link Succeeded}), and a root
-   * another's first `Key` outran is `reaped` (docs/spec/sync/keys.yaml, Gone). An audience's
-   * `members` counts the `Root` and the `Add`s it admitted less the `Remove`s of members it held,
-   * which a `Key` checks its staged wraps against ({@link Staged}). `generations` counts the
-   * `Key`s the log holds, and a successor's `reappended` the length of the log it succeeds through
-   * the newest entry it re-appended ({@link Reappended}). Digests and ids are lowercase hex.
-   */
+  /** docs/spec/sync/keys.yaml, Headed */
   keyrings: defineTable({
     root: v.string(),
     user: v.optional(v.string()),

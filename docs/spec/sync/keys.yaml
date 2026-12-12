@@ -1056,6 +1056,20 @@ Staged:
   from: [Paged, Keyring, Generation, principles.Events, principles.Cost]
   checked: [keyrings]
 
+Headed:
+  rule: >-
+    The component keeps one head a keyring: its root entry's digest, the name its root gives it (an
+    account's user, an audience's table and row), its tip's digest and length, and its `status`:
+    `staged` before its first `Key`, then `keyed` by its newest generation's id, the one its wraps
+    are held for (Retained); an audience's root names the root it `succeeds`, and is `succeeded` by
+    the root whose first `Key` lands after it (Succeeded), and a root another's first `Key` outran
+    is `reaped` (Gone). An audience's `members` counts the `Root` and the `Add`s it admitted less
+    the `Remove`s of members it held, which a `Key` checks its staged wraps against (Staged).
+    `generations` counts the `Key`s the log holds, and a successor's `reappended` the length of the
+    log it succeeds through the newest entry it re-appended (Reappended). Digests and ids are
+    lowercase hex.
+  from: [Appended, Retained, Succeeded, Reappended, Staged, Gone]
+
 Attributed:
   rule: >-
     The deployment admits an entry only when it attributes it to the caller through what it

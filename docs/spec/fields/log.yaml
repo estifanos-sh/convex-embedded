@@ -33,7 +33,7 @@ Slice:
     rows by the index `["table", "rowId", "ts", "seq"]` and its held fields' chunk rows by
     `["rowId", "ts", "seq"]`, each record of a chunk row at its own key (Cursor), and takes the slice
     so bounded over the whole row, a held field's at most 1,024 chunk rows, each field's rows judged
-    by the field's own rule, ending only between two places of a transaction: the hosted rows of a
+    by the field's own rule under the field's name in its row, which each chunk row keeps, ending only between two places of a transaction: the hosted rows of a
     transaction stand at one place below its records, and a record's rows in every field it wrote at
     its own (Cursor); a row at or below its field's own cursor is passed unfolded. The slice's first
     place is taken whole, past 1,024 chunk rows of a field where it holds more, for a slice ending
@@ -1777,7 +1777,7 @@ Behind:
     first to the last field of the row it reads (the controls and the adoption logs of those
     fields, the writer's dictionary entries, kept states and unfolded rows of them), so a record
     naming any number of a row's fields reads its row's documents in a constant number of ranges,
-    and the check holds no document of a field of the row it does not read, which
+    a field the transaction wrote since read alone, and the check holds no document of a field of the row it does not read, which
     another writer's push or settle folds: two pushes writing different fields of one row meet in
     the component on none of its documents, only on the row where both write it, as Convex's runs
     of them do. The push builds `S` from the check's snapshot,

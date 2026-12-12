@@ -191,7 +191,7 @@ an import between two resets or not, and the application's rows are then minted 
 row's list or tree held as chunks that names an `_id` takes the deployment's writer at that index,
 its counter the next of the field's from 0 in the row's order, and each tree node naming its parent
 by `_id` names the parent's new one. Every field's dictionary then gives the writers it indexes,
-after its first state's adoption, indexes past that one, whatever its row names, while its first
+after its first state's adoption, indexes past that one, whatever its row names, and from 0 while no `minted` row stands, while its first
 state stays the pure function of its value Born names. So no item takes an `_id` read before any
 reset, and the field's first start after it, keeping each `_id` the row names and indexing its
 writers past them and past the index (fields/merge.yaml, Born), mints none read before it either,

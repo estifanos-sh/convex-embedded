@@ -467,8 +467,9 @@ Verdicts:
 
 Versioned:
   rule: >-
-    A held field's version is the control's fold counter and the fold's own randomness, compared for
-    equality only. Every fold that changes the chunk state issues a fresh one into the control and
+    A held field's version is the control's fold counter and 64 bits of the fold's own randomness,
+    compared for equality only, so no version a device holds is issued again for another state, a
+    snapshot restore's included. Every fold that changes the chunk state issues a fresh one into the control and
     writes it as the application row's entry, which the control keeps as its row version, but the
     start of an unstarted field that leaves its value as it stands, which writes nothing to the row
     as a record that writes nothing writes nothing in plain Convex (Assigned); the row

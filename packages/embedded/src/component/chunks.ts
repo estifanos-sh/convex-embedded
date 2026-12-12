@@ -76,8 +76,7 @@ const rowValidator = () =>
     name: v.string(),
     records: v.bytes(),
     last: v.number(),
-    /** Its key in its transaction: the counter of the call's first record it holds plus one
-     * (docs/spec/fields/log.yaml, Cursor). */
+    /** docs/spec/fields/log.yaml, Cursor */
     seq: v.number(),
     wake: v.string(),
     pair: v.optional(pairValidator()),
@@ -107,9 +106,7 @@ const askedValidator = () => ({
   rest: v.number(),
   entry: v.optional(versionValidator()),
   own: v.optional(v.array(ownedValidator())),
-  /** The room the row is in, by its audience row's id: the fold's unit takes its marks and its
-   * cell's source, and each record ranks by its frame of that room (docs/spec/sync/peers.yaml,
-   * Ranked). */
+  /** docs/spec/sync/peers.yaml, Ranked */
   room: v.optional(v.string()),
 });
 
@@ -651,14 +648,7 @@ export const passed = query({
   },
 });
 
-/** A hosted (c) run's write of one field: `S` read stale inside (build3.md §6); `unchanged` when
- * it writes what `S` renders. Its row is folded in this transaction by the field's fold, which
- * starts a field not started, as a push's hold folds its own ({@link Hold}), and answers the
- * folded value for the run to render; a fold that refuses the row, or does not take it, refuses
- * the run whole ({@link HostedLaw}). It reaches the state through the stamp alone: `reset` while a
- * reset runs, for the run to store what it wrote in its row ({@link HostedReset}), and once the
- * state is cleared the index the rows' items are minted again under, for the run to store its write
- * minted so (docs/spec/sync/reset.md, Minted). */
+/** {@link Hold}; {@link HostedLaw}; {@link HostedReset}; docs/spec/sync/reset.md, Minted */
 export const hosted = mutation({
   get args() {
     return {

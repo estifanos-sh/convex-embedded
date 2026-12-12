@@ -66,10 +66,7 @@ export type Refused = Infer<ReturnType<typeof errorValidator>>;
 export const committedValidator = () => v.object({ field: v.string() });
 export type Committed = Infer<ReturnType<typeof committedValidator>>;
 
-/** {@link Resend} */
-/** How a record's write of a field held as chunks stood: applied, replaced by the deployment's
- * correction, or refused with its code. A record's verdicts stand in its held fields' order,
- * which names each one's field (docs/spec/fields/merge.yaml, Verdicts). */
+/** {@link Resend}; docs/spec/fields/merge.yaml, Verdicts */
 export const heldAnswerValidator = () =>
   v.object({
     verdict: v.union(
@@ -152,9 +149,7 @@ export const answerValidator = () =>
     error: v.optional(errorValidator()),
     fields: v.optional(v.array(committedValidator())),
     held: v.optional(judgedValidator()),
-    /** A `held` record's row, the key `(ts, seq)` of its log's last row on the call's snapshot,
-     * which the row's settle passes before the record goes again, and the backlog of every row it
-     * holds, in rows past each control's `through` (docs/spec/fields/log.yaml, Hold, Owed). */
+    /** docs/spec/fields/log.yaml, Hold, Owed */
     wait: v.optional(
       v.object({
         table: v.string(),

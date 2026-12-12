@@ -84,9 +84,7 @@ export const pushedValidator = () =>
     effects: v.optional(effectsValidator()),
     /** docs/spec/fields/lineage.yaml, Filed */
     filed: v.array(v.string()),
-    /** The audience rows whose membership row the record inserted naming its own caller, the
-     * application's join of the invite that caller filed there (docs/spec/sync/keys.yaml,
-     * Invited). */
+    /** docs/spec/sync/keys.yaml, Invited */
     admits: v.optional(
       v.array(v.object({ principal: v.string(), table: v.string(), row: v.string() })),
     ),
@@ -104,10 +102,8 @@ export const pushedValidator = () =>
         step: stepValidator(),
       }),
     ),
-    /** Each log-kind field of a row the record inserted whose value holds an item without an
-     * `_id`, started in the push's transaction from the empty value (docs/spec/fields/merge.yaml,
-     * Assigned). */
+    /** docs/spec/fields/merge.yaml, Assigned */
     starts: v.optional(v.array(startValidator())),
-    /** Its room frames, claims, plain units and sealed roots (docs/spec/sync/peers.yaml, Ranked). */
+    /** docs/spec/sync/peers.yaml, Ranked */
     room: v.optional(roomPushValidator()),
   });

@@ -1,11 +1,4 @@
-/**
- * {@link Reads} over a Convex query's `ctx.db`, each read the one index range `store.ts` names; or,
- * for a field whose row the caller named, one range of the row (`by_row`) read once for every
- * field of it the caller named, from the first to the last of them, so a push's check and hold read
- * a row's fields once a row however many it holds, and a read in a transaction holds no document
- * of a field of the row it was not asked, which another writer's fold writes
- * (docs/spec/fields/log.yaml, Behind). A field the transaction wrote since is read alone.
- */
+/** docs/spec/fields/log.yaml, Behind */
 import type { Doc, Id, QueryCtx } from "../server";
 import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
