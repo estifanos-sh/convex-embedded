@@ -68,6 +68,7 @@ mod read;
 mod removed;
 mod restart;
 mod rooms;
+mod scanned;
 mod settled;
 mod spread;
 mod values;
@@ -2627,6 +2628,13 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args.first().map(String::as_str) == Some("scanned") {
+        return if scanned::scanned() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if args.first().map(String::as_str) == Some("raw") {
         return if raw::raw() {
             ExitCode::SUCCESS
@@ -2916,6 +2924,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let refiled = settled::settled();
     let renamed = followed::followed();
     let unraw = raw::raw();
+    let scans = scanned::scanned();
     let repointed = match pairs::repointed() {
         Ok(line) => {
             println!("repointed: {line}");
@@ -2936,6 +2945,7 @@ pub fn run(args: &[String]) -> ExitCode {
         && refiled
         && renamed
         && unraw
+        && scans
         && repointed
         && roomed
     {
