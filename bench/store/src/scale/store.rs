@@ -40,6 +40,9 @@
 //! - `born rows` (S16): one push inserting `n` rows, each holding a held list whose item names no
 //!   `_id`, counted in the comparisons its lookups of the batch's rows took, a row's share, and its
 //!   allocations: the commit finds each row among the batch's by one probe.
+//! - `landed files` (S17): a page landing the files its row already holds, unchanged, each of `n`,
+//!   counted in the comparisons its diff of the row's held file ids took, a file's share: each id
+//!   is looked up by key, so a row costs `n` times what a file costs.
 //! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 
@@ -62,6 +65,7 @@ pub mod cut;
 pub mod damage;
 pub mod ingest;
 pub mod kept;
+pub mod landed;
 pub mod notes;
 pub use commit::commit;
 pub use corrupt::{Flaw, Recovery, corrupt};
@@ -311,7 +315,7 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
 
 /// Every gate group `store` runs, in its order.
 pub fn run(dir: &Path) -> Result<(), StorageError> {
-    let groups: [&Group<'_>; 7] = [
+    let groups: [&Group<'_>; 8] = [
         &plans,
         &counts,
         &settles,
@@ -319,6 +323,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         &bytes,
         &commit,
         &born::borns,
+        &landed::landings,
     ];
     let mut flat = true;
     for group in groups {

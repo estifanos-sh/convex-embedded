@@ -217,15 +217,22 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             for holding in holdings {
                 let previous = keys.file_row_holdings(&identity, subscription, &holding.member)?;
+                let before: FxHashSet<&str> = previous.iter().map(String::as_str).collect();
+                let after: FxHashSet<&str> = holding.files.iter().map(String::as_str).collect();
+                #[cfg(feature = "counters")]
+                crate::COMPARED.fetch_add(
+                    (previous.len() + holding.files.len()) as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 for file in &holding.files {
-                    if !previous.contains(file) {
+                    if !before.contains(file.as_str()) {
                         keys.file_holder_write(&identity, subscription, &holding.member, file)?;
                     }
                 }
-                for file in previous {
-                    if !holding.files.contains(&file) {
-                        keys.file_holder_delete(&identity, subscription, &holding.member, &file)?;
-                        lost.insert(file);
+                for file in &previous {
+                    if !after.contains(file.as_str()) {
+                        keys.file_holder_delete(&identity, subscription, &holding.member, file)?;
+                        lost.insert(file.clone());
                     }
                 }
             }

@@ -77,8 +77,8 @@ pub static WAS_KEPT: [std::sync::atomic::AtomicU64; 2] = [
 /// docs/spec/principles.yaml, Cost
 #[cfg(feature = "counters")]
 pub static GAPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Comparisons a session frame's lookups of its inserts and unsets took, and a commit's lookups of
-/// its batch's rows, which the bench reads.
+/// Comparisons a session frame's lookups of its inserts and unsets took, a commit's lookups of
+/// its batch's rows, and a page landing's lookups of the files a row held, which the bench reads.
 #[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// The held views a pass rendered into their rows, and their values' encoded bytes, which the
