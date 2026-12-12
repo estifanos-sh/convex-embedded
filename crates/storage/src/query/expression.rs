@@ -1,9 +1,4 @@
-//! Convex's filter expression, as `.filter` serializes it (convex-js
-//! `server/impl/filter_builder_impl.ts` `serializeExpression`) and convex-backend evaluates it
-//! (`crates/common/src/query.rs` `Expression::eval`, at `dfed7320f1a199b6de3781027e0717c87fe625be`):
-//! the same operations, the same value order, the same refusals in the same words. The
-//! deployment evaluates the same serialized expression in TypeScript
-//! (`packages/embedded/src/server/expression.ts`), held equal to this one by parity.
+//! docs/engineering/shape.yaml, Filter
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -15,11 +10,9 @@ use value::{Object, Value};
 
 use crate::StorageError;
 
-/// A refusal in Convex's words: a malformed field path, or an evaluation Convex refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub message: String,
-    /// A bound Convex imposes, refused as `limitExceeded` rather than as a malformed argument.
     pub exceeded: bool,
 }
 
@@ -82,7 +75,6 @@ pub enum Arithmetic {
 }
 
 impl Arithmetic {
-    /// The verb Convex's refusals name the operation by.
     const fn verb(self) -> &'static str {
         match self {
             Self::Add => "add",
@@ -114,13 +106,10 @@ impl Arithmetic {
     }
 }
 
-/// A dotted path of identifiers into a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldPath(Vec<String>);
 
 impl FieldPath {
-    /// Convex's `FieldPath::from_str`: the path trimmed of dots, each segment a field name that is
-    /// also an identifier.
     pub fn decode(path: &str) -> Result<Self, Refused> {
         let trimmed = path.trim_matches('.');
         if trimmed.is_empty() {
@@ -142,13 +131,11 @@ impl FieldPath {
         &self.0
     }
 
-    /// The top-level field the path starts at.
     #[must_use]
     pub fn root(&self) -> &str {
         self.0.first().map_or_default(String::as_str)
     }
 
-    /// The value at the path in `fields`, `None` where a step is missing or not an object.
     #[must_use]
     pub fn within<'v>(&self, fields: &'v Object) -> Option<&'v Value> {
         let (first, rest) = self.0.split_first()?;
@@ -218,7 +205,6 @@ fn identifier(name: &str) -> Result<(), Refused> {
     Ok(())
 }
 
-/// A document a filter reads: the fields `path` names.
 pub trait Environ {
     fn field(&self, path: &FieldPath) -> Option<&Value>;
 }
@@ -229,7 +215,6 @@ impl Environ for Object {
     }
 }
 
-/// One filter expression.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expression {
     Compare(Comparison, Box<Expression>, Box<Expression>),
@@ -239,19 +224,16 @@ pub enum Expression {
     And(Vec<Expression>),
     Or(Vec<Expression>),
     Field(FieldPath),
-    /// A literal, `None` for `undefined`.
     Literal(Option<Value>),
 }
 
 type Evaluated<'v> = Option<Cow<'v, Value>>;
 
 impl Expression {
-    /// Whether `environ` passes the filter: the expression must evaluate to a boolean.
     pub fn passes(&self, environ: &dyn Environ) -> Result<bool, Refused> {
         boolean(self.eval(environ)?.as_deref())
     }
 
-    /// Every field path the expression reads, in the order it names them.
     pub fn fields<'e>(&'e self, out: &mut Vec<&'e FieldPath>) {
         match self {
             Self::Compare(_, left, right) | Self::Arithmetic(_, left, right) => {
@@ -269,7 +251,6 @@ impl Expression {
         }
     }
 
-    /// convex-backend `Expression::eval`.
     pub fn eval<'v>(&'v self, environ: &'v dyn Environ) -> Result<Evaluated<'v>, Refused> {
         Ok(match self {
             Self::Field(path) => environ.field(path).map(Cow::Borrowed),
@@ -366,13 +347,10 @@ fn arithmetic(
     }
 }
 
-/// A float an operation made, every NaN the one a value holds: a NaN's sign is the platform's,
-/// on the deployment as on a device, so no comparison may depend on it.
 fn float(value: f64) -> Value {
     Value::Float64(if value.is_nan() { f64::NAN } else { value })
 }
 
-/// convex-backend `MaybeValue::into_boolean`.
 fn boolean(value: Option<&Value>) -> Result<bool, Refused> {
     match value {
         Some(Value::Boolean(b)) => Ok(*b),
@@ -384,7 +362,6 @@ fn boolean(value: Option<&Value>) -> Result<bool, Refused> {
     }
 }
 
-/// convex-backend `ConvexValue::type_name`, `undefined` for a missing value.
 fn type_name(value: Option<&Value>) -> &'static str {
     match value {
         None => "undefined",
@@ -399,11 +376,6 @@ fn type_name(value: Option<&Value>) -> &'static str {
     }
 }
 
-/// The order an index sorts values in (convex-backend `value/src/sorting.rs`): a missing value
-/// first, then null, integers, floats (IEEE total order), booleans, strings and bytes bytewise,
-/// arrays and objects element by element, a shorter prefix first. A pending commit timestamp is
-/// the largest integer, as convex-backend's pre-commit view holds it (`value/src/pending.rs`,
-/// `MAX_COMMIT_TS`) and the store keys it.
 #[must_use]
 pub fn compare(left: Option<&Value>, right: Option<&Value>) -> Ordering {
     match (left, right) {
@@ -455,7 +427,6 @@ fn order(left: &Value, right: &Value) -> Ordering {
     }
 }
 
-/// A value as convex-backend's `Display` writes it into a refusal.
 struct Shown<'v>(Option<&'v Value>);
 
 impl fmt::Display for Shown<'_> {

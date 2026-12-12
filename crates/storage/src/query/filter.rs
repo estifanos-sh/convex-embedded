@@ -4,16 +4,12 @@ use value::{Object, Value};
 
 use super::{Environ, Expression, FieldPath, Refused};
 
-/// A query's filters, which every row it hands on passes, noting each collaborative field of
-/// `declared` an evaluation reaches: a filter that reads one discloses it.
 pub struct Filters<'a> {
     expressions: &'a [Expression],
     declared: &'a [String],
     touched: Vec<Cell<bool>>,
 }
 
-/// A row as a filter reads it: its fields, and `_id` and `_creationTime` beside them when they
-/// are not among them.
 struct Row<'a> {
     system: Option<(Value, Value)>,
     fields: &'a Object,
@@ -46,7 +42,6 @@ impl<'a> Filters<'a> {
         }
     }
 
-    /// Whether a stored row, its fields beside its id and creation time, passes every filter.
     pub fn passes(&self, id: &str, creation_time: f64, fields: &Object) -> Result<bool, Refused> {
         if self.expressions.is_empty() {
             return Ok(true);
@@ -67,7 +62,6 @@ impl<'a> Filters<'a> {
         Ok(true)
     }
 
-    /// The collaborative fields an evaluation reached.
     #[must_use]
     pub fn disclosed(&self) -> Vec<String> {
         self.declared

@@ -1,5 +1,3 @@
-//! A device query's filter, as Convex defines it.
-
 mod expression;
 mod filter;
 
