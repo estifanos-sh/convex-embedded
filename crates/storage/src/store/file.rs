@@ -3,13 +3,10 @@ use super::{
     PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
 };
 
-/// The content type a sealed file is stored under (docs/spec/fields/sealed.yaml, File).
+/// docs/spec/fields/sealed.yaml, File
 pub const SEALED: &str = "application/octet-stream";
 
 impl Txn<'_> {
-    /// Deletes a file. One whose upload is still held keeps its bytes and its upload: the
-    /// mutations queued before this delete replay against the hosted file, and the delete's own
-    /// replay removes it there. The upload's completion drops the bytes.
     #[inline(never)]
     pub(super) fn file_delete(&self, storage_id: &str) -> Result<(), StorageError> {
         let now = self.store().clock.lock().reading.now_ms();
@@ -41,9 +38,6 @@ impl Txn<'_> {
         self.id_write(&deleted)
     }
 
-    /// Files a file the device stored, whose bytes `stage` holds, inside the caller's commit: the
-    /// bytes published and held, the metadata, its minted id's mapping and its pending upload.
-    /// The caller forgets the stage once the commit lands.
     pub(crate) fn file_store(
         &self,
         stage: u64,
@@ -53,8 +47,7 @@ impl Txn<'_> {
         self.file_upload(metadata)
     }
 
-    /// [`Self::file_store`] but its upload, which the first call naming the file writes
-    /// (docs/spec/fields/sealed.yaml, Attached).
+    /// docs/spec/fields/sealed.yaml, Attached
     pub(crate) fn file_keep(
         &self,
         stage: u64,
@@ -85,8 +78,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Whether the file this device stored as `storage_id` waits for a call to name it: its bytes
-    /// held under its minted id, and no upload written.
     pub(super) fn file_unnamed(&self, storage_id: &str) -> Result<bool, StorageError> {
         let local = self
             .id_read("_storage", storage_id)?
@@ -101,8 +92,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Refiles the unnamed file `metadata` names under the envelope `stage` holds, sealed from its
-    /// bytes, with its upload, in the caller's commit (docs/spec/fields/sealed.yaml, Attached).
+    /// docs/spec/fields/sealed.yaml, Attached
     pub(super) fn file_reseal(
         &self,
         stage: u64,
@@ -125,7 +115,6 @@ impl Txn<'_> {
         Ok(sealed)
     }
 
-    /// The first row a held page names the deployment's file `file` in.
     pub(super) fn file_holder(&self, file: &str) -> Result<Option<RemoteMember>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
@@ -140,12 +129,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Records what the rows `holdings` name of the deployment's files under `subscription`'s
-    /// page, and lets go of the files the rows `exited` named: one whose bytes the device does not
-    /// hold waits as a download, one the deployment no longer holds leaves the device with its
-    /// bytes, and one no held page's row names any longer leaves the device while its id stays
-    /// mapped. Only the rows named are read, never the page's others. Answers the device's ids of
-    /// the files that left, and whether any waits.
     pub(super) fn remote_files_write(
         &self,
         subscription: &str,
@@ -158,8 +141,6 @@ impl Txn<'_> {
         let mut left = self.file_holdings_write(subscription, holdings, exited)?;
         let mut waiting = false;
         for remote in files {
-            // A file this device deleted, or saw the deployment delete, never comes back: ids are
-            // never reused. One this device uploaded is filed under its hosted id.
             let local = match self.id_hosted("_storage", &remote.storage_id)? {
                 Some(mapping) if matches!(mapping.mapping, IdMappingContent::Deleted { .. }) => {
                     continue;
@@ -205,8 +186,6 @@ impl Txn<'_> {
         Ok((left, waiting))
     }
 
-    /// Lets go of every file a row of `subscription`'s page names, as the page leaves. Answers
-    /// the device's ids of the files that left.
     pub(super) fn remote_files_drop(
         &self,
         subscription: &str,
@@ -227,9 +206,6 @@ impl Txn<'_> {
         self.files_let_go(&lost)
     }
 
-    /// Writes the files each of `holdings` names under `subscription`, in place of those it named,
-    /// and drops those each of `exited` named, then lets go of each file it no longer names that
-    /// no other held page names. Answers the device's ids of the files that left.
     fn file_holdings_write(
         &self,
         subscription: &str,
@@ -265,8 +241,6 @@ impl Txn<'_> {
         self.files_let_go(&lost.iter().map(String::as_str).collect())
     }
 
-    /// Of `lost`, the files no held page names any longer leave the device, unless an upload
-    /// holds them. Answers the device's ids of those that left.
     fn files_let_go(&self, lost: &FxHashSet<&str>) -> Result<Vec<String>, StorageError> {
         let identity = self.identity_key.read();
         let mut released = Vec::new();
@@ -303,8 +277,6 @@ impl Txn<'_> {
         Ok(left)
     }
 
-    /// Forgets a file the deployment no longer holds: its bytes, its metadata and any download of
-    /// it leave, and its id stays mapped as deleted, so a read answers that it does not exist.
     fn file_gone(
         &self,
         local: &str,
@@ -339,9 +311,6 @@ impl Txn<'_> {
         self.id_write(&deleted)
     }
 
-    /// Installs a download while it still waits as `download` names it, in one commit: the bytes
-    /// the stage `stage` holds, or, with no stage, the bytes the store already holds under its
-    /// digest; its metadata; its hold; and the end of the download. Answers whether it did.
     pub(super) fn download_install(
         &self,
         download: &PendingDownload,
@@ -389,8 +358,6 @@ impl Txn<'_> {
     }
 }
 
-/// A page named a file by an id that is not the deployment's (the wire refuses one), so no
-/// mapping can file it and the row would read the file `null` rather than pending.
 #[cold]
 #[optimize(size)]
 #[inline(never)]

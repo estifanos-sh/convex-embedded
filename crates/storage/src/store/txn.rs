@@ -9,10 +9,6 @@ use super::Guarded;
 use super::{Driver, EmbeddedStore};
 use crate::driver::Savepoint;
 
-/// The store's operation lock, held. Everything that reads or writes the driver is a method on
-/// this guard, so a caller without the lock cannot reach it. The guard exposes only what the
-/// store internals need; the store's own lock-taking entry points stay out of reach so a
-/// transaction cannot re-enter them and deadlock.
 pub(crate) struct Txn<'a> {
     store: &'a EmbeddedStore,
     pub(super) driver: Source<'a>,
@@ -21,8 +17,6 @@ pub(crate) struct Txn<'a> {
     unnamed: RefCell<Vec<String>>,
 }
 
-/// Where a transaction's keyspace work runs: the driver's open transaction under the store's
-/// lock, or one pinned engine version, which a read answers from whatever store job runs.
 pub(crate) struct Source<'a> {
     driver: &'a Driver,
     mode: Mode<'a>,
@@ -45,8 +39,6 @@ pub(super) enum Scope {
 }
 
 impl Source<'_> {
-    /// Runs `work` on the store's keyspaces ([`Driver::keys`]), in the pinned version for a
-    /// snapshot read, every call of one read in the same one.
     pub(crate) fn keys<T>(
         &self,
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
@@ -96,9 +88,7 @@ impl<'a> Txn<'a> {
         self.unnamed.take()
     }
 
-    /// Runs `write` under a savepoint of the open transaction (docs/spec/storage/durability.md,
-    /// Savepoint): a write answering `None`, or refused, is taken back alone, and what the
-    /// transaction staged before it stands.
+    /// docs/spec/storage/durability.md, Savepoint
     pub(super) fn unit<T>(
         &self,
         write: impl FnOnce() -> Result<Option<T>, StorageError>,
@@ -145,9 +135,7 @@ impl<'a> Txn<'a> {
     }
 }
 
-/// A unit's savepoint, how many ids the transaction unnamed before it, where the held fields'
-/// journal stood (docs/spec/storage/durability.md, Cached), and how many room orders the
-/// transaction had lent.
+/// docs/spec/storage/durability.md, Cached
 type Unit = (Savepoint, usize, Option<super::held::Mark>, usize);
 
 #[cold]
@@ -177,9 +165,6 @@ impl EmbeddedStore {
         read(&self.lock())
     }
 
-    /// Runs `read` on the store's current version, pinned, without the store's lock: it never
-    /// waits behind a store job, and answers the state the last commit left, never one a job
-    /// has staged. `read` only reads keyspaces; a write it stages fails it.
     pub(crate) fn snapshot<T>(
         &self,
         read: impl FnOnce(&Txn<'_>) -> Result<T, StorageError>,

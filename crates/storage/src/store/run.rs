@@ -1,6 +1,4 @@
-//! A mutation's run: the rows its handler stages over the store, read back through the run as the
-//! handler wrote them, checked, measured and committed once the handler ends, with the push it
-//! queues (docs/spec/search/consistency.yaml, Queue).
+//! docs/spec/search/consistency.yaml, Queue
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -24,9 +22,7 @@ use crate::types::{
     RunWritten,
 };
 
-/// The plain fields a run that pushes set on a staged row (docs/spec/sync/peers.yaml, Effects):
-/// the whole row, less the fields of the row it replaced that it left out, or the fields its
-/// patches named.
+/// docs/spec/sync/peers.yaml, Effects
 #[derive(Clone)]
 enum Set {
     Untracked,
@@ -35,7 +31,6 @@ enum Set {
 }
 
 impl Set {
-    /// The set after a patch naming `keys` over `self`, the row's earlier set.
     fn patched(&self, keys: &[&str], unset: &[String]) -> Self {
         match self {
             Self::Untracked => Self::Untracked,
@@ -66,7 +61,6 @@ impl Set {
         }
     }
 
-    /// The image of `data` this set makes, without `merged`'s fields, and the fields it removed.
     fn image(&self, data: &Object, merged: &[Arc<str>]) -> Option<(Object, Vec<String>)> {
         let kept = |name: &str| {
             merged
@@ -100,13 +94,9 @@ impl Set {
     }
 }
 
-/// One staged row: its plain fields and each collaborative field the run wrote to it, as the
-/// handler's reads see them.
 #[derive(Clone)]
 struct Staged {
     data: Object,
-    /// The top-level collaborative fields `data` holds, each written by the run; and those the
-    /// run unset.
     written: Vec<Arc<str>>,
     cleared: Vec<Arc<str>>,
     creation_time: f64,
@@ -114,7 +104,6 @@ struct Staged {
     data_only: bool,
 }
 
-/// A row the run touched; one it inserted is `fresh`.
 #[derive(Clone)]
 struct Touched {
     table: String,
@@ -140,7 +129,6 @@ impl Touched {
     }
 }
 
-/// The row a staged write names, as its batch reads it.
 #[derive(Clone, Copy)]
 struct Spot<'r> {
     table: &'r str,
@@ -164,49 +152,36 @@ impl<'r> Spot<'r> {
 #[derive(Default)]
 struct Journal {
     undo: Vec<Undo>,
-    /// Where in `undo` each row's latest entry sits, by its place in `rows`. A row whose entry
-    /// stands at or past `fence` needs no second one: a rewind to any open mark pops back to the
-    /// first, which holds the row as that mark found it.
     saved: FxHashMap<usize, u32>,
-    /// The `undo` length when the latest mark was taken, never below the innermost open mark.
     fence: u32,
 }
 
-/// The row one write names, and what bounds it.
 struct Target<'a> {
     table: &'a str,
     id: &'a str,
     root: bool,
     runtime: &'a TableRuntime,
-    /// The length of the table's hosted ids, which a document is measured with.
     hosted: usize,
     room: RunRoom,
 }
 
-/// What a run's rows commit as: the batch, and what its push and its answer name of them.
 #[derive(Default)]
 struct Built {
     batch: WriteBatch<'static>,
     images: Vec<crate::push::Image>,
     inserts: Vec<crate::push::Insert>,
     changed: Vec<RunChange>,
-    /// What the record's run wrote.
     written: crate::types::Writes,
-    /// Whether a written row holds a pending commit timestamp, which the commit allocates.
     pending: bool,
     images_pending: bool,
 }
 
-/// Where an order reads one of its columns in a staged row.
 enum Column {
     Id,
     CreationTime,
     At(Option<FieldPath>),
 }
 
-/// One table's staged rows in one read order, each by its order fields' keys column by column,
-/// built when a read first walks that order and kept in step with every later write: a read costs
-/// a seek and the rows it walks, never every row the run staged. A rewind drops them all.
 pub(super) struct Ordered {
     table: String,
     fields: Vec<String>,
@@ -233,8 +208,6 @@ impl Ordered {
         }
     }
 
-    /// The key of the staged row `id`, created at `creation_time` and holding `data`, in this
-    /// order: one column for each of its fields, as an index keys it.
     pub(super) fn key(
         &self,
         id: &str,
@@ -253,7 +226,6 @@ impl Ordered {
             .collect()
     }
 
-    /// Puts the row at `index` where the run now stages it, or out of the order once deleted.
     fn place(&mut self, index: usize, row: &Touched) -> Result<(), StorageError> {
         if let Some(key) = self.keys.remove(&index) {
             self.rows.remove(&key);
@@ -272,8 +244,6 @@ impl Ordered {
     }
 }
 
-/// What a staged row adds to its table's count: one for an inserted row that stands, minus one for
-/// a stored row deleted.
 fn contribution(row: &Touched) -> i64 {
     match (row.fresh, &row.change) {
         (true, Change::Written(_)) => 1,
@@ -294,14 +264,12 @@ fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i6
     }
 }
 
-/// The inverse of one staged change, kept once a nested run marks a point to roll back to.
 enum Undo {
     Row(usize, Touched, Set),
     Added(usize),
     Mapped { key: Option<String> },
 }
 
-/// A mutation's staged state, held by the store from `run.start` to `run.finish`.
 pub(crate) struct Run {
     device: bool,
     time: f64,
@@ -311,16 +279,12 @@ pub(crate) struct Run {
     push: Option<crate::types::RunPush>,
     rows: Vec<Touched>,
     at: HashTable<usize>,
-    /// The fields each row of `rows` was set, by its place there, kept only by a run that pushes:
-    /// one that does not holds no mask and allocates none.
     masks: Vec<Set>,
     mappings: Vec<IdMap>,
     mapped: FxHashSet<String>,
-    /// Each table's hosted id length, read once a run.
     hosted: FxHashMap<String, usize>,
     journal: Option<Journal>,
     orders: Vec<Ordered>,
-    /// Per table, the rows the run inserted and has not deleted, less the stored rows it deleted.
     delta: FxHashMap<String, i64>,
     doc_writes: Vec<DocWrite<'static>>,
 }
@@ -378,7 +342,6 @@ fn not_object() -> StorageError {
     refused("expected a Convex object".to_owned())
 }
 
-/// The value at the dotted `path` of `fields`.
 fn at_path<'v>(fields: &'v Object, path: &str) -> Option<&'v Value> {
     let mut segments = path.split('.');
     let mut held = fields.get(segments.next()?)?;
@@ -388,7 +351,6 @@ fn at_path<'v>(fields: &'v Object, path: &str) -> Option<&'v Value> {
     Some(held)
 }
 
-/// `fields` with each top-level field `skip` names left out; borrowed when it names none.
 fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
     if fields
         .entries()
@@ -405,7 +367,6 @@ fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
     Cow::Owned(kept)
 }
 
-/// The encoding of `fields` as an object, each top-level field `skip` names left out.
 fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
     let kept = || {
         fields
@@ -470,8 +431,6 @@ impl Run {
         }
     }
 
-    /// The order of `table`'s staged rows by `fields`, built from every row the run staged the
-    /// first time a read asks for it.
     pub(super) fn ordered(
         &mut self,
         table: &str,
@@ -496,21 +455,16 @@ impl Run {
         self.orders.get(at)
     }
 
-    /// The row at `index` as the run stages it: its id, creation time and fields; `None` once
-    /// deleted.
     pub(super) fn staged(&self, index: usize) -> Option<(&str, f64, &Object)> {
         let row = self.rows.get(index)?;
         let write = row.write()?;
         Some((&row.id, write.creation_time, &write.data))
     }
 
-    /// Whether the run wrote or deleted the stored row `id` of `table`, which its staged row
-    /// stands in for.
     pub(super) fn stands_in(&self, table: &str, id: &str) -> bool {
         self.touched(table, id).is_some_and(|row| !row.fresh)
     }
 
-    /// The place in `rows` of the row `table` and `id` name.
     fn place(&self, table: &str, id: &str) -> Option<usize> {
         self.at
             .find(FxBuildHasher.hash_one((table, id)), |&index| {
@@ -519,8 +473,6 @@ impl Run {
             .copied()
     }
 
-    /// Keeps every built order of the row at `index` in step with it as the run now stages it; an
-    /// order the row cannot be keyed in is dropped, for the next read of it to build and refuse.
     fn reorder(&mut self, index: usize) {
         let Some(row) = self.rows.get(index) else {
             return;
@@ -533,8 +485,6 @@ impl Run {
         self.place(table, id).map(|index| &self.rows[index])
     }
 
-    /// The fields the run set on the row `table` and `id` name, where it pushes and an earlier
-    /// write set some.
     fn mask(&self, table: &str, id: &str) -> Option<&Set> {
         self.place(table, id)
             .and_then(|index| self.masks.get(index))
@@ -553,8 +503,6 @@ impl Run {
         }
     }
 
-    /// Empties the run's lookups of its rows, once its rows moved into its batch: its commit
-    /// reads none of them, and they would stay held beside the batch until the commit ends.
     fn spent(&mut self) {
         self.at.clear();
         self.mapped = FxHashSet::default();
@@ -562,8 +510,6 @@ impl Run {
         self.orders = Vec::new();
     }
 
-    /// The row `table` and `id` name, made when the run first touches it, now standing as
-    /// `change`.
     fn touch(&mut self, table: &str, id: &str, root: bool, change: Change) -> usize {
         if let Some(index) = self.place(table, id) {
             if let Some(journal) = &mut self.journal {
@@ -620,9 +566,6 @@ impl Run {
         }
     }
 
-    /// The next `_creationTime` as Convex hands them out (convex-backend
-    /// `common/src/document.rs`, `CreationTime::increment`): the clock at the first insert, then
-    /// the next double up for each later one.
     fn creation(&mut self, clock: f64) -> f64 {
         let bits = *self.creation.get_or_insert_with(|| clock.to_bits());
         self.creation = Some(bits + 1);
@@ -635,7 +578,6 @@ impl Run {
         journal.fence
     }
 
-    /// Drops the undo log back to `mark`, which no enclosing call can roll back to any longer.
     fn release(&mut self, mark: u32) {
         let Some(journal) = &mut self.journal else {
             return;
@@ -698,9 +640,6 @@ impl Run {
 }
 
 impl Run {
-    /// The push the run queues, when its mutation is replicated: what it names beside what the
-    /// store derives from the commit (its bases, the fields its images' records change), and of
-    /// `effects`, the jobs and files it made and the revision checkpoints it takes.
     #[inline(never)]
     fn envelope(
         &mut self,
@@ -774,8 +713,7 @@ impl EmbeddedStore {
 }
 
 impl Txn<'_> {
-    /// docs/spec/fields/log.yaml, Reads: of the rows a run's handler `read`, those of tables
-    /// holding a held field, but each row the run inserted, which no record before it names.
+    /// docs/spec/fields/log.yaml, Reads
     #[inline(never)]
     fn run_reads(
         &self,
@@ -824,7 +762,6 @@ impl Txn<'_> {
         Ok(RunStarted { time, receipt })
     }
 
-    /// Runs `work` on the open run.
     fn with_run<T>(
         &self,
         work: &mut dyn FnMut(&mut Run) -> Result<T, StorageError>,
@@ -833,7 +770,6 @@ impl Txn<'_> {
         work(run.as_mut().ok_or_else(no_run)?)
     }
 
-    /// What the run staged of `table`.
     pub(super) fn run_overlay(&self, table: &str) -> Result<crate::types::Overlay, StorageError> {
         self.with_run(&mut |run| {
             let mut overlay = crate::types::Overlay::default();
@@ -887,7 +823,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The length of `table`'s hosted ids, read once a run.
     fn run_hosted(
         &self,
         run: &mut Run,
@@ -904,8 +839,6 @@ impl Txn<'_> {
         Ok(length)
     }
 
-    /// The row `id` of `table` as the run's handler reads it, and its size as Convex counts the
-    /// document.
     pub(super) fn run_read(&self, table: &str, id: &str) -> Result<Option<RunRow>, StorageError> {
         let runtime = self.store().runtime(table)?;
         let mut run = self.store().run.lock();
@@ -934,9 +867,6 @@ impl Txn<'_> {
         }))
     }
 
-    /// The plain fields of the row a write of `id` stands on, its creation time, and its size as
-    /// Convex counts the document: the run's staged row or the stored one; `None` when neither
-    /// holds it.
     fn run_current<'r>(
         &self,
         run: &'r Run,
@@ -955,8 +885,6 @@ impl Txn<'_> {
         Ok(Some((Cow::Owned(fields), doc.creation_time())))
     }
 
-    /// Stages one write of the run's handler, its value encoded as `value`, unless it costs more
-    /// than `room` leaves: the meter refuses that write, so it stages nothing.
     #[inline(never)]
     pub(super) fn run_write(
         &self,
@@ -1096,8 +1024,6 @@ impl Txn<'_> {
             (Some(_), Some(earlier)) => earlier.patched(&keys, unset),
             (Some(_), None) => Set::Fields(keys.iter().map(|key| Arc::from(*key)).collect()),
         };
-        // The collaborative fields the row holds written: an earlier write's, unless this one sets
-        // or unsets them, and this one's.
         let mut carried: Vec<Arc<str>> =
             previous.map_or_else(Vec::new, |previous| previous.written.clone());
         let partial_set: Vec<Arc<str>> = written
@@ -1294,8 +1220,6 @@ impl Txn<'_> {
         Ok(answer)
     }
 
-    /// Ends the open run: a handler that returned commits what it staged, with its push and its
-    /// receipt; one that threw commits nothing. Either way the run's hold on the gate ends.
     pub(super) fn run_finish(
         &self,
         finish: RunFinish,
@@ -1337,8 +1261,6 @@ impl Txn<'_> {
         finished
     }
 
-    /// Streams the bytes of each file the run stored into a stage of its own, which its commit
-    /// publishes; a failure drops the stages opened so far.
     fn run_stage(
         &self,
         files: &[(crate::types::FileMetadata, Vec<u8>)],
@@ -1439,8 +1361,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The batch the run's rows commit as, with what its push and its answer name of them; the
-    /// run's rows move into it.
     #[inline(never)]
     fn run_batch(&self, run: &mut Run, changes: bool) -> Result<Built, StorageError> {
         let pushed = run.push.is_some();
@@ -1515,10 +1435,6 @@ impl Txn<'_> {
         Ok(built)
     }
 
-    /// What a row the run left written adds to its commit's batch, its push (when `pushed`) and,
-    /// when the commit answers its changes, its answer: `edited` holds the collaborative fields
-    /// each row's patches wrote. An inserted row's collaborative values move into its field writes,
-    /// and its plain fields move into its image, or its change when no image is pushed.
     #[inline(never)]
     fn run_staged(
         &self,
@@ -1609,8 +1525,6 @@ impl Txn<'_> {
         Ok(data)
     }
 
-    /// The field writes a row's collaborative fields add to its commit's batch: each field its
-    /// patches wrote or cleared, and each an inserted row carries.
     fn run_fields(
         &self,
         row: Spot<'_>,
@@ -1640,11 +1554,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// `value`, a collaborative value of `field` as this replica renders it, with each id its
-    /// validator declares named by its lineage id: a row filed under its hosted id that another
-    /// replica inserted offline by the id that replica minted, any other by the id this replica
-    /// holds it under (docs/spec/fields/lineage.yaml, Row); a held field's as it is, which its
-    /// commit names as its view does (docs/spec/fields/lineage.yaml, Held).
+    /// docs/spec/fields/lineage.yaml, Row, Held
     pub(super) fn lineage(
         &self,
         runtime: &TableRuntime,
@@ -1677,7 +1587,6 @@ impl Txn<'_> {
     }
 }
 
-/// The object a write's value encodes.
 fn decode(value: &[u8], names: &mut Names) -> Result<Object, StorageError> {
     match Value::decode_with(value, names).map_err(crate::data::refused)? {
         Value::Object(fields) => Ok(fields),
@@ -1685,7 +1594,6 @@ fn decode(value: &[u8], names: &mut Names) -> Result<Object, StorageError> {
     }
 }
 
-/// The top-level collaborative fields `fields` holds.
 fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
     fields
         .entries()
@@ -1694,8 +1602,6 @@ fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
         .collect()
 }
 
-/// Each of `fields` with the lists and trees its kind declares and whether it is held: what a
-/// replay's join stores of it (`server/run.ts`).
 fn placed(runtime: &TableRuntime, fields: &[Arc<str>]) -> Vec<RunMerged> {
     fields
         .iter()
@@ -1723,9 +1629,7 @@ fn placed(runtime: &TableRuntime, fields: &[Arc<str>]) -> Vec<RunMerged> {
         .collect()
 }
 
-/// docs/spec/fields/log.yaml, Removed: whether a patch setting `partial` of the collaborative
-/// fields `written` moves a held field's key on the row `current`: it unsets one the row holds, or
-/// sets one the row lacks to its kind's empty value.
+/// docs/spec/fields/log.yaml, Removed
 fn presence(
     runtime: &TableRuntime,
     written: &[Arc<str>],
@@ -1750,7 +1654,6 @@ fn presence(
     })
 }
 
-/// Refuses a write naming a `_creationTime` other than its row's.
 fn same_time(method: &str, time: Option<f64>, held: f64) -> Result<(), StorageError> {
     match time {
         Some(time) if time.to_bits() != held.to_bits() => Err(refused(format!(
@@ -1760,9 +1663,6 @@ fn same_time(method: &str, time: Option<f64>, held: f64) -> Result<(), StorageEr
     }
 }
 
-/// The collaborative fields a patch or replace naming `keys` writes, each a top-level one: a key
-/// above a collaborative field nested in it is refused, and a set's members are held to its
-/// member validator, as the deployment holds them.
 fn collaborative(
     runtime: &TableRuntime,
     keys: &[&str],
@@ -1819,7 +1719,6 @@ fn collaborative(
     Ok(written)
 }
 
-/// Refuses an inserted row's initial value of a collaborative field its kind cannot start from.
 fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> {
     for meta in &runtime.def.merge_fields {
         let Some(initial) = fields.get(&meta.field) else {
@@ -1856,9 +1755,6 @@ fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> 
     Ok(())
 }
 
-/// Checks the row a write leaves as Convex checks a document, and answers it with its size: its
-/// fields with `_id` and `_creationTime` at most 1,024, nested at most 16 levels, held to the
-/// table's validator, and no larger than a document.
 fn stage_check(
     runtime: &TableRuntime,
     fields: Object,
@@ -1891,8 +1787,6 @@ fn stage_check(
     Ok((fields, size))
 }
 
-/// The indexed columns of a row before a patch: `None` when the patch names none of them, else
-/// each column's encoded value. A row's columns are scalars, so they cost no more than its keys.
 struct Columns(Option<Vec<Option<Vec<u8>>>>);
 
 impl Columns {
@@ -1909,7 +1803,6 @@ impl Columns {
         }))
     }
 
-    /// Whether `merged` holds every column as the row held it before.
     fn kept(self, def: &crate::types::TableDef, merged: &Object) -> bool {
         let Some(before) = self.0 else {
             return true;

@@ -46,10 +46,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.results_confirm(&identity, confirmed, live, left))
     }
 
-    /// Writes one part of a result, the one `entry.position` names, landed at `landed`; whether
-    /// it changed. A part whose stored record has the same digest is unchanged, and is not read
-    /// at all. The rows the part it replaces kept are let go of either way
-    /// (docs/spec/queries/pagination.yaml, Keep).
+    /// docs/spec/queries/pagination.yaml, Keep
     pub(crate) fn result_write(
         &self,
         entry: &ResultEntry,
@@ -122,9 +119,6 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Whether the page whose part `entry` is holds each row the part splices in, in order: a
-    /// point read of that page's membership, which its own write, staged ahead of this one or
-    /// earlier in it, has brought up to date.
     fn result_held(&self, entry: &ResultEntry) -> Result<Vec<bool>, StorageError> {
         let Some(page) = &entry.page else {
             return Ok(Vec::new());
@@ -142,9 +136,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Every row the part of the result at `key` at `position` discloses as the store holds it:
-    /// the rows it splices in and those it keeps after its page let go of them, beside the part.
-    /// Its page's members are its page's membership, which the page's own writes let go of.
     pub(super) fn result_part_disclosed(
         &self,
         key: &str,
@@ -165,9 +156,6 @@ impl Txn<'_> {
         Ok(Some((stored.entry.part(), disclosed)))
     }
 
-    /// Has the part of the result at `key` at `position` keep `members`, rows its page lets go of
-    /// while the part stands, when the part holds its page's members: the part discloses them
-    /// until its next write replaces or drops it, as it did when its page held them.
     pub(super) fn result_keep(
         &self,
         key: &str,
@@ -215,7 +203,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Deletes every part of the result at `key`, and every mark of a part whose page left.
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         let positions = self
@@ -232,7 +219,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Deletes the part of the result at `key` the page at `position` holds; whether it held one.
     pub(crate) fn result_part_delete(
         &self,
         key: &str,
@@ -262,7 +248,6 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Whether a retained result other than `except` discloses `member`.
     pub(super) fn result_member_disclosed(
         &self,
         member: &RemoteMember,

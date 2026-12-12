@@ -1,13 +1,4 @@
-//! The row-revision snapshot.
-//!
-//! A rev's state is a *derived* projection of the materialized row, not a merge site. Every write
-//! rebuilds it from the row's current value and replaces the previous state wholesale; no code path
-//! imports one rev's state into another, forks a rev, or reconciles two writers. So the snapshot is
-//! the canonical encoding of a Convex value and the frontier is its content hash — there is no causal history here to
-//! encode, and `RevState::log` has no producer.
-//!
-//! Collaborative values live only in the field store (`crate::fields`). The row snapshot retains
-//! ordinary fields; read/restore overlays collaborative values at its boundary.
+//! docs/spec/storage/layout.md, Snapshot
 
 use value::{Tag, Value, Writer};
 
@@ -47,9 +38,6 @@ pub(crate) fn projection_to_state(
     })
 }
 
-/// The snapshot of a row holding `fields`, created at `creation`: its system fields come from
-/// `creation` alone, whatever `fields` holds of them. Written as `Value::Object` encodes
-/// `{ creationTime?, deleted: false, fields }`, names in their sorted order, without building it.
 pub(crate) fn row_snapshot(
     table: Option<&TableDef>,
     fields: &Fields,
@@ -80,7 +68,6 @@ fn write_row(
     write_ordinary(out, fields, table, "");
 }
 
-/// The snapshot of a deleted row.
 pub(crate) fn deleted_snapshot() -> Vec<u8> {
     let mut out = Writer::with_capacity(DELETED.len() + 4);
     out.byte(Tag::OBJECT);
@@ -90,9 +77,6 @@ pub(crate) fn deleted_snapshot() -> Vec<u8> {
     out.finish()
 }
 
-/// The row's ordinary fields under `prefix`: system fields and every declared merge field
-/// dropped, descending into an object that holds a merge field deeper down so the surviving
-/// siblings are kept.
 fn write_ordinary(out: &mut Writer, data: &Fields, table: Option<&TableDef>, prefix: &str) {
     let kept = |key: &str| !is_system_field(key) && !is_merge_field(table, prefix, key);
     out.byte(Tag::OBJECT);
@@ -116,7 +100,6 @@ fn write_ordinary(out: &mut Writer, data: &Fields, table: Option<&TableDef>, pre
     }
 }
 
-/// The part of `field` past the path `prefix` and its separator, the whole of it at the root.
 fn below<'a>(field: &'a str, prefix: &str) -> Option<&'a str> {
     if prefix.is_empty() {
         Some(field)
@@ -148,7 +131,6 @@ fn is_system_field(key: &str) -> bool {
     key == "_id" || key == "_creationTime"
 }
 
-/// A rev's snapshot as the value it encodes: `{ deleted, creationTime?, fields? }`.
 fn rev_snapshot(state: &RevState) -> Result<Fields, StorageError> {
     if state.snapshot.is_empty() {
         return Ok(Fields::new());
@@ -166,9 +148,6 @@ fn rev_snapshot(state: &RevState) -> Result<Fields, StorageError> {
     }
 }
 
-/// Materialize the visible row (`{_id, _creationTime, ...fields}`) from a rev's snapshot, or
-/// `None` if the rev is a tombstone. Total + deterministic for any rev (including bare fork/import
-/// revs) because `_creationTime` lives in the snapshot, not a separate row.
 pub(crate) fn rev_doc_read(
     state: &RevState,
     document_id: &str,
@@ -188,18 +167,12 @@ pub(crate) fn rev_doc_read(
     Ok(Some(Value::Object(row)))
 }
 
-/// Rev id for an archived copy of a rev's state (a reset loser): content-addressed by its
-/// snapshot's frontier, so re-deriving from the same state yields the same id and distinct states
-/// get distinct ids.
 pub(crate) fn archive_rev_id(snapshot: &[u8]) -> String {
     let mut hasher = value::Hasher::new(value::Domain::ARCHIVE);
     hasher.bytes(&value::Domain::SNAPSHOT.hash(snapshot));
     archived(&hasher.finish())
 }
 
-/// Rev id for the version a refused write kept of one row: named by the write and the row, never
-/// by the content, since two refused writes can leave rows that differ only in a collaborative
-/// field, which a row's frontier does not cover.
 pub(crate) fn refused_rev_id(mutation_id: &str, table: &str, document_id: &str) -> String {
     let mut hasher = value::Hasher::new(value::Domain::REFUSED);
     hasher
@@ -209,7 +182,6 @@ pub(crate) fn refused_rev_id(mutation_id: &str, table: &str, document_id: &str) 
     archived(&hasher.finish())
 }
 
-/// An archive id: `archive:` and the digest's first 128 bits.
 fn archived(digest: &value::Digest) -> String {
     const ARCHIVE: &str = "archive:";
     let mut id = String::with_capacity(ARCHIVE.len() + 32);

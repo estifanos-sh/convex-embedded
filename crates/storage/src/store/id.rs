@@ -30,12 +30,6 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.id_mapping_minted(&identity, mapping))
     }
 
-    /// Keeps `table`'s deployment table number as the row the deployment answered at snapshot
-    /// `at` shows it, and the table that number names. Every id of one table incarnation carries
-    /// its number, and a row the deployment holds at a snapshot belongs to the incarnation live
-    /// then, so the row seen at the latest snapshot names the current one; a row of an earlier
-    /// snapshot (an older page staged late) never replaces it, and a reference, which may outlive
-    /// the incarnation it names, is never counted.
     pub(super) fn hosted_number_note(
         &self,
         table: &str,
@@ -63,8 +57,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// `hosted_number_note` for each table `records` name, once: the row answered at the latest
-    /// snapshot, the first of them on a tie, as noting each row in turn would leave it.
     pub(super) fn hosted_numbers_note(
         &self,
         records: &[std::borrow::Cow<'_, AuthoritativeRow>],
@@ -112,13 +104,10 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// [`Self::hosted_number`] as a validator asks it: a number this store cannot read is one it
-    /// has not learned, which the deployment's replay judges.
     pub(super) fn numbers(&self) -> impl Fn(&str) -> Option<u32> + '_ {
         |table| self.hosted_number(table).ok().flatten()
     }
 
-    /// The deployment table number of `table`'s rows, once a page or settlement carried one.
     pub(super) fn hosted_number(&self, table: &str) -> Result<Option<u32>, StorageError> {
         let Some(held) = self.meta_kept(&format!("{HOSTED_TABLE_META}{table}"))? else {
             return Ok(None);
@@ -133,8 +122,6 @@ impl Txn<'_> {
         Ok(Some(u32::from_le_bytes(number)))
     }
 
-    /// The table deployment table number `number` names, once a page or settlement carried one
-    /// of its rows.
     pub(super) fn hosted_table(&self, number: u32) -> Result<Option<String>, StorageError> {
         self.read_meta(&format!("{HOSTED_NUMBER_META}{number}"))?
             .map(|bytes| {
@@ -145,8 +132,6 @@ impl Txn<'_> {
             .transpose()
     }
 
-    /// The length of the hosted ids `table`'s rows hold or will hold (`Hosted::length`): the
-    /// length of base32 text of its number's varint, sixteen bytes and a two-byte checksum.
     pub(super) fn hosted_length(&self, table: &str) -> Result<usize, StorageError> {
         if self.store().def(table)?.placement != super::TablePlacement::Replicated {
             return Ok(value::Limits::SHORTEST_ID);
@@ -158,7 +143,7 @@ impl Txn<'_> {
             }))
     }
 
-    /// docs/spec/fields/lineage.yaml, Pair: files each pair `named` the store lacks.
+    /// docs/spec/fields/lineage.yaml, Pair
     pub(crate) fn id_name(
         &self,
         named: &[crate::types::RemoteIdMap],
@@ -185,9 +170,7 @@ impl Txn<'_> {
         Ok((filed, commit))
     }
 
-    /// The other id of the lineage pair `id` is one of in `table`: a hosted id's lineage, or the
-    /// hosted id a lineage names, for a row the store files under its hosted id that another
-    /// replica inserted offline (docs/spec/fields/lineage.yaml, Pair).
+    /// docs/spec/fields/lineage.yaml, Pair
     pub(super) fn lineage_read(
         &self,
         table: &str,
@@ -198,8 +181,7 @@ impl Txn<'_> {
             .filter(|other| !Self::renaming(id, other)))
     }
 
-    /// The id a replay minted again for the row this device minted `id` for, which the store
-    /// files the row under or reaches it by (docs/spec/storage/ids.md, Renamed).
+    /// docs/spec/storage/ids.md, Renamed
     pub(super) fn renamed_read(
         &self,
         table: &str,
@@ -216,8 +198,6 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.lineage_read(&identity, table, id))
     }
 
-    /// Whether the entry `id` keys names a rename rather than a lineage pair: a pair joins a
-    /// minted id to a hosted one, a rename two minted ids.
     fn renaming(id: &str, other: &str) -> bool {
         let minted = |text| {
             matches!(
@@ -228,9 +208,7 @@ impl Txn<'_> {
         minted(id) && minted(other)
     }
 
-    /// Records each id `minted` renames, minted before for the row of `inserts` at its place that a
-    /// replay minted again, as reaching the id minted now, unless the store already files a row
-    /// under it or holds its pair (docs/spec/storage/ids.md, Renamed).
+    /// docs/spec/storage/ids.md, Renamed
     pub(super) fn id_rename(
         &self,
         inserts: &[(String, String)],
@@ -248,8 +226,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Files each kept `(table, from, to)` the store neither files a row under nor keys an entry
-    /// by: a pair when `to` is hosted, a rename when it is minted (docs/spec/storage/ids.md, Reset).
+    /// docs/spec/storage/ids.md, Reset
     pub(super) fn id_keep(&self, pairs: &[(String, String, String)]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         for (table, from, to) in pairs {
@@ -268,10 +245,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The row `id` names in `table` (`Locus`): a minted id by the mapping of the row filed
-    /// under it, else by its lineage once its settlement filed the row under its hosted id; a
-    /// hosted id by the mapping it resolves to (`id_hosted`). A minted id of another table, or of
-    /// a table that does not replicate, names no row it maps.
     pub(super) fn id_resolve<'a>(
         &self,
         table: &str,
@@ -331,7 +304,6 @@ impl Txn<'_> {
         }
     }
 
-    /// The mapping of the row `id` names in `table`, resolved as `id_resolve` resolves it.
     pub(super) fn id_mapping(
         &self,
         table: &str,
@@ -366,8 +338,6 @@ impl Txn<'_> {
         }
     }
 
-    /// Names, at any position in `value`, each id this device minted for a row whose settlement
-    /// answered its hosted id by that hosted id.
     pub(super) fn hosted_names(
         &self,
         value: &value::Value,
@@ -389,7 +359,6 @@ impl Txn<'_> {
         Ok(hosted)
     }
 
-    /// What the mapping of `table`'s row `local_id` maps to, read in place.
     pub(super) fn id_content(
         &self,
         table: &str,
@@ -412,8 +381,6 @@ impl Txn<'_> {
 }
 
 impl Txn<'_> {
-    /// `record` with every id its table's validator types bound to this device's id for the row
-    /// or file it names, or `None` when it names none to rewrite.
     pub(super) fn localize(
         &self,
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
@@ -439,8 +406,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Binds every id `table`'s validator types in `value` that names a mapped row or file to its
-    /// hosted id, as a push names it; an id with no hosted mapping yet stays the device's.
     pub(super) fn hosted_bind(
         &self,
         table: &str,
@@ -463,12 +428,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The local id a hosted `id` in one of `tables` names when it is not `id` itself: the row
-    /// this device inserted under the id it minted, or the file it resolves to (`id_hosted`);
-    /// `None` keeps `id`, the id every other row is filed under. An unmapped file's id is its
-    /// stable alias, which the file adopts when it arrives; `alias` decides whether that alias is
-    /// recorded as its mapping, never which id is chosen. An id two tables could hold and neither
-    /// maps is left as it came: a hosted id does not name its table.
     pub(super) fn local_for(
         &self,
         tables: &[String],
@@ -488,8 +447,6 @@ impl Txn<'_> {
             if let Some(mapping) = self.id_hosted(table, id)? {
                 return Ok((mapping.local_id != id).then_some(mapping.local_id));
             }
-            // A job is named locally only by the settlement of the record that scheduled it: an
-            // alias would name no job the device holds.
             if scheduled {
                 continue;
             }
@@ -515,8 +472,6 @@ impl Txn<'_> {
         Ok(Some(local))
     }
 
-    /// The mapping hosted id `convex_id` of `table` resolves to, the one rule every hosted-to-local
-    /// read follows: its live mapping, else the deleted one created last.
     pub(super) fn id_hosted(
         &self,
         table: &str,
@@ -533,8 +488,6 @@ impl Txn<'_> {
     }
 }
 
-/// Whether `local_for` records the alias it answers for an unmapped file's hosted id: a pull
-/// records it, so the file adopts it when it arrives; a read derives it and writes nothing.
 #[derive(Clone, Copy)]
 pub(super) enum Alias {
     Record(i64),

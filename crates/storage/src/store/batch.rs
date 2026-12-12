@@ -1,7 +1,5 @@
 use super::{FxHashSet, WriteBatch};
 
-/// A batch's fresh and data-only rows, each built once per commit so a lookup costs one probe, not
-/// a scan of the batch.
 pub(super) struct BatchRows<'a> {
     fresh: FxHashSet<(&'a str, &'a str)>,
     data_only: FxHashSet<(&'a str, &'a str)>,

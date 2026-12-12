@@ -9,15 +9,10 @@ use crate::push::PushView;
 use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue};
 
-/// The component's revisions table as the device store holds it; `revisions(table)` reads it.
 pub(crate) const REVISIONS: &str = "__e_revisions";
 
-/// The sequence a revision's settled write waits under: below every commit, so no push holds it.
 const SETTLED: i64 = 0;
 
-/// A write a revision is archived from: its mutation, when it ran, its collaborative after-images
-/// as its rows showed them, read before its answer resolved them (`left`), and, for a write the
-/// deployment refused, why (`refused`).
 pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
@@ -25,7 +20,6 @@ pub(super) struct Archive<'a> {
     pub(super) refused: Option<Refused<'a>>,
 }
 
-/// The after-images of a push by the row each names.
 pub(super) struct Images<'a>(FxHashMap<(&'a str, &'a str), &'a Image>);
 
 impl<'a> Images<'a> {
@@ -43,9 +37,6 @@ impl<'a> Images<'a> {
     }
 }
 
-/// The queued push a settlement settles: the rows it names, read in place from its record
-/// (`envelope`), and the push whole, its after-images indexed by row, decoded once a step reads
-/// an image.
 pub(super) struct Subject<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) envelope: Option<&'a PushView<'a>>,
@@ -71,7 +62,6 @@ impl<'a> Subject<'a> {
         }
     }
 
-    /// The push whole, decoded at the first step that reads an image of it.
     pub(super) fn push(&self, txn: &Txn<'_>) -> Result<Option<&'a Push>, StorageError> {
         if let Some(push) = self.whole.get() {
             return Ok(Some(push));
@@ -83,7 +73,6 @@ impl<'a> Subject<'a> {
         Ok(Some(self.whole.get_or_init(|| push)))
     }
 
-    /// The push's after-images by the row each names.
     pub(super) fn images(&self, txn: &Txn<'_>) -> Result<&Images<'a>, StorageError> {
         if let Some(images) = self.images.get() {
             return Ok(images);
@@ -95,7 +84,6 @@ impl<'a> Subject<'a> {
         Ok(self.images.get_or_init(|| images))
     }
 
-    /// The write its revisions are archived from.
     fn archive(&self) -> Result<Archive<'_>, StorageError> {
         let envelope = self.envelope.ok_or_else(|| {
             StorageError::Invariant("rejected push envelope is missing".to_owned())
@@ -109,8 +97,6 @@ impl<'a> Subject<'a> {
     }
 }
 
-/// Why the deployment refused a write, as its revision names it: the closed code the receipt
-/// keeps, and the data the receipt keeps beside it, or for an inadmissible write the refusal.
 #[derive(Clone, Copy)]
 pub(super) struct Refused<'a> {
     rejection: crate::types::Rejection,
@@ -143,10 +129,6 @@ impl<'a> Refused<'a> {
 }
 
 impl Txn<'_> {
-    /// Lists every revision a push that did not merge retained (refused, or applied as a Head or
-    /// `none`) in the component's revisions table, in the settlement's own transaction: the row's
-    /// after-image from the push and the field store's record `counter`, under its archive id. A
-    /// store without that table (one no runtime set up) keeps the archive alone.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -167,7 +149,6 @@ impl Txn<'_> {
         self.rev_list_indexed(&archive, settling.images(self)?, retained, now_ms)
     }
 
-    /// Lists the revisions `archive`'s write retained, as `rev_list_retained` does.
     pub(super) fn rev_list_archived(
         &self,
         archive: &Archive<'_>,
@@ -256,8 +237,7 @@ impl Txn<'_> {
             .is_some())
     }
 
-    /// docs/spec/mutations/revisions.yaml, Denial: the settling write's refused revision of the row an
-    /// insert's settlement filed under `hosted`.
+    /// docs/spec/mutations/revisions.yaml, Denial
     pub(super) fn rev_refile(
         &self,
         mutation_id: &str,
@@ -349,8 +329,6 @@ impl Txn<'_> {
         .map(Some)
     }
 
-    /// The id this replica holds a revision under: its own copy's, whichever way that arrived
-    /// first, else the one derived from the revision's id, so one revision is one row here.
     fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
         let runtime = self.store().runtime(REVISIONS)?;
         let scan = super::documents::doc_scan(
@@ -378,8 +356,6 @@ impl Txn<'_> {
         ))
     }
 
-    /// A revision a page disclosed, as this replica holds it: under the id its own copy of the
-    /// revision has, naming its row by the id this replica gives that row.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -415,10 +391,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Drops each revision this device wrote for a create or retain checkpoint of the settling push
-    /// that the deployment's run made no revision for, or another: the run wins, as it does on a
-    /// row the device inserted and the run did not make, and the deployment's own copy reaches the
-    /// device through the pages that list it.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -456,11 +428,7 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// Settles this device's own writes of revisions that the push at `commit_seq` carried. A
-    /// pulled copy waits beneath such a write while the push is queued. Once it settles, a refused
-    /// push leaves the deployment's last copy; an applied one is released as any row its write
-    /// wrote is (docs/spec/sync/pages.yaml, Applied), so a page read before the commit never takes
-    /// it back.
+    /// docs/spec/sync/pages.yaml, Applied
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -533,8 +501,6 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// Keeps a settled write of a revision the device holds no hosted id for pending until it is
-    /// released: its head moves off every queued sequence, to `SETTLED`, filed by `committed_at`.
     fn rev_await(&self, row: &RowKey, committed_at: i64, now_ms: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
@@ -553,9 +519,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Lands a pulled copy of a revision beneath this device's own write of it, and answers
-    /// whether that write still stands: until the push carrying it settles, and once it settled
-    /// applied, until a page read at or after its commit lands or it is released.
     pub(super) fn rev_beneath(
         &self,
         record: &AuthoritativeRow,
@@ -581,10 +544,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Releases at most `limit` of the revisions [`Self::rev_await`] keeps for a deployment time
-    /// at or before `through`: one a page has since given a hosted id is released as a settled row
-    /// is, and one still without leaves the device, as no held query returned it
-    /// (docs/spec/mutations/revisions.yaml, Replicas).
+    /// docs/spec/mutations/revisions.yaml, Replicas
     pub(super) fn rev_release(
         &self,
         through: i64,
@@ -639,7 +599,6 @@ impl Txn<'_> {
         row.insert("rowId".to_owned(), text(local_id));
         row.insert("origin".to_owned(), text(origin));
         row.insert("status".to_owned(), text("retained"));
-        // The deployment dates its copy by when the device ran the write; so does this one.
         row.insert("createdAt".to_owned(), value::Value::Float64(archive.time));
         if let Some(refused) = archive.refused {
             refused.write(&mut row);
@@ -661,9 +620,7 @@ impl Txn<'_> {
             ..
         }) = image
         {
-            // The push names the collaborative fields its write wrote, whose values its rows
-            // rendered (docs/spec/mutations/revisions.yaml, Named); every other field the row
-            // holds is as the device holds it now.
+            // docs/spec/mutations/revisions.yaml, Named
             let mut value = value.clone();
             if let value::Value::Object(fields) = &mut value {
                 for field in collaborative {
@@ -702,8 +659,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Archives the row's current version: under the refused `write`'s own id when one is named,
-    /// else under its content.
     pub(super) fn archive_current_rev(
         &self,
         table: &str,

@@ -72,8 +72,6 @@ pub(super) fn origin_disposition_decode(
     Ok(disposition)
 }
 
-/// The record as a candidate copies it: every payload it holds is decoded, so a copy never
-/// carries bytes the target could not read.
 pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageError> {
     match record.flags {
         ORIGIN_FLAGS_NONE => Origin::decode(record.kind, &record.payload).map(|_| ()),
@@ -110,9 +108,6 @@ pub(super) fn json_decode(got: &str) -> StorageError {
     }
 }
 
-/// A queued push's origin record as the store keeps it, written where the transaction stages it:
-/// its flags, then its `PushEnvelope` payload, which holds the push's bytes as
-/// `Origin::encode` frames them.
 pub(super) fn push_record(
     record: crate::keyspace::record::Record,
     push: &crate::push::Push,
@@ -129,7 +124,6 @@ pub(super) fn push_record(
     })
 }
 
-/// The queued push record `bytes` hold under `mutation_id`, which the record leaves unnamed.
 pub(super) fn push_decode(
     mutation_id: &str,
     bytes: &[u8],
@@ -142,9 +136,6 @@ pub(super) fn push_decode(
     Ok(push)
 }
 
-/// The commit sequence of the queued push record `bytes` hold, read without decoding the rest:
-/// a push's first fields are its mutation id and logical fingerprint, which the store holds
-/// empty, then its commit sequence (`packages/embedded/src/contract/push.ts`).
 pub(super) fn push_seq(bytes: &[u8]) -> Result<i64, StorageError> {
     let mut input = value::Reader::new(bytes);
     input
@@ -154,8 +145,6 @@ pub(super) fn push_seq(bytes: &[u8]) -> Result<i64, StorageError> {
         .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
 }
 
-/// The queued push record `bytes` hold, read in place: what a settlement reads of it without
-/// building its call, its arguments or its images' values.
 pub(super) fn push_view(bytes: &[u8]) -> Result<crate::push::PushView<'_>, StorageError> {
     let mut input = value::Reader::new(bytes);
     crate::push::PushView::read(&mut input)
@@ -163,7 +152,6 @@ pub(super) fn push_view(bytes: &[u8]) -> Result<crate::push::PushView<'_>, Stora
         .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
 }
 
-/// The mutation id a queued push's origin record is keyed by.
 pub(super) fn record_mutation(record: &OriginRecord) -> Result<&str, StorageError> {
     std::str::from_utf8(&record.record_key).map_err(|_| unnamed_push())
 }

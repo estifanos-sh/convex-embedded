@@ -1,10 +1,5 @@
-//! A row this device inserted offline, or a file it stored, is filed under the id it minted
-//! until its insert or upload settles, then under the hosted id the deployment answered, its
-//! minted id kept as its lineage (docs/spec/storage/ids.md, Settled). The rows that name the
-//! minted id meanwhile are recorded as they are written (`[Refs]`), so the settlement rewrites
-//! exactly those, in its own transaction; a queued push keeps the ids its mutation ran with and
-//! is read through their lineage. A row naming an id another replica minted, its pair not yet
-//! filed, is recorded alike, and filing the pair rewrites it (docs/spec/storage/ids.md, Unnamed).
+//! docs/spec/storage/ids.md, Settled, Unnamed
+//! docs/spec/storage/layout.md, Refs
 
 use value::{Minted, Value};
 
@@ -19,22 +14,17 @@ use crate::types::{FileMetadata, Origin, RowKey};
 
 const STORAGE: &str = "_storage";
 
-/// A settled insert or upload: its table, the id this device minted and the hosted id.
 pub(super) struct Settled<'a> {
     pub(super) table: &'a str,
     pub(super) minted: &'a str,
     pub(super) hosted: &'a str,
 }
 
-/// What one settled id's rekey hands back: the row's document taken out of the store, with its
-/// table's runtime, the rows recorded as holding the minted id, and the names of its fields.
 type Rekeyed = (Option<(Arc<TableRuntime>, Doc)>, Vec<(String, String)>);
 
-/// A rekey's commit, and each field it filed under a hosted id, by name, with that id.
 pub(crate) type Moved = Option<CommitResult>;
 
 impl Txn<'_> {
-    /// The minted ids `bytes` hold of a row or file whose insert or upload may settle, each once.
     fn minted_in(&self, bytes: &[u8]) -> Result<Vec<(String, String)>, StorageError> {
         let mut found = Vec::new();
         Value::minted(bytes, &mut |id| {
@@ -55,8 +45,6 @@ impl Txn<'_> {
         found
     }
 
-    /// Names each id `value` holds of a row or file whose settlement filed it under its hosted id
-    /// by that hosted id, as a value kept with the ids a write named is read.
     pub(super) fn refs_named(&self, value: &mut Value) -> Result<(), StorageError> {
         let mut found = Vec::new();
         value.held_minted(&mut |id| {
@@ -76,12 +64,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Before a batch writes its rows, names each id they hold of a row or file whose settlement
-    /// filed it under its hosted id by that hosted id, and records each they hold of one filed
-    /// under its minted id still: a row with a mapping or none yet, a file whose upload has not
-    /// completed (a hosted file's alias stays): a stale id an application kept, or a deployment's
-    /// row that names one, is never stored. A collaborative value keeps its ids as written
-    /// (docs/spec/fields/lineage.yaml, Row), so only what it holds still filed is recorded.
+    /// docs/spec/fields/lineage.yaml, Row
     #[inline(never)]
     pub(super) fn refs_note(&self, batch: &mut WriteBatch<'_>) -> Result<(), StorageError> {
         let mut held = Vec::new();
@@ -172,7 +155,6 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.refs_take(&identity, table, id))
     }
 
-    /// Forgets what holds `table`'s minted id `id` once the row's insert left the device unsettled.
     pub(super) fn refs_drop(&self, table: &str, id: &str) -> Result<(), StorageError> {
         if Minted::decode(id).is_none_or(|minted| minted.table != table)
             || self.id_content(table, id)?.is_some()
@@ -182,13 +164,7 @@ impl Txn<'_> {
         self.refs_take(table, id).map(drop)
     }
 
-    /// Names each id `push`, as `identity`'s partition of `generation` holds it, holds of a row
-    /// or file whose settlement filed it under its hosted id by that hosted id: its rows' ids and
-    /// images, its reads and its revisions. Its arguments stay as its mutation ran, so its
-    /// fingerprint does; they are bound as the push is sent.
-    /// docs/spec/storage/ids.md, Queued: each held row of `push`, as `identity`'s partition of
-    /// `generation` holds it, of a row whose settlement filed it under its hosted id, named by
-    /// that id and the held field the settlement refiled with it (Settled).
+    /// docs/spec/storage/ids.md, Queued
     pub(super) fn push_held_named(
         &self,
         generation: i64,
@@ -230,9 +206,6 @@ impl Txn<'_> {
         )
     }
 
-    /// What a settlement reads of a queued push in place, read through its lineage as
-    /// [`Self::push_named`] reads the push whole: each image's row and each field row, where it
-    /// names an id this device minted for a row settled since, by its hosted id.
     pub(super) fn envelope_named(
         &self,
         envelope: &mut crate::push::PushView<'_>,
@@ -260,8 +233,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// [`Self::push_named`] over a push's `images` and, with them, its field rows and revision
-    /// checkpoints.
     pub(super) fn images_named(
         &self,
         generation: i64,
@@ -328,12 +299,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Files each row or file `settled` names under its hosted id, as one pulled from the
-    /// deployment is filed, its minted id kept as its lineage: a row's document, mapping and head,
-    /// pending change, revisions, collaborative fields and accepted base; a file's mapping,
-    /// metadata and hold on its bytes. Every row recorded as holding a minted id then names the
-    /// hosted id instead. Answers the commit that did it, when it moved any, and the fields it
-    /// moved.
     pub(super) fn rekey(&self, settled: &[Settled<'_>]) -> Result<Moved, StorageError> {
         let mut renamed: FxHashMap<String, String> = FxHashMap::default();
         let mut moved = Vec::new();
@@ -394,8 +359,6 @@ impl Txn<'_> {
         self.refs_commit(rows).map(Some)
     }
 
-    /// Writes each row of `named` still held, under the id it is filed by now, with every id
-    /// `renamed` holds named by its hosted id.
     fn refs_renamed(
         &self,
         named: FxHashSet<(String, String)>,
@@ -411,7 +374,6 @@ impl Txn<'_> {
                 }
                 None => id,
             };
-            // A table the schema no longer declares holds no row.
             let runtime = match self.store().runtime(&table) {
                 Ok(runtime) => runtime,
                 Err(StorageError::InvalidIdent(_)) => continue,
@@ -440,9 +402,6 @@ impl Txn<'_> {
         )
     }
 
-    /// Files `row` under its hosted id, all but its document, which it answers taken out of the
-    /// store, with what held its minted id; `None` when no mapping maps it so. A table with no
-    /// collaborative field holds no field state to move.
     fn rekey_row(&self, row: &Settled<'_>) -> Result<Option<Rekeyed>, StorageError> {
         let runtime = self.store().runtime(row.table)?;
         let fielded = !runtime.merged.is_empty();
@@ -481,8 +440,6 @@ impl Txn<'_> {
         Ok(Some((doc.map(|doc| (runtime, doc)), held)))
     }
 
-    /// Files the file `file` names under its hosted id: its mapping, its metadata and its hold on
-    /// its bytes, with what held its minted id; `None` when no mapping maps it so.
     fn rekey_file(&self, file: &Settled<'_>) -> Result<Option<Rekeyed>, StorageError> {
         let identity = self.identity_key.read();
         let rekeyed = self.driver.keys(&mut |keys| {
@@ -513,8 +470,6 @@ impl Txn<'_> {
         Ok(Some((None, self.refs_take(STORAGE, file.minted)?)))
     }
 
-    /// Writes `doc` under `id` with its plain fields as `rename` leaves them: as it is stored when
-    /// they are as they were and it `moved`, and not at all when they are and it did not.
     fn doc_renamed(
         &self,
         runtime: &TableRuntime,
@@ -542,8 +497,6 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// Files the row's accepted base under its hosted id. Its queued base stays under the minted
-    /// id the queued pushes that wrote it name it by.
     fn origin_rekey(&self, row: &Settled<'_>) -> Result<(), StorageError> {
         let from = origin_key(&[row.table.as_bytes(), row.minted.as_bytes()]);
         let identity = self.identity_key.read();
@@ -585,8 +538,7 @@ impl Txn<'_> {
     }
 }
 
-/// `rename` over a row's fields and, in a revision, over the value it holds as its own encoding
-/// (docs/spec/mutations/revisions.yaml, Stored); whether either changed.
+/// docs/spec/mutations/revisions.yaml, Stored
 fn held_renamed(
     table: &str,
     fields: &mut Value,

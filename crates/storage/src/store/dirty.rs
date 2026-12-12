@@ -28,7 +28,6 @@ impl Txn<'_> {
             .map(DirtyHead::new))
     }
 
-    /// The commit sequence that last changed `table`'s row `document_id`, when it is pending.
     pub(super) fn dirty_updated(
         &self,
         table: &str,
@@ -152,11 +151,7 @@ impl Txn<'_> {
         self.doc_read(&row.table, &row.document_id)
     }
 
-    /// Rewrites each `v.id` the table declares inside a collaborative value from the row's
-    /// lineage id, as the group holds it, to this replica's id for the row
-    /// (docs/spec/fields/lineage.yaml, Pair). An id another replica minted names the row filed under
-    /// the hosted id it is the lineage of, and one this replica minted is its own; a hosted id
-    /// names the row this replica inserted under the id it minted, else the row filed under it.
+    /// docs/spec/fields/lineage.yaml, Pair
     pub(super) fn localize_ids(
         &self,
         table: &TableDef,

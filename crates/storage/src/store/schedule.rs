@@ -12,9 +12,6 @@ impl Txn<'_> {
         self.atomic(|| self.schedule_state(job_id, expected, state, now_ms, error))
     }
 
-    /// Cancels a job of a device-only function before it runs. A device-only function's scheduler
-    /// holds no other job: one of the deployment would still run there, so cancelling it, or an
-    /// id the device holds no job for, is refused.
     #[inline(never)]
     pub(super) fn schedule_cancel_local(
         &self,
@@ -35,8 +32,6 @@ impl Txn<'_> {
         )
     }
 
-    /// Cancels a job before it runs, or a hosted one the device holds complete: the deployment
-    /// runs it, and the cancel's replay cancels it there. Any other job is left as it is.
     #[inline(never)]
     pub(super) fn schedule_cancel(
         &self,
@@ -67,9 +62,6 @@ impl Txn<'_> {
         Ok(None)
     }
 
-    /// Completes the job a commit is the mutation of. It must be running under this stay's lease:
-    /// a job another stay took is not this commit's to complete, and running it would run it
-    /// twice.
     #[inline(never)]
     pub(super) fn schedule_complete_held(
         &self,
@@ -92,8 +84,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// Settles as `state` a job running under this stay's lease, answering it as written, or
-    /// `None` when this stay does not hold it.
     pub(super) fn schedule_settle(
         &self,
         job_id: &str,

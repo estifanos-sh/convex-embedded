@@ -7,10 +7,6 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.upload_create(&identity, upload))
     }
 
-    /// Claims the next upload for this stay past `after`: a pending one, or one an ended stay
-    /// claimed and never settled, unless a claim in `posting` holds it, its POST unanswered. With
-    /// none past `after`, the first before it, which was stored behind a walk of the queue that
-    /// had passed its place.
     pub(super) fn upload_lease_claim_next(
         &self,
         now_ms: i64,
@@ -67,8 +63,6 @@ impl Txn<'_> {
         Ok(None)
     }
 
-    /// Forgets the receipt of the upload while this stay holds it claimed; answers whether it
-    /// held it.
     pub(super) fn upload_receipt_forget(
         &self,
         local_storage_id: &str,
@@ -93,7 +87,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The claim this stay holds on the upload, in the partition the store stands in.
     pub(super) fn upload_claim(
         &self,
         local_storage_id: &str,
@@ -111,14 +104,10 @@ impl Txn<'_> {
         }))
     }
 
-    /// Whether the store stands in the partition `claim` was taken in, in the stay that took it.
     pub(super) fn upload_claim_current(&self, claim: &UploadClaim) -> bool {
         *self.identity_key.read() == *claim.identity && self.store().owner() == claim.owner
     }
 
-    /// Writes the upload `claim` names, in the partition it was taken in, while the claim still
-    /// holds it: `receipt` kept on it, and with `release` its lease let go. Answers whether the
-    /// claim held it. No other upload, partition or lease is reached.
     pub(super) fn upload_claim_write(
         &self,
         claim: &UploadClaim,

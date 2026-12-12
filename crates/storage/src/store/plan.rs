@@ -1,8 +1,4 @@
-//! The device's query executor: one call walks a plan's index range, lays the open run's staged
-//! rows over the store's, counts each row as the index yields it (`maximumRowsRead`, `maximumBytesRead`
-//! and the transaction's read limits, before any filter, as convex-backend's `index_range.rs`
-//! `start_next` counts), evaluates Convex's filter expression on it, and hands on only the rows
-//! every filter passes. A rejected row never leaves the store.
+//! docs/spec/storage/layout.md, Plan
 
 use std::cmp::Ordering;
 use std::collections::btree_map;
@@ -17,7 +13,6 @@ use crate::objects::Objects;
 use crate::query::Filters;
 use crate::types::{Bound, Order, Plan, PlanAnswer};
 
-/// What a read reads of a stored row: the top-level fields its filters read, in ascending order.
 struct Reads {
     read: Vec<String>,
 }
@@ -35,16 +30,12 @@ impl Reads {
     }
 }
 
-/// What the walk holds of a store row beside its bytes.
 #[derive(Clone, Copy)]
 enum Body<'b> {
-    /// Nothing: no filter reads the row and the read renders none of its fields.
     Stored,
-    /// The fields its filters read, and its size.
     Picked(&'b Fields, usize),
 }
 
-/// Two keys in the walk's order, compared column by column as the index orders them.
 fn compare_keys(left: &[Vec<u8>], right: &[Vec<u8>], order: Order) -> Ordering {
     let ascending = left
         .iter()
@@ -58,7 +49,6 @@ fn compare_keys(left: &[Vec<u8>], right: &[Vec<u8>], order: Order) -> Ordering {
     }
 }
 
-/// The key of `columns`, one encoded column each.
 fn encode_columns(columns: &[ColValue]) -> Key {
     columns.iter().map(ColValue::encode_key).collect()
 }
@@ -68,28 +58,22 @@ enum Next {
     Stop,
 }
 
-/// What a plan read reads each chunk of rows with.
 #[derive(Clone, Copy)]
 struct Scanner<'r> {
     runtime: &'r TableRuntime,
     reads: &'r Reads,
-    /// The open run a read of its handler lays over the store's rows.
     run: Option<&'r Run>,
 }
 
 impl Scanner<'_> {
-    /// Whether the open run wrote or deleted the store's row `id`, which the walk passes over.
     fn shadowed(&self, id: &str) -> bool {
         self.run
             .is_some_and(|run| run.stands_in(&self.runtime.def.name, id))
     }
 }
 
-/// A staged row's key in an order, one key a column.
 type Key = Vec<Vec<u8>>;
 
-/// The edges of the keys of an order a read walks: inside its bounds, over the first of the
-/// order's columns, and past `after` in its direction; `None` when no key lies between them.
 fn span(
     bounds: &[Bound],
     after: Option<&[ColValue]>,
@@ -97,7 +81,6 @@ fn span(
 ) -> Option<(Edge<Key>, Edge<Key>)> {
     let mut prefix: Key = Vec::new();
     let (mut low, mut high) = (Edge::Unbounded, Edge::Unbounded);
-    // A key past every key holding `value` in its column, and below every key past `value`.
     let beyond = |prefix: &[Vec<u8>], value: &ColValue| {
         let mut key = prefix.to_vec();
         let mut column = value.encode_key();
@@ -168,19 +151,15 @@ fn span(
     Some((low, high))
 }
 
-/// The rows the open run staged of a read's table, in the read's order, inside its range and past
-/// where it resumes, looked at one at a time.
 struct Buffered<'r> {
     run: &'r Run,
     order: &'r Ordered,
     rows: btree_map::Range<'r, Key, usize>,
     descending: bool,
-    /// The next row's key and its place in the run, once looked at.
     next: Option<(&'r Key, usize)>,
 }
 
 impl Buffered<'_> {
-    /// The next row's key, looked at.
     fn peek(&mut self) -> Option<&[Vec<u8>]> {
         if self.next.is_none() {
             let entry = if self.descending {
@@ -196,39 +175,28 @@ impl Buffered<'_> {
     }
 }
 
-/// Where a row the walk reads stands: a staged row by its place among those it read, or a store
-/// row by its chunk and its place in it, which a page splitting at its middle row reads the key of once the walk ends.
 #[derive(Clone, Copy)]
 enum Place {
     Staged(usize),
     Store(usize, usize),
 }
 
-/// The walk's running tally.
 struct Walk<'p> {
     plan: &'p Plan,
     staging: Option<Buffered<'p>>,
-    /// The key of each staged row the walk read, in order, and its place in the run.
     staged: Vec<(&'p Key, usize)>,
-    /// The walk's end, encoded once.
     end: Option<Key>,
-    /// The buffer a store row's key is written into.
     probe: Key,
     filters: Filters<'p>,
     answer: PlanAnswer,
     rows: Objects,
     emitted: usize,
-    /// The bytes the page's limits count: each row as the device holds it.
     scanned: usize,
-    /// The place of the row being visited, and of every row the walk read.
     at: Place,
     places: Vec<Place>,
     stopped: bool,
-    /// Where the store's walk stands, which the next chunk and execution resume past, and the hit
-    /// of the chunk being walked that moved it, whose key it takes when the chunk ends.
     after: Option<Vec<ColValue>>,
     after_at: Option<usize>,
-    /// The row the walk read last.
     last: Option<Place>,
 }
 
@@ -254,18 +222,14 @@ impl<'p> Walk<'p> {
         }
     }
 
-    /// Whether a row's key decides anything: the walk compares it with its end, or with the
-    /// staged rows still ahead. A key nothing compares is never built.
     fn compares(&mut self) -> bool {
         self.end.is_some() || self.ahead().is_some()
     }
 
-    /// The key of the next staged row ahead of the walk.
     fn ahead(&mut self) -> Option<&[Vec<u8>]> {
         self.staging.as_mut().and_then(Buffered::peek)
     }
 
-    /// Whether the page's limits stop it before another row.
     fn spent(&self) -> bool {
         let Some(limits) = self.plan.page else {
             return false;
@@ -276,9 +240,6 @@ impl<'p> Walk<'p> {
                 || limits.bytes.is_some_and(|bytes| self.scanned >= bytes))
     }
 
-    /// Visits one row in walk order; `Stop` once the walk ends before or at it.
-    /// `size` is the row's fields' size; `fields` the row built, which a walk with no filter
-    /// leaves unbuilt.
     fn visit(
         &mut self,
         key: Option<&[Vec<u8>]>,
@@ -332,7 +293,6 @@ impl<'p> Walk<'p> {
         Ok(Next::Go)
     }
 
-    /// Hands on the store's row `id`, created at `creation_time` and stored as `bytes`.
     fn hand(
         &mut self,
         data: &Data,
@@ -344,7 +304,6 @@ impl<'p> Walk<'p> {
         Ok(())
     }
 
-    /// Visits the next staged row.
     fn staged(&mut self) -> Result<Next, StorageError> {
         let Some(staging) = &mut self.staging else {
             return Ok(Next::Go);
@@ -375,8 +334,6 @@ impl<'p> Walk<'p> {
         Ok(next)
     }
 
-    /// Visits every staged row before `key` in walk order; `key` is the row's whenever a staged
-    /// row is ahead.
     fn staged_before(&mut self, key: Option<&[Vec<u8>]>) -> Result<Next, StorageError> {
         let order = self.plan.order;
         while let Some(next) = self.ahead() {
@@ -392,7 +349,6 @@ impl<'p> Walk<'p> {
 }
 
 impl Txn<'_> {
-    /// Executes `plan` from one snapshot.
     pub(super) fn plan_read(&self, plan: &Plan) -> Result<PlanAnswer, StorageError> {
         let runtime = self.store().runtime(&plan.table)?;
         let bounds = plan.bounds.as_deref().unwrap_or(&[]);
@@ -406,7 +362,6 @@ impl Txn<'_> {
         // docs/spec/queries/pagination.yaml, Reached
         scan.until.clone_from(&plan.end);
         let reads = Reads::new(plan);
-        // The run is held for the whole read: nothing the walk reaches takes it again.
         let mut held = plan.run.as_ref().map(|_| self.store().run.lock());
         let run = match (&plan.run, held.as_deref_mut()) {
             (Some(fields), Some(Some(run))) => Some((run.ordered(&plan.table, fields)?, &*run)),
@@ -436,7 +391,6 @@ impl Txn<'_> {
         };
         let mut walk = Walk::new(plan, staging);
         let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
-        // What each chunk found, without its bodies, kept for the keys the answer names.
         let mut kept: Vec<Found> = Vec::new();
         loop {
             scan.after.clone_from(&walk.after);
@@ -458,9 +412,6 @@ impl Txn<'_> {
                 }
                 break;
             }
-            // A chunk whose bodies the store step's bytes cut short read index entries it never
-            // used: the next reads as many as the step held. One every filter thinned reads
-            // twice as many.
             chunk = if bodies < chunk {
                 bodies.max(1)
             } else {
@@ -470,8 +421,6 @@ impl Txn<'_> {
         Self::plan_answer(walk, &kept)
     }
 
-    /// Reads the chunk `place` of the read, `chunk` rows past where the walk stands, walking each
-    /// row as its body is read; what it found, and whether the walk ended in it.
     fn plan_chunk(
         &self,
         reading: &Scanner<'_>,
@@ -510,8 +459,6 @@ impl Txn<'_> {
         Ok((found, done))
     }
 
-    /// Walks the store row `found` holds at `index` of the chunk `place`, stored as `stored`,
-    /// with what `body` holds of it. Whether the walk ended at it.
     fn plan_row(
         reading: &Scanner<'_>,
         walk: &mut Walk<'_>,
@@ -538,10 +485,6 @@ impl Txn<'_> {
             walk.after_at = Some(index);
             return Ok(false);
         }
-        // A row no filter picked from is copied into the answer as it is measured, and cut from
-        // it again when the walk does not hand it on: one walk of its bytes, not two. A filtered
-        // row is measured as its filters' fields are picked from it, and copied only once it
-        // passes.
         let mark = walk.rows.mark();
         let (size, copied, fields) = match body {
             Body::Picked(fields, size) => (size, false, Some(fields)),
@@ -589,7 +532,6 @@ impl Txn<'_> {
             last,
             ..
         } = walk;
-        // The columns of the staged row at `index` of the run.
         let staged_columns = |index: usize| -> Result<Option<Vec<ColValue>>, StorageError> {
             staging
                 .as_ref()
@@ -599,7 +541,6 @@ impl Txn<'_> {
                 })
                 .transpose()
         };
-        // The key of the row at `place`, which the walk read.
         let key = |place: Place| -> Result<Option<Vec<ColValue>>, StorageError> {
             match place {
                 Place::Staged(at) => staged
@@ -633,7 +574,6 @@ impl Txn<'_> {
                     .flatten();
             }
         }
-        // The walk stands past the last staged row it read when that row lies past its store's.
         answer.after = match (after, staged.last()) {
             (Some(after), Some((read, _)))
                 if compare_keys(&encode_columns(&after), read, plan.order).is_ge() =>

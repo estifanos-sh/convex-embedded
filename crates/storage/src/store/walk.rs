@@ -1,19 +1,15 @@
-//! Where a table's document validator types `v.id`, compiled once per table: the subtrees a row's
-//! references sit in, so localizing a row walks only them. A union's members fold into one shape
-//! (`docs/spec/fields/lineage.yaml, Row`). The TypeScript walk (`schema/id.ts` `Walk`) is the same
-//! compile.
+//! docs/spec/fields/lineage.yaml, Row
+//! docs/spec/storage/layout.md, Walk
 
 use sequence::Kind;
 use value::Value;
 
 use crate::error::StorageError;
 
-/// Answers the id a position holding `id`, of one of the tables given, is rewritten to.
 pub type Bind<'a> = dyn FnMut(&[String], &str) -> Result<Option<String>, StorageError> + 'a;
 
 #[derive(Debug, Default)]
 pub struct Walk {
-    /// The tables an id at this position may name; empty where no id sits here.
     tables: Vec<String>,
     fields: Vec<(String, Walk)>,
     items: Option<Box<Walk>>,
@@ -21,7 +17,6 @@ pub struct Walk {
 }
 
 impl Walk {
-    /// The references `validator` declares beside a table's merge fields as one map, if any.
     pub fn compile(validator: &Value, declared: Option<&Kind>) -> Option<Self> {
         let mut shape = Self::default();
         match validator.get("type").and_then(Value::as_str)? {
@@ -71,7 +66,6 @@ impl Walk {
         (!shape.empty()).then_some(shape)
     }
 
-    /// The references of `field`, a dotted path of object fields inside this shape.
     pub(crate) fn field(&self, field: &str) -> Option<&Self> {
         let mut shape = self;
         for segment in field.split('.') {
@@ -83,13 +77,11 @@ impl Walk {
         Some(shape)
     }
 
-    /// The tables an id at this position may name; empty where no id sits here.
     #[must_use]
     pub fn tables(&self) -> &[String] {
         &self.tables
     }
 
-    /// Every table an id anywhere inside this shape may name, added to `out`.
     pub(crate) fn every<'s>(&'s self, out: &mut Vec<&'s str>) {
         out.extend(self.tables.iter().map(String::as_str));
         for (_, child) in &self.fields {
@@ -100,9 +92,6 @@ impl Walk {
         }
     }
 
-    /// The shapes a value inside one of this shape takes, in the order [`Self::rewrite`] applies
-    /// them: under an object's field `name`, the field it declares, then its record's values;
-    /// under `None`, an array's items.
     pub fn inside<'s>(&'s self, name: Option<&str>, out: &mut Vec<&'s Self>) {
         match name {
             Some(name) => {
@@ -148,7 +137,6 @@ impl Walk {
         }
     }
 
-    /// The JSON pointer of every id `value` carries where this shape types one.
     pub fn references(&self, value: &value::Value, at: &str, out: &mut Vec<String>) {
         match value {
             value::Value::String(_) if !self.tables.is_empty() => out.push(at.to_owned()),
@@ -177,9 +165,6 @@ impl Walk {
         }
     }
 
-    /// The object `row` encodes with every id in it that `bind` answers rewritten: only the
-    /// fields this shape types an id in are built, every other copied as its own encoding.
-    /// `None` when none changed.
     pub(crate) fn rewrite_encoded(
         &self,
         row: &value::Shared,
@@ -217,8 +202,6 @@ impl Walk {
         Ok(Some(value::Shared::new(bytes)))
     }
 
-    /// Rewrites every id in `value` that `bind` answers, given the tables its position may name;
-    /// whether any changed.
     pub fn rewrite(
         &self,
         value: &mut value::Value,

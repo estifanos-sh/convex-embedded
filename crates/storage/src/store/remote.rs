@@ -14,8 +14,6 @@ mod queued;
 mod settle;
 mod settled;
 
-/// What the retained result owning a subscription still discloses: the rows it keeps, the rows
-/// its previous version disclosed and this one no longer does, and its key.
 #[derive(Default)]
 pub(super) struct ResultDisclosure<'a> {
     pub(super) retained: FxHashSet<RemoteMember>,
@@ -23,15 +21,12 @@ pub(super) struct ResultDisclosure<'a> {
     pub(super) replacing: &'a [String],
 }
 
-/// What the result parts a page write lands and drops disclose: the stored parts they replace,
-/// the rows the new parts keep, and the rows only the replaced ones named.
 pub(super) struct PartsDisclosure {
     replacing: Vec<String>,
     retained: FxHashSet<RemoteMember>,
     released: FxHashSet<RemoteMember>,
 }
 
-/// What an applied settlement writes, borrowed from its outcome.
 #[derive(Clone, Copy)]
 pub(super) struct Applied<'a> {
     ids: &'a [crate::types::RemoteIdMap],
@@ -41,8 +36,6 @@ pub(super) struct Applied<'a> {
     revisions: &'a [crate::types::RemoteRevisionMap],
 }
 
-/// The `ConvexError` data a rejected record carries, as the deployment disclosed it: what a
-/// Convex client reads as `error.data`.
 fn rejected_data(rows: Option<&crate::types::SettledRows>) -> Option<&Value> {
     match rows {
         Some(crate::types::SettledRows::Refused { data, .. }) => data.as_deref(),
@@ -165,7 +158,6 @@ impl EmbeddedStore {
         self.observe_clock(Self::authoritative_clock(records));
     }
 
-    /// The latest deployment time among `records`.
     pub(super) fn authoritative_clock(records: &[AuthoritativeRow]) -> Option<i64> {
         records
             .iter()
@@ -180,8 +172,6 @@ impl EmbeddedStore {
     }
 }
 
-// Adopting one authoritative row writes its projection and mapping when the server has a row,
-// its deletion when the server has none, and drops the stale local rows either way.
 pub(super) fn adopt_batch(
     table: &TableDef,
     record: &AuthoritativeRow,
@@ -236,8 +226,6 @@ enum Deletion {
     Settled,
 }
 
-/// What a membership write changed: the projections it deleted, and the members that entered
-/// and left.
 pub(super) struct Membered {
     pub(super) deleted: usize,
     pub(super) entered: Vec<RemoteMember>,
@@ -257,8 +245,6 @@ pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> Str
 }
 
 impl Txn<'_> {
-    /// Queues the push `mutation_id` under the header of its commit `commit_seq`; its envelope
-    /// is its origin record's.
     #[inline(never)]
     pub(super) fn header_write(
         &self,

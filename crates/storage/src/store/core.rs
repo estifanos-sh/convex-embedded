@@ -12,8 +12,7 @@ use crate::keyspace::marks::Mark;
 use crate::keyspace::table::Table;
 use crate::types::IdentityState;
 
-/// docs/spec/storage/end.md, Corrupt: held under the path's lock, so it outlives an ended
-/// instance for as long as the core holds it.
+/// docs/spec/storage/end.md, Corrupt
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Found {
     #[default]
@@ -61,9 +60,6 @@ fn nested() -> StorageError {
     StorageError::Invariant("a held write ran inside another transaction".to_owned())
 }
 
-/// Whether `error` says the store holds what this build cannot read: another layout's bytes,
-/// none an engine store holds, or bytes a checksum or structure check refused. The outbox's own
-/// refusal is not one: it never reaches the store.
 fn unreadable(error: &StorageError) -> bool {
     matches!(
         error,
@@ -74,16 +70,11 @@ fn unreadable(error: &StorageError) -> bool {
 }
 
 impl EmbeddedStore {
-    /// The replica id the store holds in memory for the active partition, which a rotation, a
-    /// clear and a partition move each replace as they commit; none until it is first read.
     #[must_use]
     pub fn replica_held(&self) -> Option<[u8; 16]> {
         self.replica_id.read()
     }
 
-    /// Deletes the store at `path`, whatever layout wrote it, so the next open starts empty:
-    /// every row, pending write, revision and blob it held. Refused while any store holds the
-    /// path open, in this process or another.
     pub fn delete(path: &str) -> Result<(), StorageError> {
         #[cfg(not(target_arch = "wasm32"))]
         let _lease = OwnerLease::try_take(path, &lock_key(path))?;
@@ -92,17 +83,7 @@ impl EmbeddedStore {
         Driver::delete(path)
     }
 
-    /// Opens the store on `identity_key`'s partition, then moves to the identity cached under
-    /// `selector_key` when the store holds one.
-    ///
-    /// A store this build cannot read (another layout wrote it, or its bytes hold no store) is
-    /// emptied and opened afresh: its outbox, which lies outside it in a format no version
-    /// changes, keeps every write it had not sent, and the core replays them
-    /// (docs/spec/storage/outbox.md, Recovery). An outbox this build cannot read refuses the open
-    /// and leaves every byte.
-    ///
-    /// `key` is the store's key, which seals every byte it writes (docs/spec/storage/cipher.md,
-    /// Key): a store another key sealed cannot be read, and is emptied as another layout's is.
+    /// docs/spec/storage/outbox.md, Recovery; docs/spec/storage/cipher.md, Key
     pub fn open(
         path: &str,
         selector_key: &str,
@@ -114,10 +95,7 @@ impl EmbeddedStore {
         Self::opened(path, selector_key, identity_key, seed, key, now, false)
     }
 
-    /// [`Self::open`] on a store emptied first, its outbox left, under the one lease the open
-    /// takes, so no other open comes between: the core's reopen of a store whose deployment's
-    /// state was reset under it, which replays every write it had not sent
-    /// (docs/spec/sync/reset.md, Epoch).
+    /// docs/spec/sync/reset.md, Epoch
     pub fn open_emptied(
         path: &str,
         selector_key: &str,
@@ -129,15 +107,12 @@ impl EmbeddedStore {
         Self::opened(path, selector_key, identity_key, seed, key, now, true)
     }
 
-    /// Whether this open emptied the store it found, for the bench.
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn emptied(&self) -> bool {
         self.emptied
     }
 
-    /// The refusal an open of the store at `path` under `key` empties it on, the store left as it
-    /// lies, for the bench: none when it opens.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn refusal(path: &str, key: [u8; 32], seed: [u8; 32]) -> Option<StorageError> {
@@ -169,7 +144,6 @@ impl EmbeddedStore {
             Driver::wipe(path)?;
         }
         let mut wiped = empty;
-        // Each attempt seals under fresh nonces: a second one after a wipe draws on.
         let mut salts = value::Entropy::new(seed);
         loop {
             let mut entropy = value::Entropy::new(seed);
@@ -229,11 +203,8 @@ impl EmbeddedStore {
         }
     }
 
-    /// Checks the layout the store was written under and moves to the identity its selector
-    /// caches.
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
-        // docs/spec/storage/outbox.md, Batch: every commit rides in the outbox, so it is written
-        // in this format before the layout's check commits anything.
+        // docs/spec/storage/outbox.md, Batch
         self.driver.outbox_trust()?;
         self.lock().validate_layout()?;
         let bootstrapped = self.layout()? == Layout::Bootstrapped;
@@ -255,20 +226,11 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    /// Closes the store to its end: [`Self::close_step`] until it answers closed.
     pub fn close(&self) -> Result<(), StorageError> {
         while !self.close_step()? {}
         Ok(())
     }
 
-    /// One unit of the store's close, answering whether the store has closed. The first unit
-    /// captures the log's end as the close target and fences every commit to it, so a later commit
-    /// is refused; each after it folds and merges one bounded step toward the target, and the unit
-    /// that finishes the engine releases the file lease, so the same path reopens without waiting
-    /// for this handle to drop. Terminal for the handle and idempotent after it: an instance a
-    /// failed durable sync ended closes without durable work and answers
-    /// [`StorageError::Ended`] on this and every later close. A unit that panics ends the instance
-    /// as a panicking [`Self::job`] does, answering [`StorageError::Invariant`].
     pub fn close_step(&self) -> Result<bool, StorageError> {
         let txn = self.lock();
         match self.driver.life() {
@@ -278,8 +240,7 @@ impl EmbeddedStore {
         }
         let durable = !self.path_key.starts_with(":memory:");
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // docs/spec/storage/durability.md, Marker: the close's fence syncs the commit that
-            // clears it, taken before the first unit fences every commit to its target.
+            // docs/spec/storage/durability.md, Marker
             let disarmed = if durable && txn.driver.committing() {
                 txn.atomic(|| txn.replica_disarm()).map(|_| ())
             } else {
@@ -294,8 +255,6 @@ impl EmbeddedStore {
             Life::Closed => None,
             Life::Unset | Life::Setup | Life::Laid | Life::Fenced | Life::Freed(_) => return step,
         };
-        // Released while the lease still holds the path, so no instance opened after this
-        // close has a commit sequence to lose.
         self.release();
         drop(txn);
         if end == Some(End::Corrupt) {
@@ -313,9 +272,7 @@ impl EmbeddedStore {
         step
     }
 
-    /// Lets the path's lease go with the instance left open, so its process holds no lock while
-    /// suspended (docs/spec/storage/owner.yaml, Suspended). Its host runs nothing on the store
-    /// until [`Self::resume`].
+    /// docs/spec/storage/owner.yaml, Suspended
     #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend(&self) -> Result<(), StorageError> {
         let _txn = self.lock();
@@ -325,9 +282,7 @@ impl EmbeddedStore {
             .map_or(Ok(()), |lease| lease.suspend())
     }
 
-    /// Takes the path's lease again, waiting for whoever holds it. An instance whose lease another
-    /// open took meanwhile ends, since what it holds in memory may no longer be what the path
-    /// holds, and the core's reopen reads the path again (docs/spec/storage/end.md, Reopen).
+    /// docs/spec/storage/end.md, Reopen
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resume(&self) -> Result<(), StorageError> {
         let _txn = self.lock();
@@ -342,37 +297,23 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    /// Lets go of everything a closed store keeps in memory: no call after close reads it, and a
-    /// handle may outlive its close for as long as its owner keeps it.
     fn release(&self) {
         self.tables.write(Tables::default());
         self.acks.lock().clear();
         self.commit_seq.write(None);
     }
 
-    /// Runs one store job. A job that panics ends the instance, since the state it left half
-    /// written cannot be trusted, and answers [`StorageError::Invariant`] naming the panic; an
-    /// ended instance runs no job and answers [`StorageError::Ended`] until its owner reopens.
-    ///
-    /// Only an unwinding artifact catches here: where a panic aborts (the browser module), it
-    /// traps, and the host that owns the instance answers in its place.
-    /// Whether the instance ended: a durable sync failed, a job panicked or the store was found
-    /// corrupt, and every later job answers `EMBEDDED_STORE_ENDED` until its owner reopens the
-    /// path.
     #[must_use]
     pub fn ended(&self) -> bool {
         self.driver.ended()
     }
 
-    /// Whether the instance ended because the engine found its bytes corrupt (docs/spec/storage/end.md,
-    /// Corrupt).
+    /// docs/spec/storage/end.md, Corrupt
     #[must_use]
     pub fn corrupt(&self) -> bool {
         self.driver.corrupt()
     }
 
-    /// Ends the instance as the engine's finding its bytes corrupt does, which the corrupt gates
-    /// drive the core's reopen with.
     #[cfg(feature = "counters")]
     pub fn corrupted(&self) {
         drop(self.driver.failed(lsm::Error::Corrupt {
@@ -381,8 +322,7 @@ impl EmbeddedStore {
         }));
     }
 
-    /// Ends the instance as a failed durable sync does (docs/spec/storage/end.md, Sync), which
-    /// the reopen gates drive the core's reopen with.
+    /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     pub fn unsynced(&self) {
         drop(self.driver.failed(lsm::Error::Indeterminate));
@@ -396,7 +336,6 @@ impl EmbeddedStore {
         .map_err(|panic| self.panicked(&*panic))
     }
 
-    /// Ends the instance after a store job panicked, answering what broke.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -421,12 +360,7 @@ impl EmbeddedStore {
         }
     }
 
-    /// Forget what the store holds in memory about one identity partition's fields, held fields
-    /// among them (docs/spec/sync/auth/partitions.yaml, Clear). Their keys name a field by its
-    /// local row id and version alone, which another partition, or the same one after a reset, can
-    /// hold for other content.
-    /// A move or a reset of the partition ends this stay in it: what the stay holds leased is
-    /// left as a crash leaves it, for the next stay's claim.
+    /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(super) fn partition_forget(&self) {
         self.fields.lock().forget();
         self.held.lock().forget();
@@ -434,7 +368,6 @@ impl EmbeddedStore {
         self.lease.write(self.entropy.lock().uuid());
     }
 
-    /// The owner a lease taken now is held by.
     pub(super) fn owner(&self) -> [u8; 16] {
         self.lease.read()
     }
@@ -460,9 +393,6 @@ impl EmbeddedStore {
         Ok(definition)
     }
 
-    /// The id a page names `data`'s shape by, which this instance keeps for as long as it lives:
-    /// a reader asks for a shape's names after the page that named it, whatever the schema has
-    /// moved to since.
     pub(super) fn shape_id(&self, data: &crate::data::Data) -> u32 {
         self.shapes.lock().entry(data.id()).or_insert_with(|| {
             data.shape()
@@ -474,7 +404,6 @@ impl EmbeddedStore {
         data.id()
     }
 
-    /// The names of the shape a page named by `id`.
     pub(super) fn shape_names(&self, id: u32) -> Result<Arc<[String]>, StorageError> {
         if id == 0 {
             return Ok(Arc::default());
@@ -486,28 +415,20 @@ impl EmbeddedStore {
             .ok_or_else(|| StorageError::Invariant(format!("no page named the shape {id}")))
     }
 
-    /// The definition of `table`, as the active schema declares it.
     pub fn table(&self, table: &str) -> Result<Arc<crate::types::TableDef>, StorageError> {
         self.def(table)
     }
 
-    /// Where `table`'s document types an id, as its schema declares it.
     pub fn walk(&self, table: &str) -> Result<Option<Arc<super::walk::Walk>>, StorageError> {
         self.runtime(table)
             .map(|runtime| runtime.walk.as_ref().map(Arc::clone))
     }
 
-    /// docs/spec/fields/lineage.yaml, Filed: whether a collaborative value may name a row of
-    /// `table`, so the deployment files the lineage of each row a replay inserts into it; a table
-    /// the schema does not declare (a system one) is never named.
-    ///
-    /// # Errors
-    /// A collaborative table whose declared validator does not parse.
+    /// docs/spec/fields/lineage.yaml, Filed
     pub fn named(&self, table: &str) -> Result<bool, StorageError> {
         self.tables.lock().named(table)
     }
 
-    /// Every table's definition, in ascending order of name.
     #[must_use]
     pub fn tables(&self) -> Vec<Arc<crate::types::TableDef>> {
         let mut defs: Vec<Arc<crate::types::TableDef>> = self.tables.lock().defs().collect();
@@ -515,7 +436,7 @@ impl EmbeddedStore {
         defs
     }
 
-    /// The runtime of `table`, built at its first touch (docs/spec/runtime/handlers.yaml, Touched).
+    /// docs/spec/runtime/handlers.yaml, Touched
     pub(super) fn runtime(&self, table: &str) -> Result<Arc<TableRuntime>, StorageError> {
         self.tables
             .lock()
@@ -525,8 +446,6 @@ impl EmbeddedStore {
 }
 
 impl Txn<'_> {
-    /// Refuses a store whose bootstrap layout is missing, corrupt, or not the current one, and
-    /// activates its generation on the driver otherwise.
     fn validate_layout(&self) -> Result<(), StorageError> {
         let layout = self.store().layout()?;
         if layout == Layout::Empty {
@@ -543,7 +462,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// The active contract, refused unless it names the current exact physical layout.
     pub(super) fn active_contract(&self) -> Result<StoreContract, StorageError> {
         let active = self
             .bootstrap_contract_read(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY)?
@@ -713,8 +631,6 @@ impl Txn<'_> {
         }
     }
 
-    /// Run `write` inside one BEGIN/COMMIT. A nested call joins the enclosing transaction: its
-    /// error propagates to the outer closure, which rolls the whole transaction back.
     pub(super) fn atomic<T>(
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
@@ -725,8 +641,7 @@ impl Txn<'_> {
         self.transact(write, |_| true)
     }
 
-    /// docs/spec/sync/pages.yaml, Untaken: one transaction of its own, each entry's pages a
-    /// [`Self::unit`] of it.
+    /// docs/spec/sync/pages.yaml, Untaken
     pub(super) fn whole<T>(
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
@@ -765,7 +680,6 @@ impl Txn<'_> {
         }
     }
 
-    /// A failed WAL append may already have rolled the explicit transaction back inside the engine.
     pub(super) fn rollback(&self) -> Result<(), StorageError> {
         if self.driver.transaction_active() {
             self.driver.rollback()
@@ -774,9 +688,7 @@ impl Txn<'_> {
         }
     }
 
-    /// Drop what a rolled-back transaction primed: the fields it cached at versions that never
-    /// became durable, and what it moved of the held fields (docs/spec/storage/durability.md,
-    /// Cached).
+    /// docs/spec/storage/durability.md, Cached
     pub(super) fn rolled_back(&self) {
         self.fields_forget();
         self.store().held.lock().undo(None);
@@ -789,9 +701,6 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            // The copy wrote the replicas, the tables a candidate carries, the field store's
-            // unsent records among them, which no other copy holds, and the page records holding
-            // the ordinals of the subscriptions it carries.
             let mut kept = vec![Table::Replicas, Table::RemoteHeldPages];
             kept.extend(Table::CARRIED);
             keys.tables_drop_except(generation, &kept);
@@ -862,8 +771,6 @@ impl Txn<'_> {
             .map(f64::from_bits))
     }
 
-    /// Writes `value` as the creation-time floor, which only ever rises: the clock or a scan of
-    /// every row hands it a value past the one the floor holds.
     pub(super) fn creation_time_floor_raise(&self, value: f64) -> Result<(), StorageError> {
         if !value.is_finite() || value <= 0.0 {
             return Ok(());
@@ -880,8 +787,6 @@ impl Txn<'_> {
         self.driver.creation_time_note(value);
     }
 
-    /// Seeds the clock with `high`, which the creation-time floor already holds durably, so the
-    /// next commit does not write it again.
     pub(super) fn seed(clock: &mut Clock, high: f64) {
         clock.observe(high);
         clock.mark(high);
@@ -917,8 +822,6 @@ impl Txn<'_> {
         if value == 0 {
             return Ok(());
         }
-        // Each commit reserves a sequence past every one reserved before, from a high that starts
-        // at the mark or the queue's last push, so a raise always rises.
         let identity = self.store().identity_key.read();
         self.driver
             .keys(&mut |keys| keys.mark_write(Mark::CommitSeq, &identity, value))
@@ -936,8 +839,6 @@ impl Txn<'_> {
         self.driver.commit_seq_note(value);
     }
 
-    /// The highest commit sequence the identity reserved: its mark, or its queue's last push
-    /// past it, which a commit that queued that push left in place of the mark.
     pub(super) fn commit_seq_high(&self) -> Result<i64, StorageError> {
         let queued = self.max_commit_seq()?;
         Ok(self
@@ -959,8 +860,6 @@ impl Txn<'_> {
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
         let (creation_time, commit_seq, queued) = self.driver.pending();
-        // A transaction reads the clock once and steps each later insert past that reading. The
-        // floor keeps the clock's reach durably, so a reopened store's clock starts past it.
         let unmarked = {
             let mut clock = self.store().clock.lock();
             clock.observe(creation_time);
@@ -996,8 +895,6 @@ impl Txn<'_> {
         Ok(max)
     }
 
-    /// The step the engine's maintenance handed out for the commits so far: its budget in frames
-    /// the host runs next, or 0. Left for a host that takes it with `due`.
     pub(super) fn maintenance_owed(&self) -> u64 {
         self.driver.owed()
     }

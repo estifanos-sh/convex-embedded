@@ -5,8 +5,6 @@ use crate::push::{Image, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord, Residue, Units};
 use value::{Object, Value};
 
-/// A row's projection record: its head and landed copy where it keeps one, and what a room's
-/// render left on it.
 pub(super) struct Projection {
     pub(super) head: Option<RowHead>,
     pub(super) row: Option<Value>,
@@ -44,8 +42,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Writes the record of `kind` and `record_key` whose stored bytes `value` writes: its flags,
-    /// then its payload as one bytes column, as a queued push's are written once.
     pub(super) fn origin_put(
         &self,
         kind: OriginKind,
@@ -117,9 +113,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Keeps the row the deployment accepted for `head`'s row while a pending local write or a
-    /// room's render stands on the row (docs/spec/sync/peers.yaml, Released: the landed copy);
-    /// once neither does, the documents hold that row and the record goes.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
@@ -142,11 +136,7 @@ impl Txn<'_> {
         }
     }
 
-    /// Before a local write first stands on synced row `local_id` of `table`, keeps the row the
-    /// documents hold, the one the deployment last accepted, unless its head is unheld or the row
-    /// already keeps its landed copy, which a room's render holds once it stands on the row: the
-    /// document then shows that render, never the deployment's copy
-    /// (docs/spec/sync/peers.yaml, Released).
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn origin_base_capture(
         &self,
         table: &str,
@@ -173,9 +163,7 @@ impl Txn<'_> {
         self.origin_landed_keep(table, local_id, &head, (standing, &units))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: keeps the row the documents hold for `head`'s row as
-    /// its landed copy, beside what a render left on it (`standing`); the caller knows they hold
-    /// the deployment's copy.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn origin_landed_keep(
         &self,
         table: &str,
@@ -207,7 +195,6 @@ impl Txn<'_> {
         )
     }
 
-    /// `table`'s row `local_id`'s projection record, decoded; none where it keeps none.
     pub(super) fn origin_projection(
         &self,
         table: &str,
@@ -245,8 +232,7 @@ impl Txn<'_> {
         }))
     }
 
-    /// docs/spec/sync/peers.yaml, Released: what a room's render left on `table`'s row
-    /// `local_id`, read only where a render stands on some row of the partition.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn origin_standing(
         &self,
         table: &str,
@@ -309,8 +295,7 @@ impl Txn<'_> {
         self.origin_units_put((table, row), projection, &units, unheld)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the page commit lands each unit of `landed` on its
-    /// row's projection, unless the store keeps that unit read later.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(in super::super) fn origin_units_land(
         &self,
         landed: &crate::room::LandedUnits,
@@ -420,10 +405,7 @@ impl Txn<'_> {
         self.origin_rowed_add(-1)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: `table`'s row `local_id` holds what a render left as
-    /// `standing` where `projection` held `before`, its landed copy kept as `projection` keeps it;
-    /// a row that keeps neither keeps no record. The partition's count of rows a render stands on
-    /// moves with it.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn origin_standing_write(
         &self,
         (table, local_id): (&str, &str),
@@ -464,8 +446,6 @@ impl Txn<'_> {
         self.origin_standing_count(before, standing)
     }
 
-    /// The partition's count of rows a render stands on, moved as one row's `before` became
-    /// `after`.
     pub(super) fn origin_standing_count(
         &self,
         before: Residue,
@@ -489,10 +469,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the landed copy `table`'s row `local_id` keeps in its
-    /// record, the deployment's last answer advanced by the applied records it did not carry
-    /// (docs/spec/sync/pages.yaml, Applied); none where the row keeps no landed copy, `Null`
-    /// where the deployment holds no row.
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/pages.yaml, Applied
     pub(super) fn origin_landed(
         &self,
         projection: Option<&Projection>,
@@ -513,18 +490,7 @@ impl Txn<'_> {
         Ok(Some(row))
     }
 
-    /// docs/spec/sync/pages.yaml, Rejected, Applied
-    ///
-    /// `(set, unset)`, what an applied record whose answer did not carry `table`'s row `local_id`
-    /// wrote of it, advances the plain fields of its kept accepted row by those writes alone: the
-    /// fields it set take their values, those it unset leave, and every other field, its `_id`,
-    /// its `_creationTime` and its collaborative fields stay as kept, so a value another writer's
-    /// write rendered into the row never becomes the deployment's. A record committed while no
-    /// room's render stood on a row of the partition keeps no write set (`unset` none): `set` is
-    /// then its after-image, whose plain fields replace the kept row's, the same row where no
-    /// render stood on it (docs/spec/sync/peers.yaml, Effects). The row as the deployment last answered it stays
-    /// beside it for the write's release. A row with no kept accepted row reads its documents,
-    /// which hold the write already.
+    /// docs/spec/sync/pages.yaml, Rejected, Applied; docs/spec/sync/peers.yaml, Effects
     pub(super) fn origin_base_advance(
         &self,
         table: &str,
@@ -605,8 +571,7 @@ impl Txn<'_> {
         )
     }
 
-    /// Forgets the accepted row of `table`'s row `local_id` once no pending write stands on it;
-    /// what a room's render left on the row stays (docs/spec/sync/peers.yaml, Released).
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn origin_base_forget(
         &self,
         table: &str,
@@ -632,8 +597,6 @@ impl Txn<'_> {
         }
     }
 
-    /// The row the documents hold for a synced row no pending write stands on, as the deployment
-    /// delivered it: its plain fields, its creation time and the deployment's id.
     fn documents_accepted_row(&self, head: &RowHead) -> Result<Option<value::Value>, StorageError> {
         let table = self.store().runtime(&head.table)?;
         let Some(doc) =
@@ -653,10 +616,7 @@ impl Txn<'_> {
         Ok(Some(value::Value::Object(fields)))
     }
 
-    /// The row the server last accepted for `table`'s row `local_id`: the one its origin record
-    /// keeps while a pending write stands on the row, the row an applied record wrote that its
-    /// answer did not carry over the one last answered, read through the lineage of the ids it
-    /// names (docs/spec/storage/ids.md, Queued), else the one the documents hold.
+    /// docs/spec/storage/ids.md, Queued
     pub(super) fn origin_accepted_row(
         &self,
         table: &str,
@@ -666,11 +626,6 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Applied
-    ///
-    /// The row a released write takes: [`Self::origin_accepted_row`] as a page or settlement last
-    /// answered it, never the plain fields an applied record wrote that its answer did not carry,
-    /// since every held page has answered at or after that record's commit, each the row as the
-    /// deployment holds it then.
     pub(super) fn origin_answered_row(
         &self,
         table: &str,
@@ -716,13 +671,7 @@ impl Txn<'_> {
         }
     }
 
-    /// Holds `push` as the store keeps it: its runtime once among the partition's queued runtimes,
-    /// and each image of a row it does not insert as what its write changed against the row's
-    /// queued base, the row's image in the first push the queue held for it since the queue was
-    /// last empty, which a row the queue holds no base for takes from this one. An image of a row
-    /// the push inserts stays whole and leaves no base, since no earlier push names the row. The
-    /// runtimes and bases stay until the queue empties ([`Self::queued_drain`]). Answers each base
-    /// it kept, by its image's place, for the outbox to lay (docs/spec/storage/outbox.md, Base).
+    /// docs/spec/storage/outbox.md, Base
     pub(super) fn queued_hold(&self, push: &mut Push) -> Result<Vec<(usize, Value)>, StorageError> {
         let generation = self.driver.generation();
         let identity = self.identity_key.read();
@@ -810,7 +759,6 @@ impl Txn<'_> {
         Ok(held)
     }
 
-    /// The queue of the active partition is empty: its runtimes and its rows' bases go with it.
     pub(super) fn queued_drain(&self) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
@@ -828,10 +776,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Rebuilds `push`, as `identity`'s partition of `generation` holds it, whole: its runtime's
-    /// strings, its logical fingerprint, and each image of a row it does not insert its row's
-    /// queued base with what its write changed, each id it names of a row or file settled since by
-    /// its hosted id. Its mutation id is the one its decode named.
     pub(super) fn queued_read(
         &self,
         generation: i64,
@@ -843,10 +787,6 @@ impl Txn<'_> {
         self.queued_whole(generation, identity, push)
     }
 
-    /// Rebuilds each image of `push`, as `identity`'s partition of `generation` holds it, of a row
-    /// it does not insert whole, its row's queued base with what its write changed, and each id it
-    /// names of a row or file settled since by its hosted id. Its runtime and fingerprint stay
-    /// unnamed: a settlement reads neither.
     pub(super) fn queued_whole(
         &self,
         generation: i64,
@@ -898,9 +838,6 @@ impl Txn<'_> {
         self.push_named(generation, identity, push)
     }
 
-    /// Names `push`, as `identity`'s partition of `generation` holds it, as it went: its
-    /// runtime's strings and its logical fingerprint. Its images stay what each write changed
-    /// against its row's queued base.
     pub(super) fn queued_named(
         &self,
         generation: i64,
@@ -919,8 +856,6 @@ impl Txn<'_> {
             .ok_or_else(unheld)?;
         let images = std::mem::take(&mut push.after_images);
         let unset = std::mem::take(&mut push.unset);
-        // The fingerprint costs the request, not the rows it wrote nor where the store holds its
-        // runtime, so neither the images nor `runtime_at` reach the hash.
         push.runtime_at = 0;
         push.logical_fingerprint.clear();
         let mut hasher = value::Hasher::new(value::Domain::FINGERPRINT);
@@ -932,7 +867,6 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// `identity`'s queued runtimes in `generation`.
     fn queued_runtimes(
         &self,
         generation: i64,
@@ -952,7 +886,6 @@ impl Txn<'_> {
     }
 }
 
-/// The place `runtime` holds among the queue's runtimes `payload` encodes, read in place.
 fn runtime_at(payload: &[u8], runtime: &Runtime) -> Result<Option<usize>, StorageError> {
     let mut values = crate::keyspace::record::Values::new(payload);
     for at in 0..values.count()? {
@@ -970,9 +903,6 @@ fn runtime_at(payload: &[u8], runtime: &Runtime) -> Result<Option<usize>, Storag
     Ok(None)
 }
 
-/// What `whole` holds that differs from the queued base `payload` encodes, and the fields the
-/// base holds that `whole` lacks: both objects, their fields in name order, so one pass compares
-/// them, each of `whole`'s values encoded into `scratch` to meet the base's bytes where it lies.
 fn changed(
     payload: &[u8],
     whole: Option<Value>,
@@ -1000,7 +930,6 @@ fn changed(
     Ok((changed, absent))
 }
 
-/// Whether `value`'s canonical encoding is `bytes`.
 fn encodes(value: &Value, bytes: &[u8], scratch: &mut Vec<u8>) -> bool {
     let mut measured = value::Writer::measure();
     value.write(&mut measured);
