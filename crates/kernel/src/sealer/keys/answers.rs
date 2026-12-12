@@ -185,7 +185,7 @@ impl Keys {
         let mut branch = None;
         let agrees = account && agrees(ring, entries);
         if agrees && ring.split() {
-            ring.agree();
+            ring.agree(root, &mut self.unkept);
             kept += 1;
         }
         for entry in entries {
@@ -199,15 +199,15 @@ impl Keys {
                 let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
                 if !agrees && held.is_some_and(|held| held.bytes != bytes) {
                     if ring.active() {
-                        ring.part();
+                        ring.part(root, &mut self.unkept);
                         kept += 1;
                     }
-                    diverged(ring, &mut branch, at, bytes);
+                    diverged(ring, (root, &mut self.unkept), &mut branch, at, bytes);
                 }
                 continue;
             }
             if ring.split() {
-                diverged(ring, &mut branch, at, bytes);
+                diverged(ring, (root, &mut self.unkept), &mut branch, at, bytes);
                 continue;
             }
             if at != ring.length() {
@@ -482,6 +482,8 @@ impl Keys {
             && self.unkept.unpredecessors.is_empty()
             && self.unkept.stops.is_empty()
             && self.unkept.unstopped.is_empty()
+            && self.unkept.splits.is_empty()
+            && self.unkept.unsplit.is_empty()
         {
             return Ok(());
         }

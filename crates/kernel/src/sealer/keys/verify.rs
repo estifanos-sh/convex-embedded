@@ -727,7 +727,7 @@ impl Keys {
         match verified {
             // docs/spec/sync/keys.yaml, Staged
             Ok(()) | Err(seal::SealError::Unread(_)) => {}
-            Err(seal::SealError::Split) => ring.part(),
+            Err(seal::SealError::Split) => ring.parted(None, &mut self.unkept),
             // docs/spec/fields/sealed.yaml, Suited
             Err(seal::SealError::Unsuited(suite)) => ring.stopped(suite, &mut self.unkept),
             // docs/spec/sync/keys.yaml, Anchored
@@ -754,10 +754,7 @@ impl Keys {
                 // docs/spec/sync/keys.yaml, Split
                 match refused {
                     Some((authored, signer)) => {
-                        ring.part();
-                        if authored {
-                            ring.convict(signer);
-                        }
+                        ring.parted(authored.then_some(signer), &mut self.unkept);
                     }
                     None => ring.refused(length),
                 }

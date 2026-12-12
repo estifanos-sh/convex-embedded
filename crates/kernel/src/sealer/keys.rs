@@ -29,8 +29,8 @@ use seal::{
 };
 use storage::{
     EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed,
-    KeyringRecipient, KeyringSender, KeyringStop, KeyringUnsent, KeyringWrap, KeyringsHeld,
-    StorageError,
+    KeyringRecipient, KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent, KeyringWrap,
+    KeyringsHeld, StorageError,
 };
 use value::{Digest, Hex, Limits, Object, RowId, Value, Writer};
 
@@ -373,24 +373,47 @@ impl Ring {
     }
 
     /// docs/spec/sync/keys.yaml, Split
-    fn part(&mut self) {
+    fn part(&mut self, root: Digest, unkept: &mut KeyringsHeld) {
         if self.active() {
             self.condition = Condition::Split {
                 apart: BTreeSet::new(),
             };
+            unkept.splits.push(KeyringSplit {
+                root,
+                apart: Vec::new(),
+            });
         }
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded
-    fn convict(&mut self, signer: [u8; 32]) {
-        if let Condition::Split { apart } = &mut self.condition {
-            apart.insert(signer);
+    fn convict(&mut self, root: Digest, signer: [u8; 32], unkept: &mut KeyringsHeld) {
+        if let Condition::Split { apart } = &mut self.condition
+            && apart.insert(signer)
+        {
+            unkept.splits.push(KeyringSplit {
+                root,
+                apart: vec![signer],
+            });
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Split
+    fn parted(&mut self, signer: Option<[u8; 32]>, unkept: &mut KeyringsHeld) {
+        if let Some(root) = self.root() {
+            self.part(root, unkept);
+            if let Some(signer) = signer {
+                self.convict(root, signer, unkept);
+            }
         }
     }
 
     /// docs/spec/sync/keys.yaml, Added
-    fn agree(&mut self) {
-        self.condition = Condition::Active;
+    fn agree(&mut self, root: Digest, unkept: &mut KeyringsHeld) {
+        if self.split() {
+            self.condition = Condition::Active;
+            unkept.splits.retain(|split| split.root != root);
+            unkept.unsplit.push(root);
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Split
@@ -1235,6 +1258,28 @@ impl Keys {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Split
+    fn repart(&mut self, held: Vec<KeyringSplit>) {
+        for KeyringSplit { root, apart } in held {
+            let ring = match self.roots.get(&root) {
+                Some(name) => self
+                    .audiences
+                    .get_mut(name)
+                    .and_then(|audience| audience.chained(&root))
+                    .map(|audience| &mut audience.ring),
+                None => self.rings.get_mut(&root),
+            };
+            match ring.filter(|ring| ring.active() && !ring.entries.is_empty()) {
+                Some(ring) => {
+                    ring.condition = Condition::Split {
+                        apart: apart.into_iter().collect(),
+                    };
+                }
+                None => self.unkept.unsplit.push(root),
+            }
+        }
+    }
+
     /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn load(
         partition: String,
@@ -1323,6 +1368,7 @@ impl Keys {
         for name in named {
             keys.open_audience(&name);
         }
+        keys.repart(held.splits);
         keys.reowe_held(held.owed, held.proposed);
         if !held.unsent.is_empty() {
             keys.sealing = Some(0);
@@ -1358,7 +1404,13 @@ fn agrees(ring: &Ring, entries: &[Value]) -> bool {
 }
 
 /// docs/spec/sync/keys.yaml, Succeeded
-fn diverged(ring: &mut Ring, branch: &mut Option<Branch>, at: u64, bytes: &[u8]) {
+fn diverged(
+    ring: &mut Ring,
+    (root, unkept): (Digest, &mut KeyringsHeld),
+    branch: &mut Option<Branch>,
+    at: u64,
+    bytes: &[u8],
+) {
     let first = branch.is_none();
     let prev = match branch.take() {
         Some((place, tip, signer)) if place + 1 == at => Some((tip, Some(signer))),
@@ -1391,7 +1443,7 @@ fn diverged(ring: &mut Ring, branch: &mut Option<Branch>, at: u64, bytes: &[u8])
             .and_then(|at| ring.entries.get(at))
             .is_some_and(|kept| kept.body.signer == signer && kept.body.prev == prev);
     if equivocated || before.is_some_and(|before| before != signer) {
-        ring.convict(signer);
+        ring.convict(root, signer, unkept);
     }
     *branch = Some((at, digest, signer));
 }

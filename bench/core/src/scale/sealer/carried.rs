@@ -2235,7 +2235,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         .chain(trust(&dir)?)
         .chain(suites(&dir)?)
         .chain(stops(&dir)?)
-        .chain(super::stood::conditions()?)
+        .chain(super::stood::conditions(&dir)?)
         .chain(frozen()?)
         .chain(super::ops::bodies()?)
     {

@@ -348,7 +348,13 @@ Split:
     user's partition under the log's root: the suite named and the tip the log stopped at, none
     when its first entry stopped it, so a store opened again holds every stop it held, refusing
     alike with no answer since. No answer ends a stop; a version that declares the suite a kept
-    stop names drops it at its open and reads on.
+    stop names drops it at its open and reads on. An answer apart from a stopped keyring's kept
+    entries so raises no split: the keyring stays stopped. A split is kept with its log alike,
+    under the log's root, with each device its entries are held against (Succeeded), written in the
+    commit that keeps the turn that raised it, so a store opened again holds every split it held
+    and the device signs and wraps nothing it would not have before it closed: no open ends a
+    split, an account log's ending only by the answer that agrees (Added) and an audience's only
+    in its successor (Succeeded).
   from: [Keyring, sync/peers.Link, fields/sealed.Suited]
 
 Succeeded:
@@ -1275,7 +1281,7 @@ Held:
     entries as its verifier admits them, a wrap once it opens under a key the device holds, a sender
     record once its signature and its key verify under the generation it names; until then each is
     held in memory alone and a store never holds one that did not), each
-    `Key` beside the recipients it filed (Staged), each stop a log came to (Split), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
+    `Key` beside the recipients it filed (Staged), each stop a log came to and each split raised on one with the devices it is held against (Split), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
     the device key its slot holds, so a store copied without its slot opens nothing. Each log entry
     is filed with the chain digest and era its verification reached at it, so a room reads a frame's
     anchor in one point read and keeps no copy of the log (sync/peers.yaml, Room). Offline, every
