@@ -51,10 +51,11 @@ An answer is read-only, as React already asks of state and props. The next updat
 same value, changing only what changed, so an app that mutates an answer in place (`data.sort()`)
 sees wrong values until the query answers whole again; copy it first (`[...data].sort()`).
 
-A `mutation`'s `optimisticUpdate` is laid over the client's queries for a mutation the deployment
-runs (a plain Convex mutation) until it returns, as Convex's client lays it. A replicated or local
-mutation commits on the device and its watches answer the commit itself, so its optimistic update
-is not run.
+A `mutation`'s `optimisticUpdate` is laid over the client's queries when the call is made, as
+Convex's client lays it, for every mutation: a plain Convex mutation, a replicated one and a local
+one. The store runs off the page's thread, so the update is what the app shows until the device's
+own run, or the deployment's answer, lands. It is dropped in the same update that lands those
+answers, and when the call fails.
 
 ## Connection state
 

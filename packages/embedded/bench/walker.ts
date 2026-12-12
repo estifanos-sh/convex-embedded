@@ -28,7 +28,8 @@
  *   counts what one write's compile spends on chains, marks and a heading, as
  *   `walker/located.ts` does;
  * - `shells` counts the results an answer reads under one optimistic update over `n` and `10n`
- *   watched queries, as `walker/shells.ts` does;
+ *   watched queries, and the calls a device runs whose optimistic update a listener missed or
+ *   kept past the run's answer, as `walker/shells.ts` does;
  * - `known` counts the fingerprint bytes a re-run's pieces take and the rows its answer carries
  *   over a held page of `n` and `10n` rows, as `walker/known.ts` does;
  * - `joins` counts a join's one-row change bytes, its open against its result, and answers a

@@ -3,17 +3,14 @@
 
 Plain:
   rule: >-
-    The update runs as Convex's client runs it (`optimistic_updates_impl.ts`) only for a plain
-    mutation the deployment runs: from routing until it returns, laid over query results and rerun in
-    order over each result that lands, a query it set reading its value (`undefined` loading); it is
-    lifted once the deployment's queries reflect the mutation, a replicated query's when pages bring
-    the write back.
-  from: [principles.Convex]
-
-Device:
-  rule: >-
-    A replicated or local mutation's update never runs: a run that returns has answered every watch
-    it changes before the call returns, and one sent to the deployment (mutations/online.yaml,
-    Deployment) renders nothing until the deployment's answer lands, so nothing renders a value that
-    later swaps.
-  from: [principles.Deterministic, mutations/online.Deployment]
+    The update runs as Convex's client runs it (`optimistic_updates_impl.ts`) for every mutation, a
+    plain one the deployment runs and a replicated or local one the device runs: laid over the
+    client's queries on the caller's thread when the call is made, before the call reaches the store
+    or the deployment, and rerun in order over each result that lands, a query it set reading its
+    value (`undefined` loading). It is dropped as Convex drops it, in the transition that lands the
+    call's answers, so no listener hears the results between: a device run's when the watches its
+    commit moved take its answers, a plain mutation's when the deployment's queries reflect it
+    (sync/hosted.yaml, Resolved), a replicated query's when pages bring the write back, and a call
+    that fails or is refused at its answer. So until the device's own run or the deployment's
+    answer lands, a watch the update sets shows the app's update, and from then on the answer.
+  from: [principles.Convex, sync/hosted.Resolved, queries/watches.Transition]

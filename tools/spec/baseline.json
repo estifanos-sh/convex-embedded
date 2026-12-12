@@ -96,7 +96,6 @@
     "spec/mutations/commit/timestamps.yaml#Staged",
     "spec/mutations/nested.yaml#Returned",
     "spec/mutations/online.yaml#Own",
-    "spec/mutations/optimistic.yaml#Plain",
     "spec/mutations/replay.yaml#Budget",
     "spec/mutations/replay.yaml#Extra",
     "spec/mutations/replay.yaml#Untouched",

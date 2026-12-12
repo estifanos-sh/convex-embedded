@@ -85,15 +85,15 @@ Mutated:
     `rejected` revision. It rejects `EMBEDDED_INADMISSIBLE` when a write would cross a Convex limit
     or a record's bound, writing nothing, and `EMBEDDED_UNHELD` when it writes a collaborative field
     not yet on the device. A plain Convex mutation waits in memory for the session, is sent once and
-    resolves with the deployment's result, as Convex's, `EMBEDDED_OFFLINE` with no `url`; its
-    `optimisticUpdate` lies over the client's queries until it returns, while a device mutation's is
-    not run, its commit answering the watches itself (mutations/optimistic.yaml, Device). Each
+    resolves with the deployment's result, as Convex's, `EMBEDDED_OFFLINE` with no `url`. Every
+    mutation's `optimisticUpdate` lies over the client's queries from the call until the transition
+    that lands its answers (mutations/optimistic.yaml, Plain). Each
     accepted mutation stays in the client's in-flight set until it settles locally or is handed to
     the deployment, which `close` waits on.
   from:
     [
       mutations/settlement.Logged,
-      mutations/optimistic.Device,
+      mutations/optimistic.Plain,
       mutations/admission.Verdict,
       sync/hosted.Indeterminate,
       principles.NoLoss,

@@ -12,7 +12,6 @@ import type {
   AuthTokenFetcher,
   BaseConvexClientOptions,
   ConnectionState,
-  OptimisticUpdate,
   QueryOptions,
 } from "convex/browser";
 import type { ConvexReactClient, MutationOptions, Watch, WatchQueryOptions } from "convex/react";
@@ -62,7 +61,7 @@ import type { Peers, Shared } from "../storage/peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
-import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
+import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
 import type {
@@ -477,51 +476,53 @@ export class EmbeddedClient implements QuerySource {
     ...argsAndOptions: [Record<string, Value>?, MutationOptions<Record<string, Value>>?]
   ): Promise<unknown> {
     const [args, options] = argsAndOptions;
+    const update = options?.optimisticUpdate;
+    const lift = update === undefined ? undefined : this.queries.apply(update, args ?? {});
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => {
       settle = resolve;
     });
     this.inflight.add(settled);
     try {
-      return await this.mutate(mutation, args, options?.optimisticUpdate, settle);
+      return await this.mutate(mutation, args, lift, settle);
     } finally {
       settle();
       this.inflight.delete(settled);
     }
   }
 
-  /** {@link Mutated} {@link Device} */
+  /** {@link Mutated} {@link Plain} */
   private async mutate(
     mutation: Ref<"mutation">,
     arg: Record<string, Value> | undefined,
-    optimisticUpdate: OptimisticUpdate<Record<string, Value>> | undefined,
+    lift: ((transition?: Transition) => void) | undefined,
     handedOff: () => void,
   ): Promise<unknown> {
-    const runner = this.writer() ?? (await this.runner());
-    const target = reference(mutation, runner.local.configured);
+    let runner: Runner;
+    let target: RuntimeReference;
+    let checked: Record<string, Value | undefined>;
+    try {
+      runner = this.writer() ?? (await this.runner());
+      target = reference(mutation, runner.local.configured);
+      checked = this.args(arg);
+    } catch (error) {
+      lift?.();
+      throw error;
+    }
     const name = functionName(target);
-    const checked = this.args(arg);
     const invite = name === INVITE;
     if (invite) this.invites.ask();
     let result: unknown;
     try {
-      const answered = runner.mutation(target, checked);
+      const answered = runner.mutation(
+        target,
+        checked,
+        lift === undefined ? {} : { settled: (_outcome, transition) => lift(transition) },
+      );
       answered.catch(() => undefined);
-      if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true) {
-        result = await answered;
-        return result;
-      }
-      handedOff();
-      const lift =
-        optimisticUpdate === undefined
-          ? undefined
-          : this.queries.apply(optimisticUpdate, arg ?? {});
-      try {
-        result = await answered;
-        return result;
-      } finally {
-        lift?.();
-      }
+      if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) === true) handedOff();
+      result = await answered;
+      return result;
     } finally {
       if (invite) this.invites.answer(result);
     }

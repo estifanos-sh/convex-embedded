@@ -19,6 +19,7 @@ import type { Transition } from "../lib/transition";
 import type { Journal } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Mutated, Placed, Watched } from "../../../../docs/spec/runtime/client.yaml";
 import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
+import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
 
 /** {@link Watched} */
 export interface QuerySource {
@@ -32,6 +33,12 @@ export interface QuerySource {
 
 type QueryRef = ConvexReference<"query"> | FunctionReference_future<"query">;
 
+/** {@link Plain} */
+interface Update {
+  readonly run: (store: OptimisticLocalStore) => void;
+  lift: { kind: "laid" } | { kind: "due"; readonly transition: Transition };
+}
+
 /** {@link Watched} */
 interface Result {
   readonly name: string;
@@ -44,12 +51,11 @@ export class Queries {
   private readonly entries = new Map<string, QueryWatch>();
   /** {@link Watched} */
   private readonly names = new Map<string, Map<string, QueryWatch>>();
-  private readonly updates: Array<{ id: number; run: (store: OptimisticLocalStore) => void }> = [];
+  private readonly updates: Update[] = [];
   /** {@link Watched} */
   private overlay = new Map<string, Result>();
   /** {@link Watched} {@link TransitionLaw} */
   private readonly landing = new Map<Transition, Set<string>>();
-  private nextUpdate = 0;
 
   constructor(private readonly source: QuerySource) {}
 
@@ -95,17 +101,35 @@ export class Queries {
     return this.entries.get(key)?.localQueryResult();
   }
 
-  /** {@link Watched} {@link Mutated} */
-  apply(update: OptimisticUpdate<Record<string, Value>>, args: Record<string, Value>): () => void {
-    const id = ++this.nextUpdate;
-    this.updates.push({ id, run: (store) => update(store, args) });
+  /** {@link Watched} {@link Mutated} {@link Plain} */
+  apply(
+    update: OptimisticUpdate<Record<string, Value>>,
+    args: Record<string, Value>,
+  ): (transition?: Transition) => void {
+    const entry: Update = {
+      run: (store) => update(store, args),
+      lift: { kind: "laid" },
+    };
+    this.updates.push(entry);
     this.lay();
-    return () => {
-      const at = this.updates.findIndex((entry) => entry.id === id);
+    return (transition) => this.lift(entry, transition);
+  }
+
+  /** {@link Plain} {@link TransitionLaw} */
+  private lift(entry: Update, transition: Transition | undefined): void {
+    if (entry.lift.kind === "due") return;
+    if (transition === undefined) {
+      const at = this.updates.indexOf(entry);
       if (at === -1) return;
       this.updates.splice(at, 1);
-      this.lay();
-    };
+      return this.lay();
+    }
+    entry.lift = { kind: "due", transition };
+    transition.stage(() => {
+      const at = this.updates.indexOf(entry);
+      if (at !== -1) this.updates.splice(at, 1);
+    });
+    this.reach(transition, []);
   }
 
   /** {@link Watched} {@link TransitionLaw} */
@@ -114,21 +138,26 @@ export class Queries {
       for (const keys of this.landing.values()) keys.delete(key);
       return this.tell([key]);
     }
+    this.reach(transition, [key]);
+  }
+
+  /** {@link TransitionLaw} */
+  private reach(transition: Transition, keys: readonly string[]): void {
     const reached = this.landing.get(transition);
     if (reached !== undefined) {
-      reached.add(key);
+      for (const key of keys) reached.add(key);
       return;
     }
-    const keys = new Set([key]);
-    this.landing.set(transition, keys);
+    const landing = new Set(keys);
+    this.landing.set(transition, landing);
     transition.defer(() => {
       this.landing.delete(transition);
-      this.tell(keys);
+      this.tell(landing);
     });
   }
 
   private tell(keys: Iterable<string>): void {
-    if (this.updates.length > 0) this.lay(keys);
+    if (this.updates.length > 0 || this.overlay.size > 0) this.lay(keys);
     else for (const key of keys) this.entries.get(key)?.notify();
   }
 

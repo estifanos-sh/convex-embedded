@@ -1,4 +1,5 @@
 import type {
+  Outcome,
   Report,
   Runner,
   RunnerCall,
@@ -34,6 +35,7 @@ import type {
   Unheld,
 } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
+import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type {
   Carried,
   Failover,
@@ -97,6 +99,16 @@ interface PendingRequest {
   posted: boolean;
   request: WorkerRequest;
   resolve(value: unknown): void;
+  /** {@link Plain} */
+  settled?: Settled | undefined;
+}
+
+type Settled = (outcome: Outcome, transition?: Transition) => void;
+
+/** {@link TransitionLaw} {@link Plain} */
+interface Turn {
+  readonly heard: readonly Heard[];
+  readonly settlements: readonly ((transition?: Transition) => void)[];
 }
 
 /** {@link Subscribed} */
@@ -139,7 +151,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   /** {@link Taken} */
   private readonly untaken = new Set<PendingRequest>();
   /** {@link Taken} */
-  private behind: { link: L; message: Heard }[] = [];
+  private behind: { link: L; turn: Turn }[] = [];
   protected readonly watches = new Map<number, Watch>();
   /** {@link Device} */
   private landed: number | undefined;
@@ -194,7 +206,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
-    _options: RunMutationOptions = {},
+    { settled }: RunMutationOptions = {},
   ): Promise<unknown> {
     const mutationId = `${this.client}:${this.nextId}`;
     const { landed } = this;
@@ -204,6 +216,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       { args: [path, args, options], op: "call", path: "mutation" },
       mutationId,
       (refuse) => this.stage(mutationId, path, args, refuse),
+      false,
+      settled,
     );
   }
 
@@ -237,17 +251,23 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     mutationId?: string,
     staging?: (refuse: (error: Error) => void) => void,
     sent = false,
+    settled?: Settled,
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      this.ensureOpen();
       const { state } = this;
-      if (state.kind === "failed" && !this.carries(state.error, state)) throw state.error;
+      try {
+        this.ensureOpen();
+        if (state.kind === "failed" && !this.carries(state.error, state)) throw state.error;
+      } catch (error) {
+        settled?.({ error });
+        throw error;
+      }
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
       staging?.((error) => {
         const refused = this.pending.get(request.id);
         if (refused === undefined) return;
         this.forget(refused);
-        reject(error);
+        refused.reject(error);
       });
       const link =
         state.kind === "live" && this.ended(state.link) === undefined ? state.link : undefined;
@@ -256,9 +276,16 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         link,
         mutationId,
         posted: sent,
-        reject,
+        reject: (error: unknown) => {
+          PortRunner.hear(pending, { error });
+          reject(error);
+        },
         request,
-        resolve,
+        resolve: (value: unknown) => {
+          PortRunner.hear(pending, { value });
+          resolve(value);
+        },
+        settled,
       };
       this.pending.set(request.id, pending);
       if (link !== undefined && link === this.serving) this.post(pending);
@@ -522,6 +549,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   /** {@link Handoff} {@link Suspended} */
   private dispose(link: L, error: Error, carry: boolean, moved: boolean): void {
     link.state = { kind: "ended", error };
+    for (const { turn } of this.behind.filter((each) => each.link === link))
+      for (const settlement of turn.settlements) settlement();
     this.behind = this.behind.filter((each) => each.link !== link);
     this.release(link, error);
     for (const pending of this.pending.values()) {
@@ -731,18 +760,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "frames":
-        for (const frame of message.frames) this.receive(link, frame);
-        return;
-      case "result": {
-        const decided = this.settle(link, message.id, message.error, message.result);
-        if (decided !== undefined && this.acknowledges) (link.acknowledged ??= []).push(decided);
-        return;
-      }
+        return this.turn(link, message.frames);
+      case "result":
       case "landed":
       case "watches":
-        if (this.awaits(link)) this.behind.push({ link, message });
-        else this.heard([message]);
-        return;
+        return this.turn(link, [message]);
       case "taken": {
         const pending = this.pending.get(message.id);
         if (pending !== undefined) this.untaken.delete(pending);
@@ -772,12 +794,31 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /** {@link Stranded} {@link Receipt} */
+  /** {@link Receipt} {@link TransitionLaw} {@link Plain} */
+  private turn(link: L, frames: readonly WorkerResponse[]): void {
+    const heard: Heard[] = [];
+    const settlements: Turn["settlements"][number][] = [];
+    for (const frame of frames) {
+      if (frame.op === "landed" || frame.op === "watches") heard.push(frame);
+      else if (frame.op !== "result") this.receive(link, frame);
+      else {
+        const decided = this.settle(link, frame.id, frame.error, frame.result, settlements);
+        if (decided !== undefined && this.acknowledges) (link.acknowledged ??= []).push(decided);
+      }
+    }
+    if (heard.length === 0 && settlements.length === 0) return;
+    const turn: Turn = { heard, settlements };
+    if (this.awaits(link)) this.behind.push({ link, turn });
+    else this.heard([turn]);
+  }
+
+  /** {@link Stranded} {@link Receipt} {@link Plain} */
   private settle(
     link: L,
     id: number,
     error: SerializedError | undefined,
     result: unknown,
+    settlements: Turn["settlements"][number][],
   ): string | undefined {
     const pending = this.pending.get(id);
     if (!pending) return undefined;
@@ -787,9 +828,22 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     const failure = error === undefined ? undefined : deserializeError(error);
     const decided = pending.mutationId !== undefined && PortRunner.decides(failure);
     if (decided && pending.mutationId !== undefined) this.unstage(pending.mutationId);
+    const { settled } = pending;
+    pending.settled = undefined;
+    if (settled !== undefined)
+      settlements.push((transition) =>
+        settled(failure === undefined ? { value: result } : { error: failure }, transition),
+      );
     if (failure !== undefined) pending.reject(failure);
     else pending.resolve(result);
     return decided ? pending.mutationId : undefined;
+  }
+
+  /** {@link Plain} */
+  private static hear(pending: PendingRequest, outcome: Outcome): void {
+    const { settled } = pending;
+    pending.settled = undefined;
+    settled?.(outcome);
   }
 
   private static decides(failure: Error | undefined): boolean {
@@ -833,21 +887,25 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     if (this.behind.length === 0 || this.awaits(link)) return;
     const caught = this.behind.filter((each) => each.link === link);
     this.behind = this.behind.filter((each) => each.link !== link);
-    this.heard(caught.map(({ message }) => message));
+    this.heard(caught.map(({ turn }) => turn));
   }
 
-  /** {@link Subscribed} {@link Device} */
-  private heard(messages: readonly Heard[]): void {
+  /** {@link Subscribed} {@link Device} {@link Plain} */
+  private heard(turns: readonly Turn[]): void {
     const answers: WatchAnswer[] = [];
-    for (const message of messages) {
-      if (message.landed !== undefined) this.landed = message.landed;
-      if (message.op === "watches") answers.push(...message.answers);
+    const settlements: Turn["settlements"][number][] = [];
+    for (const turn of turns) {
+      for (const message of turn.heard) {
+        if (message.landed !== undefined) this.landed = message.landed;
+        if (message.op === "watches") answers.push(...message.answers);
+      }
+      settlements.push(...turn.settlements);
     }
-    if (answers.length > 0) this.land(answers);
+    if (answers.length > 0 || settlements.length > 0) this.land(answers, settlements);
   }
 
-  /** {@link Subscribed} {@link TransitionLaw} */
-  private land(answers: readonly WatchAnswer[]): void {
+  /** {@link Subscribed} {@link TransitionLaw} {@link Plain} */
+  private land(answers: readonly WatchAnswer[], settlements: Turn["settlements"][number][]): void {
     const transition = new Transition();
     const info: WatchUpdateInfo = { transition };
     const heard = new Map<Watch, Error | undefined>();
@@ -865,6 +923,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       if (error === undefined) callSafely(() => watch.callback(watch.lastValue, info));
       else callSafely(() => watch.onError(error, info));
     }
+    for (const settlement of settlements) settlement(transition);
     transition.end(undefined);
   }
 
