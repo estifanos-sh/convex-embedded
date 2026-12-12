@@ -12,6 +12,7 @@
 //!   a row another held query lists, which the release keeps unchanged, too;
 //! - and a call of it costs the same after `n` and `10n` writes to another table.
 
+use bench_driver::scale::driver::TRACE;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -187,7 +188,7 @@ impl Deployment {
                     ));
                 }
                 Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
+                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
                     frame["requestId"].as_u64().unwrap_or(0),
                     answers.join(","),
                     super::driver::timestamp(at),

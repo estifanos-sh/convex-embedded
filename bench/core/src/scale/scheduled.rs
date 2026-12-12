@@ -25,6 +25,7 @@
 //! the deployment is reachable, which the deployment answers (docs/spec/mutations/online.yaml,
 //! Deployment), each held behind a push it has not answered until the session closes.
 
+use bench_driver::scale::driver::TRACE;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -207,7 +208,7 @@ impl Played {
             answers.push(self.answer(record));
         }
         let response = format!(
-            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}","logLines":[]}}"#,
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192,{TRACE}}},"ts":"{}","logLines":[]}}"#,
             frame["requestId"].as_u64().unwrap_or(0),
             answers.join(","),
             super::driver::timestamp(self.version + 1),

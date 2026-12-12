@@ -5,6 +5,7 @@
 //! `done`; and the pages read back after the store reopens offline, each from the copy it retained
 //! (docs/spec/queries/watches.yaml, Online).
 
+use bench_driver::scale::driver::TRACE;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::ExitCode;
@@ -502,7 +503,7 @@ impl Deployment {
                     })
                     .collect();
                 Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
+                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
                     frame["requestId"].as_u64().unwrap_or(0),
                     answers.join(","),
                     super::driver::timestamp(self.version + 1)

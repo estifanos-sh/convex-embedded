@@ -3,6 +3,7 @@
 //! no body answer is the store's, offline each is, and a write of one row costs the store the
 //! same at `n` and `10n` (docs/spec/queries/watches.yaml, Unreturned).
 
+use bench_driver::scale::driver::TRACE;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -245,7 +246,7 @@ impl Deployment {
             })
             .collect::<Vec<_>>();
         let mut texts = vec![format!(
-            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
             frame["requestId"].as_u64().unwrap_or(0),
             answers.join(","),
             super::driver::timestamp(self.version.1 + 1)

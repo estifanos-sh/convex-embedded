@@ -1,6 +1,7 @@
 //! The titled deployment: copies, mints, rejects and clears.
 
 use super::super::device::{Driven, request};
+use bench_driver::scale::driver::TRACE;
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -323,7 +324,7 @@ impl Titled {
             return None;
         }
         Some(format!(
-            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}}}}"#,
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192,{TRACE}}}}}"#,
             frame["requestId"].as_u64().unwrap_or(0),
             answers.join(",")
         ))

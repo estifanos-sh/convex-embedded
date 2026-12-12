@@ -15,6 +15,7 @@
 //! network lost and found, then a deploy: the write lands and a mutation called after it answers
 //! (E8).
 
+use bench_driver::scale::driver::TRACE;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -260,7 +261,7 @@ impl Deployment {
             ));
         }
         self.responses.push(format!(
-            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
             frame["requestId"].as_u64().unwrap_or(0),
             answers.join(","),
             super::driver::timestamp(self.clock + 1),
@@ -374,7 +375,9 @@ impl Deployment {
             }
             Some("Mutation") => {
                 let request = frame["requestId"].as_u64().unwrap_or_default();
-                if !self.requests.contains(&request) {
+                // A push call (a sealing one among them, docs/spec/sync/reclaim.yaml, Sealed) is
+                // the device's own, never a mutation of the deployment's.
+                if !self.requests.contains(&request) && frame["udfPath"] != "embedded:push" {
                     self.requests.push(request);
                     self.mutations
                         .push(frame["udfPath"].as_str().unwrap_or_default().to_owned());
