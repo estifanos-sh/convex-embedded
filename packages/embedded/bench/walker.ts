@@ -326,8 +326,9 @@ if (command === "scale") {
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "retained") {
-  for (const line of await Retained.run(rest.length === 0 ? [100, 1_000] : rest.map(Number)))
-    process.stdout.write(`${line}\n`);
+  const { lines, held } = await Retained.run(rest.length === 0 ? [100, 1_000] : rest.map(Number));
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!held) process.exitCode = 1;
 } else if (command === "parts") {
   const { lines, held } = await SownParts.run(Number(rest[0] ?? 200));
   for (const line of lines) process.stdout.write(`${line}\n`);

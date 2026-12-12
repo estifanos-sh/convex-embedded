@@ -663,16 +663,19 @@ export class Placer {
           const k = keys[part] ?? hit.k;
           const id = await db.insert("fieldPages", { field, slot, k, body });
           entries.push({ k, id, n, vis, u, live, ts: db.vars.commitTs });
+          const filing: (readonly [string, readonly [number, number]])[] = [];
           for (const run of chunks[part] ?? []) {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;
             const hex = run.first.writer.hex;
-            if (run.placed) await ids.add(db, hex, span, k);
+            if (run.placed) filing.push([hex, span]);
             else if (part > 0) {
               const spans = moved.get(hex) ?? [];
               spans.push([...span, k]);
               moved.set(hex, spans);
             }
           }
+          filing.sort(([a, [lo]], [b, [at]]) => (a === b ? lo - at : a < b ? -1 : 1));
+          for (const [hex, span] of filing) await ids.add(db, hex, span, k);
         }
         for (const spans of moved.values()) spans.sort(([a], [b]) => a - b);
         await ids.move(db, hit.k, moved);

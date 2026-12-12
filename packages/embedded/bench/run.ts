@@ -1469,6 +1469,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
     ["walker cuts", "node", ["--no-warnings", walker, "cuts"]],
     ["walker sown", "node", ["--no-warnings", walker, "sown"]],
+    ["walker retained", "node", ["--no-warnings", walker, "retained"]],
     ["walker keyrings", "node", ["--no-warnings", walker, "keyrings"]],
     ["walker layouts", "node", ["--no-warnings", walker, "layouts", join(stores, "layouts.jsonl")]],
   ] as const;
