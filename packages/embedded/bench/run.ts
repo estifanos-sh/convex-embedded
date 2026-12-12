@@ -1558,6 +1558,19 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("retitled", retitled);
+      // docs/spec/fields/feeds.yaml, Reasked
+      const split = await workspace.run(
+        join(workspace.target, "trace/bench-core"),
+        [
+          "scale",
+          "split",
+          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
+          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
+          mkdtempSync(join(workspace.scratch, "split-")),
+        ],
+        { cwd: workspace.package },
+      );
+      judge("split", split);
       // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
       // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
       const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [

@@ -585,8 +585,10 @@ Paired:
     the bounds of the row's fields whose log the device has landed, which its fold renders whatever
     the bound, and keeps each other field's as its base's: a write of a field the device has not
     landed stands on the row's value under the bound that value came with, and its log lands only at
-    a bound rendering that value (fields/log.yaml, Unlanded). Each kept bound names the base it came
-    with. The row's pending write ending moves, in the same transaction and once the row is written,
+    a bound rendering that value (fields/log.yaml, Unlanded). A field holding no capability keeps
+    none: its value came with no bound, and its waiting records end only on a read a capability asks
+    (fields/feeds.yaml, Reasked), so it takes the page's at once. Each kept bound names the base it
+    came with. The row's pending write ending moves, in the same transaction and once the row is written,
     each kept bound whose base the row then stands on, so a page the deployment never sends again
     for that row loses none; one whose base a newer settlement replaced and one of a row that left
     are let go, the newer page moving the bound. A field whose log lands meanwhile takes its kept
@@ -595,7 +597,16 @@ Paired:
     pending writes again from their records (storage/migration.md, Candidate), and one whose write
     the candidate cut ends it at that write's rejected settlement.
   from:
-    [Echo, Applied, Rejected, mutations/replay.Based, fields/log.Unlanded, principles.Deterministic]
+    [
+      Echo,
+      Applied,
+      Rejected,
+      mutations/replay.Based,
+      fields/log.Unlanded,
+      fields/feeds.Reasked,
+      principles.Deterministic,
+      principles.Events,
+    ]
 
 Adopt:
   rule: >-

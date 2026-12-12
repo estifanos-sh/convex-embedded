@@ -1976,7 +1976,12 @@ impl Txn<'_> {
                 field: &grant.0,
             };
             let kept = self.driver.keys(&mut |keys| {
-                if keys.field_meta_read(at)?.is_some_and(|meta| meta.landed()) {
+                // docs/spec/fields/feeds.yaml, Reasked
+                if keys.field_meta_read(at)?.is_some_and(|meta| meta.landed())
+                    || keys
+                        .field_grant_read(at)?
+                        .is_none_or(|held| held.cap.is_empty())
+                {
                     keys.field_kept_delete(at)?;
                     return Ok(false);
                 }
