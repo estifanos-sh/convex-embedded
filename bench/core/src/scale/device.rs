@@ -568,7 +568,9 @@ impl Driven {
                                 held.insert(watch, value.clone());
                                 refused.remove(&watch);
                             }
-                            Some(CoreAnswer::Failed { failure }) => {
+                            Some(
+                                CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure },
+                            ) => {
                                 refused.insert(
                                     watch,
                                     format!(

@@ -404,6 +404,17 @@ Pinned:
       Formed,
     ]
 
+Copied:
+  rule: >-
+    A page served from the deployment's copy before any run of its read on the device, as when
+    its handler first reads a row the device does not yet hold, still answers a device cursor: one
+    naming no scope, carrying the deployment's sealed cursor, its stand (the key past the read's
+    equality prefix) and the withheld rows it ends on. A page starting at it forms the deployment's
+    page from that sealed cursor, and a run of its read on the device takes the read's scope and
+    stands at that key, so the next page lists the rows after the first's and never the first's
+    again, as Convex's `usePaginatedQuery` loads a page from the one before.
+  from: [Pinned, sync/pages.Stand, queries/pagination.Cursors, principles.Deterministic]
+
 Readback:
   rule: >-
     A retained result read back (queries/watches.yaml, Overlay) keeps, while the store holds it at

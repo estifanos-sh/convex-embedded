@@ -92,7 +92,19 @@ impl Watches {
         past: Vec<String>,
     ) -> Option<()> {
         let [read] = reads.pages.as_slice() else {
-            return reads.pages.is_empty().then_some(());
+            if !reads.pages.is_empty() {
+                return None;
+            }
+            // docs/spec/runtime/dispatch.yaml, Copied
+            for (name, past) in [("continueCursor", past), ("splitCursor", Vec::new())] {
+                if let Some(Value::String(ended)) = fields.field(name)
+                    && let Some((sealed, stand)) = copied(ended)
+                {
+                    let at = Cursor::copied(sealed, past, stand);
+                    fields.set(name, Value::String(at.encode()));
+                }
+            }
+            return Some(());
         };
         if !matches!(fields.field("continueCursor"), Some(Value::String(_))) {
             return None;
@@ -276,7 +288,10 @@ impl Watches {
         {
             self.closed(seam, &mut pins.from);
             if let Some((_, start)) = start {
-                self.closed(&self::seam(&cursor.scope, start, &view.id), &mut pins.from);
+                self.closed(
+                    &self::seam(cursor.scope.as_deref(), start, &view.id),
+                    &mut pins.from,
+                );
             }
         }
         for (read, end) in view.ends.iter().filter(|(_, end)| withheld(end)) {
@@ -370,4 +385,23 @@ impl Watches {
             }
         }
     }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Copied
+fn copied(ended: &str) -> Option<(String, Vec<storage::ColValue>)> {
+    let body = storage::json::object(ended).ok()?;
+    let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
+        return None;
+    };
+    let mut stand = Vec::new();
+    if let Some(key) = body.get("k") {
+        for entry in storage::json::array(key.get()).ok()? {
+            let entry = storage::json::array(entry.get()).ok()?;
+            stand.push(match entry.first() {
+                None => storage::ColValue::Undefined,
+                Some(raw) => storage::ColValue::of(Some(&storage::json::value(raw.get()).ok()?)),
+            });
+        }
+    }
+    Some((sealed, stand))
 }

@@ -1,16 +1,18 @@
 //! `agreed <pack> <socket> [dir]`: docs/spec/queries/watches.yaml, Landed, Late, Transition and
 //! `OwnWrites` over the real kernel and driver and the bench application's deployment in process
 //! (`heavy.rs`, `packages/embedded/bench/oracle/socket.ts`). One device watches a sheet's outline
-//! (its body's block ids), a page of its blocks, and the run's listing of sheet titles, as the notes
-//! editor watches a page's outline, its blocks and its title. It adds, moves and removes blocks
-//! and types into the title online, then offline, then back, while another client adds blocks;
-//! the deployment is answered at once, one frame at a time, all frames together, or with each
-//! mutation's transition before its response.
+//! (its body's block ids), its blocks in pages, and the run's listing of sheet titles, as the notes
+//! editor watches a page's outline, its blocks and its title. The blocks come in two pages, the
+//! second from the device cursor the first answers (docs/spec/runtime/dispatch.yaml, Copied). It
+//! adds, moves and removes blocks and types into the title online, then offline, then back, while
+//! another client adds blocks; the deployment is answered at once, one frame at a time, all frames
+//! together, or with each mutation's transition before its response.
 //!
 //! Judged at the end of every turn that published (the core's release, docs/spec/queries/watches.yaml,
-//! Landed): the outline and the page list the same blocks (`split`), no block stands twice in the
-//! page (`doubled`), and once a title keystroke of the device's settled, the listing shows it in
-//! every later turn (`stale`: a read older than the device's own write).
+//! Landed): the outline and the pages list the same blocks (`split`), no block stands in both
+//! pages or twice in one (`doubled`, docs/spec/queries/pagination.yaml, Provisional), and once a
+//! title keystroke of the device's settled, the listing shows it in every later turn (`stale`: a
+//! read older than the device's own write).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -27,7 +29,10 @@ const OUTLINE: u32 = 1;
 const LISTING: u32 = 2;
 const PAGE: u32 = 3;
 /// The sheet and its blocks whole, as the device holds them to write offline.
-const HELD: u32 = 4;
+const HELD: u32 = 5;
+/// The page after `PAGE`, from the cursor `PAGE` first answered, as Convex's paginated hook loads
+/// it, opened before `HELD` lands the sheet the page's handler reads first.
+const NEXT: u32 = 4;
 const TYPED: &str = "abcdefghijkl";
 
 fn object(entries: &[(&str, Value)]) -> Value {
@@ -165,14 +170,23 @@ fn judge(driven: &Driven, from: usize, typed: usize, agreed: &mut Agreed, stage:
                 ));
             }
         }
-        let (Some(outline), Some(page)) = (
+        let (Some(outline), Some(first)) = (
             decoded(held.get(&OUTLINE).map(Vec::as_slice)),
-            decoded(held.get(&PAGE).map(Vec::as_slice))
-                .as_ref()
-                .and_then(paged),
+            decoded(held.get(&PAGE).map(Vec::as_slice)),
         ) else {
             continue;
         };
+        let Some(mut page) = paged(&first) else {
+            continue;
+        };
+        if first.get("isDone") == Some(&Value::Boolean(false)) {
+            page.extend(
+                decoded(held.get(&NEXT).map(Vec::as_slice))
+                    .as_ref()
+                    .and_then(paged)
+                    .unwrap_or_default(),
+            );
+        }
         agreed.shown += 1;
         let listed: BTreeSet<String> = ids(&outline).into_iter().collect();
         let pages: BTreeSet<String> = page.iter().cloned().collect();
@@ -258,11 +272,29 @@ fn agreed(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Agreed, 
             ("run", text(&run)),
             (
                 "paginationOpts",
-                object(&[("numItems", number(64.0)), ("cursor", Value::Null)]),
+                object(&[("numItems", number(2.0)), ("cursor", Value::Null)]),
             ),
         ]);
         watch(&mut driven, PAGE, "structured:page", &first)?;
         socket.answer(&mut driven)?;
+        let cursor = decoded(driven.shown(PAGE))
+            .and_then(|page| page.get("continueCursor").cloned())
+            .ok_or("the first page answered no cursor")?;
+        let next = object(&[
+            ("run", text(&run)),
+            (
+                "paginationOpts",
+                object(&[("numItems", number(64.0)), ("cursor", cursor)]),
+            ),
+        ]);
+        watch(&mut driven, NEXT, "structured:page", &next)?;
+        socket.answer(&mut driven)?;
+        if driven.shown(NEXT).is_none() {
+            return Err(format!(
+                "the second page never answered: {:?}",
+                driven.refused(NEXT)
+            ));
+        }
         watch(&mut driven, HELD, "structured:held", &by_run)?;
         socket.answer(&mut driven)?;
         driven.turns = Some(Vec::new());

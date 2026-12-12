@@ -959,7 +959,7 @@ impl Session<'_, '_> {
         let scope = cursor::scope("query", &signature(&stream));
         let pins = self.state.pins.clone();
         let journal = Pinned { pins: &pins };
-        let answer = Answer::open(
+        let mut answer = Answer::open(
             given(argument, "cursor").and_then(Value::as_str),
             given(argument, "endCursor").and_then(Value::as_str),
             &scope,
@@ -974,6 +974,10 @@ impl Session<'_, '_> {
                 Bound::Range { .. } => None,
             })
             .collect();
+        // docs/spec/runtime/dispatch.yaml, Copied
+        answer.start = answer
+            .start
+            .map(|start| start.named(&scope, &fields, &equal));
         let paged =
             |this: &mut Self, continue_cursor: &str, done: bool, window: Option<(usize, bool)>| {
                 this.state.tracker.pages.push(super::tracker::Paged {

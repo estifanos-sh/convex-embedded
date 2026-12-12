@@ -9,7 +9,8 @@ pub(crate) type Position = Vec<(String, ColValue)>;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cursor {
-    pub(crate) scope: String,
+    /// docs/spec/runtime/dispatch.yaml, Copied
+    pub(crate) scope: Option<String>,
     /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) position: Option<Position>,
     /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
@@ -18,6 +19,8 @@ pub(crate) struct Cursor {
     pub(crate) sealed: Option<String>,
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) past: Vec<String>,
+    /// docs/spec/runtime/dispatch.yaml, Copied
+    pub(crate) stand: Vec<ColValue>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
@@ -39,32 +42,61 @@ pub(crate) fn pin(key: &str) -> String {
 impl Cursor {
     pub(crate) fn at(scope: &str, position: Position) -> Self {
         Self {
-            scope: scope.to_owned(),
+            scope: Some(scope.to_owned()),
             position: Some(position),
             pin: None,
             sealed: None,
             past: Vec::new(),
+            stand: Vec::new(),
         }
     }
 
     pub(crate) fn sealed(scope: &str, position: Option<Position>, sealed: String) -> Self {
         Self {
-            scope: scope.to_owned(),
+            scope: Some(scope.to_owned()),
             position,
             pin: None,
             sealed: Some(sealed),
             past: Vec::new(),
+            stand: Vec::new(),
         }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Copied
+    pub(crate) const fn copied(sealed: String, past: Vec<String>, stand: Vec<ColValue>) -> Self {
+        Self {
+            scope: None,
+            position: None,
+            pin: None,
+            sealed: Some(sealed),
+            past,
+            stand,
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Copied
+    pub(crate) fn named(mut self, scope: &str, fields: &[String], equal: &[ColValue]) -> Self {
+        if self.scope.is_some() {
+            return self;
+        }
+        self.scope = Some(scope.to_owned());
+        let stand = std::mem::take(&mut self.stand);
+        if !stand.is_empty() && equal.len() + stand.len() == fields.len() {
+            let values = equal.iter().cloned().chain(stand);
+            self.position = Some(fields.iter().cloned().zip(values).collect());
+        }
+        self
     }
 
     /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) fn end(scope: &str, pin: Option<String>) -> Self {
         Self {
-            scope: scope.to_owned(),
+            scope: Some(scope.to_owned()),
             position: None,
             pin,
             sealed: None,
             past: Vec::new(),
+            stand: Vec::new(),
         }
     }
 
@@ -84,10 +116,14 @@ impl Cursor {
     }
 
     pub(crate) fn encode(&self) -> String {
-        let mut body = String::from("{\"s\":");
-        storage::json::write_text(&self.scope, &mut body);
+        let mut body = String::from("{");
+        if let Some(scope) = &self.scope {
+            body.push_str("\"s\":");
+            storage::json::write_text(scope, &mut body);
+        }
         if let Some(position) = &self.position {
-            body.push_str(",\"k\":[");
+            body.push_str(if self.scope.is_some() { "," } else { "" });
+            body.push_str("\"k\":[");
             for (at, (field, col)) in position.iter().enumerate() {
                 if at > 0 {
                     body.push(',');
@@ -107,7 +143,7 @@ impl Cursor {
             storage::json::write_text(pin, &mut body);
         }
         if let Some(sealed) = &self.sealed {
-            body.push_str(",\"e\":");
+            body.push_str(if body.len() > 1 { ",\"e\":" } else { "\"e\":" });
             storage::json::write_text(sealed, &mut body);
         }
         for (at, id) in self.past.iter().enumerate() {
@@ -115,6 +151,16 @@ impl Cursor {
             storage::json::write_text(id, &mut body);
         }
         if !self.past.is_empty() {
+            body.push(']');
+        }
+        for (at, col) in self.stand.iter().enumerate() {
+            body.push_str(if at == 0 { ",\"u\":[[" } else { ",[" });
+            if let Some(held) = col.value() {
+                storage::json::write(&held, &mut body);
+            }
+            body.push(']');
+        }
+        if !self.stand.is_empty() {
             body.push(']');
         }
         body.push('}');
@@ -132,7 +178,10 @@ impl Cursor {
             Value::String(text) => Some(text),
             _ => None,
         };
-        let scope = string(body.get("s")?)?;
+        let scope = match body.get("s") {
+            None => None,
+            Some(held) => Some(string(held)?),
+        };
         let pin = match body.get("p") {
             None => None,
             Some(held) => Some(string(held)?),
@@ -143,6 +192,23 @@ impl Cursor {
         };
         if pin.is_some() && sealed.is_some() {
             return None;
+        }
+        // docs/spec/runtime/dispatch.yaml, Copied
+        if scope.is_none() && (sealed.is_none() || body.contains_key("k")) {
+            return None;
+        }
+        let mut stand = Vec::new();
+        if let Some(held) = body.get("u") {
+            if scope.is_some() {
+                return None;
+            }
+            for entry in storage::json::array(held.get()).ok()? {
+                let entry = storage::json::array(entry.get()).ok()?;
+                stand.push(match entry.first() {
+                    None => ColValue::Undefined,
+                    Some(raw) => ColValue::of(Some(&storage::json::value(raw.get()).ok()?)),
+                });
+            }
         }
         let mut past = Vec::new();
         if let Some(held) = body.get("w") {
@@ -158,6 +224,7 @@ impl Cursor {
                 pin,
                 sealed,
                 past,
+                stand,
             });
         };
         if pin.is_some() {
@@ -182,6 +249,7 @@ impl Cursor {
             pin: None,
             sealed,
             past,
+            stand,
         })
     }
 
@@ -193,7 +261,12 @@ impl Cursor {
         let Some(cursor) = Self::decode(text) else {
             return Err("Failed to parse cursor".to_owned());
         };
-        if cursor.scope != scope {
+        // docs/spec/runtime/dispatch.yaml, Copied
+        if cursor
+            .scope
+            .as_deref()
+            .is_some_and(|minted| minted != scope)
+        {
             return Err("InvalidCursor: Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.".to_owned());
         }
         Ok(Some(cursor))
