@@ -1,27 +1,36 @@
 package dev.convex.embedded.notes
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 
 /**
- * Material 3 in the demos' one theme (`demos/notes/lib/theme.ts`): ink on paper, porcelain for
- * what sits on the page, the system's Roboto in Material's own type scale, and no colour but the
- * device and person marks. Tonal elevation is off so Material never tints a surface.
+ * Material 3 as Android draws it: the person's dynamic colour (Material You) from Android 12 on,
+ * and Material's baseline scheme, the one its seed generates, before that. The system's Roboto in
+ * Material's own type scale. The demos' palette (`demos/notes/lib/theme.ts`) stays for the roles
+ * Material has none for: the device and person marks, and the sign-in's mosaic.
  */
 @Composable
 fun NotesTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val palette = if (dark) Theme.dark else Theme.light
+    val context = LocalContext.current
+    val scheme = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> darkColorScheme()
+        else -> lightColorScheme()
+    }
     CompositionLocalProvider(LocalPalette provides palette) {
-        MaterialTheme(colorScheme = palette.scheme(dark), typography = Typography(), content = content)
+        MaterialTheme(colorScheme = scheme, typography = Typography(), content = content)
     }
 }
 
@@ -31,45 +40,3 @@ val palette: Palette
     get() = LocalPalette.current
 
 private val LocalPalette = staticCompositionLocalOf { Theme.light }
-
-private fun Palette.scheme(dark: Boolean): ColorScheme {
-    val base = if (dark) darkColorScheme() else lightColorScheme()
-    return base.copy(
-        primary = accentBase,
-        onPrimary = contentOnAccent,
-        primaryContainer = backgroundPrimary,
-        onPrimaryContainer = contentPrimary,
-        inversePrimary = backgroundSecondary,
-        secondary = contentSecondary,
-        onSecondary = backgroundSecondary,
-        secondaryContainer = backgroundPrimary,
-        onSecondaryContainer = contentPrimary,
-        tertiary = contentPrimary,
-        onTertiary = backgroundSecondary,
-        tertiaryContainer = backgroundPrimary,
-        onTertiaryContainer = contentPrimary,
-        background = backgroundSecondary,
-        onBackground = contentPrimary,
-        surface = backgroundSecondary,
-        onSurface = contentPrimary,
-        surfaceVariant = backgroundPrimary,
-        onSurfaceVariant = contentSecondary,
-        surfaceTint = Color.Transparent,
-        surfaceBright = backgroundSecondary,
-        surfaceDim = backgroundPrimary,
-        surfaceContainerLowest = backgroundSecondary,
-        surfaceContainerLow = backgroundTertiary,
-        surfaceContainer = backgroundTertiary,
-        surfaceContainerHigh = backgroundTertiary,
-        surfaceContainerHighest = backgroundPrimary,
-        inverseSurface = contentPrimary,
-        inverseOnSurface = backgroundSecondary,
-        outline = lineEmphasis,
-        outlineVariant = lineStandard,
-        error = contentError,
-        onError = backgroundSecondary,
-        errorContainer = backgroundError,
-        onErrorContainer = contentError,
-        scrim = backgroundScrim,
-    )
-}

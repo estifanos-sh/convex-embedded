@@ -272,16 +272,10 @@ fun Card(title: String, line: String, action: Pair<String, () -> Unit>, other: P
     }
 }
 
-/** The floating action button: the pen in ink, Material's 56 with its 16 corners. */
+/** The floating action button: the pen, as Material draws one. */
 @Composable
 fun Pen(modifier: Modifier, description: String, run: () -> Unit) {
-    FloatingActionButton(
-        onClick = run,
-        containerColor = palette.accentBase,
-        contentColor = palette.contentOnAccent,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier,
-    ) { Glyph(R.drawable.ic_edit, description = description) }
+    FloatingActionButton(onClick = run, modifier = modifier) { Glyph(R.drawable.ic_edit, description = description) }
 }
 
 /**

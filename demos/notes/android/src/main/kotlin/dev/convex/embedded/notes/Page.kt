@@ -718,7 +718,6 @@ private fun PageBottomBar(body: Body, images: Images) {
     val selecting = body.selected.isNotEmpty()
     val kinds = body.slash?.let { slashKinds(it.query) }.orEmpty()
     BottomAppBar(
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         windowInsets = WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
         actions = {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -800,8 +799,6 @@ private fun PageBottomBar(body: Body, images: Images) {
                             else -> body.append()
                         }
                     },
-                    containerColor = palette.accentBase,
-                    contentColor = palette.contentOnAccent,
                     elevation = FloatingActionButtonDefaults.bottomAppBarFabElevation(),
                 ) {
                     if (selecting || block != null) Glyph(Icon.check, description = "Done") else Glyph(R.drawable.ic_edit, description = "Write")

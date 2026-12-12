@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -225,13 +224,12 @@ fun Waiting(modifier: Modifier = Modifier) {
     }
 }
 
-/** The screen's one primary action: an ink pill, 56 tall in a sheet or form, 40 on a card. */
+/** The screen's one primary action: Material's filled button, 56 tall in a sheet or form, 40 on a card. */
 @Composable
 fun Primary(label: String, run: () -> Unit, modifier: Modifier = Modifier, icon: Int? = null, enabled: Boolean = true, compact: Boolean = false) {
     Button(
         onClick = run,
         enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = palette.accentBase, contentColor = palette.contentOnAccent),
         contentPadding = PaddingValues(horizontal = if (compact) 20.dp else 24.dp),
         modifier = modifier.height(if (compact) 40.dp else 56.dp),
     ) {
