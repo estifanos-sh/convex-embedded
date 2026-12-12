@@ -173,12 +173,19 @@ struct Job {
     /// docs/spec/storage/lsm.yaml, Scanned
     readers: Vec<Lane>,
     builder: Builder,
-    after: Option<Vec<u8>>,
+    /// docs/spec/storage/lsm.yaml, Planned
+    resume: Resume,
     /// docs/spec/storage/lsm.yaml, Planned
     total: u64,
     /// docs/spec/storage/lsm.yaml, Planned
     read: u64,
     carried: Carried,
+}
+
+/// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/maintenance.md, Bounded
+enum Resume {
+    From(Option<Vec<u8>>),
+    Drained,
 }
 
 /// docs/spec/storage/segments.md, Hot

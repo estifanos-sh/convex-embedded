@@ -516,10 +516,28 @@ impl Device {
                 break;
             }
             let probe = growth::Probe::now(Some(store));
-            let step = maintenance.step(due).map_err(held)?;
-            probe.stepped(Some(store), step.frames);
+            maintenance.step(due).map_err(held)?;
+            probe.stepped(Some(store), growth::MAINTAIN);
         }
         Ok(())
+    }
+
+    /// Its host with no other work, as the kernel's loop runs `maintain` while it answers busy
+    /// (`crates/kernel/src/instance.rs`): the steps idle wakes hand out, each its own unit, until
+    /// the machine asks for none.
+    fn idle(&self) -> Out<()> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let maintenance = store.maintenance();
+        loop {
+            let probe = growth::Probe::now(Some(store));
+            let owes = maintenance.idle().map_err(held)?;
+            probe.stepped(Some(store), growth::IDLE);
+            if !owes {
+                return Ok(());
+            }
+        }
     }
 
     fn new(kind: &sequence::Kind, row: &Value, index: u32, dir: &std::path::Path) -> Out<Self> {
@@ -1340,6 +1358,7 @@ impl<'a> System<'a> {
             Step::Reopen { d } => self.reopen(d, true),
             Step::Cut { d } => self.cut(d),
             Step::Restore { d } => self.restore(d),
+            Step::Idle { d } => self.guard(self.devices.get(d).map_or(Ok(()), Device::idle)),
             Step::Fly { d } => self.launch(d),
         }
     }

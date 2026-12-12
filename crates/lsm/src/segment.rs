@@ -156,6 +156,10 @@ impl Builder {
         })
     }
 
+    pub(crate) const fn flushed_to(&self) -> u64 {
+        self.at
+    }
+
     pub(crate) fn id(&self) -> u64 {
         self.id
     }
@@ -273,7 +277,10 @@ impl Builder {
             self.close_part();
         }
         if self.out.len() >= WRITE {
-            self.flush()?;
+            self.file.write(self.at, &self.out[..WRITE])?;
+            self.at += WRITE as u64;
+            self.out.drain(..WRITE);
+            self.flushed()?;
         }
         Ok(())
     }
@@ -326,6 +333,10 @@ impl Builder {
         self.file.write(self.at, &self.out)?;
         self.at += self.out.len() as u64;
         self.out.clear();
+        self.flushed()
+    }
+
+    fn flushed(&mut self) -> Result<(), Error> {
         self.unsynced += self.buffered as u64;
         self.buffered = 0;
         if self.unsynced >= SYNC_EVERY {

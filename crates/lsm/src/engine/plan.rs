@@ -12,7 +12,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{Admit, Carried, Clear, Engine, Job, Run, Slice, State, Target, Work};
+use super::{Admit, Carried, Clear, Engine, Job, Resume, Run, Slice, State, Target, Work};
 
 impl Engine {
     pub(super) fn plan(&self, work: &mut Work) -> Result<(), Error> {
@@ -139,7 +139,7 @@ impl Engine {
             ranges,
             readers,
             builder,
-            after: None,
+            resume: Resume::From(None),
             total,
             read: 0,
             carried: Carried::new(),
@@ -259,6 +259,10 @@ impl Engine {
 
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/segments.md, Weight
     pub(super) fn slice_job(&self, job: &mut Job, budget: usize) -> Result<(usize, bool), Error> {
+        let resume = match std::mem::replace(&mut job.resume, Resume::From(None)) {
+            Resume::From(after) => after,
+            Resume::Drained => return Ok((0, true)),
+        };
         let run = job.members.clone();
         let members: Vec<&Segment> = run.iter().map(|segment| &**segment).collect();
         let version = if job.oldest { None } else { Some(self.pin()?) };
@@ -267,6 +271,7 @@ impl Engine {
             None => &[][..],
         };
         let spans = job.spans.take();
+        let flushed = job.builder.flushed_to();
         let shadowed = if spans.is_some() { &run[..] } else { older };
         let mut held: Vec<Near> = shadowed.iter().map(|_| Near::default()).collect();
         let mut slice = Slice {
@@ -275,7 +280,6 @@ impl Engine {
             last: Vec::new(),
         };
         let finished = {
-            let resume = job.after.take();
             let exhausted = match &spans {
                 None => {
                     let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
@@ -299,11 +303,11 @@ impl Engine {
                     exhausted
                 }
             };
-            job.after = if slice.written > 0 {
+            job.resume = Resume::From(if slice.written > 0 {
                 Some(std::mem::take(&mut slice.last))
             } else {
                 resume
-            };
+            });
             if exhausted {
                 let mut kept = Ranges::default();
                 let cleared = spans.as_ref().unwrap_or(&job.ranges);
@@ -324,6 +328,10 @@ impl Engine {
             exhausted
         };
         job.spans = spans;
+        if finished && job.builder.flushed_to() != flushed {
+            job.resume = Resume::Drained;
+            return Ok((slice.written, false));
+        }
         Ok((slice.written, finished))
     }
 

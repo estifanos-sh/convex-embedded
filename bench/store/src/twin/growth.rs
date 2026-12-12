@@ -15,6 +15,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use serde_json::Value as Json;
 use storage::EmbeddedStore;
@@ -84,13 +85,18 @@ const REOPEN: &str = "reopen:held";
 /// whose commits owed it, as the kernel runs it (`crates/kernel/src/instance.rs`, `maintain`).
 /// Judged by its bound in `twin tails`, never by the growth sweep: its size is its budget's, not
 /// the axis's.
-const MAINTAIN: &str = "step";
+pub(super) const MAINTAIN: &str = "step";
+/// A maintenance step an idle wake handed out (`Step::Idle`), judged as [`MAINTAIN`] is.
+pub(super) const IDLE: &str = "step:idle";
 
 /// The bytes an operation's file reads fetched, which bound a reopen's writes ([`REOPEN`]); the
 /// growth sweep leaves it out.
 const FETCHED: &str = "file fetched";
+/// An operation's wall time in nanoseconds on this machine: reported, never judged
+/// (`spike-method`: counted work is the truth).
+const WALL: &str = "wall ns";
 
-const COUNTERS: [&str; 10] = [
+const COUNTERS: [&str; 11] = [
     "allocations",
     "allocated",
     "engine ops",
@@ -101,6 +107,7 @@ const COUNTERS: [&str; 10] = [
     "ops sent",
     "answer bytes",
     FETCHED,
+    WALL,
 ];
 
 type Spent = [u64; COUNTERS.len()];
@@ -110,7 +117,7 @@ thread_local! {
     /// A close's counts and the bytes it closes, judged apart from the open after it.
     static CLOSED: Cell<Option<(Spent, u64)>> = const { Cell::new(None) };
     /// The maintenance steps run since the step's meter last looked, each with its frames.
-    static STEPPED: Cell<Vec<(Spent, u64)>> = const { Cell::new(Vec::new()) };
+    static STEPPED: Cell<Vec<(&'static str, Spent)>> = const { Cell::new(Vec::new()) };
 }
 
 fn spend(counts: &[(usize, u64)]) {
@@ -135,6 +142,7 @@ pub(super) struct Probe {
     heap: heap::Usage,
     engine: [u64; 2],
     files: [u64; 4],
+    began: Instant,
 }
 
 impl Probe {
@@ -164,10 +172,12 @@ impl Probe {
             heap: bench_trace::HEAP.thread(),
             engine: Self::engine(store),
             files: Self::files(),
+            began: Instant::now(),
         }
     }
 
-    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 8] {
+    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 9] {
+        let wall = u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let heap = bench_trace::HEAP.thread();
         let engine = Self::engine(store);
         let files = Self::files();
@@ -180,6 +190,7 @@ impl Probe {
             (5, files[1].saturating_sub(self.files[1])),
             (6, files[2].saturating_sub(self.files[2])),
             (9, files[3].saturating_sub(self.files[3])),
+            (10, wall),
         ]
     }
 
@@ -188,19 +199,20 @@ impl Probe {
         spend(&self.since(store));
     }
 
-    /// A maintenance step's work since [`Self::now`], `store` the same store, set aside with the
-    /// frames it did for the step's meter to judge as [`MAINTAIN`]. A step that did nothing is none.
-    pub(super) fn stepped(self, store: Option<&EmbeddedStore>, frames: u64) {
-        if frames == 0 {
-            return;
-        }
+    /// A maintenance step's work since [`Self::now`], `store` the same store, set aside for the
+    /// step's meter to judge as `op` ([`MAINTAIN`] or [`IDLE`]). A wake that handed out no step
+    /// did no file or engine work and is none.
+    pub(super) fn stepped(self, store: Option<&EmbeddedStore>, op: &'static str) {
         let mut spent = [0; COUNTERS.len()];
         for (at, count) in self.since(store) {
             spent[at] = count;
         }
+        if spent[2..7].iter().all(|count| *count == 0) && spent[9] == 0 {
+            return;
+        }
         STEPPED.with(|stepped| {
             let mut held = stepped.take();
-            held.push((spent, frames));
+            held.push((op, spent));
             stepped.set(held);
         });
     }
@@ -237,10 +249,10 @@ impl Meter {
 
     pub(super) fn end(&mut self, step: usize, before: Spent, bytes: u64, records: u64) {
         let closed = CLOSED.take();
-        for (counts, frames) in STEPPED.take() {
-            self.samples.entry(MAINTAIN).or_default().push(Sample {
+        for (op, counts) in STEPPED.take() {
+            self.samples.entry(op).or_default().push(Sample {
                 counts,
-                bytes: frames,
+                bytes: 0,
                 records: 1,
             });
         }
@@ -323,8 +335,8 @@ impl Built {
     }
 }
 
-/// `growth.ts`, `Growth.history`: the same steps, with a `reopen` of the held device ending each
-/// probe round.
+/// `growth.ts`, `Growth.history`: the same steps, with an idle turn of each device and a `reopen`
+/// of the held device ending each probe round.
 fn history(
     kind: Kind,
     axis: Axis,
@@ -380,7 +392,9 @@ fn history(
         let pick = built.pick();
         let at = refused.next();
         built.take(Step::Refuse { d: 0, pick, at }, Some("refuse"));
+        built.take(Step::Idle { d: 0 }, None);
         built.write(1, Some("write:held"));
+        built.take(Step::Idle { d: 1 }, None);
         built.take(Step::Sync { d: 1 }, Some("sync:held"));
         built.take(Step::Reopen { d: 1 }, Some("reopen:held"));
     }
@@ -454,12 +468,15 @@ fn judge(
     found: &mut dyn FnMut(&str, &str, &Judged),
 ) -> usize {
     let mut pairs = 0;
-    for (op, at) in small.iter().filter(|(op, _)| **op != MAINTAIN) {
+    for (op, at) in small
+        .iter()
+        .filter(|(op, _)| **op != MAINTAIN && **op != IDLE)
+    {
         let grown = big.get(op).map_or(&[][..], Vec::as_slice);
         for (index, counter) in COUNTERS
             .iter()
             .enumerate()
-            .filter(|(_, counter)| **counter != FETCHED)
+            .filter(|(_, counter)| **counter != FETCHED && **counter != WALL)
         {
             let units = |sample: &Sample| {
                 let records = sample.records.max(1) as f64;
@@ -768,7 +785,7 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
             .unwrap_or(0)
     };
     let bound = |sample: &Sample| match op {
-        MAINTAIN => Some(lsm::STEP as u64),
+        MAINTAIN | IDLE => Some(lsm::STEP as u64),
         REOPEN => Some(count(sample, FETCHED)),
         _ => None,
     };
@@ -805,7 +822,8 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
 /// reopen's writes ([`REOPEN`]) are judged by the bytes the open read: one that wrote more is red.
 /// A maintenance step ([`MAINTAIN`]) is judged by its bound, one `lsm::STEP` write of what it
 /// builds (docs/spec/storage/maintenance.md, Bounded): most steps only buffer, and the one that
-/// writes a block writes it whole, so its p50 says nothing of its bound.
+/// writes a block writes it whole, so its p50 says nothing of its bound. An idle wake's step
+/// ([`IDLE`]) is judged so too. Wall time ([`WALL`]) is reported, never judged.
 /// Answers whether none was.
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
@@ -856,7 +874,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
                 let (max, round) = units.last().copied().unwrap_or((0.0, 0));
                 let mean = units.iter().map(|unit| unit.0).sum::<f64>() / n as f64;
                 let p50 = q(500);
-                let judged = if *op == MAINTAIN {
+                let judged = if *op == MAINTAIN || *op == IDLE {
                     false
                 } else if *op == REOPEN {
                     COUNTED.contains(counter) && *counter != "file writes"
