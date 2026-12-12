@@ -59,6 +59,21 @@ impl Core {
         self.corrupting = Some(commits);
     }
 
+    /// docs/spec/storage/end.md, Unwind
+    #[cfg(feature = "counters")]
+    pub const fn panic_next(&mut self) {
+        self.panics = true;
+    }
+
+    /// docs/spec/storage/end.md, Unwind
+    #[cfg(feature = "counters")]
+    pub(super) fn panicked(&mut self) {
+        assert!(
+            !std::mem::take(&mut self.panics),
+            "the bench's panic outside a store job"
+        );
+    }
+
     #[cfg(feature = "counters")]
     pub(super) fn committed(&mut self) {
         if let Some(left) = &mut self.corrupting {

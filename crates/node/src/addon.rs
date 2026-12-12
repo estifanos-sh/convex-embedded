@@ -5,6 +5,8 @@
               an expect on the function itself goes unfulfilled in the code napi generates for it"
 )]
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use kernel::{Core, Time};
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
@@ -32,8 +34,15 @@ pub fn dial(deployment: String, header: Option<String>) -> Option<Vec<String>> {
 /// docs/spec/runtime/addon.yaml, Native
 #[napi]
 pub struct Store {
-    core: Option<Core>,
+    state: State,
     now: Time,
+}
+
+/// docs/spec/storage/end.md, Unwind
+enum State {
+    Open(Box<Core>),
+    Panicked,
+    Closed,
 }
 
 #[napi]
@@ -62,17 +71,19 @@ impl Store {
             ))
         })?;
         let now = time(mono_ms, wall_ms)?;
-        let core = Core::open(
-            &path,
-            &selector_key,
-            &default_identity_key,
-            entropy,
-            key,
-            now,
-        )
-        .map_err(failed)?;
+        let core = caught(|| {
+            Core::open(
+                &path,
+                &selector_key,
+                &default_identity_key,
+                entropy,
+                key,
+                now,
+            )
+            .map_err(failed)
+        })?;
         Ok(Self {
-            core: Some(core),
+            state: State::Open(Box::new(core)),
             now,
         })
     }
@@ -80,7 +91,7 @@ impl Store {
     /// docs/spec/runtime/addon.yaml, Native
     #[napi]
     pub fn delete(path: String) -> napi::Result<()> {
-        EmbeddedStore::delete(&path).map_err(failed)
+        caught(|| EmbeddedStore::delete(&path).map_err(failed))
     }
 
     /// docs/spec/runtime/addon.yaml, Native
@@ -92,13 +103,14 @@ impl Store {
         request: Uint8Array,
         tail: Option<Uint8Array>,
     ) -> napi::Result<Uint8Array> {
-        self.now = time(mono_ms, wall_ms)?;
-        let core = self.core.as_mut().ok_or_else(closed)?;
-        let reply = match tail {
-            Some(tail) => core.call(self.now, &[&*request, &*tail].concat()),
-            None => core.call(self.now, &request),
-        };
-        Ok(Uint8Array::from(reply.join()))
+        let now = time(mono_ms, wall_ms)?;
+        self.served(now, |core| {
+            let reply = match &tail {
+                Some(tail) => core.call(now, &[&*request, &**tail].concat()),
+                None => core.call(now, &request),
+            };
+            Uint8Array::from(reply.join())
+        })
     }
 
     /// docs/spec/runtime/addon.yaml, Native
@@ -109,17 +121,17 @@ impl Store {
         wall_ms: f64,
         inputs: Uint8Array,
     ) -> napi::Result<Uint8Array> {
-        self.now = time(mono_ms, wall_ms)?;
-        let core = self.core.as_mut().ok_or_else(closed)?;
-        Ok(Uint8Array::from(core.exchange(self.now, &inputs)))
+        let now = time(mono_ms, wall_ms)?;
+        self.served(now, |core| Uint8Array::from(core.exchange(now, &inputs)))
     }
 
     #[napi]
     pub fn close(&mut self, mono_ms: f64, wall_ms: f64) -> napi::Result<()> {
         self.now = time(mono_ms, wall_ms)?;
-        self.core
-            .take()
-            .map_or(Ok(()), |mut core| core.close(self.now).map_err(failed))
+        match std::mem::replace(&mut self.state, State::Closed) {
+            State::Open(mut core) => caught(|| core.close(self.now).map_err(failed)),
+            State::Panicked | State::Closed => Ok(()),
+        }
     }
 }
 
@@ -128,24 +140,73 @@ impl Store {
 impl Store {
     #[napi]
     pub fn stall(&self) -> Option<String> {
-        self.core.as_ref().and_then(kernel::Core::stall)
+        self.core().and_then(kernel::Core::stall)
+    }
+
+    /// docs/spec/storage/end.md, Unwind
+    #[napi(js_name = "panicNext")]
+    pub fn panic_next(&mut self) {
+        if let State::Open(core) = &mut self.state {
+            core.panic_next();
+        }
     }
 }
 
 impl Store {
     /// docs/spec/runtime/addon.yaml, Keyed
     pub(crate) fn seed(&self) -> Option<&[u8; 32]> {
-        Some(self.core.as_ref()?.seed()?.bytes())
+        Some(self.core()?.seed()?.bytes())
+    }
+
+    const fn core(&self) -> Option<&Core> {
+        match &self.state {
+            State::Open(core) => Some(core),
+            State::Panicked | State::Closed => None,
+        }
+    }
+
+    /// docs/spec/storage/end.md, Unwind
+    fn served<T>(&mut self, now: Time, work: impl FnOnce(&mut Core) -> T) -> napi::Result<T> {
+        self.now = now;
+        let core = match &mut self.state {
+            State::Open(core) => core,
+            State::Panicked => return Err(failed(StorageError::Ended)),
+            State::Closed => return Err(closed()),
+        };
+        catch_unwind(AssertUnwindSafe(|| work(core))).map_err(|_| {
+            if let State::Open(core) = std::mem::replace(&mut self.state, State::Panicked) {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "the core already panicked, which the call answers"
+                )]
+                catch_unwind(AssertUnwindSafe(|| drop(core))).ok();
+            }
+            panicked()
+        })
     }
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
-        if let Some(mut core) = self.core.take() {
+        if let State::Open(mut core) = std::mem::replace(&mut self.state, State::Closed) {
             #[expect(clippy::unused_result_ok, reason = "a drop has no caller to answer")]
-            core.close(self.now).ok();
+            catch_unwind(AssertUnwindSafe(|| core.close(self.now))).ok();
         }
     }
+}
+
+/// docs/spec/storage/end.md, Unwind
+fn caught<T>(work: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(panicked()))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn panicked() -> napi::Error {
+    napi::Error::from_reason(
+        binding::Failure::coded("EMBEDDED_INVARIANT", "the store's core panicked").bridge(),
+    )
 }
 
 fn time(mono_ms: f64, wall_ms: f64) -> napi::Result<Time> {

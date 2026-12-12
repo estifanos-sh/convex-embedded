@@ -82,7 +82,11 @@ panic, and nothing waits on the dead job.
 
 Native artifacts unwind: the Node addon's and host library's core catch a job's panic
 (`EmbeddedStore::job`) and serve on, and one in the replication client ends it alone
-(`RemoteDriver::panicked`).
+(`RemoteDriver::panicked`). A panic anywhere else in the core is caught where the host entered it:
+the host library's pass fails its store (runtime/host.yaml, Failed), and the Node addon drops the
+core, as a trap abandons the browser module: that call answers `EMBEDDED_INVARIANT`, the host's
+writes in flight `EMBEDDED_COMMIT_INDETERMINATE` (Unknown), and every later call
+`EMBEDDED_STORE_ENDED` until the store is opened again. No panic ends the host's process.
 
 ## Trap
 

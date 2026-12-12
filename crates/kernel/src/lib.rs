@@ -242,6 +242,8 @@ pub struct Core {
     sealing: seal::Entropy,
     #[cfg(feature = "counters")]
     corrupting: Option<u32>,
+    #[cfg(feature = "counters")]
+    panics: bool,
     /// docs/spec/runtime/kernel.yaml, Trimmed
     pages: pages::Pages,
 }
@@ -427,6 +429,8 @@ impl Core {
             authoring: BTreeMap::new(),
             #[cfg(feature = "counters")]
             corrupting: None,
+            #[cfg(feature = "counters")]
+            panics: false,
             pages: pages::Pages::default(),
             setup: None,
             #[cfg(unix)]

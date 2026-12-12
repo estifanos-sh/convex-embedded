@@ -23,6 +23,8 @@ impl Core {
             self.input(now, input, &mut frames);
         }
         self.prepare(now);
+        #[cfg(feature = "counters")]
+        self.panicked();
         let step = if self.store.gate().held() || matches!(self.phase, Phase::Closed(_)) {
             self.keep(frames);
             IDLE

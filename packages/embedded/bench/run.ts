@@ -3,7 +3,7 @@
  * the fold and chunk parity, the scale gates, and the product checks against a private local
  * backend. SPEC.md specifies them; each report lands under `target/bench`.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -32,7 +32,7 @@ import { Workspace, type Step } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race merge|scale|costs|nearby|slot|trace|oracle|product
+  --race merge|scale|costs|nearby|slot|panicked|trace|oracle|product
                             the fold and chunk parity of the merge engine (default),
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
@@ -44,6 +44,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             key, locally and through a local relay; a Chromium and a WebKit
                             device, relayed, to Node and to each other, and the browser
                             module's allocations a relayed frame (bench/runner/nearby.ts),
+                            or a panic in the addon's core inside an exchange on --host node
+                            or bun (bench/panicked.ts: the call answers EMBEDDED_INVARIANT,
+                            later ones EMBEDDED_STORE_ENDED, the store opens again),
                             or the device key's secret slot on --host node, bun or browser
                             (bench/slot: an open, a clear, a reopen, a second principal
                             and two deployments),
@@ -356,6 +359,45 @@ const slotRace = async (prefix: string): Promise<void> => {
       EMBEDDED_SLOT_OUT: at(prefix, `${runtime}.json`),
     }),
   });
+};
+
+/**
+ * The `panicked` row (bench/panicked.ts) in a Node or Bun process over the addon built with the
+ * bench's counters: red where the process ends by the panic or any answer differs.
+ */
+const panickedRace = async (): Promise<void> => {
+  const runtime = values.host === "bun" ? "bun" : "node";
+  await workspace.cargo("-p", "node", "--features", "heap", "--profile", "trace");
+  const library = join(
+    workspace.target,
+    "trace",
+    process.platform === "darwin" ? "libnode.dylib" : "libnode.so",
+  );
+  const dir = mkdtempSync(join(tmpdir(), "bench-panicked-"));
+  try {
+    const child = spawnSync(runtime, [join(workspace.package, "bench/panicked.ts"), library, dir], {
+      encoding: "utf8",
+    });
+    const line = child.stdout.trim().split("\n").at(-1) ?? "";
+    const expected = JSON.stringify({
+      before: { kind: "answered" },
+      panicked: { kind: "code", code: "EMBEDDED_INVARIANT" },
+      after: { kind: "code", code: "EMBEDDED_STORE_ENDED" },
+      called: { kind: "code", code: "EMBEDDED_STORE_ENDED" },
+      closed: { kind: "answered" },
+      reopened: { kind: "answered" },
+    });
+    const pass = child.status === 0 && line === expected;
+    process.stdout.write(
+      `gate ${JSON.stringify({ item: "panicked", runtime, status: child.status, signal: child.signal, answered: line === "" ? null : JSON.parse(line), pass })}\n`,
+    );
+    if (!pass) {
+      process.stdout.write(child.stderr.split("\n").slice(0, 6).join("\n") + "\n");
+      process.exitCode = 1;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 };
 
 const vitest = (project: string, env: NodeJS.ProcessEnv): Promise<number> =>
@@ -1599,6 +1641,10 @@ const main = async (): Promise<void> => {
     process.stdout.write(
       `oracle race: ${failed.length === 0 ? "every process exited 0" : `FAILED ${failed.join(", ")}`}\n`,
     );
+    return;
+  }
+  if (values.race === "panicked") {
+    await panickedRace();
     return;
   }
   if (values.race === "slot") {
