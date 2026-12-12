@@ -297,15 +297,18 @@ Unheld:
 Positioned:
   rule: >-
     An author at a frontier that excludes rows reads through a lens its writer keeps between rows:
-    per container, only where the view parts from the fold, every fold of a row keeping it current
-    and a new frontier moving it by the rows that enter or leave, so consecutive rows cost what
-    their frontiers differ by. The diff that makes its ops reads the same lens, moved to its
+    per container, only where the view parts from the fold, caught up on what folds changed and
+    moved by the rows that enter or leave a new frontier, so consecutive rows cost what their
+    frontiers differ by. The diff that makes its ops reads the same lens, moved to its
     frontier first, never a view built over every row the frontier excludes. Only the device's
     diff of an unrendered write also reads the document's value at its frontier (fields/log.yaml,
     Unrendered): the deployment diffs a field's keyed values against the head document itself and
     hands the fold only its lists and trees, so its diff reads the lens alone. An author whose
     frontier names every row held reads the fold, and a lens never changes what an author
-    resolves: its ops are those of the fold of exactly the rows its frontier names (Filter).
+    resolves: its ops are those of the fold of exactly the rows its frontier names (Filter). No fold
+    touches a lens: a field journals the changes a fold makes, and each lens reads the entries past
+    its own when its writer next authors, so the journal holds the changes since the furthest-behind
+    lens, until a purge drops every lens (Purged).
   from: [Filter, principles.Cost]
 
 Floor:
