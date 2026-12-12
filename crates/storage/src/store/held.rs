@@ -495,7 +495,9 @@ fn keyed(kind: &Kind) -> bool {
     match kind {
         Kind::List(item) | Kind::Tree(item) => match &**item {
             Kind::Value => true,
-            Kind::Map(fields) => fields.iter().all(|(_, inner)| inner.entries()),
+            Kind::Map(fields) => fields
+                .iter()
+                .all(|(_, inner)| inner.entries() || matches!(inner, Kind::Text | Kind::Rich)),
             _ => false,
         },
         Kind::Map(fields) => fields.iter().all(|(_, inner)| keyed(inner)),

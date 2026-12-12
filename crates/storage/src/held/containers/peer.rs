@@ -26,12 +26,26 @@ impl Containers {
 
     /// docs/spec/fields/conflicts.yaml, Fix
     fn depart(&mut self, dot: Dot, refused: bool) -> bool {
-        let Some(record) = (match dot.place {
+        let Some(mut record) = (match dot.place {
             Place::Own => self.records.remove(&dot.counter),
             Place::Member(_) => self.foreign.remove(&dot),
         }) else {
             return false;
         };
+        // docs/spec/fields/kinds.yaml, Composed
+        let held: Vec<Option<Vec<String>>> = record
+            .edits
+            .iter()
+            .map(|edited| match self.addressed(&record, edited) {
+                Ok(std::borrow::Cow::Owned(address)) => Some(address),
+                _ => None,
+            })
+            .collect();
+        for (edited, held) in record.edits.iter_mut().zip(held) {
+            if let Some(address) = held {
+                edited.address = address;
+            }
+        }
         self.placed_at.remove(&(record.sequence, dot));
         self.unsaved_records.push(dot);
         self.unkeep();

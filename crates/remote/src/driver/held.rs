@@ -1380,6 +1380,7 @@ fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
         address: Vec::new(),
         router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
         shelves: wire.present("directory").map(shelves).transpose()?,
+        docs: Vec::new(),
     }];
     if wire.present("nested").is_some() {
         for nested in wire.array("nested")? {
@@ -1400,6 +1401,7 @@ fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
                 address,
                 router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
                 shelves: nested.present("directory").map(shelves).transpose()?,
+                docs: Vec::new(),
             });
         }
     }

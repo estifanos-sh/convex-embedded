@@ -361,6 +361,7 @@ impl Containers {
 
     /// docs/spec/sync/reclaim.yaml, Owners; docs/spec/fields/log.yaml, Born
     pub(super) fn rename_head(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
+        self.readdress(from, to);
         let rename = Rename {
             from: Who::Index(from),
             to: Who::Index(to),

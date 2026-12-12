@@ -428,14 +428,21 @@ impl Deployment {
                 _ => docs.index.write(&mut shelves),
             }
             .map_err(|e| e.to_string())?;
+            let address = self.addresses.get(at).cloned().unwrap_or_default();
+            let item = address.iter().any(|key| key.starts_with('$'));
             containers.push(Shape {
-                address: self.addresses.get(at).cloned().unwrap_or_default(),
+                address,
                 router: docs.router.clone(),
                 shelves: Some(shelves.finish()),
+                docs: Vec::new(),
             });
             if self.raw.is_some() {
                 continue;
             }
+            let encoded = match containers.last_mut() {
+                Some(shape) if item => &mut shape.docs,
+                _ => &mut encoded,
+            };
             for chunk in docs.chunks.values() {
                 let written = docs
                     .router
@@ -975,16 +982,16 @@ impl Deployment {
     fn fold(&mut self, records: &[Record], admit: bool) -> Out<()> {
         let version = self.version;
         let next = self.next;
+        self.hold_items(records)?;
         for (at, address) in self.addresses.iter().enumerate() {
-            let ops: Vec<(u32, i64, &Edited, Option<Rank>)> = records
-                .iter()
-                .flat_map(|(writer, counter, edits, rank)| {
-                    edits
-                        .iter()
-                        .map(move |edited| (*writer, *counter, edited, *rank))
-                })
-                .filter(|(_, _, edited, _)| edited.address == *address)
-                .collect();
+            let mut ops: Vec<(u32, i64, &Edited, Option<Rank>)> = Vec::new();
+            for (writer, counter, edits, rank) in records {
+                for edited in edits {
+                    if named(*writer, edited)? == *address {
+                        ops.push((*writer, *counter, edited, *rank));
+                    }
+                }
+            }
             if ops.is_empty() {
                 continue;
             }
@@ -1071,6 +1078,46 @@ impl Deployment {
         self.value = self.render()?;
         Ok(())
     }
+
+    /// docs/spec/fields/kinds.yaml, Composed: each item's container `records` write that the
+    /// field holds no container at, made by its address alone as one empty chunk numbered from
+    /// its own first incarnation.
+    fn hold_items(&mut self, records: &[Record]) -> Out<()> {
+        let mut field: Option<Containers> = None;
+        for (writer, _, edits, _) in records {
+            for edited in edits {
+                let address = named(*writer, edited)?;
+                if self.addresses.contains(&address) {
+                    continue;
+                }
+                let field = match &mut field {
+                    Some(field) => field,
+                    None => field.insert(Containers::empty(self.kind.clone()).map_err(held)?),
+                };
+                let Some(content) = field.content_at(&address) else {
+                    return Err("a container the field does not declare".to_owned());
+                };
+                let kind = if content == Content::Marks {
+                    Kind::Rich
+                } else {
+                    Kind::Text
+                };
+                self.docs.push(Docs::item(content).map_err(held)?);
+                self.addresses.push(address);
+                self.contents.push(content);
+                self.kinds.push(kind);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `edited`'s address, its items' `_id`s read under `writer`, the index its record names
+/// (docs/spec/fields/kinds.yaml, Composed).
+fn named(writer: u32, edited: &Edited) -> Out<Vec<String>> {
+    folds::named(&edited.address, &[writer])
+        .map(|named| named.unwrap_or_else(|| edited.address.clone()))
+        .map_err(|e| e.to_string())
 }
 
 /// What a call's records are judged by, by counter: whether a handler threw or its fold refuses

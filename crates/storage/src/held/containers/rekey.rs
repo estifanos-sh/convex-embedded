@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Content, Edited};
+use sequence::chunk::fold::{self, Content, Edited};
 use sequence::chunk::items::{Hung, ItemId};
 use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who, resolve};
 use sequence::chunk::list;
@@ -295,10 +295,11 @@ impl Rekey {
         let mut out = Vec::with_capacity(record.edits.len());
         let mut commands = 0;
         for edited in &record.edits {
+            let address = self.held_address(&edited.address, own);
             let at = self
                 .addresses
                 .iter()
-                .position(|address| *address == edited.address)
+                .position(|held| names(&address, own, held))
                 .ok_or_else(|| lost("container"))?;
             let lane = self.lanes.get_mut(at).ok_or_else(|| lost("container"))?;
             let mut ops = Vec::with_capacity(edited.ops.len());
@@ -314,16 +315,41 @@ impl Rekey {
             }
             commands += ops.len();
             if !ops.is_empty() {
-                out.push(Edited {
-                    address: edited.address.clone(),
-                    ops,
-                });
+                out.push(Edited { address, ops });
             }
         }
         if commands > value::Limits::RECORD_COMMANDS {
             return Err(StorageError::crowded());
         }
         Ok(out)
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn held_address(&self, address: &[String], own: u32) -> Vec<String> {
+        let mut address = address.to_vec();
+        let Some(place) = address.iter().position(|key| key.starts_with('$')) else {
+            return address;
+        };
+        let lane = address.get(..place).and_then(|parent| {
+            let at = self.addresses.iter().position(|held| held == parent)?;
+            self.lanes.get(at)
+        });
+        if let (Some(lane), Some(key)) = (lane, address.get_mut(place))
+            && let Some(mut id) = key.strip_prefix('$').and_then(ItemId::decode)
+            && lane.held(&mut id, own)
+        {
+            *key = fold::segment(id);
+        }
+        address
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+fn names(written: &[String], own: u32, held: &[String]) -> bool {
+    match fold::named(written, &[own]) {
+        Ok(Some(named)) => named == held,
+        Ok(None) => written == held,
+        Err(_) => false,
     }
 }
 
@@ -499,7 +525,7 @@ impl Lane {
             .flat_map(|(record, own, sent)| {
                 record.edits.iter().map(move |edited| (edited, own, sent))
             })
-            .filter(|(edited, _, _)| edited.address == address)
+            .filter(|(edited, own, _)| names(&edited.address, *own, address))
         {
             for op in &edited.ops {
                 let parent = self.siblings.as_ref().map_or(Hung::List, |siblings| {

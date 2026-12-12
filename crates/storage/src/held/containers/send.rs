@@ -38,7 +38,6 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn owned(&mut self, own: u32) {
         let ready = self.ready();
-        self.readdress(own);
         self.own = Some(own);
         self.rename(ready, UNINDEXED, own);
     }
@@ -63,6 +62,7 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn rename(&mut self, ready: bool, from: u32, to: u32) {
         self.unkeep();
+        self.readdress(from, to);
         if ready && self.renamed(from, to).is_err() {
             self.refold = Refold::Renamed;
         }

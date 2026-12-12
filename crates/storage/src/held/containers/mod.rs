@@ -281,7 +281,7 @@ impl Docs {
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
-    pub(super) fn item(content: Content) -> Result<Self, StorageError> {
+    pub fn item(content: Content) -> Result<Self, StorageError> {
         let mut next = fold::FIRST - 1;
         let mut docs = Self::empty(content, &mut next)?;
         if matches!(content, Content::Text | Content::Marks) {
@@ -760,7 +760,7 @@ pub struct Origin {
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
-fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
+pub(super) fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
     let mut at = kind;
     for key in address {
         at = match at {
@@ -778,6 +778,26 @@ fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
 /// docs/spec/fields/kinds.yaml, Composed
 pub(super) fn itemized(address: &[String]) -> bool {
     address.iter().any(|key| key.starts_with('$'))
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+fn readdressed(address: &[String], from: u32, to: u32) -> Option<Vec<String>> {
+    let mut out: Option<Vec<String>> = None;
+    for (at, key) in address.iter().enumerate() {
+        let Some(id) = key.strip_prefix('$').and_then(ItemId::decode) else {
+            continue;
+        };
+        if id.author.who() == Who::Index(from) {
+            let out = out.get_or_insert_with(|| address.to_vec());
+            if let Some(slot) = out.get_mut(at) {
+                *slot = fold::segment(ItemId {
+                    author: Author::new(Who::Index(to), id.author.minter()),
+                    counter: id.counter,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
@@ -1111,6 +1131,12 @@ impl Containers {
                     || self.retained.values().any(|landing| {
                         landing.replaced.iter().any(|(each, _)| *each == at)
                             || landing.undo.iter().any(|each| each.at == at)
+                            || landing.folded.iter().any(|record| {
+                                record
+                                    .edits
+                                    .iter()
+                                    .any(|edited| self.slot_in(record, edited) == Some(at))
+                            })
                     });
                 if named {
                     kept.insert((parent, id));
@@ -1187,28 +1213,11 @@ impl Containers {
     }
 
     /// docs/spec/fields/kinds.yaml, Composed
-    pub(super) fn readdress(&mut self, own: u32) {
+    pub(super) fn readdress(&mut self, from: u32, to: u32) {
         let moved: Vec<(usize, Vec<String>)> = self
             .containers
             .iter()
-            .filter_map(|(at, held)| {
-                let mut changed = false;
-                let address = held
-                    .address
-                    .iter()
-                    .map(|key| match key.strip_prefix('$').and_then(ItemId::decode) {
-                        Some(id) if id.author.who() == Who::Index(UNINDEXED) => {
-                            changed = true;
-                            fold::segment(ItemId {
-                                author: Author::new(Who::Index(own), id.author.minter()),
-                                counter: id.counter,
-                            })
-                        }
-                        _ => key.clone(),
-                    })
-                    .collect();
-                changed.then_some((*at, address))
-            })
+            .filter_map(|(at, held)| Some((*at, readdressed(&held.address, from, to)?)))
             .collect();
         for (at, address) in moved {
             let Some(held) = self.containers.get_mut(&at) else {
@@ -1218,6 +1227,28 @@ impl Containers {
             self.slots.insert(address.clone(), at);
             held.address = address;
             self.unsaved_shapes.insert(at);
+        }
+        let readdress = |record: &mut Rc<Draft>| {
+            let mut changed = false;
+            for edited in &mut Rc::make_mut(record).edits {
+                if let Some(address) = readdressed(&edited.address, from, to) {
+                    edited.address = address;
+                    changed = true;
+                }
+            }
+            changed
+        };
+        for record in &mut self.landed {
+            readdress(record);
+        }
+        for (sequence, landing) in &mut self.retained {
+            let mut changed = false;
+            for record in &mut landing.folded {
+                changed |= readdress(record);
+            }
+            if changed {
+                self.unsaved_landings.insert(*sequence);
+            }
         }
     }
 
@@ -1543,7 +1574,7 @@ fn reread() -> sequence::Error {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn undeclared() -> StorageError {
+pub(super) fn undeclared() -> StorageError {
     StorageError::Decode {
         expected: "an address the field's kind declares",
         index: 0,

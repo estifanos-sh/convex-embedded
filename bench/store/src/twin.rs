@@ -1099,7 +1099,14 @@ impl Aligned {
             } => {
                 let shelves: usize = containers
                     .iter()
-                    .map(|shape| shape.shelves.as_ref().map_or(0, Vec::len))
+                    .map(|shape| {
+                        shape.shelves.as_ref().map_or(0, Vec::len)
+                            + shape
+                                .docs
+                                .iter()
+                                .map(|(_, bytes)| bytes.len())
+                                .sum::<usize>()
+                    })
                     .sum();
                 let docs: usize = docs.iter().map(|(_, bytes)| bytes.len()).sum();
                 (shelves + docs) as u64

@@ -112,6 +112,8 @@ pub struct Shape {
     pub address: Vec<String>,
     pub router: Router,
     pub shelves: Option<Vec<u8>>,
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub docs: Vec<(u32, Vec<u8>)>,
 }
 
 /// docs/spec/sync/link.yaml, Folded
@@ -2564,6 +2566,7 @@ fn land_containers(
     (seed, foreign, seeded): (u128, bool, Option<Version>),
 ) -> Out<Vec<Unkeyed>> {
     let mut heads: Vec<(Vec<String>, Content, Head)> = Vec::with_capacity(containers.len());
+    let mut owned = Vec::new();
     for shape in containers {
         let Some(content) = field.content_at(&shape.address) else {
             continue;
@@ -2589,45 +2592,22 @@ fn land_containers(
                 Content::Text => {}
             }
         }
+        owned.push((heads.len(), shape.docs));
         heads.push((shape.address, content, head));
     }
-    let valued: HashMap<Inc, usize> = heads
-        .iter()
-        .enumerate()
-        .flat_map(|(at, (_, _, head))| {
-            head.valued
-                .shelves
-                .iter()
-                .map(move |shelf| (shelf.number, at))
-        })
-        .collect();
+    for (at, docs) in owned {
+        for (number, bytes) in docs {
+            heads
+                .get_mut(at)
+                .and_then(|(_, content, head)| laid(*content, head, number, &bytes))
+                .ok_or_else(|| broken("a document its container does not name"))?
+                .map_err(|_| broken("a document"))?;
+        }
+    }
     for (number, bytes) in docs {
-        let placed = heads
+        heads
             .iter_mut()
-            .enumerate()
-            .find_map(|(at, (_, content, head))| {
-                if head.router.holds(number) {
-                    let chunk = if matches!(content, Content::List | Content::Tree) {
-                        Chunk::decode_list(&bytes, number)
-                    } else {
-                        Chunk::decode(&bytes, number)
-                    };
-                    return Some(chunk.map(|chunk| head.chunks.push(chunk)));
-                }
-                if head.index.get(number).is_some() {
-                    return Some(Ids::decode(&bytes, number).map(|ids| head.ids.push(ids)));
-                }
-                if head.directory.get(number).is_some() {
-                    return Some(Slots::decode(&bytes, number).map(|slots| head.slots.push(slots)));
-                }
-                if valued.get(&number) == Some(&at) {
-                    return Some(
-                        Values::decode(&bytes, number).map(|values| head.values.push(values)),
-                    );
-                }
-                None
-            });
-        placed
+            .find_map(|(_, content, head)| laid(*content, head, number, &bytes))
             .ok_or_else(|| broken("a document no container names"))?
             .map_err(|_| broken("a document"))?;
     }
@@ -2641,6 +2621,38 @@ fn land_containers(
     }
     field.jump(heads, own)?;
     Ok(Vec::new())
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+fn laid(
+    content: Content,
+    head: &mut Head,
+    number: Inc,
+    bytes: &[u8],
+) -> Option<Result<(), value::Refusal>> {
+    if head.router.holds(number) {
+        let chunk = if matches!(content, Content::List | Content::Tree) {
+            Chunk::decode_list(bytes, number)
+        } else {
+            Chunk::decode(bytes, number)
+        };
+        return Some(chunk.map(|chunk| head.chunks.push(chunk)));
+    }
+    if head.index.get(number).is_some() {
+        return Some(Ids::decode(bytes, number).map(|ids| head.ids.push(ids)));
+    }
+    if head.directory.get(number).is_some() {
+        return Some(Slots::decode(bytes, number).map(|slots| head.slots.push(slots)));
+    }
+    if head
+        .valued
+        .shelves
+        .iter()
+        .any(|shelf| shelf.number == number)
+    {
+        return Some(Values::decode(bytes, number).map(|values| head.values.push(values)));
+    }
+    None
 }
 
 /// docs/spec/fields/log.yaml, Repointed

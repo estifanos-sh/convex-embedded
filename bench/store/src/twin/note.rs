@@ -96,9 +96,9 @@ pub(super) fn rich(text: &str) -> Value {
 }
 
 /// The note's collaborative field a case writes: a rich text, an object of plain keys (cells)
-/// beside a rich `note`, or a list of objects each a `text` beside plain keys
-/// (docs/spec/fields/kinds.yaml), the list the store's field log holds and the others its held
-/// store (`store/held.rs`, `holds`).
+/// beside a rich `note`, or a list of objects each a `text` and a list of `tags` beside plain
+/// keys (docs/spec/fields/kinds.yaml), the list the store's field log holds and the others its
+/// held store (`store/held.rs`, `holds`).
 #[derive(Clone, Copy)]
 pub(super) enum Shape {
     Rich,
@@ -124,6 +124,9 @@ impl Shape {
     /// The object's rich key, and a list item's text key.
     const NOTE: &str = "note";
     const TEXT: &str = "text";
+    /// A list item's list, which keeps the field in the field log: the held store takes an
+    /// item's texts but no list of its own (`store/held.rs`, `holds`).
+    const TAGS: &str = "tags";
 
     pub(super) const fn field(self) -> &'static str {
         match self {
@@ -146,7 +149,16 @@ impl Shape {
                     "list",
                     vec![(
                         "item",
-                        shaped("map", vec![("keys", keyed(Self::TEXT, "text"))]),
+                        shaped(
+                            "map",
+                            vec![(
+                                "keys",
+                                Value::Object(Object::from([
+                                    (Self::TEXT.to_owned(), shaped("text", Vec::new())),
+                                    (Self::TAGS.to_owned(), shaped("list", Vec::new())),
+                                ])),
+                            )],
+                        ),
                     )],
                 )),
             ),
