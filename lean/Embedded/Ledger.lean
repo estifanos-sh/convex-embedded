@@ -1,7 +1,7 @@
 /-!
 # A held field written by the run that writes its row
 
-The model of `docs/spec/fields/log.yaml`, Rendered, Coupled and Adopted, under the rulings that a
+The model of `docs/spec/fields/log.yaml`, Rendered, Hold and Adopted, under the rulings that a
 handler's patch of a collaborative field is its own read and write of the row, as Convex's
 `patch_inner` is, and that no hosted reader sees a mixed record partially.
 
@@ -9,13 +9,13 @@ The rules it models:
 
 - Rendered: a run, a device's record or a hosted run alike, that writes a held field folds it and
   writes its row in its own transaction, or is refused whole.
-- Coupled: a transaction writes a held field's state only where its handler wrote the row, and
+- Hold: a transaction writes a held field's state only where its handler wrote the row, and
   holds it in its read set only where its handler read the row.
 - Adopted: a row whose value is not the one the state renders was written outside; the next run
   that writes the field adopts it in its transaction, a function of the state and the row.
 
 1. `run_parity`: two runs conflict only where plain Convex conflicts their handlers;
-   `coupled_parity`: the same from Coupled's two halves as hypotheses; `refusal_spared`: a
+   `coupled_parity`: the same from Hold's two halves as hypotheses; `refusal_spared`: a
    refusal in a transaction of its own conflicts with no other writer. `settle`, `named` and the
    fold-first example: the component transactions the rule deletes, each a conflict Convex does
    not make.
@@ -69,7 +69,7 @@ def convex (h : Handler) : Txn where
   reads := h.gets ++ h.held.map .row
   writes := h.puts ++ h.held.map .row
 
-/-- A run under Rendered and Coupled: Convex's own transaction, its writer's admission row and
+/-- A run under Rendered and Hold: Convex's own transaction, its writer's admission row and
 receipt, and the state of exactly the rows its handler patched a held field of. -/
 def run (h : Handler) (w c : Nat) : Txn where
   reads := (convex h).reads ++ [.admit w] ++ h.held.map .state
@@ -141,7 +141,7 @@ theorem convex_writes_app (h : Handler) (H : h.App) : ∀ k ∈ (convex h).write
   · exact H.2 _ hk
   · simp [Key.app]
 
-/-- Coupled as two hypotheses, both halves: the reader holds a row's state only where Convex's
+/-- Hold as two hypotheses, both halves: the reader holds a row's state only where Convex's
 transaction of its handler reads that row, and the writer writes a row's state only where
 Convex's transaction of its handler writes that row. Then two writers' runs conflict only where
 plain Convex conflicts their handlers. `run_parity` is the case of exactly the patched rows. -/

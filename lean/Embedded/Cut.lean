@@ -4,7 +4,7 @@
 One executable model of a power cut over a device, the deployment and a member of its session:
 the device's queue and one held field (its own pending rows and the rows it landed), the
 deployment's log of runs, the frames the device sent, and the member's placed records
-(`docs/spec/sync/reclaim.yaml`, Taken, Wait, Rotate, Resent, Peered; `docs/spec/sync/peers.yaml`,
+(`docs/spec/sync/reclaim.yaml`, Taken, Wait, Rotate, Resent, Sealed; `docs/spec/sync/peers.yaml`,
 Moved, Signed, Released; `docs/spec/storage/durability.md`, Commit; `docs/spec/fields/log.yaml`,
 Born). A record is its writer, its counter
 and its seed, drawn fresh at its mint. A fence keeps the device's state and a cut takes the device
