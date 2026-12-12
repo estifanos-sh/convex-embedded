@@ -26,8 +26,8 @@ same audience field (`/features/sealed-fields`).
 Indexes and search indexes work on replicated and local tables, on the device as on the
 deployment; a staged or vector index is the deployment's alone. A replicated mutation reads and
 writes a table only the deployment holds as Convex does: its device run commits nothing, and the
-deployment runs the call, so online it answers as a plain Convex mutation does and offline it is
-refused `EMBEDDED_UNHELD`. A replicated query that reads such a table fails
+deployment runs the call, so it answers as a plain Convex mutation does: at once online, and
+offline once the deployment is reached. A replicated query that reads such a table fails
 `EMBEDDED_UNSUPPORTED`, and is refused by the type checker: a replicated query's `ctx` names only
 the replicated tables.
 
@@ -81,11 +81,15 @@ is in the store's file when the call resolves, so it survives a reload, a closed
 process; it survives a power cut once a later `client.flush()` or `close()` returns
 ([Guarantees](/features/guarantees)).
 
-Online, a run that throws on the device commits nothing: the deployment runs the call, after the
-device's earlier writes, and its answer is the call's, as for a plain Convex mutation. A call whose
-arguments name a hosted row the device does not hold yet runs nothing on the device: online the
-deployment decides it the same way, and offline it is refused `EMBEDDED_UNHELD`
-(`docs/spec/mutations/online.yaml`, Deployment, Unheld).
+A run that throws on the device commits nothing: the deployment runs the call, after the
+device's earlier writes, and its answer is the call's, as for a plain Convex mutation. Offline the
+call waits for the deployment as a plain Convex mutation waits for its socket: its promise is
+pending, in memory, until the deployment answers, and the writes called after it go on. The device
+cannot tell a check that fails from a check over a row it does not hold, so it answers neither
+itself. A call whose arguments name a hosted row the device does not hold yet runs nothing on the
+device, and the deployment decides it the same way. Only a client with no deployment answers its
+own throw, `EMBEDDED_UNHELD` for what its store does not hold
+(`docs/spec/mutations/online.yaml`, Deployment, Offline, Unheld).
 
 The device pushes its writes in order, and the deployment admits each once, by its replica and
 counter, so a resend is answered as the first send was. The deployment runs the same handler on
@@ -166,7 +170,7 @@ globals and Convex's errors for what Convex refuses. Four differences are delibe
   Put such work in a plain Convex function.
 - **No signing key.** `ctx.auth.signJwt` signs with the deployment's key, which never ships to
   a device: a replicated mutation that calls it commits nothing on the device and the deployment
-  runs the call, signing as Convex's does (offline, `EMBEDDED_UNHELD`); any other device run that
+  runs the call, signing as Convex's does (offline, once it is reached); any other device run that
   calls it is refused `EMBEDDED_UNSUPPORTED`.
 - **No function handles.** A handle names a function the deployment holds:
   `createFunctionHandle` (and `log.audit`, whose log is the deployment's) in a device run is
@@ -210,7 +214,7 @@ Offline:
 | What the device holds                       | A query over the row                                        | A mutation naming the row           |
 | ------------------------------------------- | ----------------------------------------------------------- | ----------------------------------- |
 | The row, returned whole by a query held now | runs and shows the device's writes                          | runs, and replays on the deployment |
-| Only a projection                           | answers the deployment's last result until it answers again | refused `EMBEDDED_UNHELD`           |
+| Only a projection                           | answers the deployment's last result until it answers again | waits for the deployment's answer   |
 
 `outline` above needs no list of its own: while `list` or any other held query returns the document,
 it runs offline over the stored row. Drop the last such query and the row leaves the store, and
@@ -223,7 +227,8 @@ row.
 Four patterns are worth knowing:
 
 - **A check before a write reads a row too.** A mutation guarded by `ctx.db.get(parent)` needs
-  `parent` held, or it refuses offline. Hold what your mutations read, not just what a screen shows.
+  `parent` held to resolve offline; without it the call waits for the deployment and its write shows
+  when the deployment answers. Hold what your mutations read, not just what a screen shows.
 - **An indexed read names no row.** A mutation or query reading a range runs over the rows the
   store holds, with withheld ones missing, and only the deployment's replay of the mutation
   corrects what it decided from them. `.first()` or `.collect()` over rows the device does not hold

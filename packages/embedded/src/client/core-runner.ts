@@ -306,7 +306,7 @@ export class CoreRunner implements Runner {
     signal: AbortSignal | undefined,
     source?: HostedSource,
   ): Promise<unknown> {
-    const { settled } = options;
+    const { settled, took } = options;
     let decoded: Decoded | undefined;
     let heard = false;
     const hear = (outcome: Outcome, transition?: Transition) => {
@@ -329,7 +329,12 @@ export class CoreRunner implements Runner {
           }
           if (decoded.spots.length === 0) hear({ value: decoded.value }, transition);
         },
-        options.taken,
+        took === undefined
+          ? options.taken
+          : (transition) => {
+              took();
+              options.taken?.(transition);
+            },
       );
       decoded ??= this.answers.plain(answer, source);
       const value =

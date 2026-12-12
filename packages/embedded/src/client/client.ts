@@ -522,7 +522,9 @@ export class EmbeddedClient implements QuerySource {
       const answered = runner.mutation(
         target,
         checked,
-        lift === undefined ? {} : { settled: (_outcome, transition) => lift(transition) },
+        lift === undefined
+          ? { took: handedOff }
+          : { settled: (_outcome, transition) => lift(transition), took: handedOff },
       );
       answered.catch(() => undefined);
       if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) === true) handedOff();

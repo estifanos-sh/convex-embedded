@@ -37,8 +37,9 @@
 //!   once: the store stands and the job is settled (`owed.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,
 //!   (`carry.rs`, the `device` feature).
-//! - `decided <pack> [dir]`: replicated mutations refused offline while `keys.state` loads, each
-//!   settled as the device's own and the core idle after it (`decided.rs`, the `device` feature).
+//! - `decided <pack> [dir]`: replicated mutations throwing offline while `keys.state` loads, each
+//!   waiting for the deployment behind an idle core and settled as the device's own once
+//!   replication stops (`decided.rs`, the `device` feature).
 //! - `paired <pack> <socket> [dir]`: two principals' devices sharing one room end to end, over
 //!   the same deployment and links played in process (`paired.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment

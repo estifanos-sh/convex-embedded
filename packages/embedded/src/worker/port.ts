@@ -97,6 +97,8 @@ interface PendingRequest {
   /** {@link Suspended} */
   readonly kept: boolean;
   mutationId: string | undefined;
+  /** {@link Taken} */
+  took: (() => void) | undefined;
   posted: boolean;
   request: WorkerRequest;
   resolve(value: unknown): void;
@@ -207,7 +209,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
-    { settled }: RunMutationOptions = {},
+    { settled, took }: RunMutationOptions = {},
   ): Promise<unknown> {
     const mutationId = `${this.client}:${this.nextId}`;
     const { landed } = this;
@@ -219,6 +221,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       (refuse) => this.stage(mutationId, path, args, refuse),
       false,
       settled,
+      took,
     );
   }
 
@@ -253,6 +256,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     staging?: (refuse: (error: Error) => void) => void,
     sent = false,
     settled?: Settled,
+    took?: () => void,
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const { state } = this;
@@ -276,6 +280,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         kept: true,
         link,
         mutationId,
+        took,
         posted: sent,
         reject: (error: unknown) => {
           PortRunner.hear(pending, { error });
@@ -472,6 +477,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         kept: false,
         link,
         mutationId: undefined,
+        took: undefined,
         posted: false,
         reject,
         request,
@@ -646,6 +652,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       kept: false,
       link,
       mutationId: undefined,
+      took: undefined,
       posted: false,
       reject: (error: unknown, carried?: boolean) => {
         const { state } = this;
@@ -769,6 +776,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       case "taken": {
         const pending = this.pending.get(message.id);
         if (pending !== undefined) this.untaken.delete(pending);
+        pending?.took?.();
         return this.catchUp(link);
       }
       case "span":

@@ -282,7 +282,8 @@ Deployment:
     deployment's to decide as a withheld row's run is (fields/disclosure.yaml, Withheld): reachable,
     the deployment runs the call (mutations/online.yaml, Deployment), its `ctx.db` reading and
     writing such a table straight through Convex's, with no record, lineage or log of those rows;
-    offline, `EMBEDDED_UNHELD`. A replicated query's reach and a local function's are
+    out of reach the call waits for it (mutations/online.yaml, Offline), and with no deployment to
+    answer it is refused `EMBEDDED_UNHELD`. A replicated query's reach and a local function's are
     `EMBEDDED_UNSUPPORTED` with the deployment's words on both sides; a name in no schema is
     `EMBEDDED_INVALID_ARGUMENT`.
   from:

@@ -9,7 +9,9 @@
 //! same indexed check between two writes that return, each of which must land; and a run with no
 //! control row, which the deployment refuses too. As controls, the same check while a held query
 //! returns the control row whole, whose run returns at once and replays, and a device started
-//! against no deployment, whose throw is the only answer there is.
+//! against no deployment, whose throw is the only answer there is. Last, the indexed check's calls
+//! still waiting when the host closes the store, each of which the close must answer
+//! `EMBEDDED_CLOSED` (docs/spec/runtime/client.yaml, Closed; principles.NoLoss).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -31,6 +33,7 @@ enum Case {
     Refused,
     Held,
     Alone,
+    Closed,
 }
 
 impl Case {
@@ -42,6 +45,7 @@ impl Case {
             Self::Refused => "refused",
             Self::Held => "held",
             Self::Alone => "alone",
+            Self::Closed => "closed",
         }
     }
 
@@ -64,6 +68,9 @@ impl Case {
             }
             Self::Alone => {
                 "mutations of a device with no deployment not answered at once by their own throw"
+            }
+            Self::Closed => {
+                "offline mutations waiting for the deployment answered by the device, or not rejected EMBEDDED_CLOSED by the store's close"
             }
         }
     }
@@ -211,7 +218,7 @@ fn landed(driven: &Driven, case: Case, at: usize) -> bool {
         Case::Ordered => made && rows.first().and_then(body).as_deref() == Some("last"),
         Case::Named => shown.get("row").and_then(body).as_deref() == Some("noted m"),
         Case::Refused => rows.is_empty(),
-        Case::Alone => true,
+        Case::Alone | Case::Closed => true,
     }
 }
 
@@ -313,6 +320,19 @@ fn checked(
         if case == Case::Alone {
             return Ok(failed);
         }
+        if case == Case::Closed {
+            let close = driven.next_call();
+            driven.drive(vec![CoreInput::Close { call: close }])?;
+            for (at, call) in calls.into_iter().enumerate() {
+                match driven.settled(call) {
+                    Some(CoreAnswer::Failed { failure })
+                        if failure.code.as_deref() == Some("EMBEDDED_CLOSED") => {}
+                    Some(answer) => fail(at, "closed", said(&answer)),
+                    None => fail(at, "closed", "never answered".to_owned()),
+                }
+            }
+            return Ok(failed);
+        }
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
         for (at, call) in calls.into_iter().enumerate() {
@@ -364,6 +384,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Case::Refused,
         Case::Held,
         Case::Alone,
+        Case::Closed,
     ] {
         let measured = (|| -> Result<bool, String> {
             let (small, first) = checked(pack, program, &dir, case, n)?;

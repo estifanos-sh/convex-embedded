@@ -67,6 +67,8 @@ export interface RunMutationOptions extends RunOptions {
   landed?: number;
   /** {@link Taken} */
   taken?: (transition: Transition) => void;
+  /** {@link Taken} {@link Closed} */
+  took?: () => void;
 }
 
 /** {@link Port} */

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use binding::{CallKind, CoreInput};
+use binding::CallKind;
 use value::{Object, Value};
 
 use super::device::Driven;
@@ -214,10 +214,11 @@ fn args(pairs: &[(&str, Value)]) -> Value {
     Value::Object(args)
 }
 
-/// docs/spec/mutations/nested.yaml, Unhandled; offline (docs/spec/mutations/online.yaml, Deployment).
+/// docs/spec/mutations/nested.yaml, Unhandled; on a device with no deployment, whose own run
+/// answers (docs/spec/mutations/online.yaml, Offline).
 fn dangling(pack: &str, dir: &Path, runs: u32) -> Result<[u64; 2], String> {
     let mut driven = Driven::open(pack, &dir.join(format!("dangling-{runs}")))?;
-    driven.drive(vec![CoreInput::Network { online: false }])?;
+    driven.relaunch(false)?;
     let (mut unsettled, mut differs) = (0, 0);
     for n in 0..runs {
         let run = format!("dangling {n}");

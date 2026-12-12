@@ -13,6 +13,7 @@ import { Verdict, type Row } from "./verdict";
 import type { Born, Tail } from "../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Calls as CallsLaw } from "../../../docs/spec/mutations/replay.yaml";
+import type { Offline } from "../../../docs/spec/mutations/online.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
@@ -32,8 +33,6 @@ const BORN = 1;
 const HEAD = ["embedded/fields/push"];
 /** The settle function, as the deployment's log names it. */
 const SETTLE = "/_embedded/transport/_settle:run";
-/** Convex's inactivity close of a socket that never answers (`serverInactivityThreshold`). */
-const SILENCE = 60_000;
 /** Deployments a device never reaches: a port refusing its dial, and an address never answering it. */
 const UNREACHABLE = { refused: "http://127.0.0.1:9", silent: "http://10.255.255.1" };
 
@@ -110,7 +109,8 @@ interface Recorded {
  * 10N the settle's jobs per insert stay below {@link BORN}, and 10N adopts no more than N, the
  * adoptions of the body the deployment created. Then a device
  * holding the outline, reopened against a deployment it cannot reach, inserts offline: each insert
- * resolves on the device.
+ * resolves on the device, and a mutation naming a row it does not hold answers nothing and counts
+ * in flight, the deployment's to answer ({@link Offline}).
  */
 export class InsertsCheck {
   constructor(private readonly setting: Venue) {}
@@ -290,7 +290,7 @@ export class InsertsCheck {
     }
 
     const offline: Record<string, number> = {};
-    const unanswered: Record<string, { ms: number; answer: string }> = {};
+    const waited: Record<string, { inflight: number; answer: string; closed: string }> = {};
     const elsewhere = String(await hosted.mutation(create, { run: `${run}:elsewhere` }));
     const unheld = String(
       await hosted.mutation(insert, { paper: elsewhere, after: null, text: "elsewhere" }),
@@ -327,18 +327,30 @@ export class InsertsCheck {
         offline[name] += 1;
       }
       stage = `offline ${name}: unheld`;
-      const asked = performance.now();
-      const answered = await bounded(
-        "a mutation naming a row the device does not hold to answer",
-        cut.mutation(type, { id: unheld, text: "x" }).then(
-          () => "resolved",
-          (error: unknown) => String(error).slice(0, 120),
-        ),
-        () => 0,
-        settleMs + SILENCE,
+      const owed = cut.inflight();
+      let answer = "unanswered";
+      const called = cut.mutation(type, { id: unheld, text: "x" }).then(
+        () => {
+          answer = "resolved";
+        },
+        (error: unknown) => {
+          answer = String(error).slice(0, 120);
+        },
       );
-      unanswered[name] = { ms: performance.now() - asked, answer: String(answered) };
+      await bounded(
+        "a mutation naming a row the device does not hold to count in flight",
+        Promise.race([called, cut.reach(({ session }) => session.inflightMutations > owed)]),
+      );
+      const offlineAnswer = answer;
+      const inflight = cut.inflight() - owed;
+      if (offlineAnswer !== "unanswered" || inflight !== 1)
+        failures.push(
+          `${stage}: answered ${offlineAnswer} and counted ${inflight} in flight with its deployment never reached`,
+        );
+      stage = `offline ${name}: close`;
       await cut.destroy();
+      await bounded("the closed store to answer the waiting mutation", called);
+      waited[name] = { inflight, answer: offlineAnswer, closed: answer };
     }
     clearTimeout(guard);
 
@@ -387,7 +399,7 @@ export class InsertsCheck {
       ratios,
       timed,
       offline,
-      unanswered,
+      waited,
       check: { pass: failures.length === 0, failures },
     };
     console.log(`check inserts: ${JSON.stringify({ ...report, rows: undefined })}`);

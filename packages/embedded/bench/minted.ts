@@ -58,7 +58,7 @@ const minted = (id: string) => id.includes("|");
  * outline and inserts a block first in it, A inserts a block last and then takes it out and places
  * it first, and C's watch must answer the deployment's outline, naming no minted id. A fresh device E holding
  * the first paper's outline alone, which withholds the paper, inserts into it by the deployment's
- * run online ({@link Unheld}) and is refused `EMBEDDED_UNHELD` offline ({@link Withheld}).
+ * run online ({@link Unheld}) and, offline, once the deployment is reached ({@link Withheld}).
  * Then B appends a block to the second paper and reverses it, and a fresh device D writes three of
  * A's blocks, by the hosted ids a plain query gave it, into a third paper, which A, D and A reverse
  * in turn ({@link Unpaired}): each write's outline is the deployment's on A and the writer, names no
@@ -416,16 +416,30 @@ export class MintedCheck {
     );
     e.network.cut();
     await e.replication((state) => state.status === "offline");
-    const cut = await answer(e.mutation(insert, { paper: first, after: null, text: "e" }));
+    const owed = e.inflight();
+    let cut = "unanswered";
+    const sent = answer(e.mutation(insert, { paper: first, after: null, text: "e" })).then(
+      (answered) => {
+        cut = answered;
+        return answered;
+      },
+    );
+    await bounded(
+      "device E's offline insert to count in flight",
+      Promise.race([sent, e.reach(({ session }) => session.inflightMutations > owed)]),
+    );
+    const waited = cut;
+    e.network.raise();
+    const reached = await bounded("the deployment to answer device E's offline insert", sent);
     if (reachable !== "hosted")
       failures.push(
         `${stage}: online, an insert naming the paper E's outline withholds answered ${reachable}, not the deployment's id`,
       );
-    if (cut !== "EMBEDDED_UNHELD")
+    if (waited !== "unanswered" || reached !== "hosted")
       failures.push(
-        `${stage}: offline, an insert naming the paper E's outline withholds answered ${cut}, not EMBEDDED_UNHELD`,
+        `${stage}: offline, an insert naming the paper E's outline withholds answered ${waited}, and ${String(reached)} once the deployment was reached, not the deployment's id then`,
       );
-    report.push({ paper: 0, withheld: { online: reachable, offline: cut } });
+    report.push({ paper: 0, withheld: { online: reachable, offline: waited, reached } });
     await e.destroy();
 
     stage = "foreign";

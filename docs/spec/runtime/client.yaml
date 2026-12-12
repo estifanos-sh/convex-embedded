@@ -83,18 +83,26 @@ Mutated:
     settles later, and a refusal there (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
     `EMBEDDED_REPLAY_RECLAIMED`) does not reject the call: it is logged (Console) and kept as a
     `rejected` revision. It rejects `EMBEDDED_INADMISSIBLE` when a write would cross a Convex limit
-    or a record's bound, writing nothing, and `EMBEDDED_UNHELD` when it writes a collaborative field
-    not yet on the device. A plain Convex mutation waits in memory for the session, is sent once and
-    resolves with the deployment's result, as Convex's, `EMBEDDED_OFFLINE` with no `url`. Every
-    mutation's `optimisticUpdate` lies over the client's queries from the call until the transition
-    that lands its answers (mutations/optimistic.yaml, Plain). Each
-    accepted mutation stays in the client's in-flight set until it settles locally or is handed to
-    the deployment, which `close` waits on.
+    or a record's bound, writing nothing. A replicated one whose device run throws, or meets what
+    the store does not hold (a collaborative field not yet on the device, a row no query
+    returned), commits nothing and is the deployment's to answer: it waits in memory for the
+    session and resolves or rejects with the deployment's answer, and with no `url` it rejects
+    with its own failure, `EMBEDDED_UNHELD` for what the store does not hold
+    (mutations/online.yaml, Offline). A plain Convex mutation waits in memory for the session, is
+    sent once and resolves with the deployment's result, as Convex's, `EMBEDDED_OFFLINE` with no
+    `url`. Every mutation's `optimisticUpdate` lies over the client's queries from the call until
+    the transition that lands its answers (mutations/optimistic.yaml, Plain). Each accepted
+    mutation stays in the client's in-flight set, which `close` waits on, until it settles, is
+    handed to the deployment, or the core took it (queries/watches.yaml, Taken): from then the
+    store's close commits it or answers it, so a call waiting for the deployment holds no close,
+    which rejects it `EMBEDDED_CLOSED` while unsent (Closed).
   from:
     [
       mutations/settlement.Logged,
       mutations/optimistic.Plain,
       mutations/admission.Verdict,
+      mutations/online.Offline,
+      queries/watches.Taken,
       sync/hosted.Indeterminate,
       principles.NoLoss,
     ]
@@ -162,12 +170,20 @@ Closed:
   rule: >-
     `close()` closes the local runtime, the replication transport, field handles and watchers:
     mutations already accepted commit first and the store is synced as by `flush`; a plain Convex
-    mutation or action a socket took and the deployment has not answered rejects
-    `EMBEDDED_HOSTED_INDETERMINATE` and one not yet sent `EMBEDDED_CLOSED`. It resolves once owned
+    mutation or action, or a replicated mutation the deployment is to answer
+    (mutations/online.yaml, Offline), that a socket took and the deployment has not answered
+    rejects `EMBEDDED_HOSTED_INDETERMINATE` and one not yet sent `EMBEDDED_CLOSED`. It resolves once owned
     runtime resources stopped, or rejects with the failure that kept one from stopping cleanly (a
     store's failed shutdown sync), and repeated calls share that result. A reset in flight replaces
     the started store, so the store it closes is the one the reset leaves open.
-  from: [storage/lifecycle.Client, storage/close.Settled, sync/hosted.Indeterminate, Mutated]
+  from:
+    [
+      storage/lifecycle.Client,
+      storage/close.Settled,
+      sync/hosted.Indeterminate,
+      mutations/online.Offline,
+      Mutated,
+    ]
 
 Flushed:
   rule: >-

@@ -1,4 +1,4 @@
-# Online: a replicated mutation whose device run throws while the device is online.
+# Online: a replicated mutation whose device run throws, in reach of its deployment or out of it.
 
 Deployment:
   rule: >-
@@ -47,8 +47,22 @@ Barrier:
 
 Offline:
   rule: >-
-    Offline, or out of reach before sending, the mutation runs on the device again and its outcome is
-    the answer. The deployment is out of reach while the host reports its network down, whatever
+    The deployment decides the same mutations out of reach as in reach (Deployment, Unheld): a
+    device run that throws, or meets what the store does not hold, commits and records nothing
+    whether or not the deployment is reachable, and its call waits at its barrier (Barrier) for a
+    session, as a mutation the deployment alone runs waits and as Convex's client holds a mutation
+    until its socket opens. Its promise is pending until the deployment answers and its answer is
+    the deployment's, a refusal included; it counts in flight meanwhile, and the mutations called
+    after it run and resolve on the device as ever. A run that returns is the device's answer at
+    its commit, online or offline, and is decided by its replay. The device's own run answers a
+    throwing call only where no deployment can: none is configured, or replication ended for good
+    (queries/watches.yaml, Faulted). A call still at its barrier when that becomes so runs on the
+    device again and its outcome is the answer; one past its barrier answers as a mutation the
+    deployment alone runs does (runtime/kernel.yaml, Sessioned). A waiting call is held in memory
+    as Convex's client holds its own: a store that closes answers it as it answers every
+    unanswered call, and a relaunch does not send it. Reach decides one thing only, when a
+    mutation waiting on an unreached field (runtime/kernel.yaml, Loaded) stops waiting for the
+    field and waits for the deployment. The deployment is out of reach while the host reports its network down, whatever
     the attempts counted, and once an attempt of the session failed since it last answered and no
     socket is open: the first failed dial, or a dial unanswered until Convex's inactivity close,
     ends the wait, though watches still read an `unopened` session connected (queries/watches.yaml,
@@ -62,8 +76,16 @@ Offline:
     close, a frame it could not send, a socket failure on the device, or a close naming no reason.
     No event of a socket that stays answered moves that count, so its end after any length of
     health counts on the attempts before it.
-  from: [Deployment, principles.Deterministic, principles.Events, principles.Convex]
-  checked: [inserts, copied]
+  from:
+    [
+      Deployment,
+      Barrier,
+      principles.Deterministic,
+      principles.Events,
+      principles.Convex,
+      principles.NoLoss,
+    ]
+  checked: [inserts, copied, disclose]
 
 Own:
   rule: >-
@@ -73,8 +95,8 @@ Own:
 Unheld:
   rule: >-
     A mutation whose arguments name a hosted row the store does not hold (an id the deployment
-    answered before any page delivered its row) runs nothing on the device: online the deployment
-    decides it as it does a throwing run, and offline it is refused `EMBEDDED_UNHELD`
-    (errors/codes.yaml, Unheld).
+    answered before any page delivered its row) runs nothing on the device: the deployment
+    decides it as it does a throwing run, in reach or out of it (Offline), and it is refused
+    `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld) only where no deployment can answer.
   from: [Deployment, Offline, principles.Convex]
   checked: [blocks, copied]

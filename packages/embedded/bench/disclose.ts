@@ -14,6 +14,7 @@ import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Written as Answered } from "../../../docs/spec/mutations/settlement.yaml";
 import type { Withheld as Refused } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Offline } from "../../../docs/spec/mutations/online.yaml";
 import type { Named, Unreturned, Upgraded } from "../../../docs/spec/queries/watches.yaml";
 import type { Sealed, Stand, Unreturned as Withheld } from "../../../docs/spec/sync/pages.yaml";
 
@@ -101,6 +102,7 @@ interface Upgrade {
   pending: boolean;
   moved: number;
   named: Outcome;
+  landed: Outcome;
   point: Outcome;
 }
 
@@ -108,6 +110,7 @@ interface Forward {
   offline: Outcome;
   read: Outcome;
   caught: Outcome;
+  sent: Outcome[];
   committed: number;
   online: Outcome;
   edited: Outcome;
@@ -115,6 +118,34 @@ interface Forward {
   title: string | undefined;
   secret: number;
   held: boolean;
+}
+
+/**
+ * A mutation called while its device's deployment is out of reach ({@link Offline}): what it
+ * answered while the device counted it in flight, `unanswered` for none, and the deployment's answer.
+ */
+class Deferred {
+  /** Resolves once the device counts the call in flight, past what it counted before it. */
+  readonly counted: Promise<unknown>;
+  readonly answered: Promise<Outcome>;
+  private ended: Outcome = "unanswered";
+
+  constructor(device: Replica, call: Promise<unknown>) {
+    const owed = device.inflight();
+    this.answered = DiscloseCheck.outcome(call, "committed").then((outcome) => {
+      this.ended = outcome;
+      return outcome;
+    });
+    this.counted = Promise.race([
+      this.answered,
+      device.reach(({ session }) => session.inflightMutations > owed),
+    ]);
+  }
+
+  /** What the call has answered by now. */
+  get outcome(): Outcome {
+    return this.ended;
+  }
 }
 
 /**
@@ -126,9 +157,10 @@ interface Forward {
  * `window`, `written` and `wire`: {@link Withheld}, {@link Unreturned}. Stage `upgrade`
  * ({@link Upgraded}, {@link Named}): a projecting watch reruns offline while another query returns
  * its rows whole, and keeps the deployment's answer through a local insert once that query left,
- * neither refused nor answering again. Stage `forward` ({@link Refused}): a
- * mutation naming a withheld row refuses pending offline, and online the deployment runs it, its
- * answers carrying nothing of the row. Writes `PREFIX.backend.SCALE.disclose.json`.
+ * neither refused nor answering again. Stage `forward` ({@link Refused}, {@link Offline}): a
+ * mutation naming a withheld row answers nothing offline, waiting in flight for the deployment,
+ * which runs it once reached and online at once, its answers carrying nothing of the row. Writes
+ * `PREFIX.backend.SCALE.disclose.json`.
  */
 export class DiscloseCheck {
   constructor(private readonly setting: Venue) {}
@@ -279,8 +311,10 @@ export class DiscloseCheck {
       failures.push(
         `upgrade: the projecting watch answered ${upgraded.moved} times offline once the row left`,
       );
-    if (upgraded.named !== "pending")
-      failures.push(`upgrade: a mutation naming the released row ended ${upgraded.named}`);
+    if (upgraded.named !== "unanswered")
+      failures.push(`upgrade: a mutation naming the released row ended ${upgraded.named} offline`);
+    if (upgraded.landed !== "committed")
+      failures.push(`upgrade: the deployment answered that mutation ${upgraded.landed}`);
     if (upgraded.point !== "pending")
       failures.push(`upgrade: a read by id of the released row ended ${upgraded.point}`);
     for (const [name, outcome] of [
@@ -288,9 +322,13 @@ export class DiscloseCheck {
       ["read and patch", forwarded.read],
       ["caught patch", forwarded.caught],
     ] as const)
-      if (outcome !== "pending") failures.push(`forward: the ${name} ended ${outcome} offline`);
-    if (forwarded.committed > 0)
-      failures.push(`forward: ${forwarded.committed} offline writes reached the deployment`);
+      if (outcome !== "unanswered") failures.push(`forward: the ${name} ended ${outcome} offline`);
+    if (forwarded.sent.some((outcome) => outcome !== "committed"))
+      failures.push(`forward: the deployment answered the offline calls ${forwarded.sent.join()}`);
+    if (forwarded.committed !== 1)
+      failures.push(
+        `forward: ${forwarded.committed} rows moved once the deployment was reached, not 1`,
+      );
     if (forwarded.online !== "committed" || forwarded.edited !== "committed")
       failures.push(`forward: online ended ${forwarded.online} and ${forwarded.edited}`);
     if (forwarded.moved !== 1)
@@ -533,7 +571,7 @@ export class DiscloseCheck {
     return seen;
   }
 
-  private static async outcome(call: Promise<unknown>, done: Outcome): Promise<Outcome> {
+  static async outcome(call: Promise<unknown>, done: Outcome): Promise<Outcome> {
     return await call.then(
       () => done,
       (error: unknown) =>
@@ -561,6 +599,7 @@ export class DiscloseCheck {
       pending: false,
       moved: 0,
       named: "unrun",
+      landed: "unrun",
       point: "unrun",
     };
     const bob = new Replica(join(stores, `disclose-${run}-upgrade.db`), url);
@@ -612,12 +651,13 @@ export class DiscloseCheck {
     await bob.online(false);
     leaving = true;
     await bounded("bob's insert", bob.mutation(seed, { run: of, n: -1, title: "local" }));
-    seen.named = await DiscloseCheck.outcome(
-      bob.mutation(move, { id: row, run: `${of}:moved` }),
-      "committed",
-    );
+    const naming = new Deferred(bob, bob.mutation(move, { id: row, run: `${of}:moved` }));
     seen.point = await DiscloseCheck.outcome(bob.query(point, { id: row }), "answered");
+    await bounded("the naming call in flight", naming.counted);
+    seen.named = naming.outcome;
     projecting();
+    await bob.online(true);
+    seen.landed = (await bounded("the naming call's answer", naming.answered)) ?? "unanswered";
     await bob.destroy();
     return seen;
   }
@@ -652,19 +692,21 @@ export class DiscloseCheck {
     );
     await bounded("bob's ids idle", bob.idle());
     await bob.online(false);
-    const blind = await DiscloseCheck.outcome(
-      bob.mutation(move, { id: moved, run: to }),
-      "committed",
-    );
-    const read = await DiscloseCheck.outcome(
-      bob.mutation(edit, { id: edited, pos: 0, remove: 0, text: "offline " }),
-      "committed",
-    );
-    const held = await DiscloseCheck.outcome(
-      bob.mutation(caught, { id: moved, run: to }),
-      "committed",
-    );
+    const calls: Deferred[] = [];
+    for (const call of [
+      () => bob.mutation(move, { id: moved, run: to }),
+      () => bob.mutation(edit, { id: edited, pos: 0, remove: 0, text: "offline " }),
+      () => bob.mutation(caught, { id: moved, run: to }),
+    ]) {
+      const deferred = new Deferred(bob, call());
+      await bounded("an offline call in flight", deferred.counted);
+      calls.push(deferred);
+    }
+    const [blind, read, held] = calls.map((deferred) => deferred.outcome);
     await bob.online(true);
+    const sent: Outcome[] = [];
+    for (const deferred of calls)
+      sent.push((await bounded("the deployment's answer", deferred.answered)) ?? "unanswered");
     await bounded("bob's reconnect", bob.idle());
     const committed = ((await alice.query(ids, { run: to })) as Listed).length;
     const online = await DiscloseCheck.outcome(
@@ -678,9 +720,10 @@ export class DiscloseCheck {
     await bounded("bob's forwards", bob.idle());
     const titles = (await alice.query(ids, { run: of })) as Listed;
     const seen: Forward = {
-      offline: blind,
-      read,
-      caught: held,
+      offline: blind ?? "unrun",
+      read: read ?? "unrun",
+      caught: held ?? "unrun",
+      sent,
       committed,
       online,
       edited: answered,

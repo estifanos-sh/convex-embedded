@@ -108,10 +108,9 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/sync/keys.yaml, Added
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/keys.yaml, Added
     fn waits(&self) -> bool {
-        self.phase == crate::Phase::Open
-            && (self.reaches() || matches!(self.outbox.sealer.status(), Ok(None)))
+        self.reaches() || matches!(self.outbox.sealer.status(), Ok(None))
     }
 
     fn run_call(&mut self, now: Time, ready: Ready) {
@@ -150,13 +149,13 @@ impl Core {
             Pins::default(),
             None,
         );
-        if request.kind == CallKind::Mutation && self.waits() {
+        if request.kind == CallKind::Mutation && self.phase == crate::Phase::Open {
             let ran = advanced
                 .settled
                 .iter()
                 .find(|settled| settled.call == call)
                 .map(|settled| &settled.ran);
-            if ran.is_some_and(|ran| ran.loading) {
+            if ran.is_some_and(|ran| ran.loading) && self.waits() {
                 advanced.settled.retain(|settled| settled.call != call);
                 self.calls.load(call, request, arrival);
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
@@ -177,7 +176,7 @@ impl Core {
         self.absorb(now, advanced);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
         let deployment = ran.unheld
@@ -190,7 +189,7 @@ impl Core {
                 Done::Returned(_) => false,
             };
         deployment
-            && self.reaches()
+            && self.answerable()
             && !ran.members
             && !request.internal
             && request.job.is_none()

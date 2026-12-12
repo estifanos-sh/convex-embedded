@@ -23,8 +23,9 @@ one lifecycle, which the durable rows hold after any restart.
 The edges are: accept, commit (one transaction holds the rows, the receipt, the record and the
 outbox's call), applied settlement, rejecting settlement, failure, and acknowledgement. A mutation
 whose device run returns resolves at its commit and waits on no verdict. One whose device run throws
-commits nothing: offline its error is the answer, and online the call is sent to the deployment,
-whose answer it takes (`docs/spec/mutations/online.yaml, Deployment`). When a write resolves, every
+commits nothing: the call is sent to the deployment, whose answer it takes, waiting in memory for
+a session while the deployment is out of reach (`docs/spec/mutations/online.yaml, Deployment` and
+`docs/spec/mutations/online.yaml, Offline`). When a write resolves, every
 subscribed query it changed has already answered at or after it.
 
 A receipt is kept for every mutation a browser page calls, whichever tab's worker leads, written in
@@ -211,10 +212,9 @@ withheld: its table and id go down, and nothing of its fields. An optional field
 started is absent, as Convex holds an optional field no write set: no page discloses it, and every
 read, online or offline, answers the row without it. A query that read a withheld row, or a field
 the device holds only as a manifest, loads while connected and is refused `EMBEDDED_UNHELD`
-offline. A mutation naming a withheld row commits nothing on the device: while connected the
-deployment runs it, and offline it is refused `EMBEDDED_UNHELD`. One reading a field not yet
-landed commits nothing and runs again once it lands while connected; offline it is refused
-`EMBEDDED_UNHELD`.
+offline. A mutation naming a withheld row commits nothing on the device: the deployment runs it,
+once it is reached where the device is offline. One reading a field not yet landed commits nothing
+and runs again once it lands while connected; offline it waits for the deployment the same way.
 
 The deployment keeps a field's log above its floor, the frontier every writer's latest row covers.
 A deleted character, item or node below the floor is dead: its text goes, and its position stays so

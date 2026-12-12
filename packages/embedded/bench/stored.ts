@@ -118,7 +118,7 @@ type Folder = {
  *    deployment's row names, in `attachments:read`, and the deployment reads it by its id in the
  *    same mutation, run by no device.
  * 4. `sign`: the device's run of `attachments:sign` is the deployment's to answer (a token online,
- *    `EMBEDDED_UNHELD` offline, `mutations/replay.yaml`, Deployment); the deployment's own run is
+ *    and offline once it is reached, `mutations/replay.yaml`, Deployment); the deployment's own run is
  *    reported as it answers. A device-only action's `createFunctionHandle`
  *    and `log.audit` (`linear/local/files.ts`, `fileSyscall`) are refused `EMBEDDED_UNSUPPORTED`.
  * 5. `walked`: `attachments:storeWalked`, run by the device online and offline and by the
@@ -128,7 +128,7 @@ type Folder = {
  * It passes when the deployment and the device hold the same five rows, each naming a file of the
  * bytes its device stored, the deployment storing each digest once (the replay answered the
  * device's upload rather than storing a second copy) and none for the throwing mutation; every read
- * answers the stored bytes and counts one file read; the device's `signJwt` is answered by the deployment online and `EMBEDDED_UNHELD` offline; and every walk
+ * answers the stored bytes and counts one file read; the device's `signJwt` is answered by the deployment, online and once reached; and every walk
  * of step 5 lists the file and the job its own run wrote, on the device as on the deployment; in
  * step 6 the deployment's rows name each file by its hosted id, of the bytes stored, once each,
  * and keep both strings as written, the device's rows are the deployment's, the second device
@@ -236,11 +236,12 @@ export class StoredCheck {
     for (const n of [1, 2])
       minted.set(n, String(await device.mutation(store, { run, n, bytes: of(n), type: "" })));
     await device.mutation(storeNested, { run, n: 3, first: of(3), second: of(4) });
-    const thrown = await failed(() =>
+    const throwing = failed(() =>
       device.mutation(storeThenThrow, { run, n: THROWN, bytes: of(THROWN) }),
     );
-    if (thrown === undefined) failures.push("offline: storeThenThrow did not throw");
     device.network.raise();
+    const thrown = await throwing;
+    if (thrown === undefined) failures.push("offline: storeThenThrow did not throw");
     await bounded("the offline files to settle", device.idle());
 
     stage = "landed";
@@ -288,10 +289,14 @@ export class StoredCheck {
     });
     if (online !== undefined) failures.push(`sign: the device's online run answered ${online}`);
     device.network.cut();
-    const refused = await failed(() => device.mutation(sign, { subject: run }));
+    const waited = failed(async () => {
+      const token = String(await device.mutation(sign, { subject: run }));
+      if (token.split(".").length !== 3)
+        failures.push(`sign: the device's offline run answered ${token.slice(0, 40)}`);
+    });
     device.network.raise();
-    if (refused !== "EMBEDDED_UNHELD")
-      failures.push(`sign: the device's offline run answered ${refused ?? "a token"}`);
+    const refused = await waited;
+    if (refused !== undefined) failures.push(`sign: the device's offline run answered ${refused}`);
     await bounded("the network to return", device.idle());
     const syscalls: Record<string, string | undefined> = {};
     for (const syscall of ["handle", "audit"] as const) {

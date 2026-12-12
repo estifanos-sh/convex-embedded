@@ -69,8 +69,9 @@ Trailed:
     diff against the head would refuse those ids or author again what others wrote. Reachable,
     the deployment runs the call (mutations/online.yaml, Deployment), whose run reads the row
     as the device showed it or later, so every `_id` a device's read disclosed is writable, as
-    Convex's are; offline, `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a field held only
-    as a manifest is. While chunks the device asked are owed for such a row, replication reads
+    Convex's are; out of reach the call waits for it (mutations/online.yaml, Offline), and with no
+    deployment to answer it is refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a field
+    held only as a manifest is. While chunks the device asked are owed for such a row, replication reads
     `queued` (sync/status.yaml, Idle), so a write after `idle` meets no trailing head but that of
     a field a reopen holds no record of (Device).
   from: [Device, principles.Convex, principles.NoLoss, principles.Deterministic]
@@ -108,7 +109,7 @@ Restart:
     its last landing past the device's own calls, and a token before the one it held when the
     field was read in names a state the device no longer holds: a declared write from it is
     refused `EMBEDDED_UNHELD` (errors/codes.yaml, Unheld), as a trailing head's is (Trailed), so
-    online the deployment runs the call and offline its client writes again from a fresh read;
+    the deployment runs the call, and with no deployment its client writes again from a fresh read;
     diffed at the sequence the field reopened at, a set's, map's or list's write would take out what
     the landings past that token added, a lost update. A version is
     read from a token, or from the field in the transaction that uses it, and no caller keeps one

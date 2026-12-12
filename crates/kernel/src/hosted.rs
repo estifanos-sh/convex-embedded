@@ -495,8 +495,8 @@ impl Core {
         if self.hosted.deferred.is_empty() {
             return;
         }
-        let unsendable = !open || matches!(deployed, Deployed::None | Deployed::Refused);
-        if unsendable || !self.reaches() {
+        // docs/spec/mutations/online.yaml, Offline
+        if !open || matches!(deployed, Deployed::None | Deployed::Refused) {
             let (forwarded, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hosted.deferred)
                 .into_iter()
                 .partition(|(asked, _)| asked.forward);
@@ -504,17 +504,10 @@ impl Core {
             if open {
                 self.calls.recall(&calls);
             }
-            if unsendable {
-                self.hosted
-                    .mutations
-                    .extend(plain.into_iter().map(|(asked, _)| asked));
-            } else {
-                self.hosted.deferred = plain;
-            }
-            self.unbar(&calls);
-            if self.hosted.deferred.is_empty() {
-                return;
-            }
+            self.hosted
+                .mutations
+                .extend(plain.into_iter().map(|(asked, _)| asked));
+            return self.unbar(&calls);
         }
         let low = match self.store.remote().envelope().span() {
             Ok((low, _)) => low,
@@ -816,6 +809,11 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Sessioned
     fn refusal(&self) -> CoreAnswer {
         self.terminal().map_or_else(unreachable, crate::failed)
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) const fn answerable(&self) -> bool {
+        self.configured() && self.terminal().is_none()
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned

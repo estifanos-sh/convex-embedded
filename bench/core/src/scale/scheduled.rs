@@ -4,8 +4,9 @@
 //! answers a record.
 //!
 //! - `deferred:defer` commits on the device and answers an id of the device's, whose job the
-//!   device holds pending and never leases; a misnamed target is refused
-//!   `EMBEDDED_INVALID_ARGUMENT` on the device and pushes nothing.
+//!   device holds pending and never leases; a misnamed target's call, made with the socket closed,
+//!   waits for the deployment, is answered its refusal once the session returns and pushes nothing
+//!   (docs/spec/mutations/online.yaml, Offline).
 //! - Its record is pushed once, carrying one schedule ordinal; answered applied, the job reads
 //!   `success` by the device's id and by the deployment's, which the settlement mapped to it.
 //! - `deferred:cancel` of that job cancels it on the device, and its record names the
@@ -23,7 +24,7 @@
 //!
 //! `S2`'s mutations are `deferred:defer` runs the device refuses `EMBEDDED_INVALID_ARGUMENT` while
 //! the deployment is reachable, which the deployment answers (docs/spec/mutations/online.yaml,
-//! Deployment), each held behind a push it has not answered until the session closes.
+//! Deployment), each held behind a push it has not answered until replication stops.
 
 use bench_driver::scale::driver::TRACE;
 use std::path::Path;
@@ -35,6 +36,9 @@ use value::{Object, Value};
 use super::device::{Driven, request};
 use super::store::convex_id;
 use crate::HEAP;
+
+/// What the played deployment answers a `deferred:defer` the device forwarded.
+const MISNAMED: &str = "the deployment schedules no deferredJobs:pong";
 
 /// One record the played deployment answered.
 struct Pushed {
@@ -186,6 +190,12 @@ impl Played {
             return Ok(vec![self.transition(to, &updates)]);
         }
         let request = &frame["args"][0]["request"];
+        if frame["type"] == "Mutation" && request["kind"] == "forward" {
+            return Ok(vec![format!(
+                r#"{{"type":"MutationResponse","requestId":{},"success":false,"result":"{MISNAMED}","logLines":[]}}"#,
+                frame["requestId"].as_u64().unwrap_or(0),
+            )]);
+        }
         let page = match request["kind"].as_str() {
             Some("remove") => Some("null"),
             _ => None,
@@ -363,10 +373,11 @@ struct Gate {
     failures: Vec<String>,
 }
 
-/// What the device did before its first push: the
-/// job id `defer` answered.
+/// What the device did before its first push: the job id `defer` answered, and the misnamed
+/// target's call it left waiting.
 struct Committed {
     job: String,
+    misnamed: u32,
 }
 
 /// What the deployment saw of `defer`'s record: how often it was pushed, the schedule ordinals it
@@ -407,12 +418,16 @@ impl Gate {
             code: None,
         }])?;
         let (named, held) = read((&mut self.driven, &mut self.played), "a")?;
-        let misnamed = called(
-            &mut self.driven,
-            CallKind::Mutation,
-            "deferred:defer",
-            &args(&[("run", text("typo")), ("misnamed", Value::Boolean(true))]),
-        );
+        let misnamed = self.driven.next_call();
+        self.driven.drive(vec![CoreInput::Call {
+            call: misnamed,
+            request: request(
+                CallKind::Mutation,
+                "deferred:defer",
+                &args(&[("run", text("typo")), ("misnamed", Value::Boolean(true))]),
+            ),
+        }])?;
+        let early = self.driven.settled(misnamed);
         self.report(
             job.starts_with("_scheduled_functions|"),
             format!("defer answered {job}, not an id of the device's"),
@@ -422,17 +437,21 @@ impl Gate {
             format!("before its push the row names {named} in state {held}"),
         );
         self.report(
-            matches!(&misnamed, Err(error) if error.starts_with("EMBEDDED_INVALID_ARGUMENT")
-                && error.contains("deferredJobs:pong")),
-            format!("a misnamed target answered {misnamed:?}"),
+            early.is_none(),
+            format!("a misnamed target answered {early:?} with its deployment out of reach"),
         );
-        Ok(Committed { job })
+        Ok(Committed { job, misnamed })
     }
 
-    fn applied(&mut self, job: &str) -> Result<Pushes, String> {
+    fn applied(&mut self, job: &str, misnamed: u32) -> Result<Pushes, String> {
         self.driven.step += 60_000;
         self.driven.drive(Vec::new())?;
         self.played.exchange(&mut self.driven)?;
+        let refused = answered(&mut self.driven, misnamed, "deferred:defer");
+        self.report(
+            matches!(&refused, Err(error) if error.contains(MISNAMED)),
+            format!("a misnamed target answered {refused:?}, not the deployment's refusal"),
+        );
         let answered = &self.played.pushed;
         let defers: Vec<&Pushed> = answered
             .iter()
@@ -535,9 +554,9 @@ impl Gate {
     }
 }
 
-/// The deferred calls compared when the session closes on `n` mutations the deployment answers,
-/// each held behind a push it has not answered, and every one runs on the device again
-/// (docs/spec/mutations/online.yaml, Offline).
+/// The deferred calls compared when replication stops on `n` mutations the deployment answers,
+/// each held behind a push it has not answered, and every one runs on the device again, for no
+/// deployment is left to answer it (docs/spec/mutations/online.yaml, Offline).
 fn recalled(pack: &str, dir: &Path, n: u32, abandon: bool) -> Result<u64, String> {
     let mut driven = Driven::opened(
         pack,
@@ -591,11 +610,8 @@ fn recalled(pack: &str, dir: &Path, n: u32, abandon: bool) -> Result<u64, String
     }
     let before = driven.core.recall_visits();
     driven.wire.clear();
-    driven.drive(vec![CoreInput::Closed {
-        socket: played.socket,
-        reason: "the gate recalls the deferred mutations".to_owned(),
-        code: None,
-    }])?;
+    let stop = driven.next_call();
+    driven.drive(vec![CoreInput::Stop { call: stop }])?;
     let visits = driven.core.recall_visits() - before;
     if let Some(call) = calls.iter().find(|call| driven.settled(**call).is_none()) {
         return Err(format!("the recalled mutation {call} did not settle"));
@@ -610,7 +626,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         failures: Vec::new(),
     };
     let committed = gate.committed()?;
-    let pushes = gate.applied(&committed.job)?;
+    let pushes = gate.applied(&committed.job, committed.misnamed)?;
     gate.canceled(&committed.job, &pushes.hosted)?;
     gate.refused()?;
     gate.hosted_table();
