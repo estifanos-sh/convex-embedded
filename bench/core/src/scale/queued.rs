@@ -18,6 +18,11 @@
 //! while the author types. The frame turns are reported beside the call turns, by the frame's
 //! type, since a call handed meanwhile waits behind them. Wall ns, allocations and bytes count
 //! only the core's turn, never the deployment's exchange.
+//!
+//! A `Transition` frame lands the watched note's new text, `BYTES` chars each call: the most any
+//! such turn allocates is gated below one allocation a landed char, for a landing's work is a
+//! run's, a chunk's or a piece's, each holding many chars, never a char's
+//! (docs/spec/principles.yaml, Cost).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -235,6 +240,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(program) = program else {
         return ExitCode::SUCCESS;
     };
+    let mut pass = true;
     for (paused, host) in [(true, "paused online"), (false, "typing online")] {
         match online(pack, program, &dir, paused) {
             Ok((calls, frames, waited)) => {
@@ -254,6 +260,29 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         .collect();
                     split(&format!("{host} {kind}"), &of);
                 }
+                let landed = frames
+                    .iter()
+                    .filter(|(kind, _)| kind == "Transition")
+                    .map(|(_, turn)| turn[1])
+                    .max()
+                    .unwrap_or(0);
+                let chars = BYTES as u64;
+                let held = landed < chars;
+                pass &= held;
+                println!(
+                    "{}",
+                    super::gate(
+                        "Queued",
+                        &format!(
+                            "{host}: the most allocations a Transition turn landing a whole note makes, below one a landed char"
+                        ),
+                        "allocations",
+                        (chars, chars),
+                        (landed, landed),
+                        "< 1 a landed char",
+                        held,
+                    )
+                );
                 println!("queued {host}: {waited} of {ONLINE} calls settled after their turn");
             }
             Err(error) => {
@@ -262,5 +291,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
-    ExitCode::SUCCESS
+    if pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
