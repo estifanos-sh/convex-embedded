@@ -17,6 +17,7 @@ use sequence::chunk::text::{Chars, Seg, Text, byte, count};
 use sequence::shared::Shared;
 use sequence::tree::{At, Total, Tree, Unit, Write};
 
+use super::BOUND;
 use crate::error::StorageError;
 
 /// A cell's identity in the tree, minted once and never reused.
@@ -473,7 +474,9 @@ impl Unit for Piece {
     }
 
     fn continues(&self, next: &Self) -> bool {
-        next.first == self.first + self.len
+        // docs/spec/fields/log.yaml, Paged
+        self.text().len() + next.text().len() <= BOUND.bytes
+            && next.first == self.first + self.len
             && next.hidden == self.hidden
             && next.state() == self.state()
             && match (self.origin(), next.origin()) {
@@ -784,18 +787,21 @@ impl View {
             let first = self.alloc(len)?;
             cells.push((first, len));
             let (origin, past) = self.origin(items, items, &rest.run, rest.off, u64::from(len))?;
-            let at = self.at_items(items);
             self.stale();
-            self.tree.insert(
-                at,
-                Piece::new_keyed(
-                    first,
-                    len,
-                    state,
-                    origin,
-                    past,
-                    rest.text.get(..byte(&rest.text, n)).unwrap_or_default(),
-                ),
+            self.insert_text(
+                items,
+                first,
+                rest.text.get(..byte(&rest.text, n)).unwrap_or_default(),
+                &|handle, from, len, text| {
+                    Piece::new_keyed(
+                        handle,
+                        len,
+                        state,
+                        origin,
+                        past.saturating_add_unsigned(from),
+                        text,
+                    )
+                },
             );
             done += n;
             placed += n;
@@ -843,10 +849,37 @@ impl View {
     pub fn place_local(&mut self, items: u64, text: &str) -> Result<Handle, StorageError> {
         let len = u32::try_from(text.chars().count()).map_err(|_| StorageError::crowded())?;
         let first = self.alloc(len)?;
-        let at = self.at_items(items);
         self.stale();
-        self.tree.insert(at, Piece::new_local(first, len, text));
+        self.insert_text(items, first, text, &|handle, _, len, text| {
+            Piece::new_local(handle, len, text)
+        });
         Ok(first)
+    }
+
+    // docs/spec/fields/log.yaml, Paged
+    fn insert_text(
+        &mut self,
+        items: u64,
+        first: Handle,
+        text: &str,
+        piece: &dyn Fn(Handle, u32, u32, &str) -> Piece,
+    ) {
+        let (mut rest, mut from) = (text, 0);
+        loop {
+            let mut cut = rest.len().min(BOUND.bytes);
+            while !rest.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let (head, tail) = rest.split_at(cut);
+            let len = u32::try_from(head.chars().count()).unwrap_or(u32::MAX);
+            let at = self.at_items(items + u64::from(from));
+            self.tree.insert(at, piece(first + from, from, len, head));
+            from += len;
+            rest = tail;
+            if rest.is_empty() {
+                break;
+            }
+        }
     }
 
     /// The origin `cells` cells of `run` from `off`, between positions `items` and `after`, take,
