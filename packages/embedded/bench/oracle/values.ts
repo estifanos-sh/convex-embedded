@@ -98,8 +98,9 @@ export class Tokens {
 
   #mint(kind: Kind): string {
     this.#next += 1;
+    const code = 0x4e00 + this.#next;
     return kind === "text"
-      ? String.fromCharCode(0x4e00 + this.#next)
+      ? String.fromCodePoint(code < 0xd800 ? code : code + 0x800)
       : kind === "map"
         ? `m${this.#next}`
         : `t${this.#next}`;
@@ -153,7 +154,7 @@ export class Tokens {
       }
       case "text": {
         const held = text(view);
-        const units = held.split("");
+        const units = Array.from(held);
         if (pick < 0.6 || units.length === 0) {
           const index = Math.floor(at * (units.length + 1));
           const tokens = Array.from(
@@ -298,9 +299,9 @@ export class Tokens {
       case "object":
         return view;
       case "text": {
-        const units = text(view).split("");
+        const units = Array.from(text(view));
         const find = (token: string | null): number =>
-          token === null ? -1 : units.indexOf(token.charAt(0));
+          token === null ? -1 : units.indexOf(Array.from(token)[0] ?? "");
         if (intent.op === "delete") {
           const at = find(intent.token);
           return at < 0 ? view : [...units.slice(0, at), ...units.slice(at + 1)].join("");
@@ -309,7 +310,7 @@ export class Tokens {
         const after = find(intent.after);
         const before = find(intent.before);
         const at = after >= 0 ? after + 1 : before >= 0 ? before : units.length;
-        const tokens = intent.tokens.map((token) => token.charAt(0));
+        const tokens = intent.tokens.map((token) => Array.from(token)[0] ?? "");
         return [...units.slice(0, at), ...tokens, ...units.slice(at)].join("");
       }
       case "list":
@@ -418,7 +419,7 @@ export class Tokens {
           ),
         };
       case "text":
-        return { order: text(value).split(""), v, parent, keys };
+        return { order: Array.from(text(value)), v, parent, keys };
       case "list":
       case "tree": {
         const held = items(value);

@@ -359,7 +359,8 @@ impl Tokens {
         match kind {
             Kind::Text | Kind::Rich => u32::try_from(self.next)
                 .ok()
-                .and_then(|n| char::from_u32(0x4e00 + n))
+                .map(|n| 0x4e00 + n)
+                .and_then(|code| char::from_u32(if code < 0xd800 { code } else { code + 0x800 }))
                 .map_or_else(|| "?".to_owned(), String::from),
             Kind::Map => format!("m{}", self.next),
             _ => format!("t{}", self.next),

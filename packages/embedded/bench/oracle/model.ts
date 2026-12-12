@@ -121,7 +121,7 @@ export class Model {
     for (const [part, model] of this.#parts) out.#parts.set(part, model.copy());
     for (const [token, held] of this.#tokens) out.#tokens.set(token, { ...held });
     for (const [key, value] of this.#keys) out.#keys.set(key, value);
-    out.#before.push(...this.#before);
+    for (const pair of this.#before) out.#before.push(pair);
     out.#rendered = [...this.#rendered];
     out.#plains = [...this.#plains];
     const adopted = this.#adopted;
@@ -132,7 +132,7 @@ export class Model {
 
   /** What a reader sees of a token: a text token's character, any other token itself. */
   #shown(token: string): string {
-    return this.kind === "text" ? token.charAt(0) : token;
+    return this.kind === "text" ? (Array.from(token)[0] ?? "") : token;
   }
 
   /** The standing token a reader sees as `shown`. */
@@ -141,7 +141,7 @@ export class Model {
     if (this.#index === undefined) {
       this.#index = new Map();
       for (const [token, held] of this.#tokens)
-        if (held.present) this.#index.set(token.charAt(0), token);
+        if (held.present) this.#index.set(Array.from(token)[0] ?? "", token);
     }
     return this.#index.get(shown);
   }
@@ -204,7 +204,7 @@ export class Model {
       }
     }
     const old = this.#rendered;
-    const next = plain.text.split("");
+    const next = Array.from(plain.text);
     let prefix = 0;
     while (
       prefix < old.length &&
