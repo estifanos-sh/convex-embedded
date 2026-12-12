@@ -101,8 +101,10 @@ impl Keys {
             ..
         } = proposed;
         let tip = ring.tip();
-        let ordered = tip == Some(signed)
-            || (tip == Some(prev) && answered.is_some_and(|(head, _)| head == signed));
+        // docs/spec/sync/keys.yaml, Ordered
+        let held = tip == Some(signed) || ring.tip_at(length) == Some(signed);
+        let ordered =
+            held || (tip == Some(prev) && answered.is_some_and(|(head, _)| head == signed));
         if !ordered {
             let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
             ring.behind = ring.behind.max(length);
@@ -125,11 +127,7 @@ impl Keys {
             }
         }
         ring.ordered = Some(Ordered {
-            length: if tip == Some(signed) {
-                length
-            } else {
-                ring.length()
-            },
+            length: if held { length } else { ring.length() },
             owed,
             rekeyed,
             rekeys,

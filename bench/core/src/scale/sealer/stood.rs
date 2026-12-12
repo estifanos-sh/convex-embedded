@@ -641,6 +641,29 @@ fn awaited() -> Result<[bool; 2], String> {
     ])
 }
 
+/// docs/spec/sync/keys.yaml, Ordered: an owner's removal whose entries a read holds at their
+/// places, with another member's `Add` past them, before the append's own answer comes: as the
+/// keyring stood, and with an entry of suite 3 ending that read. Whether each comes to what the
+/// answer coming first comes to, the removal verified and paid and its generation's wrap kept,
+/// the stopped one refused its next seal unsuited, where an append judged in order only while its
+/// last entry is the keyring's tip is owed again, and its generation dropped, for whatever another
+/// device appended behind it.
+fn followed() -> Result<[bool; 2], String> {
+    let beside = |first, stops| {
+        Some(Beside {
+            first,
+            stops,
+            awaits: true,
+        })
+    };
+    let (answered, _) = ordered(beside(false, false))?;
+    let paid = answered.1 == 0 && answered.3 > 0 && answered.5.is_none();
+    Ok([
+        paid && ordered(beside(true, false))?.0 == answered,
+        paid && ordered(beside(true, true))?.0 == ordered(beside(false, true))?.0,
+    ])
+}
+
 /// docs/spec/sync/keys.yaml, Condition, Held: a store that holds a stop under a root and is
 /// handed a split under it, and one that holds a split and is handed a stop. Whether each keep is
 /// refused and writes nothing, where a store that takes both holds a keyring in two conditions;
@@ -691,7 +714,7 @@ fn exclusive(dir: &Path) -> Result<[bool; 4], String> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one gate after another")]
-pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 29], String> {
+pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 31], String> {
     let unrooted = unrooted()?;
     let unagreed = unagreed()?;
     let reparted = reparted(dir)?;
@@ -703,6 +726,7 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 29], String
     let unreplaced = unreplaced()?;
     let outlasted = outlasted()?;
     let awaited = awaited()?;
+    let followed = followed()?;
     let exclusive = exclusive(dir)?;
     Ok([
         (
@@ -804,6 +828,14 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 29], String
         (
             "audience keyring answered in order a removal its device signed and then stopped past it, its log waiting on an account's, verifies it, pays it and keeps its generation's wrap once that log is answered",
             u64::from(awaited[1]),
+        ),
+        (
+            "audience keyring read a removal its device signed with another device's entry past it, and then answered that append, verifies it, pays it and keeps its generation's wrap as one answered first does",
+            u64::from(followed[0]),
+        ),
+        (
+            "audience keyring read a removal its device signed with another device's entry past it and stopped past both, and then answered that append, verifies it, pays it and keeps its generation's wrap as one answered first does",
+            u64::from(followed[1]),
         ),
         (
             "store that holds a stop under a root refuses a split under it and writes nothing",

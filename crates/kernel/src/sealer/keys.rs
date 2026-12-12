@@ -298,6 +298,12 @@ impl Ring {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
+    fn tip_at(&self, length: u64) -> Option<Digest> {
+        let last = usize::try_from(length).ok()?.checked_sub(1)?;
+        self.entries.get(last)?.digest().ok()
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
     fn settled(&self, verified: u64) -> bool {
         self.proposed.is_none()
             && self.ordered.is_none()

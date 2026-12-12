@@ -1255,7 +1255,9 @@ Ordered:
     A log's order is the deployment's: an entry this device signs, a root and its first `Key`
     included, joins its log, its store and every check it verifies only once the deployment orders
     it, the append's answer naming it the head past the tip it was signed on or a read of the log
-    holding it there, and the device signs nothing more
+    holding it there, whatever that read holds past it: an append whose entries the log holds at
+    their places is ordered when its answer comes, another device's entries behind them and all,
+    and the device signs nothing more
     on that log while its append is unanswered or the log it holds is shorter than the deployment
     last answered. An append answered otherwise, an `Add` the log already holds from another device
     or a `prev` the head has moved past, leaves its entries out: the device reads the deployment's
