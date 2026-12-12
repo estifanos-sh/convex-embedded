@@ -20,7 +20,8 @@
 //! only the core's turn, never the deployment's exchange.
 //!
 //! A `Transition` frame lands the watched note's new text, `BYTES` chars each call: the most any
-//! such turn allocates, and the most pieces of the held view it writes (`storage::held::WROTE`),
+//! such turn allocates, the most keys it compares finding cells in the held view
+//! (`storage::held::LOOKED`), and the most pieces of the view it writes (`storage::held::WROTE`),
 //! the gaps of the text it replaced leaving with them once every client passed it, are each gated
 //! below one a landed char, for a landing's work is a run's, a chunk's or a piece's, each holding
 //! many chars, never a char's (docs/spec/principles.yaml, Cost).
@@ -44,9 +45,9 @@ const BYTES: usize = 4096;
 const ONLINE: usize = 2_000;
 
 /// One turn: wall ns, allocations, segment bytes written, chars walked to find a byte offset in a
-/// held text's piece (`storage::held::WALKED`), pieces of a held view written
-/// (`storage::held::WROTE`).
-type Turn = [u64; 5];
+/// held text's piece (`storage::held::WALKED`), keys compared finding cells in a held view
+/// (`storage::held::LOOKED`), pieces of a held view written (`storage::held::WROTE`).
+type Turn = [u64; 6];
 
 fn segments() -> u64 {
     let at = Class::ALL
@@ -60,12 +61,16 @@ fn walked() -> u64 {
     storage::held::WALKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+fn looked() -> u64 {
+    storage::held::LOOKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn wrote() -> u64 {
     storage::held::WROTE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn turn(driven: &mut Driven, inputs: Vec<CoreInput>) -> Result<(Turn, bool), String> {
-    let (before, chars, pieces) = (segments(), walked(), wrote());
+    let (before, chars, keys, pieces) = (segments(), walked(), looked(), wrote());
     let began = Instant::now();
     let (usage, busy) = HEAP.measure(|| driven.once(inputs));
     let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -75,6 +80,7 @@ fn turn(driven: &mut Driven, inputs: Vec<CoreInput>) -> Result<(Turn, bool), Str
             usage.blocks,
             segments() - before,
             walked() - chars,
+            looked() - keys,
             wrote() - pieces,
         ],
         busy?,
@@ -202,6 +208,7 @@ fn print(label: &str, turns: &[&Turn]) {
         "allocations",
         "segment bytes",
         "chars walked",
+        "keys compared",
         "pieces written",
     ]
     .iter()
@@ -281,7 +288,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 let chars = BYTES as u64;
                 for (at, unit, what) in [
                     (1, "allocations", "allocations"),
-                    (4, "pieces", "pieces of the held view written"),
+                    (4, "keys", "keys compared finding cells in the held view"),
+                    (5, "pieces", "pieces of the held view written"),
                 ] {
                     let landed = frames
                         .iter()
