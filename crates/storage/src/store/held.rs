@@ -215,6 +215,13 @@ impl Holds {
         self.journal = Some((begun, Vec::new()));
     }
 
+    /// docs/spec/fields/base.yaml, Restart
+    fn hold(&mut self, name: &str, field: Field) {
+        self.landings
+            .insert(name.to_owned(), vec![(0, field.sequence())]);
+        self.fields.insert(name.to_owned(), field);
+    }
+
     /// The transaction under way committed: what it moved is the store's.
     pub(super) fn committed(&mut self) {
         self.journal = None;
@@ -722,9 +729,7 @@ impl Txn<'_> {
         let seed = self
             .doc_before(table, row)?
             .and_then(|mut doc| doc.remove(field));
-        holds
-            .fields
-            .insert(name.to_owned(), Field::seed(&kind, seed.as_ref(), name)?);
+        holds.hold(name, Field::seed(&kind, seed.as_ref(), name)?);
         holds.places.insert(
             name.to_owned(),
             HeldPlace {
@@ -1453,10 +1458,7 @@ impl Txn<'_> {
             let Some(field) = self.held_opened(&identity, place)? else {
                 continue;
             };
-            holds
-                .landings
-                .insert(name.clone(), vec![(0, field.sequence())]);
-            holds.fields.insert(name.clone(), field);
+            holds.hold(name, field);
             opened.push(name.clone());
         }
         Ok(opened)
@@ -1760,7 +1762,7 @@ impl Txn<'_> {
                 {
                     return Ok(Placement::Unlanded);
                 }
-                holds.fields.insert(name.clone(), seeded);
+                holds.hold(&name, seeded);
                 holds.places.insert(
                     name.clone(),
                     HeldPlace {

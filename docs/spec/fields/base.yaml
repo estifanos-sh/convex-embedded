@@ -96,8 +96,10 @@ Restart:
     outlasts the reopen (a page's client keeps the last it was handed across a tab's failover, and
     a call it made moves to the next worker as it was: runtime/tabs.yaml, Failover), and names a
     version only through the landings of this open: a token before the field's first landing since
-    the reopen, one handed before the reopen among them, reads the sequence the field reopened at,
-    the field as it reopened, and the window of its call holds the landings since, never fewer. It
+    the reopen, or since its seed where the store held no state of it (a row the device inserted),
+    one handed before the reopen among them, reads the sequence the field reopened or was seeded
+    at, the field as it then stood, and the window of its call holds the landings since, never
+    fewer. It
     never reads a version before a landing the store kept, for a write diffed there would author
     that landing's change again (a count's increment). The store keeps with the field the token of
     its last landing past the device's own calls, and a token before the one it held when the
