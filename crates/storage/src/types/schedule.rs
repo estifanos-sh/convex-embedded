@@ -72,7 +72,7 @@ impl ScheduledFunctionKind {
 /// Scheduled job lifecycle state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduledState {
-    // ast-grep-ignore: no-ing-name -- Convex's `_scheduled_functions` state spells it "pending".
+    // ast-grep-ignore: no-ing-name -- docs/spec/mutations/scheduler.yaml, Unleased
     Pending,
     /// Running under `lease`; a job written running by no lease is held by no stay.
     InProgress {

@@ -47,3 +47,363 @@ about 250 WebKit grants.
 `outbox`: The outbox's four files, each `path-<suffix>`, outside the pool so nothing the engine
 writes reaches them: the two files of calls, then the two kept files (storage/outbox.md, Files).
 Frozen.
+
+## Chunks
+
+A growing byte string held in chunks that are never moved: a full chunk is kept and a new one
+opened as large as what is written next or every chunk before it together, so the chunks hold
+at most about twice what they are given and growing copies nothing. Writing it out joins the
+chunks once, in the buffer that needs them contiguous.
+
+## Clock
+
+Monotonic storage clock. `next()` never goes backward and is unique within a wall-clock
+millisecond; `observe()` applies a remote floor and recovers the high-water mark on open.
+
+## Data
+
+A document's data as the store keeps it: its fields in the binary value encoding, as a row
+under its table's `Shape`, without `_id` and `_creationTime`, which its key holds. Nothing on
+the device path parses JSON: a read decodes the row once into the document `Value`.
+
+## Json
+
+The one codec between the binary `Value` the store keeps and Convex JSON, whose tagged objects
+carry what JSON cannot (`$integer`, `$float`, `$bytes`, `$commitTs`), and the one JSON reader
+and writer: only the Convex sync protocol's frames speak JSON by contract. A value is read
+from its text and written to it directly, never through a JSON tree, and written exactly as
+JavaScript's `JSON.stringify(convexToJson(value))` writes it, byte for byte.
+
+## Assets
+
+Stored files, pending uploads and pending downloads, each `[table][identity][storage id]` → its
+metadata, a file also under `[FilesByCreated][identity][created time][storage id]` → empty; and
+the hosted files each row of a held page names, `[FileHolders][identity][subscription][table]
+[server id][server storage id]` → empty, with `[FileHoldersByFile][identity][server storage id]
+[subscription][table][server id]` → empty, so a file finds the pages holding it.
+
+## Book
+
+The address book: the deployment's directory members and where each was last found
+(docs/spec/sync/peers.yaml, Book, Members).
+
+- addresses: `[Book][0][key]` → the local addresses, each its IPv6 address (an IPv4 one mapped)
+  and its port, 18 bytes;
+- members: `[Book][1][principal][key]` → the member's home relay, when it has one, and its
+  author index, under the partition key of the principal whose directory names it;
+- relays: `[Book][2]` → the relay URLs the deployment's directory answer named, in its order;
+- homes: `[Book][3][root][key]` → the home relay, when it has one, of a room co-member's device,
+  under the audience keyring root whose member asked it (docs/spec/sync/peers.yaml, Homes).
+
+## Contents
+
+What names a file's bytes, which lie in the arenas (`crate::arena`), in frozen tables
+outside every generation:
+
+- contents: `[FileContents][sha256]` → the content id its bytes lie under, their size, and
+  how many holds name it;
+- bodies: `[FileBodies][content]` → the arena its records lie in, its size, and the runs of
+  records it spans;
+- holds: `[FileHolds][generation][identity][storage id]` → the sha256 of the bytes a file of
+  that generation and partition keeps;
+- the bootstrap key `next_content` → the next content id, never reused;
+- the bootstrap key `arenas` → the active arena and the live bytes each arena's bodies span.
+
+A content entry's holder count is exactly the holds naming it, a body exists exactly while
+its content entry does, and an arena's live bytes are exactly what its bodies span.
+
+## Fronts
+
+Queues: entries under one prefix, read from their front. A key deleted leaves the engine a
+deletion that a scan steps over until a merge reaching the oldest segment drops it, so a queue
+popped from its front and read from its prefix would cost every pop since then. A queue keeps
+its front instead, `[Fronts][prefix]` → the first key it holds, or its prefix's end when it is
+empty, moved in the transaction that writes or deletes an entry, and every read starts there
+(the low watermark `RocksDB` keeps for a queue). No entry of the queue lies below its front:
+an entry written below it lowers it, and one deleted at it moves it to the next entry, so a
+read and a pop each cost a seek. With no front kept, a queue's front is its prefix.
+
+## HostedIds
+
+A deployment's document id (convex-backend `crates/value/src/id_v6.rs`): base32 text of its
+table number's varint, its sixteen-byte internal id and their Fletcher-16 checksum. The store
+keeps it as its number and its sixteen bytes, and spells the text again for whatever reads it:
+the checksum and the base32 are the text's, which only the Convex edge carries.
+
+## Kept
+
+Keys a commit reads again and again and rarely writes: a queue's front, a count, a table's
+deployment number, the deployment's epoch (Principle 7: a commit reads what it needs once).
+Each is read through `Keys::kept`, which answers the store's committed value from memory
+once it read it, so a key the store never wrote costs one read in the store's life rather than
+one in each commit.
+
+What a locked transaction reads, and what it writes to a key held here, is staged in the key's
+slot until it commits, into a buffer the commit swaps with the committed one, so a commit
+writing a held key allocates nothing; a rollback takes it back with the transaction, and a
+savepoint's takes back what an undo entry recorded at the first write of each key since the
+savepoint (docs/spec/storage/durability.md, Savepoint), one a key for each open savepoint,
+so memory never answers a value no commit left. Every write and deletion goes through
+`Keys`, which stages each one of a key held here; a range deleted stages each held key it
+covers as absent; a snapshot's keyspaces stage nothing, since no commit takes what they wrote.
+A key never read through `Keys::kept` is not held. A snapshot read answers from memory, and
+holds what it read, only while no locked transaction began since before its pin, and while it
+staged nothing: a locked transaction that began may have committed a value later than the
+version the snapshot pinned, or written the key without memory knowing it, and what a snapshot
+staged it reads back as its own, though no commit takes it.
+
+## Keys
+
+Order-preserving keys, as in `FoundationDB`'s tuple layer: a key is a run of fields, and two keys
+compare bytewise as their fields compare in turn. A byte string escapes `00` as `00 FF` and
+ends with `00`, so no field is a prefix of a longer one; a small unsigned integer is one byte, or
+a length byte and its big-endian bytes.
+
+## Ledger
+
+The ledger tables, each keyed by identity first:
+
+- meta: `[identity][key]` → the value's text;
+- mutations: `[selector][owner][mutation id]` → status, result, error: the receipt of the answer
+  a call got, under the store's selector as a client outlives its partition
+  (docs/spec/runtime/tabs.yaml, Receipt).
+
+## Lineages
+
+Row lineage (docs/spec/fields/lineage.yaml, Pair) for a row the store files under its hosted id
+whose lineage is the id another replica minted for it offline: `[Lineages][identity][table]
+[id]` → the other id of the pair, keyed once by the hosted id and once by the minted id, each
+as a document key holds it (`super::documents::id_field`), so the two never share a key. A
+minted id a replay renamed is keyed alone, naming the id minted for its row now
+(docs/spec/storage/ids.md, Renamed).
+
+## Mappings
+
+Id mappings between local and hosted ids, each under the id it is found by,
+`[IdMappings][identity][table][id]`, the id as a document key holds it (`id_field`):
+
+- a row's or file's mapping, under its local id: its state, the hosted id it maps to and its
+  times (its update time as the time since its creation), and the head of the row the store adopted from the deployment under it when it holds
+  one (its projection), every hosted id held packed (`hosted`). A row's head lives in its
+  mapping, as it is found by hosted id and names the hosted id the mapping holds; a mapping
+  deleted takes its head with it. A row the store files under its hosted id is its own
+  mapping, whose state says so and which holds no second copy of the id.
+- under a hosted id a live mapping of another local id holds, the local id that holds it, so
+  every hosted id finds its live mapping by one key. At most one live mapping names a hosted id:
+  writing another replaces it, the row's own mapping too.
+
+A deleted mapping's hosted id, other than a row's own, is indexed under
+`[IdMappingsDeletedByConvex][identity][table][hosted id][creation time][local id]`, where
+several may name one, the one created last ending its range.
+
+## Marks
+
+Per-identity high marks the store raises on commit, each `[MARKS][mark][identity]` → a
+varint, the identity by its ordinal: a one-field commit carries its mark in a few bytes rather
+than a text bootstrap row.
+
+## Memberships
+
+Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → empty,
+and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
+subscription holds it. A server id is a packed field (`Key::packed`); `page` is the
+subscription's ordinal, which the subscription's page record (`super::remote`) holds while the
+subscription holds a row, one past the highest held, and `[Subscriptions][identity][page]` →
+the subscription, packed, names back: a subscription is a 32-byte digest, which every
+membership would otherwise repeat. A schema change carries the names back and not the page
+records, so the candidate writes a record holding the ordinal alone for each
+(`Keys::subscription_carried`). A page's part of its query's result holds no copy of these:
+its members are its page's membership. A row a page read and does not return is held apart, by
+table and id alone (docs/spec/sync/pages.yaml, Unreturned):
+`[Withheld][identity][page][table][server id]` → empty and
+`[WithheldByRow][identity][table][server id][page]` → empty.
+
+## Keyspaces
+
+The store's typed keyspaces over the log-structured engine: each subsystem keeps its records
+under keys it builds field by field (`key`), and reads and writes them through `Keys`, one
+engine transaction.
+
+## Names
+
+Names that prefix keys (identity partitions, tables, fields, indexes) as ordinals the store
+assigns once and never reuses, one name table a store: `[NAMES][kind][FORWARD][name]` → the
+ordinal as a varint, and `[NAMES][kind][REVERSE][ordinal]` → the name. A key then carries a
+byte or two where it carried the name's text.
+
+The ordinals a store has read or assigned are held in memory; they name its identities, its
+tables, their fields and indexes, so they are as many as its schema and partitions. One a
+transaction assigns is staged until it commits, so a rollback cannot leave a key naming an
+ordinal the store never recorded, and is written into the transaction once the work that
+assigned it ends (`Keys::names_flush`), so a key builder assigns it through a shared borrow.
+They are locked apart from the transaction, for each lookup alone, so a snapshot read names
+keys while a store job runs; a staged ordinal it sees names nothing its snapshot holds, and a
+name it does not find it reads as `ABSENT`, which no key holds.
+
+## OriginLog
+
+The origin log, which outlives every generation: what the device alone holds that no table
+of a generation keeps (a queued push's envelope, the accepted row a pending write stands on),
+which a migration carries from its source generation's records.
+
+- records: `[Origin][generation][identity][kind][record key]` → flags and payload;
+
+A record's kind follows its identity in the key, so the records of one kind are one range per
+identity.
+
+## RefsKeys
+
+What holds an id this device minted for a row or file whose insert or upload has not settled
+(docs/spec/storage/ids.md, Settled), or another replica minted for a row whose pair is not
+filed (Unnamed): `[Refs][identity][table][id][holder table][holder id]` →
+empty, each id as a document key holds it (`super::documents::id_field`). A write keeps
+one for each such id its row holds, so the settlement that answers the hosted id rewrites
+exactly the rows that name it, never scanning a table. A queued push names its ids as its
+mutation ran and is read through their lineage, so it keeps none. A row's plain
+fields name their ids again (docs/spec/storage/ids.md, Unnamed).
+
+## Replicas
+
+Each identity's replica: `[Replicas][identity]` → its id's bytes, its root's, its marker's
+byte, then each retired writer's id, the commit sequence of its last queued record, whether
+a call naming it sealed was answered, the draw its frames went under and the frame its record
+0 took less one.
+
+## Results
+
+The retained query results, per identity: `[Results][identity][key][position]` → a part of a
+result, with `[ResultsByMember][identity][table][server id][part]` → empty for each row a part
+discloses that its page's membership does not hold, the part its key (a packed field,
+`Key::packed`) and its position. The rows a part keeps after its page let go of them, until
+its next write replaces or drops it, are listed under it in `[ResultsKept][identity][key]
+[position][table][server id]` → empty, and indexed under it as well. Each part whose page's
+watch holds it is listed in `[ResultsLive][identity][key][position]` → empty, which alone says
+the part is live: its digest's stamp keeps only the time it was known valid at.
+
+## Revisions
+
+A row's local history, per identity:
+
+- revs: `[Revs][identity][table][row][rev]` → the snapshot, frontier, lifecycle and times;
+- dirty heads: `[DirtyHeads][identity][table][row]` → the pending change, with
+  `[DirtyHeadsByCommit][identity][committed at][table][row]` a queue of those a settled write
+  keeps, by the deployment time each waits for, and
+  `[DirtyRevisionsBySeq][identity][updated sequence][table][row]` the revisions' alone, by the
+  commit that last wrote them: a push writes a revision through the embedded component, so no
+  image of its own names it, and its settlement finds it here.
+
+## RoomKeys
+
+What a device's rooms hold (docs/spec/sync/peers.yaml, Room, Checked, Forked, Ranked,
+Released; docs/spec/storage/durability.md, Marker), each room under the partition's identity
+ordinal, as every partition's table is, so a clear lets go of exactly the partition's rooms
+(docs/spec/sync/auth/partitions.yaml, Clear), then the ordinal of the room's id, its audience
+row's:
+
+- frames: `[RoomFrames][identity][room][author][turn]` → its flags (whether the record holds a
+  frame, and whether it is this device's own frame whose record's answer has not come, which
+  the settle of that record's push clears in its commit), then the frame's wire form (its signed header's bytes, its signature, and its writes by name where it
+  holds its body) and its author's signature of the `rejected` verdict that names it, each
+  where held. A frame decided is rewritten as its header or dropped in place, and a verdict
+  outlives its frame until it retires, so the key goes once it holds neither. An author's last
+  key is its turn in the room's vector, and the own author's names the turn, chain and fence
+  this end resumes at (Forked keeps an author's last header), so no head is kept beside them; a
+  reopen reads what the room holds undecided and the headers its chains still need, never its
+  history.
+- facts: `[RoomFacts][identity][room][kind][key]` → one signed fact the room holds, overwritten in place
+  and dropped as the fact goes: a membership delete by its statement's digest and an author's
+  proof of least cut by the author.
+
+How a room's render left each row is the row's Origin `RemoteProjection` record
+(`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
+
+## ScheduleKeys
+
+Scheduled jobs: `[schedules][identity][job]` → the job, `[by created][identity][created time]
+[job]` → empty, and `[by state][identity][state][due time][job]` → empty, so the earliest
+pending due time is the first entry of its state. A job of a device-only function is also
+indexed under `[local by state]`, so a device that replicates finds the jobs it runs without
+passing the deployment's. A finished job is in no state index: `[by expiry][identity][expiry
+time][job]` → empty holds it until Convex's retention ends
+(docs/spec/mutations/scheduler.yaml, Retention).
+
+## Objects
+
+The documents a read hands to a handler, as the value encoding writes them: the form the
+handler's answer carries them in, so a row goes from the bytes its table stores to that answer
+without a document being built between them.
+
+## FileStore
+
+A file's bytes: streamed into a stage as arena records (`crate::arena`), named by one
+small commit that publishes them, held per generation and partition until the last hold lets
+go of them, and copied out of a sealed arena by cleaning's bounded steps.
+
+## Plan
+
+The device's query executor: one call walks a plan's index range, lays the open run's staged
+rows over the store's, counts each row as the index yields it (`maximumRowsRead`, `maximumBytesRead`
+and the transaction's read limits, before any filter, as convex-backend's `index_range.rs`
+`start_next` counts), evaluates Convex's filter expression on it, and hands on only the rows
+every filter passes. A rejected row never leaves the store.
+
+## Refs
+
+A row this device inserted offline, or a file it stored, is filed under the id it minted
+until its insert or upload settles, then under the hosted id the deployment answered, its
+minted id kept as its lineage (docs/spec/storage/ids.md, Settled). The rows that name the
+minted id meanwhile are recorded as they are written (`[Refs]`), so the settlement rewrites
+exactly those, in its own transaction; a queued push keeps the ids its mutation ran with and
+is read through their lineage. A row naming an id another replica minted, its pair not yet
+filed, is recorded alike, and filing the pair rewrites it (docs/spec/storage/ids.md, Unnamed).
+
+## Snapshot
+
+The row-revision snapshot.
+
+A rev's state is a _derived_ projection of the materialized row, not a merge site. Every write
+rebuilds it from the row's current value and replaces the previous state wholesale; no code path
+imports one rev's state into another, forks a rev, or reconciles two writers. So the snapshot is
+the canonical encoding of a Convex value and the frontier is its content hash — there is no causal history here to
+encode, and `RevState::log` has no producer.
+
+Collaborative values live only in the field store (`crate::fields`). The row snapshot retains
+ordinary fields; read/restore overlays collaborative values at its boundary.
+
+## Walk
+
+Where a table's document validator types `v.id`, compiled once per table: the subtrees a row's
+references sit in, so localizing a row walks only them. A union's members fold into one shape
+(`docs/spec/fields/lineage.yaml, Row`). The TypeScript walk (`schema/id.ts` `Walk`) is the same
+compile.
+
+## Mirror
+
+Data shapes mirroring the TS `storage/types.ts`. Field names, affinities, and bound encodings
+must stay byte-parity with the TypeScript source of truth.
+
+## OriginPayloads
+
+The payload of each originated record, in the store's record codec: one fixed column order per
+kind. A migration reads them back to rebuild a generation, so a decoder refuses anything but the
+exact bytes its encoder writes.
+
+## Revs
+
+Rev types and the local rev id formats.
+
+`main` is the live local projection. `archive:<hash>` identifies a losing local CAS edit retained
+for conflict recovery. Hosted savepoints and their public ids live in the Convex component.
+
+## SchemaMeta
+
+The schema a generation was laid out for, as its meta keeps it: the store's record codec, with
+each declared validator kept as the `ValidatorJSON` the application gave: a merge field's as a
+value, a table's document as its text, which nests as deep as JSON admits.
+
+## SortKey
+
+convex-backend's sort key (`value/src/sorting.rs`), as `sequence::Key` writes it: the bytes
+an index orders a value by, so `memcmp` over two keys is Convex's order over the values. A
+column keys bytes, an array or an object as this key (`super::ColValue::Compound`), whose
+tags sort above every scalar column tag, as those types sort above every scalar.

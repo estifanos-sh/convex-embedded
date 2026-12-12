@@ -15,8 +15,9 @@ Named:
 Unleased:
   rule: >-
     The call answers at once with a device-minted id (`_scheduled_functions|…`), the job pending in
-    `_scheduled_functions` for `ctx.db.system` reads and never leased while it replicates: the device
-    runs no hosted code.
+    `_scheduled_functions` for `ctx.db.system` reads, the state spelled `pending` as Convex's
+    `_scheduled_functions` spells it, and never leased while it replicates: the device runs no hosted
+    code.
   from: [Any, principles.Authorization]
 
 Once:

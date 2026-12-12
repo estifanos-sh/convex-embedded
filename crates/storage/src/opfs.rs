@@ -1,7 +1,4 @@
-//! The engine's files in the browser: a pool over the OPFS files the worker opened for the store
-//! before instantiating the module. The worker opens every name the store's declared file set
-//! holds ([`crate::files::Files`]), `path` then `path-1`, `path-2`, …, and the pool takes each one.
-//! The imports below are the worker's whole file surface.
+//! docs/spec/storage/layout.md, Pool, Beside
 
 use std::sync::Arc;
 
@@ -18,7 +15,6 @@ unsafe extern "C" {
 
 struct Handle(i32);
 
-/// The largest integer a JavaScript number holds exactly; offsets and sizes cross as numbers.
 const SAFE: u64 = (1 << 53) - 1;
 
 #[cold]
@@ -42,14 +38,14 @@ fn offset(at: u64) -> Result<f64, lsm::Error> {
 impl lsm::File for Handle {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
         let at = offset(at)?;
-        // SAFETY: the worker's import copies into this live slice synchronously.
+        // SAFETY: docs/spec/storage/opfs.md, Written
         let read = unsafe { opfs_read(self.0, buffer.as_mut_ptr(), buffer.len(), at) };
         usize::try_from(read).map_err(|_| failed("read"))
     }
 
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), lsm::Error> {
         offset(at + bytes.len() as u64)?;
-        // SAFETY: the worker's import copies from this live slice synchronously.
+        // SAFETY: docs/spec/storage/opfs.md, Written
         let written = unsafe { opfs_write(self.0, bytes.as_ptr(), bytes.len(), offset(at)?) };
         if usize::try_from(written).ok() != Some(bytes.len()) {
             return Err(failed("write"));
@@ -57,9 +53,9 @@ impl lsm::File for Handle {
         Ok(())
     }
 
-    /// `FileSystemSyncAccessHandle.flush()` (docs/spec/storage/durability.md, Commit).
+    /// docs/spec/storage/durability.md, Commit
     fn sync(&self) -> Result<(), lsm::Error> {
-        // SAFETY: the import takes no pointer; the handle came from `opfs_get_file`.
+        // SAFETY: docs/spec/storage/opfs.md, Written
         if unsafe { opfs_sync(self.0) } < 0 {
             return Err(failed("sync"));
         }
@@ -67,7 +63,7 @@ impl lsm::File for Handle {
     }
 
     fn size(&self) -> Result<u64, lsm::Error> {
-        // SAFETY: the import takes no pointer; the handle came from `opfs_get_file`.
+        // SAFETY: docs/spec/storage/opfs.md, Written
         let size = unsafe { opfs_size(self.0) };
         if !(0.0..=9_007_199_254_740_991.0).contains(&size) {
             return Err(failed("size"));
@@ -82,7 +78,7 @@ impl lsm::File for Handle {
 
     fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
         let size = usize::try_from(size).map_err(|_| failed("truncate"))?;
-        // SAFETY: the import takes no pointer; the handle came from `opfs_get_file`.
+        // SAFETY: docs/spec/storage/opfs.md, Written
         if unsafe { opfs_truncate(self.0, size) } < 0 {
             return Err(failed("truncate"));
         }
@@ -90,7 +86,6 @@ impl lsm::File for Handle {
     }
 }
 
-/// The pool over every file of the store at `path`, each one the worker registered.
 pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
     let slots = crate::driver::Driver::slots(path)
         .map(|name| file(&name))
@@ -102,9 +97,8 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
     Ok(Arc::new(pool))
 }
 
-/// The file the worker registered under `name`: one of the store's declared files.
 pub(crate) fn file(name: &str) -> Result<Arc<dyn lsm::File>, StorageError> {
-    // SAFETY: the name is valid for its length for this call; the import copies it.
+    // SAFETY: docs/spec/storage/opfs.md, Written
     let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
     if handle < 0 {
         return Err(StorageError::Invariant(format!(
@@ -122,13 +116,11 @@ pub(crate) fn empty(files: impl Iterator<Item = String>) -> Result<(), StorageEr
     Ok(())
 }
 
-/// The files the worker placed and registered by name, which an installed pack's root and sections
-/// are: each read by range from its handle.
 pub struct Folder;
 
 impl Folder {
     fn handle(file: &str) -> Result<Handle, pack::Error> {
-        // SAFETY: the name is valid for its length for this call; the import copies it.
+        // SAFETY: docs/spec/storage/opfs.md, Written
         let handle = unsafe { opfs_get_file(file.as_ptr(), file.len()) };
         if handle < 0 {
             return Err(pack::Error::Incomplete(file.to_owned()));

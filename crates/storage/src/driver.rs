@@ -138,82 +138,41 @@ impl Life {
     }
 }
 
-// The engine's blocks and the partitions of its segments' block indexes and filters are held
-// within `CACHE` bytes, evicted by CLOCK, one whose reference bit is clear first (`lsm` `Cache`),
-// and only a query's reads admit them (docs/spec/storage/segments.md, Admission); beside them the
-// writes of the current log and of one frozen while it folds, each a sorted run of one entry a
-// key, the live one under a memtable of every version within a third of the two
-// (docs/spec/storage/segments.md, Sorted), at most three `BACKLOG`s of log between them, and each
-// segment's table, some 20 bytes and a key for each 4 KiB of index and filter. The field store
-// caches no decoded field: each is decoded for the operation that reads it (`store/fields.rs`,
-// `Residents`). Maintenance scales with the backlog and holds its laws at any size: a store of
-// `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a level, and a commit
-// accrues the share of the work owed that its bytes take of the room left before the backlog, so
-// each threefold shrink of the backlog costs one more rewrite of each byte; a 200 MB store keeps 4
-// levels, and the browser's 48 file handles hold a store of ten. Every budget is a whole number of
-// pages: 64 KiB in WebAssembly, 16 KiB on iOS, 4 or 16 KiB on Android.
-//
-// One budget on every host (owner, 2026-11-30). The browser: linear memory only grows
-// (WebAssembly `Memory.grow`, MDN), so every byte the engine ever holds stays the worker's until
-// the page goes, in a renderer the OS reclaims under pressure (iOS Safari's WebContent process
-// runs under jetsam). iOS: jetsam ends an app whose footprint passes a limit Apple does not
-// publish, far lower for extensions and in the background ("Identifying high-memory use with
-// jetsam event reports", "Reducing your app's memory use", Apple Developer Documentation), and
-// Apple's malloc keeps the pages a peak dirtied charged to the footprint after they are freed.
-// Android: the low-memory killer ends processes by `oom_score_adj` under pressure, background and
-// cached first, native heap counted in their PSS, and `ActivityManager.getMemoryClass` grants as
-// little as a 16 MiB heap on the smallest devices ("Overview of memory management", "Manage your
-// app's memory", Android Developers). Desktop and Node hold the same: a store is one library
-// inside an application that owns the rest of the memory, and a deeper cache or backlog there
-// saved 7% of the segment writes for some 9.6 MiB of footprint at 100,000 rows.
+// docs/spec/storage/segments.md, Admission, Sorted
 const BACKLOG: u64 = 4 * 1024 * 1024;
 const CACHE: usize = 8 * 1024 * 1024;
 
-/// The name of the store's engine in its pool, which names no path: a store's pool copied to
-/// another path, as a crash image is, opens as the same store.
 const STORE: &str = "store";
 
-/// Bytes of engine work one frame of a host's step budget stands for.
 pub(crate) const FRAME: u64 = 2048;
 
-/// What one store operation sets up and the next reuses: the buffers the keyspaces build keys
-/// in, and what the engine's scans set up (`lsm::Scratch`), which holds nothing a scan read.
 #[derive(Default)]
 struct Spare {
     keys: Vec<Vec<u8>>,
     scans: lsm::Scratch,
 }
 
-/// The store over the log-structured engine: typed keyspace work runs inside the open
-/// transaction, or alone in one committed at once.
 pub(crate) struct Driver {
     engine: Arc<lsm::Engine>,
-    /// The arenas a file's bytes lie in, two files of the same pool beside the engine's.
     arenas: Arenas,
     open: Guarded<Open>,
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
-    /// What one operation sets up and the next reuses.
     spare: Guarded<Spare>,
     generation: AtomicI64,
     life: Guarded<Life>,
-    /// Whether a commit returns only once it is durable: a FULL commit.
     full: AtomicBool,
-    /// The budget in frames of the step the last commit's wake handed out, until a host takes it:
-    /// every commit wakes the machine, so whatever committed, its debt is owed a queued step.
     due: AtomicU64,
-    /// The outbox, which is the engine's log too (docs/spec/storage/outbox.md, Batch).
+    /// docs/spec/storage/outbox.md, Batch
     outbox: Arc<Guarded<Outbox>>,
     #[cfg(feature = "counters")]
     unsynced: AtomicBool,
     fences: AtomicU64,
 }
 
-/// The outbox as the engine's journal (docs/spec/storage/outbox.md, Batch): each commit's batch
-/// rides in the outbox frame of the calls it committed.
+/// docs/spec/storage/outbox.md, Batch
 struct Journal(Arc<Guarded<Outbox>>);
 
-/// An outbox failure as the engine's: its own engine error, else a read or write that failed.
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -281,14 +240,9 @@ enum Open {
     },
     Begun {
         txn: lsm::Transaction,
-        /// What the open transaction writes to the outbox, in its commit's frame.
         frames: Vec<Frame>,
-        /// The highest creation time and commit sequence the open transaction wrote, which its
-        /// commit raises the store's marks to.
         creation_time: f64,
         commit_seq: i64,
-        /// The highest commit sequence whose push the open transaction queued: the queue's entry
-        /// keeps that sequence durably, so the commit writes no mark for it.
         queued: i64,
     },
 }
@@ -313,8 +267,7 @@ impl Open {
     }
 }
 
-/// A point in the open transaction a unit of its work is taken back to alone: its staged keys,
-/// outbox frames and names (docs/spec/storage/durability.md, Savepoint).
+/// docs/spec/storage/durability.md, Savepoint
 pub(crate) struct Savepoint {
     staged: lsm::Savepoint,
     frames: usize,
@@ -325,7 +278,7 @@ pub(crate) struct Savepoint {
 }
 
 impl Driver {
-    /// Opens the store at `path` under `key` (docs/spec/storage/cipher.md, Key).
+    /// docs/spec/storage/cipher.md, Key
     pub(crate) fn open(path: &str, key: &lsm::Key) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
@@ -336,9 +289,7 @@ impl Driver {
         Self::named(&io, STORE, outbox, key)
     }
 
-    /// The outbox's four files beside the store at `path`; they lie outside the pool, so nothing
-    /// the engine writes can reach them. `proved` is whether the pool holds the store's manifest.
-    /// The outbox is sealed under the store's key (docs/spec/storage/outbox.md, Key).
+    /// docs/spec/storage/outbox.md, Key
     fn outbox(path: &str, proved: bool, key: &lsm::Key) -> Result<Outbox, StorageError> {
         let files = if path.starts_with(":memory:") {
             let memory = lsm::MemoryIo::new();
@@ -400,10 +351,6 @@ impl Driver {
             .unwrap_or_else(|| std::path::Path::new("."))
     }
 
-    /// Empties the store's pool at `path`, whatever wrote it, and leaves the outbox beside it:
-    /// what a version that cannot read the store does before it opens one empty. The manifest goes
-    /// first, as a delete's does, so a wipe cut short leaves a pool that opens empty, never one that
-    /// opens on some of what it held.
     pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
         if path.starts_with(":memory:") {
             return Ok(());
@@ -466,8 +413,6 @@ impl Driver {
 
     cfg_select! {
         feature = "counters" => {
-            /// The outbox's files, their operations counted under the bench, each by its class as
-            /// [`crate::outbox::names`] orders them: two of calls, then two kept.
             fn counted(files: [Arc<dyn lsm::File>; 4]) -> [Arc<dyn lsm::File>; 4] {
                 let [calls, other, kept, shelf] = files;
                 let counted = |file, class| lsm::counted::Counted::file(file, class, &crate::FILES);
@@ -486,9 +431,6 @@ impl Driver {
         }
     }
 
-    /// The file pool at `path`, as the browser's: the path itself and `Files::POOL - 1` files beside
-    /// it, each named `{path}-{n}`, made once and reused, so a fold or merge creates and unlinks
-    /// no file. A slot another format wrote, a SQL database among them, refuses the open.
     #[cfg(not(target_arch = "wasm32"))]
     fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
         let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
@@ -502,16 +444,12 @@ impl Driver {
             lsm::Error::Corrupt { .. } => StorageError::Layout(error.to_string()),
             other => engine(other),
         })?;
-        // A slot's header is written only after the sync that named every slot of the pool, and
-        // slots are made only where none is, which a delete or wipe leaves only after it took the
-        // manifest: a pool holding one has every slot named durably.
         if lsm::Engine::holds(&pool, STORE).map_err(engine)? {
             files.named();
         }
         Ok(Arc::new(pool))
     }
 
-    /// The paths of the pool's files: the browser worker registers the same names.
     pub(crate) fn slots(path: &str) -> impl Iterator<Item = String> + '_ {
         (0..crate::files::Files::POOL).map(move |slot| {
             if slot == 0 {
@@ -522,7 +460,6 @@ impl Driver {
         })
     }
 
-    /// The store's files are named after the path's last component.
     fn name(path: &str) -> &str {
         path.rsplit(['/', '\\']).next().unwrap_or(path)
     }
@@ -535,7 +472,6 @@ impl Driver {
     ) -> Result<Self, StorageError> {
         let outbox = Arc::new(Guarded::new(outbox));
         let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(Arc::clone(&outbox)));
-        // The engine's open frees the slots of files a crash left before the arenas take theirs.
         let opened = lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key, &journal)
             .map_err(|error| match error {
             lsm::Error::Corrupt { .. } => StorageError::IncompatibleStore(error.to_string()),
@@ -560,7 +496,6 @@ impl Driver {
         })
     }
 
-    /// The engine's memory budgets ([`BACKLOG`], [`CACHE`]).
     fn options() -> lsm::Options {
         lsm::Options {
             backlog: BACKLOG,
@@ -571,19 +506,16 @@ impl Driver {
         }
     }
 
-    /// Entries the engine's scans stepped onto so far, deletions included.
     #[cfg(feature = "counters")]
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
     }
 
-    /// The commits the engine attempted since it opened.
     #[cfg(feature = "counters")]
     pub(crate) fn commits(&self) -> Result<u64, StorageError> {
         self.engine.version().map_err(|error| self.failed(error))
     }
 
-    /// The key buffers kept between operations, and the bytes they hold.
     #[cfg(feature = "counters")]
     pub(crate) fn spared(&self) -> (u64, u64) {
         let spare = self.spare.lock();
@@ -619,13 +551,11 @@ impl Driver {
         self.engine.resident()
     }
 
-    /// The bytes the outbox's index of unfolded batches holds, as made.
     #[cfg(feature = "counters")]
     pub(crate) fn batched(&self) -> u64 {
         self.outbox.lock().batched()
     }
 
-    /// What reads cost the engine so far.
     pub(crate) fn counters(&self) -> lsm::Counters {
         self.engine.counters()
     }
@@ -638,10 +568,6 @@ impl Driver {
         self.generation.store(generation, Ordering::Release);
     }
 
-    /// Asks the engine's maintenance machine whether the host should run a step, and the
-    /// arenas when it does not: the step's budget in frames, or nothing. The arenas hand out one
-    /// step at a time, as the engine does, while something may want cleaning or cleaning is
-    /// under way.
     pub(crate) fn wake(&self, wake: lsm::Wake) -> Result<Option<u64>, StorageError> {
         self.live()?;
         let next = self
@@ -659,32 +585,24 @@ impl Driver {
         Ok(handed.then_some((lsm::STEP as u64).div_ceil(FRAME).max(1)))
     }
 
-    /// The arenas a file's bytes lie in.
     pub(crate) const fn arenas(&self) -> &Arenas {
         &self.arenas
     }
 
-    /// Wakes the machine after a commit or a step, keeping the step it hands out for a host to
-    /// take. A wake that fails leaves the engine's error to the next call.
     pub(crate) fn owe(&self) {
         if let Ok(Some(frames)) = self.wake(lsm::Wake::Commit) {
             self.due.store(frames, Ordering::Release);
         }
     }
 
-    /// The step the last commits' wakes handed out, taken once: its budget in frames, or 0.
     pub(crate) fn due(&self) -> u64 {
         self.due.swap(0, Ordering::AcqRel)
     }
 
-    /// [`Self::due`], left for a host to take.
     pub(crate) fn owed(&self) -> u64 {
         self.due.load(Ordering::Acquire)
     }
 
-    /// One bounded step of at most about `frames` frames of fold and merge work, after the
-    /// outbox's zeros when it calls for them; answers the frames done and the frames of work
-    /// still under way or called for.
     pub(crate) fn step(&self, frames: u64) -> Result<(u64, u64), StorageError> {
         self.live()?;
         let reserved = self.outbox.lock().reserve()?.div_ceil(FRAME);
@@ -700,7 +618,6 @@ impl Driver {
         ))
     }
 
-    /// Makes every later commit durable before it returns (FULL), or not (NORMAL).
     pub(crate) fn synchronous(&self, full: bool) {
         self.full.store(full, Ordering::Release);
     }
@@ -713,10 +630,7 @@ impl Driver {
         self.fence(false)
     }
 
-    /// Makes every commit durable, the outbox's frames before the log's, and with `ordered` the
-    /// writes the caller ordered on other files. Every file but the log is only ordered and the
-    /// log's one sync makes them all durable: on Apple one flush of the device's cache, not one
-    /// a file (docs/spec/storage/durability.md, Fence).
+    /// docs/spec/storage/durability.md, Fence
     pub(crate) fn fence(&self, ordered: bool) -> Result<(), StorageError> {
         self.live()?;
         if self.transaction_active() {
@@ -738,8 +652,7 @@ impl Driver {
         self.fences.load(Ordering::Acquire)
     }
 
-    /// docs/spec/storage/outbox.md, Key and Left: writes an outbox of an earlier format again in
-    /// this one, then rejoins a left file of calls a reopen read whole.
+    /// docs/spec/storage/outbox.md, Key
     pub(crate) fn outbox_trust(&self) -> Result<(), StorageError> {
         self.outbox.lock().upgrade()?;
         if !self.outbox.lock().rejoining() {
@@ -762,8 +675,7 @@ impl Driver {
         *life = life.moved(event);
     }
 
-    /// An engine error, ending the instance when the engine ended (a failed sync, not a
-    /// withdrawn write) or found its bytes corrupt (docs/spec/storage/end.md, Corrupt).
+    /// docs/spec/storage/end.md, Corrupt
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -777,7 +689,7 @@ impl Driver {
         self.found(engine(error))
     }
 
-    /// docs/spec/storage/end.md, Corrupt.
+    /// docs/spec/storage/end.md, Corrupt
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -795,9 +707,6 @@ impl Driver {
         )
     }
 
-    /// One unit of the engine's close: the first captures the target and syncs the log to it, each
-    /// after it is one bounded step of the fold and the merges under way. Answers whether the
-    /// engine has closed.
     pub(crate) fn close_step(&self, durable: bool) -> Result<bool, StorageError> {
         {
             let mut open = self.open.lock();
@@ -858,7 +767,6 @@ impl Driver {
         }
     }
 
-    /// Whether a commit still lands: the store laid out, live, and its close not begun.
     pub(crate) fn committing(&self) -> bool {
         self.life.read() == Life::Laid
     }
@@ -875,12 +783,10 @@ impl Driver {
         self.moved(Event::Free);
     }
 
-    /// The store holds its bootstrap layout.
     pub(crate) fn laid(&self) {
         self.moved(Event::Found);
     }
 
-    /// Begins the setup's transaction, which lays an unset store out once it commits.
     pub(crate) fn begin_setup(&self) -> Result<(), StorageError> {
         self.begin_with(true)
     }
@@ -889,7 +795,6 @@ impl Driver {
         matches!(self.life.read(), Life::Setup | Life::Laid)
     }
 
-    /// Ends the setup's transaction: committed, the store is laid out; else it stands unset.
     fn set_up(&self, committed: bool) {
         self.moved(Event::Set(committed));
     }
@@ -922,8 +827,6 @@ impl Driver {
         }
     }
 
-    /// The highest creation time and commit sequence the open transaction wrote, and the highest
-    /// commit sequence whose push it queued.
     pub(crate) fn pending(&self) -> (f64, i64, i64) {
         match &*self.open.lock() {
             Open::Begun {
@@ -972,8 +875,7 @@ impl Driver {
             self.rolled_back();
             return Err(unset());
         }
-        // docs/spec/storage/outbox.md, Batch: the transaction's frames ride in the frame of its
-        // batch, one write and one seal; a transaction that writes no key writes them alone.
+        // docs/spec/storage/outbox.md, Batch
         let wrote = staged.staged() || !frames.is_empty();
         self.outbox.lock().carry(frames);
         let committed = staged.commit(self.durable());
@@ -1002,13 +904,11 @@ impl Driver {
         Ok(())
     }
 
-    /// The transaction in flight committed: what it named and kept is the store's.
     fn committed(&self) {
         self.names.lock().commit();
         self.kept.lock().commit();
     }
 
-    /// The transaction in flight is gone, and what it named and kept with it.
     fn rolled_back(&self) {
         self.names.lock().rollback();
         self.kept.lock().rollback();
@@ -1029,7 +929,7 @@ impl Driver {
         Ok(())
     }
 
-    /// Opens a savepoint in the open transaction (docs/spec/storage/durability.md, Savepoint).
+    /// docs/spec/storage/durability.md, Savepoint
     pub(crate) fn savepoint(&self) -> Result<Savepoint, StorageError> {
         self.live()?;
         let mut open = self.open.lock();
@@ -1052,7 +952,6 @@ impl Driver {
         })
     }
 
-    /// Takes back what the open transaction staged since `savepoint`, and closes it.
     pub(crate) fn rollback_to(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
@@ -1078,7 +977,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Keeps what the open transaction staged since `savepoint`, and closes it.
     pub(crate) fn release(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
@@ -1090,8 +988,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Stages `frame` for the outbox: in the open transaction, written just before it commits,
-    /// or at once outside one. A frame that binds joins the one staged before it.
     pub(crate) fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
         let mut open = self.open.lock();
         let Open::Begun { frames, .. } = &mut *open else {
@@ -1111,8 +1007,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Runs a step of a keep on the outbox: what it writes the caller's [`Self::fence`] makes
-    /// durable.
     pub(crate) fn outbox_keep(
         &self,
         work: &mut dyn FnMut(&mut Outbox) -> Result<(), StorageError>,
@@ -1195,12 +1089,10 @@ impl Driver {
         Ok(())
     }
 
-    /// Runs `work` on the outbox as it stands.
     pub(crate) fn outbox_read<T>(&self, work: &mut dyn FnMut(&mut Outbox) -> T) -> T {
         work(&mut self.outbox.lock())
     }
 
-    /// Appends `frames` alone, made durable in a FULL store, and answers where they begin.
     fn outbox_write(&self, frames: &[Frame]) -> Result<u64, StorageError> {
         #[cfg(feature = "counters")]
         self.ahead();
@@ -1236,8 +1128,7 @@ impl Driver {
         error
     }
 
-    /// docs/spec/storage/outbox.md, Withdrawn: a commit whose batch the outbox did not take
-    /// answers what failed it there, a withdrawn write or an indeterminate one.
+    /// docs/spec/storage/outbox.md, Withdrawn
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -1247,8 +1138,6 @@ impl Driver {
         failure.map_or(error, |failure| self.outbox_failed(failure))
     }
 
-    /// Runs `work` on the store's keyspaces in the open transaction, or in one committed when
-    /// it succeeds. `work` must not reach the driver again.
     pub(crate) fn keys<T>(
         &self,
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
@@ -1323,21 +1212,16 @@ impl Driver {
         committed.map_err(|error| self.found(error))
     }
 
-    /// The engine's current version, pinned: every read of the snapshot answers that one state,
-    /// on any thread, without the store's lock or the open transaction's.
     pub(crate) fn snapshot(&self) -> Result<lsm::Transaction, StorageError> {
         self.live()?;
         self.engine.snapshot().map_err(|error| self.failed(error))
     }
 
-    /// [`Self::snapshot`], with the stamp what memory keeps had before it was pinned
-    /// ([`crate::keyspace::kept::Kept::stamp`]).
     pub(crate) fn pinned(&self) -> Result<(lsm::Transaction, Option<u64>), StorageError> {
         let stamp = self.kept.lock().stamp();
         Ok((self.snapshot()?, stamp))
     }
 
-    /// Runs `work`, which only reads, on the store's keyspaces in `snapshot`.
     pub(crate) fn snapshot_keys<T>(
         &self,
         (snapshot, stamp): (&mut lsm::Transaction, Option<u64>),
@@ -1368,10 +1252,6 @@ impl Driver {
     }
 }
 
-/// What one fence costs after a commit that wrote a row and a call (docs/spec/storage/
-/// durability.md, Fence): the syncs (each a flush of the device's cache on Apple) and the orders
-/// its files took, every class together. With `ordered`, the caller ordered a file of its own
-/// first, as an arena's cleaning does.
 #[cfg(feature = "counters")]
 pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
     let path = ":memory:fenced";
@@ -1402,7 +1282,6 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
         }))
 }
 
-/// The syncs and orders of one phase of [`committed`], every file class together.
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Default)]
 pub struct Synced {
@@ -1410,7 +1289,6 @@ pub struct Synced {
     pub orders: u64,
 }
 
-/// What [`committed`] counted: its commits', its host steps' and its closing fence's.
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Default)]
 pub struct Committed {
@@ -1419,10 +1297,7 @@ pub struct Committed {
     pub fence: Synced,
 }
 
-/// `commits` commits on the store at `path`, each a row and a call with the host's maintenance
-/// step after it as a host takes it, then one fence (docs/spec/storage/durability.md, Commit):
-/// what each phase synced and ordered. With `full`, every commit is durable before it returns,
-/// as a migration's cutover commits.
+/// docs/spec/storage/durability.md, Commit
 #[cfg(feature = "counters")]
 pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, StorageError> {
     let driver = Driver::open(path, &lsm::bench_key())?;
@@ -1471,7 +1346,6 @@ pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, St
     Ok(counted)
 }
 
-/// Armed, every write fails, or with `growing` one past the file's size, landing all but a byte.
 #[cfg(feature = "counters")]
 struct Breaker {
     io: Arc<lsm::MemoryIo>,
@@ -1550,8 +1424,7 @@ impl lsm::File for FailingFile {
     }
 }
 
-/// docs/spec/storage/outbox.md, Order and Withdrawn: the calls live at reopen after the frame
-/// carrying their settlement and its batch failed to write, and whether the instance ended.
+/// docs/spec/storage/outbox.md, Order
 #[cfg(feature = "counters")]
 pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     let memory = Arc::new(lsm::MemoryIo::new());
@@ -1620,8 +1493,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     Ok((live, ended))
 }
 
-/// `bytes` bytes no compression shrinks, drawn from `seed`, so the batch they ride in fills the
-/// disk by their length (docs/spec/storage/outbox.md, Batch: its operations as one LZ4 block).
+/// docs/spec/storage/outbox.md, Batch
 #[cfg(feature = "counters")]
 fn noise(seed: &str, bytes: usize) -> Vec<u8> {
     let mut state = seed.bytes().fold(0x9E37_79B9_7F4A_7C15_u64, |state, byte| {
@@ -1647,9 +1519,7 @@ pub struct Filled {
     pub served: bool,
 }
 
-/// docs/spec/storage/outbox.md, Withdrawn and Order: 64 commits on a filling disk, or until the
-/// instance ends, reopened full and once space returns, each answer checked against the store and
-/// the outbox.
+/// docs/spec/storage/outbox.md, Withdrawn
 #[cfg(feature = "counters")]
 pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let memory = Arc::new(lsm::MemoryIo::new());

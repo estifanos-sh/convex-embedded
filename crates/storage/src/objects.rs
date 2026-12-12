@@ -1,42 +1,29 @@
-//! The documents a read hands to a handler, as the value encoding writes them: the form the
-//! handler's answer carries them in, so a row goes from the bytes its table stores to that answer
-//! without a document being built between them.
+//! docs/spec/storage/layout.md, Objects
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use value::{Minted, Object, Reader, Refusal, Tag, Value, Writer};
 
-/// The `_creationTime` and `_id` every document holds, in the ascending order of the names the
-/// encoding writes an object's fields in.
 const CREATION_TIME: &str = "_creationTime";
 const ID: &str = "_id";
 
-/// Documents one after another, each an object of the value encoding holding `_id` and
-/// `_creationTime` among its fields; with where each one's id stands in it, and which of them the
-/// open run staged rather than the store holds.
 #[derive(Debug, Default, Clone)]
 pub struct Objects {
     bytes: Vec<u8>,
-    /// Where each document ends in `bytes`.
     ends: Vec<usize>,
-    /// Where each document's `_id` value starts in `bytes`.
     ids: Vec<usize>,
-    /// The place of each document the open run staged, in order.
     staged: Vec<usize>,
 }
 
-/// One document of [`Objects`].
 #[derive(Clone, Copy)]
 pub struct Document<'a> {
     pub bytes: &'a [u8],
-    /// Where its `_id` value starts in `bytes`.
     id: usize,
     pub stored: bool,
 }
 
 impl<'a> Document<'a> {
-    /// The document's id: a hosted id read in place, a minted one spelled out.
     pub fn id(&self) -> Result<Cow<'a, str>, Refusal> {
         let at = self.id;
         let mut input = Reader::new(self.bytes.get(at..).unwrap_or_default());
@@ -54,7 +41,6 @@ impl<'a> Document<'a> {
     }
 }
 
-/// Where [`Objects`] ends, which [`Objects::truncate`] cuts back to.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark(usize, usize);
 
@@ -69,7 +55,6 @@ impl Objects {
         self.ends.is_empty()
     }
 
-    /// Every document, in order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = Document<'_>> + '_ {
         let mut staged = self.staged.iter().peekable();
         self.ends
@@ -88,7 +73,6 @@ impl Objects {
             })
     }
 
-    /// The documents as one array of the value encoding.
     #[must_use]
     pub fn array(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.bytes.len() + 11);
@@ -98,7 +82,6 @@ impl Objects {
         out
     }
 
-    /// The documents' bytes, one after another, and where each ends in them.
     #[must_use]
     pub fn into_parts(self) -> (Vec<u8>, Vec<usize>) {
         (self.bytes, self.ends)
@@ -116,9 +99,6 @@ impl Objects {
         self.staged.truncate(staged);
     }
 
-    /// [`crate::data::Sink::push`], as the document the row holds. The row is read twice: once
-    /// to count its fields, which the object writes first, and once to copy them, merged in name
-    /// order with the fields the shape lacks and the two every document holds.
     pub(crate) fn object(
         &mut self,
         names: &[Arc<str>],
@@ -207,8 +187,6 @@ impl Objects {
         Ok(size)
     }
 
-    /// Appends the document a row the open run staged holds: its `fields`, with `id` and
-    /// `creation_time`.
     pub(crate) fn staged(&mut self, id: &str, creation_time: f64, fields: &Object) {
         let (id_value, time) = (Value::String(id.to_owned()), Value::Float64(creation_time));
         let mut system = [(CREATION_TIME, &time), (ID, &id_value)]
@@ -241,7 +219,6 @@ impl Objects {
         self.ends.push(self.bytes.len());
     }
 
-    /// The name of the next of the `left` fields a row holds beside its shape's.
     fn name<'a>(extras: &mut Reader<'a>, left: usize) -> Result<Option<&'a str>, Refusal> {
         if left == 0 {
             return Ok(None);
@@ -249,7 +226,6 @@ impl Objects {
         extras.text().map(Some)
     }
 
-    /// Writes `text` as the encoding writes a name or a string's text: its length, then it.
     fn field(out: &mut Vec<u8>, text: &str) {
         Writer::varint(out, text.len() as u64);
         out.extend_from_slice(text.as_bytes());

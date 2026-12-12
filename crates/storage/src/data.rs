@@ -1,6 +1,4 @@
-//! A document's data as the store keeps it: its fields in the binary value encoding, as a row
-//! under its table's [`Shape`], without `_id` and `_creationTime`, which its key holds. Nothing on
-//! the device path parses JSON: a read decodes the row once into the document [`Value`].
+//! docs/spec/storage/layout.md, Data
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -38,24 +36,16 @@ fn decoded_time() -> StorageError {
     }
 }
 
-/// The id the next table codec takes: each is told apart in this instance of the artifact by its
-/// own, which a page names its shape by. `0` is the empty shape's.
 static SHAPES: AtomicU32 = AtomicU32::new(1);
 
-/// The codec of one table's rows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Data {
     shape: Arc<Shape>,
-    /// The shape's id: a page names its rows' shape by it, and a reader asks for the names once.
     id: u32,
-    /// The declared columns, in ascending order of the top-level field each reads.
     columns: Vec<Column>,
-    /// Whether the table is searched, so each row carries its number after its creation time.
     numbered: bool,
 }
 
-/// A declared column: the dotted path of the field it reads, its place in declaration order, and
-/// the table whose ids the schema types its values as, which its keys pack.
 #[derive(Clone, Debug)]
 struct Column {
     field: Arc<str>,
@@ -64,8 +54,6 @@ struct Column {
 }
 
 impl Data {
-    /// The codec of `table`'s rows: the names its document validator, `document`, declares, when
-    /// it declares an object, are the shape its rows carry without them.
     pub(crate) fn of(table: &TableDef, document: Option<&Value>) -> Self {
         let names = document
             .filter(|document| document.get("type").and_then(Value::as_str) == Some("object"))
@@ -103,8 +91,6 @@ impl Data {
         self.numbered
     }
 
-    /// The number a stored row `value` carries, when the table is searched, and its data, both
-    /// past its creation time.
     pub(crate) fn split<'v>(
         &self,
         value: &'v [u8],
@@ -122,10 +108,6 @@ impl Data {
         self.id
     }
 
-    /// The table whose ids the validator `document` types the field at the dotted `path` as:
-    /// an id of one table, alone or beside null. A missing field keys as undefined, so an
-    /// optional one is typed as its value is. A union document types it as its members do
-    /// together, a member that declares no such field adding nothing.
     pub(crate) fn ids(document: &Value, path: &str) -> Option<Arc<str>> {
         let mut table = None;
         if document.get("type").and_then(Value::as_str) == Some("union") {
@@ -140,7 +122,6 @@ impl Data {
         table.map(Arc::from)
     }
 
-    /// The validator of the field at the dotted `path` of the object `document` declares.
     fn declared<'a>(document: &'a Value, path: &str) -> Option<&'a Value> {
         let mut validator = document;
         for name in path.split('.') {
@@ -152,8 +133,6 @@ impl Data {
         Some(validator)
     }
 
-    /// Folds into `table` the table whose ids the field validator `validator` types; `None` when
-    /// it types anything but ids of that one table and null.
     fn typed<'a>(validator: &'a Value, table: &mut Option<&'a str>) -> Option<()> {
         let members = match validator.get("type").and_then(Value::as_str)? {
             "union" => validator.get("value")?.as_array()?,
@@ -175,7 +154,6 @@ impl Data {
         Some(())
     }
 
-    /// The table whose ids the schema types the declared column `at`'s values as.
     pub(crate) fn column_ids(&self, at: usize) -> Option<Arc<str>> {
         self.columns
             .iter()
@@ -187,8 +165,6 @@ impl Data {
         &self.shape
     }
 
-    /// Appends a document stored as `bytes` to a page's rows as [`crate::Page::rows`] reads it;
-    /// answers its size as Convex measures it ([`value::Object::size`]), counted as it is copied.
     pub(crate) fn row(
         &self,
         rows: &mut dyn Sink,
@@ -200,9 +176,6 @@ impl Data {
             .map_err(refused)
     }
 
-    /// The document a row stored as `bytes` holds, with each of `set` in place of its own value
-    /// of that field, as the value encoding writes the object, `_id` and `_creationTime` among
-    /// its fields; and its size as [`Self::row_with`] answers it.
     pub(crate) fn object(
         &self,
         id: &str,
@@ -218,7 +191,6 @@ impl Data {
         Self::object_of(stored, self.shape.names().len(), id, creation_time, &set)
     }
 
-    /// [`Self::object`] of the object `document` encodes, whose fields are read as they stand.
     pub(crate) fn object_in(
         id: &str,
         creation_time: f64,
@@ -289,9 +261,6 @@ impl Data {
         Ok((out.finish(), size))
     }
 
-    /// The document the object `document` encodes as a write stores it, in one buffer: its
-    /// creation time and its row with every field `skip` names left out, read off the encoding
-    /// without building it, then its declared columns' order keys.
     pub(crate) fn doc(
         &self,
         document: &[u8],
@@ -301,14 +270,12 @@ impl Data {
         self.keyed(self.stored(document, creation_time, skip)?, document)
     }
 
-    /// `doc`, stored from the object `document` encodes, with its declared columns' order keys.
     pub(crate) fn keyed(&self, mut doc: Doc, document: &[u8]) -> Result<Doc, StorageError> {
         let mut fields = Entries::new(document).map_err(refused)?;
         self.cols(&mut fields, &mut doc.bytes)?;
         Ok(doc)
     }
 
-    /// [`Self::doc`] without its columns' keys, for a write that moves none.
     pub(crate) fn stored(
         &self,
         document: &[u8],
@@ -330,8 +297,6 @@ impl Data {
         })
     }
 
-    /// The document `value` holds, its creation time then its data, with its declared columns'
-    /// order keys, as a write takes it.
     pub(crate) fn restored(&self, value: &[u8]) -> Result<Doc, StorageError> {
         let data = value.get(8..).ok_or_else(decoded_time)?;
         let mut bytes = Vec::with_capacity(value.len() + 17 * self.columns.len());
@@ -344,8 +309,6 @@ impl Data {
         })
     }
 
-    /// The creation time, number and declared columns' order keys of the document stored as
-    /// `value`, its creation time first: nothing else of it is copied out.
     pub(crate) fn keys(&self, value: &[u8]) -> Result<Doc, StorageError> {
         let (number, data) = self.split(value)?;
         let mut bytes = Vec::with_capacity(8 + 17 * self.columns.len());
@@ -358,9 +321,6 @@ impl Data {
         })
     }
 
-    /// Appends to `out` where each declared column's order key starts and ends, four bytes each,
-    /// then the keys: each read from the field of `fields` it names, a column whose field the
-    /// row lacks holding undefined's.
     fn cols(
         &self,
         fields: &mut dyn Iterator<Item = (&str, &[u8])>,
@@ -394,8 +354,6 @@ impl Data {
         Ok(())
     }
 
-    /// Appends the order key of the value encoded as `value`, as [`ColValue::write_key_in`] keys
-    /// it in a column whose text is keyed as `ids` says.
     pub(crate) fn key(
         value: &[u8],
         out: &mut Vec<u8>,
@@ -428,13 +386,10 @@ impl Data {
         Ok(())
     }
 
-    /// The top-level field a dotted path starts at.
     pub(crate) fn head(path: &str) -> &str {
         path.split_once('.').map_or(path, |(head, _)| head)
     }
 
-    /// The encoding of the value at the dotted `path`, whose top-level field holds the value
-    /// encoded as `value`; `None` where nothing stands at it.
     pub(crate) fn at<'v>(path: &str, value: &'v [u8]) -> Result<Option<&'v [u8]>, StorageError> {
         let mut held = value;
         for segment in path.split('.').skip(1) {
@@ -452,7 +407,6 @@ impl Data {
         Ok(Some(held))
     }
 
-    /// The text of the string encoded as `value`, or `None` when it encodes another value.
     pub(crate) fn text(value: &[u8]) -> Option<Cow<'_, str>> {
         let mut input = Reader::new(value);
         match input.byte().ok()? {
@@ -464,7 +418,6 @@ impl Data {
         }
     }
 
-    /// The fields of the stored row `data`, each name and its value's encoding.
     pub(crate) fn entries<'a>(&'a self, data: &'a [u8]) -> Result<value::Fields<'a>, StorageError> {
         self.shape.fields(data).map_err(refused)
     }
@@ -473,9 +426,6 @@ impl Data {
         self.shape.decode(bytes).map_err(refused)
     }
 
-    /// The fields of the row `bytes` encode that `names` names, each built, and no other: what a
-    /// filter that reads only those reads of it; and the row's size as [`Fields::size`] counts it,
-    /// read off its bytes.
     pub(crate) fn pick(
         &self,
         bytes: &[u8],
@@ -492,10 +442,6 @@ impl Data {
         Ok((picked, size))
     }
 
-    /// The document the row `data` holds with its field at the dotted `path` set to `value`, or
-    /// removed for `None`, in the encoding a write takes: every other field copied as its own
-    /// encoding, the one `path` leads into the only one built, and the buffer sized once. `None`
-    /// when the row holds that already.
     pub(crate) fn patched(
         &self,
         data: &[u8],
@@ -558,7 +504,6 @@ impl Data {
         Ok((!same).then_some(bytes))
     }
 
-    /// `value` with every pending commit timestamp resolved to `timestamp`.
     pub(crate) fn resolve_commit_ts(value: &mut Value, timestamp: i64) {
         match value {
             Value::CommitTs => *value = Value::Int64(timestamp),
@@ -577,10 +522,6 @@ impl Data {
     }
 }
 
-/// Puts `value` at the dotted `path` of `object`, or removes what it holds there.
-/// The object `row` encodes with each `(path, value)` of `edits` put as [`put_path`] puts it:
-/// a field a dotted path leads into is the only one built, every other copied as its own
-/// encoding. `None` when `edits` is empty.
 pub(crate) fn put_paths(
     row: &value::Shared,
     edits: Vec<(&str, Option<Value>)>,
@@ -654,11 +595,6 @@ pub(crate) fn put_path(object: &mut Fields, path: &str, value: Option<Value>) {
     }
 }
 
-/// What a read writes its rows into: [`Records`] for a returned result, [`Objects`] for a
-/// handler or a page. Each appends the row `bytes` encode under a shape of `names`, with each
-/// field `set` names (in ascending order, each a name of the shape, each value as its own
-/// encoding) in place of the row's own value of it, and answers the row's size as
-/// [`value::Object::size`] counts it.
 pub(crate) trait Sink {
     fn push(
         &mut self,
@@ -696,24 +632,9 @@ impl Sink for Objects {
     }
 }
 
-/// The bytes of a page text's length (`Records`).
 const TEXT_LENGTH: usize = 4;
 
-/// A page's rows as [`crate::Page::rows`] carries them to a reader: first the UTF-8 text of every
-/// row's id and string values, a minted id ([`Minted`]) spelled out as the string it is, its
-/// length first as four little-endian bytes, which a JavaScript reader decodes in one call where
-/// one call a string costs it several times as much; then each
-/// row, its id as its length in bytes and in UTF-16 units, its creation time, and its fields as
-/// its table's [`Shape`] writes them, their length first as four little-endian bytes, but each
-/// string value as its tag and those two lengths, its text in the page's, in the order the row
-/// holds them.
-///
-/// The text's length and each row's have a fixed width so each is written where the page ends
-/// up: a row is copied into the rows once, its length filled in after it, finishing the page fills
-/// in the text's, and the answer writes the text and then the rows from the chunks they were
-/// built in, the text in [`Chunks`], so growing it copies nothing and the answer is its one copy.
 pub(crate) struct Records {
-    /// The text's length, then the text.
     text: Chunks,
     rows: Vec<u8>,
 }
@@ -730,7 +651,6 @@ impl Default for Records {
 }
 
 impl Records {
-    /// [`Sink::push`], into the page's text and rows.
     fn record(
         &mut self,
         names: &[Arc<str>],
@@ -781,7 +701,6 @@ impl Records {
         Ok(size)
     }
 
-    /// Reads past the value at `input`, writing nothing.
     fn skip(input: &mut Reader<'_>, bytes: &[u8], text: &mut Chunks) -> Result<(), Refusal> {
         let mark = text.mark();
         Self::value(input, bytes, &mut Vec::new(), text)?;
@@ -789,8 +708,6 @@ impl Records {
         Ok(())
     }
 
-    /// The page's rows: the text, length first, then the rows, each in the chunks it was built
-    /// in, which the answer writes as one field.
     pub(crate) fn finish(self) -> Parts {
         let Self { text, rows } = self;
         let length = u32::try_from(text.len() - TEXT_LENGTH).unwrap_or(u32::MAX);
@@ -802,9 +719,6 @@ impl Records {
         Parts::new(pieces)
     }
 
-    /// Copies one value from `input` to `out`, each string's text moved to `text`: every other
-    /// byte is copied as it stands, an object's names among them. Answers its size as
-    /// Convex measures it.
     fn value(
         input: &mut Reader<'_>,
         bytes: &[u8],
@@ -817,8 +731,6 @@ impl Records {
             return Ok(size);
         };
         let mut size = size;
-        // Each open array or object, with how many values it has left; an object's values each
-        // follow their name.
         let mut open: Vec<(bool, usize)> = vec![opened];
         while let Some((named, left)) = open.last_mut() {
             if *left == 0 {
@@ -838,10 +750,6 @@ impl Records {
         Ok(size)
     }
 
-    /// Copies the value at `input`, from `at` (where its name starts, in an object), to `out`,
-    /// a string's text moved to `text`; an array or object is copied up to its first value, and
-    /// answers whether its values are named and how many follow. Answers the size
-    /// Convex measures for it, an array's or object's without its values.
     fn item(
         input: &mut Reader<'_>,
         bytes: &[u8],
@@ -890,14 +798,12 @@ impl Records {
         Ok((size, opened))
     }
 
-    /// Writes a string's lengths to `out` and its text to `text`.
     fn text(out: &mut Vec<u8>, text: &mut Chunks, string: &[u8]) {
         Self::count(out, string.len());
         Self::count(out, Self::units(string));
         text.push(string);
     }
 
-    /// The UTF-16 code units of UTF-8 text: one for each scalar, two for one past the BMP.
     fn units(string: &[u8]) -> usize {
         if string.is_ascii() {
             return string.len();

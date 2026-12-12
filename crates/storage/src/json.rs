@@ -1,8 +1,4 @@
-//! The one codec between the binary [`Value`] the store keeps and Convex JSON, whose tagged objects
-//! carry what JSON cannot (`$integer`, `$float`, `$bytes`, `$commitTs`), and the one JSON reader
-//! and writer: only the Convex sync protocol's frames speak JSON by contract. A value is read
-//! from its text and written to it directly, never through a JSON tree, and written exactly as
-//! JavaScript's `JSON.stringify(convexToJson(value))` writes it, byte for byte.
+//! docs/spec/storage/layout.md, Json
 
 use std::collections::BTreeMap;
 use std::fmt::{NumBuffer, Write as _};
@@ -29,24 +25,18 @@ fn invalid(what: &str) -> StorageError {
     }
 }
 
-/// The JSON `text` spells, its Convex JSON tags left as they are: a small field of a sync frame's
-/// envelope.
 pub fn read(text: &str) -> Result<Json, StorageError> {
     serde_json::from_str(text).map_err(|_| invalid("not JSON"))
 }
 
-/// The fields of the JSON object `text` spells, each the text of its value: an envelope read
-/// field by field, each value parsed only as what it is.
 pub fn object(text: &str) -> Result<BTreeMap<String, &Raw>, StorageError> {
     serde_json::from_str(text).map_err(|_| invalid("not a JSON object"))
 }
 
-/// The items of the JSON array `text` spells, each the text of its value.
 pub fn array(text: &str) -> Result<Vec<&Raw>, StorageError> {
     serde_json::from_str(text).map_err(|_| invalid("not a JSON array"))
 }
 
-/// The settled value the Convex JSON `text` spells, read straight into a [`Value`].
 pub fn value(text: &str) -> Result<Value, StorageError> {
     let mut reader = serde_json::Deserializer::from_str(text);
     let mut reading = Decoder::default();
@@ -57,11 +47,6 @@ pub fn value(text: &str) -> Result<Value, StorageError> {
     Ok(value)
 }
 
-/// The canonical encoding of the Convex JSON value `text` spells, read straight from its text
-/// into the bytes [`Value::encode`] writes for it, never through a [`Value`] tree. An encoding
-/// puts a container's count before its items and an object's fields in name order, which its
-/// text tells only once the container closes: a first read of the text plans each container's
-/// count, size and fields' places, and a second writes every byte at its place in the one buffer.
 pub fn encode(text: &str) -> Result<Vec<u8>, StorageError> {
     let (plan, size) = Plan::read(text)?;
     let mut out = vec![0_u8; size];
@@ -69,13 +54,11 @@ pub fn encode(text: &str) -> Result<Vec<u8>, StorageError> {
     Ok(out)
 }
 
-/// As [`encode`], written into the one buffer the value's parts share.
 pub fn shared(text: &str) -> Result<value::Shared, StorageError> {
     let (plan, size) = Plan::read(text)?;
     value::Shared::filled(size, |out| plan.fill(out, size))
 }
 
-/// The one-field objects that spell what JSON cannot.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tagged {
     Integer,
@@ -96,37 +79,21 @@ impl Tagged {
     }
 }
 
-/// One container as its encoding writes it, in the order its text opens them.
 #[derive(Clone, Copy)]
 enum Planned {
-    Array {
-        count: u32,
-    },
-    /// Its fields' places, by the order its text spells them, stand at
-    /// `fields..fields + count` of [`Plan::places`], each from the object's first byte.
-    Object {
-        size: u32,
-        count: u32,
-        fields: u32,
-    },
-    /// A one-field object its tag spells a scalar of `size` bytes.
-    Tagged {
-        size: u32,
-    },
+    Array { count: u32 },
+    Object { size: u32, count: u32, fields: u32 },
+    Tagged { size: u32 },
 }
 
-/// What the first read of a value's text plans.
 struct Plan<'t> {
     text: &'t str,
     containers: Vec<Planned>,
     places: Vec<u32>,
-    /// The fields of the objects still open: their names and their encodings' sizes.
     open: Vec<(Spelled, usize)>,
-    /// The names that had escapes, which the text does not spell as they are.
     names: String,
 }
 
-/// A field's name: where the text spells it, or where [`Plan::names`] holds it.
 #[derive(Clone, Copy)]
 struct Spelled {
     from: usize,
@@ -134,8 +101,6 @@ struct Spelled {
     held: bool,
 }
 
-/// What a value's first read answers: its encoding's size and, for a string a tag names, the
-/// size of the scalar it spells, or why it spells none.
 struct Measured {
     size: usize,
     tagged: Option<Result<usize, &'static str>>,
@@ -145,7 +110,6 @@ const fn measured(size: usize) -> Measured {
     Measured { size, tagged: None }
 }
 
-/// A count or size a plan holds: past 4 GiB no frame carries it.
 fn small<E: de::Error>(at: usize) -> Result<u32, E> {
     u32::try_from(at).map_err(|_| E::custom("a value past 4 GiB"))
 }
@@ -173,8 +137,6 @@ fn eight(text: &str) -> Result<[u8; 8], &'static str> {
 }
 
 impl<'t> Plan<'t> {
-    /// The plan of `text`, its containers and fields each held in one buffer as long as the
-    /// text spells them, and the size of the encoding it plans.
     fn read(text: &'t str) -> Result<(Self, usize), StorageError> {
         let (containers, fields) = Self::counted(text);
         let mut plan = Self {
@@ -196,7 +158,6 @@ impl<'t> Plan<'t> {
         Ok((plan, planned.size))
     }
 
-    /// The containers and fields `text` spells, outside its strings.
     fn counted(text: &str) -> (usize, usize) {
         let (mut containers, mut fields) = (0, 0);
         let (mut quoted, mut escaped) = (false, false);
@@ -213,7 +174,6 @@ impl<'t> Plan<'t> {
         (containers, fields)
     }
 
-    /// Writes the encoding of `size` bytes the plan planned into `out`.
     fn fill(&self, out: &mut [u8], size: usize) -> Result<(), StorageError> {
         let mut fill = Fill {
             plan: self,
@@ -260,7 +220,6 @@ impl<'t> Plan<'t> {
             .unwrap_or_default()
     }
 
-    /// Closes the object planned at `at`, whose fields are `open[mark..]`.
     fn close<E: de::Error>(
         &mut self,
         at: usize,
@@ -294,8 +253,6 @@ impl<'t> Plan<'t> {
                 .and_then(|field| fields.get(field))
                 .map_or(&[][..], |(name, _)| Self::spelled(text, names, *name))
         };
-        // The object's slots of `places` hold its fields in name order while their offsets are
-        // summed; each offset waits in its field's slot of `open`, then takes its place.
         let first = places.len();
         places.extend(0..small::<E>(count)?);
         let order = places.get_mut(first..).unwrap_or_default();
@@ -334,8 +291,6 @@ impl<'t> Plan<'t> {
     }
 }
 
-/// Plans one value as the `depth`th container down, refusing what [`Seed`] refuses; under a
-/// `tag`, a string also answers the scalar it spells.
 struct Planner<'a, 't> {
     depth: usize,
     tag: Option<Tagged>,
@@ -451,7 +406,6 @@ fn nested<E: de::Error>(depth: usize) -> Result<usize, E> {
     Ok(depth + 1)
 }
 
-/// A field's name as the plan keeps it, and the tag it is.
 struct Named<'a, 't>(&'a mut Plan<'t>);
 
 impl<'de> DeserializeSeed<'de> for Named<'_, '_> {
@@ -474,8 +428,6 @@ impl Visitor<'_> for Named<'_, '_> {
     }
 }
 
-/// The second read of a value's text: the buffer its encoding fills and the next container of
-/// its plan.
 struct Fill<'a, 'p> {
     plan: &'a Plan<'p>,
     out: &'a mut [u8],
@@ -483,7 +435,6 @@ struct Fill<'a, 'p> {
 }
 
 impl Fill<'_, '_> {
-    /// Writes at `at`, answering the place past what it wrote.
     fn put<E: de::Error>(
         &mut self,
         at: usize,
@@ -508,7 +459,6 @@ impl Fill<'_, '_> {
     }
 }
 
-/// Writes one value at `at`; under a `tag`, a string as the scalar it spells.
 struct Filler<'a, 'b, 'p> {
     at: usize,
     tag: Option<Tagged>,
@@ -665,7 +615,6 @@ impl<'de> Visitor<'de> for Filler<'_, '_, '_> {
     }
 }
 
-/// A one-field object's name, as the tag it is.
 struct Tag;
 
 impl<'de> DeserializeSeed<'de> for Tag {
@@ -688,7 +637,6 @@ impl Visitor<'_> for Tag {
     }
 }
 
-/// A field's name, written at its place, answering where its value goes.
 struct Keyed<'a, 'b, 'p> {
     at: usize,
     fill: &'a mut Fill<'b, 'p>,
@@ -714,9 +662,6 @@ impl Visitor<'_> for Keyed<'_, '_, '_> {
     }
 }
 
-/// What one value's reading shares across its containers: each field name held once, so every
-/// object naming it holds the one copy, and the items and fields of the containers still open,
-/// gathered on one stack each, so a container's own list is allocated once at its size.
 #[derive(Default)]
 pub struct Decoder {
     names: FxHashSet<Arc<str>>,
@@ -724,15 +669,12 @@ pub struct Decoder {
     items: Vec<Value>,
 }
 
-/// Reads one value as the `depth`th container down: past [`value::Limits::VALUE_NESTING`] the store could
-/// write it but never read it back, so it is refused here.
 pub struct Seed<'r> {
     depth: usize,
     reading: &'r mut Decoder,
 }
 
 impl<'r> Seed<'r> {
-    /// A seed for a value nested in nothing, as a frame's field is.
     #[must_use]
     pub const fn new(reading: &'r mut Decoder) -> Self {
         Self { depth: 0, reading }
@@ -745,7 +687,6 @@ impl<'r> Seed<'r> {
         Ok(self.depth + 1)
     }
 
-    /// An object of one tagged field is the value its tag spells; any other is an object.
     fn object(fields: ::value::Object) -> Result<Value, &'static str> {
         if fields.len() == 1
             && let Some((key, tagged)) = fields.iter().next()
@@ -852,7 +793,6 @@ impl<'de> Visitor<'de> for Seed<'_> {
     }
 }
 
-/// A field name, as the one copy its reading holds.
 struct Name<'r>(&'r mut FxHashSet<Arc<str>>);
 
 impl<'de> DeserializeSeed<'de> for Name<'_> {
@@ -880,7 +820,6 @@ impl Visitor<'_> for Name<'_> {
     }
 }
 
-/// The length of `value`'s Convex JSON, as [`write()`] writes it.
 #[must_use]
 pub fn size(value: &Value) -> usize {
     node_size(value)
@@ -891,8 +830,6 @@ pub fn size(value: &Value) -> usize {
         }
 }
 
-/// What `value` adds to its Convex JSON beside what its items' and fields' values add: a scalar
-/// whole, an array its brackets and commas, an object its braces, commas and quoted keys.
 #[must_use]
 pub fn node_size(value: &Value) -> usize {
     match value {
@@ -911,7 +848,6 @@ pub fn node_size(value: &Value) -> usize {
     }
 }
 
-/// The Convex JSON of `value`.
 #[must_use]
 pub fn text(value: &Value) -> String {
     let mut out = String::new();
@@ -919,7 +855,6 @@ pub fn text(value: &Value) -> String {
     out
 }
 
-/// Appends the Convex JSON of `value` to `out`.
 pub fn write(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
@@ -948,7 +883,6 @@ pub fn write(value: &Value, out: &mut String) {
     }
 }
 
-/// Appends the Convex JSON of the object `fields`, as [`write()`] writes an object value.
 pub(crate) fn write_object(fields: &Object, out: &mut String) {
     out.push('{');
     for (index, (key, field)) in fields.iter().enumerate() {
@@ -962,18 +896,15 @@ pub(crate) fn write_object(fields: &Object, out: &mut String) {
     out.push('}');
 }
 
-/// Appends `text` as a JSON string, as [`write()`] writes a string value.
 pub fn write_text(text: &str, out: &mut String) {
     string(out, text);
 }
 
-/// The length of `text` as a JSON string, as [`write_text`] writes it.
 #[must_use]
 pub fn text_size(text: &str) -> usize {
     quoted(text)
 }
 
-/// `{"<tag>":"<base64 of bytes>"}`.
 fn tagged(out: &mut String, tag: &str, bytes: &[u8]) {
     out.push('{');
     string(out, tag);
@@ -982,7 +913,6 @@ fn tagged(out: &mut String, tag: &str, bytes: &[u8]) {
     out.push_str("\"}");
 }
 
-/// A JSON string literal, escaped as `serde_json` escapes it.
 fn string(out: &mut String, text: &str) {
     out.push('"');
     escaped(out, text);
@@ -1015,8 +945,6 @@ fn escaped(out: &mut String, text: &str) {
     out.push_str(&text[start..]);
 }
 
-/// The length of a double as [`write()`] writes it: a JSON number, or `{"$float":…}` where JSON
-/// has none.
 fn float_size(value: f64) -> usize {
     if value == 0.0 && value.is_sign_positive() {
         return 1;
@@ -1037,8 +965,6 @@ fn float_size(value: f64) -> usize {
     usize::from(value < 0.0) + digits.unsigned_abs() as usize
 }
 
-/// A double's text as `serde_json` writes it: its shortest round-tripping digits, the closest of
-/// them where several are as short, in whichever notation it picks.
 struct Digits {
     text: [u8; 32],
     len: usize,
@@ -1056,12 +982,10 @@ impl std::fmt::Write for Digits {
     }
 }
 
-/// `{"<tag>":"<base64 of len bytes>"}`.
 fn tagged_size(tag: &str, len: usize) -> usize {
     2 + quoted(tag) + 1 + len.div_ceil(3) * 4 + 2
 }
 
-/// A string's length as JSON: its UTF-8 bytes, its quotes, and each escape.
 fn quoted(text: &str) -> usize {
     text.bytes()
         .map(|byte| match byte {
@@ -1073,8 +997,6 @@ fn quoted(text: &str) -> usize {
         + 2
 }
 
-/// A double as JavaScript's `String(number)` writes it: `NaN`, `Infinity` and `-Infinity` for a
-/// non-finite one, `0` for negative zero, and the rest as `Number.prototype.toString` does.
 #[must_use]
 pub fn numeral(value: f64) -> String {
     let mut out = String::new();
@@ -1093,11 +1015,6 @@ pub fn numeral(value: f64) -> String {
     out
 }
 
-/// Writes a double as JavaScript's `Number.prototype.toString` writes it (ECMA-262
-/// `Number::toString`), which `JSON.stringify` writes: its shortest round-tripping digits, the
-/// closest where several are as short, in plain decimal from 1e-7 up to 1e21 and with an exponent
-/// beyond. `None`, writing nothing, for what JSON has no number for: a non-finite double and
-/// negative zero.
 fn number(value: f64, out: &mut impl std::fmt::Write) -> Option<()> {
     if value == 0.0 {
         return (!value.is_sign_negative()).then(|| out.write_char('0').ok())?;
@@ -1138,9 +1055,6 @@ fn number(value: f64, out: &mut impl std::fmt::Write) -> Option<()> {
     }
 }
 
-/// The shortest round-tripping digits of a nonzero finite double's magnitude, from the first
-/// nonzero to the last, their count `k` and where the decimal point stands among them, `n`: the
-/// value is 0.d1d2…dk × 10^n.
 fn shortest(value: f64) -> Option<(Digits, i32, i32)> {
     let mut digits = Digits {
         text: [0; 32],
