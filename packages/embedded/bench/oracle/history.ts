@@ -34,10 +34,9 @@ export type Step =
        * commits after it, two writers of the field at once (docs/spec/fields/log.yaml, Hold). */
       readonly with?: number;
       /** Its run's writes after the hold take every document the transaction has left, so the hold
-       * folds none of its fields and their records stay logged for the settle
-       * (docs/spec/fields/log.yaml, Hold), which runs once the pushes committed: a plain write
-       * before it overwrites those records (docs/spec/fields/log.yaml, Reseeded), which the
-       * model does not hold. */
+       * folds none of its fields and their records stay logged for a later settle
+       * (docs/spec/fields/log.yaml, Hold); a plain write before it overwrites them
+       * (docs/spec/fields/log.yaml, Reseeded). */
       readonly full?: true;
     }
   /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
@@ -271,7 +270,7 @@ export class Histories {
       case "refuse":
         return `refuse d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
       case "push":
-        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}${step.full === true ? " its hold full, then its settle" : ""}`;
+        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}${step.full === true ? " its hold full" : ""}`;
       case "hosted":
         return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}`;
       case "plain":

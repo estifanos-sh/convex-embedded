@@ -632,9 +632,7 @@ export class System {
         await this.#push(step.d, step.stale, step.raced, undefined, false, step.full === true);
         if (step.with !== undefined)
           await this.#push(step.with, step.stale, undefined, began, true);
-        if (step.full !== true) return;
-        this.#beside = undefined;
-        return await this.#settle();
+        return;
       }
       case "hosted":
         return await this.#hosted(step.pick, step.at, step.stale);
