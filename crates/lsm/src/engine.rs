@@ -957,9 +957,15 @@ impl Transaction {
             visit,
         );
         let walk = walk.and_then(|walk| {
-            if walk.run && self.overlay.is_empty() {
+            if walk.run {
                 let (lower, upper) = scratch.run();
-                self.engine.paint(version.stamp, lower, upper)?;
+                let upper = self
+                    .overlay
+                    .staged_from(lower)
+                    .map_or(upper, |staged| staged.min(upper));
+                if lower < upper {
+                    self.engine.paint(version.stamp, lower, upper)?;
+                }
             }
             Ok(walk)
         });

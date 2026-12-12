@@ -23,6 +23,7 @@ mod manifest;
 mod memory;
 mod memtable;
 mod merge;
+mod notes;
 mod pages;
 mod pool;
 mod range;

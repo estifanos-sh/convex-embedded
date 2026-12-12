@@ -65,6 +65,17 @@ impl Ranges {
         self.0.is_empty()
     }
 
+    /// docs/spec/storage/lsm.yaml, Buried
+    pub(crate) fn from<'a>(&'a self, key: &'a [u8]) -> Option<&'a [u8]> {
+        if self.covers(key) {
+            return Some(key);
+        }
+        self.0
+            .range::<[u8], _>((Bound::Included(key), Bound::Unbounded))
+            .next()
+            .map(|(lower, _)| &**lower)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.0.clear();
     }

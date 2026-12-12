@@ -575,6 +575,16 @@ impl Layer {
             }))
     }
 
+    /// docs/spec/storage/lsm.yaml, Buried
+    pub(crate) fn staged_from<'a>(&'a self, key: &'a [u8]) -> Option<&'a [u8]> {
+        let at = self.tree.first_from(&self.bytes, Bound::Included(key));
+        let point = (at != NIL).then(|| self.tree.key(&self.bytes, at));
+        match (point, self.ranges.from(key)) {
+            (Some(point), Some(range)) => Some(point.min(range)),
+            (point, range) => point.or(range),
+        }
+    }
+
     /// docs/spec/storage/segments.md, Staged
     pub(crate) fn within<'a>(
         &'a self,

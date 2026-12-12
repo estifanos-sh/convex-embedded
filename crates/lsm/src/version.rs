@@ -9,6 +9,7 @@ use crate::filter;
 use crate::frame::{Item, Source};
 use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
+use crate::notes::Notes;
 use crate::ranged::Ranged;
 use crate::segment::{Lane, Near, RESTART, Reach, Segment};
 use crate::sorted::{Draft, Kept, Sorted};
@@ -22,13 +23,13 @@ pub(crate) struct Mem {
     pub(crate) sorted: Option<Arc<Sorted>>,
     pub(crate) ranges: Ranged,
     /// docs/spec/storage/lsm.yaml, Merged
-    pub(crate) pierced: Ranged,
+    pub(crate) pierced: Notes,
 }
 
 /// docs/spec/storage/segments.md, Sorted
 pub(crate) enum Sealed {
-    Drafted(Arc<Memtable>, Ranged, Box<Draft>),
-    Held(Arc<Memtable>, Ranged),
+    Drafted(Arc<Memtable>, Notes, Box<Draft>),
+    Held(Arc<Memtable>, Notes),
 }
 
 impl Sealed {
@@ -36,7 +37,7 @@ impl Sealed {
         self.layer().0
     }
 
-    fn layer(&self) -> (&Memtable, &Ranged) {
+    fn layer(&self) -> (&Memtable, &Notes) {
         match self {
             Self::Drafted(memtable, pierced, _) | Self::Held(memtable, pierced) => {
                 (memtable, pierced)
@@ -68,7 +69,7 @@ impl Default for Mem {
             sealed: None,
             sorted: None,
             ranges: Ranged::default(),
-            pierced: Ranged::default(),
+            pierced: Notes::default(),
         }
     }
 }
@@ -167,7 +168,7 @@ enum Found<'a> {
 impl Mem {
     pub(crate) fn write(&mut self, key: &[u8], value: Option<crate::memtable::Placed>, stamp: u64) {
         if self.ranges.older(key, stamp) {
-            self.pierced.point(key, stamp);
+            self.pierced.note(key);
         }
         self.memtable.write(key, value, stamp);
     }
@@ -183,6 +184,10 @@ impl Mem {
     /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8], stamp: u64) {
         self.ranges.paint(lower, upper, stamp);
+        self.pierced.erase(lower, upper);
+        if let Some(Sealed::Drafted(_, pierced, _) | Sealed::Held(_, pierced)) = &mut self.sealed {
+            pierced.erase(lower, upper);
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -328,7 +333,7 @@ impl Mem {
 
 /// docs/spec/storage/lsm.yaml, Scanned
 enum Cursor<'a> {
-    Fresh(&'a Memtable, &'a Ranged, crate::memtable::Entries<'a>),
+    Fresh(&'a Memtable, &'a Notes, crate::memtable::Entries<'a>),
     Sorted(crate::sorted::Entries<'a>, u64),
 }
 
@@ -399,7 +404,7 @@ impl<'a> Copies<'a> {
             return Ok(Some(None));
         };
         let descending = self.descending;
-        let shown = |pierced: &'a Ranged| {
+        let shown = |pierced: &'a Notes| {
             pierced
                 .after(key, descending)
                 .filter(|&at| if descending { at >= lower } else { at < upper })

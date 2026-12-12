@@ -12,6 +12,7 @@ pub(crate) struct Ranged {
 
 type Link = Option<Arc<Node>>;
 
+#[derive(Clone)]
 struct Node {
     lower: Arc<[u8]>,
     upper: Arc<[u8]>,
@@ -21,30 +22,20 @@ struct Node {
     right: Link,
 }
 
-impl Node {
-    fn with(&self, left: Link, right: Link) -> Arc<Self> {
-        Arc::new(Self {
-            lower: Arc::clone(&self.lower),
-            upper: Arc::clone(&self.upper),
-            stamp: self.stamp,
-            priority: self.priority,
-            left,
-            right,
-        })
-    }
-}
-
 /// docs/spec/storage/lsm.yaml, Fragments
-fn split(link: &Link, key: &[u8]) -> (Link, Link) {
-    let Some(node) = link else {
+fn split(link: Link, key: &[u8]) -> (Link, Link) {
+    let Some(mut held) = link else {
         return (None, None);
     };
+    let node = Arc::make_mut(&mut held);
     if *node.lower < *key {
-        let (left, right) = split(&node.right, key);
-        (Some(node.with(node.left.clone(), left)), right)
+        let (left, right) = split(node.right.take(), key);
+        node.right = left;
+        (Some(held), right)
     } else {
-        let (left, right) = split(&node.left, key);
-        (left, Some(node.with(right, node.right.clone())))
+        let (left, right) = split(node.left.take(), key);
+        node.left = right;
+        (left, Some(held))
     }
 }
 
@@ -52,11 +43,15 @@ fn split(link: &Link, key: &[u8]) -> (Link, Link) {
 fn join(left: Link, right: Link) -> Link {
     match (left, right) {
         (None, link) | (link, None) => link,
-        (Some(left), Some(right)) => {
+        (Some(mut left), Some(mut right)) => {
             if left.priority >= right.priority {
-                Some(left.with(left.left.clone(), join(left.right.clone(), Some(right))))
+                let node = Arc::make_mut(&mut left);
+                node.right = join(node.right.take(), Some(right));
+                Some(left)
             } else {
-                Some(right.with(join(Some(left), right.left.clone()), right.right.clone()))
+                let node = Arc::make_mut(&mut right);
+                node.left = join(Some(left), node.left.take());
+                Some(right)
             }
         }
     }
@@ -97,8 +92,8 @@ impl Ranged {
             return;
         }
         let (lower, upper): (Arc<[u8]>, Arc<[u8]>) = (lower.into(), upper.into());
-        let (mut left, rest) = split(&self.root, &lower);
-        let (covered, right) = split(&rest, &upper);
+        let (mut left, rest) = split(self.root.take(), &lower);
+        let (covered, right) = split(rest, &upper);
         let mut tail = last(&covered)
             .filter(|node| node.upper > upper)
             .map(|node| (Arc::clone(&node.upper), node.stamp));
@@ -106,7 +101,7 @@ impl Ranged {
             .filter(|node| node.upper > lower)
             .map(|node| (Arc::clone(&node.lower), Arc::clone(&node.upper), node.stamp));
         if let Some((start, end, at)) = straddling {
-            let (kept, _) = split(&left, &start);
+            let (kept, _) = split(left, &start);
             if end > upper {
                 tail = Some((end, at));
             }
@@ -147,39 +142,6 @@ impl Ranged {
     /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn older(&self, key: &[u8], stamp: u64) -> bool {
         self.holding(key).is_some_and(|node| node.stamp < stamp)
-    }
-
-    /// docs/spec/storage/lsm.yaml, Merged
-    pub(crate) fn point(&mut self, key: &[u8], stamp: u64) {
-        if self.holding(key).is_some_and(|node| *node.lower == *key) {
-            return;
-        }
-        let mut upper = Vec::with_capacity(key.len() + 1);
-        upper.extend_from_slice(key);
-        upper.push(0);
-        self.paint(key, &upper, stamp);
-    }
-
-    /// docs/spec/storage/lsm.yaml, Merged
-    pub(crate) fn after(&self, key: &[u8], descending: bool) -> Option<&[u8]> {
-        let mut link = &self.root;
-        let mut found: Option<&Node> = None;
-        while let Some(node) = link {
-            let past = if descending {
-                *node.lower < *key
-            } else {
-                *node.lower > *key
-            };
-            if past {
-                found = Some(node);
-            }
-            link = if past == descending {
-                &node.right
-            } else {
-                &node.left
-            };
-        }
-        found.map(|node| &*node.lower)
     }
 
     /// docs/spec/storage/lsm.yaml, Fragments

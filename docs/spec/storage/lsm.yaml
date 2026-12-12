@@ -302,28 +302,33 @@ Fragments:
   rule: >-
     A memtable's range deletions are disjoint fragments, each stamped by the newest deletion
     covering it, in a persistent treap ordered by lower bound: a deletion, newer than every one
-    before it, paints its range over the fragments there, copying only the path it changes, so
-    every version keeps its fragments for a pointer, and an entry is deleted exactly when its key's
-    fragment is stamped after it. A write into a fragment stamped before it is noted, its key alone,
-    in a treap of the memtable it lands in, which goes with the memtable when it is sealed and is
-    freed with it; a scan's cursor on a key its fragment hides is moved, in the walk's direction,
-    to the next key its memtable noted inside the fragment, else past the fragment's edge, and a
-    run's cursor past the edge (Merged): a scan past a deleted range costs a logarithm, never the
-    keys it hides, and a note lives no longer than the key it names. A deletion, a note, a lookup
-    and a step each cost a logarithm of the fragments.
+    before it, paints its range over the fragments there, copying only the nodes on its path a
+    published version still shares, so every version keeps its fragments for a pointer, and an
+    entry is deleted exactly when its key's fragment is stamped after it. A write into a fragment
+    stamped before it is noted, its key alone, in a persistent set of the memtable it lands in,
+    which goes with the memtable when it is sealed and is freed with it; a deletion painted over
+    noted keys drops their notes, since every write they name is older than it. A scan's cursor on
+    a key its fragment hides is moved, in the walk's direction, to the next key its memtable noted
+    inside the fragment, else past the fragment's edge, and a run's cursor past the edge (Merged):
+    a scan past a deleted range costs a logarithm, never the keys it hides or the notes a later
+    deletion made stale, and a note lives no longer than the key it names. A deletion, a note, a
+    lookup and a step each cost a logarithm of the fragments or notes.
   from: [storage/segments.Pin, principles.Cost]
 
 Buried:
   rule: >-
-    A scan that walks a run of two or more deleted keys with nothing live between them, at the
-    newest stamp and with nothing of its own staged, has proven the run holds no live key: it
-    paints the run as a fragment of the live memtable stamped there (Fragments), from the scan's
-    bound when the run begins the walk, else from its first deleted key, to the live key that ends
-    it, else to the scan's far bound. Painting over the fragments a run already holds coalesces them,
-    so the next scan crosses the whole run in one move of each source (Merged), and a run of
-    deletes each followed by a seek for the first key left costs each seek a logarithm, never the
-    keys deleted before it. The fragment repeats what the deletions already say: it is written to
-    no log, a scan whose fragment already covers its run at that stamp paints nothing, and a run
+    A scan at the newest stamp that walks a run of two or more deleted keys with nothing live
+    between them has proven its committed part holds no live key: from the scan's bound when the
+    run begins the walk, else from its first deleted key, to the first key its transaction staged
+    inside the run (a staged write, or the lower edge of a staged range deletion), else to the
+    live key that ends the run, else to the scan's far bound. It paints that part as a fragment of
+    the live memtable stamped there (Fragments); a key the transaction staged may hide a committed
+    live key, so nothing at or past it is painted, and an abort leaves no fragment over a live key.
+    Painting over the fragments a run already holds coalesces them, so the next scan crosses the
+    whole run in one move of each source (Merged), and a run of deletes each followed, before or
+    after its commit, by a seek for the first key left costs each seek a logarithm, never the keys
+    deleted before it. The fragment repeats what the deletions already say: it is written to no
+    log, a scan whose fragment already covers that part at that stamp paints nothing, and a run
     long enough to mark is still cleared by its marking (storage/segments.md, Clear).
   from: [storage/segments.Clear, principles.Cost]
 

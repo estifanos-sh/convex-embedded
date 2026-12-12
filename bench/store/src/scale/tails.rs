@@ -233,10 +233,10 @@ fn ranges(n: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// `h` keys under one prefix, then each deleted in a commit of its own and followed by a seek for
-/// the first live key under the prefix, limit 1, as a held field's answers each delete their own
-/// entry and the next answer seeks the first one left: the steps the seeks took, total and the
-/// last's, with the keys in the memtable and again once a fold laid them in a segment.
+/// `h` keys under one prefix, then each deleted in a transaction of its own that seeks, before it
+/// commits, the first live key under the prefix, limit 1, as a held field's answers each delete
+/// their own entry and seek the first one left: the steps the seeks took, total and the last's,
+/// with the keys in the memtable and again once a fold laid them in a segment.
 fn tombstones(h: usize, folded: bool) -> Result<(), Error> {
     let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
     let engine = Arc::new(Engine::spooled(io, "tombstones", Options::default())?);
@@ -272,9 +272,7 @@ fn tombstones(h: usize, folded: bool) -> Result<(), Error> {
     for at in 0..h {
         let mut txn = engine.transaction();
         txn.delete(key(at));
-        txn.commit(false)?;
         let before = engine.counters().steps;
-        let txn = engine.transaction();
         let rows = txn.scan(
             std::ops::Bound::Included(lower.as_slice()),
             std::ops::Bound::Excluded(upper.as_slice()),
@@ -283,6 +281,7 @@ fn tombstones(h: usize, folded: bool) -> Result<(), Error> {
         )?;
         last = engine.counters().steps - before;
         total += last;
+        txn.commit(false)?;
         if rows.len() != usize::from(at + 1 < h) {
             println!("tails tombstones: RED seek {at} found {} rows", rows.len());
         }
