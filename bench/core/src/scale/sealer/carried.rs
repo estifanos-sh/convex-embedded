@@ -19,7 +19,7 @@
 use std::path::Path;
 
 use kernel::Sealing;
-use seal::layout::{Entry, Kind, Member, Name, Op};
+use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public};
 use seal::{Entropy, Invitation};
 use storage::{KeyringEntry, KeyringsHeld};
 use value::{Digest, Hex, Object, Value};
@@ -715,8 +715,165 @@ fn misdirected() -> Result<(bool, bool), String> {
     }
 }
 
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 14], String> {
+/// A public of suite 3, which no version declares.
+fn later() -> Public {
+    Public {
+        suite: 3,
+        key: vec![0; 8],
+    }
+}
+
+/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split: a member's audience log
+/// answered an `Invite` its owner's device signed in suite 2's shape, naming an escrow public of
+/// suite 3. Whether the value the member sealed before still opens, and whether its next seal is
+/// refused unsuited, where a verifier that takes the entry for a split answers that it holds no
+/// keyring the deployment's log agrees with. Whether a value the member sealed to its own audience
+/// moves to this one before the entry and is refused unsuited after it, where a move that takes
+/// the stopped keyring for one it holds no generation of refuses an invalid argument.
+fn outdated() -> Result<(bool, bool, bool), String> {
+    let mut vault = super::attacks::vault([77; 32], "outdated", 1)?;
+    let root = vault.deployment.root;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
+    owning.invite((TABLE, "outdated"), URL)?;
+    let genuine = owning
+        .appends()
+        .first()
+        .map(entries_of)
+        .and_then(|entries| entries.first().and_then(|bytes| decoded(bytes)))
+        .ok_or("an invite that appended no entry")?;
+    let Op::Invite { key, .. } = &genuine.body.op else {
+        return Err("a mint that signed no Invite".to_owned());
+    };
+    let named = Entry::signed(
+        &vault.owner.device,
+        genuine.body.prev,
+        genuine.body.anchor.clone(),
+        Op::Invite {
+            key: *key,
+            recipient: later(),
+        },
+    )
+    .map_err(fail)?;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let accounts = [&vault.owner, other];
+    let held = super::member(
+        &mut vault.entropy,
+        other,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut author = Sealing::load(&other.seed, "member0", held)?;
+    let envelope = author.seal((TABLE, "outdated"), super::FIELD, b"before")?;
+    let own = author.seal((TABLE, "member0-own"), super::FIELD, b"moved")?;
+    let between = [(TABLE, "member0-own"), (TABLE, "outdated")];
+    let moved = author
+        .reseal(between, super::FIELD, &own)
+        .and_then(|sealed| author.open((TABLE, "outdated"), super::FIELD, &sealed))
+        .is_ok_and(|plain| plain == b"moved");
+    author.extend(
+        (TABLE, "outdated"),
+        kept(vec![encoded(&named, Entry::encode)]),
+    );
+    let unmoved = author
+        .reseal(between, super::FIELD, &own)
+        .is_err_and(|refusal| refusal == "unsuited");
+    let opened = author
+        .open((TABLE, "outdated"), super::FIELD, &envelope)
+        .is_ok_and(|plain| plain == b"before");
+    let refused = author
+        .seal((TABLE, "outdated"), super::FIELD, b"after")
+        .is_err_and(|refusal| refusal == "unsuited");
+    Ok((opened, refused, moved && unmoved))
+}
+
+/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split, Anchored: an owner whose
+/// store holds a member's account log past an `Approved` that member's device signed, naming a
+/// device public of suite 3, and that device's audience entry anchored at it. Whether the owner's
+/// next seal is refused unsuited, where a device that waits for the account log to reach the
+/// anchor never answers, and one that takes the log for read holds the entry against its signer.
+fn superseded() -> Result<bool, String> {
+    let vault = super::attacks::vault([78; 32], "superseded", 1)?;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let account = other.root().map_err(fail)?;
+    let held = super::copied(&vault.held);
+    let tip = |held: &KeyringsHeld, root: &Digest| {
+        held.logs
+            .iter()
+            .find(|(each, _)| each == root)
+            .and_then(|(_, entries)| {
+                let last = entries.last().and_then(|entry| decoded(&entry.bytes))?;
+                Some((last.digest().ok()?, entries.len()))
+            })
+            .ok_or("a store that holds no log of a keyring it names")
+    };
+    let (signed, length) = tip(&held, &account)?;
+    let own = vault.owner.root().map_err(fail)?;
+    let (_, whole) = tip(&held, &own)?;
+    let (prev, _) = tip(&held, &vault.deployment.root)?;
+    let fresh = seal::Device::new(&[79; 32]).map_err(fail)?;
+    let approved = Entry::signed(
+        &other.device,
+        signed,
+        None,
+        Op::Approved {
+            member: fresh.key(),
+            proof: [0; 32],
+            public: later(),
+        },
+    )
+    .map_err(fail)?;
+    let anchored = Entry::signed(
+        &other.device,
+        prev,
+        Some(Anchor {
+            length: u32::try_from(length + 1).map_err(|_| "an account log past its bound")?,
+            tip: approved.digest().map_err(fail)?,
+        }),
+        Op::Invite {
+            key: fresh.key(),
+            recipient: fresh.holder().published().clone(),
+        },
+    )
+    .map_err(fail)?;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+    owning
+        .seal((TABLE, "superseded"), super::FIELD, b"before")
+        .map_err(|refusal| format!("an owner that seals nothing to its own audience: {refusal}"))?;
+    let answered = |root: &Digest, length: usize, entries: Vec<Value>| {
+        let mut answer = Object::with_capacity(2);
+        answer.insert("length", super::number(length));
+        answer.insert("entries", Value::Array(entries));
+        remote::KeyringAnswer::Read {
+            key: format!("entries:{}", Hex::encode(root)),
+            result: Ok(Value::Object(answer)),
+        }
+    };
+    let stopped = super::entry_answer(
+        length,
+        &KeyringEntry {
+            bytes: encoded(&approved, Entry::encode),
+            recipients: Vec::new(),
+        },
+    );
+    owning.answer(vec![
+        answered(&own, whole, Vec::new()),
+        answered(&account, length + 1, vec![stopped]),
+    ]);
+    owning.extend(
+        (TABLE, "superseded"),
+        kept(vec![encoded(&anchored, Entry::encode)]),
+    );
+    Ok(owning
+        .seal((TABLE, "superseded"), super::FIELD, b"after")
+        .is_err_and(|refusal| refusal == "unsuited"))
+}
+
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 18], String> {
     let adopted = adopted()?;
+    let outdated = outdated()?;
+    let superseded = superseded()?;
     let misdirected = misdirected()?;
     let suited = suited()?;
     let stopped = stopped()?;
@@ -770,6 +927,22 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 14], String> {
         (
             "seal past an entry of an undeclared suite is refused unsuited",
             u64::from(stopped.1),
+        ),
+        (
+            "value sealed before an entry naming a public of an undeclared suite still opens",
+            u64::from(outdated.0),
+        ),
+        (
+            "seal past an entry naming a public of an undeclared suite is refused unsuited",
+            u64::from(outdated.1),
+        ),
+        (
+            "move to an audience past an entry naming a public of an undeclared suite is refused unsuited",
+            u64::from(outdated.2),
+        ),
+        (
+            "seal past an entry anchored at an account stopped at an undeclared suite is refused unsuited",
+            u64::from(superseded),
         ),
         (
             "invite whose log names the escrow its link derives files a join",

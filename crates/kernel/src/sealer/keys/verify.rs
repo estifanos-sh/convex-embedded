@@ -731,10 +731,20 @@ impl Keys {
             Err(seal::SealError::Unsuited(suite)) => ring.unsuited = Some(suite),
             // docs/spec/sync/keys.yaml, Anchored
             Err(seal::SealError::Behind(account)) => {
-                self.waiting
-                    .entry(account)
-                    .or_default()
-                    .insert(name.clone());
+                // docs/spec/fields/sealed.yaml, Suited
+                match self
+                    .rings
+                    .get(&account)
+                    .and_then(|stopped| stopped.unsuited)
+                {
+                    Some(suite) => ring.unsuited = Some(suite),
+                    None => {
+                        self.waiting
+                            .entry(account)
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
             }
             Err(_) => {
                 let length = ring.log.as_ref().map_or_default(Log::length);

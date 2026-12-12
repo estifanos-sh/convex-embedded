@@ -325,7 +325,9 @@ Split:
     suite this version does not declare, or naming a public of one, is no split and is held
     against no one: a later version wrote it, so the keyring stops at the entry before it,
     opens what its generations before reach, and seals and re-keys nothing more, each refused
-    `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited).
+    `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited). An audience entry anchored past
+    where an account's log stopped so stops its own keyring alike, where it would wait on a
+    length this version never verifies (Anchored).
   from: [Keyring, sync/peers.Link, fields/sealed.Suited]
 
 Succeeded:

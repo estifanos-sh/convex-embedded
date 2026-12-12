@@ -1146,29 +1146,15 @@ impl Sealer {
                     loading: asking,
                 });
             };
-            let plain = keys
-                .open((&audience, &from), (table, &field), &envelope, asking)
-                .map_err(|unopened| unsealed_of(&unopened, &audience, &from))?;
-            let sealed = keys
-                .seal(
-                    entropy,
-                    (&audience, &to),
-                    (table, &field),
-                    &plain,
-                    &|table, row| hosted(store, table, row),
-                    asking,
-                )
-                .map_err(|unopened| match unopened {
-                    Unopened::Unloaded | Unopened::Unsuited(_) => {
-                        unsealed_of(&unopened, &audience, &to)
-                    }
-                    Unopened::Unheld(_) | Unopened::Forged => Unsealed::from(refused(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!(
-                            "a move of {table}.{field} to audience {audience}.{to}, which this device holds no generation of to seal it again under"
-                        ),
-                    )),
-                })?;
+            let sealed = resealed(
+                keys,
+                entropy,
+                [(&audience, &from), (&audience, &to)],
+                (table, &field),
+                &envelope,
+                &|table, row| hosted(store, table, row),
+                asking,
+            )?;
             swaps.push((field, envelope, sealed));
         }
         Ok(swaps)
@@ -1850,6 +1836,32 @@ fn owe(
         at,
         settled: false,
     });
+}
+
+/// docs/spec/fields/sealed.yaml, Audience, Suited
+fn resealed(
+    keys: &mut Keys,
+    entropy: &mut Entropy,
+    [from, to]: [(&str, &str); 2],
+    place: (&str, &str),
+    envelope: &[u8],
+    resolve: keys::Resolve<'_>,
+    asking: bool,
+) -> Result<Vec<u8>, Unsealed> {
+    let plain = keys
+        .open(from, place, envelope, asking)
+        .map_err(|unopened| unsealed_of(&unopened, from.0, from.1))?;
+    keys.seal(entropy, to, place, &plain, resolve, asking)
+        .map_err(|unopened| match unopened {
+            Unopened::Unloaded | Unopened::Unsuited(_) => unsealed_of(&unopened, to.0, to.1),
+            Unopened::Unheld(_) | Unopened::Forged => Unsealed::from(refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!(
+                    "a move of {}.{} to audience {}.{}, which this device holds no generation of to seal it again under",
+                    place.0, place.1, to.0, to.1
+                ),
+            )),
+        })
 }
 
 /// docs/spec/sync/sealer.yaml, Noted

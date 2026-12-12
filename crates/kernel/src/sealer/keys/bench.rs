@@ -95,6 +95,28 @@ impl Bench {
             })
     }
 
+    /// docs/spec/fields/sealed.yaml, Audience
+    pub fn reseal(
+        &mut self,
+        audiences: [(&str, &str); 2],
+        place: (&str, &str),
+        envelope: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        super::super::resealed(
+            &mut self.keys,
+            &mut self.entropy,
+            audiences,
+            place,
+            envelope,
+            &|_, row| Some(row.to_owned()),
+            false,
+        )
+        .map_err(|unsealed| {
+            let failure = *unsealed.failure;
+            failure.refusal.or(failure.code).unwrap_or(failure.message)
+        })
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn deleted(&mut self, audience: (&str, &str), user: &str, member: &str) {
         self.keys.deleted(audience.0, audience.1, user, member, 0);
