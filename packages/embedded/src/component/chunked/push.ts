@@ -882,7 +882,7 @@ export class Push {
     ran: ReadonlySet<number> = new Set(),
   ): Promise<HeldAnswer[]> {
     const spelling = new Names(hosted);
-    if (this.#step(record, { kind: "ran" }).state.kind !== "trial")
+    if (this.#step(record, { kind: "ran" }).state.kind !== "executed")
       throw hostedError("EMBEDDED_INVARIANT", "a held record judged unprepared");
     const answers: HeldAnswer[] = [];
     for (const held of record.held ?? []) {

@@ -63,8 +63,6 @@ impl Limits {
     pub const STEP_ARGUMENT_BYTES: usize = 256;
     pub const UPLOAD_BYTES_READ: usize = 512;
     pub const INSERT_DOCUMENTS_WRITTEN: usize = 1;
-    pub const HELD_INDEX_RANGES: usize = 85;
-    pub const HELD_DOCUMENTS_READ: usize = 5;
     pub const HELD_BYTES_READ: usize = 1_280;
     pub const HELD_DOCUMENTS_WRITTEN: usize = 2;
     pub const HELD_BYTES_WRITTEN: usize = 512;

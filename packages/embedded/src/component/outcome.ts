@@ -83,9 +83,7 @@ export type Ran =
   | { readonly kind: "wrote"; readonly verdict: Verdict }
   | { readonly kind: "threw" | "oversized" | "limit" };
 
-/** `hold`: the trial of a record's rows' hold did not hold them, refused none of its own, and their
- * backlog is smaller than its last `held` answer's ({@link Hold}); `pass`: its row's owed key is
- * answered ({@link Owed}). */
+/** {@link Hold}, {@link Owed} */
 export type Event<R extends Receipted = Receipted> =
   | {
       readonly kind: "send" | "ask" | "past" | "lose" | "replay" | "rotate" | "hold" | "pass";

@@ -79,8 +79,6 @@ export const LIMITS_DECLARATION = {
   stepArgumentBytes: 256,
   uploadBytesRead: 512,
   insertDocumentsWritten: 1,
-  heldIndexRanges: 85,
-  heldDocumentsRead: 5,
   heldBytesRead: 1280,
   heldDocumentsWritten: 2,
   heldBytesWritten: 512,

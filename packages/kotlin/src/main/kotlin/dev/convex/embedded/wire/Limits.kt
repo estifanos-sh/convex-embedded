@@ -63,8 +63,6 @@ internal object Limits {
   const val stepArgumentBytes: Long = 256L
   const val uploadBytesRead: Long = 512L
   const val insertDocumentsWritten: Long = 1L
-  const val heldIndexRanges: Long = 85L
-  const val heldDocumentsRead: Long = 5L
   const val heldBytesRead: Long = 1280L
   const val heldDocumentsWritten: Long = 2L
   const val heldBytesWritten: Long = 512L

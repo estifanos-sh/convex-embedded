@@ -56,7 +56,7 @@ export type Event =
 
 export type State =
   | { readonly kind: "arrived" | "preparation" | "prepared" | "ahead" }
-  | { readonly kind: "trial" | "correction" | "judged"; readonly verdicts: readonly Verdict[] }
+  | { readonly kind: "executed" | "correction" | "judged"; readonly verdicts: readonly Verdict[] }
   | { readonly kind: "refused" | "rejected"; readonly code: string; readonly cause: Cause };
 
 export type Effect =
@@ -160,19 +160,19 @@ export class Admit {
       case "prepared":
         switch (event.kind) {
           case "ran":
-            return Admit.#to({ kind: "trial", verdicts: [] });
+            return Admit.#to({ kind: "executed", verdicts: [] });
           case "unrun":
             return Admit.#to({ kind: "ahead" });
           default:
             return this.#same();
         }
-      case "trial":
+      case "executed":
         switch (event.kind) {
           case "wrote":
             return Admit.#wrote(state.verdicts, event.wrote);
           case "again":
             return Admit.#to(
-              { kind: "trial", verdicts: [...state.verdicts, { refused: event.code }] },
+              { kind: "executed", verdicts: [...state.verdicts, { refused: event.code }] },
               { kind: "log", verdict: { refused: event.code } },
             );
           case "answer":
@@ -267,17 +267,17 @@ export class Admit {
     switch (wrote) {
       case "none":
         return Admit.#to(
-          { kind: "trial", verdicts: [...verdicts, "applied"] },
+          { kind: "executed", verdicts: [...verdicts, "applied"] },
           { kind: "log", verdict: "applied" },
         );
       case "kept":
         return Admit.#to(
-          { kind: "trial", verdicts: [...verdicts, "retracted"] },
+          { kind: "executed", verdicts: [...verdicts, "retracted"] },
           { kind: "log", verdict: "retracted" },
         );
       case "respelled":
         return Admit.#to(
-          { kind: "trial", verdicts: [...verdicts, "applied"] },
+          { kind: "executed", verdicts: [...verdicts, "applied"] },
           { kind: "correct" },
           { kind: "log", verdict: "applied" },
         );
@@ -290,7 +290,7 @@ export class Admit {
 
   static #corrected(this: void, verdicts: readonly Verdict[]): Stepped {
     return Admit.#to(
-      { kind: "trial", verdicts: [...verdicts, "replaced"] },
+      { kind: "executed", verdicts: [...verdicts, "replaced"] },
       { kind: "log", verdict: "replaced" },
     );
   }

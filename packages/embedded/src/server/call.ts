@@ -842,11 +842,7 @@ export class Call {
     return -1;
   }
 
-  /** {@link Hold}: `pushed`, the call's first, whose rows' hold the trial did not hold and which
-   * the fold refused none of its own rows: answered `held` unrun, its counter unspent, at the row
-   * of the greatest backlog with the backlog of every row, and the call ends; refused
-   * `EMBEDDED_INADMISSIBLE` `limitExceeded` where that backlog is not smaller than the one its last
-   * `held` answer named, so the rounds end by a counted fact. */
+  /** {@link Hold} */
   async #wait(pushed: Entry): Promise<number | "end"> {
     const rows = new Map(
       this.#unborn(pushed).map(({ table, rowId }) => [
@@ -866,7 +862,7 @@ export class Call {
         wait = { table, rowId, ts: row.ts, seq: row.seq, backlog: row.rows };
     }
     if (wait === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "a held record's trial named no row of its own");
+      throw hostedError("EMBEDDED_INVARIANT", "a held record named no row of its own");
     const waited = this.request.waited;
     Transport.why("held", pushed.counter, backlog, waited?.rows ?? -1);
     if (waited?.counter === pushed.counter && backlog >= waited.rows)
