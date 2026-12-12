@@ -1464,6 +1464,38 @@ impl History {
         clippy::too_many_lines,
         reason = "one harness step, checked as it builds"
     )]
+    /// The log's folded rows, by writer and counter: their frontiers.
+    fn logged(&self) -> BTreeMap<Writer, BTreeMap<u64, &Frontier>> {
+        let mut rows: BTreeMap<Writer, BTreeMap<u64, &Frontier>> = BTreeMap::new();
+        for entry in &self.log {
+            if entry.applied != Some(false) {
+                rows.entry(entry.row.writer)
+                    .or_default()
+                    .insert(entry.row.counter, &entry.row.frontier);
+            }
+        }
+        rows
+    }
+
+    /// `start` lowered until every logged row above it names it (docs/spec/fields/merge.yaml,
+    /// Floor): a writer's latest frontier alone misses its earlier rows above the floor, which a
+    /// fold that has not met them yet still folds.
+    fn lowered(&self, start: &Frontier) -> (Frontier, u64, u64) {
+        let rows = self.logged();
+        let writers: Vec<Writer> = rows.keys().copied().collect();
+        let read: std::cell::RefCell<HashMap<Writer, u64>> = std::cell::RefCell::default();
+        lowered(start, &writers, &|writer, counter| {
+            let mut read = read.borrow_mut();
+            let through = read.insert(*writer, counter).unwrap_or(u64::MAX);
+            let above: Vec<Frontier> = rows
+                .get(writer)?
+                .range(counter + 1..=through.max(counter))
+                .map(|(_, frontier)| (*frontier).clone())
+                .collect();
+            (!above.is_empty()).then(|| Frontier::meet(&above))
+        })
+    }
+
     fn seed(&mut self) {
         let mut latest: BTreeMap<Writer, (u64, Frontier)> = BTreeMap::new();
         for entry in self
@@ -1491,26 +1523,11 @@ impl History {
             }
         }
         let start = Frontier::new(start.into_iter().filter(|(_, at)| *at > 0).collect());
-        let mut rows: BTreeMap<Writer, BTreeMap<u64, &Frontier>> = BTreeMap::new();
-        for entry in &self.log {
-            if entry.applied != Some(false) {
-                rows.entry(entry.row.writer)
-                    .or_default()
-                    .insert(entry.row.counter, &entry.row.frontier);
-            }
+        let (mut floor, reads, meets) = self.lowered(&start);
+        for (writer, counter) in self.floor.entries() {
+            floor.raise(*writer, *counter);
         }
-        let writers: Vec<Writer> = rows.keys().copied().collect();
-        let read: std::cell::RefCell<HashMap<Writer, u64>> = std::cell::RefCell::default();
-        let (floor, reads, meets) = lowered(&start, &writers, &|writer, counter| {
-            let mut read = read.borrow_mut();
-            let through = read.insert(*writer, counter).unwrap_or(u64::MAX);
-            let above: Vec<Frontier> = rows
-                .get(writer)?
-                .range(counter + 1..=through.max(counter))
-                .map(|(_, frontier)| (*frontier).clone())
-                .collect();
-            (!above.is_empty()).then(|| Frontier::meet(&above))
-        });
+        let rows = self.logged();
         let mut refused: HashMap<Writer, u64> = HashMap::new();
         for entry in &self.log {
             let run = refused
@@ -1674,7 +1691,7 @@ impl History {
                 .chain(&self.log[self.settled..])
                 .map(|entry| entry.row.frontier.clone()),
         );
-        let floor = Frontier::meet(&views);
+        let (floor, ..) = self.lowered(&Frontier::meet(&views));
         let sampled: Vec<Frontier> = views
             .iter()
             .step_by((views.len() / 8).max(1))
