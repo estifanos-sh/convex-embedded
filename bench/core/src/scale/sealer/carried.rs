@@ -788,42 +788,79 @@ fn outdated() -> Result<(bool, bool, bool), String> {
     Ok((opened, refused, moved && unmoved))
 }
 
-/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split, Anchored: an owner whose
-/// store holds a member's account log past an `Approved` that member's device signed, naming a
-/// device public of suite 3, and that device's audience entry anchored at it. Whether the owner's
-/// next seal is refused unsuited, where a device that waits for the account log to reach the
-/// anchor never answers, and one that takes the log for read holds the entry against its signer.
-fn superseded() -> Result<bool, String> {
-    let vault = super::attacks::vault([78; 32], "superseded", 1)?;
+/// The digest of the last entry a store holds of a keyring, and the length it holds.
+fn tip(held: &KeyringsHeld, root: &Digest) -> Result<(Digest, usize), String> {
+    held.logs
+        .iter()
+        .find(|(each, _)| each == root)
+        .and_then(|(_, entries)| {
+            let last = entries.last().and_then(|entry| decoded(&entry.bytes))?;
+            Some((last.digest().ok()?, entries.len()))
+        })
+        .ok_or_else(|| "a store that holds no log of a keyring it names".to_owned())
+}
+
+/// docs/spec/fields/sealed.yaml, Suited: the first member's account log one entry past what
+/// `held` has of it, an `Approved` that member's device signed naming `device` with a public of
+/// suite 3. The entry, the length before it, and the deployment's answers to an owner's reads of
+/// its own log and of that one.
+fn outpaced(
+    vault: &super::attacks::Vault,
+    held: &KeyringsHeld,
+    device: [u8; 32],
+) -> Result<(Entry, usize, [remote::KeyringAnswer; 2]), String> {
     let other = vault.others.first().ok_or("an audience of no members")?;
     let account = other.root().map_err(fail)?;
-    let held = super::copied(&vault.held);
-    let tip = |held: &KeyringsHeld, root: &Digest| {
-        held.logs
-            .iter()
-            .find(|(each, _)| each == root)
-            .and_then(|(_, entries)| {
-                let last = entries.last().and_then(|entry| decoded(&entry.bytes))?;
-                Some((last.digest().ok()?, entries.len()))
-            })
-            .ok_or("a store that holds no log of a keyring it names")
-    };
-    let (signed, length) = tip(&held, &account)?;
+    let (signed, length) = tip(held, &account)?;
     let own = vault.owner.root().map_err(fail)?;
-    let (_, whole) = tip(&held, &own)?;
-    let (prev, _) = tip(&held, &vault.deployment.root)?;
-    let fresh = seal::Device::new(&[79; 32]).map_err(fail)?;
+    let (_, whole) = tip(held, &own)?;
     let approved = Entry::signed(
         &other.device,
         signed,
         None,
         Op::Approved {
-            member: fresh.key(),
+            member: device,
             proof: [0; 32],
             public: later(),
         },
     )
     .map_err(fail)?;
+    let answered = |root: &Digest, length: usize, entries: Vec<Value>| {
+        let mut answer = Object::with_capacity(2);
+        answer.insert("length", super::number(length));
+        answer.insert("entries", Value::Array(entries));
+        remote::KeyringAnswer::Read {
+            key: format!("entries:{}", Hex::encode(root)),
+            result: Ok(Value::Object(answer)),
+        }
+    };
+    let stopped = super::entry_answer(
+        length,
+        &KeyringEntry {
+            bytes: encoded(&approved, Entry::encode),
+            recipients: Vec::new(),
+        },
+    );
+    let answers = [
+        answered(&own, whole, Vec::new()),
+        answered(&account, length + 1, vec![stopped]),
+    ];
+    Ok((approved, length, answers))
+}
+
+/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split, Anchored: an owner whose
+/// store holds a member's account log past an `Approved` that member's device signed, naming a
+/// device public of suite 3, and that device's audience entry anchored at it, the entry read
+/// before the account's log with `early` and after it without. Whether the owner's next seal is
+/// refused unsuited, where a device that waits for the account log to reach the anchor never
+/// answers, and one that takes the log for read holds the entry against its signer.
+fn superseded(early: bool) -> Result<bool, String> {
+    let vault = super::attacks::vault([78; 32], "superseded", 1)?;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let held = super::copied(&vault.held);
+    let (prev, _) = tip(&held, &vault.deployment.root)?;
+    let fresh = seal::Device::new(&[79; 32]).map_err(fail)?;
+    let (approved, length, answers) = outpaced(&vault, &held, fresh.key())?;
     let anchored = Entry::signed(
         &other.device,
         prev,
@@ -841,39 +878,50 @@ fn superseded() -> Result<bool, String> {
     owning
         .seal((TABLE, "superseded"), super::FIELD, b"before")
         .map_err(|refusal| format!("an owner that seals nothing to its own audience: {refusal}"))?;
-    let answered = |root: &Digest, length: usize, entries: Vec<Value>| {
-        let mut answer = Object::with_capacity(2);
-        answer.insert("length", super::number(length));
-        answer.insert("entries", Value::Array(entries));
-        remote::KeyringAnswer::Read {
-            key: format!("entries:{}", Hex::encode(root)),
-            result: Ok(Value::Object(answer)),
-        }
-    };
-    let stopped = super::entry_answer(
-        length,
-        &KeyringEntry {
-            bytes: encoded(&approved, Entry::encode),
-            recipients: Vec::new(),
-        },
-    );
-    owning.answer(vec![
-        answered(&own, whole, Vec::new()),
-        answered(&account, length + 1, vec![stopped]),
-    ]);
-    owning.extend(
-        (TABLE, "superseded"),
-        kept(vec![encoded(&anchored, Entry::encode)]),
-    );
+    let entry = kept(vec![encoded(&anchored, Entry::encode)]);
+    if early {
+        owning.extend((TABLE, "superseded"), entry);
+        owning.answer(answers.into());
+    } else {
+        owning.answer(answers.into());
+        owning.extend((TABLE, "superseded"), entry);
+    }
     Ok(owning
         .seal((TABLE, "superseded"), super::FIELD, b"after")
         .is_err_and(|refusal| refusal == "unsuited"))
 }
 
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 18], String> {
+/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Generation: an owner removing
+/// the second of two members, with the first's account log read past an entry naming a public of
+/// suite 3 and without. Whether the removal re-keys where no log stopped, and wraps no generation
+/// where one did, where a re-key that reads the stopped log's key wraps the next generation to a
+/// key the unread entry may have replaced.
+fn unwrapped() -> Result<(bool, bool), String> {
+    let mut rekeyed = [false; 2];
+    for (stopped, rekeyed) in [false, true].into_iter().zip(&mut rekeyed) {
+        let vault = super::attacks::vault([80; 32], "unwrapped", 2)?;
+        let held = super::copied(&vault.held);
+        let fresh = seal::Device::new(&[81; 32]).map_err(fail)?;
+        let (_, _, [own, account]) = outpaced(&vault, &held, fresh.key())?;
+        let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+        owning
+            .seal((TABLE, "unwrapped"), super::FIELD, b"before")
+            .map_err(|refusal| format!("an owner that seals nothing to its audience: {refusal}"))?;
+        owning.answer(if stopped {
+            vec![own, account]
+        } else {
+            vec![own]
+        });
+        *rekeyed = owning.remove((TABLE, "unwrapped"), "member1")?;
+    }
+    Ok((rekeyed[0], !rekeyed[1]))
+}
+
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
     let adopted = adopted()?;
     let outdated = outdated()?;
-    let superseded = superseded()?;
+    let superseded = (superseded(false)?, superseded(true)?);
+    let unwrapped = unwrapped()?;
     let misdirected = misdirected()?;
     let suited = suited()?;
     let stopped = stopped()?;
@@ -942,7 +990,19 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 18], String> {
         ),
         (
             "seal past an entry anchored at an account stopped at an undeclared suite is refused unsuited",
-            u64::from(superseded),
+            u64::from(superseded.0),
+        ),
+        (
+            "seal past an entry read before the account it is anchored at stopped at an undeclared suite is refused unsuited",
+            u64::from(superseded.1),
+        ),
+        (
+            "removal beside a member whose account no log stopped re-keys",
+            u64::from(unwrapped.0),
+        ),
+        (
+            "removal beside a member whose account stopped at an undeclared suite wraps it no generation",
+            u64::from(unwrapped.1),
         ),
         (
             "invite whose log names the escrow its link derives files a join",
