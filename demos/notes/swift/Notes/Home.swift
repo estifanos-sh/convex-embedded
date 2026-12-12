@@ -21,14 +21,7 @@ struct HomeScreen: View {
     .navigationBarTitleDisplayMode(.inline)
     .searchable(text: Binding(get: { search?.query ?? "" }, set: { search?.query = $0 }), prompt: "Search")
     .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        Button {
-          workspace.show(.settings)
-        } label: {
-          SyncBadge(connection: app.connection, linked: links(app.session))
-        }
-        .accessibilityHint(Phase.words(app.connection, linked: links(app.session)) ?? "")
-      }
+      ToolbarItem(placement: .topBarLeading) { SyncButton(app: app, workspace: workspace) }
       ToolbarItem(placement: .topBarTrailing) { NewMenu(workspace: workspace) }
       ToolbarSpacer(.fixed, placement: .topBarTrailing)
       ToolbarItem(placement: .topBarTrailing) {

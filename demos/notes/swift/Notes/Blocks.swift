@@ -215,7 +215,8 @@ final class Body {
   }
   var failure: Failure? { failures.min { $0.key < $1.key }?.value }
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
-  @ObservationIgnored var changed: (() -> Void)?
+  /// Told when the head, or the head's row, changed: the lead field shows it, and no other block.
+  @ObservationIgnored var headChanged: (() -> Void)?
   /// Told each time the reads answer, with the blocks whose rows changed.
   @ObservationIgnored var answered: ((Set<String>) -> Void)?
   /// Told each intent's function and the bytes of its arguments.
@@ -716,10 +717,8 @@ final class Body {
   /// The rows as they now stand, once both reads and the first page of blocks answered, each later
   /// page growing them as it lands.
   private func read() {
-    guard let orders = outline.value, !blocks.broken, blocks.status != .loadingFirstPage else {
-      changed?()
-      return
-    }
+    guard let orders = outline.value, !blocks.broken, blocks.status != .loadingFirstPage else { return }
+    let was = head
     var order = top
     var reordered: Set<String> = []
     if outline.answers != outlined {
@@ -780,10 +779,7 @@ final class Body {
         renamed?(id, now)
       }
     }
-    guard !moved.isEmpty || relay || grew || !loaded || drained else {
-      changed?()
-      return
-    }
+    guard !moved.isEmpty || relay || grew || !loaded || drained else { return }
     drained = false
     if grew { whole = true }
     top = order
@@ -804,7 +800,7 @@ final class Body {
     if frames == nil || !added.isEmpty || grew { lay() }
     if !loaded { loaded = true }
     answered?(moved)
-    changed?()
+    if head != was || head.map(moved.contains) == true { headChanged?() }
   }
 
   @ObservationIgnored private var top: [String] = []

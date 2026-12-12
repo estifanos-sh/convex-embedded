@@ -128,7 +128,7 @@ final class Lead: NSObject, UITextViewDelegate {
     input.addSubview(input.hint)
     input.typingAttributes = Self.titled
     title.changed = { [weak self] in self?.render() }
-    body.changed = { [weak self] in self?.render() }
+    body.headChanged = { [weak self] in self?.render() }
     body.leadCaret = { [weak self] at, typing in self?.caret(at, typing) }
     body.leadShown = { [weak self] id in self?.rich(id) }
     body.lead = { [weak self] text, at in self?.type(text, at: at) }

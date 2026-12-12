@@ -65,6 +65,23 @@ enum Phase: CaseIterable {
 
 /// Sync in one short phrase and its symbol, always shown: whether this device is up to date,
 /// offline, or linked straight to another of its devices.
+/// The sync badge, opening Settings. It alone reads the connection, so a write going out and
+/// landing renders the badge and not the screen around it.
+struct SyncButton: View {
+  let app: AppModel
+  let workspace: Workspace
+
+  var body: some View {
+    let linked = links(app.session)
+    Button {
+      workspace.show(.settings)
+    } label: {
+      SyncBadge(connection: app.connection, linked: linked)
+    }
+    .accessibilityHint(Phase.words(app.connection, linked: linked) ?? "")
+  }
+}
+
 struct SyncBadge: View {
   let connection: Connection
   let linked: Int

@@ -253,18 +253,21 @@ final class TextCell: UICollectionViewCell {
     marker.accessibilityLabel =
       type == "checkListItem" ? (row.props["checked"] == .bool(true) ? "Checked" : "Unchecked")
       : type == "toggleListItem" ? (open ? "Collapse" : "Expand") : nil
-    let rendered = Typeset.attributed(row.content, type, row.props)
     let typing = input.isFirstResponder && (editor.content.typing(row.id) || input.markedTextRange != nil)
-    if !typing, !input.attributedText.isEqual(to: rendered) {
-      if input.isFirstResponder {
-        let selection = Self.mapped(input.selectedRange, from: input.text ?? "", to: rendered.string)
-        input.attributedText = rendered
-        input.selectedRange = selection
-      } else {
-        input.attributedText = rendered
+    // While keys are still to land the input holds them, so its row's text is not set over them.
+    if !typing {
+      let rendered = Typeset.attributed(row.content, type, row.props)
+      if !input.attributedText.isEqual(to: rendered) {
+        if input.isFirstResponder {
+          let selection = Self.mapped(input.selectedRange, from: input.text ?? "", to: rendered.string)
+          input.attributedText = rendered
+          input.selectedRange = selection
+        } else {
+          input.attributedText = rendered
+        }
+        measured = nil
+        input.base = EditorController.owned(rendered.string)
       }
-      measured = nil
-      input.base = EditorController.owned(rendered.string)
     }
     input.typingAttributes = Typeset.attributes([:], type, row.props)
     hint.font = font

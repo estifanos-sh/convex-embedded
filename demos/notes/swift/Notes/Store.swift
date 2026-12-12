@@ -489,7 +489,7 @@ final class Perf {
     case rows = "rows main"
   }
 
-  private(set) var samples: [Kind: [Double]] = [:]
+  @ObservationIgnored private(set) var samples: [Kind: [Double]] = [:]
   @ObservationIgnored private let log = Logger(subsystem: "dev.convex.embedded.notes", category: "perf")
   @ObservationIgnored let launched = ContinuousClock.now
 
@@ -501,7 +501,7 @@ final class Perf {
   }
 
   /// The bytes of each intent's arguments, by function.
-  private(set) var written: [String: [Int]] = [:]
+  @ObservationIgnored private(set) var written: [String: [Int]] = [:]
 
   func wrote(_ name: String, _ bytes: Int) {
     written[name, default: []].append(bytes)
