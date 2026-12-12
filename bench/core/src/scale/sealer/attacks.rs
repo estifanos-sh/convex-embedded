@@ -699,7 +699,7 @@ fn roots(seed: Digest, n: usize) -> Result<u64, String> {
 }
 
 /// Holds no other log: an account log verifies alone.
-struct Alone;
+pub(super) struct Alone;
 
 impl seal::Held for Alone {
     fn account(&self, _: &Digest) -> Option<&Log> {

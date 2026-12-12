@@ -20,7 +20,7 @@ use std::path::Path;
 
 use kernel::Sealing;
 use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public};
-use seal::{Entropy, Invitation};
+use seal::{Entropy, Invitation, Log, SealError};
 use storage::{KeyringEntry, KeyringStop, KeyringsHeld};
 use value::{Digest, Hex, Object, Value};
 
@@ -1029,6 +1029,106 @@ fn declared(dir: &Path) -> Result<bool, String> {
     Ok(refusal.is_none() && rekeyed && dropped)
 }
 
+/// The deployment's answer to a read of the keyring `root` from its length `length`: one entry
+/// past it, of suite 3.
+fn outrun(root: &Digest, length: usize) -> remote::KeyringAnswer {
+    let mut later = value::Writer::new();
+    later.u32(3);
+    let mut answer = Object::with_capacity(2);
+    answer.insert("length", super::number(length + 1));
+    answer.insert(
+        "entries",
+        Value::Array(vec![super::entry_answer(
+            length,
+            &KeyringEntry {
+                bytes: later.finish(),
+                recipients: Vec::new(),
+            },
+        )]),
+    );
+    remote::KeyringAnswer::Read {
+        key: format!("entries:{}", Hex::encode(root)),
+        result: Ok(Value::Object(answer)),
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Split: an account's log extended by an entry it refuses, the public
+/// the entry names being of suite 3: an `Approved` of a fresh device its device signed, and a
+/// `Reset` its recovery key signed. Whether the log holds no device the refused `Approved` named,
+/// and still holds its own device past the refused `Reset`, where a verifier that seats the member
+/// or resets the log before it reads the public leaves the refused entry's change in the log.
+fn unmoved() -> Result<[bool; 2], String> {
+    let mut entropy = Entropy::new([91; 32]);
+    let account = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let fresh = seal::Device::new(&[92; 32]).map_err(fail)?;
+    let recovery = seal::Device::new(&[93; 32]).map_err(fail)?;
+    let tip = |entries: &[Entry]| {
+        entries
+            .last()
+            .ok_or("an account with no root")?
+            .digest()
+            .map_err(fail)
+    };
+    let mut entries = account.log.clone();
+    let mut log = Log::verify(&entries, &super::attacks::Alone).map_err(fail)?;
+    entries.push(
+        Entry::signed(
+            &account.device,
+            tip(&entries)?,
+            None,
+            Op::Approved {
+                member: fresh.key(),
+                proof: [0; 32],
+                public: later(),
+            },
+        )
+        .map_err(fail)?,
+    );
+    let approved = matches!(
+        log.extend(&entries, &super::attacks::Alone),
+        Err(SealError::Unsuited(3))
+    ) && !log.device(&fresh.key());
+
+    let mut entries = account.log.clone();
+    let mut log = Log::verify(&entries, &super::attacks::Alone).map_err(fail)?;
+    entries.push(
+        Entry::signed(
+            &account.device,
+            tip(&entries)?,
+            None,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Recovery,
+                    key: recovery.key(),
+                },
+                recipient: None,
+                via: Vec::new(),
+                public: Some(recovery.holder().published().clone()),
+            },
+        )
+        .map_err(fail)?,
+    );
+    log.extend(&entries, &super::attacks::Alone).map_err(fail)?;
+    entries.push(
+        Entry::signed(
+            &recovery,
+            tip(&entries)?,
+            None,
+            Op::Reset {
+                keep: fresh.key(),
+                public: later(),
+            },
+        )
+        .map_err(fail)?,
+    );
+    let reset = matches!(
+        log.extend(&entries, &super::attacks::Alone),
+        Err(SealError::Unsuited(3))
+    ) && log.device(&account.device.key())
+        && !log.device(&fresh.key());
+    Ok([approved, reset])
+}
+
 /// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split, Held: a member whose
 /// store is kept and opened again, no answer since: as it stood, and after its audience's keyring
 /// was answered an entry of suite 3 past its tip. Whether its next seal is admitted after the
@@ -1057,24 +1157,7 @@ fn resealed(dir: &Path) -> Result<[bool; 2], String> {
         let mut author = Sealing::load(&other.seed, "member0", held)?;
         author.seal((TABLE, "resealed"), super::FIELD, b"before")?;
         if stopped {
-            let mut later = value::Writer::new();
-            later.u32(3);
-            let mut answer = Object::with_capacity(2);
-            answer.insert("length", super::number(length + 1));
-            answer.insert(
-                "entries",
-                Value::Array(vec![super::entry_answer(
-                    length,
-                    &KeyringEntry {
-                        bytes: later.finish(),
-                        recipients: Vec::new(),
-                    },
-                )]),
-            );
-            author.answer(vec![remote::KeyringAnswer::Read {
-                key: format!("entries:{}", Hex::encode(&root)),
-                result: Ok(Value::Object(answer)),
-            }]);
+            author.answer(vec![outrun(&root, length)]);
         }
         let mut author = super::restart(author, &other.seed, "member0", &store, [88; 32])?;
         outcomes.push(author.seal((TABLE, "resealed"), super::FIELD, b"after"));
@@ -1279,6 +1362,21 @@ fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
     ])
 }
 
+/// docs/spec/sync/keys.yaml, Split: what a log that refuses an entry keeps of it.
+fn stops() -> Result<[(&'static str, u64); 2], String> {
+    let unmoved = unmoved()?;
+    Ok([
+        (
+            "account log that refuses an `Approved` naming a public of an undeclared suite seats no device it named",
+            u64::from(unmoved[0]),
+        ),
+        (
+            "account log that refuses a `Reset` naming a public of an undeclared suite keeps its devices",
+            u64::from(unmoved[1]),
+        ),
+    ])
+}
+
 fn trust(dir: &Path) -> Result<[(&'static str, u64); 12], String> {
     let adopted = adopted()?;
     let misdirected = misdirected()?;
@@ -1392,7 +1490,12 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ),
     ];
     let mut pass = true;
-    for (name, held) in seeds.into_iter().chain(trust(&dir)?).chain(suites(&dir)?) {
+    for (name, held) in seeds
+        .into_iter()
+        .chain(trust(&dir)?)
+        .chain(suites(&dir)?)
+        .chain(stops()?)
+    {
         pass &= held == 1;
         lines.push(super::super::gate(
             format!("sealer: rooms: {name}"),

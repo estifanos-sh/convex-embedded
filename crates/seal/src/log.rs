@@ -388,7 +388,8 @@ impl Log {
             entered: BTreeMap::new(),
         };
         if let Some(public) = public {
-            log.publish(member.key, public)?;
+            let name = reaches(public)?;
+            log.publish(member.key, name, public);
         }
         Ok(log)
     }
@@ -457,8 +458,9 @@ impl Log {
                 },
                 Kind::Device,
             ) if via.is_empty() && member.kind == Kind::Recovery && !self.holds(Kind::Recovery) => {
+                let name = reaches(public)?;
                 self.add(member)?;
-                self.publish(member.key, public)?;
+                self.publish(member.key, name, public);
             }
             (
                 Op::Linked {
@@ -469,11 +471,12 @@ impl Log {
                 },
                 Kind::Device,
             ) if !self.holds(Kind::Link) && self.keys.keyed() => {
+                let name = reaches(public)?;
                 self.add(&Member {
                     kind: Kind::Link,
                     key: *key,
                 })?;
-                self.publish(*key, public)?;
+                self.publish(*key, name, public);
                 self.keys = Keys::Keyed(Some(Coded {
                     generation: self.newest().unwrap_or_default(),
                     key: *key,
@@ -489,11 +492,12 @@ impl Log {
                 },
                 Kind::Device,
             ) if self.keys.keyed() => {
+                let name = reaches(public)?;
                 self.add(&Member {
                     kind: Kind::Device,
                     key: *member,
                 })?;
-                self.publish(*member, public)?;
+                self.publish(*member, name, public);
                 self.approvals.insert(*member, *proof);
             }
             (Op::Labeled { nonce, sealed }, Kind::Device)
@@ -517,8 +521,9 @@ impl Log {
                 },
                 Kind::Link,
             ) if via.is_empty() && member.kind == Kind::Device && !self.spent.contains(&signer) => {
+                let name = reaches(public)?;
                 self.add(member)?;
-                self.publish(member.key, public)?;
+                self.publish(member.key, name, public);
                 self.spent.insert(signer);
             }
             (Op::Remove { member }, Kind::Device)
@@ -532,8 +537,9 @@ impl Log {
                 self.remove(member)?;
             }
             (Op::Reset { keep, public }, Kind::Recovery) => {
+                let name = reaches(public)?;
                 self.reset(&signer, keep)?;
-                self.publish(*keep, public)?;
+                self.publish(*keep, name, public);
             }
             (
                 Op::Key {
@@ -1339,11 +1345,9 @@ impl Log {
     }
 
     /// docs/spec/sync/seal.yaml, Published
-    fn publish(&mut self, member: [u8; 32], public: &Public) -> Result<(), SealError> {
-        let name = reaches(public)?;
+    fn publish(&mut self, member: [u8; 32], name: [u8; 32], public: &Public) {
         self.published.insert(name, public.clone());
         self.recipients.insert(member, name);
-        Ok(())
     }
 
     /// docs/spec/sync/seal.yaml, Published
