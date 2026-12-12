@@ -139,7 +139,7 @@ struct SearchResults: View {
         Section {
           ForEach(found.pages, id: \.page.id) { item in
             Button {
-              open(item.page.id)
+              open(item.page.id, in: item.space)
             } label: {
               PageLabel(icon: item.page.icon, name: item.page.shown, detail: Text(item.space.name))
               .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,7 +155,7 @@ struct SearchResults: View {
         Section {
           ForEach(found.hits, id: \.hit.id) { item in
             Button {
-              open(item.hit.page)
+              open(item.hit.page, in: item.space)
             } label: {
               let page = item.space.row(item.hit.page)
               PageLabel(icon: page?.icon, name: page?.shown ?? "Untitled", detail: Text(search.snippet(item.hit.text)), lines: 2)
@@ -184,9 +184,9 @@ struct SearchResults: View {
     .onChange(of: workspace.ordered.map(\.id)) { search.reopen() }
   }
 
-  private func open(_ page: PageID) {
+  private func open(_ page: PageID, in space: SpaceModel) {
     close()
-    workspace.show(.page(page))
+    workspace.show(.page(page, space.id))
   }
 }
 

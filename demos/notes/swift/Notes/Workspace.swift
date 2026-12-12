@@ -5,7 +5,11 @@ import Observation
 /// Where the detail shows, or the compact stack pushes.
 enum Route: Hashable {
   case space(SpaceID)
-  case page(PageID)
+  /// A page and the space it was opened in. The space is carried, never found again from the
+  /// page ids its tree lists: a page this device made is opened by its minted id, and once its
+  /// write settles the tree lists it under its hosted id (docs/spec/storage/ids.md, Reached), as
+  /// the React Native and Android routes carry it.
+  case page(PageID, SpaceID)
   case trash
   case settings
   case devices
@@ -118,32 +122,21 @@ final class Workspace {
     return page
   }
 
-  /// The page already held, or one opened in the space its row names.
-  func page(_ id: PageID) -> PageModel? {
-    if let held = opened[id] { return held }
-    for model in ordered where model.holds(id) { return page(id, in: model) }
-    return nil
+  /// The page a route names, once its space is listed.
+  func page(_ id: PageID, in space: SpaceID) -> PageModel? {
+    self.space(space).map { page(id, in: $0) }
   }
 
   /// Shows `route` in the detail, or pushed on the compact stack over home.
   func show(_ route: Route) {
     path = [route]
-    if case .page(let id) = route { visit(id) }
-  }
-
-  /// Opens `page`, over its space's screen when that is the one shown.
-  func open(_ page: PageID) {
-    if let space = models.values.first(where: { $0.holds(page) }), path.last == .space(space.id) {
-      push(.page(page))
-    } else {
-      show(.page(page))
-    }
+    if case .page(let id, _) = route { visit(id) }
   }
 
   /// Pushes a page over the one shown, on the compact stack, as a subpage link does.
   func push(_ route: Route) {
     path.append(route)
-    if case .page(let id) = route { visit(id) }
+    if case .page(let id, _) = route { visit(id) }
   }
 
   private func visit(_ id: PageID) {
@@ -177,14 +170,14 @@ final class Workspace {
     do {
       let made: PageID = try await client.mutation("pages:create", with: args)
       if let parent { space.collapsed.remove(parent) }
-      show(.page(made))
+      show(.page(made, space.id))
     } catch {
       failure = Failure(error)
     }
   }
 
   func trash(_ page: PageID) async {
-    path.removeAll { $0 == .page(page) }
+    path.removeAll { if case .page(page, _) = $0 { true } else { false } }
     await run("pages:trash", ["id": page])
   }
 
@@ -195,7 +188,7 @@ final class Workspace {
     let shown: (Route) -> Bool = { route in
       switch route {
       case .space(let id): id == space.id
-      case .page(let id): space.holds(id)
+      case .page(_, let id): id == space.id
       default: false
       }
     }
@@ -353,11 +346,6 @@ final class SpaceModel: Identifiable {
   func trashRefusal(_ page: PageID) -> String? {
     if !editable { return "You can read \(name) but not change it. Ask its owner to make you an editor." }
     return nil
-  }
-
-  /// Whether the page is this space's, as far as the loaded rows and the tree tell.
-  func holds(_ page: PageID) -> Bool {
-    byId[page] != nil || tree.rows.contains { $0.page == page }
   }
 
   @ObservationIgnored private var byId: [PageID: PageRow] = [:]

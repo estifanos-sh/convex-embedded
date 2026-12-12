@@ -206,8 +206,8 @@ struct Detail: View {
     switch route {
     case .space(let id)?:
       if let space = workspace.space(id) { SpaceScreen(workspace: workspace, space: space) } else { LoadingState() }
-    case .page(let id)?:
-      if let page = workspace.page(id) {
+    case .page(let id, let space)?:
+      if let page = workspace.page(id, in: space) {
         PageScreen(app: app, workspace: workspace, page: page).id(id)
       } else {
         LoadingState().background(Theme.backgroundSecondary)

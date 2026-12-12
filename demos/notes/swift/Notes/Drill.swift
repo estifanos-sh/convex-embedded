@@ -140,14 +140,14 @@ final class Drill {
   private func open(_ title: String, _ workspace: Workspace) async {
     guard let (space, id) = await find(title, workspace) else { return }
     let page = workspace.page(id, in: space)
-    still { workspace.show(.page(id)) }
+    still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
   }
 
   private func screen(_ name: String, _ workspace: Workspace) async {
     let shown: PageModel? = {
-      guard case .page(let id)? = workspace.detail else { return nil }
-      return workspace.page(id)
+      guard case .page(let id, let space)? = workspace.detail else { return nil }
+      return workspace.page(id, in: space)
     }()
     switch name {
     case "share": if let shown { workspace.sheet = .share(shown.space.id) }
@@ -209,7 +209,7 @@ final class Drill {
     await until { space.pages.value != nil || space.pages.failed != nil }
     guard let first = space.pages.value?.first else { return }
     let page = workspace.page(first.id, in: space)
-    still { workspace.show(.page(first.id)) }
+    still { workspace.show(.page(first.id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
     guard page.loaded else { return }
     for character in " quick brown fox" {
@@ -259,7 +259,7 @@ final class Drill {
       return log.notice("drill type refused: no page titled \(parts[0], privacy: .public)")
     }
     let page = workspace.page(id, in: space)
-    still { workspace.show(.page(id)) }
+    still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
     if let failure = page.unavailable {
       return log.notice("drill type refused: the page is unavailable, \(String(describing: failure), privacy: .public)")
@@ -282,7 +282,7 @@ final class Drill {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
-    still { workspace.show(.page(id)) }
+    still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
     await until { page.body.loaded && page.body.keyboard != nil }
     for character in parts[1] {
@@ -304,7 +304,7 @@ final class Drill {
     guard let space = workspace.ordered.first(where: { $0.name == parts[0] }) else { return }
     still { workspace.show(.space(space.id)) }
     await workspace.create(in: space, under: nil)
-    guard case .page(let id)? = workspace.detail else {
+    guard case .page(let id, _)? = workspace.detail else {
       return log.notice("drill refile refused: Write opened no page")
     }
     let page = workspace.page(id, in: space)
@@ -345,7 +345,7 @@ final class Drill {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
     guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
-    still { workspace.show(.page(id)) }
+    still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
     await until { page.body.loaded && page.body.lead != nil }
     page.body.lead?("\n", nil)
@@ -365,7 +365,7 @@ final class Drill {
     let parts = spec.split(separator: "|", maxSplits: 2).map(String.init)
     guard parts.count == 3, let at = Int(parts[1]), let (space, id) = await find(parts[0], workspace) else { return }
     let page = workspace.page(id, in: space)
-    still { workspace.show(.page(id)) }
+    still { workspace.show(.page(id, space.id)) }
     await until { page.loaded || page.unavailable != nil }
     await until { page.body.loaded && page.body.lead != nil }
     page.body.lead?(parts[2].replacingOccurrences(of: "⏎", with: "\n"), at)
@@ -559,7 +559,7 @@ final class Drill {
       case .string(var shown)? = blocks.first?["content"]?["text"]
     else { return }
     let page = workspace.page(theirs, in: space)
-    still { workspace.show(.page(theirs)) }
+    still { workspace.show(.page(theirs, space.id)) }
     await until { page.loaded || page.unavailable != nil }
     let watcher = Task { @MainActor in
       var seen = 0

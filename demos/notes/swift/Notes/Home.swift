@@ -82,7 +82,7 @@ struct HomeScreen: View {
             title: "Your edit to \(refused.read.value??.page.shown ?? "Untitled") wasn't saved",
             detail: "\(refusal.why) It's kept in the page's history.", unread: true
           ) {
-            workspace.show(.page(refused.id))
+            workspace.show(.page(refused.id, refused.space.id))
             refused.history = true
           }
         }
@@ -255,7 +255,7 @@ private struct PageLine: View {
 
   var body: some View {
     Button {
-      workspace.show(.page(page.id))
+      workspace.show(.page(page.id, page.space))
     } label: {
       PageLabel(icon: page.icon, name: page.shown, detail: Text(detail))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -436,7 +436,7 @@ private struct TreeLine: View {
     let open = !space.collapsed.contains(row.page)
     let favorite = workspace.pinned.contains(row.page)
     Button {
-      workspace.push(.page(row.page))
+      workspace.push(.page(row.page, space.id))
     } label: {
       HStack(spacing: Theme.spaceSm) {
         if row.children {
