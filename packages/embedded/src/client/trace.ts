@@ -164,8 +164,7 @@ export class Trace {
 
   /** {@link Traced} */
   moved(): void {
-    const observed = this.observed;
-    if (observed !== this.heard.get()) this.heard.write(observed);
+    this.heard.write(this.observed);
   }
 
   /** {@link Emitted} */

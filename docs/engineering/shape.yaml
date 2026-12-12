@@ -61,7 +61,13 @@ Decoders:
   from: [principles.Typed]
 
 Signal:
-  rule: One observable, `Signal<T>` (`get`, `subscribe`, `write`), serves every observed value.
+  rule: >-
+    One observable, `Signal<T>` (`get`, `subscribe`, `write`), serves every observed value. A write
+    notifies only when it changes what a listener sees: plain data (arrays, plain records, dates)
+    equal to the value held is that value, and the reference held stays; any other object is equal
+    only to itself. A deferred signal delivers once a microtask, and only a value that differs from
+    the one its listeners last saw. An event written to a signal is a value of its own (a count of
+    wakes, a numbered frame), never one equal to the last.
   from: [principles.OnePath]
 
 Lifecycle:

@@ -125,7 +125,7 @@ declare const Worker:
 
 /** {@link Generations} {@link Again} {@link Shown} {@link Edges} */
 export class WorkerRunner extends PortRunner<Link> {
-  readonly woken = new Signal<void>(undefined);
+  readonly woken = new Signal<number>(0);
   private runtime: RuntimeIdentity | undefined;
   private networkOnline: boolean | undefined;
   /** {@link Generations} */
@@ -509,7 +509,7 @@ export class WorkerRunner extends PortRunner<Link> {
 
   private wake(): void {
     if (this.state.kind === "suspended") void this.resume();
-    else if (this.held) this.woken.write(undefined);
+    else if (this.held) this.woken.write(this.woken.get() + 1);
   }
 
   /** {@link Again} */

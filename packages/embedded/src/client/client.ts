@@ -98,6 +98,7 @@ import type {
   Uploaded,
   Watched,
 } from "../../../../docs/spec/runtime/client.yaml";
+import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 import type { Prewarm, Socket } from "../../../../docs/spec/errors/unsupported.yaml";
 import { Trace, type Attributes, type Span, type SpanEvent } from "./trace";
 import { KEYS } from "../runtime/keys";
@@ -130,8 +131,8 @@ export interface ConvexEmbeddedRemoteOptions {
 export interface EmbeddedRunner extends Runner {
   open?(): Promise<void>;
   reset?(): Promise<void>;
-  /** {@link Revived} */
-  readonly woken?: Source<void>;
+  /** {@link Revived} {@link Observable} */
+  readonly woken?: Source<number>;
   /** {@link Revived} */
   readonly held?: boolean;
   forgo?(): void;
@@ -869,7 +870,7 @@ export class EmbeddedClient implements QuerySource {
       protocol,
       failure,
     });
-    if (!RuntimeValue.equal(current, next)) this.state.write(next);
+    this.state.write(next);
   }
 
   private get readyFrame(): ConnectionFrame {
@@ -915,10 +916,9 @@ export class EmbeddedClient implements QuerySource {
   /** {@link Sides} */
   private converge(): void {
     const { session, protocol, failure } = this.state.get();
-    const next = convexState(session);
-    if (JSON.stringify(next) !== JSON.stringify(this.convex.get())) this.convex.write(next);
-    if (protocol !== this.protocolState.get()) this.protocolState.write(protocol);
-    if (!RuntimeValue.equal(failure, this.failureState.get())) this.failureState.write(failure);
+    this.convex.write(convexState(session));
+    this.protocolState.write(protocol);
+    this.failureState.write(failure);
   }
 
   /** {@link Signed} */

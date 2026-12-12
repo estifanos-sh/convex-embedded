@@ -19,6 +19,7 @@ import type {
 } from "../../../../docs/spec/sync/status.yaml";
 import type { Console, Presented, Reports, Sides } from "../../../../docs/spec/runtime/client.yaml";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
+import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 
 /** {@link Sides} */
 export type EmbeddedLocalConnectionState =
@@ -133,6 +134,8 @@ export interface Heard {
 
 /** {@link Console} {@link Sides} */
 export interface ConnectionFrame {
+  /** {@link Observable} */
+  readonly number?: number;
   readonly local?: EmbeddedLocalConnectionState;
   readonly replication?: EmbeddedReplicationConnectionState;
   readonly session?: SessionState;

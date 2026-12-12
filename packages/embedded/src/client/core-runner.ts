@@ -33,6 +33,7 @@ import type {
   Online,
   Transition as TransitionLaw,
 } from "../../../../docs/spec/queries/watches.yaml";
+import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 import type { Decoded } from "./decoded";
 import type { HostedSource } from "../lib/error";
 import type { Transition } from "../lib/transition";
@@ -57,6 +58,8 @@ export class CoreRunner implements Runner {
   readonly trace: Trace;
   readonly changes: Source<Commit>;
   readonly connection = new Signal<ConnectionFrame>({});
+  /** {@link Observable} */
+  private framed = 0;
   readonly rows: Runner["rows"];
   readonly schema: Runner["schema"];
   private readonly core: Core;
@@ -103,13 +106,11 @@ export class CoreRunner implements Runner {
       store.calls.spanned((span) => core.trace.relay(span)),
       core.trace.heard.subscribe(() => this.tell()),
       store.calls.logged((provider, logged) =>
-        this.connection.write({
-          logs: [{ ...(provider === undefined ? {} : { provider }), logged }],
-        }),
+        this.frame({ logs: [{ ...(provider === undefined ? {} : { provider }), logged }] }),
       ),
-      store.calls.ended((error) => this.connection.write(failed(error))),
+      store.calls.ended((error) => this.frame(failed(error))),
       store.remote.reported((status) =>
-        this.connection.write({
+        this.frame({
           replication: replicationState(status),
           session: sessionState(status),
           protocol: protocolState(status),
@@ -117,15 +118,15 @@ export class CoreRunner implements Runner {
         }),
       ),
       store.remote.turned((tick) => this.turn(tick)),
-      store.session.shared.subscribe((shared) => this.connection.write({ shared })),
+      store.session.shared.subscribe((shared) => this.frame({ shared })),
       store.session.peers.subscribe((peers) => {
-        if (peers !== undefined) this.connection.write({ peers });
+        if (peers !== undefined) this.frame({ peers });
       }),
       store.session.keys.subscribe((keys) => {
-        if (keys !== undefined) this.connection.write({ keys });
+        if (keys !== undefined) this.frame({ keys });
       }),
       store.session.invites.subscribe((invite) => {
-        if (invite !== undefined) this.connection.write({ invite });
+        if (invite !== undefined) this.frame({ invite });
       }),
     ];
   }
@@ -164,7 +165,7 @@ export class CoreRunner implements Runner {
           ]
         : [],
     );
-    if (refused.length > 0) this.connection.write({ refused });
+    if (refused.length > 0) this.frame({ refused });
   }
 
   readonly identity: Runner["identity"] = {
@@ -218,12 +219,18 @@ export class CoreRunner implements Runner {
       this.tell();
     else if (on && report === "peers") {
       const peers = store.session.peers.get();
-      if (peers !== undefined) this.connection.write({ peers });
+      if (peers !== undefined) this.frame({ peers });
     } else if (on) {
       const keys = store.session.keys.get();
-      if (keys !== undefined) this.connection.write({ keys });
+      if (keys !== undefined) this.frame({ keys });
     }
     return Promise.resolve();
+  }
+
+  /** {@link Observable} */
+  private frame(frame: ConnectionFrame): void {
+    this.framed += 1;
+    this.connection.write({ ...frame, number: this.framed });
   }
 
   close(): void {
