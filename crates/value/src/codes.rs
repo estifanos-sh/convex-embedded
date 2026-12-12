@@ -86,7 +86,7 @@ impl Codes {
     }
     #[must_use]
     pub const fn embedded_sealed() -> &'static str {
-        "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one"
+        "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal from an audience or beside a member account, that stopped at an entry of one"
     }
     #[must_use]
     pub const fn embedded_hosted_indeterminate() -> &'static str {
@@ -181,7 +181,7 @@ impl Stated {
     }
     #[must_use]
     pub const fn embedded_sealed() -> &'static str {
-        "EMBEDDED_SEALED: a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal beside a member account, that stopped at an entry of one"
+        "EMBEDDED_SEALED: a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares) or `unsuited` (it names a suite this version does not read); a write is refused with it, `unsuited`, writing nothing: one of a suite the deployment does not declare, and a device's seal or move to a keyring, or membership removal from an audience or beside a member account, that stopped at an entry of one"
     }
     #[must_use]
     pub const fn embedded_hosted_indeterminate() -> &'static str {
