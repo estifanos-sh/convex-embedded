@@ -86,7 +86,7 @@ use remote::held::{
 };
 use sequence::Writer;
 use serde_json::Value as Json;
-use storage::held::{Field, Mutation, Phase};
+use storage::held::{Doc, Field, Mutation, Phase, Remnant, Tip};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 use value::Value;
 
@@ -350,6 +350,8 @@ struct Device {
     /// and the opens so far, each drawing its entropy from its own seed.
     replica: [u8; 16],
     opens: u8,
+    /// The landing spans its store kept at its last open, which the open placed again.
+    kept: u64,
     db: String,
     store: Option<EmbeddedStore>,
     fields: Fields,
@@ -563,6 +565,7 @@ impl Device {
             indexes: vec![(writer, index)],
             replica,
             opens: 0,
+            kept: 0,
             store: Some(store),
             db,
             fields,
@@ -870,6 +873,14 @@ impl Device {
             .read(at())
             .map_err(held)?
             .ok_or("no held field stored")?;
+        self.kept = 0;
+        let text = !Tip::decode(&stored.head).map_err(held)?.containers;
+        for (_, doc, _, bytes) in &stored.docs {
+            if text && *doc == Doc::Landed {
+                let landing = Remnant::decode(bytes).map_err(|refusal| refusal.to_string())?;
+                self.kept += (landing.placed.len() + landing.removed.len()) as u64;
+            }
+        }
         let mut field = Field::open(kind, &stored).map_err(held)?;
         field.write_as(self.writer).map_err(held)?;
         let mut resumed = Vec::new();
@@ -2359,8 +2370,7 @@ impl<'a> System<'a> {
         let reopened = self.reopened(d, &kind, close)?;
         probe.add(None);
         let device = self.device(d)?;
-        let carried = device.unsettled();
-        self.carried = carried;
+        self.carried = device.unsettled() + device.kept;
         if let Some(lost) = self.guard(reopened)? {
             return Err(self.fail(
                 "lost",

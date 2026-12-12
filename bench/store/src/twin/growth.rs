@@ -71,7 +71,10 @@ const SEED: u32 = 1;
 const SLACK: f64 = 2.0;
 /// The operations whose output is the field whole, every counter judged per byte of the row's
 /// value: a sync, a reopen, and a push or a refused write's push, whose answer from the twin's
-/// deployment carries every chunk of the field (`twin/deployment.rs`, `chunks`).
+/// deployment carries every chunk of the field (`twin/deployment.rs`, `chunks`). A reopen's
+/// records are the pending records and the kept landing spans it places again, for a held field
+/// keeps each landing since its first own record pending (docs/spec/mutations/revisions.yaml,
+/// Shown) and its cost is what it touches (docs/spec/principles.yaml, Cost).
 const LANDS: [&str; 5] = ["push", "refuse", "sync", "sync:held", "reopen:held"];
 /// A held device's close before its reopen, its counts judged by `twin tails` per byte of what it
 /// closes: the entry bytes held unfolded and the bytes the merges under way owe

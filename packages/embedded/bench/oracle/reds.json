@@ -105,18 +105,8 @@
     "axis": "records",
     "op": "reopen:held",
     "counter": "chars walked",
-    "growth": 12.5,
+    "growth": 5.5,
     "owner": "wcharwalk",
-    "cause": "verified: as keys compared, the cuts placing each kept landing span again makes, one char walked a cut, grow with the kept landing spans (docs/spec/mutations/revisions.yaml, Shown), which the sweep's unit, the row's bytes, leaves out"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "records",
-    "op": "reopen:held",
-    "counter": "keys compared",
-    "growth": 2.3,
-    "owner": "wcharwalk",
-    "cause": "verified: a held field keeps each landing since its first own record pending (docs/spec/mutations/revisions.yaml, Shown) and a reopen places each again (docs/spec/fields/base.yaml, Restart); the held device never pushes, so its kept landing spans grow with the records each round lands (96 -> 221 at round 6) while the sweep's unit, the row's bytes, stays; keys compared a kept span is flat (10.2 -> 10.8)"
+    "cause": "verified, bounded: judged per pending record and kept landing span (docs/spec/mutations/revisions.yaml, Shown), a reopen walks 1 -> 12 chars; each split walks a flat 1.0 -> 1.3 chars (pieces of one to three), and the share of kept spans that land inside a piece and split it rises with the records one push lands (25 splits for 319 spans -> 150 for 728), at most two a span"
   }
 ]

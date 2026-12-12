@@ -76,7 +76,11 @@ const SLACK = 2;
 /** The counters each operation spends on the row's value whole, judged per byte of it: a push,
  * and a refused write's push, hands its replayed handler the row (the wire); a hosted write takes
  * the value whole and reads every chunk to diff it, and writes the row; a settle writes the row; a
- * sync's output is the field whole. Every other count of theirs is judged per operation. */
+ * sync's output is the field whole. Every other count of theirs is judged per operation. The
+ * device's sweep (`bench/store/src/twin/growth.rs`, `LANDS`) judges a held reopen too, by the
+ * pending records and kept landing spans it places again, as a held field keeps each landing since
+ * its first own record pending (docs/spec/mutations/revisions.yaml, Shown); the deployment has no
+ * reopen. */
 const WHOLE: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["push", new Set(["wire"])],
   ["refuse", new Set(["wire"])],
