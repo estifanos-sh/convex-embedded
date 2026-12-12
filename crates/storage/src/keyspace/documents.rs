@@ -1226,18 +1226,20 @@ impl Documents<'_, '_> {
 
     /// Replaces the data of the document `id` holds, keeping its columns; `false` when it holds
     /// none.
-    pub(crate) fn update_data(&mut self, id: &str, data: &[u8]) -> Result<bool, StorageError> {
+    pub(crate) fn update_data(&mut self, id: &str, mut doc: Doc) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(false);
         };
         let Some(held) = self.fetch(&prefix, id)? else {
             return Ok(false);
         };
-        if held.data() == data {
+        if held.data() == doc.data() {
             return Ok(true);
         }
-        let doc = Doc::of(held.creation_time(), data);
         let time = held.value().get(..8).unwrap_or_default();
+        if let Some(into) = doc.bytes.get_mut(..8) {
+            into.copy_from_slice(time);
+        }
         let kept = self.layout.kept(&doc, time, held.data())?;
         let terms = self.layout.held(held.creation_time(), held.data(), &kept)?;
         let written = Written {

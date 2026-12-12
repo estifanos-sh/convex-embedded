@@ -897,7 +897,7 @@ impl Txn<'_> {
         let data = &table.layout.data;
         let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
         if data_only {
-            if !documents.update_data(&doc_write.id, doc.data())? {
+            if !documents.update_data(&doc_write.id, doc)? {
                 return Err(StorageError::Invariant(format!(
                     "data-only update target was missing: {} {}",
                     doc_write.table, doc_write.id

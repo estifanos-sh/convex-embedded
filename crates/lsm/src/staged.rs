@@ -317,6 +317,10 @@ impl Layer {
     }
 
     fn stage(&mut self, key: &[u8], value: Option<&[u8]>) {
+        // docs/spec/storage/segments.md, Staged
+        if let Some(value) = value {
+            self.bytes.reserve(value.len() + key.len());
+        }
         match self.tree.find(&self.bytes, key) {
             Ok(at) => {
                 let held = self.tree.nodes[at].entry;
