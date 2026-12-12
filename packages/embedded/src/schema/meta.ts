@@ -131,6 +131,13 @@ export interface Audienced {
 
 export const audienceMeta = new Annotated<Audienced>("convex-embedded:audience");
 
+/** {@link Audience} */
+export interface Keyed {
+  readonly keyed: string | number | boolean;
+}
+
+export const keyedMeta = new Annotated<Keyed>("convex-embedded:keyed");
+
 /** {@link Call} */
 export function sealedArguments(fields: PropertyValidators): Record<string, Veil> {
   const sealed: Record<string, Veil> = {};

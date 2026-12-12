@@ -202,6 +202,10 @@ impl Invite {
 pub struct Log {
     root: Digest,
     name: Name,
+    /// docs/spec/sync/keys.yaml, Hosted
+    creator: [u8; 32],
+    /// docs/spec/sync/keys.yaml, Hosted
+    hosted: Option<String>,
     tip: Digest,
     length: u64,
     members: BTreeMap<[u8; 32], Kind>,
@@ -339,7 +343,7 @@ impl Log {
                 tenure.insert(member.key, vec![(0, u64::MAX)]);
                 signers.insert(member.key);
             }
-            (Name::Audience { .. }, Kind::Account, Some(anchor), None) => {
+            (Name::Audience { .. } | Name::Row { .. }, Kind::Account, Some(anchor), None) => {
                 pending.push((first.body.signer, anchor.clone()));
                 joining.push((member.key, first.body.signer, 0, Vec::new()));
             }
@@ -353,6 +357,8 @@ impl Log {
         let mut log = Self {
             root,
             name: name.clone(),
+            creator: first.body.signer,
+            hosted: None,
             tip: root,
             length: 1,
             members: BTreeMap::from([(member.key, member.kind)]),
@@ -429,7 +435,7 @@ impl Log {
                 }
                 self.tips.push(tip);
             }
-            Name::Audience { .. } => {
+            Name::Audience { .. } | Name::Row { .. } => {
                 self.audience(entry, &tip, held)?;
                 self.tips.push(tip);
             }
@@ -723,15 +729,24 @@ impl Log {
             _ => self.signer(held, &signer, anchor)?,
         };
         // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
-        let keyless = newest.is_none()
-            && matches!(
-                &entry.body.op,
-                Op::Add {
-                    recipient: Some(_),
-                    ..
-                } | Op::Invite { .. }
-                    | Op::Anchor
-            );
+        let keyless = match &self.name {
+            Name::Row { keyed: true, .. } => false,
+            Name::Row { keyed: false, .. } if Self::keyed_form(&entry.body.op) => {
+                return Err(SealError::unadmitted("a keyed entry in a keyless audience"));
+            }
+            Name::Row { keyed: false, .. } if matches!(entry.body.op, Op::Named { .. }) => true,
+            _ => {
+                newest.is_none()
+                    && matches!(
+                        &entry.body.op,
+                        Op::Add {
+                            recipient: Some(_),
+                            ..
+                        } | Op::Invite { .. }
+                            | Op::Anchor
+                    )
+            }
+        };
         let account = if keyless {
             Some(self.keyless(held, &signer, anchor)?)
         } else {
@@ -895,6 +910,16 @@ impl Log {
                     generations: *generations,
                 });
             }
+            // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Hosted
+            Op::Named { row } => {
+                if !matches!(self.name, Name::Row { .. })
+                    || self.hosted.is_some()
+                    || signer != self.creator
+                {
+                    return Err(SealError::unadmitted("a `Named` its signer may not make"));
+                }
+                self.hosted = Some(row.clone());
+            }
             // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Keyring
             _ => return Err(SealError::unadmitted("an audience entry")),
         }
@@ -911,6 +936,22 @@ impl Log {
             self.pending.push((signer, anchor.clone()));
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
+    const fn keyed_form(op: &Op) -> bool {
+        matches!(
+            op,
+            Op::Key { .. }
+                | Op::Add {
+                    member: Member {
+                        kind: Kind::Account,
+                        ..
+                    },
+                    recipient: None,
+                    ..
+                }
+        )
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
@@ -1511,10 +1552,24 @@ impl Log {
         self.bases.get(account).map(Vec::as_slice)
     }
 
-    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Rooted
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Rooted, Hosted
     #[must_use]
     pub fn names(&self, name: &Name) -> bool {
-        &self.name == name
+        match (&self.name, name) {
+            (
+                Name::Audience { table, row } | Name::Row { table, row, .. },
+                Name::Audience {
+                    table: asked,
+                    row: id,
+                }
+                | Name::Row {
+                    table: asked,
+                    row: id,
+                    ..
+                },
+            ) => table == asked && (row == id || self.hosted.as_ref() == Some(id)),
+            (held, asked) => held == asked,
+        }
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted
@@ -1877,7 +1932,7 @@ fn reaches(recipient: &Public) -> Result<[u8; 32], SealError> {
 fn bounded(op: &Op) -> Result<(), SealError> {
     let fits = match op {
         Op::Root {
-            name: Name::Audience { table, row },
+            name: Name::Audience { table, row } | Name::Row { table, row, .. },
             ..
         } => table.len() <= Limits::IDENTIFIER_LENGTH && row.len() <= Limits::LONGEST_ID,
         Op::Named { row } => row.len() <= Limits::LONGEST_ID,

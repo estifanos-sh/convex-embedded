@@ -30,6 +30,7 @@ import {
   encodeValidator,
   fieldMeta,
   audienceMeta,
+  keyedMeta,
   readersMeta,
   sealedMeta,
   type EmbeddedMergeValidator,
@@ -151,6 +152,8 @@ export interface EmbeddedSchemaPlacements {
   sealed: Record<string, string[]>;
   /** {@link Analyzed} */
   audiences: Record<string, string>;
+  /** {@link Analyzed} {@link Audience} */
+  keyed: Record<string, { field: string; keyed: string | number | boolean }>;
   indexes: Record<string, EmbeddedIndexPlacements>;
 }
 
@@ -286,6 +289,7 @@ function place(
     replicatedTables: [],
     sealed: {},
     audiences: {},
+    keyed: {},
   };
   const stored: TableDef[] = [];
   ensureAudiences(tables);
@@ -327,6 +331,10 @@ function place(
         ([, validator]) => audienceMeta.decode(validator) !== undefined,
       )?.[0] ?? sealedFields[0]?.audience;
     if (audienced !== undefined) placements.audiences[name] = audienced;
+    for (const [field, validator] of Object.entries(fields)) {
+      const keyed = keyedMeta.decode(validator);
+      if (keyed !== undefined) placements.keyed[name] = { field, keyed: keyed.keyed };
+    }
     placements.indexes[name] = indexes;
     if (placement === "remote") continue;
     const readers = Object.entries(fields).flatMap(([field, validator]) => {
@@ -391,6 +399,17 @@ function ensureAudiences(tables: GenericSchema): void {
   }
   for (const [name, table] of Object.entries(tables)) {
     const fields = markedFields(table);
+    const keyed = Object.entries(fields).flatMap(([field, validator]) =>
+      keyedMeta.decode(validator) === undefined ? [] : [field],
+    );
+    if (keyed[0] !== undefined && !audiences.has(name))
+      throw new EmbeddedDefinitionError(
+        `e.keyed field ${name}.${keyed[0]} is in a table no e.readers membership table names its audience`,
+      );
+    if (keyed.length > 1)
+      throw new EmbeddedDefinitionError(
+        `audience table ${name} marks two e.keyed fields, ${keyed.join(" and ")}`,
+      );
     for (const [field, validator] of Object.entries(fields)) {
       const audienced = audienceMeta.decode(validator);
       if (

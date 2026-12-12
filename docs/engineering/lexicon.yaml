@@ -85,8 +85,9 @@ Kinds:
     `e.text` a `v.string`, `e.count` a `v.number`), or for its merge where no validator names it
     (`e.rich`, `e.list`, `e.tree`, `e.set`); `e.` also holds the field annotations that are no kind,
     `e.audience` (a table's audience, sealing nothing), `e.sealed` (a value only its audience reads,
-    `Sealed<T>` to a handler), `e.readers` (a membership table's principal) and `e.sealers` (a
-    sealers table's principal); "document" means a row, as in Convex, never a field's value.
+    `Sealed<T>` to a handler), `e.readers` (a membership table's principal), `e.sealers` (a
+    sealers table's principal) and `e.keyed` (the audience table's field whose value makes a row's
+    audience keyed); "document" means a row, as in Convex, never a field's value.
   from: [principles.Convex]
 
 Nouns:

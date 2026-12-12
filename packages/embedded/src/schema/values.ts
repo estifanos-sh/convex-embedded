@@ -19,6 +19,7 @@ import {
   Annotated,
   audienceMeta,
   fieldMeta,
+  keyedMeta,
   readersMeta,
   sealedMeta,
   type EmbeddedAnnotatedValidator,
@@ -178,6 +179,12 @@ function annotated(validator: GenericValidator): string | undefined {
   if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
   if (readersMeta.decode(validator) !== undefined) return "e.readers";
   if (audienceMeta.decode(validator) !== undefined) return "e.audience";
+  if (keyedMeta.decode(validator) !== undefined) return "e.keyed";
+  return below(validator);
+}
+
+/** {@link Unindexed} */
+function below(validator: GenericValidator): string | undefined {
   switch (validator.kind) {
     case "object":
       return Object.values(validator.fields)
@@ -208,10 +215,11 @@ function sealed(validator: GenericValidator, audience: string): GenericValidator
     throw new EmbeddedDefinitionError("e.sealed takes a Convex validator");
   if (validator.isOptional === "optional")
     throw new EmbeddedDefinitionError("e.sealed takes a required validator; wrap it in v.optional");
-  const inside = annotated(validator);
+  const inside =
+    fieldMeta.decode(validator) === undefined ? annotated(validator) : below(validator);
   if (inside !== undefined)
     throw new EmbeddedDefinitionError(
-      `e.sealed holds plain values only, not ${inside}: a collaborative or annotated field cannot be sealed`,
+      `e.sealed holds a plain value or one collaborative kind, not ${inside}: an annotated field cannot be sealed`,
     );
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealed names no audience field");
   const sealing = new Veil(validator, audience);
@@ -233,6 +241,35 @@ function audience<TableName extends string>(
   return marked(validator, audienceMeta, { table: validator.tableName });
 }
 
+/** {@link Audience} */
+function keyed<T extends GenericValidator & { isOptional: "required" }>(
+  validator: T,
+  keyed: T["type"] & (string | number | boolean),
+): T {
+  if (decodeValidator(validator) === undefined)
+    throw new EmbeddedDefinitionError("e.keyed takes a Convex validator");
+  if (validator.isOptional === "optional")
+    throw new EmbeddedDefinitionError("e.keyed takes a required validator");
+  const values: readonly unknown[] | undefined =
+    validator.kind === "boolean"
+      ? [true, false]
+      : validator.kind === "literal"
+        ? [validator.value]
+        : validator.kind === "union" &&
+            validator.members.every((member) => member.kind === "literal")
+          ? validator.members.map((member) => (member.kind === "literal" ? member.value : null))
+          : undefined;
+  if (values === undefined)
+    throw new EmbeddedDefinitionError(
+      "e.keyed takes a v.boolean(), a v.literal or a union of v.literal",
+    );
+  if (!values.includes(keyed))
+    throw new EmbeddedDefinitionError(
+      `e.keyed names ${JSON.stringify(keyed)}, which its validator does not admit`,
+    );
+  return marked(validator, keyedMeta, { keyed });
+}
+
 /** {@link Sealer} */
 function sealers(audience: string): VString {
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealers names no audience field");
@@ -244,6 +281,7 @@ function sealers(audience: string): VString {
 export const e = Object.freeze({
   audience,
   count,
+  keyed,
   list,
   object,
   readers,

@@ -144,7 +144,18 @@ Frozen:
     naming its suite first, a sender record signed over its wrap's whole spelling, and a
     recipient's key derived as X-Wing's `DeriveKeyPair` derives it (sync/seal.yaml, Published)
     where its seed stood as the private key, no released store holding a sealed value; it is
-    frozen again from there.
+    frozen again from there. Since then (owner, 2026-12-12) the root's `Name` gained `row{table,
+    row, keyed}` as its third variant, after `account` and `audience`: the keyed fact of an
+    audience row signed into its root (sync/keys.yaml, Generation) and the row named by its
+    creator's minted id until a `Named` gives the hosted one (sync/keys.yaml, Hosted). It is an
+    addition, as `sealer`, `approved`, `invite`, `invited` and `anchor` were: an `account` or
+    `audience` root keeps its tag and every byte after it, so its signature, its digest (the root
+    every later entry chains from, every wrap and sender record names and every envelope's
+    additional data binds, Bound) and every envelope and wrap sealed under its log are unchanged,
+    and every verifier reads an `audience` root's log by the rule that admitted it. A reader before
+    the addition refuses a `row` root's tag as out of range, so a store that held one is never read
+    by a version that cannot verify it. A later fact about a root is again a variant added beside
+    these, never a field added to one.
   from: [principles.NoCompat, principles.NoLoss]
 
 Suited:
@@ -200,7 +211,16 @@ Audience:
     declares it, so its keyring is fixed by its member; an `e.readers` field is a field of an
     object table. The bundler refuses any other shape `EMBEDDED_DEFINITION`. Every audience is verified: a member adds only accounts it
     pins (sync/keys.yaml, Trusted). `e.audience` names a table's audience and seals nothing: an
-    audience whose tables seal no field holds no `Key` (sync/keys.yaml, Generation). A table
+    audience whose tables seal no field holds no `Key` (sync/keys.yaml, Generation). An audience
+    table marks at most one field `e.keyed(validator, keyed)`, a required top-level field of an
+    object replicatedTable whose validator is `v.boolean()`, a `v.literal` or a union of
+    `v.literal`s and `keyed` one of its values: a row whose field holds `keyed` is a keyed audience
+    and any other row a keyless one, set by the run that inserts the row and signed into the row's
+    root (sync/keys.yaml, Generation), so each row of one table chooses; an audience table that
+    marks none is keyed exactly when a table naming it seals a field. The bundler refuses
+    `EMBEDDED_DEFINITION` an `e.keyed` field of a table no `e.readers` field names an audience, a
+    second one in a table, one in a union or a `localTable` or below another field, and a `keyed`
+    its validator does not admit. A table
     declaring either form is its audience's room: every current member's devices receive every row
     of it whole, every field, plain, collaborative and held, peer to peer in room frames, whatever
     the application's queries return to that member (sync/peers.yaml, Room, Projected), so a row or
@@ -228,9 +248,13 @@ Audience:
 
 Unindexed:
   rule: >-
-    A sealed field holds a plain value: `e.sealed` of a collaborative kind, or of any validator an
-    `e.*` annotation sits inside, and an index, search index or vector index reading a sealed field,
-    are refused `EMBEDDED_DEFINITION`, since the deployment holds only the envelope.
+    `e.sealed` takes a plain validator or one collaborative kind (`e.sealed(e.rich(), "space")`),
+    so one field serves a keyed and a keyless audience (Audience): in a keyed audience it is one
+    envelope of the kind's value, and the head run decides between concurrent writes. `e.sealed`
+    of any other validator an `e.*` annotation sits in or on (`e.audience`, `e.readers`,
+    `e.sealers`, `e.keyed`, `e.sealed`, or a collaborative kind below its top), and an index, search
+    index or vector index reading a sealed field, are refused `EMBEDDED_DEFINITION`, since the
+    deployment holds only the envelope.
   from: [Envelope, principles.Typed]
 
 Call:
@@ -335,7 +359,8 @@ Layouts:
     `from` to `Body`, the place and digest of the entry of the succeeded log an entry re-appends,
     then named the suite first in every envelope, wrap, sender record and public, and then in
     every entry's body (Suited)
-    (fields/sealed.yaml, Frozen). A `Name`'s strings are bounded by Convex's own identifier and id
+    (fields/sealed.yaml, Frozen); and after it was frozen again, `Name` gained `row` after
+    `audience`, a variant added beside the others, never an edit of one (Frozen). A `Name`'s strings are bounded by Convex's own identifier and id
     lengths, and a longer one is refused `limitExceeded`, never cut. A wrap's keyring, key, member
     and recipient, and a sender record's keyring, generation and sender key, are the row's columns
     its signature or HPKE info binds, so the layouts carry none of them twice. An audience's `Add`

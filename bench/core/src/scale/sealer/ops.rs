@@ -68,6 +68,13 @@ pub(super) const ROOT_AUDIENCE: &str = "\
     0001057465616d7311726f772d6f662d7468652d766563746f72032424242424\
     24242424242424242424242424242424242424242424242424242400";
 
+/// docs/spec/sync/keys.yaml, Rooted, Generation, Hosted: the `Root` of the keyed audience row
+/// `teams`, `row-of-the-vector`, its member the account `[36; 32]`, with no public: the third
+/// `Name`, its keyed byte after the row.
+pub(super) const ROOT_ROW: &str = "\
+    0002057465616d7311726f772d6f662d7468652d766563746f72010324242424\
+    2424242424242424242424242424242424242424242424242424242400";
+
 /// docs/spec/sync/seal.yaml, Entries: the `Add` of the device of seed `[37; 32]` with its public,
 /// no recipient and no via.
 pub(super) const ADD_DEVICE: &str = "\
@@ -447,7 +454,19 @@ fn rooted() -> Result<bool, String> {
         },
         public: None,
     };
-    Ok(held(&account, ROOT_ACCOUNT) && held(&audience, ROOT_AUDIENCE))
+    let row = Op::Root {
+        name: Name::Row {
+            table: "teams".to_owned(),
+            row: ROW.to_owned(),
+            keyed: true,
+        },
+        member: Member {
+            kind: Kind::Account,
+            key: [36; 32],
+        },
+        public: None,
+    };
+    Ok(held(&account, ROOT_ACCOUNT) && held(&audience, ROOT_AUDIENCE) && held(&row, ROOT_ROW))
 }
 
 fn added() -> Result<bool, String> {
@@ -656,7 +675,7 @@ pub(super) fn bodies() -> Result<[(&'static str, u64); 15], String> {
     );
     Ok([
         (
-            "Root's body is its frozen vector, an account's and an audience's",
+            "Root's body is its frozen vector, an account's, an audience's and a row's",
             u64::from(rooted()?),
         ),
         (

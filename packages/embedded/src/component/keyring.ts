@@ -8,6 +8,7 @@ import { Suite, SUITES } from "../lib/suite";
 import { Joined } from "./joined";
 import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
+import { Lineage } from "./sequenced/lineage";
 import { type Signed, Staged } from "./staged";
 import {
   type Anchor,
@@ -26,6 +27,8 @@ import type {
   Appended,
   Approved,
   Attributed,
+  Generation,
+  Hosted,
   Invited,
   Keyring as Log,
   Paged,
@@ -232,6 +235,8 @@ export class Keyrings {
     const deferred = new Map<string, string | undefined>();
     const readded = Keyrings.#readded(entries);
     let keyed: string | undefined;
+    let rooted: Entry | undefined;
+    let hosted: string | undefined;
     const known: Known = {
       members: new Map(),
       joined: undefined,
@@ -252,7 +257,12 @@ export class Keyrings {
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
-      if (op.op === "named") throw refused("a `Named` entry, which no device writes");
+      if (op.op === "named" || (op.op === "key" && audience)) {
+        rooted ??= rooting ? first.entry : await this.#opened(head);
+        if (op.op === "named") hosted = await this.#hosted(head, rooted, entry, hosted);
+        else if (Keyrings.#keyless(rooted))
+          throw refused(`a \`Key\` in keyless audience ${head.root}`);
+      }
       if (
         (op.op === "linked" || op.op === "labeled" || op.op === "reset" || op.op === "approved") &&
         audience
@@ -430,6 +440,7 @@ export class Keyrings {
                   : { kind: "keyed" as const, key },
             }),
         ...(audience ? { members } : {}),
+        ...(hosted === undefined ? {} : { row: hosted }),
         ...(reappended > (head.reappended ?? 0) ? { reappended } : {}),
       });
     const reaper = new Reaper(ctx);
@@ -1286,6 +1297,42 @@ export class Keyrings {
       }
     known.signers.set(device, signs);
     return signs;
+  }
+
+  /** {@link Hosted} {@link Generation} */
+  async #opened(head: Head): Promise<Entry> {
+    const row = await this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", head._id).eq("at", 0))
+      .unique();
+    if (row === null) throw refused(`keyring ${head.root} holds no root`);
+    return Keyrings.#entry(row.bytes).entry;
+  }
+
+  /** {@link Generation} */
+  static #keyless(this: void, root: Entry): boolean {
+    const { op } = root.body;
+    return op.op === "root" && op.name.kind === "row" && !op.name.keyed;
+  }
+
+  /** {@link Hosted} */
+  async #hosted(head: Head, root: Entry, entry: Entry, held: string | undefined): Promise<string> {
+    const { op } = entry.body;
+    const rooted = root.body.op;
+    if (op.op !== "named" || rooted.op !== "root" || rooted.name.kind !== "row")
+      throw refused(`a \`Named\` of keyring ${head.root}, whose root names no minted row`);
+    if (held !== undefined || head.row !== rooted.name.row)
+      throw refused(`a second \`Named\` of keyring ${head.root}`);
+    if (Hex.encode(entry.body.signer) !== Hex.encode(root.body.signer))
+      throw refused(`a \`Named\` of keyring ${head.root} not signed by its root's signer`);
+    const [taken] = await new Lineage(this.ctx.db).hosted([
+      { table: rooted.name.table, lineage: rooted.name.row },
+    ]);
+    if (taken !== op.row)
+      throw refused(
+        `a \`Named\` of keyring ${head.root} naming ${op.row}, which its row's insert did not take`,
+      );
+    return op.row;
   }
 
   /** {@link Attributed} */

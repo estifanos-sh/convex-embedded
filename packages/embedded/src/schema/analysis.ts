@@ -70,6 +70,7 @@ export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | und
   const merge = record(placements?.merge);
   const sealed = record(placements?.sealed);
   const audiences = record(placements?.audiences);
+  const keyed = record(placements?.keyed);
   const indexes = record(placements?.indexes);
   if (
     replicatedTables === undefined ||
@@ -78,6 +79,7 @@ export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | und
     merge === undefined ||
     sealed === undefined ||
     audiences === undefined ||
+    keyed === undefined ||
     indexes === undefined
   )
     return undefined;
@@ -88,11 +90,23 @@ export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | und
     merge: {},
     sealed: {},
     audiences: {},
+    keyed: {},
     indexes: {},
   };
   for (const [table, field] of Object.entries(audiences)) {
     if (typeof field !== "string") return undefined;
     placed.audiences[table] = field;
+  }
+  for (const [table, held] of Object.entries(keyed)) {
+    const marked = record(held);
+    const field = text(marked?.field);
+    const value: unknown = marked?.keyed;
+    if (
+      field === undefined ||
+      (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean")
+    )
+      return undefined;
+    placed.keyed[table] = { field, keyed: value };
   }
   for (const [into, held] of [
     [placed.merge, merge],

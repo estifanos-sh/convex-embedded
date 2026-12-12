@@ -29,8 +29,10 @@ Keyring:
     component's index of members joined and every read of who an audience's members are take `Add`
     and `Invited` alike and `Remove` against both.
     A `Key` naming an id or a public half an earlier generation of its log named is refused.
-    `Named` is in the layout and no device writes it: a verifier refuses it, and so does the
-    component's append.
+    A root's `name` is an account's `account{user}`, or an audience row's `row{table, row,
+    keyed}`, the row by the id its creating device minted and whether the row's audience is keyed
+    (Generation); an `audience{table, row}` root, which versions before `row` wrote, is read as
+    they read it and written by no device. `Named` is a `row` root's alone (Hosted).
   from: [sync/peers.Link, principles.Authorization, principles.Deterministic]
   source:
     - name: Keybase, Per-user keys and Sigchain
@@ -48,11 +50,26 @@ Rooted:
     A keyring's root names its principal: an account's its user's principal (sync/auth/partitions.yaml,
     Principal), the Convex Auth user or else the `tokenIdentifier`, which Convex does not bound, so
     only the signed entry naming it bounds it; an audience's its (table, row id), bounded by
-    Convex's longest identifier and id. A name past its bound is refused `limitExceeded`. A device
+    Convex's longest identifier and id, the row id a `row` root's the one its creating device
+    minted, and once that root's `Named` is admitted also the hosted id it names (Hosted), each
+    naming the one row. A name past its bound is refused `limitExceeded`. A device
     seals to a row only under the keyring whose verified root names that row, only once that log's
     first `Key` has admitted the entries before it, only while it admits its own account, and only
     when a member it trusts admitted it (Trusted).
   from: [Keyring, sync/auth/partitions.Principal, principles.Authorization]
+
+Hosted:
+  rule: >-
+    A `row` root names its row by the id its creating device minted (storage/ids.md, Minted), so the
+    device seals to a row it inserted offline before its insert settles. Once the insert settles,
+    that device appends `Named{row}`, the hosted id the row took. A verifier admits one `Named` in
+    a log, only of a `row` root and only signed by the device that signed the root, and reads the
+    log as naming its row by either id from then on (Rooted). The component admits it only where
+    its `mints` page files the root's minted id as inserted under that hosted id (fields/lineage.yaml,
+    Filed), and files the keyring under the hosted id, so a member holding only the hosted id finds
+    it. An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value
+    sealed before the `Named` opens after it.
+  from: [Keyring, Rooted, storage/ids.Minted, fields/lineage.Filed, principles.Authorization]
 
 Trusted:
   rule: >-
@@ -171,7 +188,14 @@ Generation:
     member account I (an `Invited` aside, signed by the account it adds, Invited) at the account
     generation the audience's newest `Key` before it wraps I to (for entries before the first `Key`,
     that key, and in a keyless audience, which holds none (fields/sealed.yaml, Audience), I's
-    generation its `Add` or `Invited` names), I is still a member, and D is a device of I where the
+    generation its `Add` or `Invited` names). Whether an audience is keyed is its root's: a `row`
+    root states it, signed by the device whose run inserted the row from the row's keyed field
+    (fields/sealed.yaml, Audience), so a deployment that withholds the first `Key` cannot make a
+    device write plaintext to it; every verifier and the component's append refuse a `Key` in a
+    log whose `row` root states it keyless, and a verifier refuses there an account's `Add` with no
+    `recipient`, and an account's `Add` with one before the first `Key` of a log whose root states
+    it keyed. An `audience` root's log is keyless while it holds no `Key` and its entries take the
+    keyless forms, as the versions that wrote it read it, I is still a member, and D is a device of I where the
     entry is anchored in I's log (Anchored), I being the account whose log holds the anchor's tip,
     never one D's key was copied into; so a device removed from its account acts in an audience at
     most until the audience is re-keyed to the account's next generation, or, keyless, re-anchored

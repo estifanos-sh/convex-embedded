@@ -9,7 +9,8 @@ export interface Member {
 }
 export type Name =
   | { kind: "account"; user: string }
-  | { kind: "audience"; table: string; row: string };
+  | { kind: "audience"; table: string; row: string }
+  | { kind: "row"; table: string; row: string; keyed: boolean };
 export interface Public {
   suite: number;
   key: Uint8Array;
@@ -137,22 +138,40 @@ export function writeName(out: Writer, value: Name): void {
       out.str(value.table);
       out.str(value.row);
       return;
+    case "row":
+      out.u32(2);
+      out.str(value.table);
+      out.str(value.row);
+      out.bool(value.keyed);
+      return;
   }
 }
 export function readName(input: Reader): Name {
-  switch (input.tag(2)) {
+  switch (input.tag(3)) {
     case 0: {
       const $user = input.str();
       const result: Extract<Name, { kind: "account" }> = { kind: "account", user: $user };
       return result;
     }
-    default: {
+    case 1: {
       const $table = input.str();
       const $row = input.str();
       const result: Extract<Name, { kind: "audience" }> = {
         kind: "audience",
         table: $table,
         row: $row,
+      };
+      return result;
+    }
+    default: {
+      const $table = input.str();
+      const $row = input.str();
+      const $keyed = input.bool();
+      const result: Extract<Name, { kind: "row" }> = {
+        kind: "row",
+        table: $table,
+        row: $row,
+        keyed: $keyed,
       };
       return result;
     }

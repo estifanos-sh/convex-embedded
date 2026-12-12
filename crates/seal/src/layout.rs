@@ -68,8 +68,18 @@ impl Member {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Name {
-    Account { user: String },
-    Audience { table: String, row: String },
+    Account {
+        user: String,
+    },
+    Audience {
+        table: String,
+        row: String,
+    },
+    Row {
+        table: String,
+        row: String,
+        keyed: bool,
+    },
 }
 
 impl Name {
@@ -77,6 +87,7 @@ impl Name {
         match self {
             Self::Account { .. } => self.encode_account(out),
             Self::Audience { .. } => self.encode_audience(out),
+            Self::Row { .. } => self.encode_row(out),
         }
     }
 
@@ -99,10 +110,22 @@ impl Name {
         out.str(row);
     }
 
+    #[inline(never)]
+    fn encode_row(&self, out: &mut Writer) {
+        let Self::Row { table, row, keyed } = self else {
+            return;
+        };
+        out.u64(2);
+        out.str(table);
+        out.str(row);
+        out.bool(*keyed);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
+        Ok(match input.tag(3)? {
             0 => Self::decode_account(input)?,
-            _ => Self::decode_audience(input)?,
+            1 => Self::decode_audience(input)?,
+            _ => Self::decode_row(input)?,
         })
     }
 
@@ -116,6 +139,15 @@ impl Name {
         Ok(Self::Audience {
             table: input.str()?,
             row: input.str()?,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_row(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Row {
+            table: input.str()?,
+            row: input.str()?,
+            keyed: input.bool()?,
         })
     }
 }

@@ -5,7 +5,7 @@ import type { GenericValidator, ObjectType, Validator, VObject } from "convex/va
 
 import { versionValidator } from "../component/chunked/version";
 import { EmbeddedDefinitionError } from "../lib/error";
-import { Annotated, audienceMeta, fieldMeta, readersMeta, sealedMeta } from "./meta";
+import { Annotated, audienceMeta, fieldMeta, keyedMeta, readersMeta, sealedMeta } from "./meta";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Collaborative,
@@ -100,14 +100,17 @@ function place<V extends GenericValidator, Placement extends EmbeddedTablePlacem
       throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
     }
     const named = audienceMark(validator);
-    if (named !== undefined && (placement === "local" || (union && named === "e.readers"))) {
+    if (
+      named !== undefined &&
+      (placement === "local" || (union && (named === "e.readers" || named === "e.keyed")))
+    ) {
       throw new EmbeddedDefinitionError(
         `${helper} field ${field} cannot be ${named}: only a top-level field of a replicatedTable is`,
       );
     }
     if (nestedMark(validator, false)) {
       throw new EmbeddedDefinitionError(
-        `e.sealed and e.readers must be a top-level field of a replicatedTable: ${field}`,
+        `e.sealed, e.readers and e.keyed must be a top-level field of a replicatedTable: ${field}`,
       );
     }
   }
@@ -148,6 +151,7 @@ function audienceMark(validator: GenericValidator): string | undefined {
   if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
   if (readersMeta.decode(validator) !== undefined) return "e.readers";
   if (audienceMeta.decode(validator) !== undefined) return "e.audience";
+  if (keyedMeta.decode(validator) !== undefined) return "e.keyed";
   return undefined;
 }
 
@@ -157,7 +161,8 @@ function nestedMark(validator: GenericValidator, below: boolean): boolean {
     below &&
     (sealedMeta.decode(validator) !== undefined ||
       readersMeta.decode(validator) !== undefined ||
-      audienceMeta.decode(validator) !== undefined)
+      audienceMeta.decode(validator) !== undefined ||
+      keyedMeta.decode(validator) !== undefined)
   )
     return true;
   switch (validator.kind) {

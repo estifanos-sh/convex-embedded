@@ -9,7 +9,11 @@ export const SEAL_DECLARATION = {
     Member: { fields: { kind: "Kind", key: "b32" } },
     Name: {
       tag: "kind",
-      variants: { account: { user: "str" }, audience: { table: "str", row: "str" } },
+      variants: {
+        account: { user: "str" },
+        audience: { table: "str", row: "str" },
+        row: { table: "str", row: "str", keyed: "bool" },
+      },
     },
     Public: { fields: { suite: "u32", key: "bytes" } },
     Link: { fields: { nonce: "b12", sealed: "b48" } },

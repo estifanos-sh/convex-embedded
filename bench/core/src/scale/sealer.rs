@@ -1804,7 +1804,9 @@ impl Filed {
     fn named(name: &Name) -> String {
         match name {
             Name::Account { user } => user.clone(),
-            Name::Audience { table, row } => format!("{table}:{row}"),
+            Name::Audience { table, row } | Name::Row { table, row, .. } => {
+                format!("{table}:{row}")
+            }
         }
     }
 

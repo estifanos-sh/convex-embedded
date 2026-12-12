@@ -259,7 +259,7 @@ impl Ring {
             Condition::Unsuited(suite) => return Err(seal::SealError::unsuited(*suite)),
         }
         let entry = seal::read(&stored.bytes, Entry::decode)?;
-        let audience = matches!(self.name(), Some(Name::Audience { .. }));
+        let audience = matches!(self.name(), Some(Name::Audience { .. } | Name::Row { .. }));
         match &entry.body.op {
             Op::Key { id, .. } if !whole && audience => {
                 self.reading.insert(*id, (self.stored.len(), Vec::new()));
@@ -1359,7 +1359,7 @@ impl Keys {
                     keys.logs.entry(user.clone()).or_default().insert(root);
                     keys.rings.insert(root, ring);
                 }
-                Some(Name::Audience { table, row }) => {
+                Some(Name::Audience { table, row } | Name::Row { table, row, .. }) => {
                     let named = (table.clone(), row.clone());
                     audiences.push((named, root, ring));
                 }
