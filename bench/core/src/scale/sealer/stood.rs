@@ -664,6 +664,81 @@ fn followed() -> Result<[bool; 2], String> {
     ])
 }
 
+/// docs/spec/sync/keys.yaml, Split, Anchored: an owner whose store holds its audience's log, an
+/// `Invite` the first member's device signed at its tip, and no log of that member's account, so
+/// its audience's log waits for that account's: answered that account's log as it is, and answered
+/// an entry of suite 3 in its first place. Whether the first ends the wait, the audience's log
+/// verified through the `Invite`; and whether the second ends it too, the audience's keyring
+/// stopped with the account's, no entry of it verified, both stops kept and the seal refused
+/// unsuited, where an audience that waits on an account log this version reads no entry of waits
+/// on a length no answer brings.
+fn unread() -> Result<[bool; 2], String> {
+    let vault = super::attacks::vault([114; 32], "unread", 2)?;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let account = other.root().map_err(fail)?;
+    let root = vault.deployment.root;
+    let (anchored, length) = tip(&vault.held, &account)?;
+    let (prev, whole) = tip(&vault.held, &root)?;
+    let whole = whole + 1;
+    let fresh = seal::Device::new(&[115; 32]).map_err(fail)?;
+    let invite = Entry::signed(
+        &other.device,
+        prev,
+        Some(Anchor {
+            length: u32::try_from(length).map_err(|error| error.to_string())?,
+            tip: anchored,
+        }),
+        Op::Invite {
+            key: fresh.key(),
+            recipient: fresh.holder().published().clone(),
+        },
+    )
+    .map_err(fail)?;
+    let mut held = super::copied(&vault.held);
+    let mut log = Vec::new();
+    held.logs.retain(|(kept, entries)| {
+        if *kept == account {
+            log.clone_from(entries);
+        }
+        *kept != account
+    });
+    for (kept, entries) in &mut held.logs {
+        if *kept == root {
+            entries.push(KeyringEntry {
+                bytes: encoded(&invite, Entry::encode),
+                recipients: Vec::new(),
+            });
+        }
+    }
+    let mut outcomes = [false; 2];
+    for (stopped, outcome) in outcomes.iter_mut().enumerate() {
+        let mut owning = Sealing::load(&vault.owner.seed, "owner", super::copied(&held))?;
+        let waited = owning
+            .seal((TABLE, "unread"), super::FIELD, b"before")
+            .err();
+        if stopped == 1 {
+            owning.answer(vec![outrun(&account, 0)]);
+        } else {
+            let read: Vec<(usize, &KeyringEntry)> = log.iter().enumerate().collect();
+            owning.answer(vec![answered(&account, log.len(), &read)]);
+        }
+        let verified = owning.log((TABLE, "unread")).len();
+        let refusal = owning.seal((TABLE, "unread"), super::FIELD, b"after").err();
+        let mut stops: Vec<Digest> = owning.kept().stops.iter().map(|stop| stop.root).collect();
+        stops.sort_unstable();
+        let mut both = vec![account, root];
+        both.sort_unstable();
+        let unverified = Some("verified keyring");
+        *outcome = waited.as_deref() == unverified
+            && if stopped == 1 {
+                verified == 0 && refusal.as_deref() == Some("unsuited") && stops == both
+            } else {
+                verified == whole && refusal.as_deref() != unverified && stops.is_empty()
+            };
+    }
+    Ok(outcomes)
+}
+
 /// docs/spec/sync/keys.yaml, Condition, Held: a store that holds a stop under a root and is
 /// handed a split under it, and one that holds a split and is handed a stop. Whether each keep is
 /// refused and writes nothing, where a store that takes both holds a keyring in two conditions;
@@ -714,7 +789,7 @@ fn exclusive(dir: &Path) -> Result<[bool; 4], String> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one gate after another")]
-pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 31], String> {
+pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 33], String> {
     let unrooted = unrooted()?;
     let unagreed = unagreed()?;
     let reparted = reparted(dir)?;
@@ -727,6 +802,7 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 31], String
     let outlasted = outlasted()?;
     let awaited = awaited()?;
     let followed = followed()?;
+    let unread = unread()?;
     let exclusive = exclusive(dir)?;
     Ok([
         (
@@ -836,6 +912,14 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 31], String
         (
             "audience keyring read a removal its device signed with another device's entry past it and stopped past both, and then answered that append, verifies it, pays it and keeps its generation's wrap as one answered first does",
             u64::from(followed[1]),
+        ),
+        (
+            "audience whose log waits on a member's account log verifies once that log is answered",
+            u64::from(unread[0]),
+        ),
+        (
+            "audience whose log waits on a member's account log stops, and is refused its seal unsuited, once that log is answered an entry of an undeclared suite in its first place",
+            u64::from(unread[1]),
         ),
         (
             "store that holds a stop under a root refuses a split under it and writes nothing",

@@ -344,7 +344,11 @@ Split:
     The answer that stops a keyring moves the keys as an entry it admits does, so
     whatever waits on that keyring is told then. An audience entry anchored past
     where an account's log stopped so stops its own keyring alike, where it would wait on a
-    length this version never verifies (Anchored). A stop is kept with its log (Held), in the
+    length this version never verifies (Anchored). So does an audience that names an account, a
+    member or a recipient, whose log stopped before this version read an entry of it: it holds no
+    log of that account for any entry to be read against, no answer brings one, and its keyring
+    stops where its log stood verified, naming the suite that account's stop names, never waiting
+    on that log. A stop is kept with its log (Held), in the
     user's partition under the log's root, the suite it names, so a store opened again holds every
     stop it held, refusing alike with no answer since. No answer ends a stop; a version that
     declares the suite a kept

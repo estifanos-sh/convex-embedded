@@ -712,14 +712,25 @@ impl Keys {
             self.holdings.recipients.insert(id, recipients);
         }
         let mut waits = false;
+        let mut unread = None;
         for account in &ring.named {
-            if !self.holdings.accounts.contains_key(account) {
+            if self.holdings.accounts.contains_key(account) {
+                continue;
+            }
+            // docs/spec/sync/keys.yaml, Split
+            if let Some(suite) = self.rings.get(account).and_then(Ring::unsuited) {
+                unread.get_or_insert(suite);
+            } else {
                 self.waiting
                     .entry(*account)
                     .or_default()
                     .insert(name.clone());
                 waits = true;
             }
+        }
+        if let Some(suite) = unread {
+            ring.stopped(suite, &mut self.unkept);
+            return false;
         }
         if waits {
             return true;
