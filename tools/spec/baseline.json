@@ -76,8 +76,6 @@
     "spec/errors/redaction.yaml#Always",
     "spec/errors/unsupported.yaml#Url",
     "spec/fields/base.yaml#Replace",
-    "spec/fields/conflicts.yaml#Claimed",
-    "spec/fields/conflicts.yaml#Commutes",
     "spec/fields/conflicts.yaml#Expiry",
     "spec/fields/conflicts.yaml#Fix",
     "spec/fields/cost.yaml#Linear",

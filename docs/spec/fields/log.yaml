@@ -545,6 +545,22 @@ Rekeyed:
     is keyed against reads the field again in its transaction (Behind).
   from: [Reseeded, Unlanded, principles.NoLoss, principles.Events, principles.Typed]
 
+Viewed:
+  rule: >-
+    A held field's view is its head with its pending records folded on: the fold the deployment
+    runs, over the head, of each pending record's ops in counter order. A record's ops are keyed
+    when it is written, its diff minting against the view, so what its row sends is what the view
+    folded; a record refused, or folded into the head, leaves the view by the view folding again
+    without it. A head the deployment answers is installed as a clean jump, its containers'
+    documents replaced and the pending records kept, and the view folds again only what the jump or
+    a record leaving moved: each document it replaced, the records whose fold read one, and every
+    document those read, in rank order over the head. A record leaving moves a document under the
+    pending records below it only where they read one item or one name it touched, and two adds to
+    a name never move each other; a record another session member placed below one folded already
+    costs the records ranked above it, which are taken back, newest first, and folded again after
+    it.
+  from: [Paged, principles.Deterministic, principles.Cost]
+
 Repointed:
   rule: >-
     A device's chunk that a re-key of the deployment's fold cut into parts leaves each pending
@@ -590,7 +606,7 @@ Itemized:
     on a placed one (sync/peers.yaml, Return) is first folded again if it was so left, and so are
     the placed records that share a document with it that were, unless one that was not shares
     one, which answers it at once, so the answer is a fold of every record again's.
-  from: [Repointed, principles.Cost]
+  from: [Viewed, Repointed, principles.Cost]
 
 Filed:
   rule: >-

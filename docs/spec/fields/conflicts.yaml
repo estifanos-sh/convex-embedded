@@ -75,28 +75,9 @@ Pass:
     From the item after its left origin on its writer's branch, a placement passes the items its
     record did not know (another writer's, placed past its base) within the left origin's subtree,
     stopping at the first known item or the subtree's end, at a cost of the tree's depth plus the
-    unknown siblings it passes, times a logarithmic factor; items a drop at or before its base took
-    out are absent.
+    unknown siblings it passes, times a logarithmic factor.
   from: [Positions, Branches, principles.Cost]
   checked: [converge]
-
-Commutes:
-  rule: >-
-    A placement never reads a later item's origins, so an entry placed before a record but applied
-    after lands where the record would have passed it: a fold is the same either way, and an overlay
-    is kept by applying each entry to it. A run a pending record placed under an override renders
-    right after the item the override names, away from its place in the shared order; another
-    writer's insert after an item a pending record took out, between the two, renders on one side
-    of that run applied and on the other folded, so that insert, in a text or a list, folds the
-    overlay again.
-  from: [Positions, Pass, Branches]
-
-Claimed:
-  rule: >-
-    On an overlay a pending record's keyed write (a slot, or a mark's scalars and key) claims it at
-    its fold seq against entries placed before the record and applied after, until the record's own
-    entry releases it; a count entry that would then pass 2^53 folds again.
-  from: [Keyed, Marks, Commutes]
 
 Tombstone:
   rule: A deleted scalar or item renders nothing and anchors its neighbours until collection drops it.
@@ -104,7 +85,7 @@ Tombstone:
 
 Branches:
   rule: >-
-    A writer's branch is the shared order plus its overrides: its item placed after a tombstone the
+    A writer's branch is the shared order read through its lens (fields/merge.yaml, Positioned): its item placed after a tombstone the
     shared order puts after it carries its branch place (`under`), its own deletes stay on the runs
     they took (`authored`) even where another's came first, and its later records resolve and place
     there.
