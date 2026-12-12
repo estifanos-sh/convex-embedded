@@ -9,16 +9,6 @@
     "owner": "wkeptdiff"
   },
   {
-    "side": "deployment",
-    "kind": "text",
-    "axis": "items",
-    "op": "push",
-    "counter": "bytes",
-    "growth": 2.2,
-    "owner": "wpushone",
-    "cause": "the push after a refused write: 1.53x a unit without the sweep's refuse step, 2.11x with it (4202.5 -> 8865 bytes a push); replay: node --no-warnings node_modules/.cache/oracle-build/oracle.mjs growth text items"
-  },
-  {
     "side": "scale",
     "harness": "core pushed keystroke",
     "gate": "a keystroke push's own code makes at most one nested call, a stale read, at depths 1, 19 and 1000",

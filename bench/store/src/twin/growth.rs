@@ -273,6 +273,7 @@ fn history(
         steps: Vec::new(),
         labels: Vec::new(),
     };
+    let mut refused = Random::new(SEED + 1);
     let devices = writers.max(2);
     for d in 2..devices {
         built.write(d, None);
@@ -304,7 +305,7 @@ fn history(
         built.take(Step::Settle, Some("settle"));
         built.take(Step::Sync { d: 0 }, Some("sync"));
         let pick = built.pick();
-        let at = built.random.next();
+        let at = refused.next();
         built.take(Step::Refuse { d: 0, pick, at }, Some("refuse"));
         built.write(1, Some("write:held"));
         built.take(Step::Sync { d: 1 }, Some("sync:held"));

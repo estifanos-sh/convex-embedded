@@ -299,6 +299,7 @@ export class Growth {
   static history(this: void, kind: Kind, axis: Axis, n: number): Grown {
     const at = { ...BASE, [axis]: n };
     const random = new Random(SEED);
+    const refused = new Random(SEED + 1);
     const steps: Step[] = [];
     const labels: (string | undefined)[] = [];
     let writes = 0;
@@ -328,7 +329,7 @@ export class Growth {
       take({ t: "hosted", pick: neutral(kind, writes++), at: random.next(), stale: 0 }, "hosted");
       take({ t: "settle" }, "settle");
       take({ t: "sync", d: 0 }, "sync");
-      take({ t: "refuse", d: 0, pick: neutral(kind, writes++), at: random.next() }, "refuse");
+      take({ t: "refuse", d: 0, pick: neutral(kind, writes++), at: refused.next() }, "refuse");
       write(1, "write:held");
       take({ t: "sync", d: 1 }, "sync:held");
     }
