@@ -19,8 +19,6 @@ import { LIMITS } from "../lib/limits";
 import type { Loads } from "./loads";
 import type { Span } from "./sequenced/lineage";
 import type {
-  Adopted,
-  Behind,
   Born,
   Collected,
   Fence,
@@ -36,9 +34,9 @@ import type {
   Room,
   Started,
   System,
-  Viewed,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -58,19 +56,15 @@ export interface Counted {
   readonly rows: number;
 }
 
-/** {@link Counted} held fields, and those of them and of their rows the call's check read
- * started, whose holds write no start ({@link Meter.START}) and read what a start writes
- * ({@link Meter.RESUMED}). */
+/** {@link Counted} held fields, and those of them and of their rows a hold may fold: whose
+ * control its fold patches and whose row it writes an entry into ({@link Versioned}), every one
+ * but an unstarted field no record carries ops of, whose start leaves its value and writes no
+ * entry ({@link Begun}); a caller that cannot tell counts every one. */
 export interface Bodied extends Counted {
-  /** {@link Replay}: the bytes of the rows a hold reads again, each once, and patches, once a
-   * field it shows: Convex measures a patch's read of its row whole. */
+  /** {@link Replay}: the bytes of the rows a hold patches, each once: Convex measures a patch's
+   * read of its row whole. */
   readonly bytes: number;
-  readonly started: Resumed;
-}
-
-/** {@link Counted} started held fields and rows, and how many of the fields are maps. */
-export interface Resumed extends Counted {
-  readonly keyed: number;
+  readonly started: Counted;
 }
 
 /** {@link System}, {@link Room} */
@@ -312,86 +306,38 @@ export class Meter {
    * device's meter holds the same (`crates/kernel/src/handlers/meter.rs`, `START`). */
   static readonly START = 2;
 
-  /** {@link Replay}: the range a held field's hold reads alone, its log past its control's cursor
-   * (`component/chunked/store.ts`). The device's meter holds the same
-   * (`crates/kernel/src/handlers/meter.rs`, `LOGGED`). */
-  static readonly LOGGED = 1;
+  /** {@link Replay}, {@link Hold}: what `fields.push` reads in its transaction once, the writer's
+   * admission row it patches, by the id its stale view read, else by its writer where that view
+   * found none. Every other read of chunk state is on its stale snapshot, which charges none
+   * ({@link Uncharged}). */
+  static readonly ADMITTED = 1;
 
-  /** {@link Replay}: what a started field's hold reads past an unstarted one's ({@link Begun}): its
-   * control, read alone by its field and again by its `_id` as the hold patches it (convex-backend
-   * `patch_inner` reads through `get_inner`), which an unstarted field's start writes rather than
-   * reads, and of a map's,
-   * its entries' slots once more (`component/chunked/reads.ts`, `by_field`). The writer's
-   * dictionary entry its check read beside the control the hold takes unread while the control
-   * stands at that version ({@link Hold}), and its row's adoption log it reads only where the
-   * control counts one, which a view logging one raises in its transaction ({@link Adopted}). A
-   * device, which cannot know the deployment has not collected a start since, holds them for every
-   * field (`crates/kernel/src/handlers/meter.rs`, `RESUMED_*`). */
-  static readonly RESUMED: Pick<Resumed, "fields" | "keyed"> = { fields: 2, keyed: 1 };
-
-  /** {@link Replay}: what the call's check reads of an unstarted field's row in its transaction past
-   * the row's term: the row's controls again, its stale snapshot trusted for none of them
-   * ({@link Behind}); its read of the row, where that snapshot is older than the transaction's, is
-   * the row term's interval, which the hold's patch reads again at no cost. A started row's check
-   * reads nothing in it while its stale snapshot is trusted; a check that reads one again there
-   * spends from the transaction, as Convex counts it, under what its record holds back for the rest
-   * ({@link Viewed}). The device holds a started field's {@link RESUMED} instead, which is no less
-   * a row (`crates/kernel/src/handlers/meter.rs`). */
-  static readonly UNSTARTED = 1;
-
-  /** {@link Replay}: what an unstarted text field's hold read past its log as it started the field
-   * ({@link Begun}) in process, its maps (`by_inc`), the writer's dictionary entry (`by_writer`)
-   * and the writer's own rows (`by_own`, `component/chunked/reads.ts`), a range each
-   * (`bench-core scale roomless`, `saves`, 2026-12-03), and a list's without ids none (the oracle's
-   * `carry wide`). The device's meter holds it for every field it writes
-   * (`crates/kernel/src/handlers/meter.rs`, `STARTS`), and a handler's metrics show it spent as its
-   * run writes an unstarted field (`server/call.ts`, `#shown`); the call holds back what the
-   * oracle measured of a field's kind, none. */
-  static readonly STARTS = 3;
-
-  /** {@link Replay}, {@link Hold}: what a hold folding its row's own records reads past its
-   * field's, the row's control, whether the row's settle narrows or failed
-   * (`component/chunked/store.ts`, `narrowed`), a range a row however many of its fields the hold
-   * folds, for the call's store reads it once a row. The device's meter holds the same on its row's
-   * first field (`crates/kernel/src/handlers/meter.rs`, `NARROWED`). */
-  static readonly NARROWED = 1;
-
-  /** {@link Replay}: of {@link chunks}, what the call's check of `read`'s fields reads in its
-   * transaction: each unstarted row and {@link UNSTARTED}. */
-  static checks(this: void, read: Counted & { readonly started: Counted }): Partial<Usage> {
-    const unstarted = read.rows - read.started.rows;
-    return unstarted <= 0
-      ? {}
-      : { databaseQueries: unstarted * (LIMITS.heldRowIndexRanges + Meter.UNSTARTED) };
-  }
+  /** {@link Replay}, {@link Hold}: what a fold reads in `fields.push`'s transaction of each field
+   * it patches the control of, that control by its `_id` (convex-backend `patch_inner` reads
+   * through `get_inner`). The device's meter holds the same
+   * (`crates/kernel/src/handlers/meter.rs`, `CONTROL`). */
+  static readonly CONTROL = 1;
 
   /** {@link Replay}: of {@link chunks}, what a record's handler leaves unheld, for its call counts
-   * it spent before the handler's limits cap it: the hold's read of each of `read`'s rows, which a
-   * record whose handler writes the row reads first, Convex counting a document once a
-   * transaction, and each unstarted row's {@link UNSTARTED}, which the call's check reads in its
-   * transaction after the limits are taken and before the call starts, Convex capping a call at
-   * what its transaction spent as it starts plus its limits (convex-backend
-   * `Transaction::set_transaction_limits`). The handler runs under limits that leave it these, its
-   * metrics leaving that read of each held row neither it nor a record of its call before it wrote,
-   * and its replay refuses the record where its handler read past it (`server/run.ts`, `owe`). */
-  static written(this: void, read: Counted & { readonly started: Counted }): Partial<Usage> {
-    const unstarted = read.rows - read.started.rows;
-    return read.rows === 0
+   * it spent before the handler's limits cap it: the run's patch of each row a fold may write,
+   * which a record whose handler writes the row reads first, Convex counting a document once a
+   * transaction. The handler runs under limits that leave it these, and its replay refuses the
+   * record where its handler read past it (`server/run.ts`, `owe`). */
+  static written(this: void, read: { readonly started: Counted }): Partial<Usage> {
+    return read.started.rows === 0
       ? {}
-      : {
-          databaseQueries:
-            read.rows * LIMITS.heldRowIndexRanges + Math.max(0, unstarted) * Meter.UNSTARTED,
-        };
+      : { databaseQueries: read.started.rows * LIMITS.heldRowIndexRanges };
   }
 
   /**
-   * {@link Replay}: what the push spends for a record writing `read.fields` fields held as chunks,
-   * of `read.rows` rows, past its handler: the call's stale row read and check before it, the
-   * call's `chunks/log` and `chunks/hold` after it, and each row's ranges its fields share; and `born.fields` of `born.rows` rows its run inserts, bare, which
-   * spend only the check's read of the row the insert wrote, a document and no range, for the
-   * insert's own id range holds it ({@link Born}); with what the call reads and
-   * writes once beside its fields where `once`, the one wake of every row it logs among them. The device's meter predicts the same terms for
-   * each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
+   * {@link Replay}: what `fields.push` spends in its transaction for a record writing
+   * `read.fields` fields held as chunks, of `read.rows` rows, past its handler: the writer's
+   * admission row once where `once` ({@link ADMITTED}), each control a fold patches
+   * ({@link CONTROL}) and each row it writes an entry into, beside the documents it writes; and
+   * `born.fields` of `born.rows` rows its run inserts, bare, which spend only the run's read of the
+   * row the insert wrote, a document and no range, for the insert's own id range holds it
+   * ({@link Born}); with the one wake of every row it logs where `once`. The device's meter
+   * predicts the same terms for each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
    */
   static chunks(this: void, read: Bodied, born: Counted, once: boolean): Partial<Usage> {
     const fields = read.fields + born.fields;
@@ -399,16 +345,14 @@ export class Meter {
     const first = once ? 1 : 0;
     return {
       databaseQueries:
-        first * LIMITS.heldIndexRanges +
-        read.rows * (LIMITS.heldRowIndexRanges + Meter.NARROWED) +
-        read.fields * Meter.LOGGED +
-        (read.rows - read.started.rows) * Meter.UNSTARTED +
-        read.started.fields * Meter.RESUMED.fields +
-        read.started.keyed * Meter.RESUMED.keyed,
-      documentsRead:
-        first * LIMITS.heldDocumentsRead + read.fields * LIMITS.heldFieldDocumentsRead + born.rows,
+        first * Meter.ADMITTED +
+        read.started.fields * Meter.CONTROL +
+        read.started.rows * LIMITS.heldRowIndexRanges,
+      documentsRead: first + read.started.fields + read.started.rows + born.rows,
       bytesRead:
-        first * LIMITS.heldBytesRead + read.fields * LIMITS.heldFieldBytesRead + read.bytes,
+        first * LIMITS.componentRowBytes +
+        read.started.fields * LIMITS.heldFieldBytesRead +
+        read.bytes,
       documentsWritten:
         first * LIMITS.heldDocumentsWritten +
         read.fields * LIMITS.heldFieldDocumentsWritten -

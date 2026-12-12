@@ -495,7 +495,7 @@ impl Session<'_, '_> {
         if self.state.frames.iter().all(|held| held.mark.is_none()) {
             self.env.store.run().release(store).map_err(typed)?;
         }
-        self.state.meter.rewind(meter).map_err(typed)?;
+        self.state.meter.rewind(meter);
         self.state.effects.rewind(effects);
         self.forget(staged);
         Ok(())

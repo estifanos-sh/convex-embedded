@@ -304,7 +304,7 @@ export class LargeCost {
           fields: WRITTEN,
           rows: WRITTEN,
           bytes: 0,
-          started: { fields: 0, keyed: 0, rows: 0 },
+          started: { fields: WRITTEN, rows: WRITTEN },
         },
         { fields: 0, rows: 0 },
         true,

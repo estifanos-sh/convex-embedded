@@ -56,7 +56,6 @@ import { Missed } from "../../src/server/missed";
 import { Packed } from "../../src/server/packed";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
-import { Fold } from "../../src/sequence/chunk/fold";
 import { Deployment } from "./deployment";
 import { Registry } from "./registry";
 import { type Ctx, type Doc, type Read, Versions, type Write } from "./store";
@@ -570,19 +569,12 @@ export class Carry {
     const fields = this.fields * this.rows;
     const reserved = Meter.chunks(
       born
-        ? { ...NONE, bytes: 0, started: { ...NONE, keyed: 0 } }
+        ? { ...NONE, bytes: 0, started: NONE }
         : {
             fields,
             rows: this.rows,
             bytes: 0,
-            started:
-              stand === "started"
-                ? {
-                    fields,
-                    rows: this.rows,
-                    keyed: Fold.content(this.shape.kind) === "keyed" ? fields : 0,
-                  }
-                : { ...NONE, keyed: 0 },
+            started: stand === "started" ? { fields, rows: this.rows } : NONE,
           },
       born ? { fields, rows: this.rows } : NONE,
       true,
@@ -640,8 +632,6 @@ export class Carry {
               charging -
               (holding.databaseQueries ?? 0) +
               (Meter.written({
-                fields,
-                rows: this.rows,
                 started: stand === "started" ? { fields, rows: this.rows } : NONE,
               }).databaseQueries ?? 0);
             for (const rowId of rowIds) {
@@ -878,7 +868,7 @@ export class Carry {
           fields: 1,
           rows: 1,
           bytes: 0,
-          started: { ...NONE, keyed: 0 },
+          started: NONE,
         },
         NONE,
         true,

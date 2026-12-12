@@ -1,7 +1,7 @@
 import type { FunctionReturnType } from "convex/server";
 
 import { api, internal } from "../_generated/api";
-import type { Doc, MutationCtx } from "../server";
+import type { Doc, Id, MutationCtx } from "../server";
 import { Meter } from "../meter";
 import { Room } from "../room";
 import { Receipts } from "../sequenced/receipts";
@@ -10,6 +10,8 @@ import { ConvexStore, type Chunked, type Fields } from "./store";
 import type { Version } from "./version";
 import type { Ask, Checked, Entered, Holds, Kept, Logging, Row, Source, Stored } from "./source";
 import { Unpushed } from "./unpushed";
+
+type Drafted = FunctionReturnType<typeof internal.chunks.drafted>;
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Paged } from "../../server/paged";
@@ -33,6 +35,10 @@ const CHUNKED: readonly Chunked[] = [
  * and writes them: every read of chunk state a query on the stale snapshot, every write its own,
  * and each row as its caller's run read it. */
 export class Stale implements Source {
+  /** {@link Hold}: the writer's admission row as the check's stale view read it, by which the log
+   * reads it again: none before a check, or where that view found none. */
+  #admitted: Id<"admissions"> | undefined;
+
   constructor(
     private readonly ctx: MutationCtx,
     /** Each field's row, by field. */
@@ -69,6 +75,7 @@ export class Stale implements Source {
       );
       if (rest.at !== this.now) throw Unpushed.encode({ kind: "unsnapshot" });
       read ??= rest;
+      this.#admitted ??= this.#admission(rest.writer.admissions);
       const next = Paged.decode(answered);
       if (next.length === 0 && page.length > 0)
         throw hostedError("EMBEDDED_INVARIANT", "a push's view answered no field");
@@ -118,7 +125,9 @@ export class Stale implements Source {
   }
 
   /** {@link Hold}: each field whose row stands folded on the stale snapshot over a draft, whose
-   * writes this transaction makes; a field whose row is gone keeps its log. */
+   * writes this transaction makes, a page of rows a query; every one where they fit what the
+   * transaction has left past its log of every field, else none, each keeping its log for the
+   * settle; a field whose row is gone keeps its log. */
   async hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
@@ -135,36 +144,73 @@ export class Stale implements Source {
     const held = new Set<string>();
     const entered: Entered[] = [];
     if (holding.length === 0) return { held, entered };
-    const drafted = await this.ctx.runQuery(
-      internal.chunks.drafted,
-      { fields: Paged.encode(holding.map(({ each, row }) => Stale.#asked(each, row))) },
-      { useStaleSnapshot: true },
-    );
-    await this.#write(drafted.writes);
-    for (const { writer, counter, code } of drafted.flips)
-      await new Receipts(this.ctx.db, writer).flip(counter, code);
-    const answers = Paged.decode(drafted.answers);
-    for (const [at, { each, row }] of holding.entries()) {
-      const answer = answers[at];
-      if (answer?.held !== true) throw Unpushed.encode({ kind: "held" });
-      held.add(each.place.field);
-      const taken = drafted.taken[at] ?? [];
-      if (row.room !== undefined) await new Room(this.ctx).folded(each.place, taken, row.room);
-      const { folded } = answer;
-      if (folded.kind !== "folded" || !folded.entered) continue;
-      const { table, rowId, name } = each.place;
-      entered.push({
-        table,
-        rowId,
-        name,
-        ...(folded.shown && folded.value !== undefined ? { value: folded.value } : {}),
-        version: folded.version,
-        present: row.present,
-        kind: each.kind,
-      });
+    const rows = new Map<string, { each: Holds; row: Row }[]>();
+    for (const one of holding) {
+      const key = `${one.each.place.table}\u0000${one.each.place.rowId}`;
+      rows.set(key, [...(rows.get(key) ?? []), one]);
+    }
+    const ordered = [...rows.values()].flat();
+    const reserve = { bytesWritten: 0, documentsWritten: 0 };
+    const logged = { bytes: kept.bytes, documents: kept.documents };
+    for (const { each } of ordered) {
+      logged.bytes += each.logged;
+      logged.documents += 1;
+    }
+    const meter = new Meter(this.ctx);
+    const left = await meter.residual({
+      bytesWritten: logged.bytes,
+      documentsWritten: logged.documents,
+    });
+    const room = { bytesWritten: left.bytesWritten, documentsWritten: left.documentsWritten };
+    const pages: { page: typeof ordered; drafted: Drafted }[] = [];
+    for (let from = 0; from < ordered.length;) {
+      const page = ordered.slice(from);
+      const drafted = await this.ctx.runQuery(
+        internal.chunks.drafted,
+        { fields: Paged.encode(page.map(({ each, row }) => Stale.#asked(each, row))), room },
+        { useStaleSnapshot: true },
+      );
+      if (drafted.full) return { held, entered };
+      const answered = Paged.decode(drafted.answers).length;
+      if (answered === 0)
+        throw hostedError("EMBEDDED_INVARIANT", "a push's hold answered no field");
+      room.bytesWritten -= drafted.written.bytes + drafted.reserve.bytesWritten;
+      room.documentsWritten -= drafted.written.documents + drafted.reserve.documentsWritten;
+      pages.push({ page, drafted });
+      from += answered;
+    }
+    for (const { page, drafted } of pages) {
+      await this.#write(Paged.decode(drafted.writes));
+      for (const { writer, counter, code } of Paged.decode(drafted.flips))
+        await new Receipts(this.ctx.db, writer).flip(counter, code);
+      reserve.bytesWritten += drafted.reserve.bytesWritten;
+      reserve.documentsWritten += drafted.reserve.documentsWritten;
+      const taken = Paged.decode(drafted.taken);
+      for (const [at, answer] of Paged.decode(drafted.answers).entries()) {
+        const one = page[at];
+        if (one === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a hold answered past its ask");
+        const { each, row } = one;
+        if (!answer.held) throw Unpushed.encode({ kind: "held" });
+        held.add(each.place.field);
+        if (row.room !== undefined)
+          await new Room(this.ctx).folded(each.place, taken[at] ?? [], row.room);
+        const { folded } = answer;
+        if (folded.kind !== "folded" || !folded.entered) continue;
+        const { table, rowId, name } = each.place;
+        entered.push({
+          table,
+          rowId,
+          name,
+          ...(folded.shown && folded.value !== undefined ? { value: folded.value } : {}),
+          version: folded.version,
+          present: row.present,
+          kind: each.kind,
+        });
+      }
     }
     await new Meter(this.ctx).hold(
-      Meter.plus(drafted.reserve, { bytesWritten: kept.bytes, documentsWritten: kept.documents }),
+      Meter.plus(reserve, { bytesWritten: kept.bytes, documentsWritten: kept.documents }),
     );
     return { held, entered };
   }
@@ -172,13 +218,25 @@ export class Stale implements Source {
   /** {@link Hold}: the receipts' verdicts, the writer's marks and the rows no hold folded. */
   async log(logging: Logging, verdicts: readonly Kept[]): Promise<void> {
     await new Receipts(this.ctx.db, logging.writer).hold(verdicts);
-    await new Log(new ConvexStore(this.ctx)).write({
-      ...logging,
-      forget: logging.forget.flatMap((id) => {
-        const marker = this.ctx.db.normalizeId("chunkMarkers", id);
-        return marker === null ? [] : [marker];
-      }),
-    });
+    const admitted =
+      this.#admitted === undefined ? null : await this.ctx.db.get("admissions", this.#admitted);
+    await new Log(new ConvexStore(this.ctx)).write(
+      {
+        ...logging,
+        forget: logging.forget.flatMap((id) => {
+          const marker = this.ctx.db.normalizeId("chunkMarkers", id);
+          return marker === null ? [] : [marker];
+        }),
+      },
+      true,
+      admitted?.writer === logging.writer ? admitted : undefined,
+    );
+  }
+
+  /** The admission row's id among a stale view's documents of the writer. */
+  #admission(docs: readonly unknown[]): Id<"admissions"> | undefined {
+    const id: unknown = Reflect.get(Object(docs[0]), "_id");
+    return (typeof id === "string" && this.ctx.db.normalizeId("admissions", id)) || undefined;
   }
 
   async refuse(error: unknown): Promise<Error | undefined> {
@@ -229,9 +287,7 @@ export class Stale implements Source {
 
   /** A draft's writes made in this transaction: no chunked document names another by id, so a
    * draft's insert is written whole and its patches and deletes name stored documents alone. */
-  async #write(
-    writes: FunctionReturnType<typeof internal.chunks.drafted>["writes"],
-  ): Promise<void> {
+  async #write(writes: Drafted["writes"][number]): Promise<void> {
     const { db } = this.ctx;
     for (const write of writes) {
       const table = CHUNKED.find((chunked) => chunked === write.table);

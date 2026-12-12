@@ -302,7 +302,6 @@ export class Runs {
             seq: record.seq,
             pushed: record.pushed,
             ...(record.argued === undefined ? {} : { argued: record.argued }),
-            ...(record.shown === undefined ? {} : { shown: record.shown }),
             tails: viewing.flatMap(({ table, rowId, field: name }) => {
               const field = Lineage.ref(table, rowId, name);
               const tail = handed.get(field);

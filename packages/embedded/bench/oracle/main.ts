@@ -339,10 +339,10 @@ const CHUNKED: readonly (readonly [string, Shape, readonly number[], number?])[]
   ],
 ];
 
-/** Rows of a 12 KB text, whose holds write 8 documents each (16,800 in all), past Convex's
+/** Rows of a 12 KB text, whose holds write 5 documents each (16,500 in all), past Convex's
  * 16,000: the hold rolls back and logs every field for the settle (docs/spec/fields/log.yaml,
  * Hold). */
-const CROSSING = 2100;
+const CROSSING = 3300;
 
 /** Rows of a 36 KB text one record rewrites within Convex's 16 MiB and 4,096 index ranges and the
  * 256 commands a record names, whose hold's chunks and patches would write twice as much again: the
@@ -474,9 +474,14 @@ const carry = async (): Promise<boolean> => {
         continue;
       }
       if (crossed.refused !== undefined) {
-        gate(crossed.reserved > LIMITS.indexRanges, `rows ${rows} ${stand} refused`);
+        gate(
+          crossed.reserved > LIMITS.indexRanges ||
+            (crossed.refused === Limit.text("documentsWritten") &&
+              crossed.predicted > LIMITS.documentsWritten),
+          `rows ${rows} ${stand} refused`,
+        );
         process.stdout.write(
-          `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): refused limitExceeded before it ran, reserved ${crossed.reserved} ranges past Convex's ${LIMITS.indexRanges} (${(crossed.reserved / rows).toFixed(2)} a row): ${crossed.refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
+          `carry: rows, 1 record naming 1 held field of each of ${rows} ${stand} row(s): refused limitExceeded before it ran, reserved ${crossed.reserved} ranges (${(crossed.reserved / rows).toFixed(2)} a row, Convex's ${LIMITS.indexRanges}) and ${crossed.predicted} documents written (Convex's ${LIMITS.documentsWritten}): ${crossed.refused}; plain Convex's run of it reads ${rows} row(s), ${rows < LIMITS.indexRanges ? "within its limit (reported, not gated)" : "past its limit"}\n`,
         );
         continue;
       }

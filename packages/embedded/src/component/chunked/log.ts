@@ -15,7 +15,7 @@ import { commitTsPlaceholder } from "../../lib/commit";
 import { inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
-import type { Id } from "../server";
+import type { Doc, Id } from "../server";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
@@ -68,9 +68,14 @@ export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
 export class Log {
   constructor(private readonly store: Store) {}
 
-  /** `stood`: whether the state stands at the stamp the call's trusted view read. */
-  async write(logging: Entry, stood = true): Promise<Id<"chunkRows">[]> {
-    await this.mark(logging, stood);
+  /** `stood`: whether the state stands at the stamp the call's trusted view read; `admitted`, the
+   * writer's admission row where the caller read it by its id. */
+  async write(
+    logging: Entry,
+    stood = true,
+    admitted?: Doc<"admissions">,
+  ): Promise<Id<"chunkRows">[]> {
+    await this.mark(logging, stood, admitted);
     return await this.insert(logging.writer, logging.rows);
   }
 
@@ -78,7 +83,7 @@ export class Log {
    * ({@link Hold}): the trusted view checked again, the forgotten markers
    * and the writer's admission row, `held` the newest counter of every row the call logged or
    * held. */
-  async mark(logging: Marks, stood = true): Promise<void> {
+  async mark(logging: Marks, stood = true, admitted?: Doc<"admissions">): Promise<void> {
     if (
       logging.trusted !== undefined &&
       (!stood ||
@@ -93,7 +98,7 @@ export class Log {
     let logged = logging.held;
     for (const row of logging.rows) logged = Math.max(logged ?? row.last, row.last);
     if (logging.deployed === undefined && logged === undefined) return;
-    const admission = await this.store.admission(logging.writer);
+    const admission = admitted ?? (await this.store.admission(logging.writer));
     const held = {
       ...(logging.deployed === undefined ? {} : { deployed: logging.deployed }),
       ...(logged === undefined ? {} : { logged }),

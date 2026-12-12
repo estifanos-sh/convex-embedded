@@ -141,8 +141,7 @@ export class Call {
   /**
    * {@link Replay}: what a call's hold and log of its held fields read of the writer once, past
    * what their rows and fields read: its markers and admission row, the state's stamp, the receipt
-   * its verdicts are kept on and the capability secret the hold opens (`contract/limits.ts`,
-   * `heldIndexRanges`), a range each where the call's check did not read them before.
+   * its verdicts are kept on, read and patched, a range each.
    */
   static readonly #WRITER = 5;
   readonly #meter: Meter;
@@ -530,7 +529,6 @@ export class Call {
         ),
         rows,
         ...(seen === undefined ? {} : { seen: [...seen] }),
-        ...this.#shown(record),
         ...(argued === undefined ? {} : { argued: [...argued] }),
       };
       records.push(entry);
@@ -1261,9 +1259,8 @@ export class Call {
   }
 
   /** {@link Replay}: what `pushed`'s held fields add to the call's log and hold, those of its
-   * fields and rows no record the call ran before held, a started one's hold writing no start and
-   * reading what its start wrote ({@link Meter.RESUMED}); and
-   * the documents each of its fields' holds writes past what the call's records before it were
+   * fields and rows no record the call ran before held, each counted one the hold may fold, for
+   * the call cannot tell which its stale view reads started; and the documents each of its fields' holds writes past what the call's records before it were
    * predicted to leave them holding. Those of a row it inserts read nothing ({@link Born}). Its
    * rows' bytes read are the most before it `ran`, and after, those {@link Push.hold} holds. */
   #holds(pushed: Entry): Partial<Usage> {
@@ -1272,12 +1269,12 @@ export class Call {
   }
 
   /** {@link Replay}: {@link #holds} with what the push's hold reads of the writer once
-   * (`#WRITER`) in place of `heldIndexRanges`. */
+   * (`#WRITER`) in place of its admission row alone ({@link Meter.ADMITTED}). */
   #held(pushed: Entry): Partial<Usage> {
     const { read, born, once } = this.#terms(pushed);
     const spent = Meter.chunks(read, born, once);
     if (!once || read.fields + born.fields === 0) return spent;
-    return Meter.plus(spent, { databaseQueries: Call.#WRITER - LIMITS.heldIndexRanges });
+    return Meter.plus(spent, { databaseQueries: Call.#WRITER - Meter.ADMITTED });
   }
 
   #terms(pushed: Entry): Terms {
@@ -1289,7 +1286,7 @@ export class Call {
       fields: 0,
       rows: 0,
       bytes: 0,
-      started: { fields: 0, keyed: 0, rows: 0 },
+      started: { fields: 0, rows: 0 },
     },
     born: { fields: 0, rows: 0 },
     once: true,
@@ -1316,32 +1313,13 @@ export class Call {
           fields: read.fields.size,
           rows: read.rows.size,
           bytes: 0,
-          started: { fields: 0, keyed: 0, rows: 0 },
+          started: { fields: read.fields.size, rows: read.rows.size },
         },
         born: { fields: born.fields.size, rows: born.rows.size },
         once,
       });
     }
     return steps;
-  }
-
-  /**
-   * {@link Replay}: what each of `pushed`'s held fields adds to its hold as it starts the field
-   * where the call's check read it unstarted ({@link Meter.STARTS}), which the device's meter
-   * charges as its record writes the field and its handler's metrics show spent as its run writes
-   * it, never before, for neither port knows which fields a run will write.
-   */
-  #shown(pushed: Entry): { shown?: Partial<Usage>[] } {
-    if (pushed.held === undefined || pushed.held.length === 0) return {};
-    let before = 0;
-    return {
-      shown: this.#steps(pushed).map(({ read }) => {
-        const after = read.fields - read.started.fields;
-        const part = { databaseQueries: (after - before) * Meter.STARTS };
-        before = after;
-        return part;
-      }),
-    };
   }
 
   /** {@link Snapshot}: of the rows the call wrote, those `rows` names, the only ones a replay

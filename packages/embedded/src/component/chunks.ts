@@ -476,34 +476,83 @@ const draftedValidator = () =>
     v.object({ kind: v.literal("delete"), table: v.string(), id: v.string() }),
   );
 
-/** {@link Hold}: the fold of every field a push holds, on its stale snapshot, over a {@link Draft}:
+/** {@link Hold}: the fold of the fields a push holds, on its stale snapshot, over a {@link Draft}:
  * each field's answer and the records it took, and the documents and flips the push's own
- * transaction writes for it, which it reads none of. */
+ * transaction writes for it, which it reads none of; a row at a time, past the first only while
+ * the room left holds one more as costly as the costliest before it ({@link Uncharged}), the
+ * caller asking again for the rest; and only while what its draft writes, beside what the push
+ * holds back for it, fits `room`, the documents and bytes the push's transaction has left past
+ * its log: past that `full`, the fields it left the push's log keeps for the settle. */
 export const drafted = internalQuery({
   get args() {
-    return { fields: holdArgs().fields };
+    return {
+      fields: holdArgs().fields,
+      room: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
+    };
   },
   get returns() {
     return v.object({
+      full: v.boolean(),
       answers: pagedValidator(v.object({ folded: heldValidator(), held: v.boolean() })),
-      taken: v.array(v.array(v.object({ writer: v.string(), counter: v.number() }))),
-      writes: v.array(draftedValidator()),
-      flips: v.array(v.object({ writer: v.string(), counter: v.number(), code: v.string() })),
+      taken: pagedValidator(v.array(v.object({ writer: v.string(), counter: v.number() }))),
+      writes: pagedValidator(draftedValidator()),
+      flips: pagedValidator(
+        v.object({ writer: v.string(), counter: v.number(), code: v.string() }),
+      ),
       reserve: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
+      written: v.object({ bytes: v.number(), documents: v.number() }),
     });
   },
-  handler: async (ctx, { fields }) => {
-    const draft = new Draft(
-      ctx,
-      new Map(Paged.decode(fields).map(({ field, rowId }) => [field, rowId])),
-    );
-    const { answers, reserve, taken } = await folds(draft, new Frames(ctx.db), fields, undefined);
+  handler: async (ctx, { fields: pages, room }) => {
+    const fields = Paged.decode(pages);
+    const frames = new Frames(ctx.db);
+    const meter = new Meter(ctx);
+    const answers: Awaited<ReturnType<typeof folds>>["answers"] = [];
+    const taken: Awaited<ReturnType<typeof folds>>["taken"] = [];
+    const writes: Draft["writes"] = [];
+    const flips: Draft["flips"][number][] = [];
+    const reserve = { bytesWritten: 0, documentsWritten: 0 };
+    const written = { documents: 0, bytes: 0 };
+    let costliest: Partial<Usage> = {};
+    let full = false;
+    for (let at = 0; at < fields.length;) {
+      const rowId = fields[at]?.rowId;
+      let end = at;
+      while (end < fields.length && fields[end]?.rowId === rowId) end += 1;
+      const metrics = await meter.metrics();
+      if (at > 0 && Meter.short(metrics, costliest) !== undefined) break;
+      const draft = new Draft(
+        ctx,
+        new Map(fields.slice(at, end).map(({ field, rowId }) => [field, rowId])),
+      );
+      const row = await folds(draft, frames, Paged.encode(fields.slice(at, end)), undefined);
+      if (
+        written.documents + draft.written.documents + row.reserve.documentsWritten >
+          room.documentsWritten ||
+        written.bytes + draft.written.bytes + row.reserve.bytesWritten > room.bytesWritten
+      ) {
+        full = true;
+        break;
+      }
+      written.documents += draft.written.documents;
+      written.bytes += draft.written.bytes;
+      answers.push(...row.answers);
+      taken.push(...row.taken);
+      writes.push(...draft.writes);
+      flips.push(...draft.flips);
+      reserve.bytesWritten += row.reserve.bytesWritten;
+      reserve.documentsWritten += row.reserve.documentsWritten;
+      costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
+      at = end;
+    }
     return {
       answers: Paged.encode(answers),
-      taken,
-      writes: draft.writes,
-      flips: [...draft.flips],
+      taken: Paged.encode(taken),
+      writes: Paged.encode(writes),
+      flips: Paged.encode(flips),
       reserve,
+      written,
+      full,
     };
   },
 });

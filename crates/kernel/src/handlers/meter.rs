@@ -315,32 +315,15 @@ struct Hold {
     once: bool,
     woke: bool,
     born: bool,
-    keyed: usize,
     /// docs/spec/fields/log.yaml, Hold
     row: usize,
 }
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay
-const LOGGED: usize = 1;
+/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
+const ADMITTED: usize = 1;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Started, Collected
-const RESUMED_FIELD: usize = 2;
-const RESUMED_KEYED: usize = 1;
-
-/// docs/spec/runtime/limits/transactions.yaml, Replay
-const NARROWED: usize = 1;
-
-/// docs/spec/fields/log.yaml, Hold
-const TRIAL: usize = 4;
-
-/// docs/spec/runtime/limits/transactions.yaml, Replay
-const WRITER: usize = 5;
-
-/// docs/spec/runtime/limits/transactions.yaml, Viewed
-const CHECKED: usize = 6;
-
-/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Started
-const STARTS: usize = 3;
+/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
+const CONTROL: usize = 1;
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Fence
 const FENCE: [(Metric, usize); 2] = [
@@ -368,31 +351,20 @@ const _: () = assert!(
 
 impl Hold {
     /// docs/spec/runtime/limits/transactions.yaml, Replay
-    fn cost(&self, chunks: usize) -> [(Metric, usize); 7] {
+    fn cost(&self) -> [(Metric, usize); 7] {
         let (once, woke) = (usize::from(self.once), usize::from(self.woke));
         let read = usize::from(!self.born);
         let bare = woke * usize::from(self.born);
         [
-            (
-                Metric::DocumentsRead,
-                once * Limits::HELD_DOCUMENTS_READ
-                    + read * Limits::HELD_FIELD_DOCUMENTS_READ
-                    + bare,
-            ),
+            (Metric::DocumentsRead, once + read * (1 + woke) + bare),
             (
                 Metric::BytesRead,
-                once * Limits::HELD_BYTES_READ
-                    + read * (Limits::HELD_FIELD_BYTES_READ + (woke + 1) * self.row),
+                once * Limits::COMPONENT_ROW_BYTES
+                    + read * (Limits::HELD_FIELD_BYTES_READ + woke * self.row),
             ),
             (
                 Metric::DatabaseQueries,
-                once * (2 * chunks + WRITER)
-                    + read
-                        * (LOGGED
-                            + RESUMED_FIELD
-                            + STARTS
-                            + woke * NARROWED
-                            + self.keyed * RESUMED_KEYED),
+                once * ADMITTED + read * (CONTROL + woke * Limits::HELD_ROW_INDEX_RANGES),
             ),
             (
                 Metric::DocumentsWritten,
@@ -487,12 +459,6 @@ struct Replay {
     placed: usize,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     holds: Vec<Hold>,
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    tried: usize,
-    /// docs/spec/fields/log.yaml, Hold
-    rerun: usize,
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    judged: usize,
     /// docs/spec/fields/log.yaml, Deferred
     rendering: bool,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -560,9 +526,6 @@ pub(crate) struct Meter {
     loaded: FxHashSet<String>,
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fields: usize,
-    /// docs/spec/runtime/limits/transactions.yaml, Guarded
-    chunks: usize,
-    settle: usize,
 }
 
 impl Meter {
@@ -586,8 +549,6 @@ impl Meter {
             paged: [0; 2],
             loaded: FxHashSet::default(),
             fields: 0,
-            chunks: 0,
-            settle: 0,
         }
     }
 
@@ -609,15 +570,10 @@ impl Meter {
         &mut self,
         args: &Value,
         held: Held,
-        [context, fields, push, chunks, settle]: [usize; 5],
+        [context, fields, push, _, _]: [usize; 5],
     ) -> Result<(), StorageError> {
-        self.mode = Mode::Replay(Replay {
-            rerun: context,
-            ..Replay::default()
-        });
+        self.mode = Mode::Replay(Replay::default());
         self.fields = fields;
-        self.chunks = chunks;
-        self.settle = settle;
         let stamped = usize::from(!held.epoch);
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
@@ -871,7 +827,6 @@ impl Meter {
                     + minter * Limits::COMPONENT_ROW_BYTES,
             ),
         ])?;
-        self.judge()?;
         if !reached {
             return Ok(());
         }
@@ -957,7 +912,7 @@ impl Meter {
             field,
             containers,
             held,
-            keyed,
+            keyed: _,
         } in merged
         {
             let Some(replay) = self.mode.replay_mut() else {
@@ -981,11 +936,9 @@ impl Meter {
                     once: replay.holds.is_empty(),
                     woke: seen.held == 1,
                     born: replay.born.contains(&(table.to_owned(), id.to_owned())),
-                    keyed: usize::from(*keyed),
                     row: size,
                 };
-                let cost = hold.cost(Self::reserved(self.chunks));
-                replay.tried += usize::from(!hold.born);
+                let cost = hold.cost();
                 replay.holds.push(hold);
                 self.predict(&cost)?;
                 continue;
@@ -1017,26 +970,6 @@ impl Meter {
                 ),
             ])?;
         }
-        self.judge()
-    }
-
-    /// docs/spec/fields/log.yaml, Hold; docs/spec/runtime/limits/transactions.yaml, Viewed, Guarded
-    fn judge(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        let tried = replay.tried > 0;
-        let again = tried && replay.rows == 1 && replay.born.is_empty();
-        let chunks = Self::reserved(self.chunks);
-        let checked = Self::reserved(self.settle) + chunks + CHECKED;
-        let judged =
-            usize::from(tried) * (checked + chunks + TRIAL) + usize::from(again) * replay.rerun;
-        let charged = std::mem::replace(&mut replay.judged, judged);
-        if judged >= charged {
-            return self.predict(&[(Metric::DatabaseQueries, judged - charged)]);
-        }
-        let predicted = &mut self.predicted[Metric::DatabaseQueries.at()];
-        *predicted = predicted.saturating_sub((charged - judged) as u64);
         Ok(())
     }
 
@@ -1221,10 +1154,6 @@ impl Meter {
         self.start(replaying, load)?;
         let held = budget.map(|budget| self.within(budget));
         let started = self.start(replaying, context).and_then(|()| {
-            if let Some(replay) = self.mode.replay_mut() {
-                replay.rerun += context;
-            }
-            self.judge()?;
             if replaying && mutation && component {
                 self.predict(&[
                     (Metric::DocumentsRead, 1),
@@ -1510,7 +1439,7 @@ impl Meter {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    pub(crate) fn rewind(&mut self, mark: Mark) -> Result<(), StorageError> {
+    pub(crate) fn rewind(&mut self, mark: Mark) {
         for (metric, used) in [
             Metric::DocumentsWritten,
             Metric::BytesWritten,
@@ -1534,8 +1463,7 @@ impl Meter {
             }
             let kept = mark.holds.min(replay.holds.len());
             for hold in replay.holds.drain(kept..) {
-                replay.tried -= usize::from(!hold.born);
-                for (metric, cost) in hold.cost(Self::reserved(self.chunks)) {
+                for (metric, cost) in hold.cost() {
                     let predicted = &mut self.predicted[metric.at()];
                     *predicted = predicted.saturating_sub(cost as u64);
                 }
@@ -1552,7 +1480,6 @@ impl Meter {
                 }
             }
         }
-        self.judge()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Metered
