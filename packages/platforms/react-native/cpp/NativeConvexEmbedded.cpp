@@ -70,6 +70,26 @@ namespace {
 
 using convex_embedded::Platform;
 
+/// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/calls.yaml, Coded
+std::string failed(const char *code, const std::string &message);
+
+/// docs/spec/runtime/native.yaml, Failure
+std::string failed(const std::string &message);
+
+/// docs/spec/runtime/native.yaml, Boundary, Failure
+template <typename Body>
+auto guarded(jsi::Runtime &rt, Body body) -> decltype(body()) {
+  try {
+    return body();
+  } catch (const jsi::JSError &) {
+    throw;
+  } catch (const std::exception &error) {
+    throw jsi::JSError(rt, failed(error.what()));
+  } catch (...) {
+    throw jsi::JSError(rt, failed("the module failed"));
+  }
+}
+
 /// docs/spec/runtime/native.yaml, Owned
 class Reply final : public jsi::MutableBuffer {
  public:
@@ -112,7 +132,9 @@ class Settle {
     try {
       start(settle);
     } catch (const std::exception &error) {
-      settle.reject(error.what());
+      settle.reject(failed(error.what()));
+    } catch (...) {
+      settle.reject(failed("the module failed"));
     }
     return value;
   }
@@ -129,6 +151,10 @@ class Settle {
         resolve.call(rt, fill(rt));
       } catch (const jsi::JSError &error) {
         reject.call(rt, error.value());
+      } catch (const std::exception &error) {
+        reject.call(rt, raised(rt, failed(error.what())));
+      } catch (...) {
+        reject.call(rt, raised(rt, failed("the module failed")));
       }
     });
   }
@@ -140,11 +166,15 @@ class Settle {
       state->resolve.reset();
       state->reject.reset();
       state->pending->states.erase(state);
-      jsi::Value error = rt.global()
-                             .getPropertyAsFunction(rt, "Error")
-                             .callAsConstructor(rt, jsi::String::createFromUtf8(rt, message));
-      reject.call(rt, error);
+      reject.call(rt, raised(rt, message));
     });
+  }
+
+  /// docs/spec/runtime/native.yaml, Failure
+  static jsi::Value raised(jsi::Runtime &rt, const std::string &message) {
+    return rt.global()
+        .getPropertyAsFunction(rt, "Error")
+        .callAsConstructor(rt, jsi::String::createFromUtf8(rt, message));
   }
 
   /// docs/spec/runtime/native.yaml, Failure
@@ -170,61 +200,29 @@ using convex_embedded::Buffer;
 
 void answered(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Settle> settle(static_cast<Settle *>(context));
-  auto reply = std::make_shared<Reply>(buffer);
-  settle->resolve([reply](jsi::Runtime &rt) -> jsi::Value { return jsi::ArrayBuffer(rt, reply); });
+  try {
+    auto reply = std::make_shared<Reply>(buffer);
+    settle->resolve([reply](jsi::Runtime &rt) -> jsi::Value {
+      return jsi::ArrayBuffer(rt, reply);
+    });
+  } catch (const std::exception &error) {
+    settle->reject(failed(error.what()));
+  } catch (...) {
+    settle->reject(failed("the module failed"));
+  }
 }
 
-class Failed final : public jsi::MutableBuffer {
- public:
-  explicit Failed(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
-  size_t size() const override { return bytes_.size(); }
-  uint8_t *data() override { return bytes_.data(); }
-
- private:
-  std::vector<uint8_t> bytes_;
-};
+/// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/calls.yaml, Coded
+std::string failed(const char *code, const std::string &message) {
+  return convex_embedded::Buffer(cem_failure(code, message.c_str())).text();
+}
 
 /// docs/spec/runtime/native.yaml, Failure
-std::vector<uint8_t> failedReply(const std::string &message) {
-  convex_embedded::Writer out;
-  out.u64(1);
-  out.boolean(true);
-  out.str("EMBEDDED_RUNTIME");
-  out.boolean(false);
-  out.str(message);
-  out.boolean(false);
-  out.boolean(false);
-  out.boolean(false);
-  return out.finish();
-}
-
-/// docs/spec/storage/end.md, Turn; docs/spec/runtime/native.yaml, Turn
-void refuse(jsi::Runtime &rt, Listener &listener, const char *prefix, const char *cause) noexcept {
-  try {
-    listener.effects.call(rt, jsi::ArrayBuffer(rt, std::make_shared<Failed>(
-                                                       failedReply(std::string(prefix) + cause))));
-  } catch (const std::exception &) {
-  }
-}
+std::string failed(const std::string &message) { return failed("EMBEDDED_RUNTIME", message); }
 
 /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/native.yaml, Failure
-std::string storageFailure(const std::string &message) {
-  std::string record = R"({"code":"EMBEDDED_STORAGE","message":")";
-  for (unsigned char at : message) {
-    if (at == '"' || at == '\\') {
-      record += '\\';
-      record += static_cast<char>(at);
-    } else if (at < 0x20) {
-      static constexpr char kHex[] = "0123456789abcdef";
-      record += "\\u00";
-      record += kHex[at >> 4];
-      record += kHex[at & 0xf];
-    } else {
-      record += static_cast<char>(at);
-    }
-  }
-  record += "\"}";
-  return record;
+std::string storageFailed(const std::string &message) {
+  return failed("EMBEDDED_STORAGE", message);
 }
 
 /// docs/spec/sync/keys.yaml, Slot
@@ -243,19 +241,31 @@ struct StorePerformer {
   /// docs/spec/runtime/native.yaml, Turn
   uint64_t handle = 0;
 
-  /// docs/spec/runtime/native.yaml, Turn
+  /// docs/spec/runtime/native.yaml, Turn, Failure
   void fail(const char *prefix, const char *cause) noexcept {
     std::shared_ptr<Listener> held = listener;
     if (!held) return;
+    std::string message = failed(std::string(prefix) + cause);
     try {
-      invoker->invokeAsync([held, prefix, cause = std::string(cause)](jsi::Runtime &rt) {
-        refuse(rt, *held, prefix, cause.c_str());
+      invoker->invokeAsync([held, message = std::move(message)](jsi::Runtime &rt) {
+        deliver(rt, *held, message);
       });
-    } catch (const std::exception &) {
+    } catch (...) {
+      std::string prefixOnly = failed(prefix);
       try {
-        invoker->invokeAsync([held, prefix](jsi::Runtime &rt) { refuse(rt, *held, prefix, ""); });
-      } catch (const std::exception &) {
+        invoker->invokeAsync([held, prefixOnly = std::move(prefixOnly)](jsi::Runtime &rt) {
+          deliver(rt, *held, prefixOnly);
+        });
+      } catch (...) {
       }
+    }
+  }
+
+  /// docs/spec/runtime/native.yaml, Turn, Failure
+  static void deliver(jsi::Runtime &rt, Listener &listener, const std::string &message) noexcept {
+    try {
+      listener.effects.call(rt, Settle::raised(rt, message));
+    } catch (...) {
     }
   }
 };
@@ -272,35 +282,54 @@ void perform(void *context, CemSlice effects) noexcept {
     self->platform->perform(self->handle, effects.ptr, effects.len);
   } catch (const std::exception &error) {
     self->fail("a turn's effects could not be performed: ", error.what());
+  } catch (...) {
+    self->fail("a turn's effects could not be performed: ", "the module failed");
   }
 }
 
 /// docs/spec/runtime/native.yaml, Turn
 void deliver(void *context, CemBuffer buffer) noexcept {
-  auto reply = std::make_shared<Reply>(buffer);
   std::shared_ptr<StorePerformer> self = performing(context);
+  std::shared_ptr<Reply> reply;
+  try {
+    reply = std::make_shared<Reply>(buffer);
+  } catch (...) {
+    cem_buffer_free(buffer);
+    self->fail("a turn's effects could not be handed to the application: ", "the module failed");
+    return;
+  }
   std::shared_ptr<Listener> listener = self->listener;
   if (!listener) return;
-  self->invoker->invokeAsync([listener, reply](jsi::Runtime &rt) {
-    try {
-      listener->effects.call(rt, jsi::ArrayBuffer(rt, reply));
-    } catch (const std::exception &error) {
-      refuse(rt, *listener, "a turn's effects could not be handed to the application: ",
-             error.what());
-    }
-  });
+  try {
+    self->invoker->invokeAsync([self, listener, reply](jsi::Runtime &rt) {
+      try {
+        listener->effects.call(rt, jsi::ArrayBuffer(rt, reply));
+      } catch (const std::exception &error) {
+        self->fail("a turn's effects could not be handed to the application: ", error.what());
+      } catch (...) {
+        self->fail("a turn's effects could not be handed to the application: ",
+                   "the module failed");
+      }
+    });
+  } catch (...) {
+    self->fail("a turn's effects could not be handed to the application: ",
+               "the module failed");
+  }
 }
 
 /// docs/spec/runtime/native.yaml, Confined, Owned
 void release(void *context) noexcept {
-  std::unique_ptr<std::shared_ptr<StorePerformer>> owned(
-      static_cast<std::shared_ptr<StorePerformer> *>(context));
-  StorePerformer &self = **owned;
-  std::shared_ptr<Listener> listener = std::move(self.listener);
-  if (!listener) return;
-  self.invoker->invokeAsync([listeners = self.listeners, listener](jsi::Runtime &) {
-    listeners->held.erase(listener);
-  });
+  try {
+    std::unique_ptr<std::shared_ptr<StorePerformer>> owned(
+        static_cast<std::shared_ptr<StorePerformer> *>(context));
+    StorePerformer &self = **owned;
+    std::shared_ptr<Listener> listener = std::move(self.listener);
+    if (!listener) return;
+    self.invoker->invokeAsync([listeners = self.listeners, listener](jsi::Runtime &) {
+      listeners->held.erase(listener);
+    });
+  } catch (...) {
+  }
 }
 
 /// docs/spec/runtime/native.yaml, Module
@@ -325,46 +354,59 @@ Withdrawn withdraw(Platform &platform, uint64_t handle) {
   try {
     return Withdrawn{platform.closing(handle), std::string()};
   } catch (const std::exception &error) {
-    return Withdrawn{nullptr, error.what()};
+    return Withdrawn{nullptr, failed(error.what())};
+  } catch (...) {
+    return Withdrawn{nullptr, failed("the module failed")};
   }
 }
 
 void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
   std::unique_ptr<Opener> opening(static_cast<Opener *>(context));
-  Buffer refused(error);
-  if (handle == 0) {
-    opening->settle.reject(refused.empty()
-                               ? "Rust storage rejected the database path or could not open it."
-                               : refused.text());
-    return;
-  }
-  opening->performing->handle = handle;
-  bool kept = false;
-  uint32_t id = 0;
-  {
-    std::lock_guard<std::mutex> guard(opening->stores->mutex);
-    if (!opening->stores->ended) {
-      id = ++opening->stores->named;
-      opening->stores->open.emplace(id, handle);
-      kept = true;
+  try {
+    Buffer refused(error);
+    if (handle == 0) {
+      opening->settle.reject(refused.empty()
+                                 ? failed("the store rejected the path or could not open")
+                                 : refused.text());
+      return;
     }
-  }
-  std::string failure = kept ? std::string() : "The module ended before the database opened.";
-  if (kept) {
-    try {
-      opening->platform->opened(handle, opening->store, opening->group);
-    } catch (const std::exception &error) {
-      failure = error.what();
+    opening->performing->handle = handle;
+    bool kept = false;
+    uint32_t id = 0;
+    {
       std::lock_guard<std::mutex> guard(opening->stores->mutex);
-      opening->stores->open.erase(id);
+      if (!opening->stores->ended) {
+        id = ++opening->stores->named;
+        opening->stores->open.emplace(id, handle);
+        kept = true;
+      }
     }
+    std::string failure =
+        kept ? std::string() : failed("the module ended before the store opened");
+    if (kept) {
+      try {
+        opening->platform->opened(handle, opening->store, opening->group);
+      } catch (const std::exception &error) {
+        failure = failed(error.what());
+        std::lock_guard<std::mutex> guard(opening->stores->mutex);
+        opening->stores->open.erase(id);
+      } catch (...) {
+        failure = failed("the module failed");
+        std::lock_guard<std::mutex> guard(opening->stores->mutex);
+        opening->stores->open.erase(id);
+      }
+    }
+    if (!failure.empty()) {
+      cem_close(handle, nullptr, discarded);
+      opening->settle.reject(failure);
+      return;
+    }
+    opening->settle.resolve([id](jsi::Runtime &) { return jsi::Value(static_cast<double>(id)); });
+  } catch (const std::exception &error) {
+    opening->settle.reject(failed(error.what()));
+  } catch (...) {
+    opening->settle.reject(failed("the module failed"));
   }
-  if (!failure.empty()) {
-    cem_close(handle, nullptr, discarded);
-    opening->settle.reject(failure);
-    return;
-  }
-  opening->settle.resolve([id](jsi::Runtime &) { return jsi::Value(static_cast<double>(id)); });
 }
 
 /// docs/spec/runtime/native.yaml, Cleared
@@ -379,18 +421,22 @@ struct Remover {
 /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/native.yaml, Cleared
 void removed(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Remover> removing(static_cast<Remover *>(context));
-  std::string error = Buffer(buffer).text();
-  if (!error.empty()) return removing->settle.reject(error);
   try {
+    std::string error = Buffer(buffer).text();
+    if (!error.empty()) return removing->settle.reject(error);
     removing->platform->slotClear(
         removing->store, removing->name, removing->group,
         [settle = removing->settle](std::string error) {
-          settle.end(error.empty() ? error
-                                   : storageFailure("the store's slot could not be cleared: " + error));
+          settle.end(error.empty()
+                         ? error
+                         : storageFailed("the store's slot could not be cleared: " + error));
         });
   } catch (const std::exception &failure) {
     removing->settle.reject(
-        storageFailure(std::string("the store's slot could not be cleared: ") + failure.what()));
+        storageFailed(std::string("the store's slot could not be cleared: ") + failure.what()));
+  } catch (...) {
+    removing->settle.reject(
+        storageFailed("the store's slot could not be cleared: the module failed"));
   }
 }
 
@@ -405,9 +451,16 @@ struct Placer {
 
 void placed(void *context, const CemPlacement *, CemBuffer buffer) noexcept {
   std::unique_ptr<Placer> placing(static_cast<Placer *>(context));
-  placing->settle.end(Buffer(buffer).text(), [root = placing->root](jsi::Runtime &rt) -> jsi::Value {
-    return jsi::String::createFromUtf8(rt, root);
-  });
+  try {
+    placing->settle.end(Buffer(buffer).text(),
+                        [root = placing->root](jsi::Runtime &rt) -> jsi::Value {
+                          return jsi::String::createFromUtf8(rt, root);
+                        });
+  } catch (const std::exception &error) {
+    placing->settle.reject(failed(error.what()));
+  } catch (...) {
+    placing->settle.reject(failed("the module failed"));
+  }
 }
 
 /// docs/spec/runtime/native.yaml, Closed
@@ -418,8 +471,14 @@ struct Closer {
 
 void closed(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Closer> closing(static_cast<Closer *>(context));
-  std::string error = Buffer(buffer).text();
-  closing->settle.end(error.empty() ? closing->withdrawn.failed : error);
+  try {
+    std::string error = Buffer(buffer).text();
+    closing->settle.end(error.empty() ? closing->withdrawn.failed : error);
+  } catch (const std::exception &error) {
+    closing->settle.reject(failed(error.what()));
+  } catch (...) {
+    closing->settle.reject(failed("the module failed"));
+  }
 }
 
 /// docs/spec/runtime/native.yaml, Owned
@@ -482,9 +541,11 @@ NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoke
 
 void NativeConvexEmbedded::admit(jsi::Runtime &rt, std::string bridge, std::string wire,
                                  std::string storage) {
-  Buffer error;
-  if (!cem_admit(bridge.c_str(), wire.c_str(), storage.c_str(), error.out()))
-    throw jsi::JSError(rt, error.text());
+  guarded(rt, [&] {
+    Buffer error;
+    if (!cem_admit(bridge.c_str(), wire.c_str(), storage.c_str(), error.out()))
+      throw jsi::JSError(rt, error.empty() ? failed("the module was not admitted") : error.text());
+  });
 }
 
 // docs/spec/runtime/host.yaml, Selected
@@ -496,185 +557,185 @@ std::string NativeConvexEmbedded::named(const std::string &resolved) {
       error ? std::filesystem::path() : std::filesystem::weakly_canonical(resolved, error);
   if (error)
     throw std::runtime_error(
-        storageFailure("the store's path could not be resolved: " + error.message()));
+        storageFailed("the store's path could not be resolved: " + error.message()));
   return store.lexically_relative(directory).generic_string();
 }
 
 jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::string,
                                       std::string defaultIdentityKey, jsi::Object performer,
                                       std::optional<std::string> keychainAccessGroup) {
-  auto listener = std::make_shared<Listener>(Listener{performer.getPropertyAsFunction(rt, "effects")});
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    std::string resolved = platform_->resolve(path);
-    std::string name = named(resolved);
-    listeners_->held.insert(listener);
-    auto performing = std::make_shared<StorePerformer>();
-    performing->invoker = jsInvoker_;
-    performing->platform = platform_;
-    performing->listeners = listeners_;
-    performing->listener = listener;
-    CemPerformer table{
-        .context = std::make_unique<std::shared_ptr<StorePerformer>>(performing).release(),
-        .perform = perform,
-        .app = deliver,
-        .release = release,
-    };
-    auto opening = std::make_shared<Opener>(
-        Opener{settle, platform_, stores_, performing, resolved, keychainAccessGroup});
-    // docs/spec/runtime/native.yaml, Failure
-    auto refuse = [settle, context = table.context](const std::string &record) {
-      release(context);
-      settle.reject(record);
-    };
-    // docs/spec/storage/cipher.md, Key
-    try {
-      platform_->key(resolved, keychainAccessGroup,
-                     [resolved, name, defaultIdentityKey, table, opening, refuse](
-                         std::string error, std::vector<uint8_t> key) {
-                       if (!error.empty()) return refuse(error);
-                       if (key.size() != kKeyLength) {
+  return guarded(rt, [&]() -> jsi::Value {
+    auto listener = std::make_shared<Listener>(
+        Listener{performer.getPropertyAsFunction(rt, "effects")});
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      std::string resolved = platform_->resolve(path);
+      std::string name = named(resolved);
+      listeners_->held.insert(listener);
+      auto performing = std::make_shared<StorePerformer>();
+      performing->invoker = jsInvoker_;
+      performing->platform = platform_;
+      performing->listeners = listeners_;
+      performing->listener = listener;
+      CemPerformer table{
+          .context = std::make_unique<std::shared_ptr<StorePerformer>>(performing).release(),
+          .perform = perform,
+          .app = deliver,
+          .release = release,
+      };
+      auto opening = std::make_shared<Opener>(
+          Opener{settle, platform_, stores_, performing, resolved, keychainAccessGroup});
+      // docs/spec/runtime/native.yaml, Failure
+      auto refuse = [settle, context = table.context](const std::string &record) {
+        release(context);
+        settle.reject(record);
+      };
+      // docs/spec/storage/cipher.md, Key
+      try {
+        platform_->key(resolved, keychainAccessGroup,
+                       [resolved, name, defaultIdentityKey, table, opening, refuse](
+                           std::string error, std::vector<uint8_t> key) {
+                         if (!error.empty()) return refuse(error);
+                         if (key.size() != kKeyLength) {
+                           wipe(key);
+                           return refuse(storageFailed("the store's slot holds no 32-byte key"));
+                         }
+                         cem_open_path(resolved.c_str(), name.c_str(),
+                                       defaultIdentityKey.c_str(), key.data(), &table,
+                                       handOver(*opening), opened);
                          wipe(key);
-                         return refuse(storageFailure("the store's slot holds no 32-byte key"));
-                       }
-                       cem_open_path(resolved.c_str(), name.c_str(),
-                                     defaultIdentityKey.c_str(), key.data(), &table,
-                                     handOver(*opening), opened);
-                       wipe(key);
-                     });
-    } catch (const std::exception &error) {
-      refuse(storageFailure(std::string("the store's slot could not be read: ") + error.what()));
-    }
+                       });
+      } catch (const std::exception &error) {
+        refuse(storageFailed(std::string("the store's slot could not be read: ") + error.what()));
+      } catch (...) {
+        refuse(storageFailed("the store's slot could not be read: the module failed"));
+      }
+    });
   });
 }
 
 jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path,
                                         std::optional<std::string> keychainAccessGroup) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    std::string resolved = platform_->resolve(path);
-    std::string name = Buffer(cem_store_slot(named(resolved).c_str())).text();
-    if (name.empty()) return settle.reject(storageFailure("the store's path names no slot"));
-    cem_delete_path(resolved.c_str(),
-                    handOver(Remover{settle, platform_, resolved, std::move(name),
-                                      std::move(keychainAccessGroup)}),
-                    removed);
+  return guarded(rt, [&] {
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      std::string resolved = platform_->resolve(path);
+      std::string name = Buffer(cem_store_slot(named(resolved).c_str())).text();
+      if (name.empty()) return settle.reject(storageFailed("the store's path names no slot"));
+      cem_delete_path(resolved.c_str(),
+                      handOver(Remover{settle, platform_, resolved, std::move(name),
+                                       std::move(keychainAccessGroup)}),
+                      removed);
+    });
   });
 }
 
 jsi::Value NativeConvexEmbedded::call(jsi::Runtime &rt, double handle, jsi::Object request) {
-  auto [bytes, length] = convex_embedded::viewed(rt, request);
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    uint64_t store = stores_->find(whole<uint32_t>(handle));
-    cem_call(store, bytes, length, handOver(Settle(settle)), answered);
+  return guarded(rt, [&] {
+    auto [bytes, length] = convex_embedded::viewed(rt, request);
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      uint64_t store = stores_->find(whole<uint32_t>(handle));
+      cem_call(store, bytes, length, handOver(Settle(settle)), answered);
+    });
   });
 }
 
 void NativeConvexEmbedded::give(jsi::Runtime &rt, double handle, jsi::Object inputs) {
-  auto [bytes, length] = convex_embedded::viewed(rt, inputs);
-  uint64_t store = stores_->find(whole<uint32_t>(handle));
-  Buffer error;
-  cem_give(store, bytes, length, error.out());
-  if (!error.empty()) throw jsi::JSError(rt, error.text());
+  guarded(rt, [&] {
+    auto [bytes, length] = convex_embedded::viewed(rt, inputs);
+    uint64_t store = stores_->find(whole<uint32_t>(handle));
+    Buffer error;
+    cem_give(store, bytes, length, error.out());
+    if (!error.empty()) throw jsi::JSError(rt, error.text());
+  });
 }
 
 jsi::Object NativeConvexEmbedded::value(jsi::Runtime &rt, jsi::Object encoded,
                                         jsi::Object commitTs, std::string marker) {
-  return convex_embedded::value(rt, encoded, commitTs, marker);
+  return guarded(rt, [&] { return convex_embedded::value(rt, encoded, commitTs, marker); });
 }
 
 jsi::Value NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, std::string manifest,
                                        std::string icu) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    std::string resolved = platform_->resolve(dir);
-    convex_embedded::Origin origin = platform_->origin();
-    std::array<CemFile, 2> renamed{CemFile{"manifest", manifest.c_str()},
-                                   CemFile{icu.c_str(), kIcuData}};
-    std::string root = (std::filesystem::path(resolved) / "manifest").string();
-    cem_place(resolved.c_str(), renamed.data(), renamed.size(), origin.dir.c_str(), origin.assets,
-              handOver(Placer{settle, std::move(root)}), placed);
+  return guarded(rt, [&] {
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      std::string resolved = platform_->resolve(dir);
+      convex_embedded::Origin origin = platform_->origin();
+      std::array<CemFile, 2> renamed{CemFile{"manifest", manifest.c_str()},
+                                     CemFile{icu.c_str(), kIcuData}};
+      std::string root = (std::filesystem::path(resolved) / "manifest").string();
+      cem_place(resolved.c_str(), renamed.data(), renamed.size(), origin.dir.c_str(), origin.assets,
+                handOver(Placer{settle, std::move(root)}), placed);
+    });
   });
 }
 
 jsi::String NativeConvexEmbedded::resolve(jsi::Runtime &rt, std::string path) {
-  try {
-    return jsi::String::createFromUtf8(rt, platform_->resolve(path));
-  } catch (const std::exception &error) {
-    throw jsi::JSError(rt, error.what());
-  }
+  return guarded(rt, [&] { return jsi::String::createFromUtf8(rt, platform_->resolve(path)); });
 }
 
 void NativeConvexEmbedded::random(jsi::Runtime &rt, jsi::Object view) {
-  auto [bytes, length] = convex_embedded::viewed(rt, view);
-  std::random_device source;
-  for (size_t offset = 0; offset < length; offset += sizeof(uint32_t)) {
-    uint32_t word = source();
-    std::memcpy(bytes + offset, &word, std::min(sizeof word, length - offset));
-  }
+  guarded(rt, [&] {
+    auto [bytes, length] = convex_embedded::viewed(rt, view);
+    std::random_device source;
+    for (size_t offset = 0; offset < length; offset += sizeof(uint32_t)) {
+      uint32_t word = source();
+      std::memcpy(bytes + offset, &word, std::min(sizeof word, length - offset));
+    }
+  });
 }
 
 jsi::Value NativeConvexEmbedded::exportFile(jsi::Runtime &rt, double handle, std::string key,
                                             double op, double size,
                                             std::optional<std::string> contentType) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->exportFile(
-        stores_->find(whole<uint32_t>(handle)), key, whole<uint32_t>(op), whole<uint64_t>(size),
-        std::move(contentType),
-        [settle](std::string error, std::optional<std::string> url) {
-          settle.end(error, [url](jsi::Runtime &rt) -> jsi::Value {
-            return url ? jsi::Value(jsi::String::createFromUtf8(rt, *url)) : jsi::Value::null();
+  return guarded(rt, [&] {
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      platform_->exportFile(
+          stores_->find(whole<uint32_t>(handle)), key, whole<uint32_t>(op), whole<uint64_t>(size),
+          std::move(contentType),
+          [settle](std::string error, std::optional<std::string> url) {
+            settle.end(error, [url](jsi::Runtime &rt) -> jsi::Value {
+              return url ? jsi::Value(jsi::String::createFromUtf8(rt, *url)) : jsi::Value::null();
+            });
           });
-        });
+    });
   });
 }
 
-void NativeConvexEmbedded::releaseFile(jsi::Runtime &, double handle, std::string url) {
-  platform_->releaseFile(stores_->find(whole<uint32_t>(handle)), url);
+void NativeConvexEmbedded::releaseFile(jsi::Runtime &rt, double handle, std::string url) {
+  guarded(rt, [&] { platform_->releaseFile(stores_->find(whole<uint32_t>(handle)), url); });
 }
 
 jsi::Value NativeConvexEmbedded::importBlob(jsi::Runtime &rt, double handle, std::string blobId,
                                             double offset, double size, double op, double chunk) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->importBlob(stores_->find(whole<uint32_t>(handle)), blobId, whole<uint64_t>(offset),
-                          whole<uint64_t>(size), whole<uint32_t>(op), whole<uint32_t>(chunk),
-                          [settle](std::string error) { settle.end(error); });
+  return guarded(rt, [&] {
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      platform_->importBlob(stores_->find(whole<uint32_t>(handle)), blobId, whole<uint64_t>(offset),
+                            whole<uint64_t>(size), whole<uint32_t>(op), whole<uint32_t>(chunk),
+                            [settle](std::string error) { settle.end(error); });
+    });
   });
 }
 
 jsi::Value NativeConvexEmbedded::exportBlob(jsi::Runtime &rt, double handle, std::string key,
                                             double op, double size) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->exportBlob(
-        stores_->find(whole<uint32_t>(handle)), key, whole<uint32_t>(op), whole<uint64_t>(size),
-        [settle](std::string error, convex_embedded::Blob blob) {
-          settle.end(error, [blob](jsi::Runtime &rt) -> jsi::Value {
-            if (!blob.refused.empty()) {
-              jsi::Object refusal(rt);
-              refusal.setProperty(rt, "refused", jsi::String::createFromUtf8(rt, blob.refused));
-              return refusal;
-            }
-            if (!blob.present) return jsi::Value::null();
-            jsi::Object answer(rt);
-            answer.setProperty(rt, "blobId", jsi::String::createFromUtf8(rt, blob.id));
-            answer.setProperty(rt, "size", blob.size);
-            return answer;
+  return guarded(rt, [&] {
+    return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+      platform_->exportBlob(
+          stores_->find(whole<uint32_t>(handle)), key, whole<uint32_t>(op), whole<uint64_t>(size),
+          [settle](std::string error, convex_embedded::Blob blob) {
+            settle.end(error, [blob](jsi::Runtime &rt) -> jsi::Value {
+              if (!blob.refused.empty()) {
+                jsi::Object refusal(rt);
+                refusal.setProperty(rt, "refused", jsi::String::createFromUtf8(rt, blob.refused));
+                return refusal;
+              }
+              if (!blob.present) return jsi::Value::null();
+              jsi::Object answer(rt);
+              answer.setProperty(rt, "blobId", jsi::String::createFromUtf8(rt, blob.id));
+              answer.setProperty(rt, "size", blob.size);
+              return answer;
+            });
           });
-        });
-  });
-}
-
-jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
-  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    uint32_t id = whole<uint32_t>(handle);
-    uint64_t store = 0;
-    {
-      std::lock_guard<std::mutex> guard(stores_->mutex);
-      auto found = stores_->open.find(id);
-      if (found != stores_->open.end()) {
-        store = found->second;
-        stores_->open.erase(found);
-      }
-    }
-    Withdrawn withdrawn = withdraw(*platform_, store);
-    cem_close(store, handOver(Closer{settle, std::move(withdrawn)}), closed);
+    });
   });
 }
 

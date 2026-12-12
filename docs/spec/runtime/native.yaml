@@ -77,13 +77,15 @@ Turn:
 
 Failure:
   rule: >-
-    A failure crosses the module as text: an open's refusal is the typed failure record
-    (`{code, message}`) JavaScript decodes, `EMBEDDED_STORAGE` for a slot the Keychain refused and
-    `EMBEDDED_INVALID_ARGUMENT` for an access group the entitlements do not grant
-    (`keychainAccessGroup`), a blob read whose bytes the platform's heap cannot hold answers its
-    refusal's text, and a call that fails in the module answers the library's `EMBEDDED_RUNTIME`
-    reply.
-  from: [Module, principles.Typed, storage/cipher.Key]
+    A failure crosses the module as text of the library's one bridge (`binding::Failure::bridge`,
+    `cem_failure`): an open's refusal is the typed failure record (`{code, message}`) JavaScript
+    decodes, `EMBEDDED_STORAGE` for a slot the Keychain refused and `EMBEDDED_INVALID_ARGUMENT` for
+    an access group the entitlements do not grant (`keychainAccessGroup`), a blob read whose bytes
+    the platform's heap cannot hold answers its refusal's text, and a call that fails in the module
+    answers the library's `EMBEDDED_RUNTIME` reply. A boundary the library or JSI calls catches
+    everything it can raise and answers that text; a turn that cannot be handed is delivered as
+    that reply, and one whose text cannot be taken whole is told its prefix alone.
+  from: [Module, Boundary, Turn, principles.Typed, storage/cipher.Key, runtime/calls.Coded]
 
 Closed:
   rule: >-

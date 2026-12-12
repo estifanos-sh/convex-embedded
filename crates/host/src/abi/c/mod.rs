@@ -617,6 +617,29 @@ pub unsafe extern "C" fn cem_json_read(
 }
 
 /// # Safety
+/// docs/spec/runtime/calls.yaml, Coded; docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/host.yaml, Lent
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_failure(code: *const c_char, message: *const c_char) -> CemBuffer {
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
+    let coded = unsafe { (optional_string(code), optional_string(message)) };
+    let (code, message) = match coded {
+        (Ok(code), Ok(message)) => (
+            code.or_else(|| Some("EMBEDDED_RUNTIME".to_owned())),
+            message.unwrap_or_default(),
+        ),
+        _ => (
+            Some("EMBEDDED_RUNTIME".to_owned()),
+            "the failure carried no message".to_owned(),
+        ),
+    };
+    let failure = match code {
+        Some(code) => binding::Failure::coded(&code, message),
+        None => binding::Failure::plain(message),
+    };
+    CemBuffer::from_vec(failure.bridge().into_bytes())
+}
+
+/// # Safety
 /// docs/spec/runtime/host.yaml, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_buffer_free(buffer: CemBuffer) {

@@ -138,6 +138,8 @@ struct CemBuffer cem_dial(const char *deployment, const char *header);
 
 struct CemBuffer cem_json_read(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
 
+struct CemBuffer cem_failure(const char *code, const char *message);
+
 void cem_buffer_free(struct CemBuffer buffer);
 
 bool cem_value_walk(const uint8_t *value,
