@@ -256,9 +256,7 @@ impl Endpoint {
 
     fn order(&self, order: Order) -> napi::Result<()> {
         caught(|| {
-            self.orders
-                .send(order)
-                .map_err(|_| refused("the endpoint is closed"))?;
+            self.orders.send(order).map_err(|_| ended())?;
             self.waker.wake().map_err(failed)
         })
     }
@@ -433,6 +431,14 @@ fn keys(bytes: &Uint8Array) -> napi::Result<Vec<Key>> {
         return Err(refused("a key is 32 bytes"));
     }
     Ok(keys.iter().copied().map(Key).collect())
+}
+
+/// docs/spec/storage/end.md, Unwind
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn ended() -> napi::Error {
+    napi::Error::from_reason(binding::Failure::from(storage::StorageError::Ended).bridge())
 }
 
 #[cold]

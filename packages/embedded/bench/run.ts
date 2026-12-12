@@ -418,7 +418,9 @@ const panickedRace = async (): Promise<void> => {
       child.status === 0 &&
       Array.isArray(heard) &&
       heard.includes("panicked") &&
-      Reflect.get(Object(answered), "storeFailed") === "EMBEDDED_INVARIANT";
+      Reflect.get(Object(answered), "storeFailed") === "EMBEDDED_INVARIANT" &&
+      JSON.stringify(Reflect.get(Object(answered), "after")) ===
+        JSON.stringify({ kind: "code", code: "EMBEDDED_STORE_ENDED" });
     process.stdout.write(
       `gate ${JSON.stringify({ item: "panicked endpoint", runtime, status: child.status, signal: child.signal, answered, pass })}\n`,
     );
