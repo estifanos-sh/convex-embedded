@@ -426,7 +426,27 @@ export class Draft extends ConvexReads implements Store {
     );
   }
 
+  /** The field's folds in counter order, the stored ones read as far as the caller takes them. */
   override async *kept(field: string): AsyncIterable<Doc<"chunkFolds">> {
-    yield* await this.folds(field, Number.NEGATIVE_INFINITY);
+    const key = (doc: Doc<"chunkFolds">) =>
+      IndexKey.encode([doc.field, doc.counter, doc.part, doc._id]);
+    const drafted = this.#over(
+      "chunkFolds",
+      [],
+      (doc) => doc.field === field,
+      (doc) => [doc.field, doc.counter, doc.part],
+    );
+    let at = 0;
+    for await (const doc of super.kept(field)) {
+      const stored = key(doc);
+      while (at < drafted.length) {
+        const next = drafted[at];
+        if (next === undefined || IndexKey.compare(key(next), stored) >= 0) break;
+        yield next;
+        at += 1;
+      }
+      if (!this.#written.has(doc._id)) yield doc;
+    }
+    yield* drafted.slice(at);
   }
 }
