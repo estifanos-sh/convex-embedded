@@ -928,6 +928,97 @@ fn unwrapped() -> Result<[bool; 4], String> {
     }
 }
 
+/// The tip a store keeps of a keyring, an entry `signer` signed in its place, and the length kept.
+fn forked(
+    held: &KeyringsHeld,
+    root: &Digest,
+    signer: &seal::Device,
+) -> Result<(KeyringEntry, KeyringEntry, usize), String> {
+    let kept = held
+        .logs
+        .iter()
+        .find(|(each, _)| each == root)
+        .and_then(|(_, entries)| Some((entries.last()?.clone(), entries.len())));
+    let (kept, length) = kept.ok_or("a store that holds no log of a keyring it names")?;
+    let last = decoded(&kept.bytes).ok_or("a kept entry that does not decode")?;
+    let fresh = seal::Device::new(&[83; 32]).map_err(fail)?;
+    let apart = Entry::signed(
+        signer,
+        last.body.prev,
+        last.body.anchor,
+        Op::Invite {
+            key: fresh.key(),
+            recipient: fresh.holder().published().clone(),
+        },
+    )
+    .map_err(fail)?;
+    let apart = KeyringEntry {
+        bytes: encoded(&apart, Entry::encode),
+        recipients: Vec::new(),
+    };
+    Ok((kept, apart, length))
+}
+
+/// The deployment's answer to a read of a keyring from its tip, holding `tip` there.
+fn tipped(root: &Digest, length: usize, tip: &KeyringEntry) -> remote::KeyringAnswer {
+    let mut answer = Object::with_capacity(2);
+    answer.insert("length", super::number(length));
+    answer.insert(
+        "entries",
+        Value::Array(vec![super::entry_answer(length - 1, tip)]),
+    );
+    remote::KeyringAnswer::Read {
+        key: format!("entries:{}", Hex::encode(root)),
+        result: Ok(Value::Object(answer)),
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Added, Split, Succeeded: an owner removing the second of two members,
+/// the first's account log answered apart from its kept tip, then answered holding that tip again;
+/// and an owner whose audience's log is answered so. Whether the removal re-keys nothing while
+/// the account's log is split, and re-keys, wrapping the first member, once the answer agrees with
+/// no reopen between, where a split no answer clears leaves the removal owed for good; and whether
+/// the audience, which ends in a successor, stays split past the answer that agrees.
+fn agreed() -> Result<(bool, bool, bool), String> {
+    let vault = super::attacks::vault([82; 32], "agreed", 2)?;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let account = other.root().map_err(fail)?;
+    let held = super::copied(&vault.held);
+    let (kept, apart, length) = forked(&held, &account, &other.device)?;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+    owning
+        .seal((TABLE, "agreed"), super::FIELD, b"before")
+        .map_err(|refusal| format!("an owner that seals nothing to its audience: {refusal}"))?;
+    owning.answer(vec![tipped(&account, length, &apart)]);
+    let split = !owning.remove((TABLE, "agreed"), "member1")?;
+    owning.answer(vec![tipped(&account, length, &kept)]);
+    let rekeyed = owning.remove((TABLE, "agreed"), "member1")?;
+    let member = Value::String(Hex::encode(&account));
+    let wrapped = owning.appends().iter().any(|append| {
+        matches!(
+            append.args.get("wraps"),
+            Some(Value::Array(wraps)) if wraps.iter().any(|wrap| wrap.get("member") == Some(&member))
+        )
+    });
+
+    let held = super::copied(&vault.held);
+    let root = vault.deployment.root;
+    let (kept, apart, length) = forked(&held, &root, &other.device)?;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+    let sealed = owning
+        .seal((TABLE, "agreed"), super::FIELD, b"before")
+        .is_ok();
+    owning.answer(vec![tipped(&root, length, &apart)]);
+    let raised = owning
+        .seal((TABLE, "agreed"), super::FIELD, b"apart")
+        .is_err();
+    owning.answer(vec![tipped(&root, length, &kept)]);
+    let stands = owning
+        .seal((TABLE, "agreed"), super::FIELD, b"agreed")
+        .is_err();
+    Ok((split, rekeyed && wrapped, sealed && raised && stands))
+}
+
 /// docs/spec/fields/sealed.yaml, Suited: what a device does past an envelope, an entry or a
 /// member's account of a suite it does not declare.
 fn suites() -> Result<[(&'static str, u64); 14], String> {
@@ -996,9 +1087,10 @@ fn suites() -> Result<[(&'static str, u64); 14], String> {
     ])
 }
 
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 9], String> {
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 12], String> {
     let adopted = adopted()?;
     let misdirected = misdirected()?;
+    let agreed = agreed()?;
     let seconded = super::rotated::seconded(dir)?;
     let unkept = unkept()?;
     Ok([
@@ -1037,6 +1129,18 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 9], String> {
         (
             "invite whose log names another escrow than its link derives is refused",
             u64::from(misdirected.1),
+        ),
+        (
+            "removal beside a member whose account log is answered apart re-keys nothing",
+            u64::from(agreed.0),
+        ),
+        (
+            "removal beside a member whose account log is answered in agreement again wraps it with no reopen",
+            u64::from(agreed.1),
+        ),
+        (
+            "audience whose log is answered apart stays split past an answer that agrees",
+            u64::from(agreed.2),
         ),
     ])
 }

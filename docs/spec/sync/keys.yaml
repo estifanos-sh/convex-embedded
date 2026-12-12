@@ -1152,7 +1152,9 @@ Added:
     stays settled by the removal, as queue order has it. An open takes the owes its store keeps as
     they were kept, settling none against another. Every current account root naming the removed
     user leaves in the one append, and a member whose account log is split is wrapped nothing until
-    it agrees. While its account's newest generation is one the audience's newest `Key` does not
+    it agrees: an answer that holds the kept tip at the kept length ends that account log's split,
+    in the process that raised it, where an audience's ends only in its successor (Split,
+    Succeeded). While its account's newest generation is one the audience's newest `Key` does not
     name for it (Recipient) or a re-key of its own account is unanswered, sealing to that audience
     waits for that answer while the deployment is reachable and refuses `EMBEDDED_UNHELD` while it
     is not (fields/sealed.yaml, Unkeyed). A removal this device owes is no such wait: until the

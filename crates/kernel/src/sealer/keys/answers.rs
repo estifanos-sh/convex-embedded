@@ -167,6 +167,7 @@ impl Keys {
             .and_then(Value::as_str)
             .and_then(fixed::<32>);
         let named = successor.is_some_and(|successor| self.successor(&root, successor));
+        let account = !self.roots.contains_key(&root);
         let ring = match self.roots.get(&root) {
             Some(name) => match self
                 .audiences
@@ -196,6 +197,10 @@ impl Keys {
                         ring.split = true;
                         kept += 1;
                     }
+                } else if account && ring.split && held.is_some() && at + 1 == ring.length() {
+                    // docs/spec/sync/keys.yaml, Added
+                    ring.split = false;
+                    kept += 1;
                 }
                 continue;
             }
