@@ -73,8 +73,8 @@ Epochs:
     An "epoch" is the component state's run between resets: each reset begun starts the next
     (`resets`, `Stamp.epoch`), an identity read names it, each push that writes names the one its
     store replicated, and a store that replicated another empties itself (`RemoteError::Epoch`).
-    Row sync's counter, which an operator's `rows.rotate` moves while the state stands and every
-    page belongs to one of, is an "era" (`eras`, a page's `era`, an `era` answer): never an epoch.
+    A room's count of its keyring's successions and removals is an "era" (`Era`, a header's
+    `era`): never an epoch.
     The outbox file's header counter keeps the name its frozen layout gives it
     (docs/spec/storage/outbox.md).
   from: []
@@ -155,7 +155,6 @@ Nouns:
     `Decoder`,
     `Delivery`,
     `Denial`,
-    `Departure`,
     `Dial`,
     `Dialect`,
     `Dialed`,
@@ -242,8 +241,6 @@ Nouns:
     `Parked`,
     `Pass`,
     `Payload`,
-    `Pipeline`,
-    `PlacedRead`,
     `Placement`,
     `Placer`,
     `Plain`,
