@@ -458,6 +458,6 @@ pub(crate) fn offline() -> CoreAnswer {
 pub(crate) fn unadmitted() -> binding::Failure {
     binding::Failure::coded(
         "EMBEDDED_OFFLINE",
-        "The token provider names an identity this device has not accepted, and no deployment is configured to accept it.",
+        "The token provider names an identity this device has not accepted, and no deployment of this build can accept it now.",
     )
 }

@@ -193,6 +193,7 @@ impl Core {
             provider,
             op,
             failure.map_or(Ok(token), |failure| Err(failure.message)),
+            self.replication.mismatched(),
             &mut stage,
         );
     }

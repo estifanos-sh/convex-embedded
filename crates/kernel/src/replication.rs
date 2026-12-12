@@ -14,7 +14,7 @@ use value::{Entropy, Time};
 
 use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
 use crate::watches::Link;
-use crate::{ClientState, Core, done, failed};
+use crate::{ClientState, Core, done, failed, stage};
 
 #[derive(Default)]
 pub(crate) struct Replication {
@@ -111,6 +111,11 @@ impl Replication {
     #[cfg(feature = "counters")]
     pub(crate) const fn sessions(&self) -> u64 {
         self.sessions
+    }
+
+    /// docs/spec/sync/replication.yaml, Unaccepted
+    pub(crate) const fn mismatched(&self) -> bool {
+        self.mismatched.is_some()
     }
 
     fn ended(&self) -> Option<&Failure> {
@@ -577,6 +582,15 @@ impl Core {
                 self.negotiated(provider, std::slice::from_ref(&accepted));
                 if self.replication.mismatched.take().is_some() {
                     self.hosted.stir();
+                    let mut stage = stage(
+                        &self.store,
+                        &mut self.client,
+                        &mut self.calls,
+                        &mut self.outbox,
+                        &mut self.watches,
+                        &self.tally,
+                    );
+                    self.identity.accepted(&mut stage);
                 }
                 let replication = &mut self.replication;
                 let hold = match std::mem::take(&mut replication.attach) {
@@ -635,6 +649,15 @@ impl Core {
         if self.replication.mismatched.as_ref() != Some(&failure) {
             self.replication.mismatched = Some(failure);
             self.hosted.stir();
+            let mut stage = stage(
+                &self.store,
+                &mut self.client,
+                &mut self.calls,
+                &mut self.outbox,
+                &mut self.watches,
+                &self.tally,
+            );
+            self.identity.mismatched(&mut stage);
         }
     }
 

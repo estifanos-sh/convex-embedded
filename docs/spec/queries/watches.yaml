@@ -83,7 +83,9 @@ Reconnected:
 Mismatch:
   rule: >-
     On `EMBEDDED_PROTOCOL_MISMATCH` (sync/replication.yaml, Mismatch), every hosted watch and query
-    call answers as offline (Online), from the store, until an identity is accepted; every watch,
+    call answers as offline (Online), from the store, until an identity is accepted, one made as a
+    provider naming an identity the store does not hold refused as offline work is
+    (sync/replication.yaml, Unaccepted); every watch,
     call, mutation and action of the deployment's own runs on the session as online, a mutation
     once its barrier passes (mutations/online.yaml, Barrier).
   from: [Online, principles.Convex, principles.Deterministic, mutations/online.Barrier]

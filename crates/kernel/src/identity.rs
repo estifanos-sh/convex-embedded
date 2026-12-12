@@ -41,6 +41,8 @@ enum State {
     Awaited,
     /// docs/spec/runtime/kernel.yaml, Admitted
     Offline,
+    /// docs/spec/sync/replication.yaml, Unaccepted
+    Unaccepted,
     Admitted,
 }
 
@@ -229,6 +231,7 @@ impl Identity {
         provider: u32,
         op: u32,
         result: Result<Option<String>, String>,
+        mismatched: bool,
         stage: &mut Stage<'_>,
     ) {
         let Some(entry) = self.providers.get_mut(&provider) else {
@@ -256,17 +259,17 @@ impl Identity {
             }
             Ok(Some(token)) => {
                 entry.source.subject = Subject::of(&token);
-                self.judge(provider, stage);
+                self.judge(provider, mismatched, stage);
             }
             Err(_) => {
                 entry.source.subject = None;
-                self.judge(provider, stage);
+                self.judge(provider, mismatched, stage);
             }
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
-    fn judge(&mut self, provider: u32, stage: &mut Stage<'_>) {
+    fn judge(&mut self, provider: u32, mismatched: bool, stage: &mut Stage<'_>) {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
@@ -284,11 +287,57 @@ impl Identity {
             });
         if named {
             self.admit(provider, true, true, stage);
+        } else if entry.hosted && mismatched {
+            self.unaccept(provider, stage);
         } else if entry.hosted {
             entry.state = State::Awaited;
         } else {
             entry.state = State::Offline;
             gate(&mut self.claims, provider, Gate::Offline, stage);
+            let rereads = stage.watches.reread(Some(provider), stage.outbox);
+            stage.tally.reread(rereads);
+        }
+    }
+
+    /// docs/spec/sync/replication.yaml, Unaccepted
+    pub(crate) fn mismatched(&mut self, stage: &mut Stage<'_>) {
+        let awaited: Vec<u32> = self
+            .providers
+            .iter()
+            .filter(|(_, entry)| entry.hosted && entry.state == State::Awaited)
+            .map(|(provider, _)| *provider)
+            .collect();
+        for provider in awaited {
+            self.unaccept(provider, stage);
+        }
+    }
+
+    /// docs/spec/sync/replication.yaml, Unaccepted; docs/spec/sync/auth/admit.yaml, Reported
+    fn unaccept(&mut self, provider: u32, stage: &mut Stage<'_>) {
+        let Some(entry) = self.providers.get_mut(&provider) else {
+            return;
+        };
+        entry.state = State::Unaccepted;
+        let named = entry.source.subject.is_some();
+        gate(&mut self.claims, provider, Gate::Offline, stage);
+        let rereads = stage.watches.reread(Some(provider), stage.outbox);
+        stage.tally.reread(rereads);
+        self.report(provider, named, stage);
+    }
+
+    /// docs/spec/sync/replication.yaml, Unaccepted
+    pub(crate) fn accepted(&mut self, stage: &mut Stage<'_>) {
+        let unaccepted: Vec<u32> = self
+            .providers
+            .iter()
+            .filter(|(_, entry)| entry.state == State::Unaccepted)
+            .map(|(provider, _)| *provider)
+            .collect();
+        for provider in unaccepted {
+            if let Some(entry) = self.providers.get_mut(&provider) {
+                entry.state = State::Awaited;
+            }
+            gate(&mut self.claims, provider, Gate::Awaited, stage);
             let rereads = stage.watches.reread(Some(provider), stage.outbox);
             stage.tally.reread(rereads);
         }
@@ -346,7 +395,7 @@ impl Identity {
         if self
             .providers
             .get(&provider)
-            .is_some_and(|entry| entry.state == State::Admitted)
+            .is_some_and(|entry| matches!(entry.state, State::Admitted | State::Unaccepted))
         {
             self.report(provider, false, stage);
         }

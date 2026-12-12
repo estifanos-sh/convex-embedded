@@ -1543,6 +1543,115 @@ fn waited(pack: &str, dir: &Path, fault: Fault) -> Result<Waited, String> {
     })
 }
 
+/// What a fresh store's client signed in as `a` was handed while a deployment of another contract
+/// stood, and once a deploy of the device's contract answered its identity read.
+struct Stranded {
+    /// Whether the status read `mismatched` before the deploy.
+    mismatched: bool,
+    /// The `onChange` reports before the deploy, then after it.
+    reported: (Vec<bool>, Vec<bool>),
+    /// What the watch made as the provider, then the one made as no provider, answered before the
+    /// deploy: a value, a typed refusal, or nothing.
+    answered: (&'static str, &'static str),
+    /// What the provider's watch answered after the deploy.
+    deployed: &'static str,
+}
+
+fn answered(driven: &Driven, watch: u32) -> &'static str {
+    match (driven.shown(watch), driven.refused(watch)) {
+        (_, Some(refusal)) if refusal.starts_with("EMBEDDED_OFFLINE") => "offline",
+        (_, Some(_)) => "refused",
+        (Some(_), None) => "value",
+        (None, None) => "nothing",
+    }
+}
+
+fn reports(driven: &mut Driven, provider: u32) -> Vec<bool> {
+    driven
+        .others
+        .as_mut()
+        .map(std::mem::take)
+        .into_iter()
+        .flatten()
+        .filter_map(|effect| match effect {
+            CoreEffect::Identity {
+                provider: named,
+                authenticated,
+            } if named == provider => Some(authenticated),
+            _ => None,
+        })
+        .collect()
+}
+
+/// docs/spec/sync/replication.yaml, Mismatch; docs/spec/queries/watches.yaml, Mismatch: a fresh
+/// store whose client sets a source naming `a` and holds two watches, one made as its provider and
+/// one as no provider, meets a deployment of another contract that refuses its identity read typed;
+/// then a deploy of the device's contract answers that read anew on the same socket.
+fn stranded(pack: &str, dir: &Path) -> Result<Stranded, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    let provider = client(&mut driven, &root)?;
+    driven.others = Some(Vec::new());
+    let mut deployment = Deployment::new(User::A);
+    deployment.fault = Fault::Refused;
+    let mut inputs = vec![source(&mut driven, provider), window(1, provider)];
+    inputs.push(CoreInput::Watch {
+        watch: 2,
+        provider,
+        request: request(
+            CallKind::Query,
+            "watch:window",
+            &watch_args(RUN, &[("lo", 0.0), ("hi", 1000.0)]),
+        ),
+        hosted: true,
+    });
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let mismatched = driven
+        .heard
+        .iter()
+        .flatten()
+        .any(|effect| matches!(effect, CoreEffect::Status { status } if status.mismatched));
+    let before = reports(&mut driven, provider);
+    let answers = (answered(&driven, 1), answered(&driven, 2));
+    deployment.deploy(&mut driven)?;
+    let after = reports(&mut driven, provider);
+    Ok(Stranded {
+        mismatched,
+        reported: (before, after),
+        answered: answers,
+        deployed: answered(&driven, 1),
+    })
+}
+
+/// E10: [`stranded`], each wait ended by the mismatch, and by the deploy after it.
+fn unstranded(pack: &str, dir: &Path) -> Result<bool, String> {
+    let stranded = stranded(pack, dir)?;
+    let (before, after) = &stranded.reported;
+    let ended = u64::from(!before.is_empty()) + u64::from(stranded.answered.0 != "nothing");
+    let held = stranded.mismatched
+        && before.as_slice() == [true]
+        && stranded.answered == ("offline", "value")
+        && after.is_empty()
+        && stranded.deployed == "value";
+    println!(
+        "{}",
+        super::gate(
+            "E10",
+            "a fresh store signed in as `a` meets a deployment of another contract, then a deploy",
+            "waits ended by the mismatch: the token's report, then the provider's watch",
+            (1, 1),
+            (ended, ended),
+            &format!(
+                "= 2, mismatched {} (= true), reported {before:?} before the deploy (= [true]) and {after:?} after (= []), the provider's watch answered {} and the other {} (= offline, value), the provider's watch after the deploy {} (= value)",
+                stranded.mismatched, stranded.answered.0, stranded.answered.1, stranded.deployed
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
 fn rotated(pack: &str, dir: &Path) -> Result<bool, String> {
     let mut pass = true;
     for (fault, name) in [
@@ -1551,6 +1660,7 @@ fn rotated(pack: &str, dir: &Path) -> Result<bool, String> {
     ] {
         pass &= rotated_by(pack, &dir.join(name.replace(' ', "-")), fault, name)?;
     }
+    pass &= unstranded(pack, &dir.join("stranded"))?;
     Ok(pass)
 }
 
