@@ -207,7 +207,10 @@ impl Dead {
         by: impl Iterator<Item = Handle> + 'a,
     ) -> impl Iterator<Item = Handle> + 'a {
         by.flat_map(|first| {
-            let len = self.stretches.get(&first).map_or_default(|stretch| stretch.len);
+            let len = self
+                .stretches
+                .get(&first)
+                .map_or_default(|stretch| stretch.len);
             first..first + len
         })
     }
