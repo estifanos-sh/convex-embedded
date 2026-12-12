@@ -486,7 +486,7 @@ enum Retained {
 /// again, its seed's bytes as the product writes it (nothing purges a seed) and purged at the
 /// floor of every settled row.
 #[expect(clippy::too_many_lines, reason = "one arm for each shape")]
-fn retained(shape: Retained, n: u64) -> Result<(u64, u64), Fail> {
+fn retained(shape: Retained, n: u64) -> Result<(u64, u64, usize), Fail> {
     const LIVE: u64 = 100;
     let mut typist = match shape {
         Retained::Marks => {
@@ -613,14 +613,16 @@ fn retained(shape: Retained, n: u64) -> Result<(u64, u64), Fail> {
             .len() as u64)
     };
     let seed = bytes(&typist)?;
+    let slots = typist.fold.slots()[0];
     purge(&mut typist);
-    Ok((seed, bytes(&typist)?))
+    Ok((seed, bytes(&typist)?, slots))
 }
 
 /// The seed bytes of each shape after 100, 1,000 and 10,000 records over a live value of 100,
 /// printed as a size report: the product's seed, and the seed after a purge at the floor of every
-/// settled row (which no product path runs). Size is reported, never gated.
-fn retained_report() -> Result<(), Fail> {
+/// settled row, and the position slots the fold holds (hidden ones are the tombstones a move left,
+/// which stay: docs/spec/fields/merge.yaml, Purged). Size is reported, never gated.
+fn retained_report() -> Result<Vec<String>, Fail> {
     const SIZES: [u64; 3] = [100, 1_000, 10_000];
     for (name, shape) in [
         ("list moves", Retained::List),
@@ -642,10 +644,11 @@ fn retained_report() -> Result<(), Fail> {
                 "records": SIZES,
                 "seed bytes": seeds.iter().map(|seed| seed.0).collect::<Vec<_>>(),
                 "seed bytes purged": seeds.iter().map(|seed| seed.1).collect::<Vec<_>>(),
+                "position slots": seeds.iter().map(|seed| seed.2).collect::<Vec<_>>(),
             })
         );
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// A floor at every settled row, the purge it runs.
@@ -851,10 +854,7 @@ pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
         let out = match row {
             "gap" => gap_lines()?,
             "stale" => stale_lines()?,
-            "retained" => {
-                retained_report()?;
-                return Ok(true);
-            }
+            "retained" => retained_report()?,
             _ => return Err(format!("fold laws: no row {row}").into()),
         };
         for line in &out {
@@ -862,7 +862,6 @@ pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
         }
         return Ok(out.iter().all(|line| line.ends_with("\"pass\":true}")));
     }
-    retained_report()?;
     let ((placed, settled, whole), (placed_m, settled_m, whole_m)) = (scans(600)?, scans(6_000)?);
     println!(
         "{}",
@@ -876,6 +875,7 @@ pub(super) fn run(only: Option<&str>) -> Result<bool, Fail> {
         })
     );
     let out = [
+        retained_report()?,
         lines(
             "12",
             "fold keys",

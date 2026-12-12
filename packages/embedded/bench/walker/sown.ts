@@ -158,6 +158,8 @@ export interface Scene {
   readonly refuse?: number;
   /** One writer typing backward at its cursor and deleting there, a row a glyph. */
   readonly backspace?: true;
+  /** One writer inserting a glyph at the head and deleting it again, a row each, the rest kept. */
+  readonly churn?: true;
 }
 
 /** A field typed through the component, folded every few rows, its folds' writes counted. */
@@ -268,6 +270,9 @@ export class Keystrokes {
         Array.from({ length: scene.paste }, () => this.#glyph()),
       );
       device.cursor = scene.paste;
+    } else if (scene.churn === true) {
+      if (at % 2 === 1) doc.insert(0, this.#glyph(), false);
+      else doc.delete(0, 1);
     } else if (burst > 0) {
       const from = draw.below(len + 1);
       doc.paste(

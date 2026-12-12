@@ -131,6 +131,7 @@ import { IngressCost } from "./walker/ingress";
 import { CutCost } from "./walker/cuts";
 import { SownParts } from "./walker/parts";
 import { SownCost } from "./walker/sown";
+import { Retained } from "./walker/retained";
 import { KnownCost } from "./walker/known";
 import { JoinCost } from "./walker/joins";
 import { SplitCost } from "./walker/split";
@@ -324,6 +325,9 @@ if (command === "scale") {
   const { lines, flat } = await SownCost.run(Number(rest[0] ?? 200));
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
+} else if (command === "retained") {
+  for (const line of await Retained.run(rest.length === 0 ? [100, 1_000] : rest.map(Number)))
+    process.stdout.write(`${line}\n`);
 } else if (command === "parts") {
   const { lines, held } = await SownParts.run(Number(rest[0] ?? 200));
   for (const line of lines) process.stdout.write(`${line}\n`);
