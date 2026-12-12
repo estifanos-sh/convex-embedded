@@ -200,6 +200,7 @@ mod parity;
 mod parts;
 mod pushed;
 mod queried;
+mod queued;
 mod received;
 mod refiled;
 mod refused;
@@ -343,6 +344,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("sign") => sign::run(&args[1..]),
         Some("fresh") => fresh::run(&args[1..]),
         Some("keystrokes") => keystrokes::run(&args[1..]),
+        Some("queued") => queued::run(&args[1..]),
         Some("bounded") => bounded::run(&args[1..]),
         Some("taken") => taken::run(&args[1..]),
         Some("slid") => slid::run(&args[1..]),

@@ -260,6 +260,7 @@ dependencies = [
  "binding",
  "host",
  "kernel",
+ "lsm",
  "pack",
  "remote",
  "runtime",
