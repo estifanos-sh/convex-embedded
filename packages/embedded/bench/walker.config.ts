@@ -9,6 +9,20 @@ export default defineConfig({
   root: fileURLToPath(new URL("../", import.meta.url)),
   logLevel: "warn",
   ssr: { noExternal: true },
+  plugins: [
+    {
+      name: "stub-react-native",
+      enforce: "pre",
+      resolveId(id) {
+        if (id === "react-native") return "\0react-native";
+      },
+      load(id) {
+        if (id === "\0react-native") {
+          return "export const AppState = { addEventListener: () => ({ remove: () => undefined }) };";
+        }
+      },
+    },
+  ],
   build: {
     ssr: true,
     outDir: fileURLToPath(new URL("../node_modules/.cache/walker-build", import.meta.url)),

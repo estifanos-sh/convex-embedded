@@ -12,7 +12,10 @@ export type SessionState =
   | { readonly kind: "open"; readonly links: number; readonly refused: PeerRefusal | null }
   | { readonly kind: "closed" };
 
-type Handle = { readonly kind: "open"; readonly stop: () => void } | { readonly kind: "closed" };
+type Handle =
+  | { readonly kind: "open"; readonly stop: () => void }
+  | { readonly kind: "fenced"; readonly done: Promise<void> }
+  | { readonly kind: "closed" };
 
 const CLOSED: SessionState = Object.freeze({ kind: "closed" });
 
@@ -65,12 +68,22 @@ export class Session {
   }
 
   /** {@link Handle} */
-  async close(): Promise<void> {
-    if (this.handle.kind === "closed") return;
-    this.handle.stop();
-    this.handle = { kind: "closed" };
-    this.current.write(CLOSED);
-    await this.client[handle].session.share(false);
+  close(): Promise<void> {
+    const { handle: state } = this;
+    if (state.kind === "fenced") return state.done;
+    if (state.kind === "closed") return Promise.resolve();
+    const done = Promise.withResolvers<void>();
+    this.handle = { kind: "fenced", done: done.promise };
+    new Promise<void>((resolve) => {
+      state.stop();
+      this.current.write(CLOSED);
+      resolve(this.client[handle].session.share(false));
+    })
+      .then(() => {
+        this.handle = { kind: "closed" };
+      })
+      .then(done.resolve, done.reject);
+    return done.promise;
   }
 
   async [Symbol.asyncDispose](): Promise<void> {

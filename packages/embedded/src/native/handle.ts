@@ -14,10 +14,16 @@ import type { Unwind } from "../../../../docs/spec/storage/end.md";
 
 export type BlobAnswer = { blobId: string; size: number } | { refused: string } | null;
 
+type HandleState =
+  | { readonly kind: "open" }
+  | { readonly kind: "fenced"; readonly done: Promise<void> }
+  | { readonly kind: "closed" };
+
 /** {@link Handle} {@link Edges} */
 export class StoreHandle implements Transport {
   readonly client: Performer;
   private readonly background: NativeEventSubscription;
+  private state: HandleState = { kind: "open" };
 
   private constructor(
     private readonly native: Spec,
@@ -118,7 +124,21 @@ export class StoreHandle implements Transport {
   }
 
   /** {@link Closed} */
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    const { state } = this;
+    if (state.kind === "fenced") return state.done;
+    if (state.kind === "closed") return Promise.resolve();
+    const done = Promise.withResolvers<void>();
+    this.state = { kind: "fenced", done: done.promise };
+    this.shutdown()
+      .then(() => {
+        this.state = { kind: "closed" };
+      })
+      .then(done.resolve, done.reject);
+    return done.promise;
+  }
+
+  private async shutdown(): Promise<void> {
     this.background.remove();
     try {
       await this.client.ask({ kind: "stop" });
