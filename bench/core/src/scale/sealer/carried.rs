@@ -1457,13 +1457,55 @@ fn suites(dir: &Path) -> Result<[(&'static str, u64); 21], String> {
     ])
 }
 
+/// docs/spec/fields/sealed.yaml, Served, Suited; docs/spec/sync/keys.yaml, Split: a member whose
+/// audience log stops at an entry of an undeclared suite, reading a value and a file's header the
+/// owner sealed under a sender the member holds no record of. Whether the file's sender is pending
+/// before the stop, and whether the value and the file are each refused unsuited past it.
+fn unread() -> Result<[bool; 3], String> {
+    let mut vault = super::attacks::vault([99; 32], "unread", 1)?;
+    let root = vault.deployment.root;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let accounts = [&vault.owner, other];
+    let held = super::member(
+        &mut vault.entropy,
+        other,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
+    let envelope = owning.seal((TABLE, "unread"), super::FIELD, b"sealed")?;
+    let mut reader = Sealing::load(&other.seed, "member0", held)?;
+    let pending = reader
+        .under((TABLE, "unread"), &envelope)
+        .is_err_and(|refusal| refusal.starts_with("pending"));
+    let mut later = value::Writer::new();
+    later.u32(3);
+    reader.extend(
+        (TABLE, "unread"),
+        vec![KeyringEntry {
+            bytes: later.finish(),
+            recipients: Vec::new(),
+        }],
+    );
+    let field = reader
+        .open((TABLE, "unread"), super::FIELD, &envelope)
+        .is_err_and(|refusal| refusal == "unsuited");
+    let file = reader
+        .under((TABLE, "unread"), &envelope)
+        .is_err_and(|refusal| refusal == "unsuited");
+    Ok([pending, field, file])
+}
+
 /// docs/spec/sync/keys.yaml, Split, Generation: what a keyring stopped at an undeclared suite
 /// leaves: the log that refused the entry as it was, nothing signed onto it, and the write that
 /// would re-key it or wrap a stopped account refused.
-fn stops(dir: &Path) -> Result<[(&'static str, u64); 7], String> {
+fn stops(dir: &Path) -> Result<[(&'static str, u64); 10], String> {
     let unmoved = unmoved()?;
     let halted = halted()?;
     let unadded = unadded(dir)?;
+    let unread = unread()?;
     Ok([
         (
             "account log that refuses an `Approved` naming a public of an undeclared suite seats no device it named",
@@ -1492,6 +1534,18 @@ fn stops(dir: &Path) -> Result<[(&'static str, u64); 7], String> {
         (
             "add of a user whose pinned account stopped at an undeclared suite signs nothing",
             u64::from(unadded[1]),
+        ),
+        (
+            "sealed file whose sender a member holds no record of is pending before its keyring stops",
+            u64::from(unread[0]),
+        ),
+        (
+            "sealed value under a keyring stopped at an undeclared suite is refused unsuited",
+            u64::from(unread[1]),
+        ),
+        (
+            "sealed file under a keyring stopped at an undeclared suite is refused unsuited, as a value is",
+            u64::from(unread[2]),
         ),
     ])
 }

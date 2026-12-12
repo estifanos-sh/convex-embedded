@@ -576,6 +576,7 @@ impl Sealer {
         let mut failed = None;
         let mut loading = false;
         let mut waiting = None;
+        let mut unsuited = None;
         for ((table, row), places) in audiences {
             let mut opens = |root: &Digest, key: &Key| {
                 for (table, field) in places {
@@ -633,13 +634,18 @@ impl Sealer {
                 Ok(()) => return Ok(opened),
                 Err(Unopened::Unloaded) => loading = true,
                 Err(Unopened::Unheld(what)) => {
-                    if waiting.is_none() {
-                        waiting = Some(format!(
-                            "this device holds no {what} of audience {table}.{row}"
-                        ));
-                    }
+                    waiting.get_or_insert_with(|| {
+                        format!("this device holds no {what} of audience {table}.{row}")
+                    });
                 }
-                Err(Unopened::Forged | Unopened::Unsuited(_)) => {}
+                Err(Unopened::Unsuited(suite)) => {
+                    unsuited.get_or_insert_with(|| {
+                        format!(
+                            "a file of audience {table}.{row} is sealed under suite {suite}, which this version does not read"
+                        )
+                    });
+                }
+                Err(Unopened::Forged) => {}
             }
         }
         if loading {
@@ -648,6 +654,9 @@ impl Sealer {
         }
         if let Some(what) = waiting {
             return Err(Unread::Refused(unheld(&what)));
+        }
+        if let Some(what) = unsuited {
+            return Err(Unread::Refused(sealed("unsuited", &what)));
         }
         Ok(None)
     }

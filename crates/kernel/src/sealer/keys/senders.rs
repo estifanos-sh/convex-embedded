@@ -272,17 +272,27 @@ impl Keys {
             _ => Unopened::Forged,
         })?;
         let mut out = Vec::new();
-        let opened = self.sender(audience, at, handle, asking, &mut |root, key| {
+        self.sender(audience, at, handle, asking, &mut |root, key| {
             out.clear();
             Bound::new(root, place.0, place.1)
                 .and_then(|bound| bound.open(&Place::Value, key, envelope, &mut out))
                 .is_ok()
-        });
-        if let Err(unopened) = opened {
-            return Err(self.past(audience, unopened));
-        }
+        })?;
         self.counted.opened += 1;
         Ok(out)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Suited
+    pub(crate) fn sender(
+        &mut self,
+        audience: (&str, &str),
+        at: u32,
+        handle: [u8; HANDLE],
+        asking: bool,
+        opens: &mut dyn FnMut(&Digest, &Key) -> bool,
+    ) -> Result<(), Unopened> {
+        self.sought(audience, at, handle, asking, opens)
+            .map_err(|unopened| self.past(audience, unopened))
     }
 
     /// docs/spec/sync/sealer.yaml, Opened
@@ -290,7 +300,7 @@ impl Keys {
         clippy::too_many_lines,
         reason = "one lookup, the held keys then each record under the handle, to the wait it ends in"
     )]
-    pub(crate) fn sender(
+    fn sought(
         &mut self,
         audience: (&str, &str),
         at: u32,

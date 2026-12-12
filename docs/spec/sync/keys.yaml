@@ -338,7 +338,10 @@ Split:
     opens what its generations before reach, and seals and re-keys nothing more, each refused
     `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited): a keyring is active, split or
     stopped, one of the three, and only an active one is settled for an append this device would
-    sign (Ordered). The answer that stops a keyring moves the keys as an entry it admits does, so
+    sign (Ordered). A sealed value or a sealed file whose key a stopped keyring does not hold is
+    refused `EMBEDDED_SEALED` `unsuited`, the one lookup of its sender answering both alike, where an
+    active keyring's is Unkeyed's (fields/sealed.yaml, Served, Unkeyed): no answer brings that key.
+    The answer that stops a keyring moves the keys as an entry it admits does, so
     whatever waits on that keyring is told then. An audience entry anchored past
     where an account's log stopped so stops its own keyring alike, where it would wait on a
     length this version never verifies (Anchored). A stop is kept with its log (Held), in the

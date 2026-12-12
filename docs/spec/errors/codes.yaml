@@ -144,7 +144,8 @@ Sealed:
     Suited); the answer carrying it refuses, and nothing stands in for the value
     (fields/sealed.yaml, Delivered). The deployment refuses with it, `unsuited`, an envelope, public,
     wrap, sender record or entry of a suite it does not declare, writing nothing. A device refuses
-    with it, `unsuited`, a seal or a move to a keyring stopped at such an entry (sync/keys.yaml,
+    with it, `unsuited`, a seal or a move to a keyring stopped at such an entry, and a read of a
+    value or file whose key that keyring does not hold (sync/keys.yaml,
     Split) and a membership delete or move from an audience whose keyring stopped so, or whose
     re-key would wrap an account stopped at one (sync/keys.yaml, Generation), writing nothing.
   from: [Typed, principles.Deterministic]

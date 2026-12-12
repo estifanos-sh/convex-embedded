@@ -151,12 +151,7 @@ impl Bench {
     ) -> Result<Vec<u8>, String> {
         self.keys
             .open(audience, place, envelope, false)
-            .map_err(|unopened| match unopened {
-                Unopened::Unloaded => "loading".to_owned(),
-                Unopened::Unheld(what) => format!("pending {what}"),
-                Unopened::Forged => "forged".to_owned(),
-                Unopened::Unsuited(_) => "unsuited".to_owned(),
-            })
+            .map_err(|unopened| refusal(&unopened))
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -168,12 +163,15 @@ impl Bench {
     ) -> Result<Vec<u8>, String> {
         self.keys
             .open(audience, place, envelope, true)
-            .map_err(|unopened| match unopened {
-                Unopened::Unloaded => "loading".to_owned(),
-                Unopened::Unheld(what) => format!("pending {what}"),
-                Unopened::Forged => "forged".to_owned(),
-                Unopened::Unsuited(_) => "unsuited".to_owned(),
-            })
+            .map_err(|unopened| refusal(&unopened))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Served
+    pub fn under(&mut self, audience: (&str, &str), envelope: &[u8]) -> Result<(), String> {
+        let (at, handle) = seal::sealed_under(envelope).map_err(|_| "forged".to_owned())?;
+        self.keys
+            .sender(audience, at, handle, false, &mut |_, _| false)
+            .map_err(|unopened| refusal(&unopened))
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -853,5 +851,15 @@ impl Bench {
                     .map(|entry| entry.bytes.clone())
                     .collect()
             })
+    }
+}
+
+/// docs/spec/sync/sealer.yaml, Counted
+fn refusal(unopened: &Unopened) -> String {
+    match unopened {
+        Unopened::Unloaded => "loading".to_owned(),
+        Unopened::Unheld(what) => format!("pending {what}"),
+        Unopened::Forged => "forged".to_owned(),
+        Unopened::Unsuited(_) => "unsuited".to_owned(),
     }
 }
