@@ -635,8 +635,89 @@ fn stopped() -> Result<(bool, bool), String> {
     Ok((opened, refused))
 }
 
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 12], String> {
+/// docs/spec/sync/keys.yaml, Invited: an invite's link read against an audience log whose
+/// `Invite` names its key, once with the escrow public the link's seed derives and once with
+/// another public its inviter's device signed in that place. Whether the first files a join, and
+/// whether the second is refused and files none.
+fn misdirected() -> Result<(bool, bool), String> {
+    let mut entropy = Entropy::new([75; 32]);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let joiner = Account::new(&mut entropy, "joiner").map_err(fail)?;
+    let mut held_owner = KeyringsHeld::default();
+    owner
+        .held(&mut entropy, true, &mut held_owner)
+        .map_err(fail)?;
+    joiner
+        .held(&mut entropy, false, &mut held_owner)
+        .map_err(fail)?;
+    let (log, _) =
+        audience(&mut entropy, "misdirected", &owner, &[], &mut held_owner).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let mut held_joiner = KeyringsHeld::default();
+    joiner
+        .held(&mut entropy, true, &mut held_joiner)
+        .map_err(fail)?;
+    owner
+        .held(&mut entropy, false, &mut held_joiner)
+        .map_err(fail)?;
+    if let Some((_, entries)) = held_owner.logs.iter().find(|(each, _)| *each == root) {
+        held_joiner.logs.push((root, entries.clone()));
+    }
+    let mut owning = Sealing::load(&owner.seed, "owner", held_owner)?;
+    let (bytes, _, text) = minted(&mut owning, "misdirected")?;
+    let genuine = bytes
+        .first()
+        .and_then(|bytes| decoded(bytes))
+        .ok_or("an invite with no entry")?;
+    let Op::Invite { key, .. } = &genuine.body.op else {
+        return Err("a mint that signed no Invite".to_owned());
+    };
+    let elsewhere = seal::Device::new(&[76; 32]).map_err(fail)?;
+    let swapped = Entry::signed(
+        &owner.device,
+        genuine.body.prev,
+        genuine.body.anchor.clone(),
+        Op::Invite {
+            key: *key,
+            recipient: elsewhere.holder().published().clone(),
+        },
+    )
+    .map_err(fail)?;
+    let (_, invitation) = Invitation::decode(&text).ok_or("a link with no invite")?;
+    let token = invitation.token().map_err(fail)?;
+    let mut outcomes = Vec::with_capacity(2);
+    for entry in [genuine, swapped] {
+        let invite = entry.digest().map_err(fail)?;
+        let mut joining = Sealing::load(&joiner.seed, "joiner", super::copied(&held_joiner))?;
+        joining.extend(
+            (TABLE, "misdirected"),
+            kept(vec![encoded(&entry, Entry::encode)]),
+        );
+        joining.unlock(&text)?;
+        joining.answer(vec![remote::KeyringAnswer::Read {
+            key: format!("escrow:{token}"),
+            result: Ok(escrowed(&root, &invite, "misdirected", None)),
+        }]);
+        let refused = joining.unlock(&text).is_err();
+        let filed = joining
+            .appends()
+            .iter()
+            .any(|append| append.path == "_embedded/keyrings:join");
+        outcomes.push((refused, filed));
+    }
+    match outcomes.as_slice() {
+        [admitted, misled] => Ok((!admitted.0 && admitted.1, misled.0 && !misled.1)),
+        _ => Err("an invite read other than twice".to_owned()),
+    }
+}
+
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 14], String> {
     let adopted = adopted()?;
+    let misdirected = misdirected()?;
     let suited = suited()?;
     let stopped = stopped()?;
     let seconded = super::rotated::seconded(dir)?;
@@ -689,6 +770,14 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 12], String> {
         (
             "seal past an entry of an undeclared suite is refused unsuited",
             u64::from(stopped.1),
+        ),
+        (
+            "invite whose log names the escrow its link derives files a join",
+            u64::from(misdirected.0),
+        ),
+        (
+            "invite whose log names another escrow than its link derives is refused",
+            u64::from(misdirected.1),
         ),
     ])
 }
