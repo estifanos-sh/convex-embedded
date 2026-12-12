@@ -17,6 +17,10 @@ const NATIVE = join(ROOT, "demos/notes/native");
 /** The bench's credential provider (`bench/passkeys/android`), which plays Google Password Manager. */
 const PROVIDER = "dev.convex.embedded.passkeys";
 const SERVICE = `${PROVIDER}/${PROVIDER}.Provider`;
+/** The labels of the buttons that accept Credential Manager's create and get sheets. */
+const ACCEPTS = ["Continue", "Create", "Sign in", "Use passkey"];
+/** A hang guard on answering one sheet, in screen dumps (each about a second). */
+const SHEET_TRIES = 90;
 
 /** What an emulator's sign-in needs from the run beside its app. */
 export interface Signer {
@@ -196,6 +200,8 @@ const quoted = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`;
 export class AndroidHost implements Host {
   readonly lines = new Lines();
   private launched = false;
+  /** The passkey sheet: open from the provider's begin line until it logs the passkey made or used. */
+  private sheet: "closed" | "open" = "closed";
 
   readonly name: string;
   private readonly serial: string;
@@ -234,6 +240,12 @@ export class AndroidHost implements Host {
       const message = parts[2] ?? "";
       // The provider's line once it made this user's passkey, the event that it can be shared.
       if (message === `passkeys made ${this.user}`) void this.synced();
+      // The provider's begin line is the event that the sheet is up, waiting for a person's tap.
+      if (/^passkeys (register|list )/.test(message) && this.sheet === "closed") {
+        this.sheet = "open";
+        void this.answer();
+      }
+      if (/^passkeys (made|asserted) /.test(message)) this.sheet = "closed";
       this.lines.push({ at: Number(parts[1]) * 1000 - this.skew, message });
     });
   }
@@ -356,6 +368,28 @@ export class AndroidHost implements Host {
     const digest = /certificate SHA-256 digest: ([0-9a-f]{64})/i.exec(printed)?.[1];
     if (digest === undefined) throw new Error(`no signing certificate in ${apk}`);
     return `android:apk-key-hash:${Buffer.from(digest, "hex").toString("base64url")}`;
+  }
+
+  /**
+   * Answers Credential Manager's sheet as a person would, as the iOS UI test does
+   * (`bench/passkeys/ios/UITests/Sheets.swift`): each tap follows a dump of the screen as it
+   * stands, on the accepting button, else this user's entry. A tap while the sheet still slides in
+   * is lost, so it is answered until the provider logs the passkey made or used, within a hang guard.
+   */
+  private async answer(): Promise<void> {
+    const adb = (...args: string[]) => exec(ADB, ["-s", this.serial, ...args]);
+    for (let attempt = 0; attempt < SHEET_TRIES && this.sheet === "open"; attempt++) {
+      const dumped = await adb("exec-out", "uiautomator", "dump", "/dev/tty").catch(() => "");
+      const nodes = [...dumped.matchAll(/<node [^>]*>/g)].map((match) => match[0]);
+      const labelled = (label: string) => nodes.find((node) => node.includes(`text="${label}"`));
+      const node = [...ACCEPTS, this.user].map(labelled).find((found) => found !== undefined);
+      const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node ?? "");
+      if (bounds === null || this.sheet !== "open") continue;
+      const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
+      await adb("shell", "input", "tap", String((x1 + x2) / 2), String((y1 + y2) / 2)).catch(
+        () => "",
+      );
+    }
   }
 
   /** Copies the passkey the provider just made for this host's user out, for their other devices. */

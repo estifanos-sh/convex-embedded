@@ -45,6 +45,14 @@ final class Sheets: XCTestCase {
     XCTFail(answered ? "the sign-in screen stayed after the sheet" : "no passkey sheet appeared")
   }
 
+  /// Taps `element` by the point it was at, from `app`'s root, which stays valid: an element tapped
+  /// directly is resolved again after XCTest's interruption handling and can fail as "no longer
+  /// valid", ending the test; a missed tap is retried by the loop that called this.
+  private func press(_ element: XCUIElement, in app: XCUIApplication) {
+    let frame = element.frame
+    app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+  }
+
   /// Taps what any of `apps` shows to go on: first the sheet's row for this provider, which a
   /// sign-in on a host with no identity store (a simulator) lists under "Other accounts", then the
   /// first accepting button.
@@ -55,13 +63,13 @@ final class Sheets: XCTestCase {
     for app in apps {
       let row = app.descendants(matching: .any).matching(provider).firstMatch
       if !chose, row.exists, row.isHittable {
-        row.tap()
+        press(row, in: app)
         chose = true
         return true
       }
       let button = app.descendants(matching: .button).matching(accepting).firstMatch
       if button.waitForExistence(timeout: 0.5), button.isHittable {
-        button.tap()
+        press(button, in: app)
         return true
       }
     }
