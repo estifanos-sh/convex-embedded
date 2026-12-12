@@ -109,14 +109,7 @@ impl Dead {
     }
 
     pub fn insert(&mut self, first: Handle, len: u32, removal: Removal) {
-        let end = first + len;
-        self.split(first);
-        self.split(end);
-        while let Some((&at, _)) = self.stretches.range(first..end).next() {
-            if let Some(stretch) = self.stretches.remove(&at) {
-                self.least.remove(&(least(&stretch.least), at));
-            }
-        }
+        self.remove(first, len);
         self.place(first, len, removal);
     }
 
@@ -159,19 +152,14 @@ impl Dead {
         }
     }
 
-    pub fn remove(&mut self, handle: Handle) {
-        if !self.contains_key(handle) {
-            return;
-        }
-        self.split(handle);
-        let Some(mut stretch) = self.stretches.remove(&handle) else {
-            return;
-        };
-        self.least.remove(&(least(&stretch.least), handle));
-        if stretch.len > 1 {
-            stretch.len -= 1;
-            self.least.insert((least(&stretch.least), handle + 1));
-            self.stretches.insert(handle + 1, stretch);
+    pub fn remove(&mut self, first: Handle, len: u32) {
+        let end = first + len;
+        self.split(first);
+        self.split(end);
+        while let Some((&at, _)) = self.stretches.range(first..end).next() {
+            if let Some(stretch) = self.stretches.remove(&at) {
+                self.least.remove(&(least(&stretch.least), at));
+            }
         }
     }
 
@@ -229,12 +217,10 @@ impl Dead {
             .flat_map(|(_, stretch)| std::iter::once(&stretch.least).chain(&stretch.more))
     }
 
-    pub fn through(&self, floor: u64) -> impl Iterator<Item = Handle> + '_ {
-        self.cells(
-            self.least
-                .range(..=(floor, Handle::MAX))
-                .map(|(_, first)| *first),
-        )
+    pub fn through(&self, floor: u64) -> impl Iterator<Item = (Handle, u32)> + '_ {
+        self.least
+            .range(..=(floor, Handle::MAX))
+            .filter_map(|(_, first)| Some((*first, self.stretches.get(first)?.len)))
     }
 }
 

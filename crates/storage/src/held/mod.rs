@@ -890,23 +890,44 @@ impl Chars {
         let floor = self.floor();
         self.retained = self.retained.split_off(&(floor + 1));
         self.unarrive();
-        let passed: Vec<Handle> = self
-            .dead
-            .through(floor)
-            .filter(|handle| !self.arrived.pinned(*handle))
-            .collect();
-        for handle in passed {
-            self.dead.remove(handle);
-            let Ok((piece, _)) = self.view.piece(handle) else {
+        let mut passed: Vec<(Handle, u32)> = Vec::new();
+        for (first, len) in self.dead.through(floor) {
+            for handle in first..first + len {
+                if self.arrived.pinned(handle) {
+                    continue;
+                }
+                match passed.last_mut() {
+                    Some((at, n)) if *at + *n == handle => *n += 1,
+                    _ => passed.push((handle, 1)),
+                }
+            }
+        }
+        for (first, len) in passed {
+            self.dead.remove(first, len);
+            self.drop_gaps(first, len)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/principles.yaml, Cost
+    fn drop_gaps(&mut self, mut handle: Handle, len: u32) -> Result<(), StorageError> {
+        let end = handle + len;
+        while handle < end {
+            let Ok((piece, item)) = self.view.piece(handle) else {
+                handle += 1;
                 continue;
             };
-            if piece.state() == State::Gap
-                && piece.hidden == 1
-                && !self.view.local_follows(handle)?
-            {
-                self.view.remove(handle, 1)?;
-                self.work.removed += 1;
+            let run = (piece.len - item).min(end - handle);
+            let ends = item + run == piece.len;
+            if piece.state() == State::Gap && piece.hidden == 1 {
+                let kept = ends && self.view.local_follows(handle + run - 1)?;
+                let n = run - u32::from(kept);
+                if n > 0 {
+                    self.view.remove(handle, cells(n)?)?;
+                    self.work.removed += u64::from(n);
+                }
             }
+            handle += run;
         }
         Ok(())
     }
