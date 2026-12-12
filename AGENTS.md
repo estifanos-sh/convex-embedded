@@ -98,7 +98,12 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
 4. **Reads are deterministic.** Online, an answer is the deployment's copy, loading (`undefined`)
    until it lands; offline, the store is the device's whole truth. A page appears whole, a list is
    the in-order prefix of loaded pages, and nothing renders a stand-in that later swaps. A field
-   held only as a manifest is waited for online and refused `EMBEDDED_UNHELD` offline.
+   held only as a manifest is waited for online and refused `EMBEDDED_UNHELD` offline. Every answer
+   is the deployment's at a version or the handler's own run over that version and the device's
+   pending writes: the device runs a query exactly when it holds every row the run reads (an
+   automatic, exact optimistic update), and otherwise the query keeps the deployment's last
+   answer until its next one lands, online or offline (`docs/spec/queries/watches.yaml`, Holds,
+   Unreturned).
 5. **No write is lost.** A write is applied, or refused with a typed code and kept on its device
    as a `rejected` revision; never vanished, silently partial, or retried forever.
 6. **Authorization is the application's code.** A query discloses exactly what its handler
