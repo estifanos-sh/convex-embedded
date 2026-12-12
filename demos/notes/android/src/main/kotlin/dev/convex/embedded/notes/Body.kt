@@ -200,7 +200,16 @@ class Body(
          * handed to the client as it is typed; a private block's one `blocks:sealedWrite` of the
          * value this device computed from it, handed over alike.
          */
-        val title = Title(scope) { base, next -> keystroke(id, base, next) }
+        val title = Title(scope) { base, next -> keystroke(this@Block.id, base, next) }
+
+        /**
+         * The values this device wrote to the block while private, oldest first: each intent's value
+         * is computed on the last one written here, held from its call until a read after it returned,
+         * which the pages answer at or after it (docs/spec/mutations/settlement.yaml, Answered), so a
+         * burst never builds on a row older than its own writes. A refused write leaves the list, so
+         * the next builds on the last value not refused (`demos/notes/lib/written.ts`).
+         */
+        val written = ArrayList<Held>()
 
         /** What the field showed when the row was last laid into it: a row equal to it is not news. */
         private var shown: BlockRow.Rich? = null
@@ -362,29 +371,22 @@ class Body(
     }
 
     /** A private block's value as this device wrote it, and whether its write is still to return. */
-    private class Held(val value: Plain, var running: Boolean)
-
-    /**
-     * The values this device wrote to private blocks, by the id each was first shown under, oldest
-     * first: each intent's value is computed on the last one written here, held from its call until a
-     * read after it returned, which the pages answer at or after it (docs/spec/mutations/settlement.yaml,
-     * Answered), so a burst never builds on a row older than its own writes. A refused write leaves
-     * the list, so the next builds on the last value not refused (`demos/notes/lib/written.ts`).
-     */
-    private val written = HashMap<String, ArrayList<Held>>()
+    class Held(val value: Plain, var running: Boolean)
 
     /** The private block [id]'s value: the latest this device wrote while it is held, else its row's. */
-    private fun value(id: String): Plain? =
-        written[key(id)]?.lastOrNull()?.value ?: blocks[id]?.row?.let { row ->
+    private fun value(id: String): Plain? {
+        val block = blocks[id] ?: return null
+        return block.written.lastOrNull()?.value ?: block.row?.let { row ->
             Plain(row.type, Content(row.content.text, marks(row.content)), row.props.mapValues { it.value.plain() })
         }
+    }
 
     /**
      * Holds [value] as the private block [id]'s; the returned release ends the hold its write takes,
      * applied or refused: an applied write drops every value before it, a refused one only its own.
      */
     private fun hold(id: String, value: Plain): (Boolean) -> Unit {
-        val values = written.getOrPut(key(id)) { ArrayList() }
+        val values = blocks[id]?.written ?: return {}
         val held = Held(value, true)
         values.add(held)
         return { applied ->
@@ -398,6 +400,14 @@ class Body(
                 }
             }
         }
+    }
+
+    /**
+     * The private block [created], which an intent of this device just made with [value]: its block
+     * is kept from now, before a read lists its row, so a keystroke into it builds on that value.
+     */
+    private fun seed(created: String, value: Plain) {
+        if (private) blocks.getOrPut(created) { Block(created) }.written.add(Held(value, false))
     }
 
     /** `blocks:sealedWrite`'s arguments for [edit] of the private block [id]'s value, held until the release. */
@@ -450,8 +460,7 @@ class Body(
         while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
         var reshaped = orders !== top
         var grown = false
-        val listed = rows.keys.mapTo(HashSet()) { key(it) }
-        written.entries.removeAll { entry -> entry.value.none { it.running } && entry.key in listed }
+        for (block in blocks.values) if (block.row != null && block.written.none { it.running }) block.written.clear()
         for ((id, live) in made.entries.toList()) {
             val now = (live.state as? Live.State.Ready)?.value
             if (live.state !is Live.State.Ready || now == id) continue
@@ -584,7 +593,7 @@ class Body(
                 mapOf("space" to space, "id" to id, "type" to type, "head" to kept.sealed(), "tail" to made.sealed()),
                 hold(id, kept),
             ) ?: return
-            written.getOrPut(key(created)) { arrayListOf(Held(made, false)) }
+            seed(created, made)
             focus = Focus(created, TextRange(0))
             return
         }
@@ -842,7 +851,7 @@ class Body(
         val props = defaults(type)
         scope.launch {
             val created = intent<String>("blocks:insert", inserted(null, last?.id, type, props, "")) ?: return@launch
-            if (private) written.getOrPut(key(created)) { arrayListOf(Held(Plain(type, Content("", emptyList()), props), false)) }
+            seed(created, Plain(type, Content("", emptyList()), props))
             focus = Focus(created, TextRange(0))
         }
     }
@@ -1023,7 +1032,7 @@ class Body(
          * Each keystroke goes to the id the rows hold now: a private block's value is read by it
          * (`value`), and a block made here is refiled from its minted id once its insert settles.
          */
-        val writer = Title(scope) { base, next -> keystroke(id ?: made.await(), base, next) }
+        val writer = Title(scope) { base, next -> keystroke(this@Line.id ?: made.await().let { this@Line.id ?: it }, base, next) }
 
         init {
             writer.committed = { since -> committed?.invoke(since) }
@@ -1230,7 +1239,7 @@ class Body(
                 } finally {
                     running--
                 }
-                if (private) written.getOrPut(key(created)) { arrayListOf(Held(Plain("paragraph", Content(text, emptyList()), PARAGRAPH), false)) }
+                seed(created, Plain("paragraph", Content(text, emptyList()), PARAGRAPH))
                 if (index == 0) {
                     fresh.id = created
                     made.complete(created)
