@@ -461,6 +461,14 @@ fn place(lens: impl ExactSizeIterator<Item = usize>, index: usize) -> (usize, us
     (0, 0)
 }
 
+/// docs/spec/principles.yaml, Cost
+fn counted<T>(pages: &[Page<T>], held: usize) -> (usize, usize, usize) {
+    step(pages.len());
+    pages.iter().fold((0, held, 0), |(len, held, chars), page| {
+        (len + page.items.len(), held, chars + page.chars)
+    })
+}
+
 type Change<'a, T, R> = dyn FnMut(&mut Vec<Page<T>>, usize, usize) -> R + 'a;
 
 impl<T: Clone> Node<T> {
@@ -470,33 +478,37 @@ impl<T: Clone> Node<T> {
         let node = open(this);
         #[cfg(feature = "counters")]
         drop(copied);
-        let (out, moved) = match &mut node.kids {
+        let (out, (was, now)) = match &mut node.kids {
             Kids::Pages(pages) => {
                 let (page, at) = place(pages.iter().map(|page| page.items.len()), index);
-                (change(pages, page, at), None)
+                let (from, to, held) = (
+                    page.saturating_sub(1),
+                    (page + 2).min(pages.len()),
+                    pages.len(),
+                );
+                let was = counted(pages.get(from..to).unwrap_or_default(), held);
+                let out = change(pages, page, at);
+                let to = (to + pages.len()).saturating_sub(held).max(from);
+                let now = counted(pages.get(from..to).unwrap_or_default(), pages.len());
+                (out, (was, now))
             }
             Kids::Nodes(nodes) => {
                 let (kid, at) = place(nodes.iter().map(|node| node.len), index);
-                let (out, moved) = if let Some(node) = nodes.get_mut(kid) {
+                let moved = if let Some(node) = nodes.get_mut(kid) {
                     let was = (node.len, node.paged(), node.chars);
                     let out = Self::edit(node, at, change);
-                    (out, Some((was, (node.len, node.paged(), node.chars))))
+                    (out, (was, (node.len, node.paged(), node.chars)))
                 } else {
-                    (change(&mut Vec::new(), 0, 0), Some(((0, 0, 0), (0, 0, 0))))
+                    (change(&mut Vec::new(), 0, 0), ((0, 0, 0), (0, 0, 0)))
                 };
                 settle_nodes(nodes, kid);
-                (out, moved)
+                moved
             }
         };
-        match moved {
-            Some((was, now)) => {
-                step(1);
-                node.len = node.len - was.0 + now.0;
-                node.pages = narrow(node.paged() - was.1 + now.1);
-                node.chars = node.chars - was.2 + now.2;
-            }
-            None => node.recount(),
-        }
+        step(1);
+        node.len = node.len - was.0 + now.0;
+        node.pages = narrow(node.paged() - was.1 + now.1);
+        node.chars = node.chars - was.2 + now.2;
         out
     }
 
