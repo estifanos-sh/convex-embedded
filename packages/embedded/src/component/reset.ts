@@ -9,26 +9,23 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Stamp, type Waited } from "./stamp";
 import type { Parked } from "./stamped";
 import type { Cost, Denied, Folded, Ids, Slices } from "../../../../docs/spec/sync/reset.md";
+import type { Flipped } from "../../../../docs/spec/fields/log.yaml";
 
-/** The logs a reset reads before it clears, in order ({@link Folded}): the markers last, once
- * every fold that could flip a record ran. */
+/** {@link Folded} */
 const LOGS = ["chunkRows", "fieldLog", "chunkMarkers"] as const;
 
-/** A chunked field's wedge, whose pair names no code of the lexicon ({@link Denied}). */
+/** {@link Denied} */
 const WEDGED: EmbeddedErrorCode = "EMBEDDED_INVARIANT";
-/** A sequenced log's refused row, which its device keeps as `rejected` (fields/log.yaml,
- * Flipped). */
+/** {@link Flipped} */
 const FLIPPED: EmbeddedErrorCode = "EMBEDDED_REJECTED";
 
-/** One answered record the reset clears untold, and its code ({@link Denied}). */
+/** {@link Denied} */
 interface Denial {
   readonly counter: number;
   readonly code: string;
 }
 
-/** A log row past its field's cursor that a settle folds yet, waiting on that settle, or one whose
- * answered records the reset clears with no device told: a wedged field's, or a flip its device
- * has not read ({@link Denied}). */
+/** {@link Denied} */
 type Unfolded =
   | { readonly waits: Waited }
   | {
@@ -89,7 +86,7 @@ export class Reset {
       }
     }
     const cleared = resume?.kind === "clear" ? resume : undefined;
-    // A table no longer cleared (a deploy between two slices) resumes nowhere: the slice reads all.
+    // {@link Slices}
     const from = Math.max(
       0,
       CLEARED.findIndex((table) => table === cleared?.table),
@@ -120,7 +117,7 @@ export class Reset {
     });
   }
 
-  /** {@link Ids}: the deployment's greatest clock in the field `ref` clears, kept past it. */
+  /** {@link Ids} */
   static async #clock(
     this: void,
     ctx: MutationCtx,
@@ -137,9 +134,7 @@ export class Reset {
     else if (kept.clock < clock) await ctx.db.patch("fieldClocks", kept._id, { clock });
   }
 
-  /** {@link Folded}, {@link Denied}: each chunk row from `after`, and where it lies past its
-   * field's cursor, whether a settle folds it yet, of a field a control holds: a wedged field's
-   * answered records, those past the cursor's `through` and not retracted, are denied. */
+  /** {@link Folded}, {@link Denied} */
   async *#chunked(after: number): AsyncGenerator<Read> {
     const controls = new Map<string, Doc<"chunkHeads"> | null>();
     const failures = new Map<string, string | undefined>();
@@ -194,11 +189,7 @@ export class Reset {
     }
   }
 
-  /** {@link Folded}, {@link Denied}: each row of the sequenced log from `after`, and where it
-   * lies past its field's cursor, whether a settle folds it yet, of a field a control holds: a
-   * collected field's control goes with its rows (fields/log.yaml, Collected), a wedged field's
-   * answered record, one no fold refused, is denied with the wedge's code, and a refused row,
-   * which its device reads only from this log, with `EMBEDDED_REJECTED`. */
+  /** {@link Folded}, {@link Denied}; docs/spec/fields/log.yaml, Collected */
   async *#logged(after: number): AsyncGenerator<Read> {
     const cursors = new Map<string, Cursor | null>();
     for await (const doc of this.ctx.db
@@ -229,8 +220,7 @@ export class Reset {
     }
   }
 
-  /** {@link Denied}: each marker from `after`, whose flips its device has not read, as it forgets
-   * one only once it read it (fields/log.yaml, Flipped), each record denied with its flip's code. */
+  /** {@link Denied} */
   async *#marked(after: number): AsyncGenerator<Read> {
     for await (const doc of this.ctx.db
       .query("chunkMarkers")
@@ -242,8 +232,7 @@ export class Reset {
       };
   }
 
-  /** The cursor of `field`'s folds, and the code of a wedge holding it; `null` where no control
-   * holds it. */
+  /** {@link Denied} */
   async #cursor(field: string): Promise<Cursor | null> {
     const { db } = this.ctx;
     const controls = new Controls(db);
@@ -262,8 +251,7 @@ export class Reset {
     return failure === undefined ? past : { ...past, wedged: failure.code };
   }
 
-  /** {@link Denied}: `unfolded`'s records, a document a code, once however often a slice reads
-   * its row again. */
+  /** {@link Denied}; docs/spec/fields/log.yaml, Flipped */
   async #deny(
     field: string,
     { row, writer, records }: Exclude<Unfolded, { readonly waits: Waited }>,
@@ -287,7 +275,7 @@ export class Reset {
       await db.insert("denials", { row, writer, field, counters, code });
   }
 
-  /** {@link Denied}: the records of `writer` (hex) resets cleared unfolded, by field. */
+  /** {@link Denied} */
   static async denied(
     this: void,
     db: QueryCtx["db"],
@@ -301,11 +289,7 @@ export class Reset {
     return out;
   }
 
-  /**
-   * {@link Folded}: whether a settle folds, which it does under any stamp until a reset's clearing
-   * begins, and the slice waiting on the fold of `field`, which the settle's commit schedules
-   * again ({@link wake}).
-   */
+  /** {@link Folded} */
   static async settles(
     this: void,
     db: QueryCtx["db"],
@@ -315,8 +299,7 @@ export class Reset {
     return reset.waits?.field === field ? reset : { folds: reset.folds };
   }
 
-  /** {@link Folded}: whether a settle or a collecting pass runs, and the slice waiting, on any
-   * field. */
+  /** {@link Folded} */
   static async waiting(
     this: void,
     db: QueryCtx["db"],
@@ -329,7 +312,7 @@ export class Reset {
     return status?.kind === "parked" ? { folds: true, waits: status } : { folds: true };
   }
 
-  /** {@link Folded}: the slice after `waits`, which reads again the row it stopped at. */
+  /** {@link Folded} */
   static async wake(this: void, ctx: MutationCtx, waits: Parked | undefined): Promise<void> {
     if (waits !== undefined) await Stamp.start(ctx, Stamp.resume(waits));
   }

@@ -606,3 +606,29 @@ Text:
     past their bound are refused in Convex's text too. The device's meter refuses with that text and
     the deployment recognises the limit a refusal names by the phrase it opens with.
   from: [Convex, principles.Convex]
+
+Worded:
+  rule: >-
+    A nested run past the `transactionLimits` its caller set is worded as convex-backend words
+    it, with no "This is a Convex limit": "Too many documents read in a single function execution
+    (limit: 48)", of bytes "(limit: 9227468 bytes)", and a write past its documents or bytes,
+    which a nested call's rollback leaves no metric showing, "(limit: 16000)" and "(limit: 16
+    MiB)" (convex-backend `database/src/writes.rs` `Writes::update`); a nested call's arguments or
+    return past 16 MiB as "Arguments for … are too large" and "return value is too large". The
+    deployment refuses with the limit its metrics show crossed, else with the one the text of a
+    nested call's error names, and never a typed error. That text is untrusted, for an application
+    can throw it, so the refusal names Convex's own limit as plain Convex refuses the run, never
+    the message.
+  from: [Text, principles.Convex]
+
+Ranged:
+  rule: >-
+    A component's range read takes only as many documents as fit what the transaction has left
+    past the step's reserve (Line) were each as large as a document may be, read and then written,
+    and costs one index range, for a component cannot bound a read by bytes: `paginate`, the one
+    read that takes `maximumBytesRead`, is refused outside the app as
+    `PaginationUnsupportedInComponents` by every released backend through
+    `precompiled-2026-10-10-72ce13c`, and convex-backend lifts that, and a mutation's
+    one-`paginate` rule, in `d7402d6a5` and `8449d41da`; a range takes none once a step that reads
+    and writes a whole document may no longer start.
+  from: [Convex, Line, principles.Cost]

@@ -5,14 +5,10 @@ import { Reference } from "../lib/reference";
 import type { Id, MutationCtx } from "./server";
 import type { Fence } from "../../../../docs/spec/fields/log.yaml";
 
-// By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
-// a replica runs the modules that start a pass in the browser.
+// docs/spec/runtime/modules.yaml, References
 const RUN = Reference.encode<typeof internal.steps.pass>("steps:pass");
 
-/**
- * The work a pass does: the rows a run dropped, or those a call of the log fenced with its
- * snapshot ({@link Fence}), with where its next step resumes.
- */
+/** {@link Fence} */
 export const workValidator = () =>
   v.union(
     v.object({
@@ -40,16 +36,7 @@ export const workValidator = () =>
 
 export type Work = Infer<ReturnType<typeof workValidator>>;
 
-/**
- * A component pass: one bounded step a mutation, rescheduling itself until its work is done. Its
- * marker (`passes`) is inserted by the transaction that starts it, carries where the next step
- * resumes, and is deleted by the step that finishes. A start reads nothing, so a run that drops
- * rows or a call of the log that fences them spends one insert and one schedule for all of them.
- * The fence passes of a row its records wrote one after another each delete another commit's
- * fences ({@link Fence}); two passes over one row conflict only where both delete the same
- * documents, as a refusal's find and a fold's find of the same gone row start them, a step of one
- * retrying on the other's deletes.
- */
+/** {@link Fence} */
 export class Pass {
   constructor(private readonly ctx: MutationCtx) {}
 
@@ -58,10 +45,6 @@ export class Pass {
     await this.ctx.scheduler.runAfter(0, RUN, { marker });
   }
 
-  /**
-   * One step of the pass `marker` holds: `step` does a bounded slice of its work and answers what
-   * is left, which the marker carries to the next step, or `null` once it is done.
-   */
   async run(marker: Id<"passes">, step: (work: Work) => Promise<Work | null>): Promise<void> {
     const held = await this.ctx.db.get("passes", marker);
     if (held === null) return;

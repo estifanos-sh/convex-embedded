@@ -4,29 +4,19 @@ import type { Id, MutationCtx } from "./server";
 import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
 import type { Appended, Keyring } from "../../../../docs/spec/sync/keys.yaml";
 
-/**
- * Which members an account's log holds joined: the seats table keeps one row for each member the
- * log names, `joined` while the deployment attributed its `Add`, so the members are one indexed
- * range, never a walk of the log ({@link Keyring}). The range is read once a call and kept as the
- * call moves it. A member leaving keeps its seat as `joined: false`, and its key's directory row
- * goes in the same transaction only under the principal whose account log ordered the leave, never
- * another's, so the relay drops it at that commit ({@link Appended}, {@link Admitted}).
- */
+/** {@link Keyring}, {@link Appended}, {@link Admitted} */
 export class Joined {
   #rows: Map<string, Id<"seats">> | undefined;
 
   constructor(
     private readonly ctx: MutationCtx,
-    /** The account log's user; none for a log no principal owns, which unlists nothing. */
     private readonly user: string | undefined,
   ) {}
 
-  /** The members the keyring holds joined, one range. */
   async members(keyring: Id<"keyrings">): Promise<Set<string>> {
     return new Set((await this.#held(keyring)).keys());
   }
 
-  /** An `Add` of `member` to an account's log: its seat, taken once, or taken again. */
   async join(keyring: Id<"keyrings">, member: string): Promise<void> {
     const rows = await this.#held(keyring);
     if (rows.has(member)) return;
@@ -42,7 +32,6 @@ export class Joined {
     }
   }
 
-  /** A `Remove` of `member` from an account's log: whether it was joined. */
   async leave(keyring: Id<"keyrings">, member: Uint8Array): Promise<boolean> {
     const rows = await this.#held(keyring);
     const named = Hex.encode(member);
@@ -53,7 +42,6 @@ export class Joined {
     return true;
   }
 
-  /** A `Reset` signed by `signer`: every member but the signer leaves. */
   async dismiss(keyring: Id<"keyrings">, signer: Uint8Array): Promise<void> {
     const rows = await this.#held(keyring);
     const kept = Hex.encode(signer);

@@ -12,7 +12,7 @@ export const experimental_reuseContext = true;
 
 const keysValidator = () => v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
 
-/** {@link Sealed}: the keys a hosted run seals its cursors under; it reads no stamp ({@link Hosted}). */
+/** {@link Sealed}, {@link Hosted} */
 export const span = query({
   get args() {
     return {};
@@ -27,10 +27,7 @@ export const span = query({
   },
 });
 
-/**
- * {@link Sealed}, {@link Refused}, {@link Scope}: the keys a device's page read seals its bounds and
- * capabilities under, refused unless the state is current.
- */
+/** {@link Sealed}, {@link Refused}, {@link Scope} */
 export const page = query({
   get args() {
     return { rows: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))) };
@@ -52,8 +49,7 @@ export const page = query({
 class RoomUnits {
   constructor(private readonly db: QueryCtx["db"]) {}
 
-  /** The fold units of `rows`, each with its marks and its cells' sources, and the plain unit
-   * with the row's epoch ({@link Departed}); none for a row no room record rendered. */
+  /** {@link Departed} */
   async read(rows: readonly { table: string; rowId: string }[]): Promise<Units> {
     const out = [];
     for (const { table, rowId } of rows) {

@@ -26,12 +26,7 @@ import type {
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 
-/**
- * A room frame a record's push carries ({@link Ranked}): its room's id, the audience row's id,
- * which a successor root keeps, the header's order fields as `Header.encode` writes them, its
- * author's device key's Ed25519 signature of the frame's digest (`Room.digest`), and the rows it
- * arrives ({@link Departed}), each by its table and the id the frame names it by.
- */
+/** {@link Ranked}, {@link Departed} */
 export const roomFrameValidator = () =>
   v.object({
     room: v.string(),
@@ -41,13 +36,11 @@ export const roomFrameValidator = () =>
   });
 export type RoomFrame = Infer<ReturnType<typeof roomFrameValidator>>;
 
-/** A cell by its row and its name in its fold unit: a plain field, or a collaborative field. */
 export const cellValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), cell: v.string() });
 export type Cell = Infer<ReturnType<typeof cellValidator>>;
 
-/** {@link SupersededLaw}: a foreign room record its claimant placed unadmitted and overwrote blindly,
- * by its writer and counter and its signed frame, with the cells it overwrote in plain. */
+/** {@link SupersededLaw} */
 export const roomClaimValidator = () =>
   v.object({
     writer: v.string(),
@@ -57,9 +50,7 @@ export const roomClaimValidator = () =>
   });
 export type RoomClaim = Infer<ReturnType<typeof roomClaimValidator>>;
 
-/** A fold unit a record renders in its push: its row, its unit (the plain fields, `""`, or a
- * collaborative field's name), the room its row is in where the run's row names it, and the
- * cells the record wrote in it. */
+/** {@link Ranked} */
 export const roomUnitValidator = () =>
   v.object({
     table: v.string(),
@@ -70,31 +61,26 @@ export const roomUnitValidator = () =>
   });
 export type RoomUnit = Infer<ReturnType<typeof roomUnitValidator>>;
 
-/** {@link Audience}: a sealed write's audience row as the record's run left its row, and the
- * sender handle its envelope's header names (fields/sealed.yaml, Envelope), 16 hex digits. */
+/** {@link Audience}; docs/spec/fields/sealed.yaml, Envelope */
 export const sealedHandleValidator = () =>
   v.object({ table: v.string(), row: v.string(), handle: v.string() });
 export type SealedHandle = Infer<ReturnType<typeof sealedHandleValidator>>;
 
-/** What a record's push carries for its rooms, beside what its run did. */
+/** {@link Ranked} */
 export const roomPushValidator = () =>
   v.object({
     frames: v.optional(v.array(roomFrameValidator())),
     claims: v.optional(v.array(roomClaimValidator())),
     units: v.optional(v.array(roomUnitValidator())),
     sealed: v.optional(v.array(sealedHandleValidator())),
-    /** The cells the run read, `table\0rowId\0field`: every top field it accessed, each index
-     * and filter field of the rows its ranges met, every field of a row it used whole, which a
-     * claim's cells must not be among. */
+    /** {@link SupersededLaw} */
     read: v.optional(v.array(v.string())),
-    /** Every write the run made is a plain field of an existing row: no insert, delete, schedule,
-     * upload, file or collaborative op. */
+    /** {@link SupersededLaw} */
     plain: v.optional(v.literal(true)),
   });
 export type RoomPush = Infer<ReturnType<typeof roomPushValidator>>;
 
-/** A frame the device key the room's logs give its author verified: its room, its header, and its
- * 60 B reference. */
+/** {@link RoomLaw} */
 interface Verified {
   readonly room: string;
   readonly header: Header;
@@ -120,13 +106,7 @@ export interface RenderedFrame {
 const SIGNATURE = 64;
 const REFERENCE = 60;
 
-/**
- * A room's deployment state ({@link Ranked}, {@link SupersededLaw}): each room record's reference,
- * read from the header its push carries, which names the record, and verified under the device key
- * the room's logs give its author ({@link RoomLaw}), never the directory's current row; each fold
- * unit's marks and cell sources, written only by the transaction that renders the unit; and the
- * claims a later blind write made, which admission reads by the claimed header's digest alone.
- */
+/** {@link Ranked}, {@link SupersededLaw}, {@link RoomLaw} */
 export class Room {
   readonly #keys = new Map<string, { key: CryptoKey; era: Era } | null>();
   readonly #frames: Frames;
@@ -135,11 +115,7 @@ export class Room {
     this.#frames = new Frames(ctx.db);
   }
 
-  /**
-   * {@link Ranked}: the record's frames, verified, each reference kept beside its record once. A
-   * frame whose header names another writer or counter than the record's, or that the device key
-   * the room's logs give its author did not sign, is refused, never taken from the pusher's word.
-   */
+  /** {@link Ranked} */
   async admit(writer: string, counter: number, frames: readonly RoomFrame[]): Promise<Verified[]> {
     const out: Verified[] = [];
     for (const frame of frames) {
@@ -171,15 +147,7 @@ export class Room {
     return out;
   }
 
-  /**
-   * {@link SupersededLaw}: the claims the applied record `by` carries and those its writer's earlier
-   * records passed on, each standing for it at a cell it overwrote blind, one `superseded` row a
-   * cell: the claimed header verifies under the key the room's logs give its author and states the
-   * claimed writer and counter, its record is above its writer's `readyThrough`, and the claimant
-   * wrote the cell and read none of the claimed cells, nor listed their row's keys (the empty
-   * field). A carried claim that does not stand at a cell passes on to the next record of `by`'s
-   * writer that overwrites the cell blind.
-   */
+  /** {@link SupersededLaw} */
   async claim(
     by: { writer: string; counter: number },
     claims: readonly RoomClaim[],
@@ -202,10 +170,7 @@ export class Room {
     return standing;
   }
 
-  /**
-   * {@link SupersededLaw}: the claims of `writer`'s refused record pass on whole, each to the next
-   * record of `writer` that overwrites its cell blind.
-   */
+  /** {@link SupersededLaw} */
   async pass(writer: string, claims: readonly RoomClaim[]): Promise<void> {
     for (const claim of claims) {
       const digest = await this.#claimed(claim);
@@ -221,9 +186,7 @@ export class Room {
     }
   }
 
-  /** The digest of the claimed record's header, where it verifies under the key the room's logs
-   * give its author, states the claimed writer and counter, and its record is still to be
-   * admitted. */
+  /** {@link SupersededLaw} */
   async #claimed({ writer, counter, frame }: RoomClaim): Promise<string | undefined> {
     const verified = await this.#verify(frame);
     if (
@@ -237,8 +200,7 @@ export class Room {
     return verified.digest;
   }
 
-  /** The claims `by`'s writer's earlier records passed on at the cells `by` overwrote blind, each
-   * standing for it now; one indexed read where none was passed. */
+  /** {@link SupersededLaw} */
   async #taken(
     by: { writer: string; counter: number },
     wrote: ReadonlySet<string>,
@@ -267,7 +229,7 @@ export class Room {
     return standing;
   }
 
-  /** A claim standing for `by` at its cell, one `superseded` row however many records claim it. */
+  /** {@link SupersededLaw} */
   async #stand(
     row: Cell & { digest: string; claimed: string; at: number },
     by: { writer: string; counter: number },
@@ -281,11 +243,7 @@ export class Room {
     return 1;
   }
 
-  /**
-   * {@link SupersededLaw}: refuses a record every write of which is a standing claimed cell,
-   * `EMBEDDED_REJECTED` `superseded`, its run rolling back with it; a record admitted otherwise
-   * takes its claims' rows with its verdict.
-   */
+  /** {@link SupersededLaw} */
   async supersede(
     frames: readonly Verified[],
     cells: readonly Cell[],
@@ -321,12 +279,7 @@ export class Room {
         await this.ctx.db.delete("passed", _id);
   }
 
-  /**
-   * {@link SupersededLaw}: the claims of `writer`'s record `counter` go at its verdict, a refusal
-   * whose run rolled back its admission with it; the claims of each of its records at once at its
-   * replica's retirement, `counter` none, for no push of it follows, with the claims its records
-   * passed on, which no record of it takes now.
-   */
+  /** {@link SupersededLaw} */
   async release(writer: string, counter?: number): Promise<number> {
     const rows = await this.ctx.db
       .query("superseded")
@@ -352,14 +305,7 @@ export class Room {
     return rows.length;
   }
 
-  /**
-   * {@link Audience}: refuses a record whose sealed write carries an envelope sealed to a keyring
-   * other than the one its row's audience, as its run leaves it, roots now, `EMBEDDED_REJECTED`
-   * `moved`. The envelope names its keyring only by its sender handle, so the keyring is the one
-   * whose filed sender records the handle names: a handle of the current root's admits; one of
-   * other keyrings' alone, or of none filed, refuses, for a device appends its sender record before
-   * any push that seals under it (sync/keys.yaml, Ordered). What a device states never decides it.
-   */
+  /** {@link Audience}; docs/spec/sync/keys.yaml, Ordered */
   async moved(sealed: readonly SealedHandle[]): Promise<void> {
     for (const { table, row, handle } of sealed) {
       const current = await this.ctx.db
@@ -382,11 +328,7 @@ export class Room {
     }
   }
 
-  /**
-   * {@link Ranked}: the room references of `taken`, records a render of a row of `room` took in in
-   * its order, each beside its writer and counter, a record framing two rooms by its frame of
-   * `room`; a record no frame of `room` made named by its writer and counter alone.
-   */
+  /** {@link Ranked} */
   async references(
     taken: readonly { writer: string; counter: number }[],
     room: string,
@@ -404,11 +346,7 @@ export class Room {
     return out;
   }
 
-  /**
-   * {@link Ranked}: the rank each of `counters` of `writer` folds its held ops at on a row of
-   * `room`: its frame of that room's order under the room's principal, a record framing two rooms
-   * ranking in each by its own frame there; none for a record no frame of `room` made.
-   */
+  /** {@link Ranked} */
   async ranks(
     writer: string,
     counters: readonly number[],
@@ -417,10 +355,7 @@ export class Room {
     return await this.#frames.ranks(writer, counters, room);
   }
 
-  /**
-   * {@link Ranked}: a held or collaborative field's fold of a row of `room` took in `taken`: its
-   * unit, the field, takes their marks and its cell its last record's source.
-   */
+  /** {@link Ranked} */
   async folded(
     { table, rowId, name }: { table: string; rowId: string; name: string },
     taken: readonly { writer: string; counter: number }[],
@@ -430,16 +365,7 @@ export class Room {
       await this.render({ table, rowId, unit: name }, await this.references(taken, room), [name]);
   }
 
-  /**
-   * {@link Ranked}: the render of `unit` took in `records`, in its order: each room author's mark
-   * in its frame's scope moves one past its turn, and each of `cells` names as its source the last
-   * record's reference, or, where no room frame made that record, its synthesized source. One
-   * document a unit, which only the transaction that writes the unit's row writes. A plain unit's
-   * render naming the room its row is in keeps the row's epoch ({@link Departed}): a render naming
-   * another room than the one the unit last rendered in, or the unit's first, states the last
-   * record's reference where its frame arrives the row, and none where it does not (an insert, an
-   * edit after a move no frame made); one in the same room keeps the epoch it held.
-   */
+  /** {@link Ranked}, {@link Departed} */
   async render(
     { table, rowId, unit, room }: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">,
     records: readonly Rendered[],
@@ -503,15 +429,7 @@ export class Room {
     else await this.ctx.db.replace("roomUnits", held._id, row);
   }
 
-  /**
-   * {@link Ranked}: the source of a write no room frame made: the reserved room author 0, the
-   * committing record's counter as its turn (0 for the deployment's own mutation, which no device
-   * record carries), its digest under `sync/room-source` over that record's writer and counter, or,
-   * for the deployment's own, over the unit and the sources and marks it held before, so each is
-   * apart from every other and from every frame's; the greatest era the unit's sources and this
-   * render's references name, which no later frame of the room stands below; and one depth above
-   * the deepest source of that era it replaced, 1 where it replaced none.
-   */
+  /** {@link Ranked} */
   static #synthesized(
     this: void,
     { table, rowId, unit }: Pick<RoomUnit, "table" | "rowId" | "unit">,
@@ -573,13 +491,11 @@ export class Room {
     return { scope, reference, arrives };
   }
 
-  /** A cell's key: its table, row and name. */
   static cell(this: void, { table, rowId, cell }: Cell): string {
     return `${table}\u0000${rowId}\u0000${cell}`;
   }
 
-  /** A frame's digest, what its author's device key signs: `sync/room-frame` over the room's id
-   * and the header, as `crates/remote/src/link/room/wired.rs` builds it ({@link RoomLaw}). */
+  /** {@link RoomLaw} */
   static digest(this: void, room: string, header: Uint8Array): Uint8Array {
     return new Hasher(Domain.ROOM_FRAME).text(room).bytes(header).finish();
   }
@@ -597,7 +513,7 @@ export class Room {
     try {
       decoded = Header.decode(bytes, digest);
     } catch {
-      // A header that does not decode verifies nothing.
+      // {@link RoomLaw}
       return undefined;
     }
     const signer = await this.#key(room, decoded);
@@ -624,8 +540,7 @@ export class Room {
     };
   }
 
-  /** The device key the room's logs give a header's author ({@link RoomLaw}), imported once a call,
-   * and the era the log states at the header's anchor ({@link Ranked}); none where they give none. */
+  /** {@link RoomLaw}, {@link Ranked} */
   async #key(
     room: string,
     { author, anchor, log }: Header,
@@ -646,22 +561,14 @@ export class Room {
         );
         signer = { key, era: found.era };
       } catch {
-        // A key that is no point on the curve verifies nothing.
+        // {@link RoomLaw}
         signer = null;
       }
     this.#keys.set(name, signer);
     return signer;
   }
 
-  /**
-   * {@link RoomLaw}: the key of `author`, `(account place, device place)`, on the audience log of
-   * `room` whose entry ending its first `anchor` entries is `log`: the account the audience entry
-   * at the account place admits, at or before the anchor, and the device its account log's entry
-   * at the device place seats. The logs are append-only, so a key a later `Add` replaced, a
-   * `Remove` removed or a restore listed again still verifies the frames it signed (sync/keys.yaml,
-   * Slot). Reads one entry of each log and the room's roots, whatever the logs' lengths, and the
-   * era there.
-   */
+  /** {@link RoomLaw}; docs/spec/sync/keys.yaml, Slot */
   async #device(
     room: string,
     author: Author,
@@ -700,11 +607,7 @@ export class Room {
     return undefined;
   }
 
-  /**
-   * {@link ScopeLaw}: the key of `author`, `(device place, 1)`, on the account log whose root `room`
-   * names and whose entry ending its first `anchor` entries is `log`: the device its entry at the
-   * device place seats, read as an audience's member device is, and the era the log states there.
-   */
+  /** {@link ScopeLaw} */
   async #accounted(
     room: string,
     author: Author,
@@ -724,13 +627,7 @@ export class Room {
     return key === undefined ? undefined : { key, era: await this.#era(head, anchor) };
   }
 
-  /**
-   * {@link Ranked}: the era the audience log `audience` states at `anchor`: the successions its
-   * `Succeeds` states, which its root was admitted only one past its predecessor's
-   * ({@link Succeeded}), and the `Remove`s among its first `anchor` entries, a staged one counted
-   * once its generation's `Key` names its run ({@link Staged}). Reads the log's second entry and its
-   * `Remove`s before the anchor, never its other entries.
-   */
+  /** {@link Ranked}, {@link Succeeded}, {@link Staged} */
   async #era(audience: Doc<"keyrings">, anchor: number): Promise<Era> {
     const stated =
       audience.succeeds === undefined ? undefined : Room.#op(await this.#entry(audience._id, 1));
@@ -771,8 +668,7 @@ export class Room {
     return row === null ? undefined : new Uint8Array(row.bytes);
   }
 
-  /** The device key an account log's entry seats, which a later `Add`, `Remove` or restore leaves
-   * verifying what it signed (sync/keys.yaml, Slot); none for an entry that seats no device. */
+  /** docs/spec/sync/keys.yaml, Slot */
   static #seated(this: void, bytes: Uint8Array | undefined): Uint8Array | undefined {
     const seated = Room.#op(bytes);
     return (seated?.op === "root" || seated?.op === "add") && seated.member.kind === "device"
@@ -784,13 +680,12 @@ export class Room {
           : undefined;
   }
 
-  /** An entry's op; none for bytes that are no entry, which the component stores none of. */
   static #op(this: void, bytes: Uint8Array | undefined): Op | undefined {
     if (bytes === undefined) return undefined;
     try {
       return readEntry(new Reader(bytes)).body.op;
     } catch {
-      // Bytes that do not decode seat no member.
+      // {@link RoomLaw}
       return undefined;
     }
   }

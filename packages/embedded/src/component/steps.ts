@@ -17,9 +17,7 @@ export const experimental_reuseContext = true;
 /** {@link Retired} */
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
-/** One step of the pass `marker` holds (`Pass`); {@link Folded}: none once a reset's clearing
- * began, and a step over the rows of a field a slice waits on wakes it, for that field's settle
- * folds nothing more; {@link Gone} */
+/** {@link Folded}, {@link Gone} */
 export const pass = internalMutation({
   get args() {
     return { marker: v.id("passes") };
@@ -46,7 +44,7 @@ export const pass = internalMutation({
   },
 });
 
-/** One slice of the reset (`Reset`). */
+/** docs/spec/sync/reset.md, Slices */
 export const reset = internalMutation({
   get args() {
     return { stamp: v.id("contracts"), slice: v.number() };
@@ -60,11 +58,7 @@ export const reset = internalMutation({
   },
 });
 
-/**
- * {@link Retired}: the receipts of `writer` an acknowledgement through `acked` passed and the one
- * through `after` before it had not, as many a step as its transaction holds, each step past the
- * last its predecessor retired whole.
- */
+/** {@link Retired} */
 export const retire = internalMutation({
   get args() {
     return { writer: v.string(), after: v.number(), acked: v.number() };

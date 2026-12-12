@@ -21,17 +21,9 @@ export const stagingStateValidator = () =>
 
 type Stage = Doc<"stagings">;
 type Wrap = Infer<ReturnType<typeof wrapValidator>>;
-/** A signed entry as one call carries it, beside its digest. */
 export type Signed = { entry: Entry; bytes: ArrayBuffer; digest: string };
 
-/**
- * The generations staged on one audience within one call ({@link Rule}): a device files its
- * wraps of a fresh generation under its id, and the `Remove`s its `Key` follows as a run chained
- * from the log's head, page by page, before the `Key` naming it, so a generation of any audience
- * lands in calls Convex's bounds hold ({@link Paged}). A staging is its stager's alone, a `Remove`
- * of a member it wrapped taints it, and its `Key` lands only once it holds one wrap of every
- * member, its run then the log's; each check runs in the transaction of the write it guards.
- */
+/** {@link Rule}, {@link Paged} */
 export class Staged {
   #live: Stage[] | undefined;
   #reaping = false;
@@ -42,16 +34,12 @@ export class Staged {
     private readonly named: Named,
   ) {}
 
-  /** Whether a staging was reaped, superseded or tainted, which the reap pass then clears. */
+  /** docs/spec/sync/keys.yaml, Retained */
   get reaping(): boolean {
     return this.#reaping;
   }
 
-  /**
-   * A staging page: `device`'s wraps of `key`, a generation the log does not hold, and the
-   * `removes` its `Key` follows, the first on the log's head starting a fresh run and every other
-   * on the run's tip.
-   */
+  /** docs/spec/sync/keys.yaml, Staged */
   async stage(
     key: string,
     device: string,
@@ -70,10 +58,7 @@ export class Staged {
     await this.#file(head, wraps);
   }
 
-  /**
-   * The run of `key`'s staging the entries of a call whose first names `prev` follow: its
-   * `Remove`s, chained from the log's head, become the log's with that call's `Key`.
-   */
+  /** docs/spec/sync/keys.yaml, Staged */
   async run(key: string, prev: string): Promise<Stage | undefined> {
     const head = await this.#staging(key);
     if (head?.state !== "live" || head.count === 0) return undefined;
@@ -82,12 +67,7 @@ export class Staged {
     return head;
   }
 
-  /**
-   * The `Key` of `key` signed by `device` for `account`, the call's own wraps of it filed:
-   * admitted only while its staging is live and holds one wrap of each of the `members` the log
-   * names at its place. It reaps every other live staging, and supersedes the generation
-   * `previous`'s.
-   */
+  /** docs/spec/sync/keys.yaml, Staged */
   async key(
     key: string,
     device: string,
@@ -110,7 +90,7 @@ export class Staged {
     if (before?.state === "keyed") await this.#end(before, "superseded");
   }
 
-  /** A `Remove` of `member`: each live staging holding a wrap to it tainted. */
+  /** docs/spec/sync/keys.yaml, Staged */
   async removed(member: string): Promise<void> {
     for (const head of await this.#lives()) {
       if (head.state !== "live") continue;
@@ -118,11 +98,7 @@ export class Staged {
     }
   }
 
-  /**
-   * Files `removes` in `head`'s run: one on the log's head starts the next run, the rows of the
-   * one before left to the reap pass; each names a member or sealer the log names past the run,
-   * whom the staging wraps nothing, a sealer's counted apart ({@link Sealer}).
-   */
+  /** {@link Sealer} */
   async #run(head: Stage, removes: Signed[]): Promise<void> {
     const first = removes[0];
     if (first === undefined) return;
@@ -199,7 +175,7 @@ export class Staged {
       .unique();
   }
 
-  /** The live staging of `key`, `device`'s own, begun by its first page. */
+  /** docs/spec/sync/keys.yaml, Staged */
   async #head(key: string, device: string, account: string): Promise<Stage> {
     const held = await this.#staging(key);
     if (held !== null) {
@@ -230,11 +206,7 @@ export class Staged {
     return head;
   }
 
-  /**
-   * Files a page of `head`'s wraps, each to a member the log names, those whose recipient its
-   * `Key` files marked so, answering how many wraps it holds: a row sent again as it was filed is
-   * the one filed, one that differs refused, so a page whose answer was lost is sent again whole.
-   */
+  /** docs/spec/sync/keys.yaml, Staged */
   async #file(head: Stage, wraps: Wrap[]): Promise<number> {
     let staged = head.staged;
     for (const wrap of wraps) {

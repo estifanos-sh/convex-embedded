@@ -9,8 +9,7 @@ import { paginationOptsValidator } from "./model";
 import { Revisions } from "./revision";
 import type { MutationCtx, QueryCtx } from "./server";
 
-// The `rev` module's functions as plain definitions: the deployment registers them with Convex's
-// builders (`rev.ts`), and a replica runs them in-process without `convex/server` (`local.ts`).
+// docs/spec/runtime/modules.yaml, References
 
 export const at = { table: v.string(), rowId: v.string(), revId: v.string() };
 
@@ -21,16 +20,15 @@ const row = {
   deleted: v.boolean(),
 };
 const replay = v.object({ mutationId: v.string(), createdAt: v.number() });
-// `revId` is the content address the replicated function's runtime derives and adds to the call.
+// docs/spec/mutations/revisions.yaml, Content
 const created = { ...row, revId: v.optional(v.string()), replay: replay.optional() };
 const retained = { ...created, origin: revisionOriginValidator };
 const listed = {
-  // `lineage` is the row as every replica names it, which the replicated function's runtime adds
-  // to the call and the page binds its cursors to.
+  // docs/spec/fields/lineage.yaml, Row
   where: v.object({ table: v.string(), rowId: v.string(), lineage: v.optional(v.string()) }),
   paginationOpts: paginationOptsValidator(),
 };
-/** A page's run asks for each revision's row too, which it discloses to the replica. */
+/** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
   ...revisionValidator.fields,
@@ -39,7 +37,7 @@ const disclosed = v.object({
 const disclosedPage = v.object({ ...revisionPageValidator.fields, page: v.array(disclosed) });
 
 export const revisionFunctions = {
-  /** Retain a savepoint of the row's value, under the content address the call names. */
+  /** docs/spec/mutations/revisions.yaml, Content */
   create: {
     args: created,
     returns: revisionValidator,
@@ -47,10 +45,7 @@ export const revisionFunctions = {
       new Revisions(ctx).create({ ...args, origin: "savepoint" }),
   },
 
-  /**
-   * Retain the row a mutation displaced, with why. A displaced version a retained revision of the
-   * row already holds is that revision: a restore loses nothing and copies nothing.
-   */
+  /** docs/spec/mutations/revisions.yaml, Restore */
   retain: {
     args: retained,
     returns: revisionValidator,

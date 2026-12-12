@@ -84,7 +84,7 @@ export const recipients = query({
     new Keyrings(ctx).recipients(principal, root, key, after, count, token),
 });
 
-/** {@link Retained}: one step of a keyring's reap pass. */
+/** {@link Retained} */
 export const reap = internalMutation({
   get args() {
     return { keyring: v.id("keyrings") };
@@ -131,7 +131,7 @@ export const find = query({
   handler: async (ctx, { principal, name, user }) => new Keyrings(ctx).find(principal, name, user),
 });
 
-/** {@link Invited}: a join of an invite, filed by the joining account's user. */
+/** {@link Invited} */
 export const join = mutation({
   get args() {
     return { principal: v.string(), ...joinValidator().fields };
@@ -142,7 +142,7 @@ export const join = mutation({
   handler: async (ctx, { principal, ...join }) => new Keyrings(ctx).join(ctx, principal, join),
 });
 
-/** {@link Invited}: an admitted join's escrow, to the caller holding it. */
+/** {@link Invited} */
 export const escrow = query({
   get args() {
     return { principal: v.string(), token: v.string() };

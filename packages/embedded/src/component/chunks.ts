@@ -1,10 +1,3 @@
-/**
- * The chunked field's component functions (hybrid H, build2.md to build5.md): the push's stale
- * `check` and its `log`, the settle's stale `driving` read and its `fold`, a hosted run's `hosted`
- * and the table pass's `tabled`, and the device's `chunks`, `status` and `markers` subscriptions.
- * Each is one call of its application function: the push calls `check` then `log`, the settle
- * `driving` then `fold`.
- */
 import { ConvexError, type Infer, type ObjectType, v } from "convex/values";
 
 import { internal } from "./_generated/api";
@@ -52,20 +45,21 @@ import type {
   Owed,
   Settled,
   Slice,
+  Snapshot,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Unnamed, Write } from "../../../../docs/spec/fields/hosted.yaml";
 import { Room } from "./room";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 
 export const experimental_reuseContext = true;
 
-/** Each record's held verdicts where one is not applied, and the fields its call held bare, kept
- * on its receipt so a resend is answered them. */
+/** {@link Verdicts} */
 const verdictsValidator = () =>
   pagedValidator(
     v.object({
@@ -89,11 +83,11 @@ const rowValidator = () =>
     pair: v.optional(pairValidator()),
     seed: v.optional(v.string()),
     kept: v.optional(keptValidator()),
-    /** The partition key of the principal the call's device signed in as. */
+    /** docs/spec/sync/auth/partitions.yaml, Partition */
     principal: v.optional(v.string()),
   });
 
-/** A row of the push a hold runs in, folded there and never logged ({@link Hold}). */
+/** {@link Hold} */
 const ownedValidator = () =>
   v.object({
     writer: v.string(),
@@ -119,8 +113,7 @@ const askedValidator = () => ({
   room: v.optional(v.string()),
 });
 
-/** {@link Moved}: what a status read of `writer`'s placed record answers of its successor, on the
- * same snapshot, where one took over its pushes. */
+/** {@link Moved} */
 const succeeded = async (
   db: QueryCtx["db"],
   answers: Answers,
@@ -142,7 +135,6 @@ const succeeded = async (
   };
 };
 
-/** A held field's chunks as a device lands them (`Answers.chunks`). */
 const shippedValidator = () =>
   v.object({
     kind: v.literal("started"),
@@ -194,7 +186,6 @@ const followedValidator = () =>
       ),
     });
 
-/** An answer's documents as the wire carries them. */
 const shipped = (
   answer: Extract<Chunks, { kind: "started" }>,
 ): Infer<ReturnType<typeof shippedValidator>> => ({
@@ -218,7 +209,7 @@ const shipped = (
   ...(answer.raw === undefined ? {} : { raw: answer.raw }),
 });
 
-/** `S`'s documents on the caller's (stale) snapshot. */
+/** {@link Snapshot} */
 export const check = query({
   get args() {
     return {
@@ -283,8 +274,7 @@ export const view = internalQuery({
   },
 });
 
-/** The newest counter the writer's calls logged, which the push reads in its transaction to
- * trust its check's stale snapshot (`Snapshot.behind`). */
+/** {@link Snapshot} */
 export const admitted = query({
   get args() {
     return { writer: v.string() };
@@ -295,8 +285,7 @@ export const admitted = query({
   handler: async (ctx, args) => (await new ConvexReads(ctx).admission(args.writer))?.logged ?? null,
 });
 
-/** The chunks a push's correction needs past its check's, on a stale snapshot whose control is
- * at `version`, or none (`Further`). */
+/** {@link Snapshot} */
 export const bodies = query({
   get args() {
     return { field: v.string(), incs: v.array(v.number()), version: versionValidator() };
@@ -324,7 +313,6 @@ export const log = mutation({
       held: v.optional(v.number()),
       trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
       verdicts: v.optional(verdictsValidator()),
-      /** Whether the call's hold wrote the log's marks ({@link Log.mark}), leaving it the rows. */
       marked: v.optional(v.literal(true)),
     };
   },
@@ -359,8 +347,7 @@ const foldedValidator = () =>
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   );
 
-/** A held field's fold as its push's hold answers it: a folded value its row already holds, what
- * the call's runs left there or the value the hold was handed, goes unanswered ({@link Hold}). */
+/** {@link Hold} */
 const heldValidator = () =>
   v.union(
     v.object({ kind: v.literal("idle") }),
@@ -378,11 +365,7 @@ const heldValidator = () =>
   );
 type Held = Infer<ReturnType<typeof heldValidator>>;
 
-/** {@link Slice}: a held field's fold of its own, the collection of a gone row's field; a row's
- * settle folds its held fields in its one call (`fields.fold`, `fields.flip`). Through `cut`, or,
- * under `refused`, its record at the cut flipped with that code ({@link Settled}); an engine
- * invariant the fold breaks crosses as a flip of `EMBEDDED_INVARIANT` ({@link Isolated}).
- * {@link Folded}: none once a reset's clearing began. */
+/** {@link Slice}, {@link Settled}, {@link Isolated}, {@link Folded} */
 export const fold = mutation({
   get args() {
     return {
@@ -547,8 +530,7 @@ export const drafted = internalQuery({
   },
 });
 
-/** {@link hold}'s fold of every field it is handed, answered per field. */
-/** {@link Hold}, fields/merge.yaml Cut */
+/** {@link Hold}; docs/spec/fields/merge.yaml, Cut */
 const folds = async (
   store: Store,
   order: Roomed,
@@ -622,9 +604,7 @@ const folds = async (
   };
 };
 
-/** {@link Hold}: a row's held backlog on the caller's snapshot: the key of the last chunk row
- * its log holds, or its control's `through` where it holds none, and how many rows past `through`
- * it holds, counted to one past a slice ({@link Slice}). */
+/** {@link Hold}, {@link Slice} */
 export const backlog = query({
   get args() {
     return { table: v.string(), rowId: v.string() };
@@ -649,10 +629,7 @@ export const backlog = query({
   },
 });
 
-/** {@link Owed}, {@link Wedged}: whether a row's settle passed `(ts, seq)` and narrows no slice,
- * which a push's hold would not fold into ({@link Hold}): its control's `through` at or past
- * it or its log holding no row at or below it (a flip of a narrowed slice's record deletes its
- * rows and leaves `through`); or the row's control records a failure; none while it has not. */
+/** {@link Owed}, {@link Wedged}, {@link Hold} */
 export const passed = query({
   get args() {
     return { table: v.string(), rowId: v.string(), ts: v.int64(), seq: v.number() };
@@ -747,8 +724,7 @@ export const hosted = mutation({
   },
 });
 
-/** What a hosted run's handler reads of each field it reads ({@link Viewed}), on the stale
- * snapshot the run asks with. */
+/** {@link Write} */
 export const hostedView = query({
   get args() {
     return {
@@ -767,7 +743,7 @@ export const hostedView = query({
   },
 });
 
-/** {@link Host.unfolded} of each field, read in the caller's transaction ({@link Unnamed}). */
+/** {@link Unnamed} */
 export const unfolded = query({
   get args() {
     return { fields: v.array(v.string()) };
@@ -814,8 +790,6 @@ export const hostedState = internalQuery({
     Host.read(new ConvexReads(ctx), args.field, ensureKind(args.kind), args.value),
 });
 
-/** The table pass (build5.md §8): the fields of `table` past `after` with unfolded hosted rows,
- * by the skip scan, at most `limit`. */
 export const tabled = query({
   get args() {
     return { table: v.string(), after: v.optional(v.string()), limit: v.number() };
@@ -827,7 +801,6 @@ export const tabled = query({
     new Tabled(new ConvexReads(ctx)).fields(args.table, args.after, args.limit),
 });
 
-/** A chunk answer as the wire carries it. */
 const answered = () =>
   v.union(
     v.object({ kind: v.literal("unstarted") }),
@@ -852,10 +825,7 @@ const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
   return { ...shipped(answer), adopted: answer.adopted };
 };
 
-/** The chunk subscription (build5.md §2.4) of a row's held fields on one snapshot ({@link Follow}),
- * each refused by capability first. It reads no admission: the push through which the asking
- * writer's admission is decided is its `markers` read's, one a writer, so a push re-runs the
- * answers of the rows it moved alone ({@link Wait}). */
+/** {@link Follow}, {@link Wait} */
 export const follow = query({
   get args() {
     return {
@@ -900,10 +870,7 @@ export const follow = query({
   },
 });
 
-/** The writer's status of the field; asked for a member's placed record, the writer's index in
- * the field's dictionary ({@link Indexed}) and the writer that succeeded it, where one took over
- * its pushes ({@link Moved}). The push the writer's admission is decided through ({@link Released})
- * is its `markers` read's. */
+/** {@link Indexed}, {@link Moved}, {@link Released} */
 export const status = query({
   get args() {
     return { writer: v.string(), field: v.string(), record: v.optional(v.number()) };
@@ -925,9 +892,7 @@ export const status = query({
   },
 });
 
-/** A writer's markers, and the push through which its admission is decided and the least clock
- * its next record may mint from ({@link Ahead}), none before its first: the one read a device holds
- * per writer that every push of the writer re-runs ({@link Wait}, {@link Released}). */
+/** {@link Ahead}, {@link Wait}, {@link Released} */
 export const markers = query({
   get args() {
     return { writer: v.string() };

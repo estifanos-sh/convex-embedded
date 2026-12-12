@@ -6,10 +6,7 @@ import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 const orderValidator = () => v.union(v.literal("asc"), v.literal("desc"));
 
-/**
- * A page's paginated read ({@link Single}): the keys `lo < key <= hi` it covered, the
- * boundary its successor starts from (`edge`, `null` once done) and how many rows it returned.
- */
+/** {@link Single} */
 export const readValidator = () =>
   v.object({
     table: v.string(),
@@ -22,7 +19,7 @@ export const readValidator = () =>
     }),
   });
 
-/** The row a local pagination cursor stands after, or a deployment's cursor ({@link Stand}). */
+/** {@link Stand} */
 export const boundaryValidator = () =>
   v.union(
     v.object({
@@ -46,20 +43,15 @@ const pageFields = () => ({
   lo: v.optional(v.bytes()),
   hi: v.optional(v.bytes()),
   edge: v.optional(v.union(v.bytes(), v.null())),
-  /**
-   * What a pending or refused page counts past `cursor`: the rows an open still owes, which its
-   * re-run reads by count.
-   */
+  /** docs/spec/sync/pages.yaml, Owed */
   rows: v.optional(v.number()),
-  /** The row a pending open's device pinned its end past, which its re-run counts its rows to. */
+  /** docs/spec/sync/pages.yaml, Owed */
   pin: v.optional(boundaryValidator()),
-  /** A device's boundary the page starts past, until a run resolves it to `cursor`. */
   boundary: v.optional(boundaryValidator()),
-  /** A pending page: the rest of a tiling, which its device re-runs to tile it. */
   dirty: v.boolean(),
 });
 
-/** A page's span as a read answers it and its device holds it ({@link Stateless}). */
+/** {@link Stateless} */
 export const pageInputValidator = () => v.object(pageFields());
 
 export type PageInput = Infer<ReturnType<typeof pageInputValidator>>;

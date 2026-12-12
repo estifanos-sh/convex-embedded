@@ -11,23 +11,24 @@ import { DocumentSize } from "../lib/size";
 import { Writer } from "../lib/writer";
 import { Scan } from "../client/scan";
 import { read as readTime } from "./time";
-import type { Stored } from "../../../../docs/spec/mutations/revisions.yaml";
+import type {
+  Content,
+  Helpers,
+  Kept,
+  Replicas,
+  Restore,
+  Stored,
+} from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Scoped } from "../../../../docs/spec/queries/pagination.yaml";
 
 type Revision = Doc<"revisions">;
 type Origin = Revision["origin"];
 type Where = { table: string; rowId: string; lineage?: string };
 
-/**
- * The revisions table as a replica's store names it: a page that reads a row's revisions
- * discloses them as rows of this table, so a replica holds them as it holds the application's.
- */
+/** {@link Replicas} */
 export const REPLICA_TABLE = "__e_revisions";
 
-/**
- * The retained revisions of the application's rows: each the row's value, its collaborative values
- * among it as a read renders them, or a deletion. A restore hands the value back for the
- * application to write over the row as any write is.
- */
+/** {@link Restore}, {@link Helpers} */
 export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
@@ -41,12 +42,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return { ...page, page: page.page.map((row) => Revisions.#value(row, disclose)) };
   }
 
-  /**
-   * Retain a revision of the row's value under `revId`, the content address its caller derived
-   * from the row and value as every replica names them (`server/revision.ts`,
-   * `crates/kernel/src/handlers/revision.rs`). A revision already held under it is that revision: one state is held
-   * once.
-   */
+  /** {@link Content} */
   async create(
     this: Revisions<MutationCtx>,
     args: {
@@ -86,11 +82,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return Revisions.#value(row);
   }
 
-  /**
-   * Make a retained revision the row's active one; the caller writes its value over the row. A
-   * refused write's revision is its device's alone, which no other replica holds, so restoring it
-   * changes no revision's status: every replica keeps the one the deployment keeps active.
-   */
+  /** {@link Restore} */
   async restore(this: Revisions<MutationCtx>, table: string, rowId: string, revId: string) {
     const target = await this.#read(table, rowId, revId);
     if (!target) throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Revision not found.");
@@ -109,14 +101,13 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         await this.ctx.db.patch("revisions", row._id, { status: "retained" });
         prior = row;
       }
-    // An edge only ever points to an older revision, so the lineage never closes a cycle and no
-    // restore walks it to prove so.
+    // docs/spec/mutations/revisions.yaml, Parent
     const parentRevId = prior && Revisions.#older(prior, target) ? prior.revId : target.parentRevId;
     await this.ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
     return Revisions.#value({ ...target, status: "active", parentRevId });
   }
 
-  /** Delete a retained revision; the active one stays. */
+  /** {@link Kept} */
   async remove(
     this: Revisions<MutationCtx>,
     table: string,
@@ -148,7 +139,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       .unique();
   }
 
-  /** The revision as `rev` answers it; `disclose` adds the row a replica stores it as. */
   static #value(row: Revision, disclose = false) {
     const { _id, _creationTime, ...fields } = row;
     return {
@@ -173,7 +163,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return Revisions.encoding(value).bytes;
   }
 
-  /** {@link Stored}: `value` in the store's codec, and what its minted ids add hosted. */
+  /** {@link Stored} */
   static encoding(this: void, value: unknown): { bytes: ArrayBuffer; hosted: number } {
     const out = new Writer(16);
     out.value(value);
@@ -191,16 +181,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.revId < b.revId);
   }
 
-  /**
-   * One page of a row's revisions, newest first, walked on the creation index alone so the
-   * component and a replica's store read it alike, as Convex's `paginate` reads a range: held to
-   * `maximumRowsRead` and `maximumBytesRead` and answering `splitCursor` and `pageStatus` by the
-   * runtime's `Scan`, and, with `endCursor`, running to that position whatever `numItems` asks. A
-   * cursor is scoped to the row's table and lineage id, the same on the device and the deployment,
-   * so a device's cursor resumes the deployment's run of the same page, and names the last row a
-   * page read by its creation time and `revId`, which every replica holding the revision shares:
-   * the page resumes past it by index, the rest of its creation time, then every earlier one.
-   */
+  /** {@link Replicas}, {@link Scoped} */
   async #page({ table, rowId, lineage }: Where, opts: PaginationOptions) {
     if (lineage === undefined)
       throw hostedError(
@@ -264,7 +245,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       }
     }
     if (exhaustedRange) scan.drained();
-    // A page a limit cut ends after the last row it read.
     if (scan.cut) exhaustedRange = false;
     const middle = scan.middle;
     return answer.page({
@@ -285,7 +265,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         ];
   }
 
-  /** The revision a cursor stands at, `undefined` at the end of the range or for none. */
   static #position(cursor: Cursor | undefined): { createdAt: number; revId: string } | undefined {
     const [createdAt, revId] = cursor?.key ?? [];
     if (cursor === undefined || cursor.end) return undefined;

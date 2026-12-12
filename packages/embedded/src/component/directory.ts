@@ -13,15 +13,7 @@ import type { Published as Rule, Requested } from "../../../../docs/spec/sync/se
 
 export const experimental_reuseContext = true;
 
-/**
- * {@link Members}, {@link Rule}: the row of the device key `key`, which the caller proved it holds under its live
- * token as `principal`; one row a device, so the replica's row under an earlier key goes, and a
- * row that already says this writes nothing. A key's first row of a principal takes the author
- * index one past the principal's highest, which it keeps while it is listed, so no two of a
- * principal's members share one. A replica retired, a key one listed, or a replica
- * bound to another principal holds none ({@link Retired}), nor a key its account's log removed
- * ({@link Admitted}).
- */
+/** {@link Members}, {@link Rule}, {@link Retired}, {@link Admitted} */
 export const write = mutation({
   get args() {
     return {
@@ -110,7 +102,7 @@ export const write = mutation({
   },
 });
 
-/** {@link Members}: the rows of `principal`'s devices, and no other principal's. */
+/** {@link Members} */
 export const read = query({
   get args() {
     return { principal: v.string() };
@@ -129,10 +121,7 @@ export const read = query({
     ),
 });
 
-/**
- * {@link Homes}: to a member of the audience `root`, the home relays of its co-members' listed
- * devices among `keys`, which the caller's verified logs named; an address alone, never trust.
- */
+/** {@link Homes} */
 export const homes = query({
   get args() {
     return { principal: v.string(), root: v.string(), keys: v.array(v.string()) };
@@ -160,10 +149,7 @@ export const published = query({
   },
 });
 
-/**
- * {@link Admitted}: whether any principal's directory lists `key`, one read of `by_key`; the
- * relay holds it as a subscription, so a key unlisted is cut off at the commit that unlists it.
- */
+/** {@link Admitted} */
 export const listed = query({
   get args() {
     return { key: v.string() };

@@ -1469,3 +1469,10 @@ Module:
     call each into the component, under the caller's principal: the user its session belongs to, or
     its token's identifier where an account root names no user.
   from: [Appended]
+
+Readded:
+  rule: >-
+    A call whose entries `Remove` a member of an audience and then `Add` it again leaves the log
+    naming it as it did: both entries are written, the `Remove` releases no seat and takes back
+    nothing it counted, and the `Add` counts nothing again.
+  from: [Appended, Added]

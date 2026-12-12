@@ -38,7 +38,7 @@ import type {
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
 
-/** One (member, recipient) a generation is wrapped to, as a `Key`'s members commitment covers it. */
+/** docs/spec/sync/keys.yaml, Recipient */
 export const recipientValidator = () =>
   v.object({
     kind: v.union(
@@ -51,7 +51,7 @@ export const recipientValidator = () =>
     recipient: v.bytes(),
   });
 
-/** A wrap of a generation to one member, `filed` when its `Key` files that member's recipient. */
+/** {@link Staging} */
 export const wrapValidator = () =>
   v.object({
     key: v.string(),
@@ -61,32 +61,22 @@ export const wrapValidator = () =>
   });
 export const senderValidator = () =>
   v.object({ key: v.string(), sender: v.string(), bytes: v.bytes() });
-/**
- * A page of an audience generation's staging ({@link Staging}): its id, the device staging it,
- * and the signed `Remove`s its `Key` follows, staged in the order the log takes them.
- */
+/** {@link Staging} */
 export const stageValidator = () =>
   v.object({
     key: v.string(),
     device: v.string(),
     entries: v.array(v.bytes()),
   });
-/**
- * What an `Invite` registers beside it ({@link Invited}): the token the application keeps, and in
- * a keyed audience the escrow, the newest generation wrapped to the invite's recipient.
- */
+/** {@link Invited} */
 export const inviteValidator = () =>
   v.object({
     token: v.string(),
     escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
   });
-/**
- * A `Key`'s escrow of one live invite ({@link Invited}): the invite's digest and the fresh
- * generation wrapped to its recipient, so an escrow never falls behind.
- */
+/** {@link Invited} */
 export const escrowValidator = () =>
   v.object({ invite: v.string(), key: v.string(), bytes: v.bytes() });
-/** What a device appends in one call. */
 export const appendedValidator = () =>
   v.object({
     root: v.optional(v.string()),
@@ -97,14 +87,10 @@ export const appendedValidator = () =>
     invite: v.optional(inviteValidator()),
     escrows: v.optional(v.array(escrowValidator())),
   });
-/** A join's filing ({@link Invited}): the invite's token, the joining account and its proof. */
+/** {@link Invited} */
 export const joinValidator = () =>
   v.object({ token: v.string(), account: v.string(), proof: v.bytes() });
-/**
- * The invite a join or an escrow read names: its keyring's root, the audience row it roots, its
- * `Invite`'s digest, and, to the caller whose join the application's join admitted, `admitted`
- * and the escrow.
- */
+/** {@link Invited} */
 export const joinedValidator = () =>
   v.object({
     root: v.string(),
@@ -119,14 +105,12 @@ export const appendValidator = () =>
 export const headValidator = () =>
   v.object({ root: v.string(), head: v.string(), length: v.number() });
 export const entryValidator = () => v.object({ at: v.number(), bytes: v.bytes() });
-/** A read of a keyring's entries: its length, the entries read, and the root succeeding it. */
 export const entriesValidator = () =>
   v.object({
     length: v.number(),
     entries: v.array(entryValidator()),
     successor: v.optional(v.string()),
   });
-/** A page of a generation's recipients from the member `after`, and whether it ends them. */
 export const recipientsValidator = () =>
   v.object({
     recipients: v.array(recipientValidator()),
@@ -135,13 +119,7 @@ export const recipientsValidator = () =>
 
 type Append = Infer<ReturnType<typeof appendValidator>>;
 type Head = Doc<"keyrings">;
-/**
- * What one append wrote or read that its later checks would read again: each member its entries
- * moved, whether joined; an account log's joined members, read as one range the first time a
- * member the call did not move is asked of; whether each signer of an audience's entries signs for
- * the caller, read from account logs the call does not write; the generations it keys; the members
- * it filed a wrap of the newest to.
- */
+/** {@link Paged} */
 type Known = {
   members: Map<string, boolean>;
   joined: Set<string> | undefined;
@@ -155,17 +133,13 @@ const ZERO = "0".repeat(64);
 const HANDLE_DIGITS = 16;
 const SENDER_DIGITS = 32;
 const SENDER_ID = /^[0-9a-f]{32}$/;
-/** What an entry's signature covers before its body: `SIGNED_ENTRY` of `crates/seal/src/log.rs`. */
+/** {@link Strict} */
 const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
-/** What a join's proof is signed under: `INVITED` of `crates/seal/src/invite.rs`. */
+/** {@link Invited} */
 const INVITED = new TextEncoder().encode("convex-embedded/seal/invited\0");
 const TOKEN = /^[0-9a-f]{32}$/;
 const SIGNATURE = 64;
-/**
- * The encodings of Ed25519's points of small order, the sign bit aside, as libsodium's
- * `ge25519_has_small_order` lists them: `verify_strict` refuses a key or an `R` among them, which
- * a plain verify accepts.
- */
+/** {@link Strict} */
 const SMALL = [
   "0".repeat(64),
   `01${"00".repeat(31)}`,
@@ -176,22 +150,11 @@ const SMALL = [
   `ee${"ff".repeat(30)}7f`,
 ];
 
-/**
- * The keyrings the deployment stores and orders ({@link Log}): an entry is admitted only at its
- * keyring's head, its signature verified ({@link Strict}) and its signer a member the caller signs
- * as ({@link Attributed}), and members' devices verify every rule the log holds
- * ({@link Appended}). A keyring holds its newest generation's wraps alone ({@link Retained}). An
- * `Approved` seats the device it names in its account's log, as a device's `Add` does
- * ({@link Approved}).
- */
+/** {@link Log}, {@link Strict}, {@link Attributed}, {@link Appended}, {@link Retained}, {@link Approved} */
 export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
 
-  /**
-   * {@link Appended}: one call's entries, wraps, sender records and staging page, all of them or
-   * none. An audience's generation lands only through its staging ({@link Staging}), and each
-   * member a call touches costs one point read, whatever the audience's size ({@link Paged}).
-   */
+  /** {@link Appended}, {@link Staging}, {@link Paged} */
   async append(ctx: MutationCtx, call: Append): Promise<Infer<ReturnType<typeof headValidator>>> {
     if (call.stage !== undefined && call.stage.entries.length > 0 && call.entries.length > 0)
       throw refused("a staged run beside entries its call appends");
@@ -201,7 +164,7 @@ export class Keyrings {
         throw refused("an entry whose signature does not verify");
     const first = entries[0];
     const rooting = first?.entry.body.op.op === "root";
-    // {@link Invited}: the joining account's own add, by a caller the log names no member yet.
+    // {@link Invited}
     const joining = first?.entry.body.op.op === "invited";
     if (joining && (entries.length !== 1 || call.stage !== undefined))
       throw refused("an `Invited` beside other entries of its call");
@@ -245,7 +208,7 @@ export class Keyrings {
       members -= run.count - (run.sealers ?? 0);
       tip = run.tip;
     }
-    // Decided against the log as this call leaves it: a staged run's `Remove`s are already counted.
+    // {@link Staging}
     if (
       first?.entry.body.op.op === "add" &&
       (audience
@@ -254,7 +217,7 @@ export class Keyrings {
         : await this.#added(head, first.entry.body.op.member.key))
     )
       return { root: head.root, head: head.head, length: head.length };
-    // {@link Approved}: a device the log names already is answered as added, as an `Add` is.
+    // {@link Approved}
     if (
       first?.entry.body.op.op === "approved" &&
       !audience &&
@@ -475,12 +438,7 @@ export class Keyrings {
     return { root: head.root, head: tip, length };
   }
 
-  /**
-   * {@link Invited}: files a join of the invite `token` names for the caller's account `account`,
-   * its proof the invite key's over the `Invite`'s digest and that account. The first join filed
-   * is the invite's one; another account's is refused, so a link spent by another answers its
-   * holder at once, and the same join filed again is answered as filed.
-   */
+  /** {@link Invited} */
   async join(
     ctx: MutationCtx,
     principal: string,
@@ -508,11 +466,7 @@ export class Keyrings {
     return { root: head.root, invite: invite.invite };
   }
 
-  /**
-   * {@link Invited}: the application's join, a membership row the caller's own run inserted
-   * naming its own user in the audience row `table`/`row`, marks the join it filed there
-   * `admitted` in that transaction; one under no join it filed marks nothing.
-   */
+  /** {@link Invited} */
   async admit(ctx: MutationCtx, principal: string, table: string, row: string): Promise<boolean> {
     const head = await this.#newest(ctx, table, row);
     if (head === null) return false;
@@ -528,14 +482,7 @@ export class Keyrings {
     return admitted;
   }
 
-  /**
-   * {@link Invited}: the invite `token` names, answered to a caller naming its token while it is
-   * open or holds that caller's join: its keyring and audience row, so the joiner reads the log
-   * before it files; and the escrow to the caller whose join it holds only once the application's
-   * join admitted it (`escrow_gated`). A spent, voided, or another's join answers refused; a token
-   * no `Invite` registers yet answers `null`, which its `Invite`'s order answers again, since the
-   * inviter's link is shared before its `Invite` reaches the deployment.
-   */
+  /** {@link Invited} */
   async escrow(
     principal: string,
     token: string,
@@ -572,17 +519,14 @@ export class Keyrings {
       .unique();
   }
 
-  /** {@link Invited}: an audience keyring a joining caller appends its `Invited` to. */
+  /** {@link Invited} */
   async #audience(root: string | undefined): Promise<Head> {
     const head = root === undefined ? null : await this.#head(root);
     if (head === null || head.user !== undefined) throw refused(`no audience ${root ?? "named"}`);
     return head;
   }
 
-  /**
-   * {@link Attributed}: an `Invited` only on the join kept for its invite and account, admitted
-   * by the application's join, signed by a device of that account, its proof the invite key's.
-   */
+  /** {@link Attributed} */
   async #invited(
     head: Head,
     op: Extract<Entry["body"]["op"], { op: "invited" }>,
@@ -602,14 +546,7 @@ export class Keyrings {
       throw refused(`an \`Invited\` of ${member} whose proof does not verify`);
   }
 
-  /**
-   * {@link Reappended}: the length of the log `head` succeeds through the entry `entry`
-   * re-appends, none for one that re-appends nothing. It is admitted only where that log holds the
-   * entry its `from` names, past the prefix the successor's `Succeeds` states and past the one
-   * re-appended before it, `reappended`, passing over no `Remove` there of a member `named` names,
-   * and its op is what that entry's carries over: an `Add` of the member an `Add` or `Invited`
-   * named, a `Remove` of the member a `Remove` named, a `Key` for a `Key`, the same `Invite`.
-   */
+  /** {@link Reappended} */
   async #reappended(
     head: Head,
     entry: Entry,
@@ -672,11 +609,7 @@ export class Keyrings {
     return from.length;
   }
 
-  /**
-   * {@link Reappended}: a re-appended `Invite` takes the invite of the log the successor `head`
-   * succeeds, its digest and token as they were, to the successor at `at`; one spent or voided
-   * there is refused.
-   */
+  /** {@link Reappended} */
   async #moved(ctx: MutationCtx, head: Head, digest: string, at: number): Promise<void> {
     const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
     const invite =
@@ -693,7 +626,7 @@ export class Keyrings {
     await ctx.db.patch("invites", invite._id, { keyring: head._id, at });
   }
 
-  /** {@link Invited}: an `Invite` registers its token and, in a keyed audience, its escrow. */
+  /** {@link Invited} */
   async #invite(
     ctx: MutationCtx,
     head: Head,
@@ -731,10 +664,7 @@ export class Keyrings {
     });
   }
 
-  /**
-   * {@link Invited}: a `Key`'s escrow of a live invite of this keyring, the generation it keys
-   * wrapped to the invite's recipient; an invite spent or voided keeps none.
-   */
+  /** {@link Invited} */
   async #escrow(
     ctx: MutationCtx,
     head: Head,
@@ -757,7 +687,7 @@ export class Keyrings {
     });
   }
 
-  /** {@link Invited}: an ordered `Invited` spends its invite. */
+  /** {@link Invited} */
   async #spent(ctx: MutationCtx, head: Head, digest: string): Promise<void> {
     const invite = await ctx.db
       .query("invites")
@@ -766,7 +696,7 @@ export class Keyrings {
     if (invite !== null) await ctx.db.patch("invites", invite._id, { state: "joined" });
   }
 
-  /** {@link Invited}: a `Remove` of an account voids every invite before it, spent or not. */
+  /** {@link Invited} */
   async #void(ctx: MutationCtx, keyring: Id<"keyrings">): Promise<void> {
     for (const state of ["open", "filed", "admitted"] as const)
       for await (const invite of ctx.db
@@ -775,7 +705,7 @@ export class Keyrings {
         await ctx.db.patch("invites", invite._id, { state: "void" });
   }
 
-  /** {@link Staging}: a staging page of the generation `stage` names, by a device of the caller's. */
+  /** {@link Staging} */
   async #stage(
     head: Head,
     call: Append,
@@ -811,11 +741,7 @@ export class Keyrings {
     );
   }
 
-  /**
-   * {@link Succeeded}: an audience root's first `Key`. A successor's names it the successor of the
-   * root it succeeds, while none has been named; a row's first root lands while no other root of
-   * the row is keyed; and every other unkeyed root of its place is outrun, its rows reaped.
-   */
+  /** {@link Succeeded} */
   async #first(ctx: MutationCtx, head: Head): Promise<Array<Id<"keyrings">>> {
     const { table, row } = head;
     if (table === undefined || row === undefined) return [];
@@ -847,11 +773,7 @@ export class Keyrings {
     return outrun.map((other) => other._id);
   }
 
-  /**
-   * {@link Retained}: the wraps of `key` to members an account's log holds at this place, the
-   * entries before it in the call already written, those `known` read from the call itself; a
-   * wrap to anyone else is filed nowhere.
-   */
+  /** {@link Retained} */
   async #present(
     head: Head,
     key: string | undefined,
@@ -872,10 +794,7 @@ export class Keyrings {
     return present;
   }
 
-  /**
-   * {@link Appended}: a keyring's entries from `from`, at most `count` of them; another user's
-   * account log only `via` an audience the caller is a member of and that names the account.
-   */
+  /** {@link Appended} */
   async entries(
     principal: string,
     root: string,
@@ -902,10 +821,7 @@ export class Keyrings {
     };
   }
 
-  /**
-   * {@link Retained}: the recipients the `Key` of `key` filed beside its members commitment, from
-   * the member `after`, at most `count`, to a member, and only for a generation the log holds.
-   */
+  /** {@link Retained} */
   async recipients(
     principal: string,
     root: string,
@@ -934,7 +850,7 @@ export class Keyrings {
     };
   }
 
-  /** {@link Retained}: the caller's own wrap of a keyring's newest generation, if one is held. */
+  /** {@link Retained} */
   async wrap(
     principal: string,
     root: string,
@@ -954,11 +870,7 @@ export class Keyrings {
     return wrap === null ? null : { key, recipient: wrap.recipient, bytes: wrap.bytes };
   }
 
-  /**
-   * {@link Sender}: a generation's sender records under the handle `after` begins with (its first
-   * 8 bytes, in hex), after the sender id `after`, at most `count`: the index range ends at the
-   * handle's last id, so a flood of other handles' records never fills the page.
-   */
+  /** {@link Sender} */
   async senders(
     principal: string,
     root: string,
@@ -981,12 +893,7 @@ export class Keyrings {
     return rows.map(({ sender, bytes }) => ({ sender, bytes }));
   }
 
-  /**
-   * {@link Homes}: to a caller the audience `root` names a member, the home relay of each listed
-   * device among `keys` that an account the audience names a member holds joined; any other key
-   * is left out. A key costs one read of the directory's index and one of the seats naming it, an
-   * account one of its head and one of the audience's entries naming it ({@link Paged}).
-   */
+  /** {@link Homes}, {@link Paged} */
   async homes(
     principal: string,
     root: string,
@@ -1015,10 +922,7 @@ export class Keyrings {
     return homes;
   }
 
-  /**
-   * The roots naming the caller's own account or, as a directory, `user`'s, or the newest audience
-   * root naming a row ({@link Succeeded}), disclosed only to a member.
-   */
+  /** {@link Succeeded} */
   async find(
     principal: string,
     name: { table: string; row: string } | undefined,
@@ -1036,11 +940,7 @@ export class Keyrings {
     return head !== null && (await this.#seat(principal, head)) !== undefined ? [head.root] : [];
   }
 
-  /**
-   * {@link Succeeded}: the keyed audience root naming a row that no other succeeds, read by its
-   * index whatever the length of the row's succession, beside the few roots whose first `Key` is
-   * still being staged.
-   */
+  /** {@link Succeeded} */
   async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
     return await ctx.db
       .query("keyrings")
@@ -1050,12 +950,7 @@ export class Keyrings {
       .first();
   }
 
-  /**
-   * A root entry's keyring, new: an account's by the user it names, an audience's by a member, a
-   * row's root past a keyed one only as the successor of its newest, named so only by its first
-   * `Key`; a successor of one already succeeded answers the newest, written nothing
-   * ({@link Succeeded}).
-   */
+  /** {@link Succeeded} */
   async #root(ctx: MutationCtx, call: Append, entry: Entry, digest: string): Promise<Head> {
     const { op, prev } = entry.body;
     if (op.op !== "root" || Hex.encode(prev) !== ZERO) throw refused("a root after another entry");
@@ -1111,13 +1006,7 @@ export class Keyrings {
     return head;
   }
 
-  /**
-   * {@link Succeeded}: a successor's `Succeeds` of `head`, the row's newest keyed root, admitted
-   * only where it states what a device holding that log checks at adoption: a length the log
-   * holds and the digest of its entry there for tip, one succession past the log's own, and the
-   * generations the log's own `Succeeds` states plus the `Key`s it holds through that length. A
-   * device that split at its verified tip states a prefix of the log the deployment holds.
-   */
+  /** {@link Succeeded} */
   async #succeeds(head: Head, op: Extract<Op, { op: "succeeds" }>): Promise<void> {
     const before = head.succeeds === undefined ? undefined : await this.#logged(head, 1);
     const stated = before === undefined ? undefined : Keyrings.#entry(before.bytes).entry.body.op;
@@ -1141,7 +1030,7 @@ export class Keyrings {
       );
   }
 
-  /** {@link Succeeded}: the log the successor `head` succeeds and the length its `Succeeds` states. */
+  /** {@link Succeeded} */
   async #prefix(head: Head): Promise<{ old: Head; length: number }> {
     const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
     const stated = await this.#logged(head, 1);
@@ -1151,7 +1040,7 @@ export class Keyrings {
     return { old, length: op.length };
   }
 
-  /** {@link Succeeded}: whether `old`'s log named the account `member` a member at `length`. */
+  /** {@link Succeeded} */
   async #named(old: Head, member: string, length: number): Promise<boolean> {
     const logged = new Named(this.ctx, old._id, false);
     for await (const row of this.ctx.db
@@ -1164,15 +1053,7 @@ export class Keyrings {
     return false;
   }
 
-  /**
-   * {@link Succeeded}: a successor's first `Key` lands only where the accounts its log names,
-   * `members` of them as `named` holds it, are its creator and every account member the log it
-   * succeeds named at its stated length, but those a device of which signed an entry of that log
-   * past it. Each `Add` before it was checked a member there as it was appended, so a count closes
-   * the check: the log's members now, each account an entry past that length names counted as it
-   * stood there, less the signers' accounts left out. It reads that log's entries past the length,
-   * whatever the audience's size.
-   */
+  /** {@link Succeeded} */
   async #derived(head: Head, named: Named, members: number): Promise<void> {
     const { old, length } = await this.#prefix(head);
     const rooted = await this.#logged(head, 0);
@@ -1216,7 +1097,7 @@ export class Keyrings {
       );
   }
 
-  /** The entry of `head`'s log at `at`, past the rows of staged runs no `Key` took there. */
+  /** {@link Staging} */
   async #logged(head: Head, at: number): Promise<Doc<"entries"> | undefined> {
     const named = new Named(this.ctx, head._id, false);
     for await (const row of this.ctx.db
@@ -1226,15 +1107,11 @@ export class Keyrings {
     return undefined;
   }
 
-  /** The keyring `#admitted` lets the caller read, whichever seat it holds there. */
   async #member(principal: string, root: string | undefined): Promise<Head> {
     return (await this.#admitted(principal, root)).head;
   }
 
-  /**
-   * A keyring the caller may read and file sender records in: its own account's, or one naming it
-   * a member or a sealer ({@link Sealer}), and the seat it holds there.
-   */
+  /** {@link Sealer} */
   async #admitted(
     principal: string,
     root: string | undefined,
@@ -1246,13 +1123,7 @@ export class Keyrings {
     return { head, seat };
   }
 
-  /**
-   * A keyring the caller may read: one it is a member of, any account's log (a directory of
-   * public keys), or a member's account log `via` an audience; and, naming an invite's `token`
-   * while that invite is open or holds the caller's join, the audience that invite is of
-   * ({@link Invited}), so a joiner admits the log before it files. A read of an audience by a
-   * caller it names no member is refused as `#departed` answers it.
-   */
+  /** {@link Invited} */
   async #reader(
     principal: string,
     root: string,
@@ -1287,11 +1158,7 @@ export class Keyrings {
     return head;
   }
 
-  /**
-   * {@link Appended}: the audience `via`, whose members' account logs a caller reads through it
-   * while its log names the caller a member or ordered the `Remove` of one of its account roots,
-   * so a removed member's device reads the logs that verify its removal.
-   */
+  /** {@link Appended} */
   async #through(principal: string, via: string): Promise<Head> {
     const head = await this.#head(via);
     if (head === null) throw refused(`no keyring ${via}`);
@@ -1304,12 +1171,7 @@ export class Keyrings {
     return head;
   }
 
-  /**
-   * {@link Appended}: the place of the newest `Remove` the audience `head` ordered of one of the
-   * caller's account roots that its log names in no later entry and ordered a joining entry of
-   * before it: a `Remove` of an account never a member names a root that was never one's, which
-   * discloses the log to no one.
-   */
+  /** {@link Appended} */
   async #removal(principal: string, head: Head, named: Named): Promise<number | undefined> {
     let removal: number | undefined;
     for await (const account of this.ctx.db
@@ -1335,13 +1197,7 @@ export class Keyrings {
     return removal;
   }
 
-  /**
-   * {@link Appended}: the refusal of a read of the audience `head` by a caller it names no
-   * member. Where it ordered the `Remove` of one of the caller's account roots (`#removal`), the
-   * refusal carries the log from `from` through that `Remove`, at most `count` entries, with the
-   * length one past it: entries ordered while the account was a member, so the caller's device
-   * verifies its removal as it verifies any read, and the refusal is the event it learns it by.
-   */
+  /** {@link Appended} */
   async #departed(principal: string, head: Head, { from, count }: { from: number; count: number }) {
     const named = new Named(this.ctx, head._id, false);
     const removal = await this.#removal(principal, head, named);
@@ -1359,10 +1215,7 @@ export class Keyrings {
     return removedRefused(message, { length: removal + 1, entries });
   }
 
-  /**
-   * {@link Invited}: the keyring `#member` lets the caller read, or the audience of the invite
-   * `token` names, which a caller naming it reads while the invite is open or holds its join.
-   */
+  /** {@link Invited} */
   async #readable(principal: string, root: string, token: string | undefined): Promise<Head> {
     if (token !== undefined) {
       const invite = await this.#token(token);
@@ -1374,15 +1227,11 @@ export class Keyrings {
     return this.#member(principal, root);
   }
 
-  /** Whether `head` names the caller a member: its account's user, or one of its account roots. */
   async #joined(principal: string, head: Head): Promise<boolean> {
     return (await this.#seat(principal, head)) === "member";
   }
 
-  /**
-   * The seat `head` gives the caller: a member as its account's user or by one of its account
-   * roots joined, else a sealer by one of them seated so ({@link Sealer}).
-   */
+  /** {@link Sealer} */
   async #seat(principal: string, head: Head): Promise<Seat | undefined> {
     if (head.user !== undefined) return head.user === principal ? "member" : undefined;
     const named = new Named(this.ctx, head._id, false);
@@ -1397,11 +1246,7 @@ export class Keyrings {
     return seat;
   }
 
-  /**
-   * Whether the keyring holds `member` joined at this place in the call: as the call's entries
-   * left it, or as the keyring held it, its joined members read once as one range
-   * ({@link Keyring}), so a generation wrapped to every member costs one read, not one a member.
-   */
+  /** {@link Paged} */
   async #holds(head: Head, member: string, known: Known, joined: Joined): Promise<boolean> {
     const moved = known.members.get(member);
     if (moved !== undefined) return moved;
@@ -1409,7 +1254,6 @@ export class Keyrings {
     return known.joined.has(member);
   }
 
-  /** Whether an account's log holds `member` joined. */
   async #added(head: Head, member: Uint8Array): Promise<boolean> {
     const seat = await this.ctx.db
       .query("seats")
@@ -1420,12 +1264,7 @@ export class Keyrings {
     return seat?.joined === true;
   }
 
-  /**
-   * {@link Attributed}: the account log whose member `signer` is, one the caller is authenticated
-   * to sign as, read from what the component holds joined: in an account's log, whose user the
-   * caller is, that log while it holds `signer` joined; in an audience, the one of the caller's
-   * account logs that holds the device `signer` joined.
-   */
+  /** {@link Attributed} */
   async #signs(
     head: Head,
     principal: string,
@@ -1449,11 +1288,7 @@ export class Keyrings {
     return signs;
   }
 
-  /**
-   * {@link Attributed}: a root's signer, its own member device for an account's, a device the
-   * account it names as its member holds joined for an audience's, whose principal `#root`
-   * checked; that account's log, or the account's own.
-   */
+  /** {@link Attributed} */
   async #rooted(head: Head, member: Member, signer: Uint8Array): Promise<Head | undefined> {
     if (head.user !== undefined)
       return member.kind === "device" && Hex.encode(member.key) === Hex.encode(signer)
@@ -1463,10 +1298,7 @@ export class Keyrings {
     return account !== null && (await this.#added(account, signer)) ? account : undefined;
   }
 
-  /**
-   * {@link Anchored}: whether `account`'s log holds the entry `anchor` names: its length within
-   * the log, and the digest of the entry ending that prefix its tip.
-   */
+  /** {@link Anchored} */
   async #anchors(account: Head, anchor: Anchor, known: Known): Promise<boolean> {
     const tip = Hex.encode(anchor.tip);
     if (anchor.length < 1 || anchor.length > account.length) return false;
@@ -1487,7 +1319,6 @@ export class Keyrings {
     return anchors;
   }
 
-  /** Whether `root` is one of the caller's account roots. */
   async #owns(principal: string, root: string): Promise<boolean> {
     return (await this.#head(root))?.user === principal;
   }
@@ -1499,7 +1330,7 @@ export class Keyrings {
       .unique();
   }
 
-  /** {@link Retained}: a superseded generation's wraps go with the `Key` that supersedes it. */
+  /** {@link Retained} */
   async #drop(ctx: MutationCtx, keyring: Id<"keyrings">, key: string): Promise<void> {
     for await (const wrap of ctx.db
       .query("wraps")
@@ -1507,10 +1338,7 @@ export class Keyrings {
       await ctx.db.delete("wraps", wrap._id);
   }
 
-  /**
-   * A generation's wrap, one a member: a generation the call itself keys holds no wrap but those
-   * the call files, so only an older one's are read for a second.
-   */
+  /** {@link Retained} */
   async #wrap(
     ctx: MutationCtx,
     head: Head,
@@ -1565,7 +1393,7 @@ export class Keyrings {
       throw refused(`a second sender record ${sender.sender}`);
   }
 
-  /** The seat an `Add` of `member` gives it in an audience ({@link Sealer}). */
+  /** {@link Sealer} */
   /** {@link Retained} */
   static key(this: void, head: Head): string | undefined {
     return head.status.kind === "keyed" || head.status.kind === "succeeded"
@@ -1577,10 +1405,7 @@ export class Keyrings {
     return member.kind === "sealer" ? "sealer" : "member";
   }
 
-  /**
-   * The members a `Remove` of this call is followed by an `Add` of: that pair changes nothing the
-   * log names, so it is written and no seat moves.
-   */
+  /** docs/spec/sync/keys.yaml, Readded */
   static #readded(this: void, entries: Array<{ entry: Entry }>): Set<string> {
     const removed = new Set<string>();
     const again = new Set<string>();
@@ -1593,10 +1418,7 @@ export class Keyrings {
     return again;
   }
 
-  /**
-   * {@link Strict}: whether an entry's signature verifies by the signer its body names, over the
-   * signed-entry prefix and the body, neither the key nor `R` of small order.
-   */
+  /** {@link Strict} */
   static async #verifies(
     this: void,
     bytes: Uint8Array<ArrayBuffer>,
@@ -1614,15 +1436,12 @@ export class Keyrings {
       const key = await crypto.subtle.importKey("raw", signer, ed25519, false, ["verify"]);
       return await crypto.subtle.verify(ed25519, key, signature, message);
     } catch {
-      // A key that is no point on the curve signs nothing.
+      // {@link Strict}
       return false;
     }
   }
 
-  /**
-   * {@link Invited}: whether `proof` is the invite key `key`'s over the `Invite`'s digest and the
-   * joining account, verified as {@link Strict} has it.
-   */
+  /** {@link Invited}, {@link Strict} */
   static async #proves(
     this: void,
     key: string,
@@ -1654,7 +1473,7 @@ export class Keyrings {
       ]);
       return await crypto.subtle.verify(ed25519, imported, signature, message);
     } catch {
-      // A key that is no point on the curve signs nothing.
+      // {@link Strict}
       return false;
     }
   }
@@ -1695,7 +1514,6 @@ export class Keyrings {
     };
   }
 
-  /** `bytes` read whole by `read`, or refused: the deployment reads only the generated layout. */
   static #decoded<T>(this: void, bytes: ArrayBuffer, read: (input: Reader) => T, what: string): T {
     try {
       if (Suite.decode(new Uint8Array(bytes)) === undefined)

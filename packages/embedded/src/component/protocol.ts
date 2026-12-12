@@ -5,10 +5,12 @@ import { carriedValidator } from "./carried";
 import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
+import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
+import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 
 export const experimental_reuseContext = true;
 
-/** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
+/** {@link Reserve} */
 export const reserve = mutation({
   get args() {
     return { request: reserveRequestValidator(), epoch: epochValidator() };
@@ -24,7 +26,7 @@ export const reserve = mutation({
   },
 });
 
-/** Bind the file an upload URL stored to its reservation, answering the file bound. */
+/** {@link Bind} */
 export const bind = mutation({
   get args() {
     return { request: bindRequestValidator(), epoch: epochValidator() };
@@ -40,7 +42,7 @@ export const bind = mutation({
   },
 });
 
-/** Forget the upload a file deleted through a replicated mutation was bound to. */
+/** {@link Provenance} */
 export const forget = mutation({
   get args() {
     return { storageId: v.string() };
@@ -54,10 +56,7 @@ export const forget = mutation({
   },
 });
 
-/**
- * The files a replay carries as its device's run stored them, each as the upload its replica
- * bound it to reserved it, or `null` when no upload of the replica holds it.
- */
+/** {@link Replayed} */
 export const carried = query({
   get args() {
     return {

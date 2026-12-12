@@ -126,13 +126,7 @@ export default defineSchema({
   })
     .index("by_field", ["field"])
     .index("by_row", ["table", "rowId"]),
-  /**
-   * The settle of an application row's collaborative fields, field-log and held alike, one document
-   * a row: the `link` that owns its folds and its bound, with the slice it folds while it narrows a
-   * failed fold, through which no hold folds its own rows, or the wedge; the term a flip names, the
-   * key `(ts, seq)` its last fold folded every field through, and the fields a step waits in
-   * ({@link Control}).
-   */
+  /** docs/spec/fields/log.yaml, Control */
   rowControls: defineTable({
     table: v.string(),
     rowId: v.string(),
@@ -234,9 +228,9 @@ export default defineSchema({
     writer: v.bytes(),
     hex: v.string(),
     prior: v.optional(v.bytes()),
-    /** The partition key the writer registered under, absent signed out. */
+    /** docs/spec/sync/auth/partitions.yaml, Partition */
     identity: v.optional(v.string()),
-    /** {@link Moved}: the push of `prior` its push 0 took over, where its rotation moved any. */
+    /** docs/spec/sync/peers.yaml, Moved */
     from: v.optional(v.number()),
   })
     .index("by_root", ["root"])
@@ -250,31 +244,23 @@ export default defineSchema({
    */
   admissions: defineTable({
     writer: v.string(),
-    /** Absent signed out, and for a hosted writer, whose namespace no replica id derives. */
+    /** docs/spec/sync/auth/partitions.yaml, Partition */
     identity: v.optional(v.string()),
-    /** The root its first admitted push named, which binds it (`Bound`): absent for a hosted
-     * writer, which no root owns. */
+    /** docs/spec/fields/ids.yaml, Root */
     root: v.optional(v.string()),
     readyThrough: v.number(),
-    /** The least clock the replica's next record may mint from: its ids are never reused. */
+    /** docs/spec/fields/ids.yaml, Counter */
     clock: v.number(),
-    /** The newest counter its device acknowledged: its receipts through it are retired. */
+    /** docs/spec/mutations/admission.yaml, Retired */
     acked: v.optional(v.number()),
-    /** The counter the deployment mints the writer's corrections under (`chunked/`). */
+    /** docs/spec/fields/ids.yaml, Deployed */
     deployed: v.optional(v.number()),
-    /** The newest counter a call of the writer logged on a chunked field: a check whose stale
-     * snapshot holds another predates the writer's last call (`chunked/`). */
+    /** docs/spec/fields/log.yaml, Snapshot */
     logged: v.optional(v.number()),
-    /** A later writer of its root named it retired: nothing more of it is admitted ({@link Sealed}). */
+    /** {@link Sealed} */
     sealed: v.optional(v.literal(true)),
   }).index("by_writer", ["writer", "readyThrough"]),
-  /**
-   * A writer's receipts its device has not acknowledged, one document a component call that
-   * settled records, holding each of its counters from `from` in order under its last, `through`,
-   * which a document filed again in its place keeps ({@link Resend}, {@link Retired}); a receipt
-   * past a document's bounds alone goes as `parts` documents of its counter, the first naming how
-   * many, each holding its lists' next slice.
-   */
+  /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
   receipts: defineTable({
     writer: v.string(),
     from: v.number(),
@@ -282,18 +268,10 @@ export default defineSchema({
     entries: v.array(receiptValidator()),
     parts: v.optional(v.number()),
   }).index("by_writer_and_through_and_from", ["writer", "through", "from"]),
-  /** The component's secret (`Secret`). */
+  /** docs/spec/sync/pages.yaml, Sealed */
   keys: defineTable({ secret: v.bytes() }),
 
-  /**
-   * The wire contract the component's state was written under, one document (`Stamp`): while its
-   * `status` is `reset`, the reset (`Reset`) is clearing the state another contract wrote; `wire` empty
-   * for an epoch begun before any stamp. `epoch` names the state's epoch, begun by its first stamp
-   * or the latest reset, random to the deployment: no reset clears it, as none clears lineage or
-   * revisions, so a device holding an earlier epoch's state, or another deployment's, finds it
-   * moved; `first` while no reset began one. One row, so a push's admit reads the stamp and the
-   * epoch together.
-   */
+  /** docs/spec/sync/reset.md, Stamp, Epoch */
   contracts: defineTable({
     wire: v.string(),
     status: contractStatusValidator(),
@@ -342,11 +320,7 @@ export default defineSchema({
     status: sliceStatusValidator(),
   }),
 
-  /**
-   * A replica's upload of one file it stored (`Uploads`): reserved by its local id, digest and
-   * size before the deployment hands out an upload URL, and bound to the `_storage` file that URL
-   * stored once its digest and size match. A replica holds at most one unbound reservation.
-   */
+  /** docs/spec/files/upload.yaml, Reserve, docs/spec/files/upload.yaml, One */
   uploads: defineTable({
     identity: v.string().optional(),
     replicaId: v.string(),
@@ -366,11 +340,7 @@ export default defineSchema({
     .index("by_identity_and_replicaid_and_status", ["identity", "replicaId", "status.kind"])
     .index("by_storageid", ["status.storageId"]),
 
-  /**
-   * A row a replica inserted offline that a collaborative value may name: the id the replica minted
-   * for it, its lineage id, which names it inside collaborative values, the root of the replica
-   * whose record's run inserted it, and that record's counter.
-   */
+  /** docs/spec/fields/lineage.yaml, Filed */
   insertions: defineTable({
     table: v.string(),
     rowId: v.string(),
@@ -380,11 +350,7 @@ export default defineSchema({
     lineage: v.string(),
   }).index("by_table_and_rowid", ["table", "rowId"]),
 
-  /**
-   * The rows one replica minted ids for, a page of counters at a time: the ids it mints are its
-   * table, one random prefix and a counter, and a page holds the hosted row of each of 32
-   * consecutive counters, so a value naming a thousand of them reads a page per 32, not a row each.
-   */
+  /** docs/spec/fields/lineage.yaml, Filed */
   mints: defineTable({
     table: v.string(),
     prefix: v.string(),
@@ -392,17 +358,12 @@ export default defineSchema({
     rows: v.array(v.object({ counter: v.number(), rowId: v.string() })),
   }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
 
-  /**
-   * The replica root each id prefix belongs to: the root of the replica whose record first
-   * inserted a row under it, which every replica a reclaim rotates it to keeps. No other may claim
-   * an id under it.
-   */
+  /** docs/spec/fields/ids.yaml, Prefix */
   minters: defineTable({
     prefix: v.string(),
     owner: v.string(),
   }).index("by_prefix", ["prefix"]),
 
-  /** Each pass in flight, by the one key its work names, with where its next step resumes. */
   passes: defineTable({ work: workValidator() }),
 
   revisions: defineTable({
@@ -423,7 +384,7 @@ export default defineSchema({
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
-  /** A field's control: its containers' state, and its owner chain (`chunked/`). */
+  /** docs/spec/fields/log.yaml, Control */
   chunkHeads: defineTable({
     field: v.string(),
     table: v.string(),
@@ -439,7 +400,7 @@ export default defineSchema({
      * (docs/spec/fields/kinds.yaml, Composed); the rest are `chunkBodies` parts at number 0
      * (docs/spec/fields/log.yaml, Parted). */
     state: v.bytes(),
-    /** How many parts of `state` follow at number 0, absent for none. */
+    /** docs/spec/storage/component/trees.md, Paged */
     parts: v.optional(v.number()),
     /** The row holds a value its kind does not take, adopted whole (docs/spec/fields/log.yaml,
      * Raw): the containers stand as the last value of its kind left them. */
@@ -499,8 +460,7 @@ export default defineSchema({
     .index("by_writer", ["field", "writer"])
     .index("by_index", ["field", "index"])
     .index("by_row", ["writer", "rowId", "field"]),
-  /** A call's records on a field: the log a fold reads past the control's cursor, and its
-   * writer's status entry while it is the writer's first own row by `by_own`. */
+  /** docs/spec/fields/log.yaml, Control */
   chunkRows: defineTable({
     field: v.string(),
     rowId: v.string(),
@@ -511,12 +471,12 @@ export default defineSchema({
     seq: v.number(),
     writer: v.string(),
     records: v.bytes(),
-    /** The last counter a narrowed fold folded of this row, the cursor's `through`. */
+    /** docs/spec/fields/log.yaml, Control */
     through: v.optional(v.number()),
     pair: v.optional(pairValidator()),
     seed: v.optional(v.string()),
     wake: v.optional(v.string()),
-    /** A hosted run's row: the table its field's row is in, which the table pass reads by. */
+    /** docs/spec/fields/hosted.yaml, Write */
     hosted: v.optional(v.string()),
     /** The partition key of the principal whose device logged it, which ranks its framed
      * records (docs/spec/fields/conflicts.yaml, Keyed). */
@@ -536,12 +496,7 @@ export default defineSchema({
     flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
   }).index("by_writer", ["writer"]),
   chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
-  /**
-   * A device's directory row ({@link Members}): its key (64 lowercase hex), the partition key of
-   * the principal it signed in as, the author index its key was assigned among the principal's
-   * devices, its home relay when it has one, and the writer of the replica that wrote it, which
-   * `replicas:retire` deletes it by.
-   */
+  /** {@link Members} */
   directory: defineTable({
     key: v.string(),
     principal: v.string(),
@@ -561,11 +516,7 @@ export default defineSchema({
   })
     .index("by_key", ["key"])
     .index("by_principal_and_name", ["principal", "name"]),
-  /**
-   * A room record's reference ({@link Ranked}): 60 B read from the signed header its push carried,
-   * which names the record, verified under the key the room's logs give its author, beside the
-   * record it frames and the header's digest.
-   */
+  /** {@link Ranked} */
   roomRecords: defineTable({
     writer: v.string(),
     counter: v.number(),
@@ -575,14 +526,7 @@ export default defineSchema({
   })
     .index("by_record", ["writer", "counter"])
     .index("by_digest", ["digest"]),
-  /**
-   * A room row's fold unit ({@link Ranked}): its plain fields (`unit` empty) or one collaborative
-   * field, with its marks, one a room author of a scope whose record its render took in, its cells'
-   * distinct sources and each cell's source by index; written only by the transaction that renders
-   * the unit.
-   * The plain unit keeps the room its row was last rendered in and the row's epoch there: the
-   * reference of the arrival record whose push moved the row in, none where no arrival did.
-   */
+  /** {@link Ranked} */
   roomUnits: defineTable({
     table: v.string(),
     rowId: v.string(),
@@ -593,11 +537,7 @@ export default defineSchema({
     room: v.optional(v.string()),
     epoch: v.optional(v.bytes()),
   }).index("by_unit", ["table", "rowId", "unit"]),
-  /**
-   * A claim a later record of another principal made of a cell it overwrote blindly
-   * ({@link SupersededLaw}): the claimed record's header digest, the cell, the claimant, and the
-   * claimed record's writer and counter, by which its verdict or its replica's retirement deletes it.
-   */
+  /** {@link SupersededLaw} */
   superseded: defineTable({
     digest: v.string(),
     table: v.string(),
@@ -610,12 +550,7 @@ export default defineSchema({
   })
     .index("by_digest", ["digest"])
     .index("by_claimed", ["claimed", "at"]),
-  /**
-   * A claim that stood for none of its claimant's records yet ({@link SupersededLaw}): its claimant
-   * read a claimed cell, wrote no write to this one, or was refused. It passes to the next record of
-   * the claimant's writer that overwrites the cell blind, and goes as a `superseded` row does: the
-   * claimed header's digest, the cell, the claimant's writer, and the claimed writer and counter.
-   */
+  /** {@link SupersededLaw} */
   passed: defineTable({
     digest: v.string(),
     table: v.string(),
@@ -628,10 +563,7 @@ export default defineSchema({
     .index("by_digest", ["digest"])
     .index("by_writer", ["writer", "table", "rowId", "cell"])
     .index("by_claimed", ["claimed", "at"]),
-  /**
-   * A replica `replicas:retire` retired ({@link Retired}): its writer, and the key its directory
-   * row named when it had one. Neither lists again, and no reset clears it.
-   */
+  /** docs/spec/mutations/admission.yaml, Retired */
   retired: defineTable({ writer: v.string(), key: v.optional(v.string()) })
     .index("by_writer", ["writer"])
     .index("by_key", ["key"]),
@@ -670,15 +602,7 @@ export default defineSchema({
     .index("by_user", ["user"])
     .index("by_row", ["row"])
     .index("by_table_and_row_and_status", ["table", "row", "status.kind"]),
-  /**
-   * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
-   * them: the member a `Root`, `Add` or `Remove` names, whether it `removed` it or seats it a
-   * `sealer` ({@link Sealer}), and a `Key`'s generation id ({@link Retained}). A `Remove` staged ahead of its `Key` is `staged` under its
-   * generation's id in a `run` of its staging, and is the log's only once that generation's `Key`
-   * names the same `run` ({@link Staged}). `generations` counts the `Key`s the log holds through
-   * the entry, so a successor's `Succeeds` is checked against any prefix in one read
-   * ({@link Succeeded}).
-   */
+  /** {@link Sealer}, {@link Retained}, {@link Staged}, {@link Succeeded} */
   entries: defineTable({
     keyring: v.id("keyrings"),
     at: v.number(),
@@ -696,14 +620,7 @@ export default defineSchema({
     .index("by_keyring_and_key", ["keyring", "key"])
     .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run"])
     .index("by_keyring_and_removed_and_at", ["keyring", "removed", "at"]),
-  /**
-   * A generation one device stages on an audience before its `Key` ({@link Staged}): the device
-   * and the account it signs for, how many members' wraps it filed, and whether it is still
-   * `live`, `keyed` by its `Key`, `superseded` by the next, `reaped` by another's `Key`, or
-   * `tainted` by the `Remove` of a member it wrapped; and its `run` of staged `Remove`s, `count`
-   * of them chained from the head `base` at the length `from` to the digest `tip`, `sealers` of
-   * them a sealer's, which no member count holds ({@link Sealer}).
-   */
+  /** {@link Staged}, {@link Sealer} */
   stagings: defineTable({
     keyring: v.id("keyrings"),
     key: v.string(),
@@ -720,12 +637,7 @@ export default defineSchema({
   })
     .index("by_keyring_and_key", ["keyring", "key"])
     .index("by_keyring_and_state", ["keyring", "state"]),
-  /**
-   * The members an account's log names, one row each, `joined` while the deployment attributed
-   * the `Add` that put it there ({@link Appended}); a `Remove` keeps the row as `joined: false`,
-   * which refuses its key a directory row until an `Add` seats it again (sync/peers.yaml, Admitted). An
-   * audience's members are its entries' own, by member.
-   */
+  /** {@link Appended}; docs/spec/sync/peers.yaml, Admitted */
   seats: defineTable({
     keyring: v.id("keyrings"),
     member: v.string(),
@@ -734,11 +646,7 @@ export default defineSchema({
     .index("by_keyring_and_member", ["keyring", "member"])
     .index("by_keyring_and_joined", ["keyring", "joined"])
     .index("by_member_and_joined", ["member", "joined"]),
-  /**
-   * A generation's wrap to one member, by the member's key ({@link Retained}): the newest's and
-   * those staged past it, and of every generation the wraps whose recipient its `Key` `filed`, the
-   * rows of its members commitment the generation before it did not cover.
-   */
+  /** {@link Retained} */
   wraps: defineTable({
     keyring: v.id("keyrings"),
     key: v.string(),
@@ -748,12 +656,7 @@ export default defineSchema({
   })
     .index("by_keyring_and_key_and_member", ["keyring", "key", "member"])
     .index("by_keyring_and_key_and_filed_and_member", ["keyring", "key", "filed", "member"]),
-  /**
-   * An audience's invite ({@link Invited}): the digest of its `Invite` entry, its place and key,
-   * the token the application keeps, the escrow (the newest generation wrapped to the invite's
-   * recipient) and its one join: `open`, `filed` by the account and user named, `admitted` by the
-   * application's join, `joined` by its `Invited`, or `void`, a `Remove` having followed it.
-   */
+  /** {@link Invited} */
   invites: defineTable({
     keyring: v.id("keyrings"),
     invite: v.string(),
@@ -775,7 +678,7 @@ export default defineSchema({
     .index("by_keyring_and_invite", ["keyring", "invite"])
     .index("by_keyring_and_state", ["keyring", "state"])
     .index("by_keyring_and_user_and_state", ["keyring", "user", "state"]),
-  /** A sender record: a sender key a device drew for one generation, wrapped to it and signed. */
+  /** docs/spec/sync/keys.yaml, Sender */
   senders: defineTable({
     keyring: v.id("keyrings"),
     key: v.string(),

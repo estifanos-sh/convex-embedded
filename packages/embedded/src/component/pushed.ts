@@ -21,9 +21,7 @@ export const ownerValidator = () =>
 
 export const stepValidator = () => v.object({ digest: v.string(), row: v.optional(v.bytes()) });
 
-/** {@link Deferred}: what a record did beyond its collaborative fields that its effects
- * do not carry: the rows whose plain fields it changed, the rows it deleted, the files it stored,
- * and the scheduled functions it cancelled and files it deleted. */
+/** {@link Deferred} */
 export const beyondValidator = () =>
   v.object({ plain: v.number(), deleted: v.number(), files: v.number(), removed: v.number() });
 export type Beyond = Infer<ReturnType<typeof beyondValidator>>;
@@ -84,8 +82,7 @@ export const pushedValidator = () =>
     epoch: epochValidator(),
     outcome: settledValidator(),
     effects: v.optional(effectsValidator()),
-    /** The tables of its inserts whose rows file their lineage (`insertions`); each insert's
-     * row is what `effects.inserts` names by its place in `envelope.inserts`. */
+    /** docs/spec/fields/lineage.yaml, Filed */
     filed: v.array(v.string()),
     /** The audience rows whose membership row the record inserted naming its own caller, the
      * application's join of the invite that caller filed there (docs/spec/sync/keys.yaml,

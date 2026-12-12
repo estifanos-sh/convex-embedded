@@ -1,9 +1,7 @@
 import { v, type Infer } from "convex/values";
+import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
 
-/**
- * A file a replay carries as one its device's run stored, as the upload its replica bound it to
- * reserved it: its digest, lowercase hex, and size.
- */
+/** {@link Replayed} */
 export const carriedValidator = () =>
   v.object({
     storageId: v.string(),

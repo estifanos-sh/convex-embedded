@@ -11,11 +11,7 @@ import type { Denied, Epoch, Folded, Ids, Minted } from "../../../../docs/spec/s
 
 export const experimental_reuseContext = true;
 
-/**
- * Where the component's state stands against this build's wire contract (`Stamp`), `stalled` for
- * a reset whose slice ended without scheduling the next, and `unsealed` for current state with no
- * secret yet, which a `reset` makes ({@link Sealed}).
- */
+/** docs/spec/sync/reset.md, Stamp; {@link Sealed} */
 export const read = query({
   get args() {
     return {};
@@ -37,7 +33,7 @@ export const read = query({
   },
 });
 
-/** The state's epoch (`Stamp.epoch`), which an identity read answers beside the standing. */
+/** {@link Epoch} */
 export const epoch = query({
   get args() {
     return {};
@@ -48,8 +44,7 @@ export const epoch = query({
   handler: async (ctx) => await new Stamp(ctx.db).epoch(),
 });
 
-/** {@link Denied}: the answered records of each of `writers` (hex) resets cleared untold, which an
- * identity read naming the epoch answers beside it, by writer. */
+/** {@link Denied} */
 export const denied = query({
   get args() {
     return { writers: v.array(v.string()) };
@@ -67,14 +62,7 @@ export const denied = query({
   },
 });
 
-/**
- * Begins the reset of state another wire contract wrote, or schedules its slice again when the one
- * scheduled ended without scheduling the next; nothing once the state is current. A device whose
- * identity read answers `resetting` calls it, and waits for that read to answer again. `handles`, the
- * application's mutations the reset schedules: its step minting the rows again once the state is
- * cleared ({@link Minted}), and the settles a slice waiting on a field's fold schedules
- * ({@link Folded}).
- */
+/** {@link Minted}, {@link Folded}; docs/spec/sync/reset.md, Begin */
 export const reset = mutation({
   get args() {
     return { handles: v.optional(handlesValidator()) };
@@ -88,8 +76,7 @@ export const reset = mutation({
   },
 });
 
-/** {@link Ids}: where the application's step `slice` mints its rows again from, the index it
- * mints under; `null` for a step no longer named, or no reset waiting on one. */
+/** {@link Ids} */
 export const reminting = query({
   get args() {
     return { slice: v.number() };
@@ -117,11 +104,7 @@ export const reminting = query({
   },
 });
 
-/**
- * {@link Minted}: the application's step `slice` minted its rows again up to the row `id` of
- * `table` created at `after`, and the next step goes on past it; with no `table`, every row, which
- * ends the reset ({@link Epoch}). Nothing for a step no longer named.
- */
+/** {@link Minted}, {@link Epoch} */
 export const reminted = mutation({
   get args() {
     return {

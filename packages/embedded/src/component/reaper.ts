@@ -7,27 +7,17 @@ import type { Work } from "./pass";
 import type { DataModel, Doc, Id, MutationCtx } from "./server";
 import type { Gone, Retained, Staged } from "../../../../docs/spec/sync/keys.yaml";
 
-// By name rather than through `internal`, as `pass.ts` starts its steps.
+// docs/spec/runtime/modules.yaml, References
 const REAP = Reference.encode<typeof internal.keyrings.reap>("keyrings:reap");
-/** The rows one step deletes: each delete one of a transaction's index ranges. */
+/** {@link Retained} */
 const STEP = 2048;
 
 type Table = TableNamesInDataModel<DataModel>;
 
-/**
- * The reap pass of one keyring ({@link Retained}): a `Key` supersedes the generation before it
- * and reaps every other live staging, and a `Remove` taints a staging it reaches ({@link Staged});
- * each step deletes at most `STEP` rows of what they left, a superseded generation's wraps but
- * those whose recipient its `Key` filed, a reaped or tainted staging's wraps, the staged
- * `Remove`s of every run of a staging its `Key` did not take, and of a live one's earlier runs, or every row of a root another's
- * first `Key` outran ({@link Gone}), and starts the next step until none is left. A keyed generation's filed
- * wraps are kept, for a device verifying the log from its root. Steps of one keyring started
- * twice delete what the first left, nothing twice.
- */
+/** {@link Retained}, {@link Staged}, {@link Gone} */
 export class Reaper {
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** Starts a step of `keyring`'s pass. */
   async start(keyring: Id<"keyrings">): Promise<void> {
     await this.ctx.scheduler.runAfter(0, REAP, { keyring });
   }
@@ -55,7 +45,7 @@ export class Reaper {
     return { ...work, gone: work.rows.length };
   }
 
-  /** One step: deletes at most `STEP` rows, then starts the next while any is left. */
+  /** {@link Retained} */
   async step(keyring: Id<"keyrings">): Promise<void> {
     const head = await this.ctx.db.get("keyrings", keyring);
     if (head === null) return;
@@ -85,7 +75,7 @@ export class Reaper {
     if (left === 0) await this.start(keyring);
   }
 
-  /** The staged `Remove`s of the runs a live staging has restarted past, never its current run. */
+  /** {@link Retained} */
   async #stale(staging: Doc<"stagings">, budget: number): Promise<number> {
     const { keyring, key, run } = staging;
     return await this.#delete(
@@ -100,10 +90,7 @@ export class Reaper {
     );
   }
 
-  /**
-   * A staging's wraps, but if it was keyed those its `Key` filed, and the staged `Remove`s of
-   * every run but the one its `Key` took, then the staging itself.
-   */
+  /** {@link Retained} */
   async #staging(staging: Doc<"stagings">, budget: number): Promise<number> {
     const { keyring, key } = staging;
     const db = this.ctx.db;
@@ -162,7 +149,7 @@ export class Reaper {
     return left - 1;
   }
 
-  /** Every row of a root another root's first `Key` outran, then the root itself; {@link Gone} */
+  /** {@link Gone} */
   async #drop(head: Doc<"keyrings">, budget: number): Promise<number> {
     const keyring = head._id;
     const db = this.ctx.db;
@@ -225,7 +212,6 @@ export class Reaper {
     return left - 1;
   }
 
-  /** Deletes `rows`, a page of at most `budget`, answering what of the budget is left. */
   async #delete<T extends Table>(
     table: T,
     rows: Array<{ _id: Id<T> }>,

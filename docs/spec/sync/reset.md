@@ -422,3 +422,12 @@ A device reads that state from its emptied store's first pages; a replayed write
 other, its record's `B` the restored value it read, an item it names by an `_id` read before the reset
 found nowhere (Ids), and a record reading a field never started reads its `B` as the empty value on
 no version, as for a field no head ever held.
+
+## Namespaced
+
+A job of the reset is read in the component's own namespace, the application's step and settle
+included, whatever function a handle names: Convex records a job in the namespace of the component
+that schedules it (convex-backend `crates/isolate/src/environment/udf/async_syscall.rs` `schedule`,
+`VirtualSchedulerModel::new(tx, scheduling_component.into())`, and
+`crates/application/src/scheduled_jobs/mod.rs`, the job's state moved in the namespace of its id's
+table, at da91c8a8), so a query reading `stalled` runs again when that job's state moves (Job).

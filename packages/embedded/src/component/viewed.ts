@@ -6,14 +6,11 @@ import { cutValidator } from "./sequenced/cut";
 import type { Framed, Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Inserted, Made } from "../../../../docs/spec/mutations/revisions.yaml";
 
-/**
- * {@link Framed}: the nested calls of application mutations a device's run made something inside,
- * outermost first, each its caller's `index`-th call of `function`, below the run that holds it.
- */
+/** {@link Framed} */
 export const frameValidator = () => v.array(v.object({ function: v.string(), index: v.number() }));
 export type Frame = Infer<ReturnType<typeof frameValidator>>;
 
-/** One revision checkpoint a device's run made, in run order ({@link Seated}). */
+/** {@link Seated} */
 export const checkpointValidator = () =>
   v.union(
     v.object({
@@ -24,8 +21,7 @@ export const checkpointValidator = () =>
       rowId: v.string(),
       insert: v.optional(v.number()),
     }),
-    // A restore of a refused write carries the revision its device restored: the deployment
-    // never holds a write it denied.
+    // docs/spec/mutations/revisions.yaml, Replayed
     v.object({
       ordinal: v.number(),
       frame: frameValidator(),
@@ -45,7 +41,7 @@ export type Sought = {
   revId?: string;
 };
 
-/** {@link Made}: the keys a pending checkpoint is found by, and a call seeks ({@link Inserted}). */
+/** {@link Made}, {@link Inserted} */
 export class Locator {
   readonly key: string;
   readonly place: string | undefined;
@@ -72,7 +68,6 @@ export class Locator {
   }
 }
 
-/** A view of a record's field: whether it started, and the cuts that move its row's value. */
 export const viewedValidator = () =>
   v.object({
     field: v.string(),

@@ -9,8 +9,7 @@ import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 
 export const experimental_reuseContext = true;
 
-/** {@link Diverged}: whether `writer`'s admission stands below `through`, or no first admitted
- * push of it stands. */
+/** {@link Diverged} */
 export const below = query({
   get args() {
     return { writer: v.bytes(), through: v.number() };

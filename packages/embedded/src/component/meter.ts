@@ -29,11 +29,17 @@ import type {
   Started as Begun,
 } from "../../../../docs/spec/fields/log.yaml";
 import type {
+  Convex,
   Guarded,
+  Line,
+  Ranged,
   Replay,
   Room,
+  Settle,
   Started,
   System,
+  Text,
+  Worded,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Nested, Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
@@ -50,7 +56,6 @@ export const readValidator = () =>
   });
 export type Read = Infer<ReturnType<typeof readValidator>>;
 
-/** Held fields a record writes, and the rows they are of. */
 export interface Counted {
   readonly fields: number;
   readonly rows: number;
@@ -66,83 +71,47 @@ export interface Bodied extends Counted {
 /** {@link System}, {@link Room} */
 export interface Opened {
   count: number;
-  /** The contexts the push handed a record's replay, its transport among them; none for a call's first record. */
+  /** {@link Room} */
   room?: number;
-  /** {@link Room}: failed by a context past the room, or by the run's own refusal, which fails
-   * the record's run whole whatever a handler caught. */
+  /** {@link Room} */
   state: { kind: "open" } | { kind: "failed"; error: Error };
-  /** {@link Guarded}: the modules a handler's check covered, each for the one call it checked. */
+  /** {@link Guarded} */
   covered?: Set<string>;
 }
 
-/**
- * Convex's `FUNCTION_LIMIT_WARNING_RATIO` (convex-backend `crates/common/src/knobs.rs`, 0.8 at
- * `1fe3f41997fe0174e78bc6e9faf24854c08d942b`): past it of any limit, Convex writes a warning to the
- * developer's function log (`crates/udf/src/warnings.rs` `approaching_limit_warning`).
- */
+/** {@link Line} */
 export const WARNING = 0.8;
 
-/**
- * How convex-backend words a transaction past one of its limits, which carries no "This is a
- * Convex limit": a nested run past the `transactionLimits` its caller set, "Too many documents
- * read in a single function execution (limit: 48)", of bytes "(limit: 9227468 bytes)", and a write
- * past its documents or bytes, which a nested call's rollback leaves no metric showing, "(limit:
- * 16000)" and "(limit: 16 MiB)" (convex-backend `database/src/writes.rs` `Writes::update`).
- */
+/** {@link Worded} */
 const NESTED = /in a single function execution \(limit: \d+(\.\d)?( bytes| [KMG]i?B)?\)/;
 
-/** How convex-backend words a nested call's arguments or return past 16 MiB ({@link Limit.arguments}). */
+/** {@link Worded} */
 const SIZED = /(Arguments for .+ are|return value is) too large \(actual: /;
 
-/**
- * What one transaction may still spend, as Convex itself counts it
- * (`ctx.meta.getTransactionMetrics`, convex-js `src/server/meta.ts`, 1.46.0;
- * https://docs.convex.dev/production/state/limits): the deployment's side of the device's
- * `Meter` (`crates/kernel/src/handlers/meter.rs`), over the same limits and refusal text ({@link Limit}).
- * Convex spends a transaction's metrics itself, so this meter only reads what is left and holds
- * back a reserve for the work after a step.
- */
+/** {@link Convex}, {@link Text} */
 export class Meter {
   static readonly UNREAD: Read = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
-  /**
-   * {@link Replay}: what a push reads after a replay to settle the record refused, a call of the
-   * component's module its admit loaded at the call's start, which spends that module's context
-   * again as it starts ({@link Guarded}), on the admission row the call holds: a new replica's last
-   * ancestry row, or a resent record's receipt. A refused replay's writes roll back and its reads
-   * stay counted, so only reads are reserved.
-   */
+  /** {@link Settle}, {@link Replay}, {@link Guarded} */
   static readonly SETTLE: Partial<Usage> = {
     documentsRead: LIMITS.settleDocumentsRead,
     bytesRead: LIMITS.settleBytesRead,
     databaseQueries: LIMITS.settleIndexRanges,
   };
 
-  /**
-   * What a settle holds back of a fold or a flip, and the bytes a failed call reads past its
-   * ceiling, for Convex checks them between a read's batches of documents as large as a document
-   * may be.
-   */
+  /** {@link Settle} */
   static readonly FOLD: Partial<Usage> = {
     documentsRead: 256,
     bytesRead: 4 * LIMITS.documentBytes,
     databaseQueries: 128,
   };
 
-  /**
-   * {@link Replay}: what settling a refused record reads besides {@link SETTLE} for the rows its
-   * fields name, whether each stands ({@link Collected}): one stale read of them all, which reads
-   * no row in its transaction.
-   */
+  /** {@link Replay}, {@link Collected} */
   static gone(this: void, named: boolean): Partial<Usage> {
     return named ? { databaseQueries: LIMITS.staleIndexRanges } : {};
   }
 
-  /**
-   * Of each limit, what lies past the line at which Convex warns of a transaction near it: what a
-   * transaction holds back once one step of work it may split ran, so no later step takes it past
-   * the line by chance and only a step that alone needs more, as its own Convex run would, does.
-   */
+  /** {@link Line} */
   static readonly LINE: Partial<Usage> = Object.fromEntries(
     Limit.METRICS.map((metric): [Metric, number] => [
       metric,
@@ -150,10 +119,7 @@ export class Meter {
     ]),
   );
 
-  /**
-   * What a component step keeps back for the step it admits and the writes and schedules after
-   * it: a few whole documents read and written, and the ranges and documents they cost.
-   */
+  /** docs/spec/sync/reset.md, Cost */
   static readonly STEP: Partial<Usage> = {
     databaseQueries: 64,
     documentsRead: 256,
@@ -162,23 +128,10 @@ export class Meter {
     bytesWritten: 4 * LIMITS.documentBytes,
   };
 
-  /**
-   * What a nested call reads before its handler runs: its function's module, its component and
-   * the modules it imports, which Convex merges into the transaction at every call as it applies
-   * the reads that built the module's reused context (`callIndexRanges`, measured on a cloud
-   * deployment), held back past each. A nested call that crosses a limit there fails the whole
-   * transaction, uncatchably
-   * (convex-backend `isolate/src/environment/udf/async_syscall.rs` `run_udf` upgrades its error to
-   * a system error), so none starts without it ({@link guard}).
-   */
+  /** {@link Guarded} */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
 
-  /**
-   * {@link Replay}: what the first settle of a call that made no admit reads and writes before its
-   * own work, the admit's terms as the device's meter predicts them: the component's load, the
-   * state's stamp row and the replica's admission row, its root's last ancestry row, and the stamp
-   * itself while the push names no epoch (`stamping`).
-   */
+  /** {@link Replay} */
   static admits(this: void, stamping: boolean): Partial<Usage> {
     return {
       documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead,
@@ -193,15 +146,7 @@ export class Meter {
     };
   }
 
-  /**
-   * {@link Replay}: what a log of `records` records spends in the transaction of the replay that
-   * makes it, a call of the component's module that adds `load` as it starts ({@link Guarded}): the
-   * admit where the call made none (`admits`, the component's load among its terms) and each
-   * record's settle. A record's run holds it back past its handler, for a replay's log starts on
-   * what its transaction has left, not on what the push holds back outside it; where the record
-   * renders, its run holds back `fields.rendered` too, the module's second call, which adds `load`
-   * again (`Run.owe`).
-   */
+  /** {@link Replay}, {@link Guarded} */
   static log(
     this: void,
     load: Partial<Usage>,
@@ -211,34 +156,20 @@ export class Meter {
     return Meter.plus(Meter.max(load, admits), Meter.times(Meter.SETTLE, records));
   }
 
-  /**
-   * {@link Owed}: what `embedded:pull` `owed` reads of one named row at most: its log row and a
-   * flagged row, each as large as a document may be, the field's live and shown marks, its
-   * field's control and its replica's admission row.
-   */
+  /** {@link Owed} */
   static readonly OWED: Partial<Usage> = {
     databaseQueries: 6,
     documentsRead: 6,
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
 
-  /**
-   * {@link Replay}: what a record's log spends fencing a row its run wrote plainly ({@link Fence}):
-   * the fence's insert, a component row, which reads nothing, and its entry in the pass that
-   * deletes the fences it supersedes, no larger than one. The device's meter holds the same
-   * (`crates/kernel/src/handlers/meter.rs`, `FENCE`).
-   */
+  /** {@link Replay}, {@link Fence} */
   static readonly FENCE: Partial<Usage> = {
     documentsWritten: 1,
     bytesWritten: 2 * LIMITS.componentRowBytes,
   };
 
-  /**
-   * {@link Replay}, {@link Collected}: what a record's log spends for each pass its fences enter
-   * past their entries, the pass's marker and its schedule; a pass holds `arrayItems` entries, the
-   * bound `Collect.fenced` splits on. The device's meter holds the same
-   * (`crates/kernel/src/handlers/meter.rs`, `FENCES`).
-   */
+  /** {@link Replay}, {@link Collected} */
   static readonly FENCES: Partial<Usage> = {
     documentsWritten: 1,
     bytesWritten: LIMITS.componentRowBytes,
@@ -246,17 +177,14 @@ export class Meter {
     scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
   };
 
-  /**
-   * {@link Fence}: what a hosted run's log reads of a row it fences past {@link FENCE}, the row's
-   * newest fence, which names whether an earlier call of the log in its transaction fenced it.
-   */
+  /** {@link Fence} */
   static readonly UNFENCED: Partial<Usage> = {
     databaseQueries: 1,
     documentsRead: 1,
     bytesRead: LIMITS.componentRowBytes,
   };
 
-  /** {@link Replay}: what a record's log spends fencing `rows` rows ({@link FENCE}, {@link FENCES}). */
+  /** {@link Replay} */
   static fences(this: void, rows: number): Partial<Usage> {
     return Meter.plus(
       Meter.times(Meter.FENCE, rows),
@@ -264,7 +192,7 @@ export class Meter {
     );
   }
 
-  /** {@link Started}, of a record whose lookup reads `spans`: a range each, and each page within. */
+  /** {@link Started} */
   static record(this: void, spans: readonly Span[]): Partial<Usage> {
     if (spans.length === 0) return { databaseQueries: LIMITS.callIndexRanges };
     let pages = 0;
@@ -280,7 +208,7 @@ export class Meter {
     };
   }
 
-  /** {@link Born}: what a push holds back to fold `rows` rows of `bytes` bytes, their kinds declaring `containers` lists and trees. */
+  /** {@link Born} */
   static born(this: void, rows: number, containers: number, bytes: number): Partial<Usage> {
     return {
       databaseQueries:
@@ -296,10 +224,7 @@ export class Meter {
     };
   }
 
-  /** {@link Replay}: of `heldFieldDocumentsWritten`, what only a hold's start writes: the
-   * dictionary entry of the row value's adoption and the patch of the value into its row
-   * ({@link Begun}); a started field's hold writes its control and its writer's entry. The
-   * device's meter holds the same (`crates/kernel/src/handlers/meter.rs`, `START`). */
+  /** {@link Replay}, {@link Begun} */
   static readonly START = 2;
 
   /** {@link Replay}, {@link Hold}, {@link Uncharged} */
@@ -340,18 +265,13 @@ export class Meter {
     };
   }
 
-  /** `held`: what {@link room} keeps back past {@link STEP}, {@link LINE} for a later step. */
+  /** {@link Line} */
   constructor(
     private readonly ctx: { meta: QueryMeta },
     private readonly held: Partial<Usage> = {},
   ) {}
 
-  /**
-   * What the transaction may still spend of each metric less `reserve`, never below none: the
-   * limits a nested call runs under, its module's context among what it spends, since Convex sets
-   * a call's limits before its context runs ({@link Guarded}), so what the caller held back past
-   * it stays held.
-   */
+  /** {@link Guarded} */
   async residual(reserve: Partial<Usage> = {}): Promise<Usage> {
     return this.#hand(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
@@ -362,16 +282,12 @@ export class Meter {
     return left;
   }
 
-  /**
-   * {@link residual} of `reserve` while the transaction holds `need` back, else Convex's text for
-   * the limit spending `need` would cross: one read of the metrics for both.
-   */
+  /** {@link Guarded} */
   async within(need: Partial<Usage>, reserve: Partial<Usage>): Promise<Usage | string> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
     return Meter.short(metrics, need) ?? this.#hand(metrics, reserve);
   }
 
-  /** What the transaction has spent of each metric. */
   async used(): Promise<Usage> {
     return Meter.usage(await this.metrics());
   }
@@ -386,7 +302,6 @@ export class Meter {
     return used;
   }
 
-  /** Per metric, the larger of `a` and what `after` spent past `before`. */
   static most(this: void, a: Partial<Usage>, before: Usage, after: Usage): Partial<Usage> {
     const most = { ...a };
     for (const metric of Limit.METRICS)
@@ -400,14 +315,13 @@ export class Meter {
     return sum;
   }
 
-  /** Per metric, the larger of `a` and `b`. */
   static max(this: void, a: Partial<Usage>, b: Partial<Usage>): Partial<Usage> {
     const most = { ...a };
     for (const metric of Limit.METRICS) most[metric] = Math.max(a[metric] ?? 0, b[metric] ?? 0);
     return most;
   }
 
-  /** {@link Snapshot}: what this query read, its transaction a stale snapshot's own. */
+  /** {@link Snapshot} */
   static async read(this: void, meta: QueryMeta): Promise<Read> {
     const { databaseQueries, documentsRead, bytesRead } = await meta.getTransactionMetrics();
     return {
@@ -425,7 +339,6 @@ export class Meter {
     };
   }
 
-  /** `metrics` with `reserve` held back of what each metric has left, never below none. */
   static less(
     this: void,
     metrics: TransactionMetrics,
@@ -453,10 +366,7 @@ export class Meter {
     };
   }
 
-  /**
-   * {@link Nested}: `metrics` as a call handed `budget` starts under them, each metric it names left
-   * no more than the budget (convex-backend `TransactionLimits::from_budget`).
-   */
+  /** {@link Nested} */
   static handed(
     this: void,
     metrics: TransactionMetrics,
@@ -472,12 +382,7 @@ export class Meter {
     return out;
   }
 
-  /**
-   * {@link Nested}: of `standing`, what plain Convex's run read and this one did not as a call
-   * handed `budget` starts, what the call's run still counts: Convex caps the call at what the
-   * transaction spent as it started and the budget, which `standing` leaves alone, so only what
-   * the room `metrics` show past the budget does not absorb.
-   */
+  /** {@link Nested} */
   static budgeted(
     this: void,
     standing: Read,
@@ -496,7 +401,6 @@ export class Meter {
     };
   }
 
-  /** Per metric, `a` and `b` together. */
   /** {@link Hold} */
   static validator(this: void) {
     return v.object({
@@ -538,15 +442,7 @@ export class Meter {
     return sum;
   }
 
-  /**
-   * `ctx` whose every nested call starts only while the transaction holds back what `loads` counts
-   * the module it reaches to add, and is refused `limitExceeded` otherwise, typed and catchable,
-   * naming the limit it would cross, for each call spends its module's context again as it starts;
-   * a call a handler's check covered is not checked twice, a call of one of `settles`, which the
-   * push holds back what they spend for (its settles, {@link SETTLE}, and its births,
-   * {@link born}), starts on that reserve, and a query on a stale snapshot, whose context its own
-   * transaction spends ({@link Uncharged}), starts free.
-   */
+  /** {@link Guarded}, {@link Uncharged} */
   static guard(
     this: void,
     ctx: Ctx,
@@ -615,7 +511,7 @@ export class Meter {
     opened.count += 1;
   }
 
-  /** {@link Room}: a nested call's refusal of a context past its record's room or bound. */
+  /** {@link Room} */
   static past(this: void, error: unknown): Error | undefined {
     return error instanceof ConvexError &&
       typeof error.data === "object" &&
@@ -635,17 +531,12 @@ export class Meter {
     await this.hold(loads.of(called));
   }
 
-  /** The function a reference names: its `module:name`, a component's reference path, or its handle. */
   static #path(this: void, reference: unknown): string {
     const { name, reference: path, functionHandle } = getFunctionAddress(reference);
     return (typeof name === "string" ? name : undefined) ?? path ?? functionHandle ?? "";
   }
 
-  /**
-   * The module a function reference names, which Convex loads once a transaction: an
-   * application function's `module:name`, or a component's `_reference/childComponent/<path>`,
-   * which `getFunctionName` refuses.
-   */
+  /** {@link Guarded} */
   static module(this: void, reference: unknown): string {
     const address = getFunctionAddress(reference);
     const { reference: path, functionHandle } = address;
@@ -660,22 +551,18 @@ export class Meter {
     return at < 0 ? text : text.slice(0, at);
   }
 
-  /** Refuse `limitExceeded`, naming the limit it would cross, unless the transaction holds `reserve` back. */
+  /** {@link Convex} */
   async hold(reserve: Partial<Usage>): Promise<void> {
     Meter.held(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
 
-  /** {@link hold} of what `metrics` leave. */
   static held(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>): void {
     const message = Meter.short(metrics, reserve);
     if (message === undefined) return;
     throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
   }
 
-  /**
-   * Convex's text for the limit the transaction would cross were it to spend `reserve` now, or
-   * nothing while it holds `reserve` back.
-   */
+  /** {@link Convex} */
   async shortfall(reserve: Partial<Usage>): Promise<string | undefined> {
     return Meter.short(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
@@ -688,21 +575,12 @@ export class Meter {
     return Limit.text(short, used + remaining);
   }
 
-  /** Whether the transaction still holds `reserve` back: false once it read into it. */
   async reserve(reserve: Partial<Usage>): Promise<boolean> {
     const left = Meter.#left(await this.ctx.meta.getTransactionMetrics(), reserve);
     return Limit.METRICS.every((metric) => left[metric] >= 0);
   }
 
-  /**
-   * How many documents the next range may take, up to `want`, past {@link STEP}; 0 once spent. A
-   * component cannot bound a read by bytes (`paginate`, the one read that takes
-   * `maximumBytesRead`, is refused outside the app as `PaginationUnsupportedInComponents` by every
-   * released backend through `precompiled-2026-10-10-72ce13c`; convex-backend lifts that, and a
-   * mutation's one-`paginate` rule, in `d7402d6a5` and `8449d41da`), so a
-   * range takes only as many documents as fit what is left were each as large as a document may
-   * be, read and then written; the range itself costs one index range.
-   */
+  /** {@link Ranged} */
   async room(want: number): Promise<number> {
     const left = Meter.#left(
       await this.ctx.meta.getTransactionMetrics(),
@@ -721,17 +599,15 @@ export class Meter {
     );
   }
 
-  /** {@link room} counted in parts each spending `each`, rather than in whole documents. */
+  /** {@link Ranged} */
   async parts(each: Partial<Usage>): Promise<number> {
     return this.count(each, Meter.plus(Meter.STEP, this.held));
   }
 
-  /** How many parts each spending `each` the transaction holds past `reserve`. */
   async count(each: Partial<Usage>, reserve: Partial<Usage>): Promise<number> {
     return Meter.many(await this.ctx.meta.getTransactionMetrics(), each, reserve);
   }
 
-  /** How many parts each spending `each` `metrics` hold past `reserve`. */
   static many(
     this: void,
     metrics: TransactionMetrics,
@@ -747,16 +623,11 @@ export class Meter {
     return count;
   }
 
-  /** Whether a step that reads and writes a whole document may no longer start. */
   async spent(): Promise<boolean> {
     return (await this.room(1)) === 0;
   }
 
-  /**
-   * The typed refusal `error` is, when it is Convex refusing the transaction past one of its
-   * limits: a limit the metrics show crossed, else one only the text of an error from a nested
-   * call names. A typed error is never one, and reads no metrics.
-   */
+  /** {@link Worded} */
   async refuse(
     error: unknown,
   ): Promise<ConvexError<{ code: string; refusal: string; message: string }> | undefined> {
@@ -773,9 +644,7 @@ export class Meter {
       NESTED.test(error.message) ||
       SIZED.test(error.message)
     ) {
-      // A nested run past its own `transactionLimits` leaves the outer metrics uncrossed, so only
-      // its text names the limit. That text is untrusted (an application can throw it), so the
-      // refusal names Convex's own limit, as plain Convex refuses the run, never the message.
+      // {@link Worded}
       const named = Limit.named(error.message);
       message =
         named === undefined
@@ -787,7 +656,7 @@ export class Meter {
       : new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
   }
 
-  /** {@link Settled}: a nested run ended by Convex's user timeout, which no metric shows. */
+  /** {@link Settled}, {@link System} */
   static timed(this: void, error: unknown): boolean {
     return (
       error instanceof Error &&

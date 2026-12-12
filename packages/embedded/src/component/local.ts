@@ -1,9 +1,6 @@
 import { revisionFunctions as functions } from "./definitions";
 
-// The embedded component's `rev` module as plain definitions: a device runs it in its own engine
-// without `convex/server`, as the pack's module `_component/embedded/rev`, and the store holds
-// its tables under their prefix. The deployment registers the same functions with Convex's
-// builders (`rev.ts`).
+// docs/spec/runtime/modules.yaml, References
 
 const base = { placement: "replicated", visibility: "internal" } as const;
 

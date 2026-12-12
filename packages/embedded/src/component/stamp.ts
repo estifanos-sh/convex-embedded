@@ -14,6 +14,7 @@ import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Adopted,
+  Current,
   Detected,
   Epoch,
   Folded,
@@ -21,13 +22,14 @@ import type {
   Ids,
   Job,
   Minted,
+  Namespaced,
   Pushed,
+  Refused,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
-/** {@link Folded}: the settle a slice waits on, of the row of a field the sequenced log holds, or
- * of one held as chunks, by its row and name. */
+/** {@link Folded} */
 export type Waited =
   | { readonly kind: "logged"; readonly table: string; readonly rowId: string }
   | {
@@ -70,29 +72,18 @@ export const CLEARED = [
   "passes",
 ] as const;
 
-/**
- * Where the component's state stands against the wire contract this build speaks
- * ({@link StampLaw}): written under it (or none held at all), being reset to it, or
- * written under another (or before any contract was stamped) with no reset begun.
- */
+/** {@link StampLaw} */
 export type Stance = "current" | "reset" | "stale";
 
-/**
- * The wire contract the component's state was written under (`contracts`, one row): a release
- * that rotates the contract finds the row naming another, and every device's call that reads or
- * writes the component's state is refused until a `reset` has cleared what the older contract
- * wrote (`Reset`). The row is read by every such call, so the reset's last slice, which makes it
- * current, is the event that runs every call refused meanwhile again.
- */
+/** {@link StampLaw} */
 export class Stamp {
   constructor(private readonly db: QueryCtx["db"]) {}
 
-  /** The one `contracts` row: the stamp, the epoch, or neither before the first. */
   static async row(this: void, db: QueryCtx["db"]): Promise<Doc<"contracts"> | null> {
     return await db.query("contracts").first();
   }
 
-  /** The standing; a component holding no state is current under any stamp, or none. */
+  /** {@link Current} */
   async read(): Promise<Stance> {
     const row = await Stamp.row(this.db);
     if (row?.status.kind === "reset") return "reset";
@@ -100,20 +91,17 @@ export class Stamp {
     return (await Stamp.empty(this.db)) ? "current" : "stale";
   }
 
-  /** {@link Detected}: a stamp naming this contract and the epoch it began; one naming none, an
-   * operator's import of a row no stamp wrote, is of no state of this contract ({@link Epoch}). */
+  /** {@link Detected}, {@link Epoch} */
   static #current(this: void, row: Doc<"contracts"> | null): boolean {
     return row?.wire === CURRENT_WIRE_CONTRACT_ID && row.status.kind === "begun";
   }
 
-  /** The stamp and the latest epoch as one value: two reads answer it alike only when no reset or
-   * rotation came between them. */
+  /** {@link Epoch} */
   async version(): Promise<string> {
     return Stamp.#version(await Stamp.row(this.db));
   }
 
-  /** Whether the state stands as it did where {@link version} read `stamp`: no reset or rotation
-   * came between, the first stamp continuing the state before it ({@link Adopted}). */
+  /** {@link Adopted} */
   async since(stamp: string): Promise<boolean> {
     const row = await Stamp.row(this.db);
     const version = Stamp.#version(row);
@@ -138,15 +126,12 @@ export class Stamp {
     return row?.status.kind === "begun" && row.status.first;
   }
 
-  /** Refuses a call unless the state is current: nothing is read across contracts. */
+  /** {@link Refused} */
   async ensure(): Promise<void> {
     if ((await this.read()) !== "current") throw stateRefused();
   }
 
-  /**
-   * A mutation's {@link ensure}, which stamps a component holding no state current; `row` the
-   * `contracts` row its transaction read already.
-   */
+  /** {@link Current} */
   static async admit(this: void, ctx: MutationCtx, read?: Doc<"contracts"> | null): Promise<void> {
     const row = read === undefined ? await Stamp.row(ctx.db) : read;
     if (Stamp.#current(row)) return;
@@ -154,8 +139,7 @@ export class Stamp {
     await Stamp.#stamp(ctx, false);
   }
 
-  /** {@link Hosted}: whether the state stands to write, a reset begun or a stamp made first;
-   * `handles` the application's mutations the reset schedules ({@link Minted}, {@link Folded}). */
+  /** {@link Hosted}, {@link Minted}, {@link Folded} */
   static async stands(this: void, ctx: MutationCtx, handles?: Handles): Promise<boolean> {
     const row = await Stamp.row(ctx.db);
     if (row?.status.kind === "reset") {
@@ -167,24 +151,14 @@ export class Stamp {
     return (await new Stamp(ctx.db).read()) === "current";
   }
 
-  /**
-   * The state's epoch, begun by its first stamp or the latest reset, so a device holding what
-   * another epoch replicated, of this deployment or another, knows its store is not of this state
-   * ({@link Epoch}); `first` while no reset began one ({@link Adopted}). `null` before the first
-   * stamp.
-   */
+  /** {@link Epoch}, {@link Adopted} */
   async epoch(): Promise<{ id: string; first: boolean } | null> {
     const row = await Stamp.row(this.db);
     const id = Stamp.#epoch(row);
     return id === undefined ? null : { id, first: Stamp.#first(row) };
   }
 
-  /**
-   * Refuses a push naming another epoch than the state is at ({@link Pushed}); one naming none is
-   * of a store that read the state before its first stamp, which the first epoch continues and a
-   * reset ends ({@link Adopted}). Read in the transaction of the push's write, before its stamp:
-   * `row` is the `contracts` row it read.
-   */
+  /** {@link Pushed}, {@link Adopted} */
   static pushed(this: void, row: Doc<"contracts"> | null, epoch: string | null): void {
     const held = Stamp.#epoch(row);
     const refused = epoch === null ? held !== undefined && !Stamp.#first(row) : epoch !== held;
@@ -196,11 +170,7 @@ export class Stamp {
       });
   }
 
-  /**
-   * Begins the reset of state of another contract, unless it runs or the state is current: a
-   * component holding no such state is stamped at once, with nothing to clear. The reset's end
-   * begins the state's next epoch ({@link ended}).
-   */
+  /** {@link Current}, {@link Epoch} */
   static async begin(this: void, ctx: MutationCtx, handles?: Handles): Promise<void> {
     const standing = await new Stamp(ctx.db).read();
     if (standing !== "current") await Stamp.#hand(ctx, handles);
@@ -209,10 +179,7 @@ export class Stamp {
     if (standing === "stale") await Stamp.start(ctx);
   }
 
-  /** {@link Minted}, {@link Folded}: `handles` kept on the `contracts` row, where it names others
-   * or none, and a stalled reset revived under them: every call that hands them is an event a
-   * stalled step waits on, a step or a waited settle that failed or ended unfolded, or one a reset
-   * begun with no handle could not schedule. */
+  /** {@link Minted}, {@link Folded} */
   static async #hand(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
     const row = await Stamp.row(ctx.db);
     const kept = row?.handles;
@@ -225,10 +192,7 @@ export class Stamp {
     await Stamp.revive(ctx);
   }
 
-  /**
-   * The reset's end: the stamp current under the state's next epoch, whatever began the reset,
-   * an operator's import of the stamp naming no epoch or the one before among them ({@link Epoch}).
-   */
+  /** {@link Epoch} */
   static async ended(this: void, ctx: MutationCtx, stamp: Id<"contracts">): Promise<void> {
     await ctx.db.patch("contracts", stamp, { status: Stamp.#begun(false) });
   }
@@ -238,9 +202,7 @@ export class Stamp {
     return true;
   }
 
-  /** {@link Job}: the next slice, which resumes at `resume`, or where a reset begins; once the
-   * state is cleared, the application's step minting its rows again, none while no mutation of the
-   * application's is handed for it ({@link Minted}). */
+  /** {@link Job}, {@link Minted} */
   static async start(this: void, ctx: MutationCtx, resume?: Resume): Promise<void> {
     const row = await Stamp.row(ctx.db);
     if (row === null) return;
@@ -270,13 +232,7 @@ export class Stamp {
     return progress?.stamp === stamp ? progress : null;
   }
 
-  /**
-   * {@link Folded}: the slice stopped at `resume`, a row of `field` no settle folded yet, waiting
-   * on that field's fold: `waited`'s settle scheduled through the application's handle and named
-   * beside the stamp as the job the reset runs next, whose fold's commit schedules the next slice;
-   * none while no handle is held, the slice's own job then named, which ends, so the reset reads
-   * stalled until a call hands one.
-   */
+  /** {@link Folded}, {@link Job} */
   static async park(
     this: void,
     ctx: MutationCtx,
@@ -309,7 +265,7 @@ export class Stamp {
     }
   }
 
-  /** {@link park}: `field`'s settle scheduled through `handles`, none where none is held. */
+  /** {@link Folded} */
   static async #settle(
     this: void,
     ctx: MutationCtx,
@@ -321,17 +277,7 @@ export class Stamp {
     return run === undefined ? undefined : await ctx.scheduler.runAfter(0, run, { table, rowId });
   }
 
-  /**
-   * Whether the reset runs with no job to run next: the slice or step named beside the stamp, or
-   * the settle a slice waiting on a field's fold scheduled ({@link park}), failed, was canceled,
-   * ended, or is gone. A query reading it is run again when that job's state moves. The job is the
-   * component's own, the application's step and settle included: Convex records a job in the
-   * namespace of the component that schedules it, whatever function a handle names (convex-backend
-   * `crates/isolate/src/environment/udf/async_syscall.rs`, `schedule`,
-   * `VirtualSchedulerModel::new(tx, scheduling_component.into())`, and
-   * `crates/application/src/scheduled_jobs/mod.rs`, the job's state moved in the namespace of its
-   * id's table, at da91c8a8).
-   */
+  /** {@link Namespaced}, {@link Job} */
   static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
     const row = await Stamp.row(db);
     if (row?.status.kind !== "reset") return false;
@@ -340,8 +286,7 @@ export class Stamp {
     return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
   }
 
-  /** A stalled reset's next slice, resuming where the stalled one would have: a slice of a stamp
-   * since written again names another reset's place, so the revived one begins ({@link Job}). */
+  /** {@link Job} */
   static async revive(this: void, ctx: MutationCtx): Promise<void> {
     if (!(await Stamp.stalled(ctx.db))) return;
     const row = await Stamp.row(ctx.db);
@@ -349,8 +294,7 @@ export class Stamp {
     await Stamp.start(ctx, progress === null ? undefined : Stamp.resume(progress.status));
   }
 
-  /** {@link Ids}: where the application's rows are minted again from by its step `slice`, once
-   * the state is cleared; none before, with no reset running, or for a step no longer named. */
+  /** {@link Ids} */
   static async reminting(
     this: void,
     db: QueryCtx["db"],
@@ -363,7 +307,7 @@ export class Stamp {
     return slice === undefined || progress.slice === slice ? progress.status : undefined;
   }
 
-  /** {@link Minted}, {@link Folded}: the application's handle as the scheduler takes it. */
+  /** {@link Minted}, {@link Folded} */
   static #handle<Args extends DefaultFunctionArgs>(
     this: void,
     handle: string | undefined,
@@ -371,8 +315,7 @@ export class Stamp {
     return handle !== undefined && Stamp.#handed<Args>(handle) ? handle : undefined;
   }
 
-  /** The handle `createFunctionHandle` gave the application, which `contracts` keeps as text
-   * (convex-js `server/components/paths.ts`, `isFunctionHandle`). */
+  /** {@link Minted} */
   static #handed<Args extends DefaultFunctionArgs>(
     this: void,
     handle: string,
@@ -380,11 +323,7 @@ export class Stamp {
     return handle.startsWith(HANDLE) && handle.length > HANDLE.length;
   }
 
-  /**
-   * Writes the stamp naming this contract, unless it does with the same `resetting`; a stamp
-   * saying no reset runs on state with no epoch begins its first. Every stamp makes the secret
-   * where none is held ({@link Sealed}).
-   */
+  /** {@link Sealed} */
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
     await Secret.open(ctx.db);
     const row = await Stamp.row(ctx.db);
@@ -406,11 +345,7 @@ export class Stamp {
     else await ctx.db.patch("contracts", row._id, stamp);
   }
 
-  /**
-   * Begins the state's next epoch on the `contracts` row, a row naming no stamp yet where none is
-   * held ({@link Epoch}): never the first, whatever the row named before, since a rotation began it
-   * ({@link Adopted}).
-   */
+  /** {@link Epoch}, {@link Adopted} */
   static async next(this: void, ctx: MutationCtx): Promise<void> {
     const row = await Stamp.row(ctx.db);
     const begun = Stamp.#begun(false);
@@ -420,7 +355,7 @@ export class Stamp {
     else await ctx.db.patch("contracts", row._id, { status });
   }
 
-  /** {@link Epoch}: an id drawn at random. */
+  /** {@link Epoch} */
   static #begun(this: void, first: boolean): Extract<ContractStatus, { kind: "begun" }> {
     return { kind: "begun", epoch: Hex.encode(crypto.getRandomValues(new Uint8Array(16))), first };
   }
