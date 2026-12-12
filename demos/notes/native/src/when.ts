@@ -10,9 +10,9 @@ const short = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric
 export function ago(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
   if (minutes < 1) return "now";
-  if (minutes < 60) return minutes === 1 ? "a minute ago" : `${minutes} minutes ago`;
+  if (minutes < 60) return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 12) return hours === 1 ? "an hour ago" : `${hours} hours ago`;
+  if (hours < 12) return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
   const midnight = new Date(now).setHours(0, 0, 0, 0);
   if (at >= midnight) return `today at ${clock.format(at)}`;
   if (at >= midnight - 86_400_000) return `yesterday at ${clock.format(at)}`;

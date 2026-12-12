@@ -2,6 +2,7 @@ import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 import { Component, useState, type ReactElement } from "react";
 
 import { client } from "./lib/client";
+import { Details } from "./ui";
 
 type FatalFailure = { message: string; code: string | undefined };
 
@@ -44,8 +45,9 @@ function FatalStartupError(props: FatalFailure): ReactElement {
   return (
     <main className="fatalStartupError" role="alert">
       <h1>This couldn’t start</h1>
+      <p>Reload the page to try again.</p>
       {guidance === null ? null : <p>{guidance}</p>}
-      <p>{props.message}</p>
+      <Details code={props.code} />
     </main>
   );
 }
@@ -55,7 +57,7 @@ function OlderStoreNotice(): ReactElement {
     | { kind: "idle" }
     | { kind: "confirm" }
     | { kind: "running" }
-    | { kind: "failed"; message: string }
+    | { kind: "failed"; code: string | undefined }
   >({ kind: "idle" });
   const reset = async () => {
     setStep({ kind: "running" });
@@ -63,7 +65,7 @@ function OlderStoreNotice(): ReactElement {
       await client.reset();
       location.reload();
     } catch (error) {
-      setStep({ kind: "failed", message: error instanceof Error ? error.message : String(error) });
+      setStep({ kind: "failed", code: error instanceof EmbeddedError ? error.code : undefined });
     }
   };
   const resetting = step.kind === "running";
@@ -88,7 +90,12 @@ function OlderStoreNotice(): ReactElement {
           Reset local data
         </button>
       )}
-      {step.kind === "failed" ? <p>{step.message}</p> : null}
+      {step.kind === "failed" ? (
+        <>
+          <p>The reset didn’t work. Reload the page to try again.</p>
+          <Details code={step.code} />
+        </>
+      ) : null}
     </main>
   );
 }

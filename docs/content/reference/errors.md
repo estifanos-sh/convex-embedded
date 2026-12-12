@@ -23,7 +23,7 @@ function OlderStoreNotice(): ReactElement {
     | { kind: "idle" }
     | { kind: "confirm" }
     | { kind: "running" }
-    | { kind: "failed"; message: string }
+    | { kind: "failed"; code: string | undefined }
   >({ kind: "idle" });
   const reset = async () => {
     setStep({ kind: "running" });
@@ -31,7 +31,7 @@ function OlderStoreNotice(): ReactElement {
       await client.reset();
       location.reload();
     } catch (error) {
-      setStep({ kind: "failed", message: error instanceof Error ? error.message : String(error) });
+      setStep({ kind: "failed", code: error instanceof EmbeddedError ? error.code : undefined });
     }
   };
 ```
