@@ -87,7 +87,7 @@ fn ids(value: &Value) -> Vec<String> {
 fn shown(device: &mut Device, row: &Value) -> Out<Value> {
     let field = device.field()?;
     Ok(field
-        .shows(Some(row), None, &mut None)
+        .shows(Some(row), None, (&mut None, &mut |_| Ok(())))
         .map_err(held)?
         .unwrap_or_else(|| row.clone()))
 }

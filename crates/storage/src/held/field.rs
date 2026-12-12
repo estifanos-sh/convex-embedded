@@ -28,6 +28,9 @@ pub struct Recorded<'a> {
     pub emptied: bool,
 }
 
+/// docs/spec/storage/ids.md, First
+pub type Local<'a> = dyn FnMut(&mut Value) -> Result<(), StorageError> + 'a;
+
 /// docs/spec/storage/fields/cost.md, Rendered
 #[derive(Clone, Debug)]
 pub struct Rendition {
@@ -590,12 +593,15 @@ impl Field {
         &mut self,
         row: Option<&Value>,
         at: Option<u64>,
-        rendering: &mut Option<Rendition>,
+        (rendering, local): (&mut Option<Rendition>, &mut Local<'_>),
     ) -> Result<Option<Value>, StorageError> {
         if self.pending() {
-            let view = self.view(at)?;
-            let unkeyed = row.is_none() && self.keyed().is_none() && view == self.empty();
-            return Ok(Some(if unkeyed { Value::Null } else { view }));
+            let mut view = self.view(at)?;
+            if row.is_none() && self.keyed().is_none() && view == self.empty() {
+                return Ok(Some(Value::Null));
+            }
+            local(&mut view)?;
+            return Ok(Some(view));
         }
         let (Some(row), Self::Kinds(_), None) = (row, &*self, self.origin()) else {
             return Ok(None);
@@ -604,7 +610,8 @@ impl Field {
         let view = match rendering {
             Some(kept) if kept.stamp == stamp && !self.holding() => kept.value.clone(),
             _ => {
-                let view = self.view(at)?;
+                let mut view = self.view(at)?;
+                local(&mut view)?;
                 *rendering = (!self.holding()).then(|| Rendition {
                     stamp,
                     value: view.clone(),
@@ -620,6 +627,7 @@ impl Field {
         &mut self,
         row: &mut dyn FnMut() -> Result<Option<Value>, StorageError>,
         at: Option<u64>,
+        local: &mut Local<'_>,
     ) -> Result<bool, StorageError> {
         if self.pending() || self.origin().is_some() {
             return Ok(false);
@@ -627,7 +635,8 @@ impl Field {
         let Some(row) = row()? else {
             return Ok(false);
         };
-        let view = self.view(at)?;
+        let mut view = self.view(at)?;
+        local(&mut view)?;
         Ok(view != row && !alike(&view, &row))
     }
 

@@ -399,10 +399,52 @@ impl<'e, 't> Event<'e, 't> {
         mutation_id: &str,
         written: crate::types::Writes,
     ) -> Result<Option<(crate::push::Push, crate::types::Writes)>, StorageError> {
-        let Some(push) = self.txn.queued_push(mutation_id)? else {
+        let Some(mut push) = self.txn.queued_push(mutation_id)? else {
             return Ok(None);
         };
-        Ok(Some((push, self.txn.queued_writes(written)?)))
+        let mut written = self.txn.queued_writes(written)?;
+        // docs/spec/storage/ids.md, First
+        let hosted = |table: &str, id: &mut String| -> Result<(), StorageError> {
+            if value::Minted::decode(id).is_none() {
+                return Ok(());
+            }
+            if let Some(hosted) = self
+                .txn
+                .id_read(table, id)?
+                .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+            {
+                *id = hosted;
+            }
+            Ok(())
+        };
+        for image in push
+            .after_images
+            .iter_mut()
+            .chain(written.images.iter_mut())
+        {
+            match image {
+                crate::push::Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                } => {
+                    self.txn.hosted_bind(table, value)?;
+                    hosted(table, row_id)?;
+                }
+                crate::push::Image::Deleted { table, row_id } => hosted(table, row_id)?,
+            }
+        }
+        for insert in &mut push.inserts {
+            hosted(&insert.table, &mut insert.local_id)?;
+        }
+        for row in &mut push.fields {
+            hosted(&row.table, &mut row.row_id)?;
+        }
+        for row in &mut push.held {
+            hosted(&row.table, &mut row.row_id)?;
+        }
+        Ok(Some((push, written)))
     }
 
     pub fn writer(&self, commit_seq: i64) -> Result<[u8; 16], StorageError> {

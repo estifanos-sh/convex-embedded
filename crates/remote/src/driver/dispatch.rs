@@ -852,7 +852,7 @@ impl PushLane {
         writer: Writer,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
         if let Some(held) = slot.as_mut() {
-            Self::refiled(held, watch, session)?;
+            Self::took(held, watch, session)?;
         }
         let held = match slot.take() {
             Some(held) if held.writer == writer => held,
@@ -871,13 +871,13 @@ impl PushLane {
         Ok((slot.insert(held), bound))
     }
 
-    /// docs/spec/storage/ids.md, Settled; docs/spec/fields/merge.yaml, Assigned
-    fn refiled(
+    /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/feeds.yaml, Reasked
+    fn took(
         held: &mut Held,
         watch: &mut super::held::Watch,
         session: &Session,
     ) -> RemoteResult<()> {
-        let (renamed, refused, granted) = session.store.read(|store| {
+        let (refused, granted) = session.store.read(|store| {
             let fields = store.fields();
             let granted = fields
                 .granted()?
@@ -887,11 +887,9 @@ impl PushLane {
                     Ok((table, row, hosted))
                 })
                 .collect::<RemoteResult<Vec<_>>>()?;
-            Ok((fields.renamed()?, fields.refused()?, granted))
+            Ok((fields.refused()?, granted))
         })?;
-        watch.renamed(&renamed);
         watch.handed(granted);
-        held.renamed(renamed);
         held.respelled(refused);
         Ok(())
     }
@@ -968,7 +966,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };
-        Self::refiled(held, &mut self.watch, session)?;
+        Self::took(held, &mut self.watch, session)?;
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }
@@ -1041,7 +1039,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut().filter(|held| carried && held.busy()) else {
             return Ok(Taken::default());
         };
-        Self::refiled(held, &mut self.watch, session)?;
+        Self::took(held, &mut self.watch, session)?;
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         let mut names = held.flying();
         names.extend(held.deferring());
@@ -1069,7 +1067,7 @@ impl PushLane {
         if !held.retracts(through) {
             return Ok(Taken::default());
         }
-        Self::refiled(held, &mut self.watch, session)?;
+        Self::took(held, &mut self.watch, session)?;
         let names = held.retracted(through);
         session.store.write(|store| {
             Ok(store.fields().held(&names, |holds| {
@@ -1085,7 +1083,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
         };
-        Self::refiled(held, &mut self.watch, session)?;
+        Self::took(held, &mut self.watch, session)?;
         let deferring = held.deferring();
         if deferring.is_empty() {
             return Ok(Taken::default());
@@ -1295,14 +1293,12 @@ impl PushLane {
                     }
                     _ => continue,
                 };
-                let watch = &mut self.watch;
                 let mut verdicts = self
                     .held
                     .as_mut()
                     .filter(|held| call.held && held.busy() && !sent.held.is_empty())
                     .map(|held| Verdicts {
                         held,
-                        watch,
                         ts: committed_at
                             .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0)),
                         pending: held_verdicts(sent, &answer, settled.err()),
@@ -1367,7 +1363,7 @@ impl PushLane {
         committed_at: Option<Timestamp>,
     ) -> RemoteResult<()> {
         if let Some(held) = self.held.as_mut() {
-            Self::refiled(held, &mut self.watch, session)?;
+            Self::took(held, &mut self.watch, session)?;
         }
         let mut call = self.call.take();
         if let Some(call) = &mut call
@@ -2290,16 +2286,13 @@ fn past<'a>(
 /// docs/spec/fields/log.yaml, Prepared; docs/spec/storage/durability.md, Cached
 struct Verdicts<'h> {
     held: &'h mut Held,
-    watch: &'h mut super::held::Watch,
     ts: u64,
     pending: Vec<Verdict>,
     settled: Vec<Settled>,
 }
 
 impl storage::RemoteVerdicts for Verdicts<'_> {
-    fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String> {
-        self.watch.renamed(&refiled);
-        self.held.renamed(refiled);
+    fn names(&mut self) -> Vec<String> {
         self.held.answering(self.pending.len())
     }
 

@@ -1,11 +1,10 @@
-//! `bench-store twin settled`: a held field of a row this device inserts is refiled with the row
-//! when the insert settles (docs/spec/storage/ids.md, Settled, Queued), hand built where the drawn
-//! histories cannot reach it: their rows are the deployment's. The device inserts a row, writes
-//! its held object `card` before the insert's answer and again after, by the hosted id the
-//! answer named, as the notes demo types a new document's title. Both queued records must name
-//! one held field, the one filed under the hosted id, and the store must hold that field once:
-//! a record left under the minted name waits on chunks the device asks only under the hosted
-//! one, and its push never goes.
+//! `bench-store twin settled`: a held field of a row this device inserts keeps the name its minted
+//! id gives it when the insert settles (docs/spec/storage/ids.md, First, Settled, Reached), hand
+//! built where the drawn histories cannot reach it: their rows are the deployment's. The device
+//! inserts a row, writes its held object `card` before the insert's answer and again after, by the
+//! hosted id the answer named, as an id carried from another device names it. Both queued records
+//! must name one held field, the one filed under the minted id, and the store must hold that field
+//! once: a record filed under the hosted name would be a second field of one row.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -104,7 +103,7 @@ fn patch(id: &str) -> RunWrite {
     }
 }
 
-/// What one run counted: the held field each queued record names, the hosted reference, and the
+/// What one run counted: the held field each queued record names, the minted reference, and the
 /// held fields the store holds of the row.
 type Named = (Vec<String>, String, usize);
 
@@ -134,7 +133,7 @@ fn named(dir: &Path) -> Out<Named> {
                 ids: vec![RemoteIdMap {
                     table: NOTES.to_owned(),
                     server_document_id: hosted.clone(),
-                    local_document_id: minted,
+                    local_document_id: minted.clone(),
                 }],
                 dropped: Vec::new(),
                 schedules: Vec::new(),
@@ -150,7 +149,14 @@ fn named(dir: &Path) -> Out<Named> {
             observed: None,
         })
         .map_err(held)?;
-    call(&store, "after", &patch(&hosted), &card(2.0))?;
+    // docs/spec/storage/ids.md, Reached: a call handed the hosted id reaches the row as the
+    // kernel's `target` resolves it.
+    let reached = value::RowId::decode(&hosted)
+        .map(|id| store.id().resolve(NOTES, id).map(storage::Locus::into_id))
+        .transpose()
+        .map_err(held)?
+        .unwrap_or_else(|| hosted.clone());
+    call(&store, "after", &patch(&reached), &card(2.0))?;
     let queue = store.remote().envelope();
     let mut names = Vec::new();
     let mut at = None;
@@ -174,7 +180,7 @@ fn named(dir: &Path) -> Out<Named> {
                 .count())
         })
         .map_err(held)?;
-    Ok((names, storage::reference(NOTES, &hosted, CARD), fields))
+    Ok((names, storage::reference(NOTES, &minted, CARD), fields))
 }
 
 pub(super) fn settled() -> bool {
@@ -188,17 +194,17 @@ pub(super) fn settled() -> bool {
     }
     let ran = named(&dir);
     std::fs::remove_dir_all(&dir).ok();
-    let (names, hosted, fields) = match ran {
+    let (names, minted, fields) = match ran {
         Ok(ran) => ran,
         Err(error) => {
             println!("settled: threw {error}");
             return false;
         }
     };
-    let under = names.iter().filter(|name| **name == hosted).count();
+    let under = names.iter().filter(|name| **name == minted).count();
     let exact = names.len() == 2 && under == 2 && fields == 1;
     println!(
-        "settled: {}: {} queued held records, {under} under the hosted name; the store holds {fields} held field(s) of the row (expected 2, 2 and 1)",
+        "settled: {}: {} queued held records, {under} under the minted name; the store holds {fields} held field(s) of the row (expected 2, 2 and 1)",
         if exact { "ok" } else { "RED" },
         names.len()
     );

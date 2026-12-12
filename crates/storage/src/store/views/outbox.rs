@@ -345,6 +345,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.names_of(Kind::Identity))?;
         for identity in identities {
             kept += self.keep_pairs(&identity)?;
+            kept += self.keep_mapped(&identity)?;
             kept += self.keep_files(&identity)?;
         }
         Ok(kept)
@@ -369,6 +370,47 @@ impl Txn<'_> {
             };
             after = Some(next);
         }
+    }
+
+    /// docs/spec/storage/ids.md, Reset; docs/spec/storage/ids.md, First
+    fn keep_mapped(&self, identity: &str) -> Result<usize, StorageError> {
+        let mut kept = 0;
+        for table in self.store().tables() {
+            if table.placement != TablePlacement::Replicated || table.name == REVISIONS {
+                continue;
+            }
+            let mut after: Option<String> = None;
+            loop {
+                let page = self.driver.keys(&mut |keys| {
+                    keys.id_mappings_page(identity, &table.name, after.as_deref(), lsm::STEP)
+                })?;
+                let done = page.len() < lsm::STEP;
+                after = page.last().map(|mapping| mapping.local_id.clone());
+                let pairs: Vec<(String, String, String)> = page
+                    .into_iter()
+                    .filter(|mapping| {
+                        value::Minted::decode(&mapping.local_id)
+                            .is_some_and(|minted| minted.table == table.name)
+                    })
+                    .filter_map(|mapping| {
+                        let crate::types::IdMappingContent::Mapped { convex_id } = mapping.mapping
+                        else {
+                            return None;
+                        };
+                        Some((table.name.clone(), convex_id, mapping.local_id))
+                    })
+                    .collect();
+                kept += pairs.len();
+                if !pairs.is_empty() {
+                    self.driver
+                        .outbox_keep(&mut |outbox| outbox.keep_pairs(identity, &pairs))?;
+                }
+                if done {
+                    break;
+                }
+            }
+        }
+        Ok(kept)
     }
 
     fn restore_all(

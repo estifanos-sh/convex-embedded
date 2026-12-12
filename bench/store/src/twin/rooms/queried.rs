@@ -1519,10 +1519,11 @@ fn created(store: &EmbeddedStore, (space, note): (&str, &str)) -> Ran<(Push, Wri
 
 /// **refiled**: this end's own record inserts a space and a note naming it by the id the device
 /// minted, as the notes demo's `pages:create` inserts a page and its `meta`; the record frames
-/// into the room, settles, which files both rows under their hosted ids (docs/spec/storage/ids.md,
-/// Settled), and the session opens again and renders the frame. A read of the note by its space's
-/// index at the space's hosted id finds it, as `meta`'s `by_page` read does offline: a render
-/// names a settled row by its hosted id, as a batch's write does, never the id the frame carries.
+/// into the room, settles, which files both rows' pairs and leaves each under the id it was
+/// minted under (docs/spec/storage/ids.md, First, Settled), and the session opens again and
+/// renders the frame. A read of the note by its space's index at the space's minted id finds it
+/// under its minted id, as `meta`'s `by_page` read does offline: a render names a row this device
+/// inserted by the id the store files it under, the one the frame carries.
 fn refiled(dir: &Path) -> Ran<Vec<String>> {
     use storage::{Bound, ColValue, Order, ReadSpec, RemoteIdMap};
     let db = dir.join("refiled.db").to_string_lossy().into_owned();
@@ -1562,8 +1563,8 @@ fn refiled(dir: &Path) -> Ran<Vec<String>> {
             ids: vec![
                 RemoteIdMap {
                     table: SPACES.to_owned(),
-                    server_document_id: hosted_space.clone(),
-                    local_document_id: space,
+                    server_document_id: hosted_space,
+                    local_document_id: space.clone(),
                 },
                 RemoteIdMap {
                     table: NOTES.to_owned(),
@@ -1581,8 +1582,8 @@ fn refiled(dir: &Path) -> Ran<Vec<String>> {
     room.reopen()?;
     room.show(
         &BTreeSet::from([
-            (NOTES.to_owned(), note),
-            (NOTES.to_owned(), hosted_note.clone()),
+            (NOTES.to_owned(), note.clone()),
+            (NOTES.to_owned(), hosted_note),
         ]),
         &BTreeSet::new(),
     )?;
@@ -1593,7 +1594,7 @@ fn refiled(dir: &Path) -> Ran<Vec<String>> {
             table: NOTES.to_owned(),
             index: Some("by_space".to_owned()),
             bounds: Some(vec![Bound::Eq {
-                value: ColValue::Text(hosted_space.clone()),
+                value: ColValue::Text(space.clone()),
             }]),
             order: Order::Asc,
             page_size: Some(4),
@@ -1614,13 +1615,13 @@ fn refiled(dir: &Path) -> Ran<Vec<String>> {
         &mut failed,
         "refiled",
         ids.first().map(String::as_str),
-        Some(hosted_note.as_str()),
+        Some(note.as_str()),
     );
     expect(
         &mut failed,
         "refiled named",
-        read(&store, &hosted_note, "space")?.as_deref(),
-        Some(hosted_space.as_str()),
+        read(&store, &note, "space")?.as_deref(),
+        Some(space.as_str()),
     );
     Ok(failed)
 }

@@ -21,8 +21,6 @@ const TABLES: u8 = 0x13;
 
 pub(crate) type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<bool, StorageError> + 'v;
 
-pub(crate) type Move<'m> = dyn FnMut(&[u8], Vec<u8>) -> Result<Vec<u8>, StorageError> + 'm;
-
 pub(crate) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
 #[cfg(feature = "counters")]
@@ -379,36 +377,6 @@ impl Keys<'_> {
 
     pub(crate) fn table(&self, table: Table) -> Key {
         Self::table_in(self.key(TABLES), table, self.generation)
-    }
-
-    pub(crate) fn moved(
-        &mut self,
-        from: &Key,
-        to: &Key,
-        moved: &mut Move<'_>,
-    ) -> Result<(), StorageError> {
-        let mut entries = Vec::new();
-        self.range(
-            from,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |fields, value| {
-                entries.push((fields.rest().to_vec(), value.to_vec()));
-                Ok(true)
-            },
-        )?;
-        if entries.is_empty() {
-            return Ok(());
-        }
-        self.delete_range(from.as_bytes(), from.end());
-        for (rest, value) in entries {
-            let value = moved(&rest, value)?;
-            let mut key = to.as_bytes().to_vec();
-            key.extend_from_slice(&rest);
-            self.write(key, value);
-        }
-        Ok(())
     }
 
     pub(crate) fn held<'k>(&self, prefix: impl Into<Spelled<'k>>) -> Result<bool, StorageError> {

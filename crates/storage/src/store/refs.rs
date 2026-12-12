@@ -1,4 +1,4 @@
-//! docs/spec/storage/ids.md, Settled, Unnamed
+//! docs/spec/storage/ids.md, Files, Unnamed
 //! docs/spec/storage/layout.md, Refs
 
 use std::borrow::Cow;
@@ -7,12 +7,11 @@ use value::{Minted, Value};
 
 use super::documents::TableRuntime;
 use super::{
-    CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, OriginKind, StorageError, Txn,
-    WriteBatch, origin_key,
+    CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, StorageError, Txn, WriteBatch,
 };
 use crate::keyspace::documents::Doc;
 use crate::push::{Image, Push};
-use crate::types::{DeleteIn, DocWrite, FileMetadata, Origin, RowKey};
+use crate::types::{DocWrite, FileMetadata, RowKey};
 
 const STORAGE: &str = "_storage";
 
@@ -21,8 +20,6 @@ pub(super) struct Settled<'a> {
     pub(super) minted: &'a str,
     pub(super) hosted: &'a str,
 }
-
-type Rekeyed = (Option<(DeleteIn, DocWrite<'static>)>, Vec<(String, String)>);
 
 pub(crate) type Moved = Option<CommitResult>;
 
@@ -121,11 +118,13 @@ impl Txn<'_> {
             .map(|mapping| (mapping.table.as_str(), mapping.local_id.as_str()))
             .collect::<FxHashSet<_>>();
         for (table, id, holder, holder_id, plain) in &held {
+            let fresh = fresh.contains(&(table.as_str(), id.as_str()));
+            // docs/spec/storage/ids.md, First
             let unsettled = match self.id_read(table, id)? {
-                Some(mapping) => table != STORAGE || mapping.convex_id().is_none(),
-                None => table != STORAGE,
+                Some(mapping) => table == STORAGE && mapping.convex_id().is_none(),
+                None => table != STORAGE && !fresh,
             };
-            if unsettled || fresh.contains(&(table.as_str(), id.as_str())) {
+            if unsettled || (fresh && table == STORAGE) {
                 let identity = self.identity_key.read();
                 self.driver.keys(&mut |keys| {
                     keys.ref_write(&identity, table, id, holder, holder_id, *plain)
@@ -301,40 +300,21 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/storage/ids.md, Files
     pub(super) fn rekey(&self, settled: &[Settled<'_>]) -> Result<Moved, StorageError> {
         let mut renamed: FxHashMap<String, String> = FxHashMap::default();
-        let mut moved = WriteBatch::default();
         let mut named = FxHashSet::default();
-        let mut rows = Vec::new();
-        for row in settled {
-            let rekeyed = if row.table == STORAGE {
-                self.rekey_file(row)?
-            } else {
-                self.rekey_row(row)?
-            };
-            let Some((doc, held)) = rekeyed else {
+        for file in settled.iter().filter(|row| row.table == STORAGE) {
+            let Some(held) = self.rekey_file(file)? else {
                 continue;
             };
-            if let Some((minted, hosted)) = doc {
-                moved.deletes.push(minted);
-                moved.doc_writes.push(hosted);
-            }
             named.extend(held);
-            renamed.insert(row.minted.to_owned(), row.hosted.to_owned());
-            for id in [row.minted, row.hosted] {
-                rows.push(RowKey {
-                    table: row.table.to_owned(),
-                    document_id: id.to_owned(),
-                });
-            }
+            renamed.insert(file.minted.to_owned(), file.hosted.to_owned());
         }
         if renamed.is_empty() {
             return Ok(None);
         }
-        if !moved.doc_writes.is_empty() {
-            // docs/spec/storage/ids.md, Reached, Unnamed
-            self.rows_write(&mut moved, CommitSource::Remote)?;
-        }
+        let mut rows = Vec::new();
         self.refs_renamed(named, &renamed, &mut rows)?;
         self.refs_commit(rows).map(Some)
     }
@@ -407,59 +387,10 @@ impl Txn<'_> {
         )
     }
 
-    fn rekey_row(&self, row: &Settled<'_>) -> Result<Option<Rekeyed>, StorageError> {
-        let runtime = self.store().runtime(row.table)?;
-        let fielded = !runtime.merged.is_empty();
-        let identity = self.identity_key.read();
-        let mut owed = false;
-        let rekeyed = self.driver.keys(&mut |keys| {
-            if !keys.id_mapping_rekey(&identity, row.table, row.minted, row.hosted)? {
-                return Ok(None);
-            }
-            let doc = keys
-                .documents(row.table, &identity, &runtime.layout)
-                .read(row.minted)?;
-            keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
-            if fielded {
-                owed = keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
-            }
-            Ok(Some(doc))
-        })?;
-        if owed {
-            self.fields_owed_changed();
-        }
-        let Some(doc) = rekeyed else {
-            return Ok(None);
-        };
-        drop(identity);
-        if fielded {
-            self.fields_resident_moved(row.table, row.minted, row.hosted)?;
-            self.held_rekeyed(row.table, row.minted, row.hosted)?;
-        }
-        self.origin_rekey(row)?;
-        let held = self.refs_take(row.table, row.minted)?;
-        let moved = doc
-            .map(
-                |doc| -> Result<(DeleteIn, DocWrite<'static>), StorageError> {
-                    let minted = DeleteIn {
-                        table: row.table.to_owned(),
-                        id: row.minted.to_owned(),
-                    };
-                    let hosted = DocWrite {
-                        table: row.table.to_owned(),
-                        id: row.hosted.to_owned(),
-                        data: Cow::Owned(runtime.layout.data.document(doc.data())?),
-                        creation_time: doc.creation_time(),
-                        insert: false,
-                    };
-                    Ok((minted, hosted))
-                },
-            )
-            .transpose()?;
-        Ok(Some((moved, held)))
-    }
-
-    fn rekey_file(&self, file: &Settled<'_>) -> Result<Option<Rekeyed>, StorageError> {
+    fn rekey_file(
+        &self,
+        file: &Settled<'_>,
+    ) -> Result<Option<Vec<(String, String)>>, StorageError> {
         let identity = self.identity_key.read();
         let rekeyed = self.driver.keys(&mut |keys| {
             if !keys.id_mapping_rekey(&identity, STORAGE, file.minted, file.hosted)? {
@@ -486,7 +417,7 @@ impl Txn<'_> {
         if !rekeyed {
             return Ok(None);
         }
-        Ok(Some((None, self.refs_take(STORAGE, file.minted)?)))
+        self.refs_take(STORAGE, file.minted).map(Some)
     }
 
     fn doc_renamed(
@@ -514,46 +445,6 @@ impl Txn<'_> {
             CommitSource::Remote,
         )?;
         Ok(true)
-    }
-
-    fn origin_rekey(&self, row: &Settled<'_>) -> Result<(), StorageError> {
-        let from = origin_key(&[row.table.as_bytes(), row.minted.as_bytes()]);
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            let kind = OriginKind::RemoteProjection as i64;
-            let record = keys.origin_read(keys.generation, &identity, kind, &from)?;
-            if record.is_some() {
-                keys.origin_delete(keys.generation, &identity, kind, &from)?;
-            }
-            Ok(record)
-        })?;
-        drop(identity);
-        let Some(record) = record else {
-            return Ok(());
-        };
-        let origin = match Origin::decode(record.kind, &record.payload)? {
-            Origin::RemoteProjection {
-                mut head,
-                row: kept,
-                applied,
-                standing,
-                units,
-            } => {
-                if let Some(head) = &mut head {
-                    row.hosted.clone_into(&mut head.local_document_id);
-                }
-                Origin::RemoteProjection {
-                    head,
-                    row: kept,
-                    applied,
-                    standing,
-                    units,
-                }
-            }
-            held => held,
-        };
-        let to = origin_key(&[row.table.as_bytes(), row.hosted.as_bytes()]);
-        self.origin_record_put(&to, &origin)
     }
 }
 

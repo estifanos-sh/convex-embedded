@@ -163,10 +163,11 @@ pub fn settled(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
-/// What a settlement costs that files each of the `n` rows its push inserted under its hosted id,
-/// none naming another row and each carried as the deployment holds it: its allocations, the bytes they asked and the engine's operations
-/// (docs/spec/storage/ids.md, Settled).
-pub fn refiled(dir: &Path, n: usize) -> Result<(u64, u64, u64), StorageError> {
+/// What a settlement of one push inserting `n` rows costs, none naming another and each carried as
+/// the deployment holds it: its allocations, the bytes they asked, the engine's operations, and
+/// the point reads and writes it made by keyspace (docs/spec/storage/ids.md, First). Each row
+/// stays filed under the id it was minted under, and its hosted id reaches it.
+pub fn refiled(dir: &Path, n: usize) -> Result<((u64, u64, u64), Touched), StorageError> {
     let store = open_notes(dir, &format!("scale-settle-refiled-{n}"))?;
     let seq = mutate(&store, "first", n, true)?;
     let ids = (0..n)
@@ -193,33 +194,50 @@ pub fn refiled(dir: &Path, n: usize) -> Result<(u64, u64, u64), StorageError> {
         })
         .collect();
     let before = store.maintenance().counters().operations;
-    let (usage, settled) = HEAP.measure(|| {
-        settle(
-            &store,
-            "first",
-            seq,
-            RemoteSettlementOutcome::Applied {
-                ids,
-                dropped: Vec::new(),
-                schedules: Vec::new(),
-                projections,
-                revisions: std::sync::Arc::from(Vec::new()),
-                committed_at: Some(2),
-            },
-        )
+    let mut outcome = Some(RemoteSettlementOutcome::Applied {
+        ids,
+        dropped: Vec::new(),
+        schedules: Vec::new(),
+        projections,
+        revisions: std::sync::Arc::from(Vec::new()),
+        committed_at: Some(2),
     });
-    settled?;
+    let mut usage = None;
+    let touched = storage::touched(&mut || {
+        let Some(outcome) = outcome.take() else {
+            return Ok(());
+        };
+        let (used, settled) = HEAP.measure(|| settle(&store, "first", seq, outcome));
+        usage = Some(used);
+        settled
+    })?;
+    let usage = usage
+        .ok_or_else(|| StorageError::Invariant("settle refiled ran no settlement".to_owned()))?;
+    let operations = store.maintenance().counters().operations - before;
+    println!(
+        "settle refiled {n}: {} allocations, {} bytes asked, {} engine operations, {} point writes, by keyspace [reads, writes]: {}",
+        usage.blocks,
+        usage.allocated,
+        operations,
+        touched.values().map(|counts| counts[1]).sum::<u64>(),
+        touched
+            .iter()
+            .map(|(name, [read, written])| format!("{name} {read}/{written}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let held = store.doc().count().read(NOTES)?;
-    let refiled = store.doc().image(NOTES, &convex_id(0))?.is_some()
-        && store.doc().image(NOTES, &note(0))?.is_none();
-    if !refiled || usize::try_from(held).ok() != Some(n) {
+    let first = store.doc().image(NOTES, &note(0))?.is_some()
+        && store.doc().image(NOTES, &convex_id(0))?.is_none();
+    if !first || usize::try_from(held).ok() != Some(n) {
         return Err(StorageError::Invariant(format!(
-            "settle refiled: {held} of {n} rows held, the first under its hosted id: {refiled}"
+            "settle refiled: {held} of {n} rows held, the first under the id it was minted under: {first}"
         )));
     }
-    let operations = store.maintenance().counters().operations - before;
-    Ok((usage.blocks, usage.allocated, operations))
+    Ok(((usage.blocks, usage.allocated, operations), touched))
 }
+
+type Touched = std::collections::BTreeMap<String, [u64; 2]>;
 
 /// A keystroke-sized title: the same length whichever keystroke wrote it.
 pub fn title(at: usize) -> Value {
@@ -986,15 +1004,11 @@ pub fn settles(dir: &Path) -> Result<bool, StorageError> {
         settled(dir, 200)?,
         settled(dir, 2_000)?,
     );
-    let (small, large) = (refiled(dir, 200)?, refiled(dir, 2_000)?);
-    println!(
-        "settle refiled: {} and {} bytes asked, {} and {} engine operations",
-        small.1, large.1, small.2, large.2
-    );
+    let ((small, _), (large, _)) = (refiled(dir, 200)?, refiled(dir, 2_000)?);
     flat &= super::super::linear(
         "S18",
         "settle refiled",
-        "allocations a settlement filing its rows under their hosted ids",
+        "allocations a settlement filing its rows' pairs",
         200,
         small.0,
         large.0,

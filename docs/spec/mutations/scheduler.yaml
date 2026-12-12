@@ -29,11 +29,12 @@ Once:
 
 Mapped:
   rule: >-
-    The settlement maps device ids to the deployment's, as inserts are (storage/ids.md, Settled): the
-    device job reads `success` once the deployment holds it, the deployment's id names it on the
-    device too, and a stored id is the device's on the device and the deployment's there, localized as
-    the row lands, and never swaps; a refused record's job reads `failed` with the refusal's code.
-  from: [Once, storage/ids.Settled, principles.Deterministic]
+    The settlement files the pair of device id and deployment id, as an insert's does (storage/ids.md,
+    Settled): the device job reads `success` once the deployment holds it and keeps its device id
+    (storage/ids.md, First), the deployment's id reaching it too, and a stored id is the device's on
+    the device and the deployment's there, localized as the row lands, and never swaps; a refused
+    record's job reads `failed` with the refusal's code.
+  from: [Once, storage/ids.Settled, storage/ids.First, principles.Deterministic]
 
 Cancel:
   rule: >-

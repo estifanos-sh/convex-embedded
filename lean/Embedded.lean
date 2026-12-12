@@ -39,3 +39,4 @@ import Embedded.RoomStore
 import Embedded.Ledger
 import Embedded.Condition
 import Embedded.Covered
+import Embedded.First

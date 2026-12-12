@@ -111,8 +111,6 @@ pub struct Holds {
     rejected: Vec<Rejected>,
     /// docs/spec/fields/sequencer.yaml, Lag
     fallen: BTreeSet<String>,
-    /// docs/spec/storage/ids.md, Settled
-    renamed: Vec<(String, String)>,
     /// docs/spec/fields/feeds.yaml, Reasked
     pub(super) granted: Vec<(String, String)>,
     /// docs/spec/fields/merge.yaml, Assigned
@@ -130,11 +128,6 @@ enum Undo {
         landings: usize,
         trailing: bool,
     },
-    Rekeyed {
-        from: String,
-        to: String,
-        row: String,
-    },
     Retired {
         name: String,
         retired: Vec<(u64, u64)>,
@@ -144,13 +137,11 @@ enum Undo {
         landings: Vec<(u64, u64)>,
     },
     Fell(String),
-    Took(Vec<(String, String)>),
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Mark {
     undone: usize,
-    renamed: usize,
     granted: usize,
     unkeyed: usize,
 }
@@ -168,7 +159,6 @@ impl Holds {
     pub(super) fn begin(&mut self) {
         let begun = Mark {
             undone: 0,
-            renamed: self.renamed.len(),
             granted: self.granted.len(),
             unkeyed: self.unkeyed.len(),
         };
@@ -189,7 +179,6 @@ impl Holds {
     pub(super) fn mark(&self) -> Option<Mark> {
         self.journal.as_ref().map(|(_, undone)| Mark {
             undone: undone.len(),
-            renamed: self.renamed.len(),
             granted: self.granted.len(),
             unkeyed: self.unkeyed.len(),
         })
@@ -252,30 +241,6 @@ impl Holds {
                     }
                     unread.insert(name);
                 }
-                Undo::Rekeyed { from, to, row } => {
-                    if let Some(field) = self.fields.remove(&to) {
-                        self.fields.insert(from.clone(), field);
-                    }
-                    if let Some(mut place) = self.places.remove(&to) {
-                        place.row = row;
-                        self.places.insert(from.clone(), place);
-                    }
-                    if let Some(landings) = self.landings.remove(&to) {
-                        self.landings.insert(from.clone(), landings);
-                    }
-                    if self.trailing.remove(&to) {
-                        self.trailing.insert(from.clone());
-                    }
-                    if self.fallen.remove(&to) {
-                        self.fallen.insert(from.clone());
-                    }
-                    if self.unread.remove(&to) {
-                        self.unread.insert(from.clone());
-                    }
-                    if unread.remove(&to) {
-                        unread.insert(from);
-                    }
-                }
                 Undo::Retired { name, retired } => {
                     let kept = self.landings.remove(&name).unwrap_or_default();
                     let mut landings = retired;
@@ -291,13 +256,8 @@ impl Holds {
                 Undo::Fell(name) => {
                     self.fallen.remove(&name);
                 }
-                Undo::Took(taken) => {
-                    let since = std::mem::replace(&mut self.renamed, taken);
-                    self.renamed.extend(since);
-                }
             }
         }
-        self.renamed.truncate(mark.renamed);
         self.granted.truncate(mark.granted);
         self.unkeyed.truncate(mark.unkeyed);
         for name in unread {
@@ -562,19 +522,19 @@ impl Txn<'_> {
         Ok(value)
     }
 
-    /// docs/spec/fields/lineage.yaml, Pair
+    /// docs/spec/fields/lineage.yaml, Pair; docs/spec/storage/ids.md, Settled
     fn held_pair(&self, tables: &[String], id: &str) -> Result<Option<String>, StorageError> {
         if let Some(minted) = value::Minted::decode(id) {
             if !tables.iter().any(|table| table == minted.table) {
                 return Ok(None);
             }
-            return self.lineage_read(minted.table, id);
+            return self.pair_read(minted.table, id);
         }
         if value::Hosted::decode(id).is_none() {
             return Ok(None);
         }
         for table in tables {
-            if let Some(pair) = self.lineage_read(table, id)? {
+            if let Some(pair) = self.pair_read(table, id)? {
                 return Ok(Some(pair));
             }
         }
@@ -888,7 +848,7 @@ impl Txn<'_> {
         for Moved {
             field,
             place,
-            view,
+            mut view,
             keyed,
         } in moved
         {
@@ -907,6 +867,8 @@ impl Txn<'_> {
             }
             rendered.push(field);
             let runtime = self.store().runtime(&place.table)?;
+            // docs/spec/storage/ids.md, First
+            self.localize_ids(&runtime.def, &place.name, &mut view)?;
             let Some(Some(write)) = self.doc_patched(
                 &runtime,
                 &place.row,
@@ -1103,60 +1065,8 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag; docs/spec/storage/ids.md, Settled
-    pub(super) fn held_rekeyed(
-        &self,
-        table: &str,
-        minted: &str,
-        hosted: &str,
-    ) -> Result<(), StorageError> {
-        let runtime = self.store().runtime(table)?;
-        let mut held = self.store().held.lock();
-        if held.cache == Cache::Unread {
-            return Ok(());
-        }
-        for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
-            if !holds(kind) {
-                continue;
-            }
-            let from = super::reference(table, minted, &def.field);
-            held.renderings.remove(&from);
-            let field = held.fields.remove(&from);
-            let unread = held.unread.remove(&from);
-            if field.is_none() && !unread {
-                continue;
-            }
-            let to = super::reference(table, hosted, &def.field);
-            if let Some(field) = field {
-                held.fields.insert(to.clone(), field);
-            }
-            if unread {
-                held.unread.insert(to.clone());
-            }
-            if let Some(mut place) = held.places.remove(&from) {
-                hosted.clone_into(&mut place.row);
-                held.places.insert(to.clone(), place);
-            }
-            if let Some(landings) = held.landings.remove(&from) {
-                held.landings.insert(to.clone(), landings);
-            }
-            if held.trailing.remove(&from) {
-                held.trailing.insert(to.clone());
-            }
-            if held.fallen.remove(&from) {
-                held.fallen.insert(to.clone());
-            }
-            held.note(Undo::Rekeyed {
-                from: from.clone(),
-                to: to.clone(),
-                row: minted.to_owned(),
-            });
-            held.renamed.push((from, to));
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/log.yaml, Unlanded
+    /// docs/spec/fields/merge.yaml, Assigned; docs/spec/fields/log.yaml, Unlanded;
+    /// docs/spec/storage/ids.md, First
     pub(super) fn held_respelled(
         &self,
         settled: &[super::refs::Settled<'_>],
@@ -1172,7 +1082,7 @@ impl Txn<'_> {
             };
             for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
                 if holds(kind) {
-                    names.push(super::reference(row.table, row.hosted, &def.field));
+                    names.push(super::reference(row.table, row.minted, &def.field));
                 }
             }
         }
@@ -1204,28 +1114,18 @@ impl Txn<'_> {
         Ok((written, refused))
     }
 
-    /// docs/spec/fields/log.yaml, Prepared; docs/spec/storage/durability.md, Cached
+    /// docs/spec/fields/log.yaml, Prepared
     pub(crate) fn held_verdicts(
         &self,
         verdicts: &mut dyn crate::types::RemoteVerdicts,
     ) -> Result<Written, StorageError> {
-        let taken = {
-            let mut held = self.store().held.lock();
-            let taken = std::mem::take(&mut held.renamed);
-            held.note(Undo::Took(taken.clone()));
-            taken
-        };
-        let names = verdicts.names(taken);
+        let names = verdicts.names();
         self.held_pass(&names, None, &mut |holds| verdicts.answer(holds).map(Some))
     }
 
     /// docs/spec/fields/merge.yaml, Assigned
     pub(crate) fn held_refused(&self) -> Vec<(String, i64)> {
         std::mem::take(&mut self.store().held.lock().unkeyed)
-    }
-
-    pub(crate) fn held_renamed(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.store().held.lock().renamed)
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -1721,6 +1621,7 @@ impl Txn<'_> {
         (table, row, name): (&str, &str, &str),
         at: Option<u64>,
     ) -> Result<bool, StorageError> {
+        let runtime = self.store().runtime(table)?;
         held.trails(
             &mut || {
                 Ok(self
@@ -1728,6 +1629,7 @@ impl Txn<'_> {
                     .and_then(|mut doc| doc.remove(name)))
             },
             at,
+            &mut |view| self.localize_ids(&runtime.def, name, view),
         )
     }
 
@@ -1750,13 +1652,15 @@ impl Txn<'_> {
         value: Option<&Value>,
     ) -> Result<Option<Value>, StorageError> {
         let name = super::reference(table, row, field);
+        let runtime = self.store().runtime(table)?;
         let mut holds = self.holds()?;
         let opened = self.held_open(&mut holds, [&name])?;
         let mut rendering = holds.renderings.remove(&name);
         let shows = match holds.fields.get_mut(&name) {
             Some(held) => {
                 let at = held.shown_at();
-                held.shows(value, at, &mut rendering)?
+                let mut local = |view: &mut Value| self.localize_ids(&runtime.def, field, view);
+                held.shows(value, at, (&mut rendering, &mut local))?
             }
             None => None,
         };

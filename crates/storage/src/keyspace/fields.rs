@@ -967,44 +967,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    pub(crate) fn fields_rekey(
-        &mut self,
-        identity: &str,
-        table: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<bool, StorageError> {
-        let mut owed = false;
-        for space in [
-            Table::FieldMeta,
-            Table::FieldRows,
-            Table::FieldWindow,
-            Table::FieldUnanswered,
-            Table::FieldCaps,
-            Table::FieldDeferred,
-            Table::FieldBases,
-            Table::FieldKept,
-            Table::FieldOwed,
-            Table::FieldHeld,
-            Table::FieldHeldDocs,
-            Table::FieldHeldRecords,
-        ] {
-            let row = |keys: &Self, id: &str| -> Result<Key, StorageError> {
-                Ok(id_field(
-                    keys.table_named(keys.scoped(space, identity)?, table)?,
-                    table,
-                    id,
-                ))
-            };
-            let (old, new) = (row(self, from)?, row(self, to)?);
-            if space == Table::FieldOwed {
-                owed = self.held(&old)?;
-            }
-            self.moved(&old, &new, &mut |_, value| Ok(value))?;
-        }
-        Ok(owed)
-    }
-
     pub(crate) fn field_replica_read(&self, identity: &str) -> Result<Replica, StorageError> {
         let key = self.scoped(Table::FieldReplica, identity)?;
         Ok(self

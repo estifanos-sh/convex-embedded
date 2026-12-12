@@ -22,9 +22,10 @@
 //!   Stated);
 //! - `refiled`: a note inserted offline and its plain text typed into by a later call, both sent
 //!   in one call, the deployment refusing the typing (`notes:edit`'s `fail` mode, its run's flag
-//!   written by another client): the insert's settlement refiles the held field under the hosted
-//!   id before the call's held answer is taken up, which must find the refused record under that
-//!   name (docs/spec/storage/ids.md, Settled) rather than end the driver.
+//!   written by another client): the insert's settlement files the row's pair and leaves the held
+//!   field under the name its minted id gives it, so the call's held answer, which names it by
+//!   the hosted id, must find the refused record there (docs/spec/storage/ids.md, First, Settled)
+//!   rather than end the driver.
 //!
 //! In every case but `refiled` each record lands: none is refused, the device's queue ends, and the
 //! deployment's text holds every keystroke. In `refiled` the typing alone is refused, the queue
@@ -525,7 +526,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a device's insert sends no row of its held fields: its later records fold on the row, its items named as the deployment's, an empty row seeds none, a moved row runs them at head, and a record refused in its row's inserting call is found where the settlement refiled it",
+            "gate": "a device's insert sends no row of its held fields: its later records fold on the row, its items named as the deployment's, an empty row seeds none, a moved row runs them at head, and a record refused in its row's inserting call is found under the name the row's minted id gives it",
             "red": red,
             "pass": red.is_empty(),
         })

@@ -254,12 +254,13 @@ identity.
 
 ## RefsKeys
 
-What holds an id this device minted for a row or file whose insert or upload has not settled
-(docs/spec/storage/ids.md, Settled), or another replica minted for a row whose pair is not
+What holds an id this device minted for a file whose upload has not completed
+(docs/spec/storage/ids.md, Files), or another replica minted for a row whose pair is not
 filed (Unnamed): `[Refs][identity][table][id][holder table][holder id]` →
 empty, each id as a document key holds it (`super::documents::id_field`). A write keeps
-one for each such id its row holds, so the settlement that answers the hosted id rewrites
-exactly the rows that name it, never scanning a table. A queued push names its ids as its
+one for each such id its row holds, so the upload or the pair that answers the hosted id rewrites
+exactly the rows that name it, never scanning a table; an id the store files a row under is
+never recorded (docs/spec/storage/ids.md, First). A queued push names its ids as its
 mutation ran and is read through their lineage, so it keeps none. A row's plain
 fields name their ids again (docs/spec/storage/ids.md, Unnamed).
 
@@ -350,12 +351,13 @@ every filter passes. A rejected row never leaves the store.
 
 ## Refs
 
-A row this device inserted offline, or a file it stored, is filed under the id it minted
-until its insert or upload settles, then under the hosted id the deployment answered, its
-minted id kept as its lineage (docs/spec/storage/ids.md, Settled). The rows that name the
-minted id meanwhile are recorded as they are written (`[Refs]`), so the settlement rewrites
-exactly those, in its own transaction; a queued push keeps the ids its mutation ran with and
-is read through their lineage. A row naming an id another replica minted, its pair not yet
+A row this device inserted offline is filed under the id it minted for the store's life, its
+settlement filing the pair in its id mapping (docs/spec/storage/ids.md, First, Settled). A file
+it stored is filed under the id it minted until its upload completes, then under the hosted id
+the deployment answered, its minted id kept as its lineage (docs/spec/storage/ids.md, Files).
+The rows that name the file's minted id meanwhile are recorded as they are written (`[Refs]`),
+so the upload rewrites exactly those, in its own transaction; a queued push keeps the ids its
+mutation ran with and is read through their lineage. A row naming an id another replica minted, its pair not yet
 filed, is recorded alike, and filing the pair rewrites it (docs/spec/storage/ids.md, Unnamed).
 
 ## Snapshot

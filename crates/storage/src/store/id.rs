@@ -182,6 +182,29 @@ impl Txn<'_> {
             .filter(|other| !Self::renaming(id, other)))
     }
 
+    /// docs/spec/storage/ids.md, Settled; docs/spec/fields/lineage.yaml, Pair
+    pub(super) fn pair_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
+        match value::RowId::decode(id) {
+            Some(value::RowId::Minted { .. }) => {
+                if let Some(mapping) = self.id_read(table, id)? {
+                    return Ok(mapping
+                        .convex_id()
+                        .filter(|hosted| *hosted != id)
+                        .map(str::to_owned));
+                }
+            }
+            Some(value::RowId::Hosted { .. }) => {
+                if let Some(mapping) = self.id_hosted(table, id)?
+                    && mapping.local_id != id
+                {
+                    return Ok(Some(mapping.local_id));
+                }
+            }
+            None => {}
+        }
+        self.lineage_read(table, id)
+    }
+
     /// docs/spec/storage/ids.md, Renamed
     pub(super) fn renamed_read(
         &self,
@@ -231,8 +254,23 @@ impl Txn<'_> {
     pub(super) fn id_keep(&self, pairs: &[(String, String, String)]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         for (table, from, to) in pairs {
-            if self.id_content(table, from)?.is_some() || self.lineage_entry(table, from)?.is_some()
-            {
+            let own = value::Hosted::decode(from).is_some()
+                && value::Minted::decode(to).is_some_and(|minted| minted.table == table);
+            let key = if own { to } else { from };
+            if self.id_content(table, key)?.is_some() || self.lineage_entry(table, key)?.is_some() {
+                continue;
+            }
+            if own {
+                let now = self.store().clock.lock().reading.now_ms();
+                self.id_write(&IdMap {
+                    table: table.clone(),
+                    local_id: to.clone(),
+                    mapping: IdMappingContent::Mapped {
+                        convex_id: from.clone(),
+                    },
+                    created_time: now,
+                    updated_time: now,
+                })?;
                 continue;
             }
             self.driver.keys(&mut |keys| {
@@ -429,6 +467,26 @@ impl Txn<'_> {
             }
             Ok(None)
         })
+    }
+
+    /// docs/spec/storage/ids.md, First
+    pub(super) fn local_bind(
+        &self,
+        table: &str,
+        fields: &mut value::Object,
+    ) -> Result<(), StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let Some(walk) = runtime.walk.as_ref() else {
+            return Ok(());
+        };
+        for (name, value) in fields.iter_mut() {
+            if let Some(field) = walk.field(name) {
+                field.rewrite(value, &mut |tables, id| {
+                    self.local_for(tables, id, Alias::Derive)
+                })?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn local_for(

@@ -575,7 +575,7 @@ pub struct RemoteHeldUnit {
 
 /// docs/spec/fields/log.yaml, Prepared
 pub trait RemoteVerdicts {
-    fn names(&mut self, refiled: Vec<(String, String)>) -> Vec<String>;
+    fn names(&mut self) -> Vec<String>;
     fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<Vec<String>, StorageError>;
 }
 

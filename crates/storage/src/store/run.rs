@@ -1576,7 +1576,7 @@ impl Txn<'_> {
                 return Ok(None);
             }
             for table in tables {
-                if let Some(lineage) = self.lineage_read(table, id)? {
+                if let Some(lineage) = self.pair_read(table, id)? {
                     return Ok(Some(lineage));
                 }
             }

@@ -225,6 +225,8 @@ impl Txn<'_> {
                 _ => {}
             }
         }
+        // docs/spec/storage/ids.md, First
+        self.local_bind(table, &mut fields)?;
         let moved = self.room_written(
             (table, id),
             held.as_ref(),

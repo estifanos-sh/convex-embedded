@@ -41,7 +41,7 @@ pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Container, Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed, Written};
 #[cfg(feature = "counters")]
 pub use containers::{Room, Tables};
-pub use field::{Field, Recorded, Rendition, Texts, digest};
+pub use field::{Field, Local, Recorded, Rendition, Texts, digest};
 pub use flush::{
     Doc, Flush, Stored, Tip, Unsaved, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };

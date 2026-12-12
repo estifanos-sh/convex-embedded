@@ -8,7 +8,7 @@ import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Transition } from "../../../docs/spec/queries/watches.yaml";
-import type { Settled } from "../../../docs/spec/storage/ids.md";
+import type { First } from "../../../docs/spec/storage/ids.md";
 
 const create = makeFunctionReference<"mutation">("structured:create");
 const add = makeFunctionReference<"mutation">("structured:add");
@@ -33,14 +33,15 @@ function decodeShown([listed, paged]: unknown[]): Shown | undefined {
 }
 
 /**
- * The `refile` product check: {@link Transition} over {@link Settled}. One Node device watches a
+ * The `refile` product check: {@link Transition} over {@link First}. One Node device watches a
  * sheet's outline (its body's block ids) and a page of its blocks, two queries reading the same
  * rows, as the notes demo's editor does. It adds blocks online, each settling before the next,
  * then offline, and comes back: each add files a block under its minted id and lists it in the
- * body, and its settlement refiles it under the hosted id in both. Every update either watch is
- * handed reads both, so it shows one transition whole; one where the outline and the page list
- * different ids (`split`), and among them one naming a block by its minted id beside its hosted
- * id (`mixed`), is red.
+ * body, and its settlement files the pair and nothing else, so the device names each block by the
+ * id it minted for the store's life. Every update either watch is handed reads both, so it shows
+ * one transition whole; one where the outline and the page list different ids (`split`) is red,
+ * and so is one that no longer shows an id an earlier update showed (`changed`): no block is
+ * deleted, so such an id was renamed.
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.refile.json` and exits 1 when red.
@@ -77,8 +78,10 @@ export class RefileCheck {
     const device = new Replica(join(stores, `refile-${run}`, "store.db"), url);
     await device.open(true);
     await device.hold(whole, { run }, (held) => held !== null);
-    const counts = { updates: 0, shown: 0, split: 0, mixed: 0 };
+    const counts = { updates: 0, shown: 0, split: 0, changed: 0 };
     const examples: Shown[] = [];
+    const seen = new Set<string>();
+    const renamed: { gone: string[]; shown: Shown }[] = [];
     const stop = device.together(
       [
         { reference: outline, args: { run } },
@@ -91,23 +94,23 @@ export class RefileCheck {
         counts.shown += 1;
         const listed = new Set(shown.outline);
         const paged = new Set(shown.page);
+        const gone = [...seen].filter((id) => !listed.has(id) && !paged.has(id));
+        if (gone.length > 0) {
+          counts.changed += 1;
+          if (renamed.length < 4) renamed.push({ gone, shown });
+        }
+        for (const id of [...listed, ...paged]) seen.add(id);
         const outside = [
           ...shown.outline.filter((id) => !paged.has(id)),
           ...shown.page.filter((id) => !listed.has(id)),
         ];
         if (outside.length === 0) return;
         counts.split += 1;
-        const minted = outside.filter((id) => id.includes("|")).length;
-        if (minted > 0 && minted < outside.length) counts.mixed += 1;
         if (examples.length < 4) examples.push(shown);
       },
     );
     const listed = (count: number) =>
-      device.until<string[]>(
-        outline,
-        { run },
-        (ids) => ids.length === count && ids.every((id) => !id.includes("|")),
-      );
+      device.until<string[]>(outline, { run }, (ids) => ids.length === count);
     await bounded(listed(0), "the empty outline");
 
     stage = "online";
@@ -115,7 +118,7 @@ export class RefileCheck {
       await device.mutation(add, { run, at: index, content: `online ${index}` });
       await bounded(device.idle(), `online add ${index} settled`);
     }
-    await bounded(listed(BLOCKS), "the online blocks refiled");
+    await bounded(listed(BLOCKS), "the online blocks listed");
 
     stage = "offline";
     device.network.cut();
@@ -127,14 +130,18 @@ export class RefileCheck {
       await device.mutation(add, { run, at: 0, content: `offline ${index}` });
     device.network.raise();
     await bounded(device.idle(), "the offline adds settled");
-    await bounded(listed(2 * BLOCKS), "the offline blocks refiled");
+    await bounded(listed(2 * BLOCKS), "the offline blocks listed");
     stop();
     await device.close();
     clearTimeout(guard);
 
     if (counts.split > 0)
       failures.push(
-        `${counts.split} of ${counts.shown} updates showed the outline and the page listing different blocks, ${counts.mixed} naming a block by its minted id beside its hosted id: ${JSON.stringify(examples)}`,
+        `${counts.split} of ${counts.shown} updates showed the outline and the page listing different blocks: ${JSON.stringify(examples)}`,
+      );
+    if (counts.changed > 0)
+      failures.push(
+        `${counts.changed} of ${counts.shown} updates no longer showed an id an earlier one showed, so a block's id changed: ${JSON.stringify(renamed)}`,
       );
     for (const failure of failures) console.error(`refile: ${failure}`);
     console.log(`refile: ${JSON.stringify(counts)}`);
@@ -150,6 +157,7 @@ export class RefileCheck {
       scale,
       counts,
       examples,
+      renamed,
       check: { pass: failures.length === 0, failures },
     };
     if (out !== undefined) {

@@ -167,6 +167,10 @@ impl Txn<'_> {
                 if !tables.iter().any(|table| table == minted.table) {
                     return Ok(None);
                 }
+                // docs/spec/storage/ids.md, First
+                if self.id_read(minted.table, id)?.is_some() {
+                    return Ok(None);
+                }
                 let hosted = self.lineage_read(minted.table, id)?;
                 if hosted.is_none() {
                     self.unname(id);

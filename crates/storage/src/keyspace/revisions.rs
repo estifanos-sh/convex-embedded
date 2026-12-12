@@ -12,12 +12,7 @@ use crate::types::{RevKey, RevLifecycle, RevState, RowChangeOp, RowKey};
 pub(crate) struct Dirty {
     pub(crate) row: RowKey,
     pub(crate) op: RowChangeOp,
-    pub(crate) first_commit_seq: i64,
-    pub(crate) updated_commit_seq: i64,
-    pub(crate) created_time: i64,
     pub(crate) updated_time: i64,
-    pub(crate) server_document_id: Option<String>,
-    pub(crate) base_projection_hash: Option<String>,
     pub(crate) committed_at: Option<i64>,
 }
 
@@ -27,20 +22,6 @@ pub(crate) struct Base {
 }
 
 impl Dirty {
-    fn encode(&self) -> Vec<u8> {
-        Record::exact(&|record| {
-            record
-                .flag(matches!(self.op, RowChangeOp::Delete))
-                .int(self.first_commit_seq)
-                .int(self.updated_commit_seq)
-                .int(self.created_time)
-                .int(self.updated_time)
-                .opt_packed(self.server_document_id.as_deref())
-                .opt_packed(self.base_projection_hash.as_deref())
-                .opt_int(self.committed_at)
-        })
-    }
-
     fn decode(row: RowKey, bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let op = if values.flag()? {
@@ -48,15 +29,16 @@ impl Dirty {
         } else {
             RowChangeOp::Write
         };
+        for _ in 0..3 {
+            values.int()?;
+        }
+        let updated_time = values.int()?;
+        values.opt_bytes()?;
+        values.opt_bytes()?;
         Ok(Self {
             row,
             op,
-            first_commit_seq: values.int()?,
-            updated_commit_seq: values.int()?,
-            created_time: values.int()?,
-            updated_time: values.int()?,
-            server_document_id: values.opt_packed()?,
-            base_projection_hash: values.opt_packed()?,
+            updated_time,
             committed_at: values.opt_int()?,
         })
     }
@@ -180,16 +162,6 @@ impl Keys<'_> {
             .scoped(Table::DirtyRevisionsBySeq, identity)?
             .ordinal(updated_commit_seq.cast_unsigned());
         Ok(Some(self.row_named(at, table, document_id)?.into_bytes()))
-    }
-
-    fn dirty_index(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
-        self.dirty_indexed(
-            identity,
-            dirty.committed_at,
-            dirty.updated_commit_seq,
-            &dirty.row.table,
-            &dirty.row.document_id,
-        )
     }
 
     fn dirty_indexed(
@@ -395,29 +367,6 @@ impl Keys<'_> {
             let key = self.dirty_key(identity, table, document_id)?.into_bytes();
             self.delete(key);
         }
-        Ok(())
-    }
-
-    pub(crate) fn revisions_rekey(
-        &mut self,
-        identity: &str,
-        table: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        let revs = self.rowed(Table::Revs, identity, table, from)?;
-        let moved = self.rowed(Table::Revs, identity, table, to)?;
-        self.moved(&revs, &moved, &mut |_, value| Ok(value))?;
-        let Some(mut dirty) = self.dirty_read(identity, table, from)? else {
-            return Ok(());
-        };
-        self.dirty_delete(identity, table, from)?;
-        to.clone_into(&mut dirty.row.document_id);
-        self.dirty_index(identity, &dirty)?;
-        let key = self
-            .dirty_key(identity, &dirty.row.table, &dirty.row.document_id)?
-            .into_bytes();
-        self.write(key, dirty.encode());
         Ok(())
     }
 

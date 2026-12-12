@@ -183,19 +183,6 @@ impl Wired {
         }
         self.names.insert(wire, name.to_owned());
     }
-
-    /// docs/spec/storage/ids.md, Settled
-    fn rename(&mut self, from: &str, to: &str) {
-        let Some(wire) = self.wires.remove(from) else {
-            return;
-        };
-        if self.wires.contains_key(to) {
-            self.names.remove(&wire);
-        } else {
-            self.names.insert(wire.clone(), to.to_owned());
-            self.wires.insert(to.to_owned(), wire);
-        }
-    }
 }
 
 // docs/spec/sync/driver.yaml, Follow
@@ -427,13 +414,6 @@ impl Watch {
             }
         }
         Ok(zipped)
-    }
-
-    /// docs/spec/storage/ids.md, Settled
-    pub(crate) fn renamed(&mut self, renamed: &[(String, String)]) {
-        for (from, to) in renamed {
-            self.wired.rename(from, to);
-        }
     }
 
     /// docs/spec/fields/merge.yaml, Holds

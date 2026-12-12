@@ -426,24 +426,6 @@ impl Data {
         Ok((picked, size))
     }
 
-    pub(crate) fn document(&self, data: &[u8]) -> Result<Vec<u8>, StorageError> {
-        let mut fields: Vec<(&str, &[u8])> = self.entries(data)?.collect();
-        fields.sort_unstable_by_key(|(name, _)| *name);
-        let write = |out: &mut Writer| {
-            out.byte(Tag::OBJECT);
-            out.count(fields.len());
-            for (name, bytes) in &fields {
-                out.str(name);
-                out.raw(bytes);
-            }
-        };
-        let mut measured = Writer::measure();
-        write(&mut measured);
-        let mut out = Writer::with_capacity(measured.size());
-        write(&mut out);
-        Ok(out.finish())
-    }
-
     pub(crate) fn patched(
         &self,
         data: &[u8],

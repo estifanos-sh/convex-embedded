@@ -428,7 +428,10 @@ fn agreed(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Agreed, 
             .into_iter()
             .filter(|row| row["run"] == run.as_str())
             .count();
-        if outline.len() != deployed || outline.iter().any(|id| id.contains('|')) {
+        // docs/spec/storage/ids.md, First: the device names a block it inserted by the id it minted
+        // for the store's life, so the outline ends holding each block once, under whichever id.
+        let distinct = outline.iter().collect::<BTreeSet<_>>().len();
+        if outline.len() != deployed || distinct != deployed {
             out.failures.push(format!(
                 "the outline ended {outline:?}, the deployment holding {deployed} blocks"
             ));

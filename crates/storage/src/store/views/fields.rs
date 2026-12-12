@@ -333,12 +333,6 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_standing(names))
     }
 
-    /// docs/spec/storage/ids.md, Settled
-    pub fn renamed(&self) -> Result<Vec<(String, String)>, StorageError> {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.held_renamed()))
-    }
-
     /// docs/spec/fields/feeds.yaml, Reasked
     pub fn granted(&self) -> Result<Vec<(String, String)>, StorageError> {
         self.store

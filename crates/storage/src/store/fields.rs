@@ -120,27 +120,6 @@ impl Residents {
         self.named.remove(key);
     }
 
-    fn moved(&mut self, old: &[u8], new: Vec<u8>) {
-        if self.reading.remove(old) {
-            self.reading.insert(new.clone());
-        }
-        if self.named.remove(old) {
-            self.named.insert(new.clone());
-        }
-        self.shadows.remove(old);
-        let Some(fold) = self.folds.remove(old) else {
-            return;
-        };
-        if self.written.remove(old) {
-            self.written.insert(new.clone());
-        }
-        if self.answering.remove(old) {
-            self.answering.insert(new.clone());
-        }
-        self.touched.remove(old);
-        self.put(new, fold);
-    }
-
     fn working(&self, key: &[u8]) -> bool {
         self.written.contains(key) || self.answering.contains(key)
     }
@@ -4457,7 +4436,7 @@ impl Txn<'_> {
         self.fields_view(place, kind, authored)?.map_err(engine)
     }
 
-    /// docs/spec/storage/ids.md, Settled
+    /// docs/spec/storage/ids.md, First; docs/spec/fields/lineage.yaml, Pair
     pub(super) fn fields_row_now(&self, table: &str, row: &str) -> Result<String, StorageError> {
         if value::Minted::decode(row).is_none() || self.id_read(table, row)?.is_some() {
             return Ok(row.to_owned());
@@ -4467,38 +4446,6 @@ impl Txn<'_> {
             .unwrap_or_else(|| row.to_owned()))
     }
 
-    pub(super) fn fields_resident_moved(
-        &self,
-        table: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        let runtime = self.store().runtime(table)?;
-        for def in &runtime.def.merge_fields {
-            let keyed = |row: &str| {
-                self.driver.keys(&mut |keys| {
-                    Ok(keys
-                        .place(
-                            crate::keyspace::table::Table::FieldMeta,
-                            Place {
-                                identity: &identity,
-                                table,
-                                row,
-                                field: &def.field,
-                            },
-                        )?
-                        .into_bytes())
-                })
-            };
-            let (old, new) = (keyed(from)?, keyed(to)?);
-            let mut residents = self.store().fields.lock();
-            residents.moved(&old, new);
-        }
-        Ok(())
-    }
-
-    /// docs/spec/storage/ids.md, Held
     pub(super) fn fields_row_left(&self, table: &str, row: &str) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let runtime = self.store().runtime(table)?;

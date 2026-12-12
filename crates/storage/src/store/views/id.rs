@@ -61,7 +61,7 @@ impl Id<'_> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;
             Ok(txn
-                .lineage_read(table, text)?
+                .pair_read(table, text)?
                 .unwrap_or_else(|| text.to_owned()))
         })
     }

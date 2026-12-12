@@ -79,15 +79,6 @@ impl Txn<'_> {
         projection.committed.extend(self.rekey(&settled)?);
         let (respelled, refused) = self.held_respelled(&settled)?;
         projection.committed.extend(respelled.committed);
-        for row in &settled {
-            projection.committed.extend(self.rev_refile(
-                settlement.mutation_id,
-                row.table,
-                row.minted,
-                row.hosted,
-                &mut projection.reroots,
-            )?);
-        }
         let mut flipped = respelled.kept;
         if let (Some(rows), Some(envelope)) = (&settlement.rows, &envelope) {
             projection.committed.extend(self.fields_settle(

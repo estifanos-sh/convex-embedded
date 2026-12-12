@@ -799,46 +799,6 @@ impl Held {
         self.behind = Some(push);
     }
 
-    /// docs/spec/storage/ids.md, Settled
-    pub fn renamed(&mut self, renamed: Vec<(String, String)>) {
-        for (from, to) in renamed {
-            mark(&mut self.dirty, &from);
-            mark(&mut self.dirty, &to);
-            if let Some(holding) = self.fields.remove(&from) {
-                let deferred = self.deferred.remove(&from);
-                if let Some(into) = self.fields.get_mut(&to) {
-                    into.pending.extend(holding.pending);
-                    for (_, id) in holding.flips.values() {
-                        self.unflip(*id);
-                    }
-                } else {
-                    self.fields.insert(to.clone(), holding);
-                    if let Some(deferred) = deferred {
-                        self.deferred.insert(to.clone(), deferred);
-                    }
-                }
-            }
-            for (_, name, _) in self
-                .flight
-                .iter_mut()
-                .flat_map(|flight| &mut flight.records)
-            {
-                if *name == from {
-                    to.clone_into(name);
-                }
-            }
-            if self.lagged.remove(&from) {
-                self.lagged.insert(to.clone());
-            }
-            self.retracting = std::mem::take(&mut self.retracting)
-                .into_iter()
-                .map(|(ts, name, counter)| {
-                    (ts, if name == from { to.clone() } else { name }, counter)
-                })
-                .collect();
-        }
-    }
-
     /// docs/spec/sync/link.yaml, Folded
     pub fn waited(&mut self) -> bool {
         std::mem::take(&mut self.waiting)
