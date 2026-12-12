@@ -1,15 +1,18 @@
-//! A keyring's condition held to what ends it (docs/spec/sync/keys.yaml, Split, Added): a stop
-//! at an undeclared suite, which no answer ends, against the answers that raise a split and end
-//! one.
+//! A keyring's condition held to what ends it (docs/spec/sync/keys.yaml, Split, Added, Condition):
+//! a stop at an undeclared suite, which no answer ends, against the answers that raise a split and
+//! end one; an answer judged whole, in whatever order its entries come; and the store, which
+//! holds one of the two under a root.
 
 use std::path::Path;
 
 use kernel::Sealing;
-use storage::KeyringSplit;
-use value::{Hex, Value};
+use seal::layout::{Entry, Op};
+use storage::{KeyringEntry, KeyringSplit, KeyringStop, KeyringsHeld};
+use value::{Digest, Hex, Value};
 
 use super::carried::{answered, forked, outrun, tip, tipped};
-use super::{TABLE, fail};
+use super::invites::{URL, entries_of};
+use super::{TABLE, encoded, fail};
 
 /// docs/spec/sync/keys.yaml, Split, Succeeded: an owner of two members whose audience's keyring
 /// is answered an entry a member's device signed in its kept tip's place: as it stood, and after
@@ -194,12 +197,210 @@ fn reraised(dir: &Path) -> Result<[bool; 2], String> {
     Ok([raised, stands])
 }
 
-pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 11], String> {
+/// An entry of the undeclared suite `suite`: 3, as a later version would write one, or the
+/// retired 1, whose bytes order before an entry's of this version's suite.
+fn later(suite: u32) -> KeyringEntry {
+    let mut later = value::Writer::new();
+    later.u32(suite);
+    KeyringEntry {
+        bytes: later.finish(),
+        recipients: Vec::new(),
+    }
+}
+
+/// An entry `signer` signed on the tip `prev`, which decodes and which an account's log refuses.
+fn extension(signer: &seal::Device, prev: Digest) -> Result<KeyringEntry, String> {
+    let fresh = seal::Device::new(&[106; 32]).map_err(fail)?;
+    let entry = Entry::signed(
+        signer,
+        prev,
+        None,
+        Op::Invite {
+            key: fresh.key(),
+            recipient: fresh.holder().published().clone(),
+        },
+    )
+    .map_err(fail)?;
+    Ok(KeyringEntry {
+        bytes: encoded(&entry, Entry::encode),
+        recipients: Vec::new(),
+    })
+}
+
+/// What an owner's removal of the second of two members comes to once the first's account log
+/// is answered once: with `case` 0, an entry apart at its kept tip's place beside an entry of
+/// suite 3 at its length; with 1, an entry at its length beside one of suite 3 past it; with 2,
+/// two entries at its length, one of the retired suite 1, and then its kept tip; the entries
+/// before that tip in the other order with `reversed`. The refusal as the removal's write is made,
+/// and whether it re-keys.
+fn judged(case: usize, reversed: bool) -> Result<(Option<String>, bool), String> {
+    let vault = super::attacks::vault([107; 32], "judged", 2)?;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let account = other.root().map_err(fail)?;
+    let own = vault.owner.root().map_err(fail)?;
+    let held = super::copied(&vault.held);
+    let (_, whole) = tip(&held, &own)?;
+    let (prev, _) = tip(&held, &account)?;
+    let (kept, apart, length) = forked(&held, &account, &other.device)?;
+    let next = extension(&other.device, prev)?;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", held)?;
+    owning
+        .seal((TABLE, "judged"), super::FIELD, b"before")
+        .map_err(|refusal| format!("an owner that seals nothing to its audience: {refusal}"))?;
+    let mut entries = match case {
+        0 => vec![(length - 1, apart), (length, later(3))],
+        1 => vec![(length, next), (length + 1, later(3))],
+        _ => vec![(length, next), (length, later(1))],
+    };
+    if reversed {
+        entries.reverse();
+    }
+    if case == 2 {
+        entries.push((length - 1, kept));
+    }
+    let entries: Vec<(usize, &KeyringEntry)> =
+        entries.iter().map(|(at, entry)| (*at, entry)).collect();
+    owning.answer(vec![
+        answered(&own, whole, &[]),
+        answered(&account, length + 2, &entries),
+    ]);
+    let refusal = owning.removable((TABLE, "judged"), "member1").err();
+    let rekeyed = owning.remove((TABLE, "judged"), "member1")?;
+    Ok((refusal, rekeyed))
+}
+
+/// docs/spec/sync/keys.yaml, Added, Split, Condition: an account log answered once, its entries
+/// in two orders: an entry apart below its kept tip beside an entry of suite 3 at its length; an
+/// entry at its length beside one of suite 3 past it; and its kept tip beside two entries at its
+/// length, one of the retired suite 1. Whether the first is a split in both orders, the removal
+/// beside it re-keying nothing and refused nothing; the second a stop in both, the removal refused
+/// unsuited; and the third neither, the removal re-keying, where an answer taken entry by entry in
+/// the order it came stops at the undeclared entry it meets first and never meets the rest.
+fn unordered() -> Result<[bool; 3], String> {
+    let mut outcomes = [true; 3];
+    for reversed in [false, true] {
+        outcomes[0] &= judged(0, reversed)? == (None, false);
+        outcomes[1] &= judged(1, reversed)? == (Some("unsuited".to_owned()), false);
+        outcomes[2] &= judged(2, reversed)? == (None, true);
+    }
+    Ok(outcomes)
+}
+
+/// docs/spec/sync/keys.yaml, Split, Condition: a member whose audience's keyring is answered an
+/// `Invite` its owner signed at its length: as it stood, and after an entry of suite 3 there
+/// stopped it. Whether the first verifies the entry, its log one longer, and the second keeps its
+/// log as the stop left it and is refused its next seal unsuited still, where a stopped keyring
+/// that takes what a later answer holds in the stop's place grows a log it never signs or seals
+/// under.
+fn ungrown() -> Result<[bool; 2], String> {
+    let mut vault = super::attacks::vault([110; 32], "ungrown", 1)?;
+    let root = vault.deployment.root;
+    let mut owning = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
+    owning.invite((TABLE, "ungrown"), URL)?;
+    let invite = owning
+        .appends()
+        .first()
+        .map(entries_of)
+        .and_then(|entries| entries.into_iter().next())
+        .ok_or("an invite that appended no entry")?;
+    let invite = KeyringEntry {
+        bytes: invite,
+        recipients: Vec::new(),
+    };
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let accounts = [&vault.owner, other];
+    let held = super::member(
+        &mut vault.entropy,
+        other,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let (_, length) = tip(&held, &root)?;
+    let mut outcomes = [false; 2];
+    for (stopped, outcome) in outcomes.iter_mut().enumerate() {
+        let mut author = Sealing::load(&other.seed, "member0", super::copied(&held))?;
+        author.seal((TABLE, "ungrown"), super::FIELD, b"before")?;
+        if stopped == 1 {
+            author.answer(vec![outrun(&root, length)]);
+        }
+        author.answer(vec![answered(&root, length + 1, &[(length, &invite)])]);
+        let grown = author.log((TABLE, "ungrown")).len();
+        let refused = author
+            .seal((TABLE, "ungrown"), super::FIELD, b"after")
+            .is_err_and(|refusal| refusal == "unsuited");
+        *outcome = if stopped == 1 {
+            grown == length && refused
+        } else {
+            grown == length + 1 && !refused
+        };
+    }
+    Ok(outcomes)
+}
+
+/// docs/spec/sync/keys.yaml, Condition, Held: a store that holds a stop under a root and is
+/// handed a split under it, and one that holds a split and is handed a stop. Whether each keep is
+/// refused and writes nothing, where a store that takes both holds a keyring in two conditions;
+/// whether a store that holds neither is refused the two in one keep; and whether a keep that
+/// ends the split it holds and stops that root is taken, the stop alone held after it.
+fn exclusive(dir: &Path) -> Result<[bool; 4], String> {
+    let root = [111; 32];
+    let stop = KeyringStop {
+        root,
+        tip: None,
+        suite: 3,
+    };
+    let split = KeyringSplit {
+        root,
+        apart: vec![[112; 32]],
+    };
+    let stops = || KeyringsHeld {
+        stops: vec![stop],
+        ..KeyringsHeld::default()
+    };
+    let splits = || KeyringsHeld {
+        splits: vec![split.clone()],
+        ..KeyringsHeld::default()
+    };
+    let held = |store: &storage::EmbeddedStore| {
+        store
+            .keyrings()
+            .held("bench")
+            .map(|held| (held.stops, held.splits))
+            .map_err(|error| error.to_string())
+    };
+    let stopped = super::keyed(dir, "scale-sealer-exclusive-stop", &stops())?;
+    let unsplit = stopped.keyrings().keep("bench", &splits()).is_err()
+        && held(&stopped)? == (vec![stop], Vec::new());
+    let parted = super::keyed(dir, "scale-sealer-exclusive-split", &splits())?;
+    let unstopped = parted.keyrings().keep("bench", &stops()).is_err()
+        && held(&parted)? == (Vec::new(), vec![split.clone()]);
+    let ended = KeyringsHeld {
+        unsplit: vec![root],
+        ..stops()
+    };
+    let moved = parted.keyrings().keep("bench", &ended).is_ok()
+        && held(&parted)? == (vec![stop], Vec::new());
+    let neither = super::keyed(dir, "scale-sealer-exclusive", &KeyringsHeld::default())?;
+    let both = KeyringsHeld {
+        splits: vec![split],
+        ..stops()
+    };
+    let refused = neither.keyrings().keep("bench", &both).is_err()
+        && held(&neither)? == (Vec::new(), Vec::new());
+    Ok([unsplit, unstopped, refused, moved])
+}
+
+pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 20], String> {
     let unrooted = unrooted()?;
     let unagreed = unagreed()?;
     let reparted = reparted(dir)?;
     let reraised = reraised(dir)?;
     let reagreed = reagreed(dir)?;
+    let unordered = unordered()?;
+    let ungrown = ungrown()?;
+    let exclusive = exclusive(dir)?;
     Ok([
         (
             "audience whose log is answered apart signs its successor",
@@ -244,6 +445,42 @@ pub(super) fn conditions(dir: &Path) -> Result<[(&'static str, u64); 11], String
         (
             "account log whose kept split an answer ends and another raises again before its store is kept is split once the store is opened again",
             u64::from(reagreed[1]),
+        ),
+        (
+            "account log answered an entry apart below its kept tip beside an entry of an undeclared suite at its length is split, in either order",
+            u64::from(unordered[0]),
+        ),
+        (
+            "account log answered an entry at its length beside one of an undeclared suite past it stops, in either order",
+            u64::from(unordered[1]),
+        ),
+        (
+            "account log answered its kept tip beside two entries at its length, one of an undeclared suite, is neither stopped nor split, in either order",
+            u64::from(unordered[2]),
+        ),
+        (
+            "audience keyring answered a verified entry at its length is one entry longer",
+            u64::from(ungrown[0]),
+        ),
+        (
+            "audience keyring stopped at an undeclared suite and answered a verified entry in the stop's place is no longer",
+            u64::from(ungrown[1]),
+        ),
+        (
+            "store that holds a stop under a root refuses a split under it and writes nothing",
+            u64::from(exclusive[0]),
+        ),
+        (
+            "store that holds a split under a root refuses a stop under it and writes nothing",
+            u64::from(exclusive[1]),
+        ),
+        (
+            "store handed a stop and a split under one root in one keep refuses them and writes nothing",
+            u64::from(exclusive[2]),
+        ),
+        (
+            "store handed the end of the split it holds and a stop under that root holds the stop alone",
+            u64::from(exclusive[3]),
         ),
     ])
 }

@@ -19,16 +19,19 @@ against are opaque to the machine and are not modelled.
   keyring to a split one, nor a split one to a stopped one.
 * **Opens** (`reopened_keeps`, `declared_alone`): an open leaves a split keyring split and a
   stopped one stopped; only `Declared` takes a stopped keyring to an active one.
-* **An answer judged whole** (`judged_order_free`, `looped_judged`, `looped_order_free`): the
-  input an answer is to the condition, judged against the kept log (`Added`), is one in every
-  order of its entries, and the loop that takes the entries one by one comes to that input's
-  state whenever every entry lies at or below the kept tip. A stopped keyring's answer leaves it
-  stopped and an audience's split stands past any answer, entries past the tip and all
-  (`stopped_answered`, `audience_split_answered`).
-* **Past the tip** (`stop_before_apart`): the loop is not order-free once an answer holds an
-  entry past the kept tip beside one apart below it. An entry of an undeclared suite at the kept
-  length, taken first, stops the keyring and ends the loop before the entry apart is met; taken
-  after it, the keyring is split.
+* **An answer judged whole** (`looped_order_free`, `sorted_order_free`): an answer is taken in
+  the order of its entries' places, whatever order they came in, and judged against the kept log
+  before any entry is taken (`Added`). So every answer leaves one condition and one log in every
+  order of its entries, entries past the kept tip and all. Its judgement gives the condition, or
+  a keyring it left active stops (`looped_judged`), and the kept log is only ever extended
+  (`taken_extends`).
+* **Apart first** (`apart_splits`, `apart_before_stop`): an answer judged apart splits an active
+  keyring and takes no entry, so an entry of an undeclared suite at the kept length beside an
+  entry apart below it is a split wherever it came. Two entries at one place are apart, and
+  neither is taken (`twice_taken_neither`).
+* **Not active, nothing taken** (`taken_inactive`, `stopped_answered`,
+  `audience_split_answered`): a stopped keyring's answer leaves its log and its stop as they
+  were, and an audience's split stands past any answer, its log no longer.
 -/
 
 namespace Embedded
@@ -139,33 +142,130 @@ theorem unsettled_stands {s t : State} {inputs : List Input} (h : Runs s inputs 
 
 /-! ## An answer -/
 
-/-- An entry's bytes by name, as a push of them reads: an entry of a declared suite, one of an
-undeclared suite, or bytes that are no entry. -/
-inductive Bytes where
-  | entry (name : Nat)
-  | later (suite : Nat) (name : Nat)
-  | unread (name : Nat)
+/-- What a push reads of an entry's bytes: an entry of a declared suite, one of an undeclared
+suite, or no entry. -/
+inductive Read where
+  | entry
+  | later (suite : Nat)
+  | unread
 deriving DecidableEq, Repr
+
+/-- Bytes are a number here, read by one fixed rule. -/
+def read (bytes : Nat) : Read :=
+  match bytes % 3 with
+  | 0 => .entry
+  | 1 => .later (bytes / 3)
+  | _ => .unread
 
 /-- An entry an answer holds: its place in the log and its bytes. -/
 structure Entry where
   place : Nat
-  bytes : Bytes
+  bytes : Nat
 deriving DecidableEq, Repr
 
+/-- The order an answer's entries are taken in: by place, the bytes breaking a tie. -/
+def before (a b : Entry) : Bool :=
+  decide (a.place < b.place) || (a.place == b.place && decide (a.bytes ≤ b.bytes))
+
+def ins (e : Entry) : List Entry → List Entry
+  | [] => [e]
+  | x :: xs => if before e x then e :: x :: xs else x :: ins e xs
+
+/-- An answer's entries in the order they are taken, whatever order they came in. -/
+def sorted (l : List Entry) : List Entry := l.foldr ins []
+
+/-- One of each entry an answer in order holds twice. -/
+def dedup : List Entry → List Entry
+  | a :: b :: rest => if a = b then dedup (b :: rest) else a :: dedup (b :: rest)
+  | l => l
+
+theorem before_total (a b : Entry) : before a b = true ∨ before b a = true := by
+  simp only [before, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+  omega
+
+theorem before_trans {a b c : Entry} (h₁ : before a b = true) (h₂ : before b c = true) :
+    before a c = true := by
+  simp only [before, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at *
+  omega
+
+theorem before_antisymm {a b : Entry} (h₁ : before a b = true) (h₂ : before b a = true) :
+    a = b := by
+  cases a
+  cases b
+  simp only [before, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq,
+    Entry.mk.injEq] at *
+  omega
+
+theorem ins_perm (e : Entry) (l : List Entry) : (ins e l).Perm (e :: l) := by
+  induction l with
+  | nil => exact List.Perm.refl _
+  | cons x xs ih =>
+    simp only [ins]
+    split
+    · exact List.Perm.refl _
+    · exact (List.Perm.cons x ih).trans (List.Perm.swap e x xs)
+
+theorem sorted_perm (l : List Entry) : (sorted l).Perm l := by
+  induction l with
+  | nil => exact List.Perm.refl _
+  | cons x xs ih => exact (ins_perm x (sorted xs)).trans (List.Perm.cons x ih)
+
+theorem ins_pairwise (e : Entry) {l : List Entry}
+    (h : l.Pairwise (fun a b => before a b = true)) :
+    (ins e l).Pairwise (fun a b => before a b = true) := by
+  induction l with
+  | nil => simp [ins]
+  | cons x xs ih =>
+    rw [List.pairwise_cons] at h
+    simp only [ins]
+    split
+    · rename_i hb
+      rw [List.pairwise_cons]
+      refine ⟨?_, List.pairwise_cons.mpr h⟩
+      intro y hy
+      rcases List.mem_cons.mp hy with hy | hy
+      · rw [hy]; exact hb
+      · exact before_trans hb (h.1 y hy)
+    · rename_i hb
+      rw [List.pairwise_cons]
+      refine ⟨?_, ih h.2⟩
+      intro y hy
+      rcases List.mem_cons.mp ((ins_perm e xs).mem_iff.mp hy) with hy | hy
+      · rw [hy]; exact (before_total e x).resolve_left hb
+      · exact h.1 y hy
+
+theorem sorted_pairwise (l : List Entry) :
+    (sorted l).Pairwise (fun a b => before a b = true) := by
+  induction l with
+  | nil => exact List.Pairwise.nil
+  | cons x xs ih => exact ins_pairwise x ih
+
+/-- Every order of an answer's entries is taken as one. -/
+theorem sorted_order_free {a b : List Entry} (p : a.Perm b) : sorted a = sorted b :=
+  List.Perm.eq_of_pairwise (le := fun a b => before a b = true)
+    (fun _ _ _ _ h₁ h₂ => before_antisymm h₁ h₂) (sorted_pairwise a) (sorted_pairwise b)
+    ((sorted_perm a).trans (p.trans (sorted_perm b).symm))
+
 /-- Whether the kept log holds the entry's bytes at its place. -/
-def holds (kept : List Bytes) (e : Entry) : Bool := kept[e.place]? == some e.bytes
+def holds (kept : List Nat) (e : Entry) : Bool := kept[e.place]? == some e.bytes
 
 /-- Whether the answer holds the kept tip at the kept length. -/
-def agrees (kept : List Bytes) (answer : List Entry) : Bool :=
+def agrees (kept : List Nat) (answer : List Entry) : Bool :=
   answer.any fun e => e.place + 1 == kept.length && holds kept e
 
-/-- Whether the answer holds, at a kept place, an entry the kept log does not. -/
-def parts (kept : List Bytes) (answer : List Entry) : Bool :=
-  answer.any fun e => decide (e.place < kept.length) && !holds kept e
+/-- Whether an answer in order holds two entries at one place. -/
+def twice : List Entry → Bool
+  | a :: b :: rest => a.place == b.place || twice (b :: rest)
+  | _ => false
 
-/-- The input an answer is to the condition, judged whole against the kept log. -/
-def judged (account : Bool) (kept : List Bytes) (answer : List Entry) : Option Input :=
+/-- Whether the answer is apart: it holds, at a kept place, an entry the kept log does not, or
+two entries at one place. -/
+def parts (kept : List Nat) (answer : List Entry) : Bool :=
+  twice answer || answer.any fun e => decide (e.place < kept.length) && !holds kept e
+
+/-- The input an answer in order is to the condition, judged whole against the kept log before
+any entry of it is taken. -/
+def judged (account : Bool) (kept : List Nat) (answer : List Entry) : Option Input :=
   if account && agrees kept answer then some .Agreed
   else if parts kept answer then some .Apart
   else none
@@ -174,135 +274,166 @@ def after (account : Bool) (s : State) : Option Input → State
   | none => s
   | some i => step account s i
 
-theorem any_perm {α : Type} {f : α → Bool} {a b : List α} (p : a.Perm b) : a.any f = b.any f := by
-  rw [Bool.eq_iff_iff]
-  simp only [List.any_eq_true]
-  constructor
-  · rintro ⟨x, hx, hf⟩; exact ⟨x, p.mem_iff.mp hx, hf⟩
-  · rintro ⟨x, hx, hf⟩; exact ⟨x, p.mem_iff.mpr hx, hf⟩
+theorem judged_cases (account : Bool) (kept : List Nat) (answer : List Entry) :
+    judged account kept answer = some .Agreed ∨ judged account kept answer = some .Apart ∨
+      judged account kept answer = none := by
+  unfold judged
+  split
+  · exact .inl rfl
+  · split
+    · exact .inr (.inl rfl)
+    · exact .inr (.inr rfl)
 
-/-- An answer is judged whole: every order of its entries is one input. -/
-theorem judged_order_free (account : Bool) (kept : List Bytes) {a b : List Entry}
-    (p : a.Perm b) : judged account kept a = judged account kept b := by
-  unfold judged agrees parts
-  rw [any_perm p, any_perm p]
-
-/-- A ring as one answer's loop holds it: the entries stored, the condition, and whether the loop
-ended before its entries did. -/
+/-- A ring as one answer leaves it: the entries stored and the condition. -/
 structure Ring where
-  stored : List Bytes
+  stored : List Nat
   cond : State
-  ended : Bool
 deriving DecidableEq, Repr
 
-/-- One entry of an answer taken, as `entries_answered` takes it. -/
-def take (account agreed : Bool) (r : Ring) (e : Entry) : Ring :=
-  if r.ended then r
-  else if e.place < r.stored.length then
-    if !agreed && !holds r.stored e then { r with cond := step account r.cond .Apart } else r
-  else
-    match r.cond with
-    | .Split => r
-    | _ =>
-      if e.place ≠ r.stored.length then r
-      else
-        match e.bytes with
-        | .entry _ => { r with stored := r.stored ++ [e.bytes] }
-        | .later suite _ => { r with cond := step account r.cond (.Stopped suite), ended := true }
-        | .unread _ => { r with ended := true }
+/-- An answer's entries taken in order, as `entries_answered` takes them once it has judged the
+answer: an entry at a kept place is passed, and so is every entry while the keyring is not active;
+an entry past the length, or one of two at a place, ends the answer; an entry at the length is
+pushed, stops the keyring, or ends the answer unread. -/
+def taken (account : Bool) (r : Ring) : List Entry → Ring
+  | [] => r
+  | e :: rest =>
+    if e.place < r.stored.length then taken account r rest
+    else if r.cond ≠ .Active then taken account r rest
+    else if e.place ≠ r.stored.length ∨ rest.head?.map (·.place) = some e.place then r
+    else
+      match read e.bytes with
+      | .entry => taken account { r with stored := r.stored ++ [e.bytes] } rest
+      | .later suite => { r with cond := step account r.cond (.Stopped suite) }
+      | .unread => r
 
-/-- An answer taken entry by entry, in the order it holds them. -/
-def looped (account : Bool) (kept : List Bytes) (s : State) (answer : List Entry) : Ring :=
-  let agreed := account && agrees kept answer
-  answer.foldl (take account agreed)
-    { stored := kept, cond := if agreed then step account s .Agreed else s, ended := false }
+/-- An answer as the code takes it, in whatever order its entries came. -/
+def looped (account : Bool) (kept : List Nat) (s : State) (answer : List Entry) : Ring :=
+  taken account
+    { stored := kept, cond := after account s (judged account kept (dedup (sorted answer))) }
+    (dedup (sorted answer))
 
-theorem step_apart_twice (account : Bool) (s : State) :
-    step account (step account s .Apart) .Apart = step account s .Apart := by
-  cases s <;> rfl
-
-theorem fold_below (account agreed : Bool) (kept : List Bytes) (l : List Entry)
-    (hb : ∀ e ∈ l, e.place < kept.length) (c : State) :
-    l.foldl (take account agreed) { stored := kept, cond := c, ended := false } =
-      { stored := kept,
-        cond := if !agreed && parts kept l then step account c .Apart else c,
-        ended := false } := by
-  induction l generalizing c with
-  | nil => simp [parts]
-  | cons e l ih =>
-    have he : e.place < kept.length := hb e List.mem_cons_self
-    have hl : ∀ x ∈ l, x.place < kept.length := fun x hx => hb x (List.mem_cons_of_mem _ hx)
-    simp only [List.foldl_cons, take, he, ite_true, Bool.false_eq_true, ite_false]
-    cases agreed <;> cases hh : holds kept e <;>
-      simp [ih hl, parts, he, hh, step_apart_twice] <;>
-      split <;> simp_all [step_apart_twice]
-
-/-- Every entry at or below the kept tip: the loop comes to the state of the answer judged whole,
-and the kept log is as it was. -/
-theorem looped_judged (account : Bool) (kept : List Bytes) (s : State) (answer : List Entry)
-    (hb : ∀ e ∈ answer, e.place < kept.length) :
-    looped account kept s answer =
-      { stored := kept, cond := after account s (judged account kept answer), ended := false } := by
-  simp only [looped, fold_below account _ kept answer hb, judged]
-  cases h : (account && agrees kept answer) <;> cases hp : parts kept answer <;> simp [after]
-
-/-- So the loop is order-free over entries at or below the kept tip. -/
-theorem looped_order_free (account : Bool) (kept : List Bytes) (s : State) {a b : List Entry}
-    (p : a.Perm b) (hb : ∀ e ∈ a, e.place < kept.length) :
-    looped account kept s a = looped account kept s b := by
-  rw [looped_judged account kept s a hb,
-    looped_judged account kept s b (fun e he => hb e (p.mem_iff.mpr he)),
-    judged_order_free account kept p]
-
-theorem take_stopped (account agreed : Bool) (r : Ring) (e : Entry) (suite : Nat)
-    (h : r.cond = .Unsuited suite) : (take account agreed r e).cond = .Unsuited suite := by
-  unfold take
-  repeat' split
-  all_goals simp_all [step]
-
-theorem fold_stopped (account agreed : Bool) (suite : Nat) (l : List Entry) (r : Ring)
-    (h : r.cond = .Unsuited suite) : (l.foldl (take account agreed) r).cond = .Unsuited suite := by
-  induction l generalizing r with
-  | nil => exact h
-  | cons e l ih => exact ih _ (take_stopped account agreed r e suite h)
-
-/-- No answer ends a stop or turns it into a split, whatever its entries and their order. -/
-theorem stopped_answered (account : Bool) (kept : List Bytes) (suite : Nat)
-    (answer : List Entry) : (looped account kept (.Unsuited suite) answer).cond = .Unsuited suite := by
+/-- Every answer comes to one ring in every order of its entries: the condition and the log. -/
+theorem looped_order_free (account : Bool) (kept : List Nat) (s : State) {a b : List Entry}
+    (p : a.Perm b) : looped account kept s a = looped account kept s b := by
   unfold looped
-  apply fold_stopped
-  split <;> rfl
+  rw [sorted_order_free p]
 
-theorem take_split (agreed : Bool) (r : Ring) (e : Entry) (h : r.cond = .Split) :
-    (take false agreed r e).cond = .Split := by
-  unfold take
-  repeat' split
-  all_goals simp_all [step]
+/-- A keyring that is not active takes no entry: its log and its condition stand. -/
+theorem taken_inactive (account : Bool) (r : Ring) (l : List Entry) (h : r.cond ≠ .Active) :
+    taken account r l = r := by
+  induction l with
+  | nil => rfl
+  | cons e rest ih =>
+    simp [taken, h, ih]
 
-theorem fold_split (agreed : Bool) (l : List Entry) (r : Ring) (h : r.cond = .Split) :
-    (l.foldl (take false agreed) r).cond = .Split := by
-  induction l generalizing r with
-  | nil => exact h
-  | cons e l ih => exact ih _ (take_split agreed r e h)
+/-- Taking entries moves an active keyring's condition only to a stop. -/
+theorem taken_cond (account : Bool) (l : List Entry) : ∀ r : Ring,
+    (taken account r l).cond = r.cond ∨
+      (r.cond = .Active ∧ ∃ suite, (taken account r l).cond = .Unsuited suite) := by
+  induction l with
+  | nil => intro r; exact .inl rfl
+  | cons e rest ih =>
+    intro r
+    unfold taken
+    split
+    · exact ih r
+    · split
+      · exact ih r
+      · rename_i ha
+        have hr : r.cond = .Active := Classical.not_not.mp ha
+        split
+        · exact .inl rfl
+        · split
+          · rcases ih { r with stored := r.stored ++ [e.bytes] } with h | ⟨_, h⟩
+            · exact .inl h
+            · exact .inr ⟨hr, h⟩
+          · rename_i suite _
+            exact .inr ⟨hr, suite, by simp [hr, step]⟩
+          · exact .inl rfl
 
-/-- No answer ends an audience's split: it ends in its successor (`Succeeded`). -/
-theorem audience_split_answered (kept : List Bytes) (answer : List Entry) :
-    (looped false kept .Split answer).cond = .Split := by
+/-- The kept log is never replaced: an answer only extends it. -/
+theorem taken_extends (account : Bool) (l : List Entry) : ∀ r : Ring,
+    ∃ more, (taken account r l).stored = r.stored ++ more := by
+  induction l with
+  | nil => intro r; exact ⟨[], by simp [taken]⟩
+  | cons e rest ih =>
+    intro r
+    unfold taken
+    split
+    · exact ih r
+    · split
+      · exact ih r
+      · split
+        · exact ⟨[], by simp⟩
+        · split
+          · obtain ⟨more, h⟩ := ih { r with stored := r.stored ++ [e.bytes] }
+            exact ⟨e.bytes :: more, by simp [h]⟩
+          · exact ⟨[], by simp⟩
+          · exact ⟨[], by simp⟩
+
+/-- An answer leaves the condition its judgement gives, or stops a keyring that judgement left
+active. -/
+theorem looped_judged (account : Bool) (kept : List Nat) (s : State) (answer : List Entry) :
+    (looped account kept s answer).cond =
+        after account s (judged account kept (dedup (sorted answer))) ∨
+      (after account s (judged account kept (dedup (sorted answer))) = .Active ∧
+        ∃ suite, (looped account kept s answer).cond = .Unsuited suite) :=
+  taken_cond account _ _
+
+/-- An answer judged apart splits an active keyring and takes no entry of it, one of an
+undeclared suite at the kept length and all, wherever in the answer it came. -/
+theorem apart_splits (account : Bool) (kept : List Nat) (answer : List Entry)
+    (h : judged account kept (dedup (sorted answer)) = some .Apart) :
+    looped account kept .Active answer = { stored := kept, cond := .Split } := by
   unfold looped
-  apply fold_split
-  simp
+  rw [h]
+  exact taken_inactive _ _ _ (by simp [after, step])
 
-/-! ## Past the tip -/
+/-- No answer ends a stop, turns it into a split or grows the log it stopped, whatever its
+entries and their order. -/
+theorem stopped_answered (account : Bool) (kept : List Nat) (suite : Nat) (answer : List Entry) :
+    looped account kept (.Unsuited suite) answer = { stored := kept, cond := .Unsuited suite } := by
+  unfold looped
+  have h : after account (.Unsuited suite) (judged account kept (dedup (sorted answer))) =
+      .Unsuited suite := by
+    rcases judged_cases account kept (dedup (sorted answer)) with h | h | h <;> rw [h] <;> rfl
+  rw [h]
+  exact taken_inactive _ _ _ (by simp)
 
-/-- A kept log of two entries, answered an entry apart at its first place and an entry of suite 3
-at its length. -/
-def mixed : List Entry := [⟨0, .entry 9⟩, ⟨2, .later 3 0⟩]
+/-- No answer ends an audience's split or grows its log: it ends in its successor
+(`Succeeded`). -/
+theorem audience_split_answered (kept : List Nat) (answer : List Entry) :
+    looped false kept .Split answer = { stored := kept, cond := .Split } := by
+  unfold looped
+  have h : after false .Split (judged false kept (dedup (sorted answer))) = .Split := by
+    rcases judged_cases false kept (dedup (sorted answer)) with h | h | h <;> rw [h] <;> rfl
+  rw [h]
+  exact taken_inactive _ _ _ (by simp)
 
-/-- The entry apart taken first splits the keyring; the entry of an undeclared suite taken first
-stops it and ends the loop, and the entry apart is never met. -/
-theorem stop_before_apart :
-    (looped true [.entry 0, .entry 1] .Active mixed).cond = .Split ∧
-    (looped true [.entry 0, .entry 1] .Active mixed.reverse).cond = .Unsuited 3 := by
+/-! ## Past the tip
+
+A kept log of two entries, `[0, 3]`, answered in each order. -/
+
+/-- An entry apart at the first place beside an entry of suite 3 at the length: a split, the
+entry of suite 3 never taken. -/
+theorem apart_before_stop :
+    looped true [0, 3] .Active [⟨0, 9⟩, ⟨2, 10⟩] = { stored := [0, 3], cond := .Split } ∧
+    looped true [0, 3] .Active [⟨2, 10⟩, ⟨0, 9⟩] = { stored := [0, 3], cond := .Split } := by
+  decide
+
+/-- An entry at the length beside one of suite 3 past it: the entry is pushed and the keyring
+stops. -/
+theorem pushed_then_stopped :
+    looped true [0, 3] .Active [⟨2, 6⟩, ⟨3, 10⟩] = { stored := [0, 3, 6], cond := .Unsuited 3 } ∧
+    looped true [0, 3] .Active [⟨3, 10⟩, ⟨2, 6⟩] = { stored := [0, 3, 6], cond := .Unsuited 3 } := by
+  decide
+
+/-- The kept tip beside two entries at the length, one of an undeclared suite: the answer agrees,
+so it raises no split, and neither entry is taken. -/
+theorem twice_taken_neither :
+    looped true [0, 3] .Active [⟨1, 3⟩, ⟨2, 6⟩, ⟨2, 1⟩] = { stored := [0, 3], cond := .Active } ∧
+    looped true [0, 3] .Active [⟨2, 1⟩, ⟨2, 6⟩, ⟨1, 3⟩] = { stored := [0, 3], cond := .Active } ∧
+    looped false [0, 3] .Active [⟨2, 6⟩, ⟨2, 1⟩] = { stored := [0, 3], cond := .Split } := by
   decide
 
 end Condition

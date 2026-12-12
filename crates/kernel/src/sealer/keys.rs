@@ -1394,13 +1394,37 @@ impl Keys {
 type Branch = (u64, Digest, [u8; 32]);
 
 /// docs/spec/sync/keys.yaml, Added
-fn agrees(ring: &Ring, entries: &[Value]) -> bool {
-    entries.iter().any(|entry| {
-        let at = number(entry.get("at")).filter(|at| at + 1 == ring.length());
-        let held = at.and_then(|at| ring.stored.get(usize::try_from(at).ok()?));
-        held.zip(entry.get("bytes").and_then(bytes_of))
-            .is_some_and(|(held, bytes)| held.bytes == bytes)
+fn placed(entries: &[Value]) -> Vec<(u64, &[u8])> {
+    let mut read: Vec<(u64, &[u8])> = entries
+        .iter()
+        .filter_map(|entry| {
+            let bytes = entry.get("bytes").and_then(bytes_of)?;
+            Some((number(entry.get("at"))?, bytes))
+        })
+        .collect();
+    read.sort_unstable();
+    read.dedup();
+    read
+}
+
+/// docs/spec/sync/keys.yaml, Added
+fn agrees(ring: &Ring, read: &[(u64, &[u8])]) -> bool {
+    read.iter().any(|&(at, bytes)| {
+        let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
+        at + 1 == ring.length() && held.is_some_and(|held| held.bytes == bytes)
     })
+}
+
+/// docs/spec/sync/keys.yaml, Added
+fn apart(ring: &Ring, read: &[(u64, &[u8])]) -> bool {
+    let twice = read
+        .windows(2)
+        .any(|pair| matches!(pair, [(one, _), (other, _)] if one == other));
+    twice
+        || read.iter().any(|&(at, bytes)| {
+            let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
+            at < ring.length() && held.is_some_and(|held| held.bytes != bytes)
+        })
 }
 
 /// docs/spec/sync/keys.yaml, Succeeded

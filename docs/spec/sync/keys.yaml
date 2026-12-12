@@ -349,7 +349,10 @@ Split:
     when its first entry stopped it, so a store opened again holds every stop it held, refusing
     alike with no answer since. No answer ends a stop; a version that declares the suite a kept
     stop names drops it at its open and reads on. An answer apart from a stopped keyring's kept
-    entries so raises no split: the keyring stays stopped. A split is kept with its log alike,
+    entries so raises no split: the keyring stays stopped. A keyring that is stopped or split
+    takes no entry an answer holds past its kept length, an entry this version reads in the stop's
+    place and all: its log is no longer for any answer, a log this device will neither sign on
+    nor seal under (Condition). A split is kept with its log alike,
     under the log's root, with each device its entries are held against (Succeeded), written in the
     commit that keeps the turn that raised it, so a store opened again holds every split it held
     and the device signs and wraps nothing it would not have before it closed: no open ends a
@@ -1176,7 +1179,14 @@ Added:
     Succeeded). An answer is judged whole, in whatever order its entries come: one holding the kept
     tip at the kept length ends that split and raises none, an entry of it below the tip that the
     kept log does not hold beside it or before it, for the tip's digest covers every entry under
-    it and the kept log is never replaced. While its account's newest generation is one the audience's newest `Key` does not
+    it and the kept log is never replaced. It is judged before any entry of it is taken, and its
+    entries are taken in the order of their places, never the order they came in: an answer that
+    does not agree and holds, at a kept place, an entry the kept log does not, or two entries at
+    one place, is apart, and no entry of it is taken, one of an undeclared suite past the tip
+    stopping nothing; an answer that is not apart extends the log entry by entry from the kept
+    length, ending at a place it does not hold, at a place it holds two entries of, neither
+    taken, or at the entry that stops the keyring (Split, Condition;
+    `lean/Embedded/Condition.lean`, `looped_order_free`, `apart_splits`). While its account's newest generation is one the audience's newest `Key` does not
     name for it (Recipient) or a re-key of its own account is unanswered, sealing to that audience
     waits for that answer while the deployment is reachable and refuses `EMBEDDED_UNHELD` while it
     is not (fields/sealed.yaml, Unkeyed). A removal this device owes is no such wait: until the
@@ -1394,12 +1404,19 @@ Condition:
     joins the ones it holds; an answer that agrees ends an account log's split and no audience's
     (Added, Succeeded); an entry of an undeclared suite stops an active keyring and leaves a split
     or a stopped one as it is. An open holds the condition its store kept (Held), but that a
-    version declaring the suite a kept stop names drops the stop, the keyring active. Only an
+    version declaring the suite a kept stop names drops the stop, the keyring active. A store
+    holds a stop or a split under a root, never both: a keep that would write one where the other
+    stands is refused whole, writing nothing, and a keep that ends one and begins the other is
+    taken, the ended one gone first. Were both ever held, the stop is the one an open takes and
+    the split is dropped: a stopped keyring is signed nothing at all, where a split one is
+    succeeded (Succeeded), and a successor rooted at the entries this version read would name the
+    members of a log a later version has since moved. Only an
     active keyring is settled (Ordered), so a split or a stopped one is signed nothing, added no
     member and re-keyed by no input but the answer that agrees or that open
     (`lean/Embedded/Condition.lean`, `unsettled_stands`, `reopened_keeps`, `declared_alone`), and
-    an answer's entries at or below the kept tip are one input in every order they come in
-    (`judged_order_free`, `looped_order_free`).
+    every answer leaves one condition and one log in every order its entries come in, a keyring
+    that is not active taking none of them (`looped_order_free`, `stopped_answered`,
+    `audience_split_answered`).
   from: [Split, Succeeded, Added, Held, Ordered, fields/sealed.Suited, principles.Explicit]
   machine:
     states:

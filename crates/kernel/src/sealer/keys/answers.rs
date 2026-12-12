@@ -3,8 +3,8 @@
 use super::{
     Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, KEY_ID, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, StorageError, Value, Wraps,
-    agrees, bytes_of, diverged, fixed, kind_byte, kind_named, number, refused, sender_of,
-    unordered, unrootable, walk,
+    agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused,
+    sender_of, unordered, unrootable, walk,
 };
 
 impl Keys {
@@ -183,35 +183,35 @@ impl Keys {
         let mut kept = 0_usize;
         let mut stopped = false;
         let mut branch = None;
-        let agrees = account && agrees(ring, entries);
+        let answer = placed(entries);
+        let agrees = account && agrees(ring, &answer);
         if agrees && ring.split() {
             ring.agree(root, &mut self.unkept);
             kept += 1;
         }
-        for entry in entries {
-            let Some(at) = number(entry.get("at")) else {
-                continue;
-            };
-            let Some(bytes) = entry.get("bytes").and_then(bytes_of) else {
-                break;
-            };
+        if !agrees && ring.active() && apart(ring, &answer) {
+            ring.part(root, &mut self.unkept);
+            kept += 1;
+        }
+        for (next, &(at, bytes)) in (1..).zip(&answer) {
             if at < ring.length() {
                 let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
                 if !agrees && held.is_some_and(|held| held.bytes != bytes) {
-                    if ring.active() {
-                        ring.part(root, &mut self.unkept);
-                        kept += 1;
-                    }
                     diverged(ring, (root, &mut self.unkept), &mut branch, at, bytes);
                 }
                 continue;
             }
-            if ring.split() {
-                diverged(ring, (root, &mut self.unkept), &mut branch, at, bytes);
+            // docs/spec/sync/keys.yaml, Condition
+            if !ring.active() {
+                if ring.split() {
+                    diverged(ring, (root, &mut self.unkept), &mut branch, at, bytes);
+                }
                 continue;
             }
-            if at != ring.length() {
-                continue;
+            // docs/spec/sync/keys.yaml, Added
+            let twice = answer.get(next).is_some_and(|(place, _)| *place == at);
+            if at != ring.length() || twice {
+                break;
             }
             // docs/spec/sync/keys.yaml, Staged
             let own = ring

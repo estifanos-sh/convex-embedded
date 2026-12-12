@@ -302,6 +302,17 @@ fn malformed() -> StorageError {
     StorageError::IncompatibleStore("a keyring entry is not its layout".to_owned())
 }
 
+/// docs/spec/sync/keys.yaml, Condition
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn opposed() -> StorageError {
+    StorageError::Unsatisfiable(
+        "a keyring is stopped or split, never both: its store holds the other under this root"
+            .to_owned(),
+    )
+}
+
 fn root_of(bytes: &[u8]) -> Result<[u8; 32], StorageError> {
     <[u8; 32]>::try_from(bytes).map_err(|_| malformed())
 }
@@ -625,46 +636,48 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    pub(crate) fn keyrings_stop(&mut self, principal: &str, stop: &KeyringStop) {
-        let key = self
-            .keyrings(STOPS, principal)
-            .fixed(&stop.root)
-            .into_bytes();
-        let record = Record::with_capacity(48)
-            .int(i64::from(stop.suite))
-            .opt_bytes(stop.tip.as_ref().map(<[u8; 32]>::as_slice));
-        self.write(key, record.into_bytes());
-    }
-
-    pub(crate) fn keyrings_unstop(&mut self, principal: &str, root: &[u8; 32]) {
-        let key = self.keyrings(STOPS, principal).fixed(root).into_bytes();
-        self.delete(key);
-    }
-
-    /// The splits `ended` gone with every signer held against them, then `splits` kept: one a
-    /// turn ended and raised again stands, under the signers held against it since.
-    pub(crate) fn keyrings_splits(
+    /// docs/spec/sync/keys.yaml, Condition: the stops and splits `kept` ends gone, a split with
+    /// every signer held against it, then those it begins kept, so one ended and begun again in
+    /// a turn stands. A root holds a stop or a split, never both: the second is refused.
+    pub(crate) fn keyrings_conditions(
         &mut self,
         principal: &str,
-        ended: &[[u8; 32]],
-        splits: &[KeyringSplit],
-    ) {
-        for root in ended {
+        kept: &KeyringsHeld,
+    ) -> Result<(), StorageError> {
+        for root in &kept.unstopped {
+            let key = self.keyrings(STOPS, principal).fixed(root);
+            self.delete(key);
+        }
+        for root in &kept.unsplit {
             let prefix = self.keyrings(SPLITS, principal).fixed(root);
             let end = prefix.end();
-            self.delete_range(prefix.into_bytes(), end);
+            self.delete_range(prefix, end);
         }
-        for split in splits {
+        for stop in &kept.stops {
+            if self.held(self.keyrings(SPLITS, principal).fixed(&stop.root))? {
+                return Err(opposed());
+            }
+            let key = self.keyrings(STOPS, principal).fixed(&stop.root);
+            let record = Record::with_capacity(48)
+                .int(i64::from(stop.suite))
+                .opt_bytes(stop.tip.as_ref().map(<[u8; 32]>::as_slice));
+            self.write(key, record.into_bytes());
+        }
+        for split in &kept.splits {
+            if self.held(self.keyrings(STOPS, principal).fixed(&split.root))? {
+                return Err(opposed());
+            }
             let key = self.keyrings(SPLITS, principal).fixed(&split.root);
-            self.write(key.into_bytes(), Vec::new());
+            self.write(key, Vec::new());
             for signer in &split.apart {
                 let key = self
                     .keyrings(SPLITS, principal)
                     .fixed(&split.root)
                     .fixed(signer);
-                self.write(key.into_bytes(), Vec::new());
+                self.write(key, Vec::new());
             }
         }
+        Ok(())
     }
 
     pub(crate) fn keyrings_answered(&mut self, principal: &str, root: &[u8; 32]) {

@@ -112,14 +112,7 @@ impl Keyrings<'_> {
                     for device in &kept.unpredecessors {
                         keys.keyrings_unpredecessor(principal, device);
                     }
-                    for stop in &kept.stops {
-                        keys.keyrings_stop(principal, stop);
-                    }
-                    for root in &kept.unstopped {
-                        keys.keyrings_unstop(principal, root);
-                    }
-                    keys.keyrings_splits(principal, &kept.unsplit, &kept.splits);
-                    Ok(())
+                    keys.keyrings_conditions(principal, kept)
                 })
             })
         })
