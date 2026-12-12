@@ -78,9 +78,10 @@ struct Kind: Identifiable, Equatable {
   var text: Bool { type != "divider" }
 }
 
-/// The keyboard's toolbar, the system's own bar above the keyboard: the block's kind and its marks
-/// as menus, nesting, selecting blocks and hiding the keyboard; while a slash command is typed, the
-/// kinds its words match. Its menus read the marks and kind when they open.
+/// The keyboard's bar above the keyboard, one row of system glass pills that scrolls sideways: the
+/// block's kind as a menu, its marks, nesting and selecting blocks, with hiding the keyboard held
+/// at the trailing end; while a slash command is typed, every kind its words match, the
+/// highlighted one tinted. Switching between the two crossfades.
 @MainActor
 final class Toolbar {
   enum Act {
@@ -93,60 +94,70 @@ final class Toolbar {
     case done
   }
 
-  var marks: Set<String> = []
-  var kind = Kind.all[0]
+  var marks: Set<String> = [] {
+    didSet { if marks != oldValue, matches.isEmpty { show() } }
+  }
+  var kind = Kind.all[0] {
+    didSet { if kind != oldValue, matches.isEmpty { show() } }
+  }
   var act: (Act) -> Void = { _ in }
   /// The slash command's kinds, best first; none while no slash command is typed.
   var matches: [Kind] = [] {
-    didSet { if matches != oldValue { show() } }
+    didSet {
+      guard matches != oldValue else { return }
+      bar.show(pills, end: end, crossfade: matches.isEmpty != oldValue.isEmpty, start: true)
+    }
   }
   var highlighted = 0 {
-    didSet { if highlighted != oldValue { show() } }
+    didSet {
+      guard highlighted != oldValue else { return }
+      show()
+      bar.reveal(highlighted)
+    }
   }
   var choose: (Kind) -> Void = { _ in }
-  let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
-
-  /// The slash command's kinds the bar holds; the rest are under More.
-  private static let shown = 2
+  let bar = KeyStrip(frame: CGRect(x: 0, y: 0, width: 320, height: KeyStrip.height))
 
   init() {
-    bar.autoresizingMask = .flexibleWidth
-    bar.tintColor = Theme.UI.accentBase
-    bar.sizeToFit()
     show()
   }
 
   private func show() {
-    bar.setItems(matches.isEmpty ? formatting : kinds, animated: false)
+    bar.show(pills, end: end, crossfade: false, start: false)
   }
 
-  private var formatting: [UIBarButtonItem] {
-    [
-      UIBarButtonItem(
-        title: "Turn into", image: UIImage(systemName: "textformat"), primaryAction: nil,
-        menu: UIMenu(children: [
-          UIDeferredMenuElement.uncached { [weak self] done in
-            guard let self else { return done([]) }
-            done(Kind.all.map { kind in self.action(kind, on: kind == self.kind) { $0.act(.turn(kind)) } })
-          }
-        ])),
-      UIBarButtonItem(
-        title: "Format", image: UIImage(systemName: "bold.italic.underline"), primaryAction: nil,
-        menu: UIMenu(children: [
-          UIDeferredMenuElement.uncached { [weak self] done in
-            guard let self else { return done([]) }
-            done(
-              Self.marks.map { key, title, symbol in
-                self.action(title, symbol, on: self.marks.contains(key)) { $0.act(.mark(key)) }
-              } + [self.action("Link…", "link", on: self.marks.contains("link")) { $0.act(.link) }])
-          }
-        ])),
-      button("decrease.indent", "Outdent", .outdent),
-      button("increase.indent", "Indent", .indent),
-      button("checkmark.circle", "Select blocks", .select),
-      .flexibleSpace(),
-      button("keyboard.chevron.compact.down", "Hide keyboard", .done),
-    ]
+  private var pills: [UIButton] {
+    matches.isEmpty ? formatting : kinds
+  }
+
+  private var end: UIButton? {
+    guard matches.isEmpty else { return nil }
+    return pill(nil, "keyboard.chevron.compact.down", "Hide keyboard", on: false) { $0.act(.done) }
+  }
+
+  private var kinds: [UIButton] {
+    matches.enumerated().map { index, kind in
+      pill(kind.title, kind.symbol, kind.title, on: index == highlighted) { $0.choose(kind) }
+    }
+  }
+
+  private var formatting: [UIButton] {
+    let turn = Self.pill(kind.title, kind.symbol, "Turn into", on: false)
+    turn.configuration?.indicator = .popup
+    turn.showsMenuAsPrimaryAction = true
+    turn.menu = UIMenu(title: "Turn into", children: Kind.all.map { kind in
+      UIAction(title: kind.title, image: UIImage(systemName: kind.symbol), state: kind == self.kind ? .on : .off) {
+        [weak self] _ in self?.act(.turn(kind))
+      }
+    })
+    return [turn]
+      + Self.marks.map { key, label, symbol in pill(nil, symbol, label, on: marks.contains(key)) { $0.act(.mark(key)) } }
+      + [
+        pill(nil, "link", "Link", on: marks.contains("link")) { $0.act(.link) },
+        pill(nil, "decrease.indent", "Outdent", on: false) { $0.act(.outdent) },
+        pill(nil, "increase.indent", "Indent", on: false) { $0.act(.indent) },
+        pill(nil, "checkmark.circle", "Select blocks", on: false) { $0.act(.select) },
+      ]
   }
 
   private static let marks = [
@@ -154,43 +165,146 @@ final class Toolbar {
     ("strike", "Strikethrough", "strikethrough"), ("code", "Code", "chevron.left.forwardslash.chevron.right"),
   ]
 
-  private var kinds: [UIBarButtonItem] {
-    var items = matches.prefix(Self.shown).enumerated().map { index, kind in
-      prominent(
-        UIBarButtonItem(primaryAction: UIAction(title: kind.title) { [weak self] _ in self?.choose(kind) }),
-        index == highlighted)
+  private func pill(_ title: String?, _ symbol: String, _ label: String, on: Bool, _ run: @escaping (Toolbar) -> Void)
+    -> UIButton
+  {
+    let button = Self.pill(title, symbol, label, on: on)
+    button.addAction(UIAction { [weak self] _ in if let self { run(self) } }, for: .primaryActionTriggered)
+    return button
+  }
+
+  /// One pill: an icon and, when it has one, a label; the state it is in is a light accent tint.
+  private static func pill(_ title: String?, _ symbol: String, _ label: String, on: Bool) -> UIButton {
+    var config: UIButton.Configuration = on ? .tinted() : .glass()
+    config.image = UIImage(systemName: symbol)
+    config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .subheadline, scale: .medium)
+    config.imagePadding = Theme.spaceSm - 2
+    config.cornerStyle = .capsule
+    config.baseForegroundColor = Theme.UI.contentPrimary
+    config.title = title
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+      var attributes = attributes
+      attributes.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .medium))
+      return attributes
     }
-    if matches.count > Self.shown {
-      let more = matches.dropFirst(Self.shown).map { kind in action(kind, on: false) { $0.choose(kind) } }
-      items.append(
-        prominent(
-          UIBarButtonItem(
-            title: "More", image: UIImage(systemName: "ellipsis"), primaryAction: nil, menu: UIMenu(children: more)),
-          highlighted >= Self.shown))
+    config.contentInsets = title == nil
+      ? NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+      : NSDirectionalEdgeInsets(top: 0, leading: Theme.spaceMd, bottom: 0, trailing: Theme.spaceLg - 2)
+    let button = UIButton(configuration: config)
+    button.tintColor = Theme.UI.accentBase
+    button.accessibilityLabel = label
+    if on { button.accessibilityTraits.insert(.selected) }
+    button.heightAnchor.constraint(equalToConstant: KeyStrip.pill).isActive = true
+    button.setContentHuggingPriority(.required, for: .horizontal)
+    button.setContentCompressionResistancePriority(.required, for: .horizontal)
+    if title == nil { button.widthAnchor.constraint(equalToConstant: KeyStrip.pill + Theme.spaceSm).isActive = true }
+    return button
+  }
+}
+
+/// The keyboard bar's view: its pills in a row that scrolls sideways and fades at its trailing edge
+/// while more of the row lies past it, and one pill held at the trailing end.
+final class KeyStrip: UIView, UIScrollViewDelegate {
+  static let height: CGFloat = 52
+  static let pill: CGFloat = 36
+
+  private let clip = UIView()
+  private let scroll = UIScrollView()
+  private let row = UIStackView()
+  private let tail = UIStackView()
+  private let fade = CAGradientLayer()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    autoresizingMask = .flexibleWidth
+    backgroundColor = .clear
+    scroll.showsHorizontalScrollIndicator = false
+    scroll.alwaysBounceHorizontal = true
+    scroll.contentInset = UIEdgeInsets(top: 0, left: Theme.spaceMd, bottom: 0, right: Theme.spaceMd)
+    scroll.delegate = self
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = Theme.spaceSm
+    fade.startPoint = CGPoint(x: 0, y: 0.5)
+    fade.endPoint = CGPoint(x: 1, y: 0.5)
+    fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+    let outer = UIStackView(arrangedSubviews: [clip, tail])
+    outer.alignment = .center
+    outer.spacing = Theme.spaceXs
+    for view in [outer, scroll, row] { view.translatesAutoresizingMaskIntoConstraints = false }
+    addSubview(outer)
+    clip.addSubview(scroll)
+    scroll.addSubview(row)
+    NSLayoutConstraint.activate([
+      outer.leadingAnchor.constraint(equalTo: leadingAnchor),
+      outer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.spaceMd),
+      outer.topAnchor.constraint(equalTo: topAnchor),
+      outer.bottomAnchor.constraint(equalTo: bottomAnchor),
+      clip.heightAnchor.constraint(equalTo: outer.heightAnchor),
+      scroll.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: clip.topAnchor),
+      scroll.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
+      row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+      row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+      row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+    ])
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: Self.height) }
+
+  /// Replaces the pills; `start` scrolls back to the first, `crossfade` fades the old row out over
+  /// the new one.
+  func show(_ pills: [UIButton], end: UIButton?, crossfade: Bool, start: Bool) {
+    let old = crossfade && window != nil ? snapshotView(afterScreenUpdates: false) : nil
+    UIView.performWithoutAnimation {
+      for view in row.arrangedSubviews + tail.arrangedSubviews { view.removeFromSuperview() }
+      for pill in pills { row.addArrangedSubview(pill) }
+      if let end { tail.addArrangedSubview(end) }
+      tail.isHidden = end == nil
+      if start { scroll.contentOffset = CGPoint(x: -scroll.adjustedContentInset.left, y: 0) }
+      layoutIfNeeded()
     }
-    return items + [.flexibleSpace()]
-  }
-
-  private func prominent(_ item: UIBarButtonItem, _ on: Bool) -> UIBarButtonItem {
-    if on { item.style = .prominent }
-    return item
-  }
-
-  private func button(_ symbol: String, _ label: String, _ act: Act) -> UIBarButtonItem {
-    let item = UIBarButtonItem(
-      primaryAction: UIAction(title: label, image: UIImage(systemName: symbol)) { [weak self] _ in self?.act(act) })
-    item.accessibilityLabel = label
-    return item
-  }
-
-  private func action(_ kind: Kind, on: Bool, _ run: @escaping (Toolbar) -> Void) -> UIAction {
-    action(kind.title, kind.symbol, on: on, run)
-  }
-
-  private func action(_ title: String, _ symbol: String, on: Bool, _ run: @escaping (Toolbar) -> Void) -> UIAction {
-    UIAction(title: title, image: UIImage(systemName: symbol), state: on ? .on : .off) { [weak self] _ in
-      if let self { run(self) }
+    guard let old else { return }
+    addSubview(old)
+    UIView.animate(withDuration: Theme.motionStandard, delay: 0, options: [.allowUserInteraction]) {
+      old.alpha = 0
+    } completion: { _ in
+      old.removeFromSuperview()
     }
+  }
+
+  /// Scrolls the pill at `index` into view.
+  func reveal(_ index: Int) {
+    guard row.arrangedSubviews.indices.contains(index) else { return }
+    layoutIfNeeded()
+    let frame = row.convert(row.arrangedSubviews[index].frame, to: scroll)
+    scroll.scrollRectToVisible(frame.insetBy(dx: -Theme.spaceXxxl, dy: 0), animated: !UIAccessibility.isReduceMotionEnabled)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    shade()
+  }
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    shade()
+  }
+
+  /// Fades the trailing edge while more of the row lies past it.
+  private func shade() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    let width = clip.bounds.width
+    let past = scroll.contentSize.width + scroll.adjustedContentInset.right - scroll.contentOffset.x - width > 1
+    fade.frame = clip.bounds
+    fade.locations = [0, NSNumber(value: width > 0 ? 1 - Theme.spaceXxxl / width : 1), 1]
+    clip.layer.mask = past ? fade : nil
+    CATransaction.commit()
   }
 }
 

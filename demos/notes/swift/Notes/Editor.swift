@@ -1007,8 +1007,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       ])
       return
     }
-    input.textStorage.replaceCharacters(in: command, with: "")
-    input.selectedRange = NSRange(location: at, length: 0)
+    // A command typed mid-line takes the space that set it off with it.
+    let spaced = at > 0 && (input.text as NSString).character(at: at - 1) == 0x20
+    let removed = spaced ? NSRange(location: at - 1, length: command.length + 1) : command
+    input.textStorage.replaceCharacters(in: removed, with: "")
+    input.selectedRange = NSRange(location: removed.location, length: 0)
     textViewDidChange(input)
     chosen(input.id, row, kind, text: input.text ?? "")
   }

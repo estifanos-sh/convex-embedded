@@ -308,14 +308,17 @@ final class Lead: NSObject, UITextViewDelegate {
     let typed = ((input.text ?? "") as NSString).substring(with: command)
     hideSlash()
     let converts = at == 0 && kind.text && kind != .image
+    // A command typed mid-line takes the space that set it off with it.
+    let spaced = at > 0 && ((input.text ?? "") as NSString).character(at: command.location - 1) == 0x20
+    let removed = spaced ? NSRange(location: command.location - 1, length: command.length + 1) : command
     if !converts {
-      input.textStorage.replaceCharacters(in: command, with: "")
-      input.selectedRange = NSRange(location: command.location, length: 0)
-      keystroke = .changed(range: command, text: "")
+      input.textStorage.replaceCharacters(in: removed, with: "")
+      input.selectedRange = NSRange(location: removed.location, length: 0)
+      keystroke = .changed(range: removed, text: "")
       textViewDidChange(input)
     }
     if kind.type != "paragraph" { input.resignFirstResponder() }
-    body.slashHead?(id, kind, at, converts ? typed : "", Self.lines(input.text ?? "").line ?? "")
+    body.slashHead?(id, kind, converts ? at : removed.location - start, converts ? typed : "", Self.lines(input.text ?? "").line ?? "")
   }
 
   // MARK: Typing

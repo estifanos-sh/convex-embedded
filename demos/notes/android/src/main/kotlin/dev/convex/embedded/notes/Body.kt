@@ -752,14 +752,16 @@ class Body(
         val typed = block.field.text.toString()
         val end = minOf(block.field.selection.end, typed.length)
         val strip = if (open.start < end) typed.substring(open.start, end) else ""
+        // A command typed mid-line takes the space that set it off with it.
+        val from = if (open.start > 0 && typed[open.start - 1] == ' ') open.start - 1 else open.start
         if (type == "divider") {
             if (strip.isNotEmpty()) {
-                block.field.edit { replace(open.start, end, "") }
+                block.field.edit { replace(from, end, "") }
                 block.type(block.field.text.toString())
             }
             scope.launch {
                 intent<String>("blocks:insert", insert(block.id, "divider", emptyMap(), ""))
-                focus = Focus(block.id, TextRange(open.start))
+                focus = Focus(block.id, TextRange(from))
             }
             return
         }
@@ -768,7 +770,7 @@ class Body(
             return
         }
         if (strip.isNotEmpty()) {
-            block.field.edit { replace(open.start, end, "") }
+            block.field.edit { replace(from, end, "") }
             block.type(block.field.text.toString())
         }
         set(block.id, type, props)
@@ -786,14 +788,16 @@ class Body(
         val from = start + open.start
         val strip = if (from < end) text.substring(from, end) else ""
         val converts = open.start == 0 && type != "divider"
-        if (!converts && strip.isNotEmpty()) typeLead(text.removeRange(from, end), from)
+        // A command typed mid-line takes the space that set it off with it.
+        val cut = if (open.start > 0 && text[from - 1] == ' ') from - 1 else from
+        if (!converts && strip.isNotEmpty()) typeLead(text.removeRange(cut, end), cut)
         scope.launch {
             if (type == "divider") {
                 intent<String>("blocks:insert", insert(open.id, "divider", emptyMap(), ""))
                 return@launch
             }
             if (converts) convert(open.id, type, props, strip) else setNow(open.id, type, props)
-            if (type != "paragraph") focus = Focus(open.id, TextRange(open.start))
+            if (type != "paragraph") focus = Focus(open.id, TextRange(cut - start))
         }
     }
 

@@ -50,6 +50,7 @@ import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -443,7 +444,6 @@ private fun LeadField(page: PageModel) {
                     (event.type == KeyEventType.KeyDown && event.key == Key.Escape && body.slash != null).also { if (it) body.slash = null }
                 },
         )
-        if (body.slash?.let { body.leads(it.id) } == true) SlashMenu(body)
     }
 }
 
@@ -716,12 +716,25 @@ private fun PageBottomBar(body: Body, images: Images) {
     val tool = held.takeIf { it.block == null || it.block == block?.id } ?: Tool.Bar
     val styling = tool != Tool.Bar && tool != Tool.Turn(null)
     val selecting = body.selected.isNotEmpty()
+    val kinds = body.slash?.let { slashKinds(it.query) }.orEmpty()
     BottomAppBar(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         windowInsets = WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
         actions = {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 when {
+                    kinds.isNotEmpty() -> {
+                        Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            kinds.forEachIndexed { index, kind ->
+                                FilterChip(
+                                    selected = index == 0,
+                                    onClick = { body.choose(kind.type, kind.props) },
+                                    label = { Text(kind.label) },
+                                    leadingIcon = { Glyph(kind.icon, size = 18.dp) },
+                                )
+                            }
+                        }
+                    }
                     selecting -> {
                         Box {
                             IconButton(onClick = { held = Tool.Turn(null) }) { Glyph(Icon.text, description = "Turn into") }

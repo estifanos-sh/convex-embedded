@@ -962,11 +962,9 @@ export class Body implements Holder {
     if (block === undefined) return undefined;
     const typed = block.text;
     const end = Math.min(block.caret?.end ?? typed.length, typed.length);
-    if (open.start < end)
-      block.show(typed.slice(0, open.start) + typed.slice(end), {
-        start: open.start,
-        end: open.start,
-      });
+    // A command typed mid-line takes the space that set it off with it.
+    const from = open.start > 0 && typed[open.start - 1] === " " ? open.start - 1 : open.start;
+    if (from < end) block.show(typed.slice(0, from) + typed.slice(end), { start: from, end: from });
     return block;
   }
 

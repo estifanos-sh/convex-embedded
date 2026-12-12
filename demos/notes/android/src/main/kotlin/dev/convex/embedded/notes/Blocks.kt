@@ -25,7 +25,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +32,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,8 +43,6 @@ import androidx.compose.foundation.text.input.ExpandPolicy
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -368,7 +364,6 @@ fun BlockItem(
                     "heading" -> field(content.padding(top = if ((row.number("level") ?: 1) == 1) 14.dp else 10.dp, bottom = 4.dp))
                     else -> field(content.padding(vertical = 5.dp))
                 }
-                if (body.slash?.id == entry.id) SlashMenu(body)
             }
         }
     }
@@ -477,31 +472,14 @@ private fun Marker(body: Body, row: BlockRow, entry: Body.Entry) {
     }
 }
 
-@Composable
-fun SlashMenu(body: Body) {
-    val open = body.slash ?: return
-    val shown = KINDS.filter { it.label.contains(open.query, ignoreCase = true) || it.type.contains(open.query, ignoreCase = true) }
-    DropdownMenu(
-        expanded = shown.isNotEmpty(),
-        onDismissRequest = { body.slash = null },
-        properties = PopupProperties(focusable = false),
-        shape = MaterialTheme.shapes.large,
-        modifier = Modifier.heightIn(max = 360.dp),
-    ) {
-        Text(
-            "Turn into",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
-        for (kind in shown) {
-            DropdownMenuItem(
-                text = { Text(kind.label) },
-                leadingIcon = { Icon(painterResource(kind.icon), contentDescription = null) },
-                onClick = { body.choose(kind.type, kind.props) },
-            )
-        }
-    }
+/**
+ * The kinds a slash command's [query] names, as `demos/notes/lib/kinds.ts` matches them: those a
+ * word of whose name it starts, in the menu's order.
+ */
+fun slashKinds(query: String): List<Kind> {
+    val wanted = query.trim().lowercase()
+    if (wanted.isEmpty()) return KINDS
+    return KINDS.filter { kind -> kind.label.lowercase().let { label -> label.startsWith(wanted) || label.split(' ').any { it.startsWith(wanted) } } }
 }
 
 /** A table, read only: each cell's text in a grid that scrolls sideways. */

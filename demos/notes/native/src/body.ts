@@ -997,8 +997,10 @@ export class Body {
     const text = block.text;
     const end = Math.min(block.selection.end, text.length);
     const strip = menu.start < end ? text.slice(menu.start, end) : "";
+    // A command typed mid-line takes the space that set it off with it.
+    const from = menu.start > 0 && text[menu.start - 1] === " " ? menu.start - 1 : menu.start;
     if (kind.type === "image" || kind.type === "divider") {
-      if (strip !== "") void this.#track(block.type(text.slice(0, menu.start) + text.slice(end)));
+      if (strip !== "") void this.#track(block.type(text.slice(0, from) + text.slice(end)));
       if (kind.type === "image") return void this.pick();
       void this.#intent(async () => {
         this.#follow(
@@ -1008,7 +1010,7 @@ export class Body {
             content: { text: "", marks: [] },
           }),
         );
-        this.focus(block.id, menu.start);
+        this.focus(block.id, from);
       });
       return;
     }
@@ -1016,7 +1018,7 @@ export class Body {
       this.#convert(block, kind.type, kind.props, strip);
       return;
     }
-    if (strip !== "") void this.#track(block.type(text.slice(0, menu.start) + text.slice(end)));
+    if (strip !== "") void this.#track(block.type(text.slice(0, from) + text.slice(end)));
     this.set(block.id, kind.type, kind.props);
   }
 
