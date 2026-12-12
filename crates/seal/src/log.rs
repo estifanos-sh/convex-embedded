@@ -5,7 +5,7 @@ use value::{Digest, Domain, Hasher, Limits, Writer};
 use crate::invite::proves;
 use crate::key::{KEY_ID, authored, strong, verify};
 use crate::layout::{Anchor, Body, Entry, Kind, Link, Member, Name, Op, Public, Sender, Wrap};
-use crate::suite::{self, named};
+use crate::suite::{self, Suite, named};
 use crate::text::Fingerprint;
 use crate::{Device, Entropy, Holder, Key, Message, SealError, unwrap, wrap};
 
@@ -1325,6 +1325,16 @@ impl Log {
         if self.ids.contains_key(id) || self.publics.contains_key(&name) {
             return Err(SealError::unadmitted("a key an earlier generation named"));
         }
+        // docs/spec/fields/sealed.yaml, Ascended
+        let newest = self
+            .generations
+            .last()
+            .and_then(|newest| self.published.get(&newest.recipient));
+        if newest.is_some_and(|newest| newest.suite > recipient.suite) {
+            return Err(SealError::unadmitted(
+                "a key of an older suite than the key before it",
+            ));
+        }
         Ok(name)
     }
 
@@ -1883,9 +1893,8 @@ fn sender_message(
     writer: &[u8; 16],
     wrap: &Wrap,
 ) -> Result<Message, SealError> {
-    let mut hash = Hasher::new(Domain::SEAL_WRAP);
-    hash.fixed(&wrap.enc).fixed(&wrap.sealed);
-    let wrapped = hash.finish();
+    let spelled = Message::new(&[], &mut |out| wrap.encode(out))?;
+    let wrapped = Domain::SEAL_WRAP.hash(spelled.bytes());
     Message::new(SIGNED_SENDER, &mut |out| {
         out.raw(root);
         out.raw(generation);
@@ -1916,6 +1925,7 @@ impl Entry {
     ) -> Result<Self, SealError> {
         bounded(&op)?;
         let body = Body {
+            suite: Suite::NEWEST.number(),
             prev,
             signer: device.key(),
             anchor,
@@ -1942,6 +1952,9 @@ impl Entry {
 
     /// docs/spec/sync/seal.yaml, Entries, Verified; docs/spec/sync/keys.yaml, Strict
     pub fn check(&self) -> Result<(), SealError> {
+        match Suite::decode(self.body.suite)? {
+            Suite::Hybrid => {}
+        }
         verify(
             &self.body.signer,
             &Message::new(SIGNED_ENTRY, &mut |out| self.body.encode(out))?,

@@ -2,8 +2,9 @@ import { v, type Infer } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { EmbeddedError, hostedError, removedRefused } from "../lib/error";
+import { EmbeddedError, hostedError, removedRefused, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
+import { Suite } from "../lib/suite";
 import { Joined } from "./joined";
 import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
@@ -194,8 +195,8 @@ export class Keyrings {
     if (call.stage !== undefined && call.stage.entries.length > 0 && call.entries.length > 0)
       throw refused("a staged run beside entries its call appends");
     const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
-    for (const { bytes } of entries)
-      if (!(await Keyrings.#verifies(new Uint8Array(bytes))))
+    for (const { bytes, entry } of entries)
+      if (!(await Keyrings.#verifies(new Uint8Array(bytes), entry.body.signer)))
         throw refused("an entry whose signature does not verify");
     const first = entries[0];
     const rooting = first?.entry.body.op.op === "root";
@@ -790,7 +791,10 @@ export class Keyrings {
     for (const bytes of stage.entries) {
       const signed = Keyrings.#entry(bytes);
       const { anchor, signer } = signed.entry.body;
-      if (Hex.encode(signer) !== stage.device || !(await Keyrings.#verifies(new Uint8Array(bytes))))
+      if (
+        Hex.encode(signer) !== stage.device ||
+        !(await Keyrings.#verifies(new Uint8Array(bytes), signer))
+      )
         throw refused("a staged entry its stager's device does not sign");
       if (anchor === undefined || !(await this.#anchors(signs, anchor, held.known)))
         throw refused(`a staged entry anchored where account ${signs.root} holds no such entry`);
@@ -1591,10 +1595,14 @@ export class Keyrings {
    * {@link Strict}: whether an entry's signature verifies by the signer its body names, over the
    * signed-entry prefix and the body, neither the key nor `R` of small order.
    */
-  static async #verifies(this: void, bytes: Uint8Array<ArrayBuffer>): Promise<boolean> {
+  static async #verifies(
+    this: void,
+    bytes: Uint8Array<ArrayBuffer>,
+    named: Uint8Array,
+  ): Promise<boolean> {
     const body = bytes.subarray(0, bytes.length - SIGNATURE);
     const signature = bytes.slice(bytes.length - SIGNATURE);
-    const signer = bytes.slice(32, 64);
+    const signer = named.slice();
     if (Keyrings.#small(signer) || Keyrings.#small(signature.subarray(0, 32))) return false;
     const message = new Uint8Array(SIGNED_ENTRY.length + body.length);
     message.set(SIGNED_ENTRY);
@@ -1672,6 +1680,8 @@ export class Keyrings {
   /** `bytes` read whole by `read`, or refused: the deployment reads only the generated layout. */
   static #decoded<T>(this: void, bytes: ArrayBuffer, read: (input: Reader) => T, what: string): T {
     try {
+      if (Suite.decode(new Uint8Array(bytes)) === undefined)
+        throw unsuited(`${what} names a suite this version does not read.`);
       const input = new Reader(new Uint8Array(bytes));
       const value = read(input);
       input.finish();

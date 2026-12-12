@@ -63,7 +63,7 @@ impl Invitation {
         let mut seed = self.expand(WRAP)?;
         let holder = Holder::derive(&seed);
         seed.zeroize();
-        holder
+        Ok(holder)
     }
 
     /// docs/spec/sync/seal.yaml, Invitations

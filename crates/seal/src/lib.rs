@@ -29,7 +29,7 @@ pub use log::{Coded, Held, Labeled, Log, Recipient, Succession, carries, committ
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, roomed_by, said_by};
-pub use suite::{ENCAPSULATED, PUBLIC, Suite, named};
+pub use suite::{ENCAPSULATED, PUBLIC, Suite, named, read};
 pub use text::Fingerprint;
 pub use wrap::{unwrap, wrap};
 

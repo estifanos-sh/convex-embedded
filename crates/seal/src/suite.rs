@@ -1,5 +1,5 @@
 use hpke::{Deserializable as _, Serializable as _};
-use value::{Digest, Domain, Hasher};
+use value::{Digest, Domain, Hasher, Reader, Refusal};
 
 use crate::layout::Public;
 use crate::wrap::wrappable;
@@ -35,6 +35,25 @@ impl Suite {
             other => Err(SealError::unsuited(other)),
         }
     }
+
+    /// docs/spec/fields/sealed.yaml, Suited
+    pub fn leading(bytes: &[u8]) -> Result<Self, SealError> {
+        Self::decode(Reader::new(bytes).u32().map_err(SealError::layout)?)
+    }
+}
+
+/// docs/spec/fields/sealed.yaml, Suited
+pub fn read<T>(
+    bytes: &[u8],
+    decode: fn(&mut Reader<'_>) -> Result<T, Refusal>,
+) -> Result<T, SealError> {
+    match Suite::leading(bytes)? {
+        Suite::Hybrid => {}
+    }
+    let mut input = Reader::new(bytes);
+    let read = decode(&mut input).map_err(SealError::layout)?;
+    input.finish().map_err(SealError::layout)?;
+    Ok(read)
 }
 
 /// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/seal.yaml, Wrapped

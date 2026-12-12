@@ -160,11 +160,11 @@ impl Bound {
         envelope: &[u8],
         out: &'o mut Vec<u8>,
     ) -> Result<&'o [u8], SealError> {
-        let mut input = Reader::new(envelope);
-        let header = Header::decode(&mut input).map_err(SealError::layout)?;
-        match Suite::decode(header.suite)? {
+        match Suite::leading(envelope)? {
             Suite::Hybrid => {}
         }
+        let mut input = Reader::new(envelope);
+        Header::decode(&mut input).map_err(SealError::layout)?;
         let nonce = match place {
             Place::Value => {
                 let named = Named::decode(&mut input).map_err(SealError::layout)?;
@@ -206,11 +206,11 @@ impl Bound {
 
 /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Suited
 pub fn sealed_under(envelope: &[u8]) -> Result<(u32, [u8; HANDLE]), SealError> {
-    let mut input = Reader::new(envelope);
-    let header = Header::decode(&mut input).map_err(SealError::layout)?;
-    match Suite::decode(header.suite)? {
+    match Suite::leading(envelope)? {
         Suite::Hybrid => {}
     }
+    let mut input = Reader::new(envelope);
+    let header = Header::decode(&mut input).map_err(SealError::layout)?;
     let named = Named::decode(&mut input).map_err(SealError::layout)?;
     Ok((header.generation, named.sender))
 }
@@ -218,10 +218,11 @@ pub fn sealed_under(envelope: &[u8]) -> Result<(u32, [u8; HANDLE]), SealError> {
 /// docs/spec/sync/seal.yaml, Enveloped
 #[must_use]
 pub fn generation(envelope: &[u8]) -> Option<u32> {
+    match Suite::leading(envelope).ok()? {
+        Suite::Hybrid => {}
+    }
     let header = Header::decode(&mut Reader::new(envelope)).ok()?;
-    Suite::decode(header.suite)
-        .is_ok()
-        .then_some(header.generation)
+    Some(header.generation)
 }
 
 pub(crate) fn handle(key: &Key) -> [u8; HANDLE] {

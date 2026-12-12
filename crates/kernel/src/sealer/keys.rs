@@ -31,7 +31,7 @@ use storage::{
     EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed,
     KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
 };
-use value::{Digest, Hex, Limits, Object, Reader, RowId, Value, Writer};
+use value::{Digest, Hex, Limits, Object, RowId, Value, Writer};
 
 use acts::Asked;
 pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
@@ -244,9 +244,7 @@ impl Ring {
 
     /// docs/spec/sync/keys.yaml, Staged
     fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
-        let mut input = Reader::new(&stored.bytes);
-        let entry = Entry::decode(&mut input).map_err(seal::SealError::layout)?;
-        input.finish().map_err(seal::SealError::layout)?;
+        let entry = seal::read(&stored.bytes, Entry::decode)?;
         let audience = matches!(self.name(), Some(Name::Audience { .. }));
         match &entry.body.op {
             Op::Key { id, .. } if !whole && audience => {
@@ -946,25 +944,16 @@ fn encoded<T>(item: &T, encode: fn(&T, &mut Writer)) -> Vec<u8> {
 }
 
 fn wrap_of(bytes: &[u8]) -> Option<Wrap> {
-    let mut input = Reader::new(bytes);
-    let wrap = Wrap::decode(&mut input).ok()?;
-    input.finish().ok()?;
-    Some(wrap)
+    seal::read(bytes, Wrap::decode).ok()
 }
 
 /// docs/spec/sync/seal.yaml, Requested
 fn public_of(bytes: &[u8]) -> Option<Public> {
-    let mut input = Reader::new(bytes);
-    let public = Public::decode(&mut input).ok()?;
-    input.finish().ok()?;
-    Some(public)
+    seal::read(bytes, Public::decode).ok()
 }
 
 fn sender_of(bytes: &[u8]) -> Option<Sender> {
-    let mut input = Reader::new(bytes);
-    let sender = Sender::decode(&mut input).ok()?;
-    input.finish().ok()?;
-    Some(sender)
+    seal::read(bytes, Sender::decode).ok()
 }
 
 fn read(path: &str, args: Object) -> remote::KeyringRead {
@@ -1259,7 +1248,7 @@ fn diverged(ring: &mut Ring, branch: &mut Option<Branch>, at: u64, bytes: &[u8])
     let Some((prev, before)) = prev else {
         return;
     };
-    let Ok(entry) = Entry::decode(&mut Reader::new(bytes)) else {
+    let Ok(entry) = seal::read(bytes, Entry::decode) else {
         return;
     };
     let Ok(digest) = entry.digest() else {

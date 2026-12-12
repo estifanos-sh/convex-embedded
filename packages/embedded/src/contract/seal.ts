@@ -46,7 +46,14 @@ export const SEAL_DECLARATION = {
     },
     Anchor: { fields: { length: "u32", tip: "b32" } },
     Body: {
-      fields: { prev: "b32", signer: "b32", anchor: "Anchor?", op: "Op", from: "Anchor?" },
+      fields: {
+        suite: "u32",
+        prev: "b32",
+        signer: "b32",
+        anchor: "Anchor?",
+        op: "Op",
+        from: "Anchor?",
+      },
     },
     Entry: { fields: { body: "Body", signature: "b64" } },
     Wrap: { fields: { suite: "u32", enc: "bytes", sealed: "bytes" } },

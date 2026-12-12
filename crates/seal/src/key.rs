@@ -1,6 +1,5 @@
 use aes_gcm_siv::{Aes256GcmSiv, KeyInit as _};
 use hkdf::Hkdf;
-use hpke::Deserializable as _;
 use sha2::Sha256;
 use value::Domain;
 use zeroize::Zeroize as _;
@@ -54,7 +53,7 @@ impl Key {
         let mut seed = Self::expand(&self.secret, SCALAR)?;
         let holder = Holder::derive(&seed);
         seed.zeroize();
-        holder
+        Ok(holder)
     }
 
     pub(crate) fn aead(&self) -> Result<Aes256GcmSiv, SealError> {
@@ -97,15 +96,14 @@ pub struct Holder {
 
 impl Holder {
     /// docs/spec/sync/seal.yaml, Identified, Published
-    pub(crate) fn derive(seed: &[u8; 32]) -> Result<Self, SealError> {
-        let private = <Kem as hpke::Kem>::PrivateKey::from_bytes(seed)
-            .map_err(|_| SealError::malformed("a recipient's seed"))?;
-        let published = published(&<Kem as hpke::Kem>::sk_to_pk(&private));
-        Ok(Self {
+    pub(crate) fn derive(seed: &[u8; 32]) -> Self {
+        let (private, public) = <Kem as hpke::Kem>::derive_keypair(seed);
+        let published = published(&public);
+        Self {
             name: named(&published),
             published,
             private,
-        })
+        }
     }
 
     /// docs/spec/sync/seal.yaml, Published
@@ -139,7 +137,7 @@ impl Device {
         expanded.zeroize();
         Ok(Self {
             signing: ed25519_dalek::SigningKey::from_bytes(seed),
-            holder: holder?,
+            holder,
         })
     }
 

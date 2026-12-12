@@ -140,12 +140,17 @@ Frozen:
     wrap, sender record and published key naming its suite first where an envelope named a
     version, the wrap moving to X-Wing (Suited), `Root`, `Add`, `Reset`, `Linked` and `Approved`
     gaining `public`, and a `Key`'s and an `Invite`'s `recipient` becoming a public, no released
-    store holding a sealed value; it is frozen again from there.
+    store holding a sealed value; and once more before release (2026-12-12), every entry's body
+    naming its suite first, a sender record signed over its wrap's whole spelling, and a
+    recipient's key derived as X-Wing's `DeriveKeyPair` derives it (sync/seal.yaml, Published)
+    where its seed stood as the private key, no released store holding a sealed value; it is
+    frozen again from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Suited:
   rule: >-
-    Every envelope, wrap, sender record and published public key names its suite first, a number
+    Every envelope, wrap, sender record, keyring entry and published public key names its suite
+    first, a number
     each version declares as one variant of its one `Suite` sum type, and everything after the
     number is that suite's shape: suite 2, `hybrid`, wraps by HPKE with X-Wing (ML-KEM-768 and
     X25519, sync/seal.yaml, Wrapped), seals by AES-256-GCM-SIV (Envelope) and signs by Ed25519
@@ -159,8 +164,27 @@ Suited:
     through its slot's, a fresh device publishing a public of it as it is added
     (sync/keys.yaml, Slot; sync/seal.yaml, Published). Suite 1, HPKE over X25519 alone, was retired before
     release, when no released store held a sealed value (sealing shipped in no published
-    package), and no version reads it: a number 1 is refused as any undeclared one.
+    package), and no version reads it: a number 1 is refused as any undeclared one. The deployment
+    holds the same declaration: it files no public and no envelope of a suite it does not declare,
+    nor a public whose key is not its suite's length, each refused `EMBEDDED_SEALED` `unsuited`,
+    writing nothing.
   from: [Frozen, principles.NoCompat, principles.Typed, principles.Explicit]
+
+Ascended:
+  rule: >-
+    A keyring's suites only ascend: a `Key` whose recipient names a suite older than the one the
+    `Key` before it named is not admitted by its log, so no member's entry moves a keyring back to
+    a suite a later one replaced. A verifier refuses it as it refuses any entry its log does not
+    admit (sync/seal.yaml, Verifier).
+  from: [Suited, Frozen, principles.OnePath]
+
+Matched:
+  rule: >-
+    A wrap's suite is its recipient's: a wrap naming another suite than the public it is wrapped
+    to, a member's published one or a generation's, is malformed and opens nothing, and a sender
+    record's signature covers its wrap's suite with the rest of its spelling
+    (sync/seal.yaml, Entries), so no one who relays a record restates it.
+  from: [Suited, sync/seal.Wrapped, principles.Explicit]
 
 Audience:
   rule: >-
@@ -307,7 +331,8 @@ Layouts:
     `Add`, `inviter` to `invited`, the `Anchor` in the inviter's account log an invite's void is
     read at, `successions` and `generations` to `succeeds`, what the row's roots before it held, and
     `from` to `Body`, the place and digest of the entry of the succeeded log an entry re-appends,
-    then named the suite first in every envelope, wrap, sender record and public (Suited)
+    then named the suite first in every envelope, wrap, sender record and public, and then in
+    every entry's body (Suited)
     (fields/sealed.yaml, Frozen). A `Name`'s strings are bounded by Convex's own identifier and id
     lengths, and a longer one is refused `limitExceeded`, never cut. A wrap's keyring, key, member
     and recipient, and a sender record's keyring, generation and sender key, are the row's columns

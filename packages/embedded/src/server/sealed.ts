@@ -1,13 +1,12 @@
 import type { PropertyValidators } from "convex/values";
 
-import { EmbeddedError, hostedError } from "../lib/error";
+import { EmbeddedError, hostedError, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { readHeader, readNamed } from "../lib/sealed";
+import { Suite } from "../lib/suite";
 import { sealedArguments } from "../schema/meta";
 import type { Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
 
-/** {@link Suited}: the suites this version reads, every one of them a `hybrid` envelope's shape. */
-const SUITES: ReadonlySet<number> = new Set([2]);
 const TAG = 16;
 
 /**
@@ -25,7 +24,7 @@ export class SealedArgs {
       .map(([name]) => name);
   }
 
-  /** {@link Redacted}: refuses an argument at a sealed path that is not an envelope. */
+  /** {@link Redacted}, {@link Suited}: refuses an argument at a sealed path that is not an envelope. */
   ensure(authored: Record<string, unknown>): void {
     for (const name of this.#names) {
       const value = authored[name];
@@ -41,8 +40,11 @@ export class SealedArgs {
   static #envelope(this: void, value: unknown): boolean {
     if (!(value instanceof ArrayBuffer)) return false;
     try {
-      const input = new Reader(new Uint8Array(value));
-      if (!SUITES.has(readHeader(input).suite)) return false;
+      const bytes = new Uint8Array(value);
+      if (Suite.decode(bytes) === undefined)
+        throw unsuited("A sealed argument names a suite this version does not read.");
+      const input = new Reader(bytes);
+      readHeader(input);
       readNamed(input);
       input.take(TAG);
       return true;

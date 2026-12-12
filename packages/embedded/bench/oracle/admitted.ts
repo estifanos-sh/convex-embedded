@@ -73,12 +73,12 @@ export class Admission {
     return (await this.#registry.query("directory:listed", { key })) === true;
   }
 
-  /** A suite 2 public of its own for `key`, as a device publishes one beside its row. */
-  static #public(this: void, key: string): Uint8Array<ArrayBuffer> {
-    const bytes = new Uint8Array(1216);
+  /** A public of its own for `key`, suite 2's as a device publishes one beside its row. */
+  static #public(this: void, key: string, suite = 2, length = 1216): Uint8Array<ArrayBuffer> {
+    const bytes = new Uint8Array(length);
     bytes.set(Hex.decode(key) ?? new Uint8Array(0));
     const out = new Writer();
-    writePublic(out, { suite: 2, key: bytes });
+    writePublic(out, { suite, key: bytes });
     return out.finish().slice();
   }
 
@@ -92,14 +92,19 @@ export class Admission {
     );
   }
 
-  async #write(key: string, replica: string, user = PRINCIPAL): Promise<string> {
+  async #write(
+    key: string,
+    replica: string,
+    user = PRINCIPAL,
+    published = Admission.#public(key),
+  ): Promise<string> {
     try {
       await this.#registry.mutation("directory:write", {
         principal: Partition.encode(user),
         user,
         key,
         replica,
-        published: Admission.#public(key).buffer,
+        published: published.buffer,
       });
       return "written";
     } catch (error) {
@@ -199,7 +204,7 @@ export class Admission {
             user: PRINCIPAL,
             key: "55".repeat(32),
             replica: "e5".repeat(16),
-            published: new ArrayBuffer(3),
+            published: Uint8Array.of(2, 5).buffer,
           });
           return "written";
         } catch (error) {
@@ -209,6 +214,18 @@ export class Admission {
       })(),
       "EMBEDDED_PEER_REFUSED",
     );
+    const later = "66".repeat(32);
+    this.#expect(
+      "a public of a suite this version does not declare",
+      await this.#write(later, "f6".repeat(16), PRINCIPAL, Admission.#public(later, 3)),
+      "EMBEDDED_SEALED unsuited",
+    );
+    this.#expect(
+      "a public that is not its suite's length",
+      await this.#write(later, "f6".repeat(16), PRINCIPAL, Admission.#public(later, 2, 32)),
+      "EMBEDDED_SEALED unsuited",
+    );
+    this.#expect("neither listed", await this.#listed(later), false);
     this.#expect(
       "a key no account log seats",
       await this.#write(stranger, "c3".repeat(16)),

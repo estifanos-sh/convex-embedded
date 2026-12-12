@@ -3,7 +3,7 @@
 
 Keyring:
   rule: >-
-    A keyring is a hash-chain log of entries, each `prev ‖ signer ‖ anchor ‖ op ‖ from` signed by
+    A keyring is a hash-chain log of entries, each `suite ‖ prev ‖ signer ‖ anchor ‖ op ‖ from` signed by
     a member's device, an audience's entries carrying their signer's anchor and an account's none
     (Anchored), and only a successor's re-append a `from` (Reappended),
     over the ops `Root{name, member, public}`, `Add{member, recipient, via, public}`, `Remove`, `Key{id, recipient, members, prev}`,

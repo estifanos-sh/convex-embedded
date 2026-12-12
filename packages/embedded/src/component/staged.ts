@@ -1,9 +1,10 @@
 import { v, type Infer } from "convex/values";
 
 import { Hex } from "../lib/digest";
-import { EmbeddedError, hostedError } from "../lib/error";
+import { EmbeddedError, hostedError, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { type Entry, readWrap } from "../lib/sealed";
+import { Suite } from "../lib/suite";
 import type { wrapValidator } from "./keyring";
 import type { Named } from "./named";
 import type { Doc, MutationCtx } from "./server";
@@ -281,6 +282,8 @@ function same(left: ArrayBuffer, right: ArrayBuffer): boolean {
 
 function ensureWrap(bytes: ArrayBuffer): void {
   try {
+    if (Suite.decode(new Uint8Array(bytes)) === undefined)
+      throw unsuited("a wrap names a suite this version does not read.");
     const input = new Reader(new Uint8Array(bytes));
     readWrap(input);
     input.finish();

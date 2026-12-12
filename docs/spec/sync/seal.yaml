@@ -288,7 +288,8 @@ Entries:
     re-appends (sync/keys.yaml, Reappended); its digest, which the next entry's `prev` names, is
     `SEAL_ENTRY` over its spelling, and its size is its layout's. A sender record is signed over the
     `signed-sender\0` message of the root, the generation's id, the sender key's id, the writer and
-    the `SEAL_WRAP` digest of its wrap of the sender key to the generation's public half
+    the `SEAL_WRAP` digest of the whole spelling, its suite first, of its wrap of the sender key
+    to the generation's public half
     (sync/keys.yaml, Sender). A `Key`'s `members` is the `SEAL_MEMBERS` digest of its (member,
     recipient) pairs in strictly ascending member order, an account's every member at its place
     with the name of its public (Published).

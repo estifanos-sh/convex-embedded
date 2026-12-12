@@ -25,6 +25,7 @@ import type {
   Invariant,
   PeerRefused,
   Rejected,
+  Sealed,
   Settled,
   Stable,
   Stale,
@@ -352,6 +353,13 @@ export function peerRefused(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_PEER_REFUSED"; reason: "identity"; message: string }> {
   return new ConvexError({ code: "EMBEDDED_PEER_REFUSED", reason: "identity", message });
+}
+
+/** {@link Hosted} {@link Sealed} */
+export function unsuited(
+  message: string,
+): ConvexError<{ code: "EMBEDDED_SEALED"; reason: "unsuited"; message: string }> {
+  return new ConvexError({ code: "EMBEDDED_SEALED", reason: "unsuited", message });
 }
 
 /** {@link Hosted} {@link Appended} */

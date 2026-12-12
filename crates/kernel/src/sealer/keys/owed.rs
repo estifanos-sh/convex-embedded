@@ -2,8 +2,8 @@
 
 use super::{
     APPEND, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed, KeyringProposed,
-    KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Reader, STAGED, Settled, Unopened,
-    Value, Wraps, bytes_of, fixed, owing, settled, staging, text, wrap_of,
+    KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, STAGED, Settled, Unopened, Value,
+    Wraps, bytes_of, fixed, owing, settled, staging, text, wrap_of,
 };
 
 impl Keys {
@@ -328,10 +328,7 @@ impl Keys {
         };
         let decoded: Vec<Entry> = entries
             .iter()
-            .map_while(|entry| {
-                let mut input = Reader::new(&entry.bytes);
-                Entry::decode(&mut input).ok()
-            })
+            .map_while(|entry| seal::read(&entry.bytes, Entry::decode).ok())
             .collect();
         let (Some(first), Some(last), true) = (
             decoded.first(),

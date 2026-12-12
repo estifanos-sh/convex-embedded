@@ -78,7 +78,7 @@ pub fn wrap(
     })?;
     sealed[32..].copy_from_slice(&tag.to_bytes());
     Ok(Wrap {
-        suite: Suite::NEWEST.number(),
+        suite: recipient.suite,
         enc: enc.to_bytes().to_vec(),
         sealed,
     })
@@ -93,6 +93,12 @@ pub fn unwrap(
 ) -> Result<Key, SealError> {
     match Suite::decode(wrap.suite)? {
         Suite::Hybrid => {}
+    }
+    // docs/spec/fields/sealed.yaml, Matched
+    if wrap.suite != holder.published().suite {
+        return Err(SealError::malformed(
+            "a wrap of another suite than its recipient's",
+        ));
     }
     if wrap.enc.len() != ENCAPSULATED || wrap.sealed.len() != 32 + TAG {
         return Err(SealError::malformed("a wrap"));

@@ -52,11 +52,11 @@ impl Stream {
 
     /// docs/spec/sync/seal.yaml, Streamed
     pub fn open(bound: &Bound, key: &Key, prefix: &[u8]) -> Result<Self, SealError> {
-        let mut input = Reader::new(prefix);
-        let read = Header::decode(&mut input).map_err(SealError::layout)?;
-        match Suite::decode(read.suite)? {
+        match Suite::leading(prefix)? {
             Suite::Hybrid => {}
         }
+        let mut input = Reader::new(prefix);
+        Header::decode(&mut input).map_err(SealError::layout)?;
         let named = Named::decode(&mut input).map_err(SealError::layout)?;
         if named.sender != handle(key) {
             return Err(SealError::malformed("a file under another sender"));

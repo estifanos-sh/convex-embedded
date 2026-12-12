@@ -596,6 +596,7 @@ impl Anchor {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
+    pub suite: u32,
     pub prev: [u8; 32],
     pub signer: [u8; 32],
     pub anchor: Option<Anchor>,
@@ -605,6 +606,7 @@ pub struct Body {
 
 impl Body {
     pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.suite);
         out.raw(&self.prev);
         out.raw(&self.signer);
         out.option(self.anchor.as_ref(), &mut |out, v0| {
@@ -618,6 +620,7 @@ impl Body {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
+            suite: input.u32()?,
             prev: input.array::<32>()?,
             signer: input.array::<32>()?,
             anchor: input.option(&mut |input| Anchor::decode(input))?,

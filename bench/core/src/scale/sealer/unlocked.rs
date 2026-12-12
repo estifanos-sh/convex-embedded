@@ -637,7 +637,8 @@ fn approve(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
 
 /// A request naming another account, read by the device of an account of `others + 1` devices:
 /// refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing; a request whose device's published key
-/// the deployment answers with another device's, refused alike; and an `Approved` of a fresh device whose
+/// the deployment answers with another device's, or answers it holds none of, refused alike; and
+/// an `Approved` of a fresh device whose
 /// proof that device's secret for the account's root did not make, which it does not take.
 fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let account = Account::with(entropy, "owner", others).map_err(fail)?;
@@ -666,6 +667,25 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         );
         waited
             && asked
+            && keys
+                .unlock(&text)
+                .is_err_and(|error| error.starts_with("EMBEDDED_INVALID_ARGUMENT"))
+            && keys.appends().is_empty()
+    };
+    // docs/spec/sync/seal.yaml, Requested
+    let unpublished = {
+        let shown = Device::new(&entropy.draw()).map_err(fail)?;
+        let text = seal::Request::new(&shown, &root).map_err(fail)?.text();
+        let key = format!(
+            "published:{}",
+            Hex::encode(&seal::named(shown.holder().published()))
+        );
+        let waited = matches!(keys.unlock(&text), Ok(false)) && keys.reads().contains_key(&key);
+        keys.answer(vec![remote::KeyringAnswer::Read {
+            key,
+            result: Ok(Value::Null),
+        }]);
+        waited
             && keys
                 .unlock(&text)
                 .is_err_and(|error| error.starts_with("EMBEDDED_INVALID_ARGUMENT"))
@@ -707,6 +727,7 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     acted.ended = u64::from(
         refused
             && substituted
+            && unpublished
             && fresh.state().is_some_and(|(unlocked, ..)| !unlocked)
             && fresh.request().is_some(),
     );

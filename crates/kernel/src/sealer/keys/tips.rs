@@ -7,7 +7,7 @@ use remote::link::senders::{Range, Senders};
 use remote::link::wire::{Records, Tip};
 use seal::layout::{Entry, Name, Op};
 use storage::{EmbeddedStore, KeyringWrap, KeyringsHeld, StorageError};
-use value::{Hex, Object, Reader, Value};
+use value::{Hex, Object, Value};
 
 use super::{HANDLE, Keys, kind_name, kind_of};
 
@@ -19,10 +19,7 @@ struct Held<'h> {
 }
 
 fn decoded(bytes: &[u8]) -> Option<Entry> {
-    let mut input = Reader::new(bytes);
-    let entry = Entry::decode(&mut input).ok()?;
-    input.finish().ok()?;
-    Some(entry)
+    seal::read(bytes, Entry::decode).ok()
 }
 
 fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {

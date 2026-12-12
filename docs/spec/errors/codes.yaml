@@ -142,7 +142,8 @@ Sealed:
     names), `shape` (its plaintext is not what its field's validator
     declares) or `unsuited` (it names a suite this version does not read, fields/sealed.yaml,
     Suited); the answer carrying it refuses, and nothing stands in for the value
-    (fields/sealed.yaml, Delivered).
+    (fields/sealed.yaml, Delivered). The deployment refuses with it, `unsuited`, an envelope, public,
+    wrap, sender record or entry of a suite it does not declare, writing nothing.
   from: [Typed, principles.Deterministic]
 
 PeerRefused:

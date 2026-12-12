@@ -400,6 +400,7 @@ export class Roomed {
     return Bytes.encode((out) =>
       writeEntry(out, {
         body: {
+          suite: 2,
           prev,
           signer: new Uint8Array(32),
           ...(audience ? { anchor: { length: 1, tip: new Uint8Array(32) } } : {}),

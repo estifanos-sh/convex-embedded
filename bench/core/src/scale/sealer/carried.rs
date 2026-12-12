@@ -573,8 +573,34 @@ fn restarted(seed: Digest, dir: &Path) -> Result<(u64, u64), String> {
 
 /// docs/spec/sync/keys.yaml, Approved, Trusted, Anchored, Held: the seeds of what a device
 /// takes from a deployment's answers alone, each 1 when held.
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 7], String> {
+/// docs/spec/fields/sealed.yaml, Suited: an envelope and an entry that name suite 3 and hold
+/// nothing of suite 2's shape past the number, and an entry this version signed renumbered to the
+/// retired suite 1. Whether each is refused as unsuited, where a reader that takes the shape
+/// before the number calls the first two malformed.
+fn suited() -> Result<(bool, bool, bool), String> {
+    let mut later = value::Writer::new();
+    later.u32(3);
+    let later = later.finish();
+    let envelope = matches!(
+        seal::sealed_under(&later),
+        Err(seal::SealError::Unsuited(3))
+    );
+    let entry = matches!(
+        seal::read(&later, Entry::decode),
+        Err(seal::SealError::Unsuited(3))
+    );
+    let device = seal::Device::new(&[71; 32]).map_err(fail)?;
+    let mut signed =
+        Entry::signed(&device, [0; 32], None, Op::Pin { root: [1; 32] }).map_err(fail)?;
+    let checked = signed.check().is_ok();
+    signed.body.suite = 1;
+    let renumbered = matches!(signed.check(), Err(seal::SealError::Unsuited(1)));
+    Ok((envelope, entry, checked && renumbered))
+}
+
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 10], String> {
     let adopted = adopted()?;
+    let suited = suited()?;
     let seconded = super::rotated::seconded(dir)?;
     let unkept = unkept()?;
     Ok([
@@ -605,6 +631,18 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 7], String> {
         (
             "sender record that does not verify is not kept, the one that does is",
             u64::from(unkept.1 == 0 && unkept.2 == 1),
+        ),
+        (
+            "envelope of an undeclared suite is unsuited before its shape is read",
+            u64::from(suited.0),
+        ),
+        (
+            "entry of an undeclared suite is unsuited before its shape is read",
+            u64::from(suited.1),
+        ),
+        (
+            "entry renumbered to the retired suite is unsuited",
+            u64::from(suited.2),
         ),
     ])
 }

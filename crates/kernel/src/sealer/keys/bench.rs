@@ -2,7 +2,7 @@
 
 use super::{
     Audience, BTreeMap, Code, Digest, EmbeddedStore, Entropy, Entry, Failure, Hex, KeyringEntry,
-    KeyringsHeld, Keys, Log, Moved, Object, Op, Owed, Read, Reader, Share, Unopened, Value, Wanted,
+    KeyringsHeld, Keys, Log, Moved, Object, Op, Owed, Read, Share, Unopened, Value, Wanted,
     bytes_of, eras,
 };
 
@@ -541,7 +541,6 @@ impl Bench {
                 ) else {
                     continue;
                 };
-                let mut input = Reader::new(bytes);
                 let Ok(Entry {
                     body:
                         seal::layout::Body {
@@ -549,7 +548,7 @@ impl Bench {
                             ..
                         },
                     ..
-                }) = Entry::decode(&mut input)
+                }) = seal::read(bytes, Entry::decode)
                 else {
                     continue;
                 };

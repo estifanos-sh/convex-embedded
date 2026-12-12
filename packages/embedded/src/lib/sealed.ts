@@ -52,6 +52,7 @@ export interface Anchor {
   tip: Uint8Array;
 }
 export interface Body {
+  suite: number;
   prev: Uint8Array;
   signer: Uint8Array;
   anchor?: Anchor;
@@ -430,6 +431,7 @@ export function readAnchor(input: Reader): Anchor {
   return result;
 }
 export function writeBody(out: Writer, value: Body): void {
+  out.u32(value.suite);
   out.raw(value.prev);
   out.raw(value.signer);
   if (value.anchor === undefined || value.anchor === null) out.byte(0);
@@ -445,12 +447,13 @@ export function writeBody(out: Writer, value: Body): void {
   }
 }
 export function readBody(input: Reader): Body {
+  const $suite = input.u32();
   const $prev = input.take(32);
   const $signer = input.take(32);
   const $anchor = input.bool() ? readAnchor(input) : undefined;
   const $op = readOp(input);
   const $from = input.bool() ? readAnchor(input) : undefined;
-  const result: Body = { prev: $prev, signer: $signer, op: $op };
+  const result: Body = { suite: $suite, prev: $prev, signer: $signer, op: $op };
   if ($anchor !== undefined) result.anchor = $anchor;
   if ($from !== undefined) result.from = $from;
   return result;

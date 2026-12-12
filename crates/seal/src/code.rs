@@ -7,6 +7,7 @@ use zeroize::Zeroize as _;
 use crate::envelope::padded;
 use crate::layout::{Body, Entry, Kind, Op};
 use crate::message::LONGEST;
+use crate::suite::Suite;
 use crate::{Device, Entropy, Key, Message, NONCE, SealError, TAG};
 
 /// docs/spec/sync/keys.yaml, Codes
@@ -150,6 +151,7 @@ pub fn labelable(text: &str) -> bool {
     sealed <= LONGEST
         && Entry {
             body: Body {
+                suite: Suite::NEWEST.number(),
                 prev: [0; 32],
                 signer: [0; 32],
                 anchor: None,

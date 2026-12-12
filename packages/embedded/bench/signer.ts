@@ -30,6 +30,7 @@ export class Signer {
     const out = new Writer();
     writeEntry(out, {
       body: {
+        suite: 2,
         prev,
         signer: this.key,
         ...(anchor === undefined ? {} : { anchor }),
