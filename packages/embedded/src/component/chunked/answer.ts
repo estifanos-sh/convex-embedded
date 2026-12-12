@@ -101,12 +101,7 @@ export interface Status {
 export class Answers {
   constructor(private readonly reads: ConvexReads) {}
 
-  /** `version`: the device's control version, absent for a device holding at most the field's
-   * seed, whose records keyed against it take every re-key map; a device at a version takes the
-   * maps of the folds past it, as it takes their chunks ({@link Repointed}). A version is an
-   * identity, so a device whose counter is not behind the control's takes every chunk, as does a
-   * device at a version a re-seed replaced ({@link Reseeded}). `read`:
-   * the control as the caller's transaction wrote it, read here when not given ({@link Follow}). */
+  /** {@link Repointed}, {@link Reseeded}, {@link Follow} */
   async chunks(
     field: string,
     kind: Kind,

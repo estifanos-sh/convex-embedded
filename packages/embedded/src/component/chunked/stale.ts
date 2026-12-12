@@ -33,19 +33,14 @@ const CHUNKED: readonly Chunked[] = [
   "admissions",
 ];
 
-/** {@link Behind}, {@link Hold}, {@link StaleLaw}: the push's chunked fields as `fields.push` reads
- * and writes them: every read of chunk state a query on the stale snapshot, every write its own,
- * and each row as its caller's run read it. */
+/** {@link Behind}, {@link Hold}, {@link StaleLaw} */
 export class Stale implements Source {
-  /** {@link Hold}: the writer's admission row as the check's stale view read it, by which the log
-   * reads it again: none before a check, or where that view found none. */
+  /** {@link Hold} */
   #admitted: Id<"admissions"> | undefined;
 
   constructor(
     private readonly ctx: MutationCtx,
-    /** Each field's row, by field. */
     private readonly rows: ReadonlyMap<string, Row>,
-    /** Each held field's kind, by table and name. */
     private readonly kinds: ReadonlyMap<string, Kind>,
   ) {}
 
@@ -53,7 +48,7 @@ export class Stale implements Source {
     return this.ctx.meta.getSnapshotTs();
   }
 
-  /** {@link Behind}: one snapshot's `S`, the transaction's own, read a page of fields at a time. */
+  /** {@link Behind} */
   async check(asking: Ask): Promise<Checked> {
     const asked = asking.fields.map((field) => {
       const row = this.#row(field.field);
@@ -126,10 +121,7 @@ export class Stale implements Source {
     return parts?.map((part) => new Uint8Array(part));
   }
 
-  /** {@link Hold}: each field whose row stands folded on the stale snapshot over a draft, whose
-   * writes this transaction makes, a page of rows a query; every one where they fit what the
-   * transaction has left past the log of the fields it keeps, else none, each keeping its log for
-   * the settle; a field whose row is gone keeps its log. */
+  /** {@link Hold} */
   async hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
@@ -222,7 +214,7 @@ export class Stale implements Source {
     });
   }
 
-  /** {@link Hold}: the receipts' verdicts, the writer's marks and the rows no hold folded. */
+  /** {@link Hold} */
   async log(logs: Logs, verdicts: readonly Kept[]): Promise<void> {
     await new Receipts(this.ctx.db, logs.writer).hold(verdicts);
     const admitted =
@@ -240,7 +232,6 @@ export class Stale implements Source {
     );
   }
 
-  /** The admission row's id among a stale view's documents of the writer. */
   #admission(docs: readonly unknown[]): Id<"admissions"> | undefined {
     const id: unknown = Reflect.get(Object(docs[0]), "_id");
     return (typeof id === "string" && this.ctx.db.normalizeId("admissions", id)) || undefined;
@@ -266,7 +257,6 @@ export class Stale implements Source {
     return kind;
   }
 
-  /** One field as `chunks.drafted` folds it. */
   static #asked(this: void, each: Holds, row: Row) {
     const { place, kind, own, unstarted, named, read, digest, viewed, leaves, logged } = each;
     return {
@@ -292,8 +282,6 @@ export class Stale implements Source {
     };
   }
 
-  /** A draft's writes made in this transaction: no chunked document names another by id, so a
-   * draft's insert is written whole and its patches and deletes name stored documents alone. */
   async #write(writes: Drafted["writes"][number]): Promise<void> {
     const { db } = this.ctx;
     for (const write of writes) {
@@ -318,13 +306,10 @@ export class Stale implements Source {
     }
   }
 
-  /** A drafted document's fields, which the draft wrote as its table's schema types them, as
-   * `Draft` holds its own documents. */
   static #fields<T extends Chunked>(this: void, _table: T, doc: unknown): doc is Fields<T> {
     return typeof doc === "object" && doc !== null;
   }
 
-  /** A drafted patch's fields, which the draft wrote as its table's schema types them. */
   static #document(this: void, fields: unknown): Record<string, never> {
     const out: Record<string, never> = {};
     for (const [key, value] of Object.entries(Object(fields))) Reflect.set(out, key, value);

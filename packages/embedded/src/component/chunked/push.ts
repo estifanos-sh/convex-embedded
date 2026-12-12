@@ -1,12 +1,3 @@
-/**
- * A push call's fields held as chunks (hybrid H): each field's `S`, read once a call on a stale
- * snapshot at its first record, and moved by each record of the call in turn. A
- * record is prepared before its handler runs (its reads answer `render(S)`, its declared argument
- * is `render(S + edit)`, its ops admitted), judged once it ran (applied when it wrote
- * `render(S + ops)`, retracted when it kept what it read, replaced by the deployment's correction
- * otherwise), and the call's rows are logged once at its end, one row a field, each with the wake
- * of its settle.
- */
 import { ConvexError, type Value } from "convex/values";
 
 import { Addressed } from "./addressed";
@@ -73,55 +64,37 @@ import type { Runs as RunsLaw } from "../../../../../docs/spec/mutations/replay.
 import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
-/** What a record's handler runs with for one held field it names: each value at most once, and
- * only where the handler reads it ({@link Carried}). */
+/** {@link Carried} */
 export interface Prepared {
   readonly table: string;
   readonly rowId: string;
   readonly name: string;
-  /** `render(S)`: what a read of the field answers; none where that is the row's value as the
-   * call's check read it on the call's own snapshot, which the handler reads from its row. */
   readonly read?: Value;
-  /** The argument the handler takes as its declared whole value, `expected`. */
   readonly argument?: string;
-  /** `render(S + ops)`, the write that applies the record as authored: only as `argument`, or
-   * what a record that wrote the kind's empty value left. */
   readonly expected?: Value;
-  /** `expected`'s digest, by which the record's judge compares what the handler wrote. */
   readonly digest: string;
-  /** The digest of `expected` with the items the record added written new, which the judge takes
-   * as `expected` too ({@link Unminted}); none where it added none. */
+  /** {@link Unminted} */
   readonly unminted?: string;
-  /** {@link Respelled}: `expected`'s digest with each id the call found spelled hosted, where that
-   * is not {@link digest}. */
+  /** {@link Respelled} */
   readonly spelled?: string;
-  /** `expected` is not `read`, so a handler that writes none of the field leaves it apart. */
   readonly moved?: true;
-  /** The counter of the call's record before it on the field, whose `expected` `read` is: a run
-   * holding both hands this one none ({@link RunsLaw}). */
+  /** {@link RunsLaw} */
   readonly after?: number;
-  /** `read` is what the run's record `after` names left, handed it once. */
   readonly left?: true;
-  /** The field's row is one a record of the call inserts, so it is bare and its row holds what
-   * the handler leaves of it ({@link Born}, {@link Inserted}). */
+  /** {@link Born}, {@link Inserted} */
   readonly born?: true;
-  /** The digest of what the field's row holds, where the call knows it ({@link SeatedLaw}). */
+  /** {@link SeatedLaw} */
   readonly row?: string;
-  /** The record wrote the kind's empty value, a removal among them: its handler's removal of the
-   * field or write of that value is `expected` itself ({@link Removed}). */
+  /** {@link Removed} */
   readonly emptied?: true;
 }
 
-/** A record prepared, or refused: the call answers the refusal ({@link Push.reject}) or, for a
- * record prepared ahead of its run, drops it ({@link Push.drop}). */
 export type Preparation =
   | { readonly kind: "ready"; readonly held: readonly Prepared[] }
   | { readonly kind: "refused" };
 
-/** A record as the push prepares and judges it: its counter and its held entries. */
 type Pushed = Pick<Sent, "counter" | "held">;
 
-/** A field's state across the call. */
 interface Held {
   readonly place: Place;
   readonly kind: Kind;
@@ -131,65 +104,42 @@ interface Held {
     readonly snap: Snap;
     readonly bytes: number;
   };
-  /** `checked.value` is the row's value as the call's check read it on the call's own snapshot. */
   readonly stored?: true;
   head: Head;
-  /** `head`'s render, from the last admit until a rebuild moves it. */
   shown?: Value;
   readonly started: boolean;
-  /** The digest of what the field's row holds as the call's records left it, which a field born
-   * in the call answers ({@link Born}). */
+  /** {@link Born} */
   row: string;
-  /** {@link SeatedLaw}: the digest of what the row holds, where the call knows it. */
+  /** {@link SeatedLaw} */
   physical?: string;
   /** {@link Hold} */
   wrote?: true;
-  /** Each with `record`, the counter of the call's record that logged it: a field's records count
-   * in the held store, a receipt by the call's ({@link Resent}). */
+  /** {@link Resent} */
   readonly logged: (Logged & { readonly record: number })[];
-  /** The last value of the field digested, and its digest: a value is hashed once while it stands. */
   digested?: { readonly value: Value; readonly digest: string };
-  /** Records prepared and not judged yet, in the call's order, each with what it was prepared;
-   * `unkeyed`, one whose ops were dropped, keyed on a seed the field moved off ({@link Unlanded}). */
+  /** {@link Unlanded} */
   readonly pending: {
-    /** Its counter among the field's records in the held store. */
     readonly counter: number;
-    /** The counter of the call's record, which a run and a receipt name it by. */
     readonly record: number;
     readonly ops: readonly Edited[];
     readonly prepared: Prepared;
-    /** `render(S + ops)` as it was prepared. */
     readonly expected: Value;
     readonly unkeyed?: true;
   }[];
-  /** `applied`: `S` holds every op of `pending`, `ahead` the last of them that did not run, which
-   * the call prepares again from what each was prepared while the records before it are the call's
-   * records before it; `unapplied` ({@link Respelled}): `S` holds none of `pending`'s ops, a
-   * correction of the record before them having moved it: each is admitted again at its own judge,
-   * so a run of respelled records costs each what it touches. */
+  /** {@link Respelled} */
   stage: { kind: "applied"; ahead: number } | { kind: "unapplied" };
   pair?: Pair;
-  /** `S` as it stood when the call had logged `logged` of its records and held none pending, which
-   * a rebuild stands on in place of every record before them ({@link Applied}): none once an
-   * outside write's adoption moved `S`. */
+  /** {@link Applied} */
   base?: { readonly kept: Pick<Kept, "docs" | "bytes">; readonly logged: number };
-  /** Its read moved since the run's records were last handed it. */
   moved: boolean;
-  /** The counter of the call's first record that named it, so every record after it reads it as
-   * `S`, whatever its rows; a record before it, run again once its run ended before records it
-   * prepared, reads it as it read it then. */
   named?: number;
-  /** The run whose table last took its read: none, or an earlier run, where the table holds none. */
   handed?: number;
-  /** The run whose table took its read for every record past one whose device read its row
-   * ({@link Carried}). */
+  /** {@link Carried} */
   wide?: number;
 }
 
-/** A field's `S` as the call's view read it: on the call's own snapshot where `current`. */
 type Viewed = Checked["fields"][number] & { readonly current: boolean };
 
-/** A row a record of the call names, by its hosted id and by the id its device names it by. */
 export interface Written {
   readonly table: string;
   readonly rowId: string;
@@ -198,11 +148,9 @@ export interface Written {
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
-/** A row of the call's log. */
 type Line = Entry["rows"][number];
 
-/** What a field's judge takes its run to have left: what it wrote, the value a correction takes it
- * to, and whether that value names the rows the call found by their hosted ids ({@link Respelled}). */
+/** {@link Respelled} */
 interface Taken {
   readonly wrote: Left;
   readonly next: Value | undefined;
@@ -211,29 +159,18 @@ interface Taken {
 
 export class Push {
   readonly #fields = new Map<string, Held>();
-  /** Each record's rows of a field, decoded once, by field and record counter. */
   readonly #edits = new Map<string, Edited[]>();
-  /** Every record's rows of a field as its check reads them, one encoding a record. */
   readonly #ops = new Map<string, ArrayBuffer[]>();
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
   #viewed: Map<string, Viewed> | undefined;
-  /** Each refused record's cause, as its receipt names it. */
   readonly #causes = new Map<number, string>();
-  /** Each record's admission, by its counter. */
   readonly #admits = new Map<number, Admit>();
-  /** Each row's held fields the call reads, by row. */
   readonly #rows = new Map<string, Set<string>>();
-  /** The fields a record of the call named, and those of them moved since they were handed. */
   readonly #named = new Set<Held>();
   readonly #dirty = new Set<Held>();
-  /** Each table holding a field a record of the call named, with the least counter that named
-   * one there. */
   readonly #tables = new Map<string, number>();
-  /** Each chunk's parts a further read answered, by field, control version and chunk. */
   readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
 
-  /** `places`: every held field the call's records carry; `held`: each record's entries; `born`:
-   * each row a record the call runs inserts, by table and hosted id. */
   constructor(
     private readonly source: Source,
     private readonly call: HeldCall,
@@ -255,9 +192,7 @@ export class Push {
       }
   }
 
-  /** {@link Behind}, {@link Carried}: the held fields the call's check reads, every held field of
-   * each row its records name, one its records name as they name it and any other as its device
-   * names it (`Lineage.ref`). */
+  /** {@link Behind}, {@link Carried} */
   static places(
     this: void,
     kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>,
@@ -284,7 +219,6 @@ export class Push {
     return `${table}\u0000${rowId}\u0000${name}`;
   }
 
-  /** `holding` as the call holds it, and its read to be handed again. */
   #hold(holding: Held): void {
     const { table, rowId, field } = holding.place;
     this.#fields.set(field, holding);
@@ -295,8 +229,6 @@ export class Push {
     this.#move(holding);
   }
 
-  /** `holding`'s read moved: handed again to the next record of its rows, and to every next
-   * record once a record named it. */
   #move(holding: Held): void {
     holding.moved = true;
     if (holding.named !== undefined) this.#dirty.add(holding);
@@ -306,9 +238,7 @@ export class Push {
     return `${field}\u0000${counter}`;
   }
 
-  /** {@link Behind}: a chunk read past the check, read once a call. The stale snapshot and the
-   * control's version fix its parts, so every head the call opens or rebuilds on the field at that
-   * version is handed the call's read of it. */
+  /** {@link Behind} */
   readonly #further: Further = {
     bodies: async (field, incs, version) => {
       const key = (inc: number): string =>
@@ -325,22 +255,12 @@ export class Push {
     },
   };
 
-  /** {@link Born}: a field of a row a record of the call inserts, whose row the call's
-   * transaction writes, is bare: the row holds what the call's records' handlers left, their
-   * judge's `S` (one a record replaced holds what its handler wrote, its items' `_id`s minted at the
-   * start), and the field keeps no document, reads and writes nothing of the row, logs and wakes
-   * nothing, its first later write starting it from the row's value; the push answers it unstarted
-   * with that value's digest. */
-  /** Whether `place`'s row is one a record of the call inserts. */
+  /** {@link Born} */
   #born(place: Place): boolean {
     return this.born.has(`${place.table}\u0000${place.rowId}`);
   }
 
-  /** {@link Behind}: every field's `S` in one read on the stale snapshot, which is the
-   * transaction's own ({@link Snapshot}), beside each row as the push's run read it, so the push
-   * reads no chunk in its transaction. A field of a row a record of the call inserts is read
-   * nowhere: it holds no document and its row no value before the call ({@link Born}), so the
-   * check reads only the writer's documents for it. */
+  /** {@link Behind}, {@link Snapshot}, {@link Born} */
   async #view(): Promise<Map<string, Viewed>> {
     if (this.#viewed !== undefined) return this.#viewed;
     const read = this.places.filter((place) => !this.#born(place));
@@ -411,9 +331,6 @@ export class Push {
     };
   }
 
-  /** `S` again from the call's snapshot with the records the call logged so far, then those of
-   * `kept`: a record that did not run left its ops in `S`. A base the call kept stands for every
-   * record logged before it, so a rebuild applies only the records since. */
   async #rebuild(holding: Held, kept: Held["pending"] = []): Promise<void> {
     const head = await this.#reopened(holding);
     for (const { ops } of kept) await Push.#applied(head, ops);
@@ -483,8 +400,6 @@ export class Push {
     return await head.field.apply(ops, own, await head.field.judge(ops, own));
   }
 
-  /** `S` with the ops of every record {@link Held.stage} unapplied left pending, where the call reads it
-   * past its judges. */
   async #restore(holding: Held): Promise<void> {
     if (holding.stage.kind === "applied") return;
     holding.stage = { kind: "applied" as const, ahead: 0 };
@@ -497,13 +412,7 @@ export class Push {
     this.#move(holding);
   }
 
-  /** {@link Respelled}: a record of the run past an earlier record's correction, its ops admitted
-   * again on `S` as that correction left it. Refused there, `S` stands without them and the field
-   * is refused with that check's code, as preparing refuses it; where `S + ops` renders, its ids
-   * spelled hosted, other than it was prepared, a write that left it as prepared is corrected to
-   * that as the run handed it, its ids spelled hosted, and the records after it in its run stand
-   * past that correction as they ran past its write. A restore's write is its ops, which apply as
-   * authored on `S` as the correction left it, never corrected ({@link Patch}). */
+  /** {@link Respelled}, {@link Patch} */
   async #again(
     holding: Held,
     prepared: Held["pending"][number],
@@ -534,21 +443,18 @@ export class Push {
     };
   }
 
-  /** {@link Respelled}: the records after a respelled one that ran in its run, a prefix of
-   * `pending`, which stand past its correction as they ran past it ({@link RunsLaw}). */
+  /** {@link Respelled}, {@link RunsLaw} */
   static #ran(this: void, pending: Held["pending"], ran: ReadonlySet<number>): Held["pending"] {
     const end = pending.findIndex(({ record }) => !ran.has(record));
     return end === -1 ? [...pending] : pending.slice(0, end);
   }
 
-  /** `S` without the records prepared ahead that did not run. */
   async #behind(holding: Held): Promise<void> {
     const ahead = Push.#ahead(holding);
     if (ahead > 0)
       await this.#rebuild(holding, holding.pending.slice(0, holding.pending.length - ahead));
   }
 
-  /** What `record` was prepared ahead, where every held field it names stands at it. */
   #stands(record: Pushed): Prepared[] | undefined {
     const out: Prepared[] = [];
     for (const held of record.held ?? []) {
@@ -563,7 +469,6 @@ export class Push {
     return out;
   }
 
-  /** `record`'s fields past what it was prepared ahead. */
   #reuse(record: Pushed): void {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
@@ -575,7 +480,6 @@ export class Push {
     }
   }
 
-  /** `record`'s admission stepped by `event`, kept for its next. */
   #step(record: Pushed, event: Event): Stepped {
     const stepped = (this.#admits.get(record.counter) ?? new Admit()).step(event);
     this.#admits.set(record.counter, new Admit(stepped.state));
@@ -590,20 +494,17 @@ export class Push {
     return commands;
   }
 
-  /** `render(S)`, kept until `S` moves. */
   static async #render(this: void, holding: Held): Promise<Value> {
     holding.shown ??= await holding.head.render();
     return holding.shown;
   }
 
-  /** `value`'s digest, hashed only where it is not the value `holding` last digested. */
   static #digest(this: void, holding: Held, value: Value): string {
     if (holding.digested?.value !== value) holding.digested = { value, digest: digest(value) };
     return holding.digested.digest;
   }
 
-  /** {@link Carried}: a read that is the row's value as the call's check read it on the call's own
-   * snapshot, which the record reads from its row. */
+  /** {@link Carried} */
   static #stored(this: void, holding: Held, read: Value): boolean {
     return (
       holding.stored === true &&
@@ -616,8 +517,7 @@ export class Push {
     return holding.stage.kind === "applied" ? holding.stage.ahead : 0;
   }
 
-  /** A record before its handler runs. `value`: a row's field as the call's earlier records left
-   * it, for a row the call inserted; a record past {@link Commands} is refused. {@link Unlanded} */
+  /** {@link Commands}, {@link Unlanded} */
   async prepare(record: Pushed, hosted: (id: string) => string | undefined): Promise<Preparation> {
     const spelling = new Names(hosted);
     const again =
@@ -747,7 +647,6 @@ export class Push {
     return { kind: "ready", held: out };
   }
 
-  /** A preparing step's effects performed: none when the record goes on preparing. */
   async #prepared(
     record: Pushed,
     stepped: Stepped,
@@ -783,7 +682,6 @@ export class Push {
     return ended;
   }
 
-  /** A preparing step that ends the record's preparation, performed. */
   async #done(record: Pushed, stepped: Stepped, touched: readonly Held[]): Promise<Preparation> {
     const ended = await this.#prepared(record, stepped, touched);
     if (ended === undefined)
@@ -791,7 +689,6 @@ export class Push {
     return ended;
   }
 
-  /** Which check a refusal names, as the receipt's reason does. */
   #cause(cause: Cause, holding: Held | undefined): string {
     switch (cause.kind) {
       case "commands":
@@ -807,7 +704,6 @@ export class Push {
     }
   }
 
-  /** {@link Held.base}: `S` kept where the call holds no record pending. */
   static #base(this: void, holding: Held): void {
     const field = holding.head.field;
     holding.base = field.adopting
@@ -827,8 +723,6 @@ export class Push {
     return { kind: "refused" };
   }
 
-  /** The receipt of a record refused for a held field's code, its reason naming the check that
-   * refused it, and each held field's answer. */
   reject(record: Pushed): { readonly error: Refused; readonly held: readonly HeldAnswer[] } {
     for (const effect of this.#step(record, { kind: "reject" }).effects)
       switch (effect.kind) {
@@ -848,7 +742,6 @@ export class Push {
     throw hostedError("EMBEDDED_INVARIANT", "a held record rejected unrefused");
   }
 
-  /** Whether `error` is a judge's unread throw, which ends the call rolled back whole. */
   static unread(this: void, error: unknown): boolean {
     return (
       error instanceof ConvexError && Reflect.get(Object(error.data), "embeddedUnread") === true
@@ -860,21 +753,7 @@ export class Push {
     return error instanceof ConvexError && recordOf(error.data)?.[Transport.REKEY] === true;
   }
 
-  /** The record ran and left `written` of each held field it names where that is not the record's
-   * `expected`: applied; retracted where it kept what it read, `S` standing as the record found it
-   * and its answer `replaced` with no correction ({@link Carried}); or replaced and the call goes on
-   * ({@link Turn}). A handler that wrote `render(S + ops)` as it was handed hosted ids, `hosted`
-   * naming the rows the call found by them, applies, its correction naming them so
-   * ({@link Respelled}). A field whose ops were dropped is never applied: a handler that left it
-   * kept what it read ({@link Unlanded}). A record past an earlier record's correction in its run
-   * whose ops `S` refuses again is refused with that check's code, as preparing refuses it, and the
-   * records after it in its run stand past it as they ran past it ({@link Respelled}). A field a
-   * restore wrote last faithfully applies as authored, past an earlier record's correction too, and
-   * is never corrected to what the restore wrote; one not faithful is a Head ({@link Patch}). A correction whose chunks no snapshot at
-   * `S`'s control version answered rolls the call back whole, for the device to send it again
-   * reading every chunk. Answers the
-   * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
-   * record's receipt. */
+  /** {@link Carried}, {@link Turn}, {@link Respelled}, {@link Unlanded}, {@link Patch}, {@link Verdicts} */
   async judge(
     record: Pushed,
     written: (place: Place) => Wrote | undefined,
@@ -1047,7 +926,7 @@ export class Push {
     return verdicts;
   }
 
-  /** {@link SeatedLaw}: the call's run wrote `rows`, so the call no longer knows what they hold. */
+  /** {@link SeatedLaw} */
   written(rows: readonly { table: string; rowId: string }[]): void {
     for (const { table, rowId } of rows)
       for (const field of this.#rows.get(`${table}\u0000${rowId}`) ?? []) {
@@ -1058,7 +937,7 @@ export class Push {
       }
   }
 
-  /** {@link Carried}: what the handler left of a field, as its judge takes it. */
+  /** {@link Carried} */
   static #left(this: void, left: Wrote | undefined, respelled: boolean, restored: boolean): Left {
     if (left?.kept === true) return "kept";
     if (restored) return "none";
@@ -1066,9 +945,7 @@ export class Push {
     return respelled ? "respelled" : "other";
   }
 
-  /** {@link Hold}, {@link Holds}, {@link Woken}, {@link Behind}, {@link Adopted}, {@link Replay}:
-   * the fields born in the call as the push answers them, the rows whose settle the call wakes, and
-   * each fold its run writes into its row. */
+  /** {@link Hold}, {@link Holds}, {@link Woken}, {@link Behind}, {@link Adopted}, {@link Replay} */
   async log(
     identity?: string,
     after: Partial<Usage> = {},
@@ -1137,7 +1014,6 @@ export class Push {
     return { landed, woken: [...woken.values()], entered: folded.entered };
   }
 
-  /** The log's row of `holding`'s `logged` records. */
   #line(holding: Held, logged: Held["logged"], identity: string | undefined): Omit<Line, "wake"> {
     return {
       field: holding.place.field,
@@ -1152,7 +1028,6 @@ export class Push {
     };
   }
 
-  /** `holding` as the push's hold folds it, its own records `row`'s. */
   #holds(holding: Held, row: Omit<Line, "wake">): Holding {
     const { place, kind } = holding;
     const { records, seed, pair, principal } = row;
@@ -1178,9 +1053,7 @@ export class Push {
     };
   }
 
-  /** What each record's receipt keeps of the call: its held verdicts, and each field the call
-   * held bare as the push answers it, on every record that logged it, so a resend of any of them is
-   * answered it again ({@link Resent}). */
+  /** {@link Resent} */
   #kept(bare: readonly Held[]): { counter: number; held?: HeldVerdicts; bare?: Bare[][] }[] {
     const kept = new Map<number, { counter: number; held?: HeldVerdicts }>();
     const answered = new Map<number, Bare[]>();

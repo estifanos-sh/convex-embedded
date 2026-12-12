@@ -6,17 +6,12 @@ import { decodeValue } from "../../runtime/context/values";
 import type { Prepared as Carried, Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
 
-/** A record's declared argument as the push hands its run again: `render(S + ops)`. */
 export interface Argued {
   readonly argument: string;
   readonly value: Value;
 }
 
-/** Why `fields.push` ended its caller's run, which rolls back whole with its handlers' effects:
- * `argued`, the record `counter`'s declared arguments are not `render(S + ops)`, which its run takes
- * once more ({@link Carried}); `refused`, its held fields refuse it, as its receipt answers it;
- * `held`, a wait helps its run; `unsnapshot`, its stale snapshot is not the transaction's own
- * ({@link Stale}, {@link Snapshot}). */
+/** {@link Carried}, {@link Stale}, {@link Snapshot} */
 export type Unpush =
   | { readonly kind: "argued"; readonly counter: number; readonly values: readonly Argued[] }
   | {
@@ -28,7 +23,7 @@ export type Unpush =
   | { readonly kind: "held" }
   | { readonly kind: "unsnapshot" };
 
-/** {@link Unpush} as it crosses from the component, the deployment's own data, never a client's. */
+/** {@link Unpush} */
 export class Unpushed {
   static encode(this: void, unpush: Unpush): ConvexError<{ embeddedUnpushed: Value }> {
     return new ConvexError({

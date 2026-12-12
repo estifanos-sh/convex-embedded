@@ -76,16 +76,7 @@ export const INVARIANT = "EMBEDDED_INVARIANT";
 export const REJECTED = "EMBEDDED_REJECTED";
 export const INADMISSIBLE = "EMBEDDED_INADMISSIBLE";
 
-/**
- * A held record's admission on the deployment, from the moment its call reaches it until it is
- * answered or refused typed: one state union and one total step, the
- * port of `lean/Embedded/Admit.lean`, whose theorems prove it. A record is prepared one held
- * field at a time ({@link Prepared}, {@link Commands}, {@link Versioned}), judged
- * one held field at a time once it ran ({@link Turn}), and answered with its verdicts up to the
- * last not applied ({@link Verdicts}); a refusal of a record prepared ahead of its run is dropped,
- * to be prepared again in its turn. `component/chunked/push.ts` performs what a step returns and decides
- * nothing it decided. An event a state does not take changes nothing and does nothing.
- */
+/** {@link Prepared}, {@link Commands}, {@link Versioned}, {@link Turn}, {@link Verdicts} */
 export class Admit {
   constructor(readonly state: State = { kind: "arrived" }) {}
 

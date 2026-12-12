@@ -36,7 +36,6 @@ export interface Entry {
     /** Its key in its transaction: the counter of the call's first record it holds plus one, beside
      * a hosted row a record of the call logged ({@link Cursor}). */
     readonly seq: number;
-    /** The settle its call scheduled, where it scheduled one before it logged the row. */
     readonly wake?: string;
     readonly pair?: Pair;
     readonly seed?: string;
@@ -68,8 +67,6 @@ export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
 export class Log {
   constructor(private readonly store: Store) {}
 
-  /** `stood`: whether the state stands at the stamp the call's trusted view read; `admitted`, the
-   * writer's admission row where the caller read it by its id. */
   async write(
     logging: Entry,
     stood = true,

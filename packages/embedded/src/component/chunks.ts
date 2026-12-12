@@ -237,11 +237,7 @@ export const check = query({
     new Check(new ConvexReads(ctx)).read({ ...args, kind: ensureKind(args.kind) }),
 });
 
-/** A call's `S` for each field it carries, on the caller's stale snapshot, in one read: each
- * field's documents as `check` reads them, the fields of a row read together, the writer's read
- * once ({@link Behind}), the state's stamp they were read under and the snapshot they were read
- * at; past the first, a field only while the room left holds one more as costly as the costliest
- * before it ({@link Uncharged}). */
+/** {@link Behind}, {@link Uncharged} */
 export const view = internalQuery({
   get args() {
     return {
@@ -476,13 +472,7 @@ const draftedValidator = () =>
     v.object({ kind: v.literal("delete"), table: v.string(), id: v.string() }),
   );
 
-/** {@link Hold}: the fold of the fields a push holds, on its stale snapshot, over a {@link Draft}:
- * each field's answer and the records it took, and the documents and flips the push's own
- * transaction writes for it, which it reads none of; a row at a time, past the first only while
- * the room left holds one more as costly as the costliest before it ({@link Uncharged}), the
- * caller asking again for the rest; and only while what its draft writes, beside what the push
- * holds back for it, fits `room`, the documents and bytes the push's transaction has left past
- * its log: past that `full`, the fields it left the push's log keeps for the settle. */
+/** {@link Hold}, {@link Draft}, {@link Uncharged} */
 export const drafted = internalQuery({
   get args() {
     return {

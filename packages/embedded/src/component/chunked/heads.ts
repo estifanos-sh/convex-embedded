@@ -17,10 +17,7 @@ import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
-/** What a record's handler left of a held field it names, as its run read it ({@link Carried}):
- * the kind's empty value its record authored, nothing, or a value by its digest, the value itself
- * only where it is not the record's declared argument; `spelled`, the digest of the value with each
- * id spelled as its device minted it, where that is another ({@link Respelled}). */
+/** {@link Carried}, {@link Respelled} */
 const leftValidator = () =>
   v.union(
     v.object({ kind: v.literal("removed") }),
@@ -35,8 +32,6 @@ const leftValidator = () =>
     }),
   );
 
-/** A push's held fields as its run hands them to `fields.push`: each row as the run read it,
- * each record's held entries with what its handler declared and left. */
 export const headsValidator = () =>
   v.object({
     writer: v.string(),
@@ -89,9 +84,7 @@ export const headsValidator = () =>
   });
 export type HeadsArgs = Infer<ReturnType<typeof headsValidator>>;
 
-/** What `fields.push` answers of a push's held fields: each record's verdicts, each field born in
- * the call, the rows whose settle the run wakes ({@link Woken}) and each fold its run writes into its
- * row ({@link Versioned}). */
+/** {@link Woken}, {@link Versioned} */
 export const headsAnswerValidator = () =>
   v.object({
     records: v.array(
@@ -115,9 +108,7 @@ export type HeadsAnswer = Infer<ReturnType<typeof headsAnswerValidator>>;
 
 type Entry = HeadsArgs["records"][number]["held"][number][number];
 
-/** {@link Carried}, {@link Hold}: a push's held fields in its one crossing, each record prepared on
- * `S` read stale, its declared arguments held to `render(S + ops)`, judged by what its handler
- * left, and the call's records held and logged. */
+/** {@link Carried}, {@link Hold} */
 export class Heads {
   constructor(
     private readonly ctx: MutationCtx,
@@ -210,8 +201,7 @@ export class Heads {
     };
   }
 
-  /** {@link Carried}: what the handler left of a field, judged by `render(S + ops)`'s digest, its
-   * unminted form's and ({@link Respelled}) its spelled form's. */
+  /** {@link Carried}, {@link Respelled} */
   static #wrote(
     this: void,
     { table, rowId, name, left }: Entry,

@@ -135,11 +135,9 @@ export type Answer =
       readonly kind: "folded";
       readonly value: Value;
       readonly version: Version;
-      /** Whether the row takes `value`: its value moved, or its entry did; it takes `version`
-       * from every fold (docs/spec/fields/merge.yaml, Versioned). */
+      /** docs/spec/fields/merge.yaml, Versioned */
       readonly shown: boolean;
-      /** Whether the row takes `version`: every fold but a start that leaves its value as it stands
-       * (docs/spec/fields/merge.yaml, Versioned, Assigned). */
+      /** docs/spec/fields/merge.yaml, Versioned */
       readonly entered: boolean;
       readonly records: number;
       readonly flipped: number;
@@ -642,8 +640,7 @@ export class Folder {
     );
   }
 
-  /** Whether every op of `row` folds to one state whatever rows fold before or after it
-   * ({@link Last}, {@link Versioned}). */
+  /** {@link Last}, {@link Versioned} */
   static commutes(this: void, kind: Kind, row: Owned): boolean {
     return Records.decode(row.records, row.writer).records.every((record) =>
       Records.folded(record).every((edited) =>

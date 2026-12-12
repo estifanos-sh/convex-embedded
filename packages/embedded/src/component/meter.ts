@@ -56,13 +56,9 @@ export interface Counted {
   readonly rows: number;
 }
 
-/** {@link Counted} held fields, and those of them and of their rows a hold may fold: whose
- * control its fold patches and whose row it writes an entry into ({@link Versioned}), every one
- * but an unstarted field no record carries ops of, whose start leaves its value and writes no
- * entry ({@link Begun}); a caller that cannot tell counts every one. */
+/** {@link Counted}, {@link Versioned}, {@link Begun} */
 export interface Bodied extends Counted {
-  /** {@link Replay}: the bytes of the rows a hold patches, each once: Convex measures a patch's
-   * read of its row whole. */
+  /** {@link Replay} */
   readonly bytes: number;
   readonly started: Counted;
 }
@@ -306,39 +302,20 @@ export class Meter {
    * device's meter holds the same (`crates/kernel/src/handlers/meter.rs`, `START`). */
   static readonly START = 2;
 
-  /** {@link Replay}, {@link Hold}: what `fields.push` reads in its transaction once, the writer's
-   * admission row it patches, by the id its stale view read, else by its writer where that view
-   * found none. Every other read of chunk state is on its stale snapshot, which charges none
-   * ({@link Uncharged}). */
+  /** {@link Replay}, {@link Hold}, {@link Uncharged} */
   static readonly ADMITTED = 1;
 
-  /** {@link Replay}, {@link Hold}: what a fold reads in `fields.push`'s transaction of each field
-   * it patches the control of, that control by its `_id` (convex-backend `patch_inner` reads
-   * through `get_inner`). The device's meter holds the same
-   * (`crates/kernel/src/handlers/meter.rs`, `CONTROL`). */
+  /** {@link Replay}, {@link Hold} */
   static readonly CONTROL = 1;
 
-  /** {@link Replay}: of {@link chunks}, what a record's handler leaves unheld, for its call counts
-   * it spent before the handler's limits cap it: the run's patch of each row a fold may write,
-   * which a record whose handler writes the row reads first, Convex counting a document once a
-   * transaction. The handler runs under limits that leave it these, and its replay refuses the
-   * record where its handler read past it (`server/run.ts`, `owe`). */
+  /** {@link Replay} */
   static written(this: void, read: { readonly started: Counted }): Partial<Usage> {
     return read.started.rows === 0
       ? {}
       : { databaseQueries: read.started.rows * LIMITS.heldRowIndexRanges };
   }
 
-  /**
-   * {@link Replay}: what `fields.push` spends in its transaction for a record writing
-   * `read.fields` fields held as chunks, of `read.rows` rows, past its handler: the writer's
-   * admission row once where `once` ({@link ADMITTED}), each control a fold patches
-   * ({@link CONTROL}) and each row it writes an entry into, beside the documents it writes; and
-   * `born.fields` of `born.rows` rows its run inserts, bare, which spend only the run's read of the
-   * row the insert wrote, a document and no range, for the insert's own id range holds it
-   * ({@link Born}); with the one wake of every row it logs where `once`. The device's meter
-   * predicts the same terms for each record (`crates/kernel/src/handlers/meter.rs`, `merged`).
-   */
+  /** {@link Replay}, {@link ADMITTED}, {@link CONTROL}, {@link Born} */
   static chunks(this: void, read: Bodied, born: Counted, once: boolean): Partial<Usage> {
     const fields = read.fields + born.fields;
     if (fields === 0) return {};

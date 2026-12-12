@@ -22,8 +22,6 @@ interface Written {
   readonly doc: Record<string, unknown> | null;
 }
 
-/** A document a draft wrote, as its transaction writes it: inserted whole under the id the draft
- * gave it, patched by the fields it set and those it removed, or deleted. */
 export type Drafted =
   | { readonly kind: "insert"; readonly table: Chunked; readonly id: string; readonly doc: Value }
   | {
@@ -35,7 +33,6 @@ export type Drafted =
     }
   | { readonly kind: "delete"; readonly table: Chunked; readonly id: string };
 
-/** A record a draft's fold flipped ({@link Store.flip}). */
 export interface Flip {
   readonly writer: string;
   readonly counter: number;
@@ -78,13 +75,10 @@ export class Draft extends ConvexReads implements Store {
     return Promise.resolve();
   }
 
-  /** Every record the draft's folds flipped, in order. */
   get flips(): readonly Flip[] {
     return this.#flips;
   }
 
-  /** Every document the draft wrote, in the order it first wrote each: a document it inserted
-   * and deleted is none. */
   get writes(): Drafted[] {
     const out: Drafted[] = [];
     for (const [id, change] of this.#changes) {
@@ -154,8 +148,6 @@ export class Draft extends ConvexReads implements Store {
     return Promise.resolve();
   }
 
-  /** A document's fields as a Convex value: every field a draft writes is one, its type from the
-   * table's schema. */
   static #value(this: void, fields: Record<string, unknown>): Value {
     const out: Record<string, Value> = {};
     for (const [key, field] of Object.entries(fields)) {
@@ -426,7 +418,6 @@ export class Draft extends ConvexReads implements Store {
     );
   }
 
-  /** The field's folds in counter order, the stored ones read as far as the caller takes them. */
   override async *kept(field: string): AsyncIterable<Doc<"chunkFolds">> {
     const key = (doc: Doc<"chunkFolds">) =>
       IndexKey.encode([doc.field, doc.counter, doc.part, doc._id]);
