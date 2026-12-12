@@ -16,10 +16,8 @@ use crate::store::{
     origin_record_check,
 };
 
-/// Entries the table copy reads from the engine at once, between checks of its step's bytes.
 const COPY_PAGE: usize = 64;
 
-/// Where the replica copy resumes: past the identity whose replica it copied last.
 #[derive(Debug, Default)]
 pub(in crate::store) struct ReplicaCursor {
     pub(in crate::store) identity_key: String,
@@ -130,7 +128,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The copy's state, or none before it starts; a value no state spells is refused.
     fn candidate_copy_state_read(&self) -> Result<Option<CopyState>, StorageError> {
         self.bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .map(|bytes| {
@@ -172,11 +169,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Copies one step of the tables a candidate carries from the source generation, entry for
-    /// entry ([`Table::CARRIED`]): only the generation in front of a key changes, and each
-    /// subscription named back from its ordinal gets the page record holding that ordinal alone
-    /// ([`Keys::subscription_carried`]), as its page records are not carried. The cursor is the
-    /// table's place in that list and the last key copied.
     fn candidate_tables_copy_step(
         &self,
         source_generation: i64,
@@ -276,9 +268,6 @@ impl Txn<'_> {
         })
     }
 
-    /// Holds for the candidate, a step's bytes of them at a time, the bytes of every file the
-    /// source generation holds: its stored files, and those a deleted file's pending upload
-    /// keeps. The cursor is the last hold's identity and storage id.
     fn candidate_holds_copy_step(
         &self,
         source_generation: i64,
@@ -331,11 +320,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Whether an entry of a held field's table, keyed `rest` past the table's prefix, is one of
-    /// a field the candidate still holds as chunks: one it no longer holds is left with
-    /// its records, so no reopen resumes a record a field nobody holds would wait on
-    /// (docs/spec/storage/migration.md, Policy). `held` is the candidate's such fields, read
-    /// once a step meets the first held entry.
+    /// docs/spec/storage/migration.md, Policy
     fn candidate_held_carried(
         &self,
         table: Table,
@@ -363,7 +348,6 @@ impl Txn<'_> {
         Ok(held.contains(&named))
     }
 
-    /// The fields the candidate's schema holds as chunks, by table and field.
     fn candidate_held(
         &self,
         candidate_generation: i64,
@@ -450,11 +434,6 @@ impl Txn<'_> {
     }
 }
 
-/// Whether an entry of `table`, keyed `rest` past the table's prefix, is one a candidate carries:
-/// every entry of a carried table, but of `Counts` only a partition's upload count and its count
-/// of rows a room's render stands on (its envelope count comes back with the envelopes its origin
-/// records rebuild), and of `Meta` only
-/// the identity state and its results' confirmation (the candidate writes its own schema).
 fn carried(table: Table, rest: &[u8]) -> Result<bool, StorageError> {
     let name = |rest: &[u8]| -> Result<String, StorageError> {
         let mut fields = Fields::new(rest, 0);

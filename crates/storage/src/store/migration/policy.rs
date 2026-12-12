@@ -11,8 +11,6 @@ use crate::store::{
 };
 use crate::types::{Origin, OriginDisposition};
 
-/// Where a candidate queue policy pass resumes: the originated record it reached, and how many of
-/// that record's associations it already marked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct QueuePolicyCursor {
     pub origin: OriginCursor,
@@ -51,11 +49,9 @@ impl QueuePolicyCursor {
 
 pub(crate) const QUEUE_POLICY_PAGE_SIZE: usize = 256;
 
-/// A marker's kinds: a job a rejected mutation scheduled, and a row it inserted.
 const SCHEDULE: &[u8] = b"schedule";
 const LOCAL: &[u8] = b"local";
 
-/// Why a migration set one originated record aside, and whether its payload is discarded.
 #[derive(Clone, Copy)]
 pub(crate) struct Disposition<'a> {
     pub(crate) migration_id: &'a str,
@@ -165,8 +161,6 @@ impl Txn<'_> {
         )
     }
 
-    /// Takes out of the candidate what a marker names a rejected queue depends on: a scheduled
-    /// job its mutation scheduled, or the id mapping of a row it inserted.
     fn queue_policy_forget(
         &self,
         generation: i64,
@@ -223,9 +217,6 @@ impl Txn<'_> {
         })
     }
 
-    /// One bounded step of the queue policy for the candidate `generation`, `done` once every
-    /// queued mutation is classified: those `target` cannot accept are cut at the first
-    /// incompatible one per identity, with what each depends on.
     pub(crate) fn queue_policy_step(
         &self,
         target: &Target,
@@ -246,9 +237,6 @@ impl Txn<'_> {
         Ok(MigrationStep { done, records: 0 })
     }
 
-    /// One page of the queued pushes, each identity's first one `target` refuses recorded as its
-    /// threshold; past the last page, the pass moves on to the association of what the cut
-    /// pushes depend on, or completes when nothing is cut.
     fn queue_policy_collect_page(
         &self,
         target: &Target,
@@ -300,7 +288,6 @@ impl Txn<'_> {
                 }
                 .bytes(),
             )?;
-            // The association pass reads the pushes from the first, as the apply pass does.
             self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?;
             Ok(MigrationStep {
                 done: complete,
@@ -525,7 +512,6 @@ fn threshold_decode(record: &OriginRecord) -> Result<i64, StorageError> {
     }
 }
 
-/// The queued push a record holds.
 fn envelope_decode(record: &OriginRecord) -> Result<Push, StorageError> {
     match Origin::decode(record.kind, &record.payload)? {
         Origin::PushEnvelope(envelope) => push_decode(record_mutation(record)?, &envelope),

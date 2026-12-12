@@ -10,8 +10,6 @@ use crate::store::{
 use crate::types::Origin;
 use value::Value;
 
-/// A page of a source generation's device documents: its table, identity, rows, and the codec
-/// the generation wrote them under.
 type DevicePage = (String, String, Vec<Stored>, crate::data::Data);
 
 impl Txn<'_> {
@@ -96,8 +94,6 @@ impl Txn<'_> {
         after: &OriginCursor,
         page_size: usize,
     ) -> Result<Vec<OriginRecord>, StorageError> {
-        // A page ends at what one maintenance step moves, so a step that carries large payloads
-        // (a blob's record, a retained result) costs what any bounded step does.
         let bytes = lsm::STEP;
         self.driver.keys(&mut |keys| {
             keys.origin_page(
@@ -156,12 +152,6 @@ impl Txn<'_> {
         }
     }
 
-    /// Copies one page of the source generation's documents into the candidate, table by table
-    /// in name order (a table the candidate's schema drops keeps none of its rows), each row read under its codec and written under the candidate's; answers
-    /// `done` once every table is copied. A row is kept once, in its generation's documents, so
-    /// the source generation is its only copy: a device row's, and a synced row's no pending
-    /// write stands on. A synced row's own origin records rebuilt it otherwise, and a row only a
-    /// pending insert made, which its push carried, is not copied.
     fn materialize_documents_step(&self) -> Result<MigrationStep, StorageError> {
         let source = self.documents_source()?;
         let cursor = self
@@ -208,7 +198,6 @@ impl Txn<'_> {
         })
     }
 
-    /// The generation whose documents materialization copies.
     fn documents_source(&self) -> Result<i64, StorageError> {
         self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
             .ok_or_else(|| {
@@ -218,8 +207,6 @@ impl Txn<'_> {
             })
     }
 
-    /// The next page of the source generation's documents past `cursor`, with their table and
-    /// identity; `None` once no table has rows left.
     fn documents_page_read(
         &self,
         source: i64,
@@ -265,9 +252,6 @@ impl Txn<'_> {
         Ok(None)
     }
 
-    /// Copies a source document, read under the codec of the generation that wrote it, unless
-    /// it is a synced row's whose pending write the candidate rebuilt from its origin records, or
-    /// a row only a pending insert made.
     fn materialize_document(
         &self,
         table_name: &str,
@@ -286,17 +270,11 @@ impl Txn<'_> {
             row.doc.creation_time(),
             &[],
         )?;
-        // The partition's entries were dropped as materialization entered it, so the write,
-        // which skips entries whose keys it leaves unchanged, may not write them: they are
-        // written again once the row holds the document, whose search terms they derive.
         let held = doc.clone();
         self.doc_put(&table, &row.id, doc, false)?;
         self.documents(&table, |documents| documents.index(&row.id, &held))
     }
 
-    /// Whether the candidate takes a synced row's document from the source: the row is the
-    /// deployment's (it has a head) and no pending write stands on it, whose envelope or accepted
-    /// row the candidate's origin records hold.
     fn document_carried(&self, table: &str, id: &str) -> Result<bool, StorageError> {
         if self.read_dirty_head(table, id)?.is_some() {
             return Ok(false);
@@ -349,7 +327,6 @@ impl Txn<'_> {
                     if !matches!(value, Value::Object(_)) {
                         return Err(json_decode("push after-image value"));
                     }
-                    // An after-image whose indexed column holds what no index can is not kept.
                     let Ok(doc) = table.layout.data.doc(&value.encode(), *creation_time, &[])
                     else {
                         continue;
@@ -399,8 +376,6 @@ impl Txn<'_> {
     }
 }
 
-/// Where the document copy resumes: the table and identity partition it is in, and the key of the
-/// last document it copied there.
 pub(in crate::store) struct DocumentCursor {
     pub(in crate::store) table: String,
     pub(in crate::store) identity: String,

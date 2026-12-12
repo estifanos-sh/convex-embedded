@@ -13,12 +13,8 @@ use crate::store::{
 use crate::types::push::{Image, Push};
 use crate::types::{MergeFieldKind, Order};
 
-/// The rows one step of a check reads, at most.
 const CHECK_PAGE: usize = 512;
 
-/// The schema a migration moves the store to, its validators compiled once, by the first step
-/// that checks a row: each table's as a queued push's after-image must hold it, collaborative
-/// fields free to be absent since the wire leaves them out, and as a hydrated row must hold it whole.
 pub struct Target {
     schema: StoreSchema,
     tables: OnceCell<FxHashMap<String, Table>>,
@@ -30,8 +26,6 @@ struct Table {
     whole: Option<Validator>,
 }
 
-/// Where a check of a bound candidate stands: the table it reached, in the target's order, and
-/// the key its next page resumes after, each column as its order key encodes it.
 #[derive(Default)]
 pub(in crate::store) struct Check {
     pub(in crate::store) table: usize,
@@ -110,8 +104,6 @@ impl Target {
         &self.schema
     }
 
-    /// Whether the target accepts the queued `push`: every table it touches replicated there, and
-    /// every row it leaves held to its table's validator.
     pub(crate) fn admits(
         &self,
         push: &Push,
@@ -155,9 +147,6 @@ impl Target {
 }
 
 impl Txn<'_> {
-    /// One page of the check that every row the bound candidate `generation` hydrates holds the
-    /// target, `done` once every table's rows are read; a row that breaks it refuses the cutover.
-    /// Where it stands commits with each page, so a reopened instance resumes it.
     pub(crate) fn migration_check_page(
         &self,
         target: &Target,
@@ -235,8 +224,6 @@ fn held(what: &str) -> StorageError {
     StorageError::Invariant(format!("a migration target's validator: {what}"))
 }
 
-/// The refusal of a candidate whose row `id` of `table` breaks the target as `detail` says, in
-/// the words that name the table, the row and the remedy.
 #[cold]
 #[optimize(size)]
 #[inline(never)]

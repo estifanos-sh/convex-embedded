@@ -16,14 +16,12 @@ use crate::store::{
     StoreSchema, Txn, contract_matches_current_layout,
 };
 
-/// The active generation as every prepared candidate reports it.
 pub(crate) struct MigrationSource {
     pub(crate) active_generation: i64,
     pub(crate) deleted_generations: Vec<i64>,
 }
 
 impl MigrationSource {
-    /// The candidate at `generation` with nothing required, and nothing resumed.
     pub(crate) fn candidate(self, generation: i64) -> MigrationCandidate {
         MigrationCandidate {
             active_generation: self.active_generation,
@@ -42,13 +40,11 @@ pub(crate) struct ActiveStore {
 }
 
 impl Txn<'_> {
-    /// Lay out an empty store for `schema`.
     pub(crate) fn store_create(&self, schema: &StoreSchema) -> Result<(), StorageError> {
         self.replace_store(schema, &schema.hash, &schema.encode())?;
         self.activate_schema(schema)
     }
 
-    /// Bind the driver to the bootstrapped active generation and read what it holds.
     pub(crate) fn active_store(&self, layout: Layout) -> Result<ActiveStore, StorageError> {
         if layout != Layout::Bootstrapped {
             return Err(StorageError::IncompatibleStore(
@@ -91,9 +87,7 @@ impl Txn<'_> {
         })
     }
 
-    /// The generation of a candidate already prepared for this exact target, which resumes where
-    /// its units left it, each having committed its progress with its writes
-    /// (docs/spec/storage/migration.md, Units); `None` when no such candidate exists.
+    /// docs/spec/storage/migration.md, Units
     pub(crate) fn candidate_resume(
         &self,
         active_generation: i64,
@@ -119,7 +113,6 @@ impl Txn<'_> {
         Ok(resume.map(|(candidate_generation, _)| candidate_generation))
     }
 
-    /// The generation of a candidate prepared for another target, its deletion authorized.
     pub(crate) fn candidate_stale(
         &self,
         active_generation: i64,
@@ -140,7 +133,6 @@ impl Txn<'_> {
         Ok(Some(stale))
     }
 
-    /// Lay out the next generation for `schema` and record it as the pending candidate.
     pub(crate) fn candidate_create(
         &self,
         schema: &StoreSchema,
@@ -207,8 +199,6 @@ impl Txn<'_> {
         Ok(candidate_generation)
     }
 
-    /// The contract `schema` targets, once the prepared candidate still matches it and the
-    /// active contract still passes the leader fence.
     pub(crate) fn candidate_target(
         &self,
         schema: &StoreSchema,
@@ -232,9 +222,6 @@ impl Txn<'_> {
         Ok(target)
     }
 
-    /// Bind the candidate's tables, validate its physical schema, then switch the bootstrap to
-    /// it in a FULL commit. The driver is back on the previous generation after
-    /// any failure; the caller restores the previous tables.
     pub(crate) fn candidate_publish(
         &self,
         schema: &StoreSchema,
