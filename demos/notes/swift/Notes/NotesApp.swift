@@ -129,12 +129,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try JSONEncoder().encode(
       JSON.object(["path": .string(path), "args": .object(args), "format": .string("json")]))
-    let data: Data
-    do {
-      (data, _) = try await URLSession.shared.data(for: request)
-    } catch is URLError {
-      throw Failure(message: "You're offline. Sign in once you're back online.")
-    }
+    let (data, _) = try await URLSession.shared.data(for: request)
     let reply = try JSONDecoder().decode(JSON.self, from: data)
     guard reply["status"] == .string("success"), let value = reply["value"] else {
       throw Failure(message: "The server refused the sign-in. Try again.")
@@ -425,6 +420,10 @@ final class AppModel {
     guard case .entry(entry) = auth else { return }
     switch result {
     case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
+    // `loginFromCache` keeps the held session on a `URLError`, so `call` throws it unsaid and only a
+    // new sign-in says it.
+    case .failure(let error) where error is URLError:
+      auth = .failed(Failure(message: "You're offline. Sign in once you're back online."))
     case .failure(let error): auth = .failed(Failure(error))
     }
   }
