@@ -98,15 +98,5 @@
     "seed": 208,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "records",
-    "op": "reopen:held",
-    "counter": "chars walked",
-    "growth": 5.5,
-    "owner": "wcharwalk",
-    "cause": "verified, bounded: judged per pending record and kept landing span (docs/spec/mutations/revisions.yaml, Shown), a reopen walks 1 -> 12 chars; each split walks a flat 1.0 -> 1.3 chars (pieces of one to three), and the share of kept spans that land inside a piece and split it rises with the records one push lands (25 splits for 319 spans -> 150 for 728), at most two a span"
   }
 ]

@@ -98,6 +98,17 @@ const FETCHED: &str = "file fetched";
 /// An operation's wall time in nanoseconds on this machine: reported, never judged
 /// (`spike-method`: counted work is the truth).
 const WALL: &str = "wall ns";
+/// The chars a held text's split walks to find its cut, which a reopen counts a unit.
+const WALKED: &str = "chars walked";
+/// A reopen's chars walked a unit, a pending record or kept landing span it places again, is
+/// judged by its bound, not its growth: a unit placed cuts at most the two pieces at its ends, and
+/// each cut walks from the nearer end of a piece that holds at most a chunk's chars
+/// (docs/spec/fields/log.yaml, Paged), half of them.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a chunk's chars, far below 2^52"
+)]
+const SPLITS: f64 = 2.0 * (storage::held::BOUND.chars / 2) as f64;
 
 const COUNTERS: [&str; 13] = [
     "allocations",
@@ -111,7 +122,7 @@ const COUNTERS: [&str; 13] = [
     "answer bytes",
     FETCHED,
     WALL,
-    "chars walked",
+    WALKED,
     "keys compared",
 ];
 
@@ -452,6 +463,9 @@ struct Judged {
     big: f64,
     units: [f64; 2],
     growth: f64,
+    /// For a pair judged by its bound ([`SPLITS`]) instead of its growth: the most any sample
+    /// counted a unit, and the bound.
+    bound: Option<(f64, f64)>,
 }
 
 impl Judged {
@@ -470,10 +484,25 @@ impl Judged {
             } else {
                 b / a
             },
+            bound: None,
         }
     }
 
+    /// Judged by `bound` a placed unit, each sample's `(count, units placed)`, instead of by its
+    /// growth.
+    fn within(mut self, samples: &[(f64, f64)], bound: f64) -> Self {
+        let most = samples
+            .iter()
+            .map(|(count, placed)| count / placed)
+            .fold(0.0, f64::max);
+        self.bound = Some((most, bound));
+        self
+    }
+
     fn red(&self) -> bool {
+        if let Some((most, bound)) = self.bound {
+            return most > bound;
+        }
         self.growth > 2.0 && self.big - self.small * (self.units[1] / self.units[0]) >= SLACK
     }
 }
@@ -515,6 +544,21 @@ fn judge(
                     .collect()
             };
             let judged = Judged::new(&pick(at), &pick(grown));
+            let judged = if *op == REOPEN && *counter == WALKED {
+                let placed: Vec<(f64, f64)> = at
+                    .iter()
+                    .chain(grown)
+                    .map(|sample| {
+                        (
+                            sample.counts.get(index).copied().unwrap_or(0) as f64,
+                            sample.records.max(1) as f64,
+                        )
+                    })
+                    .collect();
+                judged.within(&placed, SPLITS)
+            } else {
+                judged
+            };
             if judged.small == 0.0 && judged.big == 0.0 {
                 continue;
             }
@@ -672,10 +716,11 @@ fn report(
         axis.name(),
         fixed(judged.small),
         fixed(judged.big),
-        if judged.growth.is_finite() {
-            format!("{:.1}x", judged.growth)
-        } else {
-            "from 0".to_owned()
+        match judged.bound {
+            Some((most, bound)) =>
+                format!("at most {most:.1} a placed unit past its bound {bound}"),
+            None if judged.growth.is_finite() => format!("{:.1}x", judged.growth),
+            None => "from 0".to_owned(),
         },
         fixed(judged.units[0]),
         fixed(judged.units[1]),
@@ -734,7 +779,9 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
                 }
             };
             pairs += judge(&small, &big, &mut |op, counter, judged| {
-                if worst.as_ref().is_none_or(|(_, most)| judged.growth > *most) {
+                if judged.bound.is_none()
+                    && worst.as_ref().is_none_or(|(_, most)| judged.growth > *most)
+                {
                     worst = Some((format!("{} {op} {counter}", kind.name()), judged.growth));
                 }
                 if !judged.red() {
