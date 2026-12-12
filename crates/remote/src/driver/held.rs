@@ -269,6 +269,10 @@ pub(crate) struct Watch {
     sealed: BTreeSet<[u8; sequence::WRITER]>,
     /// docs/spec/sync/remote.yaml, Transited
     pub(crate) transitions: u64,
+    /// docs/spec/queries/watches.yaml, Late
+    told: BTreeMap<Row, Vec<String>>,
+    /// docs/spec/queries/watches.yaml, Late
+    stirred: BTreeSet<Row>,
 }
 
 impl Watch {
@@ -336,6 +340,9 @@ impl Watch {
             .and_then(|row| self.follows.get_mut(row))
             .map(|followed| &mut followed.follow)
             .ok_or_else(|| RemoteError::protocol("a follow answer of a row not asked"))?;
+        if let Some(row) = self.rows.get(name) {
+            self.stirred.insert(row.clone());
+        }
         *follow = match std::mem::replace(follow, Follow::Unasked) {
             Follow::Asked { query, versions }
             | Follow::Current { query, versions }
@@ -463,7 +470,37 @@ impl Watch {
         if let Some(taken) = self.take(session, held, paged, ts)? {
             super::dispatch::told(tick, taken);
         }
-        self.hold(session, held, paged)
+        self.hold(session, held, paged)?;
+        self.tell(session, tick)
+    }
+
+    /// docs/spec/queries/watches.yaml, Late
+    fn tell(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
+        for row in std::mem::take(&mut self.stirred) {
+            let asked = matches!(
+                self.follows.get(&row).map(|followed| &followed.follow),
+                Some(Follow::Asked { .. })
+            );
+            let key = |row: &Row| storage::RowKey {
+                table: row.0.clone(),
+                document_id: row.1.clone(),
+            };
+            if asked && !self.told.contains_key(&row) {
+                let mut fields = Vec::new();
+                for name in self.names(&row) {
+                    if let Some((place, ..)) = Self::placed(session, name)? {
+                        fields.push(place.name);
+                    }
+                }
+                tick.events
+                    .push(crate::TickEvent::Behind(key(&row), fields.clone()));
+                self.told.insert(row, fields);
+            } else if !asked && let Some(fields) = self.told.remove(&row) {
+                tick.events
+                    .push(crate::TickEvent::Caught(key(&row), fields));
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -689,6 +726,9 @@ impl Watch {
                             | Follow::Unheld { .. }) => unasked,
                         };
                     }
+                    if let Some(row) = self.rows.get(name) {
+                        self.stirred.insert(row.clone());
+                    }
                     transition.refused.push(name.clone());
                     continue;
                 }
@@ -750,6 +790,7 @@ impl Watch {
             return false;
         }
         for row in std::mem::take(&mut self.waiting) {
+            self.stirred.insert(row.clone());
             if let Some(RowFollow { follow, .. }) = self.follows.get_mut(&row)
                 && let Follow::Ungranted { row, versions } = follow
             {
@@ -1074,6 +1115,7 @@ impl Watch {
             return;
         }
         self.waiting.insert(row.clone());
+        self.stirred.insert(row.clone());
         followed.follow = Follow::Ungranted { row, versions };
     }
 
@@ -1123,6 +1165,7 @@ impl Watch {
         for want in &stale {
             self.close(session, want);
         }
+        self.stirred.insert(row.clone());
         if versions.is_empty() {
             if let Some(followed) = self.follows.get_mut(&row) {
                 followed.follow = Follow::Unasked;

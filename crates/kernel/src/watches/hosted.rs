@@ -489,7 +489,11 @@ impl Watches {
                         self.hosts.refusals.remove(&refusal.result_cache_key);
                     }
                 }
-                TickEvent::Kept(_) | TickEvent::Diagnostic(_) | TickEvent::PushError(_) => {}
+                TickEvent::Kept(_)
+                | TickEvent::Diagnostic(_)
+                | TickEvent::PushError(_)
+                | TickEvent::Behind(..)
+                | TickEvent::Caught(..) => {}
             }
         }
     }

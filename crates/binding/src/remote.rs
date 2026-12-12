@@ -108,7 +108,10 @@ impl TickEvent {
     /// docs/spec/runtime/calls.yaml, Remote
     fn wire(event: remote::TickEvent) -> Option<Self> {
         Some(match event {
-            remote::TickEvent::Row(_) | remote::TickEvent::Kept(_) => return None,
+            remote::TickEvent::Row(_)
+            | remote::TickEvent::Kept(_)
+            | remote::TickEvent::Behind(..)
+            | remote::TickEvent::Caught(..) => return None,
             remote::TickEvent::Result(key) => Self::Result { key },
             remote::TickEvent::Refusal(refusal) => Self::Refusal {
                 refusal: QueryRefusal {

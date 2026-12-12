@@ -65,6 +65,8 @@ pub(crate) struct Watches {
     sealing: BTreeSet<String>,
     /// docs/spec/runtime/kernel.yaml, Gauged
     runs: u64,
+    /// docs/spec/queries/watches.yaml, Late
+    behind: BTreeMap<RowKey, Vec<String>>,
     #[cfg(feature = "counters")]
     kept_visits: u64,
     #[cfg(feature = "counters")]
@@ -108,6 +110,7 @@ impl Watches {
             hosts: Hosts::default(),
             sealing: BTreeSet::new(),
             runs: 0,
+            behind: BTreeMap::new(),
             #[cfg(feature = "counters")]
             kept_visits: 0,
             #[cfg(feature = "counters")]
@@ -387,7 +390,7 @@ impl Watches {
         drop(hearing);
         let holds = awaits && self.holds(watch, &shown);
         self.hold(watch, holds);
-        if !holds {
+        if !holds && !self.stalled(watch) {
             let publication = self.publication(watch, signed(self.version), shown);
             outbox.answer(watch, publication);
         }
@@ -447,6 +450,7 @@ impl Watches {
             }
         }));
         self.turned(tick);
+        self.followed(tick, outbox);
         self.kept(tick, outbox);
         self.named(&tick.named, outbox);
         if self.watched.is_empty() {
@@ -561,6 +565,52 @@ impl Watches {
         if !hit.is_empty() {
             self.owe(hit, outbox);
         }
+    }
+
+    /// docs/spec/queries/watches.yaml, Late
+    fn followed(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
+        if tick.reconnected {
+            let behind = std::mem::take(&mut self.behind);
+            self.caught(&behind, outbox);
+        }
+        let mut caught = BTreeMap::new();
+        for event in &tick.events {
+            match event {
+                TickEvent::Behind(row, fields) => {
+                    caught.remove(row);
+                    self.behind.insert(row.clone(), fields.clone());
+                }
+                TickEvent::Caught(row, fields) => {
+                    if self.behind.remove(row).is_some() {
+                        caught.insert(row.clone(), fields.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.caught(&caught, outbox);
+    }
+
+    /// docs/spec/queries/watches.yaml, Late
+    fn caught(&mut self, rows: &BTreeMap<RowKey, Vec<String>>, outbox: &mut Outbox) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut hit: BTreeSet<Reader> = BTreeSet::new();
+        self.readers.reach(&fielded(rows.iter()), &mut hit);
+        if !hit.is_empty() {
+            self.owe(hit, outbox);
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Late
+    fn stalled(&self, watch: Watch) -> bool {
+        if self.behind.is_empty() || !self.online() {
+            return false;
+        }
+        let mut hit: BTreeSet<Reader> = BTreeSet::new();
+        self.readers.reach(&fielded(self.behind.iter()), &mut hit);
+        hit.contains(&watch)
     }
 
     /// docs/spec/storage/ids.md, Unnamed
@@ -687,4 +737,19 @@ fn wholesale(change: &mut WatchChange, table: &str) {
 
 fn signed(version: u64) -> i64 {
     i64::try_from(version).unwrap_or(i64::MAX)
+}
+
+/// docs/spec/queries/watches.yaml, Late
+fn fielded<'a>(rows: impl Iterator<Item = (&'a RowKey, &'a Vec<String>)>) -> WatchChange {
+    WatchChange {
+        tables: Vec::new(),
+        rows: rows
+            .map(|(row, fields)| WatchedDoc {
+                table: row.table.clone(),
+                id: row.document_id.clone(),
+                doc: None,
+                fields: Some(fields.clone()),
+            })
+            .collect(),
+    }
 }

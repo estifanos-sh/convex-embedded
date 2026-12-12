@@ -201,6 +201,10 @@ pub enum TickEvent {
     Diagnostic(RemoteMutationCause),
     /// docs/spec/sync/link.yaml, Failed
     PushError(String),
+    /// docs/spec/queries/watches.yaml, Late
+    Behind(storage::RowKey, Vec<String>),
+    /// docs/spec/queries/watches.yaml, Late
+    Caught(storage::RowKey, Vec<String>),
 }
 
 /// docs/spec/sync/link.yaml, Ticked

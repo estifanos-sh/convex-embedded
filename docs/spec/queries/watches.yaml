@@ -486,6 +486,20 @@ Landed:
     waits, and every settlement held for a run, leaves at once, unled (storage/close.md, Drained).
   from: [Publish, Transition, principles.Deterministic]
 
+Late:
+  rule: >-
+    A page answer that names a held field's row at a pair its chunks have not read lands the row's
+    other fields in its turn, and the field once its chunk answer lands (fields/merge.yaml, Behind),
+    so between them the store holds the field at the version before. While that read is asked and
+    the device online, a run that read a field of the row answers nothing and its watch still owes
+    its run, so the core releases none of its client's answers (Landed), the page answer's
+    included, until the read answers, is refused or closes, which runs every such watch again:
+    every answer of one transition reaches the client at one version, as Convex's client lands a
+    transition whole, never a list of rows beside an outline still naming the version before. A
+    reconnect ends every such wait, and offline none holds, the store being the device's whole
+    truth.
+  from: [Landed, Transition, fields/merge.Behind, principles.Convex, principles.Events]
+
 Shared:
   rule: >-
     A publication's edits are from the answer each of its subscribers was handed last, the same for

@@ -131,6 +131,10 @@ pub(super) struct Driven {
     /// Each call settled and what the core had published for every watch as it settled, kept
     /// only for a gate that reads them.
     pub(super) settles: Option<Vec<Settlement>>,
+    /// What the core had published for every watch at the end of each reply that published any,
+    /// one entry a turn, kept only for a gate that reads them (docs/spec/queries/watches.yaml,
+    /// Landed, Transition).
+    pub(super) turns: Option<Vec<BTreeMap<u32, Vec<u8>>>>,
     /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
     db: String,
     root: Option<String>,
@@ -404,6 +408,7 @@ impl Driven {
             logged: BTreeMap::new(),
             landed: None,
             settles: None,
+            turns: None,
             db: db.to_owned(),
             root: None,
             host,
@@ -484,6 +489,8 @@ impl Driven {
         let logged = &mut self.logged;
         let landed = &mut self.landed;
         let settles = &mut self.settles;
+        let turns = &mut self.turns;
+        let mut publishing = false;
         let slots = &mut self.host.slots;
         let owed = &mut self.owed;
         let plays = self.plays;
@@ -538,6 +545,7 @@ impl Driven {
                         puts,
                         ..
                     } => {
+                        publishing = true;
                         let (answer, bytes) = match (answer, &edits) {
                             (None, Some(edits)) => {
                                 let puts = puts.unwrap_or_default();
@@ -587,6 +595,9 @@ impl Driven {
                         }
                     }
                 }
+            }
+            if publishing && let Some(turns) = turns.as_mut() {
+                turns.push(held.clone());
             }
             Ok(busy)
         })

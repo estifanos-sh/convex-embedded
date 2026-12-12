@@ -1653,6 +1653,20 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("split", split);
+      // One change's answers land at one version, and no read predates the device's own write
+      // (`bench/core/src/scale/agreed.rs`; docs/spec/queries/watches.yaml, Late).
+      const agreed = await workspace.run(
+        join(workspace.target, "trace/bench-core"),
+        [
+          "scale",
+          "agreed",
+          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
+          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
+          mkdtempSync(join(workspace.scratch, "agreed-")),
+        ],
+        { cwd: workspace.package },
+      );
+      judge("agreed", agreed);
       // A fresh sign-in's first writes, a vault and the nodes planted in its tree
       // (`bench/core/src/scale/signed.rs`).
       const signed = await workspace.run(
