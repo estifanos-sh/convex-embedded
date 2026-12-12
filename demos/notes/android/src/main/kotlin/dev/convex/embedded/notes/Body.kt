@@ -1018,7 +1018,11 @@ class Body(
     private inner class Line(val made: CompletableDeferred<String>, var id: String?) {
         /** Whether the rows named it the head: until then a block Enter in the title inserted is still on its way. */
         var landed = false
-        val writer = Title(scope) { base, next -> keystroke(made.await(), base, next) }
+        /**
+         * Each keystroke goes to the id the rows hold now: a private block's value is read by it
+         * (`value`), and a block made here is refiled from its minted id once its insert settles.
+         */
+        val writer = Title(scope) { base, next -> keystroke(id ?: made.await(), base, next) }
 
         init {
             writer.committed = { since -> committed?.invoke(since) }
