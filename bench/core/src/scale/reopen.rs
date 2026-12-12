@@ -1150,6 +1150,11 @@ fn replayed(pack: &str, dir: &Path, n: u32, next: Next) -> Result<Tally, String>
         Next::Settle => played.exchange(&mut driven)?,
     }
     if next != Next::Close {
+        // The reopened core carries the ended session's reconnect clock, its socket closed by the
+        // end: the host fires the wake it asks for (docs/spec/runtime/kernel.yaml, Reopened).
+        driven.step += 60_000;
+        driven.drive(Vec::new())?;
+        played.exchange(&mut driven)?;
         for run in runs {
             let replayed = played.records(run);
             if replayed != usize::try_from(n).unwrap_or(usize::MAX) {
