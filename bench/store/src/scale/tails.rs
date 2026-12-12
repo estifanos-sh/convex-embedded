@@ -289,12 +289,106 @@ fn tombstones(h: usize, folded: bool) -> Result<(), Error> {
     }
     println!(
         "tails tombstones {h} {}: steps {total} total, {last} the last seek",
-        if folded { "in a segment" } else { "in the memtable" }
+        if folded {
+            "in a segment"
+        } else {
+            "in the memtable"
+        }
     );
     Ok(())
 }
 
+fn clock(n: usize, cache: usize) -> Result<(), Error> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let engine = Arc::new(Engine::spooled(
+        io,
+        "clock",
+        Options {
+            cache,
+            ..Options::default()
+        },
+    )?);
+    let key = |at: usize| format!("k{at:09}").into_bytes();
+    for chunk in (0..n).collect::<Vec<_>>().chunks(1_000) {
+        let mut txn = engine.transaction();
+        for &at in chunk {
+            txn.write(key(at), [7u8; 100]);
+        }
+        txn.commit(false)?;
+        let maintenance = engine.maintenance();
+        while let Next::Step { budget } = maintenance.wake(Wake::Commit)? {
+            maintenance.step(budget)?;
+        }
+    }
+    let maintenance = engine.maintenance();
+    while let Next::Step { budget } = maintenance.wake(Wake::Idle)? {
+        maintenance.step(budget)?;
+    }
+    let resident = engine.resident()?;
+    let mut rng = 0x2545_F491_4F6C_DD1Du64;
+    let mut skewed = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        let hot = rng % 5 != 0;
+        let at = (rng >> 8) as usize % n;
+        if hot { at % (n / 20) } else { at }
+    };
+    for (pattern, passes) in [("sequential", 3), ("skewed", 2)] {
+        let mut per = Vec::new();
+        let (mut hits, mut misses) = (0, 0);
+        for pass in 0..passes {
+            let counted = engine.counters();
+            for at in 0..n {
+                let at = if pattern == "skewed" { skewed() } else { at };
+                let before = lsm::counted::CACHE.load(Relaxed);
+                let txn = engine.transaction();
+                txn.read(&key(at))?;
+                if pass > 0 {
+                    per.push(lsm::counted::CACHE.load(Relaxed) - before);
+                }
+            }
+            if pass > 0 {
+                let now = engine.counters();
+                hits += now.hits - counted.hits;
+                misses += now.misses - counted.misses;
+            }
+        }
+        let total: u64 = per.iter().sum();
+        per.sort_unstable();
+        let q = |mille: usize| per[(per.len() - 1) * mille / 1000];
+        let reads = per.len() as u64;
+        let mean = total * 1000 / reads;
+        let ratio = hits * 10_000 / (hits + misses);
+        println!(
+            "tails clock {pattern} {n} keys, cache {cache} B, {} segments: steps a read p50 {} p99 {} p999 {} max {}, mean {}.{:03}; hit ratio 0.{ratio:04} ({hits} / {})",
+            resident[3],
+            q(500),
+            q(990),
+            q(999),
+            per[per.len() - 1],
+            mean / 1000,
+            mean % 1000,
+            hits + misses
+        );
+    }
+    Ok(())
+}
+
 pub fn run() -> ExitCode {
+    if std::env::args().any(|arg| arg == "clock") {
+        let measured = clock(400_000, 256 << 10)
+            .and_then(|()| clock(400_000, 2560 << 10))
+            .and_then(|()| clock(400_000, 25600 << 10));
+        return match measured {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                println!("tails: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if std::env::args().any(|arg| arg == "tombstones") {
         let measured = [(20, false), (200, false), (20, true), (200, true)]
             .into_iter()

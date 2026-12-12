@@ -62,12 +62,17 @@ Clock:
   rule: >-
     One block cache serves every segment of an engine: blocks, index partitions and filters as
     they lie unpacked, keyed by segment and then number (a partition and its filter past every
-    block number), bounded together by the bytes they hold and evicted by CLOCK. The ring's front
-    goes next; an entry hit since the ring last passed it goes to the back instead; a block a long
-    scan read enters at the front, so a scan evicts only what it read itself. A block a merge
-    carried is marked carried, not hot, until a read hits it (storage/segments.md, Hot). Segment
-    ids are never reused, so a deleted segment's keys stay in the ring until it passes them or
-    they outnumber the live ones, and its keys, which the engine assigns, hash by one multiply.
+    block number), bounded together by the bytes they hold. Its entries are linked in two lists in
+    the order they joined them, each join taking the next ticket: a cold list of entries no read
+    has hit since they last aged, and a warm list of entries a read hit or a merge carried. A hit
+    moves its entry to the warm list's back. Making room evicts the cold list's front, first aging
+    the warm list's front to the cold list's back when its ticket is older, as CLOCK's hand would
+    have passed it first; one eviction ages at most one entry, so admitting a block costs the
+    entries its bytes displace, never a pass over the cache. A block a long scan read enters at the
+    cold list's front, so a scan evicts only what it read itself. A block a merge carried is marked
+    carried, not hot, until a read hits it (storage/segments.md, Hot). A deleted segment's entries
+    leave by its own map, touching none of another segment's, and its keys, which the engine
+    assigns, hash by one multiply.
     Its mutex is never held over I/O (storage/segments.md, Arc).
   from: [storage/segments.Admission, storage/segments.Hot, storage/segments.Arc]
   source:

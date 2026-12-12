@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,9 +38,16 @@ impl Unit {
     }
 }
 
+type Key = (u64, usize);
+
 struct Entry {
     unit: Unit,
     mark: Mark,
+    /// docs/spec/storage/lsm.yaml, Clock
+    before: Option<Key>,
+    after: Option<Key>,
+    /// docs/spec/storage/lsm.yaml, Clock
+    ticket: u64,
 }
 
 /// docs/spec/storage/lsm.yaml, Clock
@@ -78,22 +85,118 @@ impl Hasher for Numbers {
 
 type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
 
-#[derive(Default)]
+/// docs/spec/storage/lsm.yaml, Clock
+#[derive(Default, Clone, Copy)]
+struct Ends {
+    front: Option<Key>,
+    back: Option<Key>,
+}
+
 struct Held {
     /// docs/spec/storage/lsm.yaml, Clock
     blocks: Numbered<u64, Numbered<usize, Entry>>,
     /// docs/spec/storage/lsm.yaml, Clock
-    ring: VecDeque<(u64, usize)>,
-    stale: usize,
+    lists: [Ends; 2],
+    /// docs/spec/storage/lsm.yaml, Clock
+    tickets: [u64; 2],
     bytes: usize,
 }
 
+impl Default for Held {
+    fn default() -> Self {
+        Self {
+            blocks: Numbered::default(),
+            lists: [Ends::default(); 2],
+            tickets: [u64::MAX / 2, u64::MAX / 2 + 1],
+            bytes: 0,
+        }
+    }
+}
+
 impl Held {
-    fn entry(&mut self, (segment, block): (u64, usize)) -> Option<&mut Entry> {
+    fn ticket(&mut self, key: Key) -> u64 {
+        self.entry(key).map_or(u64::MAX, |entry| entry.ticket)
+    }
+
+    fn entry(&mut self, (segment, block): Key) -> Option<&mut Entry> {
         self.blocks.get_mut(&segment)?.get_mut(&block)
     }
 
-    fn remove(&mut self, (segment, block): (u64, usize)) -> Option<Entry> {
+    /// docs/spec/storage/lsm.yaml, Clock
+    fn unlink(&mut self, key: Key) {
+        let Some(entry) = self.entry(key) else {
+            return;
+        };
+        let list = usize::from(entry.mark != Mark::Cold);
+        let (before, after) = (entry.before.take(), entry.after.take());
+        match before.and_then(|before| self.entry(before)) {
+            Some(entry) => entry.after = after,
+            None => self.lists[list].front = after,
+        }
+        match after.and_then(|after| self.entry(after)) {
+            Some(entry) => entry.before = before,
+            None => self.lists[list].back = before,
+        }
+    }
+
+    /// docs/spec/storage/lsm.yaml, Clock
+    fn link(&mut self, key: Key, first: bool) {
+        let Some(entry) = self.entry(key) else {
+            return;
+        };
+        let list = usize::from(entry.mark != Mark::Cold);
+        let ends = self.lists[list];
+        let ticket = if first {
+            self.tickets[0] -= 1;
+            self.tickets[0]
+        } else {
+            self.tickets[1] += 1;
+            self.tickets[1]
+        };
+        let (near, far) = if first {
+            (ends.front, None)
+        } else {
+            (None, ends.back)
+        };
+        let Some(entry) = self.entry(key) else {
+            return;
+        };
+        entry.before = far;
+        entry.after = near;
+        entry.ticket = ticket;
+        if let Some(entry) = far.and_then(|far| self.entry(far)) {
+            entry.after = Some(key);
+        }
+        if let Some(entry) = near.and_then(|near| self.entry(near)) {
+            entry.before = Some(key);
+        }
+        let ends = &mut self.lists[list];
+        if first || ends.front.is_none() {
+            ends.front = Some(key);
+        }
+        if !first || ends.back.is_none() {
+            ends.back = Some(key);
+        }
+    }
+
+    /// docs/spec/storage/lsm.yaml, Clock
+    fn mark(&mut self, key: Key, mark: Mark) {
+        let Some(entry) = self.entry(key) else {
+            return;
+        };
+        if entry.mark == mark && self.lists[1].back == Some(key) {
+            return;
+        }
+        self.unlink(key);
+        if let Some(entry) = self.entry(key) {
+            entry.mark = mark;
+        }
+        self.link(key, false);
+    }
+
+    fn remove(&mut self, key: Key) -> Option<Entry> {
+        self.unlink(key);
+        let (segment, block) = key;
         let blocks = self.blocks.get_mut(&segment)?;
         let entry = blocks.remove(&block);
         if blocks.is_empty() {
@@ -152,14 +255,15 @@ impl Cache {
     fn find(&self, key: (u64, usize), touch: bool) -> Option<Unit> {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = held.entry(key)?;
-        if touch {
-            entry.mark = Mark::Hit;
-        }
-        Some(match &entry.unit {
+        let unit = match &entry.unit {
             Unit::Block(block) => Unit::Block(Arc::clone(block)),
             Unit::Part(part) => Unit::Part(Arc::clone(part)),
             Unit::Filter(filter) => Unit::Filter(Arc::clone(filter)),
-        })
+        };
+        if touch {
+            held.mark(key, Mark::Hit);
+        }
+        Some(unit)
     }
 
     /// docs/spec/storage/reads.md, Counts
@@ -248,19 +352,23 @@ impl Cache {
     fn insert(&self, key: (u64, usize), unit: Unit, cold: bool, mark: Mark) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = held.entry(key) {
-            entry.mark = entry.mark.max(mark);
+            if mark > entry.mark {
+                held.mark(key, mark);
+            }
             return;
         }
         let size = unit.size();
-        held.blocks
-            .entry(key.0)
-            .or_default()
-            .insert(key.1, Entry { unit, mark });
-        if cold {
-            held.ring.push_front(key);
-        } else {
-            held.ring.push_back(key);
-        }
+        held.blocks.entry(key.0).or_default().insert(
+            key.1,
+            Entry {
+                unit,
+                mark,
+                before: None,
+                after: None,
+                ticket: 0,
+            },
+        );
+        held.link(key, cold);
         held.bytes += size;
         self.room(&mut held);
     }
@@ -268,19 +376,22 @@ impl Cache {
     /// docs/spec/storage/lsm.yaml, Clock
     fn room(&self, held: &mut Held) {
         while held.bytes > self.budget {
-            let Some(oldest) = held.ring.pop_front() else {
+            if let Some(oldest) = held.lists[1].front {
+                let cold = held.lists[0]
+                    .front
+                    .map_or(u64::MAX, |cold| held.ticket(cold));
+                if held.ticket(oldest) < cold {
+                    #[cfg(feature = "counters")]
+                    crate::counted::CACHE.fetch_add(1, Ordering::Relaxed);
+                    held.mark(oldest, Mark::Cold);
+                }
+            }
+            #[cfg(feature = "counters")]
+            crate::counted::CACHE.fetch_add(1, Ordering::Relaxed);
+            let Some(dropped) = held.lists[0].front.and_then(|oldest| held.remove(oldest)) else {
                 break;
             };
-            let Some(entry) = held.entry(oldest) else {
-                held.stale = held.stale.saturating_sub(1);
-                continue;
-            };
-            if entry.mark != Mark::Cold {
-                entry.mark = Mark::Cold;
-                held.ring.push_back(oldest);
-            } else if let Some(dropped) = held.remove(oldest) {
-                held.bytes -= dropped.unit.size();
-            }
+            held.bytes -= dropped.unit.size();
         }
     }
 
@@ -292,22 +403,14 @@ impl Cache {
     /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn delete(&self, segment: u64) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(blocks) = held.blocks.remove(&segment) else {
-            return;
-        };
-        held.bytes -= blocks
-            .values()
-            .map(|entry| entry.unit.size())
-            .sum::<usize>();
-        held.stale += blocks.len();
-        if held.stale * 2 > held.ring.len() {
-            let Held { blocks, ring, .. } = &mut *held;
-            ring.retain(|(segment, block)| {
-                blocks
-                    .get(segment)
-                    .is_some_and(|blocks| blocks.contains_key(block))
-            });
-            held.stale = 0;
+        let numbers: Vec<usize> = held
+            .blocks
+            .get(&segment)
+            .map_or_default(|blocks| blocks.keys().copied().collect());
+        for number in numbers {
+            if let Some(dropped) = held.remove((segment, number)) {
+                held.bytes -= dropped.unit.size();
+            }
         }
     }
 }

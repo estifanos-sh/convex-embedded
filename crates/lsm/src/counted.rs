@@ -376,6 +376,9 @@ pub enum Touch {
     Scan,
 }
 
+/// docs/spec/storage/lsm.yaml, Clock
+pub static CACHE: AtomicU64 = AtomicU64::new(0);
+
 pub static TOUCHED: Touched = Touched {
     keys: std::sync::Mutex::new(None),
 };

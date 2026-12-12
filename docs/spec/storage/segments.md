@@ -213,6 +213,6 @@ A merge caches each block it writes over blocks reads were hitting, keeping the 
 looks only through the partitions the cache holds, so the check reads nothing. A hot block carries
 no more bytes than it holds: a small segment's block spans the keys of many of a large one's, and
 caching every block written over it would grow the cache with the store, not with what reads hit. A
-block a merge caches is not one reads were hitting until a read hits it: it outlasts one pass of
-the cache's ring as the blocks it replaced would have, but the next merge carries nothing on its
-account.
+block a merge caches is not one reads were hitting until a read hits it: it joins the cache's warm
+list as the blocks it replaced held, so it outlasts one aging as they would have, but the next merge
+carries nothing on its account.
