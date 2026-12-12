@@ -2,8 +2,8 @@ import ConvexMobile
 import SwiftUI
 
 /// One page (arch/demo-workspace.md §8.2): writing fills the screen. One line above the title says
-/// when the page was last edited; share, history and the rest sit in the bar, a new page in the
-/// glass bar below. History is the inspector beside it on a wide screen and a sheet on a phone.
+/// when the page was last edited; share, history, Trash and the rest sit in the bar. History is the
+/// inspector beside it on a wide screen and a sheet on a phone.
 /// Each part reads only the state it shows, so a keystroke renders the field it changed.
 struct PageScreen: View {
   let app: AppModel
@@ -51,10 +51,6 @@ struct PageScreen: View {
       ToolbarItemGroup(placement: .topBarTrailing) { PageActions(workspace: workspace, page: page) }
       if let count = page.selection.count {
         SelectionBar(selection: page.selection, count: count)
-      } else {
-        ToolbarItem(placement: .bottomBar) { TrashButton(workspace: workspace, page: page) }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) { WriteButton(workspace: workspace, space: page.space) }
       }
     }
     .sheet(isPresented: $page.discussing, onDismiss: page.closeComments) {
@@ -160,45 +156,21 @@ private struct PageNotice: View {
   }
 }
 
-/// Trash on the open page's bottom bar, where it is seen: it asks first, says why where this
-/// account can't trash the page, and restores a page already in Trash.
-private struct TrashButton: View {
-  let workspace: Workspace
-  let page: PageModel
-  @State private var asking = false
-  @State private var refused: String?
-
-  var body: some View {
-    if page.row?.trashedAt != nil {
-      Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(page.id) } }
-        .disabled(!page.space.editable)
-    } else {
-      Button("Move to Trash", systemImage: Icon.trash.symbol) {
-        if let why = page.space.trashRefusal(page.id) { refused = why } else { asking = true }
-      }
-      .disabled(page.row == nil)
-      .confirmationDialog("Move this page to Trash?", isPresented: $asking, titleVisibility: .visible) {
-        Button("Move to Trash", role: .destructive) { Task { await workspace.trash(page.id) } }
-      } message: {
-        Text("It stays in Trash for 30 days with the pages inside it, until you restore it or delete it for good.")
-      }
-      .alert(
-        "This page can't go to Trash", isPresented: Binding(get: { refused != nil }, set: { if !$0 { refused = nil } })
-      ) {
-        Button("OK", role: .cancel) {}
-      } message: {
-        Text(refused ?? "")
-      }
-    }
-  }
-}
-
-/// Share, History, and the rest under `…`.
+/// Share, History, and the rest under `…`, Trash last: it asks first, says why where this account
+/// can't trash the page, and restores a page already in Trash.
 private struct PageActions: View {
   let workspace: Workspace
   let page: PageModel
   @State private var tagging = false
   @State private var tag = ""
+  @State private var trash = Trash.idle
+
+  /// What Move to Trash shows: nothing, its confirmation, or why this account can't.
+  private enum Trash: Equatable {
+    case idle
+    case asked
+    case refused(String)
+  }
 
   private static let icons = ["📄", "📝", "📌", "💡", "🚀", "📚", "✅", "🗂️", "🎯", "🧭", "🌱", "🏠"]
 
@@ -237,8 +209,34 @@ private struct PageActions: View {
         }
         .keyboardShortcut("l", modifiers: [.command, .shift])
       }
+      Divider()
+      if page.row?.trashedAt != nil {
+        Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(page.id) } }
+          .disabled(!page.space.editable)
+      } else {
+        Button("Move to Trash", systemImage: Icon.trash.symbol, role: .destructive) {
+          trash = page.space.trashRefusal(page.id).map(Trash.refused) ?? .asked
+        }
+      }
     }
     .disabled(page.row == nil)
+    .confirmationDialog(
+      "Move this page to Trash?", isPresented: Binding(get: { trash == .asked }, set: { if !$0 { trash = .idle } }),
+      titleVisibility: .visible
+    ) {
+      Button("Move to Trash", role: .destructive) { Task { await workspace.trash(page.id) } }
+    } message: {
+      Text("It stays in Trash for 30 days with the pages inside it, until you restore it or delete it for good.")
+    }
+    .alert(
+      "This page can't go to Trash",
+      isPresented: Binding(
+        get: { if case .refused = trash { true } else { false } }, set: { if !$0 { trash = .idle } })
+    ) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      if case .refused(let why) = trash { Text(why) }
+    }
     .alert("Add a tag", isPresented: $tagging) {
       TextField("Tag", text: $tag).textInputAutocapitalization(.never)
       Button("Cancel", role: .cancel) { tag = "" }
