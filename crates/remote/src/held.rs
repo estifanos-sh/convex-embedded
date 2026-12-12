@@ -1,6 +1,6 @@
 //! docs/spec/sync/link.yaml, Called, Folded; docs/spec/sync/push.yaml, Serial
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sequence::Writer;
 use sequence::chunk::codec::Chunk;
@@ -13,7 +13,7 @@ use sequence::chunk::op::{Followed, Op};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
-use storage::held::{Chars, Containers, Dot, Field, Head, Mutation, Phase, State, Unkeyed};
+use storage::held::{Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, State, Unkeyed};
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
 
@@ -2408,67 +2408,7 @@ fn lay_text(
             field.apply(&[], maps, router.clone(), own)?;
             let mut ops = Vec::new();
             for chunk in chunks {
-                let mut had: Vec<(Run, i64)> = Vec::new();
-                let mut shows: HashMap<(Run, i64), char> = HashMap::new();
-                for (handle, run, off, len) in field.view.of(chunk.inc)? {
-                    let text = field.view.text(handle, len);
-                    for (k, c) in (0..len).zip(text.chars()) {
-                        let (piece, _) = field.view.piece(handle + k)?;
-                        if piece.state() == State::Head {
-                            let key = (Run::clone(&run), off + i64::from(k));
-                            shows.insert(key.clone(), c);
-                            had.push(key);
-                        }
-                    }
-                }
-                let mut keys: HashSet<(Run, i64)> = HashSet::new();
-                let mut inserts: Vec<(Span, String)> = Vec::new();
-                for seg in &chunk.text.segs {
-                    for (k, c) in seg.text.chars().enumerate() {
-                        let off = seg.off + i64::try_from(k).map_err(|_| broken("offset"))?;
-                        let key = (Run::clone(&seg.run), off);
-                        // docs/spec/fields/log.yaml, Unlanded, Born
-                        let stands = match field.view.held(&seg.run, off)? {
-                            Some(keyed) if keyed.state == State::Head => {
-                                shows.get(&key) == Some(&c)
-                            }
-                            Some(keyed) => keyed.state != State::Own,
-                            None => false,
-                        };
-                        keys.insert(key);
-                        if stands {
-                            continue;
-                        }
-                        match inserts.last_mut() {
-                            Some((span, text))
-                                if span.run == seg.run
-                                    && span.off + i64::try_from(span.len).unwrap_or(i64::MAX)
-                                        == off =>
-                            {
-                                span.len += 1;
-                                text.push(c);
-                            }
-                            _ => inserts.push((
-                                Span {
-                                    run: Run::clone(&seg.run),
-                                    off,
-                                    len: 1,
-                                },
-                                c.to_string(),
-                            )),
-                        }
-                    }
-                }
-                let deletes = cut(had.into_iter().filter(|key| !keys.contains(key)));
-                if !deletes.is_empty() {
-                    ops.push(Op::Delete { spans: deletes });
-                }
-                for (span, text) in inserts {
-                    ops.push(Op::Insert {
-                        spans: vec![span],
-                        text,
-                    });
-                }
+                relay(field, chunk, &mut ops)?;
             }
             if !ops.is_empty() {
                 let index = own.unwrap_or(0);
@@ -2477,6 +2417,124 @@ fn lay_text(
         }
     }
     Ok(())
+}
+
+/// docs/spec/fields/log.yaml, Unlanded, Born
+fn relay(field: &mut Chars, chunk: &Chunk, ops: &mut Vec<Op>) -> Out<()> {
+    let mut held: HashMap<Run, Vec<(i64, u32, State, Handle)>> = HashMap::new();
+    let mut heads: Vec<(Run, i64, u32)> = Vec::new();
+    for (handle, run, off, len) in field.view.of(chunk.inc)? {
+        let state = field.view.piece(handle)?.0.state();
+        if state == State::Head {
+            heads.push((Run::clone(&run), off, len));
+        }
+        held.entry(run).or_default().push((off, len, state, handle));
+    }
+    for pieces in held.values_mut() {
+        pieces.sort_unstable_by_key(|(off, ..)| *off);
+    }
+    let mut landed: HashMap<Run, Vec<(i64, i64)>> = HashMap::new();
+    let mut inserts: Vec<(Span, String)> = Vec::new();
+    for seg in &chunk.text.segs {
+        let pieces = held.get(&seg.run).map_or(&[][..], Vec::as_slice);
+        let mut at = pieces.partition_point(|(off, len, ..)| off + i64::from(*len) <= seg.off);
+        let mut shown: Option<(usize, Vec<char>)> = None;
+        let mut off = seg.off;
+        for c in seg.text.chars() {
+            while pieces
+                .get(at)
+                .is_some_and(|(first, len, ..)| first + i64::from(*len) <= off)
+            {
+                at += 1;
+            }
+            // docs/spec/fields/log.yaml, Unlanded, Born
+            let stands = match pieces.get(at) {
+                Some(&(first, len, state, handle)) if first <= off => match state {
+                    State::Head => {
+                        if shown.as_ref().is_none_or(|(was, _)| *was != at) {
+                            shown = Some((at, field.view.text(handle, len).chars().collect()));
+                        }
+                        let k = usize::try_from(off - first).map_err(|_| broken("offset"))?;
+                        shown.as_ref().and_then(|(_, chars)| chars.get(k)) == Some(&c)
+                    }
+                    state => state != State::Own,
+                },
+                _ => false,
+            };
+            if !stands {
+                match inserts.last_mut() {
+                    Some((span, text))
+                        if span.run == seg.run
+                            && span.off + i64::try_from(span.len).unwrap_or(i64::MAX) == off =>
+                    {
+                        span.len += 1;
+                        text.push(c);
+                    }
+                    _ => inserts.push((
+                        Span {
+                            run: Run::clone(&seg.run),
+                            off,
+                            len: 1,
+                        },
+                        c.to_string(),
+                    )),
+                }
+            }
+            off += 1;
+        }
+        landed
+            .entry(Run::clone(&seg.run))
+            .or_default()
+            .push((seg.off, off));
+    }
+    for spans in landed.values_mut() {
+        spans.sort_unstable();
+    }
+    let deletes = dropped(heads, &landed)?;
+    if !deletes.is_empty() {
+        ops.push(Op::Delete { spans: deletes });
+    }
+    for (span, text) in inserts {
+        ops.push(Op::Insert {
+            spans: vec![span],
+            text,
+        });
+    }
+    Ok(())
+}
+
+/// docs/spec/sync/link.yaml, Folded
+fn dropped(heads: Vec<(Run, i64, u32)>, landed: &HashMap<Run, Vec<(i64, i64)>>) -> Out<Vec<Span>> {
+    let mut deletes: Vec<Span> = Vec::new();
+    for (run, first, len) in heads {
+        let spans = landed.get(&run).map_or(&[][..], Vec::as_slice);
+        let end = first + i64::from(len);
+        let mut at = spans.partition_point(|(_, until)| *until <= first);
+        let mut off = first;
+        while off < end {
+            let (from, until) = spans.get(at).copied().unwrap_or((end, end));
+            let gone = from.clamp(off, end);
+            if gone > off {
+                let n = u32::try_from(gone - off).map_err(|_| broken("length"))?;
+                match deletes.last_mut() {
+                    Some(last)
+                        if last.run == run
+                            && last.off + i64::try_from(last.len).unwrap_or(i64::MAX) == off =>
+                    {
+                        last.len += n as usize;
+                    }
+                    _ => deletes.push(Span {
+                        run: Run::clone(&run),
+                        off,
+                        len: n as usize,
+                    }),
+                }
+            }
+            off = until.max(gone);
+            at += 1;
+        }
+    }
+    Ok(deletes)
 }
 
 /// docs/spec/sync/link.yaml, Folded
