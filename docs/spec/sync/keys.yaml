@@ -321,8 +321,12 @@ Split:
     deployment's answered length (Anchored) or a `Key` whose recipients are not yet read whole
     (Staged), is a split too, never a wait no event ends: every
     verifier refuses it alike, and it is held against its signer when its signature is that
-    device's by Ed25519's plain equation and its key of large order (Succeeded).
-  from: [Keyring, sync/peers.Link]
+    device's by Ed25519's plain equation and its key of large order (Succeeded). An entry of a
+    suite this version does not declare, or naming a public of one, is no split and is held
+    against no one: a later version wrote it, so the keyring stops at the entry before it,
+    opens what its generations before reach, and seals and re-keys nothing more, each refused
+    `EMBEDDED_SEALED` `unsuited` (fields/sealed.yaml, Suited).
+  from: [Keyring, sync/peers.Link, fields/sealed.Suited]
 
 Succeeded:
   rule: >-

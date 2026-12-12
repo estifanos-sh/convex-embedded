@@ -246,6 +246,19 @@ impl Keys {
         Ok(key)
     }
 
+    /// docs/spec/fields/sealed.yaml, Suited
+    fn past(&self, audience: (&str, &str), unopened: Unopened) -> Unopened {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        let unsuited = self
+            .audiences
+            .get(&name)
+            .and_then(|held| held.ring.unsuited);
+        match (unopened, unsuited) {
+            (Unopened::Unheld(_), Some(suite)) => Unopened::Unsuited(suite),
+            (unopened, _) => unopened,
+        }
+    }
+
     /// docs/spec/fields/sealed.yaml, Delivered
     pub(crate) fn open(
         &mut self,
@@ -259,12 +272,15 @@ impl Keys {
             _ => Unopened::Forged,
         })?;
         let mut out = Vec::new();
-        self.sender(audience, at, handle, asking, &mut |root, key| {
+        let opened = self.sender(audience, at, handle, asking, &mut |root, key| {
             out.clear();
             Bound::new(root, place.0, place.1)
                 .and_then(|bound| bound.open(&Place::Value, key, envelope, &mut out))
                 .is_ok()
-        })?;
+        });
+        if let Err(unopened) = opened {
+            return Err(self.past(audience, unopened));
+        }
         self.counted.opened += 1;
         Ok(out)
     }

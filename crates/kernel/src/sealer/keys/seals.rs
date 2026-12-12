@@ -53,9 +53,14 @@ impl Keys {
     ) -> Result<(Bound, u32, Key), Unopened> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let account = self.account.as_ref().map(|account| account.root);
-        self.audiences
+        let held = self
+            .audiences
             .entry(name.clone())
             .or_insert_with(Audience::new);
+        // docs/spec/fields/sealed.yaml, Suited
+        if let Some(suite) = held.ring.unsuited {
+            return Err(Unopened::Unsuited(suite));
+        }
         if self.behind.contains(&name) {
             self.wanted.insert(name.clone());
         }

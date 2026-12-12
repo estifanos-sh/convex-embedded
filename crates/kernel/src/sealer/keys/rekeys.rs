@@ -347,7 +347,11 @@ impl Keys {
                     && !dropped.contains(*member)
                     && log.rooted(named, member).is_ok())
         }) {
-            if self.rings.get(member).is_some_and(|ring| ring.split) {
+            if self
+                .rings
+                .get(member)
+                .is_some_and(|ring| ring.split || ring.unsuited.is_some())
+            {
                 return Ok(false);
             }
             let (_, public) = self

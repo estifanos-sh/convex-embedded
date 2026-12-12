@@ -164,7 +164,9 @@ Suited:
     through its slot's, a fresh device publishing a public of it as it is added
     (sync/keys.yaml, Slot; sync/seal.yaml, Published). Suite 1, HPKE over X25519 alone, was retired before
     release, when no released store held a sealed value (sealing shipped in no published
-    package), and no version reads it: a number 1 is refused as any undeclared one. The deployment
+    package), and no version reads it: a number 1 is refused as any undeclared one. A keyring
+    answered an entry of an undeclared suite stops at the entry before it and convicts no one
+    (sync/keys.yaml, Split). The deployment
     holds the same declaration: it files no public and no envelope of a suite it does not declare,
     nor a public whose key is not its suite's length, each refused `EMBEDDED_SEALED` `unsuited`,
     writing nothing.

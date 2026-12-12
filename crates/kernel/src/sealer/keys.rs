@@ -151,6 +151,8 @@ struct Ring {
     kept: usize,
     /// docs/spec/sync/keys.yaml, Split
     split: bool,
+    /// docs/spec/fields/sealed.yaml, Suited
+    unsuited: Option<u32>,
     /// docs/spec/sync/keys.yaml, Succeeded
     apart: BTreeSet<[u8; 32]>,
 }
@@ -244,7 +246,11 @@ impl Ring {
 
     /// docs/spec/sync/keys.yaml, Staged
     fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
-        let entry = seal::read(&stored.bytes, Entry::decode)?;
+        let entry = seal::read(&stored.bytes, Entry::decode).inspect_err(|error| {
+            if let seal::SealError::Unsuited(suite) = error {
+                self.unsuited = Some(*suite);
+            }
+        })?;
         let audience = matches!(self.name(), Some(Name::Audience { .. }));
         match &entry.body.op {
             Op::Key { id, .. } if !whole && audience => {
@@ -365,6 +371,7 @@ impl Ring {
             behind: self.behind,
             kept: self.kept.min(length),
             split: self.split,
+            unsuited: self.unsuited,
             ..Self::default()
         };
         for (at, entry) in stored.into_iter().enumerate() {

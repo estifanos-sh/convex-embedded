@@ -213,7 +213,15 @@ fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
     let (what, loading) = match *unsealed {
         Unopened::Unloaded => ("answer", true),
         Unopened::Unheld(what) => (what, false),
-        Unopened::Forged | Unopened::Unsuited(_) => ("verified keyring", false),
+        Unopened::Forged => ("verified keyring", false),
+        Unopened::Unsuited(suite) => {
+            return Unsealed::from(sealed(
+                "unsuited",
+                &format!(
+                    "audience {table}.{row}'s keyring holds an entry of suite {suite}, which this version does not read"
+                ),
+            ));
+        }
     };
     Unsealed {
         failure: Box::new(unheld(&format!(
@@ -1151,8 +1159,10 @@ impl Sealer {
                     asking,
                 )
                 .map_err(|unopened| match unopened {
-                    Unopened::Unloaded => unsealed_of(&unopened, &audience, &to),
-                    Unopened::Unheld(_) | Unopened::Forged | Unopened::Unsuited(_) => Unsealed::from(refused(
+                    Unopened::Unloaded | Unopened::Unsuited(_) => {
+                        unsealed_of(&unopened, &audience, &to)
+                    }
+                    Unopened::Unheld(_) | Unopened::Forged => Unsealed::from(refused(
                         "EMBEDDED_INVALID_ARGUMENT",
                         &format!(
                             "a move of {table}.{field} to audience {audience}.{to}, which this device holds no generation of to seal it again under"

@@ -355,7 +355,12 @@ impl Keys {
                     ring.length()
                 }),
             };
-            let refused = verified.is_err();
+            // docs/spec/fields/sealed.yaml, Suited
+            let unsuited = match &verified {
+                Err(seal::SealError::Unsuited(suite)) => Some(*suite),
+                _ => None,
+            };
+            let refused = verified.is_err() && unsuited.is_none();
             if let Ok(verified) = verified {
                 self.counted.verified += verified;
             }
@@ -367,6 +372,9 @@ impl Keys {
             if let Some(ring) = self.rings.get_mut(root) {
                 if refused {
                     ring.refused(length);
+                }
+                if unsuited.is_some() {
+                    ring.unsuited = unsuited;
                 }
                 if ring.kept < usize::try_from(length).unwrap_or(usize::MAX) {
                     self.unanchored.insert(*root);
@@ -719,6 +727,8 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Staged
             Ok(()) | Err(seal::SealError::Unread(_)) => {}
             Err(seal::SealError::Split) => ring.split = true,
+            // docs/spec/fields/sealed.yaml, Suited
+            Err(seal::SealError::Unsuited(suite)) => ring.unsuited = Some(suite),
             // docs/spec/sync/keys.yaml, Anchored
             Err(seal::SealError::Behind(account)) => {
                 self.waiting

@@ -598,9 +598,47 @@ fn suited() -> Result<(bool, bool, bool), String> {
     Ok((envelope, entry, checked && renumbered))
 }
 
-fn trust(dir: &Path) -> Result<[(&'static str, u64); 10], String> {
+/// docs/spec/fields/sealed.yaml, Suited; docs/spec/sync/keys.yaml, Split: a member whose
+/// audience's keyring is answered an entry of suite 3 past its tip. Whether the value it sealed
+/// before still opens, and whether its next seal is refused unsuited, where a device that drops
+/// the entry seals on under the generation it holds.
+fn stopped() -> Result<(bool, bool), String> {
+    let mut vault = super::attacks::vault([74; 32], "stopped", 1)?;
+    let root = vault.deployment.root;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let accounts = [&vault.owner, other];
+    let held = super::member(
+        &mut vault.entropy,
+        other,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut author = Sealing::load(&other.seed, "member0", held)?;
+    let envelope = author.seal((TABLE, "stopped"), super::FIELD, b"before")?;
+    let mut later = value::Writer::new();
+    later.u32(3);
+    author.extend(
+        (TABLE, "stopped"),
+        vec![KeyringEntry {
+            bytes: later.finish(),
+            recipients: Vec::new(),
+        }],
+    );
+    let opened = author
+        .open((TABLE, "stopped"), super::FIELD, &envelope)
+        .is_ok_and(|plain| plain == b"before");
+    let refused = author
+        .seal((TABLE, "stopped"), super::FIELD, b"after")
+        .is_err_and(|refusal| refusal == "unsuited");
+    Ok((opened, refused))
+}
+
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 12], String> {
     let adopted = adopted()?;
     let suited = suited()?;
+    let stopped = stopped()?;
     let seconded = super::rotated::seconded(dir)?;
     let unkept = unkept()?;
     Ok([
@@ -643,6 +681,14 @@ fn trust(dir: &Path) -> Result<[(&'static str, u64); 10], String> {
         (
             "entry renumbered to the retired suite is unsuited",
             u64::from(suited.2),
+        ),
+        (
+            "value sealed before an entry of an undeclared suite still opens",
+            u64::from(stopped.0),
+        ),
+        (
+            "seal past an entry of an undeclared suite is refused unsuited",
+            u64::from(stopped.1),
         ),
     ])
 }
