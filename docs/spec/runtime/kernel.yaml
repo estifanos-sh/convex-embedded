@@ -192,7 +192,7 @@ Pushed:
   rule: >-
     A replicated mutation's push names the function and the runtime it runs under, and carries the
     id the core mints as it takes the call, which is also the seed its runs' `Math.random` starts
-    from as the deployment's `seedEntropy` derives it; it names the schema and module graph hashes
+    from as the deployment's `EntropyStream.seeded` derives it; it names the schema and module graph hashes
     of the installed pack (runtime/handlers.yaml, Skew). A function the pack names as the
     deployment's is never run on the device; a replicated mutation is run by the deployment too, as
     its client's call. The ids the store mints are minted afresh once it moves to another identity

@@ -49,8 +49,8 @@ Depth:
 
 Batch:
   rule: >-
-    A batch places records while the rows it writes fit `documentBytes`, its drops' runs cut to the
-    room left; a first record still over the bound (only a split interval can be) is refused as a
+    A batch places records while the rows it writes fit `documentBytes`; a first record still over
+    the bound (only a split interval can be) is refused as a
     Head writing nothing. Where the component carries rows, fences, receipts or ids as an array it
     pages them `arrayItems` (8192) an array, as Convex bounds one; no application sees a page, and
     a field's value is bounded only as `Fits` bounds it, each array on its own, however many lists
