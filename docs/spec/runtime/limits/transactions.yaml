@@ -167,43 +167,33 @@ Replay:
     `minters` row, the receipt and the admission row; its settle reads no row the record's own run
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
     inserted, and it reads the `mints` pages a record's inserts reach in one index range for each
-    run of consecutive pages of a prefix, so an insert spends no index range of its own. A record writing fields held as chunks (fields/merge.yaml, Holds) is
-    checked on a stale read of its rows and their `S` before its handler, the one read of its
-    rows: a stale answer stands only where its snapshot is the transaction's own, which Convex may
-    choose older (runtime/meta.yaml, Stale), so the check reads a row in its transaction only where
-    it is older, and a check in the transaction (of a call sent whole, or of a field whose stale
-    `S` is behind) on its own snapshot reads their `S` and no row; a row is read in the
-    transaction otherwise only by the handler that reads it and the writes that patch it, as plain
-    Convex's run reads it, the stale read charging nothing; and its call logs and
-    holds them after its last record: what that reads and writes once a call, and for each held
-    field and row, its log's writes, and a field's and its row's reads by how it stands, besides the
-    row's whole document read again once by its hold, where no seat its run left stands over the
-    row with the row as the run left it (mutations/nested.yaml, Seated), and once for each field
-    the hold patches into it, Convex measuring a patch's read of its row whole: a seat's row at
-    the size its run left it, any other at the size the call's check read, the device's by the row
-    it holds. What the hold writes past its log's is measured, never held back, by the device or
-    the deployment, whatever the value it folds: its component call writes its containers'
-    documents as a nested call, a write past Convex's bytes or documents written failing there and
-    rolled back with it. What its log writes whatever it folds (the receipts' verdicts, the
-    forgotten markers, the adoptions of the rows it is not handed and the writer's admission row)
-    it writes first, inside its call, and before it answers it counts, exactly as Convex counts
-    each write, every write the push makes after it: its patches of the rows it shows, a document
-    each row once whatever fields of it it shows, at the row's new size from the row as it stands
-    (a seat's row from the row its run left), each field it does not show keeping what the row
-    holds; the log's row of each field it does not hold, as the log spells it, its id and wake at
-    the longest an id spells; and the birth the call holds back for the rows its records inserted
-    (fields/log.yaml, Born). Where they would leave the transaction less than those, or a patched
-    row past a document's bytes, it refuses itself, rolled back with every write it made, and a
-    log the call then writes past a limit refuses the call typed (`EMBEDDED_INADMISSIBLE`
-    `limitExceeded`); either way the hold folds nothing and the
-    call logs every field it would have held for the settle (fields/log.yaml, Hold), so a hold
-    neither refuses a record nor fails its call, and the call's records stand as plain Convex's
-    runs of them do. The call holds back the hold's read of a row before its record runs and, once it ran,
-    only where the run left no seat over it, the record's answer naming each seat it left; the
-    device, which cannot know whether the deployment's run leaves its seat, a seat staying only
-    where the call's check read the row on its transaction's snapshot, holds the read back always. The hold's
-    read of a row is the one interval its check reads the row by in the transaction and its
-    handler patches it by, Convex counting a document once a transaction: the handler runs under
+    run of consecutive pages of a prefix, so an insert spends no index range of its own. A record writing fields held as chunks (fields/merge.yaml, Holds)
+    reads its rows on the stale snapshot before its handler, the one read of them, and its run's
+    one `fields:push`, after its last record, reads their `S` there (fields/log.yaml, Hold): a
+    stale answer stands only where its snapshot is the transaction's own, which Convex may choose
+    older (runtime/meta.yaml, Stale), and any other ends the call before the record; a row is read
+    in the transaction otherwise only by the handler that reads it and the patch that writes its
+    fold back, as plain Convex's run reads it, the stale read charging nothing. That push logs and
+    holds them: what it reads and writes once a call (the writer's admission row, read and
+    written), and for each held field and row its log's writes, each started field's control,
+    which its fold patches by its id, and the row's whole document read by the patch that writes
+    its fold back, Convex measuring a patch's read of its row whole, at the size the run's stale
+    read took, the device's by the row it holds. What the hold writes is measured, never held back,
+    by the device or the deployment, whatever the value it folds: it drafts its containers'
+    documents on the stale snapshot and its transaction writes them, a row's fields only while
+    their writes, beside what the push writes after them, fit what the transaction has left, each
+    write counted as Convex counts it: its patches of the rows it shows, a document each row once
+    whatever fields of it it shows, at the row's new size from the row as its run left it, each
+    field it does not show keeping what the row holds; the log's row of each field it does not
+    hold, as the log spells it, its id and wake at the longest an id spells; what its log writes
+    whatever it folds (the receipts' verdicts, the forgotten markers and the writer's admission
+    row); and the birth the call holds back for the rows its records inserted (fields/log.yaml,
+    Born). A field past that keeps its records logged for the settle (fields/log.yaml, Hold), so
+    room decides which fields fold, never a record's verdict; a patched row past a document's
+    bytes, or a log past a limit, refuses the run typed (`EMBEDDED_INADMISSIBLE` `limitExceeded`),
+    rolled back whole, as plain Convex refuses a mutation past its limits. The call holds back the
+    patch's read of each row a fold may write before its record runs, the device alike, a read
+    Convex counts once a transaction: the handler runs under
     the limits the record holds back less that read of each held row, its metrics leaving what the
     record still spends in its transaction past it: that read of each held row neither its run nor
     a record of its call before it wrote, and its log, a call of the component's module that loads
@@ -228,15 +218,10 @@ Replay:
     on the transaction's snapshot, for it cannot tell a merge on rows its transaction never held
     from a write at head, and never where the record does none of these: a record later in its call or
     in a run that finds less room is cut to a call of its own, never refused there, so its verdict
-    is the one it meets as a call's first. A field the call's
-    check read started writing no start and reading its control alone, its row's adoption log only
-    where the control counts one (fields/log.yaml, Adopted), and the writer's dictionary entry not
-    at all where the control stands at the version the check read it beside, never the first
-    version; the device, which cannot know a start it holds was not collected since (fields/log.yaml,
-    Collected), holds back both stands' most. An unstarted text field's hold reads, as it starts
-    the field, its maps, the writer's dictionary entry and the writer's own rows past its log, a
-    range each, which the device holds for every field it writes; the call holds back what its
-    kind's start was measured to read. A handler's metrics show an unstarted field's start spent
+    is the one it meets as a call's first. A field the push's view read started writes no start,
+    and its fold reads in the transaction only its control, by the id its patch reads it by, every
+    other read on the stale snapshot (fields/log.yaml, Hold); the device, which cannot know a start it holds was not collected since (fields/log.yaml,
+    Collected), holds back both stands' most. A handler's metrics show an unstarted field's start spent
     once its run writes the field, never before, on both ports alike; a held field's log and hold
     the device's meter charges as its record writes the field, and the deployment's call holds
     back before the record runs, for it logs and holds what the record named whether or not its
@@ -246,9 +231,8 @@ Replay:
     a write plain Convex would apply is worse than a metric only a handler at the cap can see. The push holds that back before the record runs,
     through the call's end, so a record the call cannot log and hold ends the call at its boundary,
     or, as its first, settles refused, never failing the call untyped. It holds the once term as
-    the calls that spend it, each its module's context as the build counted it (Guarded): the
-    call's check in the transaction until the call's check ran (Viewed), each trial the record's
-    run alone makes, and the hold and log, with what they read of the writer once; and a refusal's
+    the call that spends it, `fields:push`, its module's context as the build counted it
+    (Guarded), with what its hold and log read of the writer once; and a refusal's
     settle against the fold and hold of a record that applies, the larger of the two, for a record
     either settles refused or holds, never both; and once a record ran, the
     hold its run grew is held back again, the call refusing typed (`EMBEDDED_INADMISSIBLE`
@@ -260,20 +244,9 @@ Replay:
     the same terms: the push's context, the
     admit, the record's call's load, the replay's settle and the refusal's, its log and its fences,
     a row's once a record however often its run writes it, each insert's lineage,
-    and a held field's check, log and hold, their once term as the push holds it, the hold and log
-    each a call of the `chunks` module with what they read of the writer once; and, for a held field
-    of a row its run did not insert,
-    the call's check of it in the transaction (Viewed), a call of the settle module's `checking`
-    and of the `chunks` module's view, which the device cannot tell its push's stale snapshot
-    spares, so it holds the check always, and the call's trial of the row's hold (fields/log.yaml,
-    Hold), a call of `chunks/hold` whose reads the push still holds back for the hold, each
-    call its module's context as the build counted it (Guarded), and, where the record names no other row's
-    collaborative field and inserts no row, so the call tries it only once its run throws to ask,
-    that run again: its own call's context and each its calls spent, Convex adding a context by
-    count at each call while every read the run makes again merges with the first run's; the
-    device, which renders a record from its first collaborative write, holds both from then on,
-    and the run again no more once the record names a second row or inserts one, so it never
-    admits a record the deployment refuses.
+    and a held field's log and hold, their once term as the push holds it, in the run's one
+    `fields:push` with what it reads of the writer once, so it never admits a record the
+    deployment refuses.
   from: [Convex, principles.NoLoss]
 
 Guarded:
@@ -374,20 +347,14 @@ Line:
 
 Viewed:
   rule: >-
-    A push's check, at its first record's turn, reads in its transaction the held fields of the
-    call's records that its stale snapshot leaves behind or that it cannot trust (Replay): those of
-    the reading record's fields and rows whole, under the limits its turn's reserve leaves past what
-    that reserve held back for this check (an unstarted row's control and row), so a check that
-    reads more than that, a started field its stale snapshot left behind, spends from the
-    transaction as Convex counts it and, past what the record holds back for its log and hold,
-    refuses the record `limitExceeded` before it runs, writing nothing; those of the records after it only while the transaction holds back that record's reserve and the
-    line (Line), each read under the limits that leaves (`transactionLimits`) and starting only
-    while they hold one more field's check (the contexts of the settle module's `checking` and of
-    the `chunks` module's view, as the build counted them, Guarded, and what the field reads), so
-    the check never crosses a limit for a record it may
-    not run. A field it left unread is read in no later step of the call: a later record naming it,
-    or a held field of a row it names, ends the call at its boundary and runs first in the next,
-    whose check reads it whole, so the bound splits a call and never refuses a record.
+    A push reads no held field in its transaction before a record runs: the run reads each held
+    row a record names on the stale snapshot, and its one `fields:push` reads the fields' `S` there
+    after its last record (Replay), a page of fields a query, past the first only while the room
+    left holds one more as costly as the costliest before it. So a record holds back past its
+    handler only what that push spends for its held fields in the transaction (`reserve`), and the
+    call starts a record only while the transaction holds that reserve and the line (Line): a
+    record it cannot hold back for ends the call at its boundary and runs first in the next, so the
+    bound splits a call and never refuses a record.
   from: [Replay, Line, principles.Convex, principles.OnePath]
 
 Execution:
@@ -580,53 +547,25 @@ Spent:
     arguments reads for each minted id they hold; `stepArgumentBytes`: the arguments of a step the
     component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
     marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores,
-    which the replay answers that file by (`component/uploads.ts`). `held*`, once a record writing
-    fields the device holds as chunks (`component/chunked/push.ts`): the push's stale `_settle:rows` and
-    `_settle:checking` reads, the call's `chunks/log` and `chunks/hold`, the `_settle` module's load
-    and the chunks component's (`callIndexRanges`), and what they read and write of the writer's
-    once (its markers and admission row, the state's stamp, the receipt its verdicts are kept on,
-    the capability secret the hold opens); `heldRowIndexRanges`, each row of those fields: the
-    hold's read of the row, whose patch Convex counts a read, the one interval an unstarted row's
-    check reads it by in its transaction where its stale snapshot is older (`runtime/meta.yaml`,
-    Stale) and the record's handler patches it by, which runs under limits that leave it this term
-    (`Meter.written`); an unstarted row's controls range, which the check reads again in its
-    transaction (its stale snapshot is trusted for nothing there, `Meter.UNSTARTED`,
-    `component/chunked/reads.ts`, `by_row`); a field's hold reads its log past its control's cursor
-    (`Meter.LOGGED`), and a started field's hold its control alone and a map's entries, the writer's
-    dictionary entry taken unread from the check at the control's version and its row's adoption log
-    read only where the control counts one (`Meter.RESUMED`), and an unstarted text field's hold, as
-    it starts the field, its maps, the writer's dictionary entry and the writer's own rows, a range
-    each, which the device alone holds (`Meter.STARTS`); `heldField*`, each held field the record
-    writes: its containers' documents the fold reads, its logged rows, its fold's documents, the
-    patch of its value into its row, and the wake that settles it (`stepArgumentBytes`); the call's
-    one wake of every row it logs is the once term's. A held field of a row a record inserts is bare
-    and spends none of the row or field terms, only the check's read of the row, a document and no
-    range, for Convex counts no range for a read of a row its transaction inserted: the insert's id
-    range holds it (Convex's database crate, `register_new_id` and `record_indexed_directly`, at
-    cc67c95) (fields/log.yaml, Born). A record writing one held field spent 93 index ranges past its
-    handler's own on a cloud deployment (2026-11-30, `ceilings:ends`: 58 in the call's rows and
-    check past the admit's 17, 14 in `chunks/log`, 21 in `chunks/hold`) while the check still read a
-    range of applied rows, which keeping the state on the writer's row removed: 92 by that count,
-    not measured again on a cloud deployment, which an unstarted field's once, row and
-    `Meter.LOGGED` terms sum to, a started field's holding back 4 more. In process (`bench/oracle`
-    `carry`, 2026-11-30, a point read counted as a range) one record naming 1,000 held fields of one
-    row read 1.0 ranges a field unstarted and 2.0 started past 15 a call and row; one naming one
-    held field of each of 1,000 rows read 7 a row unstarted, reborn as unstarted, 5 deferred and 10
-    started, of them 3, 3, 2 and 2 point reads, past 9 to 11 a call, and 1 a row born (the cloud's
-    module loads and the admit not counted), held back 7, 7, 7 and 11 (1.01x, 1.01x, 1.41x, 1.11x);
-    a started field's term keeps one more for the chunk its ops reach, not counted. In process
-    (`bench/oracle` `carry rows`, 2026-12-02, the transaction's own ranges and point reads, the
-    check's stale reads charging none) one record naming one held field of each of 1,000 rows spent
-    3,008 unstarted and reborn, 1,006 deferred (logged, never held) and 4,005 started, held back
-    4,085 (1.36x, 4.06x, 1.02x); a started map's entries hold back one more a row, 5,085, past
-    Convex's 4,096. A started field's hold read 4 ranges and a point read a row before it took the
-    writer's dictionary entry from the check, and 3 ranges and a point read once it read its row's
-    adoption log only where its control counts one (2026-12-03). The documents and bytes read are
-    counted from the reads `component/chunked/reads.ts` names, not measured.
+    which the replay answers that file by (`component/uploads.ts`). `held*`, what a record writing
+    fields the device holds as chunks (`component/chunked/push.ts`) spends past its handler in its
+    run's one `fields:push`, every read of its view and its hold's draft on the stale snapshot
+    charging nothing: once a call, the writer's admission row, read by its id and written
+    (`Meter.ADMITTED`), the receipts its verdicts are kept on, the forgotten markers and the one
+    wake of every row it logs; `heldRowIndexRanges`, each row a fold may write back: the patch's
+    read of the row, whose patch Convex counts a read, the one interval the record's handler
+    patches it by, which runs under limits that leave it this term (`Meter.written`); each started
+    field's control, read by its id as its fold patches it (`Meter.CONTROL`); `heldField*`, each
+    held field the record writes: its fold's documents, its logged rows, the patch of its value
+    into its row, and the wake that settles it (`stepArgumentBytes`). A held field of a row a
+    record inserts is bare and spends none of the row or field terms, only the run's read of the
+    row, a document and no range, for Convex counts no range for a read of a row its transaction
+    inserted: the insert's id range holds it (Convex's database crate, `register_new_id` and
+    `record_indexed_directly`, at cc67c95) (fields/log.yaml, Born).
     `heldFieldDocumentsWritten` is what one held field's hold writes past the documents of its
-    containers, which neither meter holds back: `chunks/hold` counts them as it writes them, and
-    refuses itself rolled back where they would leave the call less than its log (fields/log.yaml,
-    Hold). Its control, the dictionary entries of the row value's adoption and of its writer, and
+    containers, which neither meter holds back: `fields:push`'s hold counts them as its draft writes
+    them, and leaves a field's records logged for the settle where they would leave the
+    transaction less than what the push writes after them (fields/log.yaml, Hold). Its control, the dictionary entries of the row value's adoption and of its writer, and
     the patch of the value into its row, each once, a field the meter knows started writing the
     second and the last of none (`Meter.START`) (`bench/oracle` `carry rows`, 2026-11-30, every
     write counted as Convex counts it). An unstarted list whose row holds items without ids wrote 5

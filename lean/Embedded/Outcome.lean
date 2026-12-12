@@ -113,8 +113,8 @@ inductive Event where
   | past
   | admit (a : Admit)
   | ran (r : Ran)
-  /-- The deployment's trial of its rows' hold did not hold them, refused none of its own, and
-  their backlog is smaller than the one its last `held` answer named (fields/log.yaml, Hold):
+  /-- The deployment's fold of its rows' held fields did not reach their log's end, refused none
+  of its own, and their backlog is smaller than the one its last `held` answer named (fields/log.yaml, Hold):
   answered unrun, its counter unspent. A backlog not smaller is `ran .limit`. -/
   | hold
   /-- Its row's owed key is answered: the row's settle passed the bound, or the row is gone or

@@ -22,14 +22,9 @@ Seated:
     so a nested call applies no view and a record's field is viewed once however many nested calls
     read it; from then on the run's reads apply no view either, and it forgets the value it holds
     of each field a nested call answers it wrote, reading the row instead. A field held as chunks
-    that the record names reads the head its push prepared (fields/log.yaml, Prepared): where its
-    row does not hold that head and the run did not write the field, the first seat writes the head
-    to the row, which the record's verdict counts as what the row then holds, and the run reads the
-    row from then on, the push's hold folding the field on the value its check read, never on what
-    a seat wrote (fields/log.yaml, Hold); a head or stand of a field a nested call answers it wrote is forgotten alike. At its
-    first such call a record seats alike each held field it does not name whose stand answers it
-    other than its row holds it, the call's records before it having written it (fields/log.yaml,
-    Prepared), so a nested call reads what its caller would, and reads the row from then on. No
+    reads its row, no head crossing into the run (fields/log.yaml, Prepared), so a seat of it is
+    its handler's own write, and the push's hold folds the field on the value the run's stale read
+    took, never on what a seat wrote (fields/log.yaml, Hold). No
     verdict stores such a seat, and it is the shared run's, not the record's: a later record of
     the run finding its row holding it seats nothing, and the run stores it back once, after its
     last record or before a record the field no longer stands at that value for, where its row
@@ -37,9 +32,7 @@ Seated:
     records times its rows. A record that writes the field, stores it, seats its head or is
     answered a nested call's seat of it takes the run's seat as its own, what the field held
     before it the value it keeps; until then a record's base, its answer and the row its kept
-    seat names read the field as the run stores it back. A field a record of the run left seated for
-    the call's hold reads, for each later record of the run no stand answers it for, what its row
-    held before that seat, as the call's check read it, never the seat its row holds. A run keeps, for each
+    seat names read the field as the run stores it back. A run keeps, for each
     field before its first seat, the value the field held, the first kept standing, which a nested
     call answers up once; the record's verdicts, the head it compiles and the value it renders
     start from those, never from what a seat wrote. A run that seated anything renders
@@ -49,13 +42,11 @@ Seated:
     (fields/log.yaml, Inserted), is stored back to the value it held, in that same body, one more revision of its row in the
     record's transaction, which invalidates every subscription that reads it and conflicts with any
     concurrent reader, only where a device behind on a field it named did not write it. A seat of a
-    field held as chunks that the record names, whose row held before it the value the call knows
-    the row holds and still holds a value, is not stored back: the record's answer names it, with
-    the row as the run left it, the digest of its value and its size, and the call's hold stores over it the
-    field's fold, starting from the value the row held before it, its version entry alone where the
-    fold's value is the one the seat left (fields/log.yaml, Hold), or that value where the hold writes none, patching the row
-    without reading it again while no later run of the call wrote it; a seat no hold stores over is
-    stored back by the call where its row still holds it. A nested
+    field held as chunks is not stored back by its record: the run's `fields:push` folds the field
+    from the value the row held before the run, and the run patches the row once with what it
+    answers, the fold's value where shown and its version entry where entered, and every other
+    held field the run's records left back to what the row held before the run (fields/log.yaml,
+    Hold). A nested
     call carries in its arguments how far its caller has counted, and for a device's record its
     counter, clock and seed, and of its files and the revision checkpoints no call has taken, a
     restore's revision among them, those the call and its own calls made (Framed), which cross each

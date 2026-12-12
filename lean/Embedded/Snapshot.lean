@@ -1287,324 +1287,25 @@ theorem chained_names :
 
 end Chained
 
-/-! ## One trial a run, the run whole (lane wheldwait3)
+/-! ## The hold of a run's `fields:push`: room and the judge
 
-`fields/log.yaml, Hold`: a record whose run renders a row of a held field commits only on a
-hold that holds it, for the call's hold at its end folds the row with every record of the call
-that wrote it and a hold that rolls back would leave a committed record's rows to the settle. A
-row's hold is any function of the records that wrote it (`hold`), a held field's ops or any other
-column, for the hold folds the field beside every column the call's records left in the row:
-nothing makes it monotone, for a record may grow the row past a document's bytes, by its held
-field or by a plain column, and a later one shrink it, and a record may flip on what an earlier one
-left.
+`fields/log.yaml, Hold`: a run's held fields cross into the component once, after its records
+ran, and its `fields:push` folds every field its records logged, on its stale snapshot over a
+draft its transaction writes.
 
-A call runs records in runs. A run, after its records ran and before it ends, tries the hold of
-the rows of each record the call tries (`Pushed.weighed`, the deployment's `Call.#judging`): its
-held rows no record of the call inserts and the rows the call tried that it writes (`Run.tried`),
-each with the records the call committed to it and the run's own it commits, and ends only on a
-trial that holds; a record that renders a row untried throws, its run rolled back whole, and is
-tried when it runs again; a trial that does not hold throws, rolled back whole, and the call
-runs a shorter one (a run committing a prefix is a step whose run is that prefix). Then every
-row the call tried holds with exactly the records committed to it (`call_holds`), so the hold at
-the call's end, which folds each row on its own, holds every tried row, and every rendering
-record's held rows are tried rows (`rendered_tried`): no record commits whose hold rolls back.
-
-- `untried_torn`: a record of a row the call tried, run untried (candidate b, a trial only for a
-  row the call has not judged), leaves the row's hold failing under a committed record. The
-  record may write only a plain column of the row (lane wjudgeplain): a row its records write is
-  every row it writes any column of, so `weighed` tries it.
-- `parted_torn`: a run that commits fewer records than its trial held leaves it failing too.
-- `per_record_applies`, `per_run_applies`: a trial for each record of a row re-folds the call's
-  earlier records of it, `n (n + 1) / 2` applies for `n` (candidate a, 36 at 8 records, 3240 at
-  80); a trial a run folds each record once a run it rides in.
--/
-
-section Trial
-
-variable {Row : Type} [DecidableEq Row]
-
-/-- A record: its counter; every row it writes any column of, a held field's or a plain one, for
-the row's hold folds its held fields beside them all; the rows of the collaborative fields its
-entry names; its held fields' rows no record of the call inserts (`Call.#unborn`); whether it
-inserts a row; and whether its run renders a row of `held`. -/
-structure Pushed (Row : Type) where
-  id : Nat
-  rows : List Row
-  fields : List Row
-  held : List Row
-  inserts : Bool
-  renders : Bool
-
-/-- The records of `done` that wrote `r`, in order: what the call's hold folds into `r`. -/
-def logged (done : List (Pushed Row)) (r : Row) : List Nat :=
-  (done.filter (fun p => decide (r ∈ p.rows))).map (·.id)
-
-/-- A call part way: whether its rows have heads to try (`Call.#heads`), the records committed,
-the rows tried, and the records whose run rendered a row untried (`Call.#unjudged`). -/
-structure Call (Row : Type) where
-  heads : Bool
-  done : List (Pushed Row)
-  tried : List Row
-  unjudged : List Nat
-
-/-- Whether `p`'s entry names two rows' collaborative fields, its held rows among them. -/
-def Pushed.twoRows (p : Pushed Row) : Bool :=
-  (p.fields ++ p.held).any (fun r => (p.fields ++ p.held).any (fun s => decide (r ≠ s)))
-
-/-- Whether the call tries `p`'s rows with its run (`Call.#judging`): never without heads; where
-its run wrote a row the call tried (`#touched`); otherwise only where it has a held row no record
-of the call inserts, and its run rendered untried once (`#unjudged`), it inserts a row, one of
-those rows is one the call tried, or it names two rows' fields. -/
-def Pushed.weighed (c : Call Row) (p : Pushed Row) : Bool :=
-  c.heads &&
-    (p.rows.any (fun r => decide (r ∈ c.tried)) ||
-      (!p.held.isEmpty &&
-        (decide (p.id ∈ c.unjudged) || p.inserts || p.held.any (fun r => decide (r ∈ c.tried)) ||
-          p.twoRows)))
-
-/-- The rows a run's trial folds (`Call.#trying`): of each record the call tries, its held rows
-and the rows the call tried that it writes. -/
-def Run.tried (c : Call Row) (run : List (Pushed Row)) : List Row :=
-  run.flatMap (fun p =>
-    if p.weighed c then p.held ++ p.rows.filter (fun r => decide (r ∈ c.tried)) else [])
-
-/-- The records of `run` that render a row the call does not try with them: each throws, its run
-rolled back whole, and is tried when it runs again (`#unjudged`). -/
-def Run.unjudged (c : Call Row) (run : List (Pushed Row)) : List (Pushed Row) :=
-  run.filter (fun p => p.renders && !p.weighed c)
-
-/-- One run: thrown back where a record renders untried, else committed whole where its trial
-holds every row it folds, else not at all. -/
-def Call.step (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row)) :
-    Call Row :=
-  if (Run.unjudged c run).isEmpty then
-    if (Run.tried c run).all (fun r => hold r (logged (c.done ++ run) r)) then
-      { c with done := c.done ++ run, tried := Run.tried c run ++ c.tried }
-    else c
-  else { c with unjudged := (Run.unjudged c run).map (·.id) ++ c.unjudged }
-
-/-- Every row the call tried holds with the records committed to it. -/
-def Holds (hold : Row → List Nat → Bool) (c : Call Row) : Prop :=
-  ∀ r ∈ c.tried, hold r (logged c.done r) = true
-
-/-- A call without heads has tried no row. -/
-def Headless (c : Call Row) : Prop := c.heads = false → c.tried = []
-
-theorem judging_headless (c : Call Row) (p : Pushed Row) (h : c.heads = false) :
-    p.weighed c = false := by
-  simp [Pushed.weighed, h]
-
-/-- A record with no held row no record of the call inserts, and no row the call tried, is not
-tried. -/
-theorem judging_unborn (c : Call Row) (p : Pushed Row) (hu : p.held = [])
-    (ht : p.rows.any (fun r => decide (r ∈ c.tried)) = false) : p.weighed c = false := by
-  simp [Pushed.weighed, hu, ht]
-
-theorem judging_touched (c : Call Row) (p : Pushed Row) (r : Row) (heads : c.heads = true)
-    (hr : r ∈ p.rows) (ht : r ∈ c.tried) : p.weighed c = true := by
-  have touched : p.rows.any (fun r => decide (r ∈ c.tried)) = true :=
-    List.any_eq_true.mpr ⟨r, hr, decide_eq_true ht⟩
-  simp [Pushed.weighed, heads, touched]
-
-theorem tried_headless (c : Call Row) (run : List (Pushed Row)) (h : c.heads = false) :
-    Run.tried c run = [] := by
-  unfold Run.tried
-  induction run with
-  | nil => rfl
-  | cons p rest ih => simp [List.flatMap_cons, judging_headless c p h, ih]
-
-theorem step_heads (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row)) :
-    (c.step hold run).heads = c.heads := by
-  unfold Call.step
-  split
-  · split <;> rfl
-  · rfl
-
-theorem step_headless (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row))
-    (h : Headless c) : Headless (c.step hold run) := by
-  intro hh
-  have hc : c.heads = false := by rw [← step_heads hold c run]; exact hh
-  unfold Call.step
-  split
-  · split
-    · show Run.tried c run ++ c.tried = []
-      rw [tried_headless c run hc, h hc]
-      rfl
-    · exact h hc
-  · exact h hc
-
-theorem logged_untouched (done run : List (Pushed Row)) (r : Row)
-    (h : ∀ p ∈ run, r ∉ p.rows) : logged (done ++ run) r = logged done r := by
-  unfold logged
-  rw [List.filter_append, List.map_append]
-  have : run.filter (fun p => decide (r ∈ p.rows)) = [] :=
-    List.filter_eq_nil_iff.mpr (fun p hp => by simpa using h p hp)
-  simp [this]
-
-theorem step_holds (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row))
-    (hh : Headless c) (h : Holds hold c) : Holds hold (c.step hold run) := by
-  unfold Call.step
-  split
-  · split
-    · rename_i trial
-      intro r hr
-      rcases List.mem_append.mp hr with ht | ht
-      · exact List.all_eq_true.mp trial r ht
-      · by_cases touched : ∃ p ∈ run, r ∈ p.rows
-        · obtain ⟨p, hp, hr'⟩ := touched
-          have heads : c.heads = true := by
-            cases hc : c.heads
-            · rw [hh hc] at ht
-              exact absurd ht List.not_mem_nil
-            · rfl
-          have weighed := judging_touched c p r heads hr' ht
-          have : r ∈ Run.tried c run :=
-            List.mem_flatMap.mpr ⟨p, hp, by simp [weighed, hr', ht]⟩
-          exact List.all_eq_true.mp trial r this
-        · have untouched : ∀ p ∈ run, r ∉ p.rows := fun p hp hr' => touched ⟨p, hp, hr'⟩
-          show hold r (logged (c.done ++ run) r) = true
-          rw [logged_untouched c.done run r untouched]
-          exact h r ht
-    · exact h
-  · exact h
-
-/-- A call of any runs, from none committed: every row it tried holds with exactly the records
-committed to it. -/
-theorem call_holds (hold : Row → List Nat → Bool) (heads : Bool)
-    (runs : List (List (Pushed Row))) :
-    Holds hold (runs.foldl (Call.step hold) ⟨heads, [], [], []⟩) := by
-  suffices ∀ (c : Call Row), Headless c → Holds hold c →
-      Holds hold (runs.foldl (Call.step hold) c) from
-    this _ (fun _ => rfl) (fun _ h => absurd h List.not_mem_nil)
-  induction runs with
-  | nil => intro c _ h; exact h
-  | cons run rest ih =>
-    intro c hh h
-    exact ih _ (step_headless hold c run hh) (step_holds hold c run hh h)
-
-theorem step_rendered (hold : Row → List Nat → Bool) (c : Call Row) (run : List (Pushed Row))
-    (h : ∀ p ∈ c.done, p.renders = true → ∀ r ∈ p.held, r ∈ c.tried) :
-    ∀ p ∈ (c.step hold run).done, p.renders = true → ∀ r ∈ p.held,
-      r ∈ (c.step hold run).tried := by
-  unfold Call.step
-  split
-  · rename_i quiet
-    split
-    · intro p hp hr r hrow
-      rcases List.mem_append.mp hp with hd | hn
-      · exact List.mem_append_right _ (h p hd hr r hrow)
-      · have weighed : p.weighed c = true := by
-          cases hj : p.weighed c
-          · have hu : p ∈ Run.unjudged c run := List.mem_filter.mpr ⟨hn, by simp [hr, hj]⟩
-            rw [List.isEmpty_iff.mp quiet] at hu
-            exact absurd hu List.not_mem_nil
-          · rfl
-        exact List.mem_append_left _ (List.mem_flatMap.mpr ⟨p, hn, by simp [weighed, hrow]⟩)
-    · exact h
-  · exact h
-
-/-- Every committed record that renders has its held rows among the tried, so by `call_holds`
-its hold holds at the call's end. -/
-theorem rendered_tried (hold : Row → List Nat → Bool) (heads : Bool)
-    (runs : List (List (Pushed Row))) :
-    ∀ p ∈ (runs.foldl (Call.step hold) ⟨heads, [], [], []⟩).done, p.renders = true →
-      ∀ r ∈ p.held, r ∈ (runs.foldl (Call.step hold) ⟨heads, [], [], []⟩).tried := by
-  suffices ∀ (c : Call Row), (∀ p ∈ c.done, p.renders = true → ∀ r ∈ p.held, r ∈ c.tried) →
-      ∀ p ∈ (runs.foldl (Call.step hold) c).done, p.renders = true →
-        ∀ r ∈ p.held, r ∈ (runs.foldl (Call.step hold) c).tried from
-    this _ (fun _ h => absurd h List.not_mem_nil)
-  induction runs with
-  | nil => intro c h; exact h
-  | cons run rest ih => intro c h; exact ih _ (step_rendered hold c run h)
-
-/-- A record rendering row 0, its held row. -/
-def renderer : Pushed Nat := ⟨1, [0], [0], [0], false, true⟩
-
-/-- A record writing only a plain column of row 0. -/
-def plainer : Pushed Nat := ⟨2, [0], [], [], false, false⟩
-
-/-- A record of row 0's held field alone, inserting nothing, and one naming rows 0 and 1. -/
-def lone : Pushed Nat := ⟨3, [0], [0], [0], false, true⟩
-def twin : Pushed Nat := ⟨4, [0, 1], [0, 1], [0], false, true⟩
-
-/-- `Call.#judging` on cases: no heads tries nothing; a record alone on an untried row is tried
-only once its run rendered untried; one naming two rows' fields, or a plain write of a tried row,
-is tried at once. -/
-theorem judging_cases :
-    lone.weighed (⟨false, [], [], [3]⟩ : Call Nat) = false ∧
-      lone.weighed (⟨true, [], [], []⟩ : Call Nat) = false ∧
-      lone.weighed (⟨true, [], [], [3]⟩ : Call Nat) = true ∧
-      twin.weighed (⟨true, [], [], []⟩ : Call Nat) = true ∧
-      plainer.weighed (⟨true, [], [1], []⟩ : Call Nat) = false ∧
-      plainer.weighed (⟨true, [renderer], [0], []⟩ : Call Nat) = true := by
-  decide
-
-/-- A row whose hold holds one record and not two: the second grows it past a document's bytes. -/
-def grows : Nat → List Nat → Bool := fun _ ids => ids.length < 2
-
-/-- Candidate (b): the second record of a row the first one's trial judged runs untried, and the
-row's hold fails under both committed; `weighed` tries it, a plain write of a tried row. -/
-theorem untried_torn :
-    grows 0 [1] = true ∧ grows 0 (logged [renderer, plainer] 0) = false ∧
-      plainer.weighed (⟨true, [renderer], [0], []⟩ : Call Nat) = true := by
-  decide
-
-/-- A run that commits a prefix of what its trial held: the trial held both records, and the row
-fails under the first alone. -/
-def shrinks : Nat → List Nat → Bool := fun _ ids => ids.length != 1
-
-theorem parted_torn :
-    shrinks 0 (logged [renderer, ⟨2, [0], [0], [0], false, true⟩] 0) = true ∧
-      shrinks 0 (logged [renderer] 0) = false := by
-  decide
-
-/-- The records a call's trials fold when each record of a row is tried with the call's earlier
-ones (candidate a): `1 + 2 + ... + n`. -/
-def perRecord : Nat → Nat
-  | 0 => 0
-  | n + 1 => perRecord n + (n + 1)
-
-theorem per_record_applies : perRecord 8 = 36 ∧ perRecord 80 = 3240 := by decide
-
-/-- A trial a run, runs of `k` records: each trial folds the call's records so far, so a call of
-`n = k * m` records in `m` runs folds `k * m (m + 1) / 2`; one run, `n`. -/
-def perRun (k : Nat) : Nat → Nat
-  | 0 => 0
-  | m + 1 => perRun k m + k * (m + 1)
-
-theorem per_run_applies : perRun 8 1 = 8 ∧ perRun 80 1 = 80 ∧ perRun 8 10 = 440 := by decide
-
-end Trial
-
-/-! ## The hold at the call's end: room and corrections (lane wheldwait4)
-
-`fields/log.yaml, Hold` stated two gaps between a run's trial and the hold at the call's end.
-
-**Room.** The trial holds back none of what the call writes after it (`keep` 0), so the hold at
-the end, which does, can find less room and refuse the call typed, rolled back whole. Room decides
-only whether the call commits, never a record's verdict: a fold is a step a record (`foldOps`),
-answering the state it reaches or none where it flips that record, and the end hold commits that
-fold where its room holds it and refuses the call otherwise (`endHold`). So a fold that holds every
-record is committed or its call refused, and flips none (`room_never_flips`); a call refused for
-room is no tear.
-
-**Corrections.** A record its judge corrects folds at the end other ops than the trial folded (its
-ops as authored), so the trial's verdict does not carry over by itself (`authored_apart`). What
-carries it is the judge: a record's ops at the end render, on the state the fold reaches before
-it, the value its run wrote (`fields/merge.yaml, Merged`: its edits render it; `Head`: its ops are
-the compile of that value).
+**Room.** The hold folds a row's fields only while their writes, beside what the push writes
+after them, fit what the transaction has left; the fields past that keep their records logged for
+the settle. Room decides only whether a fold commits, never a record's verdict: a fold is a step a
+record (`foldOps`), answering the state it reaches or none where it flips that record, and the
+hold commits that fold where its room holds it and leaves it otherwise (`endHold`). So a fold that
+holds every record is committed or left, and flips none (`room_never_flips`).
 
 **The row, not the field.** The state is the row: the held field's value beside every other
 column, for a step's checks are the checks of the row it leaves, a document's bytes among them.
-No run makes them: a run writes a held field's value nowhere in the row, the hold at the call's
-end does (`fields/log.yaml, Hold`), so Convex never checked the value as a document beside a
-plain column a later record of the call wrote. A record writing that column is a step of the row
-too, its op the column's value, and the premise ranges over every record of the call that writes
-the row, plain ones among them (`Pushed.rows`): a premise over the held field's records alone
-holds where the row's fold flips (`plain_apart`). Where every record of the row agrees so
-(`Judges`), the fold reaches each run's row in turn and flips none, corrected or not
-(`judged_holds`); a plain write whose row would not agree is tried with the row, its trial
-measuring the row as its run left it, and refused as Convex refuses it.
+A record writing a plain column of the row is a step of the row too, its op the column's value.
+Where every record of the row agrees with the judge's law (`Judges`: each record's op, stepped
+from the row the record before it left, reaches the row its run left), the fold reaches each in
+turn and flips none (`judged_holds`).
 -/
 
 section Ends
@@ -1616,35 +1317,35 @@ def foldOps (step : St → Op → Option St) : St → List Op → Option St
   | s, [] => some s
   | s, o :: os => (step s o).bind (fun t => foldOps step t os)
 
-/-- What the hold at the call's end does with a row: folds it, flips a record, or, its room
-short, refuses the call. -/
+/-- What a run's hold does with a row: folds it, flips a record, or, its room short, leaves its
+records logged for the settle. -/
 inductive HoldEnd (St : Type) where
   | folded (t : St)
   | flipped
-  | refused
+  | left
 
 def endHold (room : Bool) (step : St → Op → Option St) (s : St) (ops : List Op) : HoldEnd St :=
   if room then
     match foldOps step s ops with
     | some t => .folded t
     | none => .flipped
-  else .refused
+  else .left
 
 theorem room_never_flips (room : Bool) (step : St → Op → Option St) (s t : St) (ops : List Op)
     (held : foldOps step s ops = some t) :
-    endHold room step s ops = .folded t ∨ endHold room step s ops = .refused := by
+    endHold room step s ops = .folded t ∨ endHold room step s ops = .left := by
   cases room with
   | false => exact Or.inr rfl
   | true => left; simp [endHold, held]
 
-/-- The judge's law over a call's records of a row, every record writing any column of it: each
+/-- The judge's law over a run's records of a row, every record writing any column of it: each
 record's op, stepped from the row the record before it left (`s` first), reaches the row its run
 left. -/
 def Judges (step : St → Op → Option St) : St → List (Op × St) → Prop
   | _, [] => True
   | s, (o, v) :: rest => step s o = some v ∧ Judges step v rest
 
-/-- The last value a call's records of a row wrote, `s` where none did. -/
+/-- The last value a run's records of a row wrote, `s` where none did. -/
 def lastWritten : St → List (Op × St) → St
   | s, [] => s
   | _, (_, v) :: rest => lastWritten v rest
@@ -1658,45 +1359,6 @@ theorem judged_holds (step : St → Op → Option St) (s : St) (records : List (
     obtain ⟨o, v⟩ := r
     obtain ⟨stepped, tail⟩ := agrees
     simp [foldOps, stepped, lastWritten, ih v tail]
-
-/-- A text of `n` characters past a bound of 2: an op appends its count, and a step past the bound
-flips. -/
-def capped (s : Nat) (o : Nat) : Option Nat := if s + o ≤ 2 then some (s + o) else none
-
-/-- A record authored as two characters on a device's view and corrected to one by its judge:
-the trial's fold of the authored ops flips where the end's fold of the correction holds, and the
-end holds by the judge's law, not by the trial. -/
-theorem authored_apart :
-    foldOps capped 1 [2] = none ∧ foldOps capped 1 [1] = some 2 ∧ Judges capped 1 [(1, 2)] :=
-  ⟨by decide, by decide, by simp [Judges, capped]⟩
-
-/-- A row of a held text's length beside a plain column's, past a bound of 2 together: a held op
-sets the text's length, a plain write the column, and a step past the bound flips. -/
-def rowStep : Nat × Nat → Sum Nat Nat → Option (Nat × Nat)
-  | (_, p), .inl h => if h + p ≤ 2 then some (h, p) else none
-  | (h, _), .inr p => if h + p ≤ 2 then some (h, p) else none
-
-/-- A record sets the text to 2 on a row whose column is 0, and a later record of the call sets the
-column to 1, its run leaving the text it found, which the hold has not folded yet: the judge's law
-over the held record alone holds, the fold of the row's records flips at the plain write, and the
-law over every record of the row fails there, so the plain write is the one refused. -/
-theorem plain_apart :
-    Judges rowStep (0, 0) [(.inl 2, (2, 0))] ∧
-      foldOps rowStep (0, 0) [.inl 2, .inr 1] = none ∧
-      ¬ Judges rowStep (0, 0) [(.inl 2, (2, 0)), (.inr 1, (0, 1))] :=
-  ⟨by simp [Judges, rowStep], by simp [foldOps, rowStep], by simp [Judges, rowStep]⟩
-
-/-- The held record of `plain_apart` defers its fold (`fields/log.yaml, Deferred`), so no trial
-judged its row before the later record's plain write. Run untried, the plain write passes on the
-row its run met, which holds no held value yet, and the hold at the call's end folds the held op on
-the row the plain write left and flips the earlier record; tried with the deferred record's
-pending fold counted and the row as its run left it, the plain write is the step that flips, the
-record Convex refuses (lane wjudgelate). -/
-theorem deferred_apart :
-    rowStep (0, 0) (.inr 1) = some (0, 1) ∧ rowStep (0, 1) (.inl 2) = none ∧
-      foldOps rowStep (0, 0) [.inl 2] = some (2, 0) ∧
-      foldOps rowStep (0, 0) [.inl 2, .inr 1] = none :=
-  ⟨by simp [rowStep], by simp [rowStep], by simp [foldOps, rowStep], by simp [foldOps, rowStep]⟩
 
 end Ends
 
