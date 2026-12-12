@@ -21,6 +21,7 @@ import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
 import dev.convex.embedded.wire.Status
 import dev.convex.embedded.wire.Transport
+import dev.convex.embedded.wire.WireFailure
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.writeInput
 import android.content.ComponentCallbacks2
@@ -408,6 +409,7 @@ internal class Device private constructor(
       is State.Ended, is State.Fenced, is State.Closed -> return
     }
     val ended = error as? StoreFailure
+      ?: (error as? WireFailure)?.let { StoreFailure(it.failure) }
       ?: StoreFailure(Failure(code = "EMBEDDED_RUNTIME", message = "embedded store ended: $error"))
     val unknown = StoreFailure(Failure(code = "EMBEDDED_COMMIT_INDETERMINATE", message = ended.failure.message))
     state = State.Ended(handle, ended)
