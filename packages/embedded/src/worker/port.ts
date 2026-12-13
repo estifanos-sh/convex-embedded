@@ -345,7 +345,11 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
   }
 
   upload(url: string, body: UploadBody, options: UploadOptions = {}) {
-    return this.invoke("upload", [url, body, options]);
+    return this.invoke("upload", [
+      url,
+      body,
+      options.contentType === undefined ? {} : { contentType: options.contentType },
+    ]);
   }
 
   readonly schema: Runner["schema"] = { read: () => this.invoke("schema.read", []) };

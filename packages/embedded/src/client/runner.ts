@@ -71,7 +71,7 @@ export interface RunMutationOptions extends RunOptions {
   took?: () => void;
 }
 
-export interface UploadOptions extends RunOptions {
+export interface UploadOptions {
   /** {@link Uploaded} */
   contentType?: string;
 }
