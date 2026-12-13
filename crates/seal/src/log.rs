@@ -1686,6 +1686,12 @@ impl Log {
         Ok(())
     }
 
+    /// docs/spec/sync/keys.yaml, Hosted
+    #[must_use]
+    pub fn hosted(&self) -> Option<&str> {
+        self.hosted.as_deref()
+    }
+
     #[must_use]
     pub const fn root(&self) -> &Digest {
         &self.root
@@ -1932,9 +1938,17 @@ fn reaches(recipient: &Public) -> Result<[u8; 32], SealError> {
 fn bounded(op: &Op) -> Result<(), SealError> {
     let fits = match op {
         Op::Root {
-            name: Name::Audience { table, row } | Name::Row { table, row, .. },
+            name: Name::Audience { table, row },
             ..
         } => table.len() <= Limits::IDENTIFIER_LENGTH && row.len() <= Limits::LONGEST_ID,
+        Op::Root {
+            name: Name::Row { table, row, .. },
+            ..
+        } => {
+            table.len() <= Limits::IDENTIFIER_LENGTH
+                && (row.len() <= Limits::LONGEST_ID
+                    || value::Minted::decode(row).is_some_and(|minted| minted.table == table))
+        }
         Op::Named { row } => row.len() <= Limits::LONGEST_ID,
         _ => true,
     };

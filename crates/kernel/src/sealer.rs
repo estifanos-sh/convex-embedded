@@ -177,6 +177,8 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/peers.yaml, Checked
     merged: BTreeMap<String, BTreeSet<String>>,
     readers: BTreeMap<String, Readers>,
+    /// docs/spec/fields/sealed.yaml, Audience
+    keyed_tables: BTreeMap<String, (String, Value)>,
     /// docs/spec/sync/sealer.yaml, Walked
     named: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Sealer
@@ -355,6 +357,7 @@ impl Sealer {
     pub(crate) fn new(schema: Option<&binding::Schema>) -> Self {
         let mut fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
         let mut readers = BTreeMap::new();
+        let mut keyed_tables = BTreeMap::new();
         let mut sealers = BTreeSet::new();
         let mut merged: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for table in schema.map_or(&[][..], |schema| schema.tables.as_slice()) {
@@ -389,6 +392,12 @@ impl Sealer {
                     file,
                 });
             }
+            if let Some(keyed) = &table.keyed {
+                keyed_tables.insert(
+                    table.name.clone(),
+                    (keyed.field.clone(), keyed.keyed.clone()),
+                );
+            }
             if let Some(held) = &table.readers {
                 if held.sealer {
                     sealers.insert(table.name.clone());
@@ -417,6 +426,7 @@ impl Sealer {
             fields,
             merged,
             readers,
+            keyed_tables,
             named,
             sealers,
             ..Self::default()
@@ -507,7 +517,7 @@ impl Sealer {
                 let (rows, next) = store.doc().page().read(&spec)?;
                 for row in rows.iter() {
                     if let Ok(id) = row.id()
-                        && let Some(held) = hosted(store, table, &id)?
+                        && let Some(held) = named(store, table, &id)?
                     {
                         met.push((table.to_owned(), held));
                     }
@@ -548,10 +558,21 @@ impl Sealer {
                 .or_insert((member.audience, member.user));
         }
         held.deleted.extend(self.deletes.iter().cloned());
-        let keys = match Keys::load(partition, user, seed, held) {
+        let unread = std::cell::RefCell::new(None);
+        let loaded = Keys::load(partition, user, seed, held, &|table, row| {
+            named(store, table, row).unwrap_or_else(|error| {
+                unread.borrow_mut().get_or_insert(error);
+                None
+            })
+        });
+        if let Some(error) = unread.into_inner() {
+            return Ok(self.fail(error.code(), error.into()));
+        }
+        let mut keys = match loaded {
             Ok(keys) => keys,
             Err(error) => return Ok(self.fail(INVARIANT, unloaded(&error))),
         };
+        keys.keyed_tables.clone_from(&self.keyed_tables);
         let met = match self.held_audiences(store) {
             Ok(met) => met,
             Err(error) => return Ok(self.fail(error.code(), error.into())),
@@ -575,8 +596,8 @@ impl Sealer {
             }
             for ((table, id), (audience, user)) in &self.members {
                 if let Some(readers) = self.readers.get(table) {
-                    let row = hosted(store, &readers.table, audience)?
-                        .unwrap_or_else(|| audience.clone());
+                    let row =
+                        named(store, &readers.table, audience)?.unwrap_or_else(|| audience.clone());
                     keys.delivered(&readers.table, &row, user, id);
                 }
             }
@@ -693,7 +714,7 @@ impl Sealer {
                 .into());
             }
             let row = match object.get(audience).and_then(Value::as_str) {
-                Some(row) => hosted(store, &declared.table, row).map_err(Failure::from)?,
+                Some(row) => named(store, &declared.table, row).map_err(Failure::from)?,
                 None => None,
             };
             let Some(row) = row else {
@@ -926,20 +947,20 @@ impl Sealer {
         let (table, id) = (row.table.as_str(), row.id.as_str());
         // docs/spec/sync/peers.yaml, Keyrings
         let met = if !row.deleted && self.audience(table) && self.held.keys().is_some() {
-            hosted(store, table, id)?.map(|held| (table.to_owned(), held))
+            named(store, table, id)?.map(|held| (table.to_owned(), held))
         } else {
             None
         };
         let Some(readers) = self.readers.get(table) else {
             return Ok(Noted { met, member: None });
         };
-        let held = hosted(store, table, id)?.unwrap_or_else(|| id.to_owned());
+        let held = named(store, table, id)?.unwrap_or_else(|| id.to_owned());
         // docs/spec/storage/ids.md, Settled; docs/spec/sync/sealer.yaml, Noted
         if row.deleted {
             let Some((audience, _)) = self.members.get(&(table.to_owned(), held.clone())) else {
                 return Ok(Noted { met, member: None });
             };
-            let row = hosted(store, &readers.table, audience)?.unwrap_or_else(|| audience.clone());
+            let row = named(store, &readers.table, audience)?.unwrap_or_else(|| audience.clone());
             let (_, newest) = store.remote().envelope().span()?;
             let member = Note::Deleted {
                 table: table.to_owned(),
@@ -962,9 +983,9 @@ impl Sealer {
         let audience = doc.get(&readers.audience).and_then(Value::as_str);
         let user = doc.get(&readers.field).and_then(Value::as_str);
         let row = match audience {
-            Some(audience) => Some(
-                hosted(store, &readers.table, audience)?.unwrap_or_else(|| audience.to_owned()),
-            ),
+            Some(audience) => {
+                Some(named(store, &readers.table, audience)?.unwrap_or_else(|| audience.to_owned()))
+            }
             None => None,
         };
         let member = Note::Written {
@@ -1092,7 +1113,7 @@ impl Sealer {
                     let user = object.get(&readers.field).and_then(Value::as_str);
                     let (table, id) = (table.clone(), id.to_owned());
                     let row = match audience {
-                        Some(audience) => hosted(store, &readers.table, audience)?,
+                        Some(audience) => named(store, &readers.table, audience)?,
                         None => None,
                     };
                     let (audience, user) = (audience.map(str::to_owned), user.map(str::to_owned));
@@ -1155,7 +1176,7 @@ impl Sealer {
                 continue;
             };
             let row = match object.get(&field.audience).and_then(Value::as_str) {
-                Some(row) => hosted(store, &field.table, row)?,
+                Some(row) => named(store, &field.table, row)?,
                 None => None,
             };
             let named = row.is_some();
@@ -1297,7 +1318,7 @@ impl Sealer {
         envelope: &[u8],
     ) -> Result<Value, Unsealed> {
         let (audience, row) = (&place.audience.0, &place.audience.1);
-        let Some(hosted) = hosted(store, audience, row).map_err(Failure::from)? else {
+        let Some(hosted) = named(store, audience, row).map_err(Failure::from)? else {
             return Err(Unsealed {
                 failure: Box::new(unheld(&format!(
                     "{}.{} names an audience row of {audience} the deployment has not filed",
@@ -1369,7 +1390,7 @@ impl Sealer {
         }
         let audience = declared.table.clone();
         let row = match row.get(&declared.audience).and_then(Value::as_str) {
-            Some(row) => hosted(store, &audience, row).map_err(Failure::from)?,
+            Some(row) => named(store, &audience, row).map_err(Failure::from)?,
             None => None,
         };
         let Some(row) = row else {
@@ -1484,8 +1505,8 @@ impl Sealer {
         let mut swaps = Vec::with_capacity(moved.len());
         for (field, audience, from, to, envelope) in moved {
             let (Some(from), Some(to)) = (
-                hosted(store, &audience, &from).map_err(Failure::from)?,
-                hosted(store, &audience, &to).map_err(Failure::from)?,
+                named(store, &audience, &from).map_err(Failure::from)?,
+                named(store, &audience, &to).map_err(Failure::from)?,
             ) else {
                 return Err(Unsealed {
                     failure: Box::new(unheld(&format!(
@@ -1524,7 +1545,7 @@ impl Sealer {
         let (Some(audience), Some(user)) = (audience, user) else {
             return Ok(());
         };
-        match hosted(store, &readers.table, audience)? {
+        match named(store, &readers.table, audience)? {
             Some(row) => rekeyable(keys, (&readers.table, &row), user),
             None => Ok(()),
         }
@@ -1555,10 +1576,15 @@ impl Sealer {
         if self.held.keys().is_none() {
             return Ok(hosts);
         }
-        let mut host = |table: &str, id: &str| -> Result<(), StorageError> {
+        let mut host = |table: &str, id: &str, audience: bool| -> Result<(), StorageError> {
             let key = (table.to_owned(), id.to_owned());
+            let held = if audience {
+                named(store, table, id)?
+            } else {
+                hosted(store, table, id)?
+            };
             if !hosts.contains_key(&key)
-                && let Some(held) = hosted(store, table, id)?
+                && let Some(held) = held
             {
                 hosts.insert(key, held);
             }
@@ -1577,12 +1603,12 @@ impl Sealer {
                 .and_then(|doc| doc.get(&readers.audience))
                 .and_then(Value::as_str)
             {
-                host(&readers.table, audience)?;
+                host(&readers.table, audience, true)?;
             }
         }
         for row in rows {
             if self.readers.contains_key(&row.table) {
-                host(&row.table, &row.id)?;
+                host(&row.table, &row.id, false)?;
             }
         }
         Ok(hosts)
@@ -1707,8 +1733,14 @@ impl Sealer {
             .keyrings()
             .held("bench")
             .map_err(|error| error.to_string())?;
-        let keys = Keys::load("bench".to_owned(), user.to_owned(), seed, held)
-            .map_err(|error| error.to_string())?;
+        let keys = Keys::load(
+            "bench".to_owned(),
+            user.to_owned(),
+            seed,
+            held,
+            &|_, row| Some(row.to_owned()),
+        )
+        .map_err(|error| error.to_string())?;
         self.store = Some(Arc::clone(store));
         self.held = Held::Loaded(Box::new(keys));
         Ok(())
@@ -1952,12 +1984,20 @@ impl Sealer {
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn seated(&self, store: &Arc<EmbeddedStore>, device: &[u8; 32]) -> Vec<Seated> {
         let mut seated = self.held.keys().map_or_default(|keys| keys.seated(device));
-        for seat in &mut seated {
-            if let crate::rooms::Scope::Audience { audience } = &seat.scope {
-                seat.tables = self.tables(&audience.0);
-                seat.rule = self.ours(store, audience);
-            }
-        }
+        seated.retain_mut(|seat| {
+            let crate::rooms::Scope::Audience { audience } = &mut seat.scope else {
+                return true;
+            };
+            let Ok(Some(row)) =
+                crate::broken::stepped(store, |step| hosted(step, &audience.0, &audience.1))
+            else {
+                return false;
+            };
+            audience.1 = row;
+            seat.tables = self.tables(&audience.0);
+            seat.rule = self.ours(store, audience);
+            true
+        });
         seated
     }
 
@@ -2095,7 +2135,7 @@ impl Sealer {
                 table
             }
         };
-        Ok(hosted(store, &table, id)?.map(|row| (table, row)))
+        Ok(named(store, &table, id)?.map(|row| (table, row)))
     }
 
     /// docs/spec/sync/keys.yaml, Invited
@@ -2231,7 +2271,7 @@ fn queued(
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
     let mut named: BTreeSet<(bool, String, String, u64)> = BTreeSet::new();
     let mut previous: Option<(i64, String)> = None;
-    let hosting = |table: &str, row: &str| hosted(store, table, row);
+    let hosting = |table: &str, row: &str| self::named(store, table, row);
     let mut owing = |keys: &mut Keys,
                      table: &str,
                      member: &str,
@@ -2391,8 +2431,24 @@ fn resealed(
         })
 }
 
+/// docs/spec/storage/ids.md, First; docs/spec/sync/keys.yaml, Rooted
+pub(crate) fn named(
+    store: &storage::Step<'_>,
+    table: &str,
+    id: &str,
+) -> Result<Option<String>, StorageError> {
+    let Some(row) = RowId::decode(id) else {
+        return Ok(None);
+    };
+    let filed = store.id().resolve(table, row)?;
+    if matches!(filed, storage::Locus::Minted { .. }) {
+        return Ok(Some(filed.id().to_owned()));
+    }
+    hosted(store, table, id)
+}
+
 /// docs/spec/sync/sealer.yaml, Noted
-fn hosted(
+pub(crate) fn hosted(
     store: &storage::Step<'_>,
     table: &str,
     id: &str,

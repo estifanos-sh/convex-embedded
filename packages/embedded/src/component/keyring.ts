@@ -951,14 +951,19 @@ export class Keyrings {
     return head !== null && (await this.#seat(principal, head)) !== undefined ? [head.root] : [];
   }
 
-  /** {@link Succeeded} */
+  /** {@link Succeeded}, {@link Hosted} */
   async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
-    return await ctx.db
-      .query("keyrings")
-      .withIndex("by_table_and_row_and_status", (q) =>
-        q.eq("table", table).eq("row", row).eq("status.kind", "keyed"),
-      )
-      .first();
+    const keyed = async (named: string) =>
+      await ctx.db
+        .query("keyrings")
+        .withIndex("by_table_and_row_and_status", (q) =>
+          q.eq("table", table).eq("row", named).eq("status.kind", "keyed"),
+        )
+        .first();
+    const held = await keyed(row);
+    if (held !== null) return held;
+    const [hosted] = await new Lineage(ctx.db).hosted([{ table, lineage: row }]);
+    return hosted === undefined || hosted === null || hosted === row ? null : await keyed(hosted);
   }
 
   /** {@link Succeeded} */

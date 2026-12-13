@@ -328,6 +328,7 @@ fn schema() -> binding::Schema {
         merge_fields: None,
         sealed_fields: sealed,
         readers: None,
+        keyed: None,
         document: None,
         indexes: Vec::new(),
         search_indexes: None,

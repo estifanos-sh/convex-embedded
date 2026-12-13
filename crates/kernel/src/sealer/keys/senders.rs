@@ -2,8 +2,8 @@
 
 use super::{
     Audience, BTreeSet, Bound, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key, KeyringDeleted,
-    KeyringSender, Keys, Log, Name, Place, Resolve, Sender, Unopened, audience_name, pending,
-    removed_since, sender_of,
+    KeyringSender, Keys, Log, Name, Place, Resolve, Sender, Unopened, Wrapped, audience_name,
+    pending, removed_since, sender_of,
 };
 
 impl Keys {
@@ -338,7 +338,17 @@ impl Keys {
             });
         }
         if held.opened.is_empty() {
-            return Err(if held.wrap.answered() {
+            // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Held
+            let ended = match &held.wrap {
+                Wrapped::Answered(Some(wrap)) => held
+                    .ring
+                    .log
+                    .as_ref()
+                    .and_then(Log::key)
+                    .is_some_and(|(id, _)| *id == wrap.key),
+                wrapped => wrapped.answered(),
+            };
+            return Err(if ended {
                 Unopened::Unheld("wrap")
             } else {
                 wait("wrap")
