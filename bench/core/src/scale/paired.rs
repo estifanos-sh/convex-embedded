@@ -3262,6 +3262,13 @@ fn shared(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         Some(vault) => salary(world, 1, vault),
         None => Ok(None),
     };
+    let minted = shared.as_ref().ok().cloned().unwrap_or(Value::Null);
+    let revised = world.call(
+        0,
+        CallKind::Query,
+        "vaults:revised",
+        &object(&[("id", minted)]),
+    );
     judged.check(
         "shared",
         shared.is_ok()
@@ -3269,7 +3276,7 @@ fn shared(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             && members == Some(2)
             && matches!(opened, Ok(Some(salary)) if (salary - 4242.0).abs() < 0.5),
         format!(
-            "alice created a vault with bob and its pay in one call offline: {}; its ring's members {members:?}; bob's list {opened:?}",
+            "alice created a vault with bob and its pay in one call offline: {}; settled {settled:?}; the deployment's vault {vault:?}, her revisions of it {revised:?}; its ring's members {members:?}; bob's list {opened:?}",
             shared.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
         ),
     );
