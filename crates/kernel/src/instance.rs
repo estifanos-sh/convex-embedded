@@ -22,10 +22,8 @@ impl Core {
             |budgets| &mut budgets.install,
             |step| setup.release(step),
         ));
-        let Err(error) = took else {
-            return;
-        };
-        let error = error.unwrap_or(StorageError::Closed);
+        // docs/spec/storage/close.md, Settled
+        let error = took.err().flatten().unwrap_or(StorageError::Closed);
         self.outbox.settle(setup.call, failed(&error.into()));
     }
 

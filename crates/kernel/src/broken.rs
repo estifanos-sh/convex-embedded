@@ -126,7 +126,10 @@ impl Broken {
             Attempt::Landed(answer) => Took::Landed(owed.into_input(), answer),
             Attempt::Refused(reason) => Took::Refused { owed, reason },
             // docs/spec/storage/lifecycle.yaml, Stepped
-            Attempt::Joined(_) => Took::Owed(owed),
+            Attempt::Joined(error) => match asked {
+                Asked::Somebody => Took::Answer(error),
+                Asked::Nobody => Took::Owed(owed),
+            },
             Attempt::Failed(error) => self.asked(asked, owed, error),
         }
     }
@@ -188,18 +191,15 @@ impl Broken {
     ) -> Result<P, Option<StorageError>> {
         match owned {
             Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(_)) | Err(None) => Err(None),
-            Err(Some(failure)) => Err(Some(failure)),
+            Ok(Err(reason)) => Err(Some(reason.error())),
+            Err(unanswered) => Err(unanswered),
         }
     }
 
     /// docs/spec/storage/end.md, Failed
     fn asked<I, P>(&mut self, asked: Asked, owed: Owed<I>, error: StorageError) -> Took<I, P> {
         match asked {
-            Asked::Somebody => {
-                self.noted(&error.clone().into());
-                Took::Answer(error)
-            }
+            Asked::Somebody => Took::Answer(error),
             Asked::Nobody => self.owe(owed, error).map_or(Took::Broke, Took::Owed),
         }
     }

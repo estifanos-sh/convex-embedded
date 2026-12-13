@@ -136,22 +136,18 @@ impl Core {
                     self.record(&digest);
                 }
                 self.watches.seal(self.outbox.sealer.filed());
-                let mut active = Ok(None);
                 let read = crate::broken::Broken::held(self.own(
                     crate::broken::Asked::Somebody,
                     |budgets| &mut budgets.install,
-                    |step| {
-                        active = step.migration().active();
-                        Ok(())
-                    },
+                    |step| step.migration().active(),
                 ));
                 let generation = match read {
-                    Ok(()) => active.ok().flatten(),
-                    Err(Some(error)) => {
+                    Ok(generation) => generation,
+                    Err(error) => {
                         self.carry();
+                        let error = error.unwrap_or(StorageError::Ended);
                         return self.outbox.settle(call, failed(&error.into()));
                     }
-                    Err(None) => None,
                 };
                 self.journal.serves(call, generation);
                 self.carry();
@@ -186,11 +182,11 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
     fn record(&mut self, digest: &str) {
         let took = crate::broken::Broken::held(self.own(
-            crate::broken::Asked::Nobody,
+            crate::broken::Asked::Somebody,
             |budgets| &mut budgets.install,
             |step| step.migration().pack_write(digest.as_bytes()),
         ));
-        if let Err(Some(error)) = took {
+        if let Err(error) = took.map_err(|error| error.unwrap_or(StorageError::Ended)) {
             self.outbox.effect(&binding::CoreEffect::Trace {
                 span: "store.pack".to_owned(),
                 failure: error.into(),

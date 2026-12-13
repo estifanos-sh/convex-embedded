@@ -267,7 +267,7 @@ impl Core {
                 return Ok(false);
             };
             let mut opening = self.openings.remove(&op);
-            match crate::broken::Broken::held(self.own(
+            let took = crate::broken::Broken::held(self.own(
                 crate::broken::Asked::Somebody,
                 |budgets| &mut budgets.file,
                 |step| {
@@ -277,13 +277,12 @@ impl Core {
                         .map_or(Ok(false), |opening| opening.read(step, index, out));
                     Ok(())
                 },
-            )) {
-                Ok(()) => {}
-                Err(error) => return Err(error.unwrap_or(StorageError::Ended)),
-            }
+            ));
+            // docs/spec/fields/sealed.yaml, Served
             if let Some(opening) = opening {
                 self.openings.insert(op, opening);
             }
+            took.map_err(|error| error.unwrap_or(StorageError::Ended))?;
             return read;
         }
         match crate::broken::Broken::held(self.own(

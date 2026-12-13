@@ -1212,10 +1212,11 @@ fn ended_flush(pack: &str, dir: &Path) -> Result<bool, String> {
 fn owners(pack: &str, dir: &Path) -> Result<bool, String> {
     let read = owner_read(pack, dir)?;
     let named = owner_name(pack, dir)?;
-    Ok(read && named)
+    let fenced = owner_fence(pack, dir)?;
+    Ok(read && named && fenced)
 }
 
-fn owned(name: &str, wrong: u64) -> bool {
+fn owned(name: &str, devices: u64, wrong: u64) -> bool {
     println!(
         "{}",
         super::gate(
@@ -1224,7 +1225,7 @@ fn owned(name: &str, wrong: u64) -> bool {
             ),
             "wrong",
             "devices",
-            (1, 1),
+            (devices, devices),
             (wrong, wrong),
             "= 0",
             wrong == 0
@@ -1269,8 +1270,46 @@ fn owner_read(pack: &str, dir: &Path) -> Result<bool, String> {
     );
     Ok(owned(
         "a host read",
+        1,
         u64::from(!(answered && stood && again)),
     ))
+}
+
+/// A host's fence whose turn has one transaction failed, a fresh device for each of the first
+/// `FENCED`. Where the failure is the fence's own, the fence answers it, and the turn neither
+/// traces it as the device's `store.read` nor lets it count toward ending the store
+/// (docs/spec/runtime/kernel.yaml, Broken).
+fn owner_fence(pack: &str, dir: &Path) -> Result<bool, String> {
+    const FENCED: u64 = 8;
+    let (mut answered, mut wrong) = (0, 0);
+    for skip in 0..FENCED {
+        let path = dir.join(format!("owed-owner-fence-{skip}"));
+        std::fs::remove_dir_all(&path).ok();
+        let mut driven = Driven::open(pack, &path)?;
+        driven.heard = Some(Vec::new());
+        let call = driven.next_call();
+        arm(Some((skip, 1)));
+        let stood = driven
+            .drive(vec![CoreInput::Fence {
+                call,
+                floor: None,
+                leader: "leader".to_owned(),
+            }])
+            .is_ok();
+        arm(None);
+        if !unread(driven.settled(call).as_ref()) {
+            continue;
+        }
+        answered += 1;
+        let traced = driven.heard.iter().flatten().any(
+            |effect| matches!(effect, binding::CoreEffect::Trace { span, .. } if span == "store.read"),
+        );
+        wrong += u64::from(traced || !stood);
+    }
+    println!(
+        "owed: of {FENCED} transactions of a fence's turn, failed once, a device each: the fence answered EMBEDDED_STORAGE at {answered}, and of those the turn traced it as the store's own or did not stand at {wrong}"
+    );
+    Ok(owned("a host's fence", FENCED, wrong) && answered > 0)
 }
 
 /// A sealed file's name whose store step fails once.
@@ -1304,6 +1343,7 @@ fn owner_name(pack: &str, dir: &Path) -> Result<bool, String> {
     );
     Ok(owned(
         "a sealed name",
+        1,
         u64::from(!(answered && stood && again)),
     ))
 }
