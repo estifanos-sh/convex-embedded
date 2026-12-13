@@ -95,7 +95,11 @@ last syncs nothing.
 
 ## Ordered
 
-Maintenance only orders its writes (storage/durability.md, Order).
+Maintenance only orders its writes (storage/durability.md, Order). While a compaction lays the
+outbox's other file (storage/outbox.md, Compact), each step first orders what it laid there since
+the last order, one piece a step, so the first order that file takes once it is current waits on a
+step's copy, never the whole; the log's own appends are ordered by the freeze that names the next
+log, as before.
 
 ## Close
 

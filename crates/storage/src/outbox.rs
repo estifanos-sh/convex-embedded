@@ -2957,6 +2957,8 @@ struct Region {
     store: Option<[u8; 16]>,
     index: Index,
     at: u64,
+    /// docs/spec/storage/maintenance.md, Ordered
+    ordered: u64,
     buffer: Vec<u8>,
     sum: Option<lsm::Accumulator>,
     laid: Vec<bool>,
@@ -4097,6 +4099,7 @@ impl Outbox {
             store: self.index.store,
             index,
             at: FRAMES as u64,
+            ordered: FRAMES as u64,
             buffer: Vec::new(),
             sum: Some(lsm::Accumulator::new()),
             laid: vec![false; stood],
@@ -5169,6 +5172,19 @@ impl Outbox {
             self.empty(|file| file.order());
         }
         Ok(written)
+    }
+
+    /// docs/spec/storage/maintenance.md, Ordered
+    pub(crate) fn piece(&mut self) -> Result<(), StorageError> {
+        if let Compaction::Region(region) = &mut self.compaction
+            && region.at > region.ordered
+        {
+            self.files[1 - self.current]
+                .order()
+                .map_err(|_| indeterminate())?;
+            region.ordered = region.at;
+        }
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Order

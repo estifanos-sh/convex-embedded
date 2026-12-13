@@ -629,7 +629,11 @@ impl Driver {
 
     pub(crate) fn step(&self, frames: u64) -> Result<(u64, u64), StorageError> {
         self.live()?;
-        let reserved = self.outbox.lock().reserve()?.div_ceil(FRAME);
+        let reserved = {
+            let mut outbox = self.outbox.lock();
+            outbox.piece()?;
+            outbox.reserve()?.div_ceil(FRAME)
+        };
         let budget = usize::try_from(frames.saturating_mul(FRAME)).unwrap_or(usize::MAX);
         let step = self
             .engine

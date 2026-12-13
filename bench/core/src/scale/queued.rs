@@ -315,10 +315,9 @@ fn slowest(label: &str, turns: &[&Turn]) {
     mean.sort_unstable_by_key(|(_, ns)| std::cmp::Reverse(*ns));
     let wall = turns.iter().map(|turn| turn[0]).sum::<u64>() / n;
     let syncs = turns.iter().map(|turn| turn.why.syncs).sum::<u64>();
-    #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
-    let per = syncs as f64 / n as f64;
+    let orders = turns.iter().map(|turn| turn.why.orders).sum::<u64>();
     println!(
-        "queued {label} mean turn: {} wall, {per:.2} syncs; {}",
+        "queued {label} mean turn: {} wall, {syncs} syncs and {orders} orders over {n} turns; {}",
         ms(wall),
         mean.iter()
             .take(6)
