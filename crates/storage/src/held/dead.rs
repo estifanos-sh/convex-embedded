@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_hash::FxHashMap;
-
 use super::Arrived;
 use super::view::Handle;
 
@@ -228,7 +226,79 @@ impl Dead {
 #[derive(Clone, Debug, Default)]
 pub struct Arrivals {
     by: BTreeMap<u64, Arrived>,
-    pins: FxHashMap<Handle, u32>,
+    pins: Pins,
+}
+
+/// docs/spec/principles.yaml, Cost
+#[derive(Clone, Debug, Default)]
+struct Pins(BTreeMap<Handle, u32>);
+
+impl Pins {
+    fn count(&self, handle: Handle) -> u32 {
+        self.0
+            .range(..=handle)
+            .next_back()
+            .map_or_default(|(_, count)| *count)
+    }
+
+    fn split(&mut self, at: Handle) {
+        if !self.0.contains_key(&at) {
+            let count = self.count(at);
+            self.0.insert(at, count);
+        }
+    }
+
+    fn merge(&mut self, at: Handle) {
+        let Some(&count) = self.0.get(&at) else {
+            return;
+        };
+        let before = self
+            .0
+            .range(..at)
+            .next_back()
+            .map_or_default(|(_, count)| *count);
+        if count == before {
+            self.0.remove(&at);
+        }
+    }
+
+    fn add(&mut self, first: Handle, len: u32, pin: bool) {
+        if len == 0 {
+            return;
+        }
+        let end = first + len;
+        self.split(first);
+        self.split(end);
+        for (_, count) in self.0.range_mut(first..end) {
+            *count = if pin {
+                *count + 1
+            } else {
+                count.saturating_sub(1)
+            };
+        }
+        self.merge(end);
+        self.merge(first);
+    }
+
+    /// docs/spec/fields/held.yaml, Gap
+    fn unpinned(&self, first: Handle, len: u32) -> impl Iterator<Item = (Handle, u32)> + '_ {
+        let end = first + len;
+        let inside = (first + 1).min(end)..end;
+        let starts = std::iter::once((first, self.count(first))).chain(
+            self.0
+                .range(inside.clone())
+                .map(|(at, count)| (*at, *count)),
+        );
+        let ends = self
+            .0
+            .range(inside)
+            .map(|(at, _)| *at)
+            .chain(std::iter::once(end));
+        starts
+            .zip(ends)
+            .filter(move |((_, count), next)| *count == 0 && *next > first)
+            .map(|((at, _), next)| (at, next - at))
+    }
 }
 
 impl Arrivals {
@@ -237,23 +307,14 @@ impl Arrivals {
             self.unpin(&was);
         }
         for (handle, len) in &arrived.hid {
-            for each in *handle..handle + len {
-                *self.pins.entry(each).or_default() += 1;
-            }
+            self.pins.add(*handle, *len, true);
         }
         self.by.insert(sequence, arrived);
     }
 
     fn unpin(&mut self, arrived: &Arrived) {
         for (handle, len) in &arrived.hid {
-            for each in *handle..handle + len {
-                if let Some(pins) = self.pins.get_mut(&each) {
-                    *pins -= 1;
-                    if *pins == 0 {
-                        self.pins.remove(&each);
-                    }
-                }
-            }
+            self.pins.add(*handle, *len, false);
         }
     }
 
@@ -281,9 +342,9 @@ impl Arrivals {
         self.by.is_empty()
     }
 
-    #[must_use]
-    pub fn pinned(&self, handle: Handle) -> bool {
-        self.pins.contains_key(&handle)
+    /// docs/spec/fields/held.yaml, Gap
+    pub fn unpinned(&self, first: Handle, len: u32) -> impl Iterator<Item = (Handle, u32)> + '_ {
+        self.pins.unpinned(first, len)
     }
 
     #[must_use]

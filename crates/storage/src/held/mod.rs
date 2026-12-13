@@ -815,13 +815,10 @@ impl Chars {
         self.unarrive();
         let mut passed: Vec<(Handle, u32)> = Vec::new();
         for (first, len) in self.dead.through(floor) {
-            for handle in first..first + len {
-                if self.arrived.pinned(handle) {
-                    continue;
-                }
+            for (handle, len) in self.arrived.unpinned(first, len) {
                 match passed.last_mut() {
-                    Some((at, n)) if *at + *n == handle => *n += 1,
-                    _ => passed.push((handle, 1)),
+                    Some((at, n)) if *at + *n == handle => *n += len,
+                    _ => passed.push((handle, len)),
                 }
             }
         }
