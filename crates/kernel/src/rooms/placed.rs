@@ -38,7 +38,9 @@ impl Rooms {
         let streams: Vec<&Stream> = self.held.values().map(|room| &room.stream).collect();
         let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
-            rules.get(at).is_some_and(|rule| rule(table, row, value))
+            rules
+                .get(at)
+                .map_or(Ok(false), |rule| rule(table, row, value))
         };
         let held = event.held(&push.held)?;
         let record = (push, written, held.as_slice());
@@ -139,11 +141,12 @@ impl Rooms {
             let mut moved = Moved::default();
             for (_, stream) in streams {
                 let rule = stream.rule();
-                let lands: Vec<(&str, &str, &[remote::link::room::Unit])> = images
-                    .iter()
-                    .filter(|(table, row, _, value)| rule(table, row, value.as_ref()))
-                    .map(|(table, row, units, _)| (table.as_str(), row.as_str(), units.as_slice()))
-                    .collect();
+                let mut lands: Vec<(&str, &str, &[remote::link::room::Unit])> = Vec::new();
+                for (table, row, units, value) in &images {
+                    if rule(table, row, value.as_ref())? {
+                        lands.push((table.as_str(), row.as_str(), units.as_slice()));
+                    }
+                }
                 moved.join(stream.land_in(event, &lands)?);
             }
             Ok(moved)
@@ -171,11 +174,14 @@ impl Rooms {
         ]);
         let followed = if online {
             let image = super::stored(store, table, row)?;
-            if self
-                .held
-                .values()
-                .any(|room| (room.stream.rule())(table, row, image.as_ref()))
-            {
+            let mut ours = false;
+            for room in self.held.values() {
+                if (room.stream.rule())(table, row, image.as_ref())? {
+                    ours = true;
+                    break;
+                }
+            }
+            if ours {
                 store.fields().prepare(&[(table.to_owned(), id.clone())])?
             } else {
                 Vec::new()
@@ -225,7 +231,7 @@ impl Rooms {
         endpoint: Reach<'_>,
         outbox: &mut Outbox,
     ) -> Result<Moved, StorageError> {
-        self.tell(outbox)?;
+        self.tell(store, outbox)?;
         if matches!(endpoint, Reach::Open(_)) && std::mem::take(&mut self.redial) {
             for room in self.held.values_mut() {
                 room.stream.dial();
@@ -276,12 +282,16 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
-    pub(super) fn tell(&mut self, outbox: &Outbox) -> Result<(), StorageError> {
+    pub(super) fn tell(
+        &mut self,
+        store: &storage::Step<'_>,
+        outbox: &Outbox,
+    ) -> Result<(), StorageError> {
         let keeps = outbox.sealer.moves();
         if self.told == Some(keeps) {
             return Ok(());
         }
-        let tips = outbox.sealer.tips()?;
+        let tips = outbox.sealer.tips(store)?;
         for room in self.held.values_mut() {
             self.unshown.join(room.stream.keyrings(&tips)?);
         }
@@ -292,6 +302,7 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub(crate) fn keyrings(
         &mut self,
+        store: &storage::Step<'_>,
         entropy: &mut seal::Entropy,
         outbox: &mut Outbox,
     ) -> Result<(bool, Moved), StorageError> {
@@ -315,10 +326,10 @@ impl Rooms {
                 brought.push(records);
             }
         }
-        let keyed = outbox.sealer.linked(entropy, brought)?;
-        self.tell(outbox)?;
+        let keyed = outbox.sealer.linked(store, entropy, brought)?;
+        self.tell(store, outbox)?;
         while let Some((audience, link, tips, reply)) = self.unanswered.tips.front() {
-            let (records, more) = outbox.sealer.lacks(tips)?;
+            let (records, more) = outbox.sealer.lacks(store, tips)?;
             if let Some(room) = self.held.get_mut(audience) {
                 room.stream.keys(*link, records)?;
                 if more && !*reply {
@@ -328,7 +339,7 @@ impl Rooms {
             self.unanswered.tips.pop_front();
         }
         while let Some((audience, link, root, ranges)) = self.unanswered.ranges.front() {
-            let records = outbox.sealer.ranged(root, ranges)?;
+            let records = outbox.sealer.ranged(store, root, ranges)?;
             if let (Some(records), Some(room)) = (records, self.held.get_mut(audience)) {
                 room.stream.keys(*link, vec![records])?;
             }

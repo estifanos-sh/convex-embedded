@@ -448,7 +448,7 @@ impl Room {
         let secret: [u8; 32] = seed(author).try_into().unwrap_or([0; 32]);
         let rule: remote::link::room::Rule =
             std::rc::Rc::new(move |table: &str, _: &str, _: Option<&Value>| {
-                reads && (table == NOTES || table == SPACES)
+                Ok(reads && (table == NOTES || table == SPACES))
             });
         Stream::new(
             (
@@ -551,7 +551,7 @@ impl Room {
                     event,
                     &[stream],
                     (record, written, held),
-                    &|_, table, id, _| (table == NOTES && !left.contains(id)) || table == SPACES,
+                    &|_, table, id, _| Ok((table == NOTES && !left.contains(id)) || table == SPACES),
                     &mut |_, stream, order, named| {
                         framed += named.len();
                         stream
@@ -2658,7 +2658,7 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
                 event,
                 &[stream],
                 (&record, &written, &[]),
-                &|_, table, _, _| table == NOTES,
+                &|_, table, _, _| Ok(table == NOTES),
                 &mut |_, stream, order, named| {
                     let claims = stream.claiming(order, named, &record.mutation_id);
                     queued.push((record.mutation_id.clone(), claims));
@@ -2739,7 +2739,7 @@ fn claimed_collaborative() -> Ran<Vec<String>> {
                     event,
                     &[stream],
                     (&record, &Writes::default(), &held),
-                    &|_, _, _, _| true,
+                    &|_, _, _, _| Ok(true),
                     &mut |_, stream, order, named| {
                         let claims = stream.claiming(order, named, &record.mutation_id);
                         made += claims.len();
@@ -2802,7 +2802,7 @@ fn claimed_commits() -> Vec<String> {
                         event,
                         &[stream],
                         (&record, &written, &[]),
-                        &|_, table, _, _| table == NOTES,
+                        &|_, table, _, _| Ok(table == NOTES),
                         &mut |_, stream, order, named| {
                             let claims = stream.claiming(order, named, &record.mutation_id);
                             made += claims.len();
@@ -3854,7 +3854,7 @@ fn claim_one(room: &mut Room, at: u64, id: &str, signer: &seal::Seed) -> Ran<(St
             event,
             &[stream],
             (&record, &written, &[]),
-            &|_, table, _, _| table == NOTES,
+            &|_, table, _, _| Ok(table == NOTES),
             &mut |_, stream, order, named| {
                 made += stream.claiming(order, named, &record.mutation_id).len();
                 stream

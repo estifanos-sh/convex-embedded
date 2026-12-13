@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use value::Value;
 
+use crate::StorageError;
 use crate::push::{Image, Push};
 use crate::room::{Effect, Framed, Motion, Named};
 use crate::types::Writes;
@@ -11,12 +12,15 @@ use crate::types::Writes;
 /// docs/spec/sync/peers.yaml, Ranked
 pub type Record<'a> = (&'a Push, &'a Writes, &'a [Framed]);
 
+/// docs/spec/sync/peers.yaml, Projected
+pub type Ours<'a> = dyn Fn(&str, &str, Option<&Value>) -> Result<bool, StorageError> + 'a;
+
 impl Named {
     /// docs/spec/sync/peers.yaml, Projected, Effects
     pub fn project(
         (push, written, held): Record<'_>,
-        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
-    ) -> Vec<Self> {
+        ours: &Ours<'_>,
+    ) -> Result<Vec<Self>, StorageError> {
         let whole: BTreeMap<(&str, &str), &Value> = push
             .after_images
             .iter()
@@ -48,12 +52,14 @@ impl Named {
                     row_id,
                     value: Value::Object(set),
                     ..
-                } if ours(
-                    table,
-                    row_id,
-                    whole.get(&(table.as_str(), row_id.as_str())).copied(),
-                ) =>
-                {
+                } => {
+                    if !ours(
+                        table,
+                        row_id,
+                        whole.get(&(table.as_str(), row_id.as_str())).copied(),
+                    )? {
+                        continue;
+                    }
                     rows.insert((table, row_id));
                     if inserted.contains(&(table.as_str(), row_id.as_str())) {
                         let mut insert = Self::reset(table, row_id, "", false);
@@ -73,14 +79,16 @@ impl Named {
                         writes.push(reset);
                     }
                 }
-                Image::Deleted { table, row_id } if ours(table, row_id, None) => {
-                    writes.push(Self::reset(table, row_id, "", false));
+                Image::Deleted { table, row_id } => {
+                    if ours(table, row_id, None)? {
+                        writes.push(Self::reset(table, row_id, "", false));
+                    }
                 }
-                Image::Value { .. } | Image::Deleted { .. } => {}
+                Image::Value { .. } => {}
             }
         }
         for (table, row, field, sum, value) in Self::fielded(push, held) {
-            if rows.contains(&(table.as_str(), row.as_str())) || ours(table, row, None) {
+            if rows.contains(&(table.as_str(), row.as_str())) || ours(table, row, None)? {
                 writes.push(Self {
                     table: table.clone(),
                     row: row.clone(),
@@ -93,7 +101,7 @@ impl Named {
                 });
             }
         }
-        writes
+        Ok(writes)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked

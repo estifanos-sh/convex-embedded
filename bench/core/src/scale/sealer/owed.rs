@@ -209,7 +209,7 @@ fn far(dir: &std::path::Path, row: &str, ring: Digest) -> Result<Stream, String>
                 .into_iter()
                 .map(|table| (table.to_owned(), std::collections::BTreeSet::new()))
                 .collect(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&Value>| false),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&Value>| Ok(false)),
         ),
     ))
 }
@@ -291,7 +291,7 @@ fn asked(lines: &mut Vec<String>) -> Result<bool, String> {
     drop(far.linked(9, &device(1)));
     let mut naming = true;
     carry(&store, &mut near, &mut far, &mut naming)?;
-    near.keyrings([126; 32])
+    near.keyrings(&store, [126; 32])
         .map_err(|error| error.to_string())?;
     carry(&store, &mut near, &mut far, &mut naming)?;
     drop(far.asked());
@@ -303,11 +303,11 @@ fn asked(lines: &mut Vec<String>) -> Result<bool, String> {
     }]));
     carry(&store, &mut near, &mut far, &mut naming)?;
     arm(Some((0, 1)));
-    let failed = near.keyrings([127; 32]).is_err();
+    let failed = near.keyrings(&store, [127; 32]).is_err();
     arm(None);
     carry(&store, &mut near, &mut far, &mut naming)?;
     let early = far.asked().1.len();
-    near.keyrings([128; 32])
+    near.keyrings(&store, [128; 32])
         .map_err(|error| error.to_string())?;
     carry(&store, &mut near, &mut far, &mut naming)?;
     let brought = far.asked().1.len();

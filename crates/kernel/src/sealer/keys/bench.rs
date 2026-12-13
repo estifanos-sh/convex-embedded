@@ -515,7 +515,7 @@ impl Bench {
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn advance(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
         let (keys, entropy) = (&mut self.keys, &mut self.entropy);
-        crate::broken::stepped(store, |step| Ok(keys.add(step, entropy)))
+        crate::broken::stepped(store, |step| keys.add(step, entropy))
             .map_err(|error| error.to_string())
     }
 
@@ -653,7 +653,7 @@ impl Bench {
     pub fn approval(&self, device: &[u8; 32]) -> Option<Result<usize, (Digest, usize)>> {
         let own = (
             remote::link::room::Tables::new(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&Value>| false)
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&Value>| Ok(false))
                 as remote::link::room::Rule,
         );
         match self.keys.account(device, own)? {

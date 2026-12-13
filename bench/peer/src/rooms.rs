@@ -304,7 +304,7 @@ fn end_on(store: Arc<EmbeddedStore>, account: u8, accounts: u8) -> Stream {
         &members(accounts),
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
         ),
     )
 }
@@ -569,7 +569,7 @@ fn copy(accounts: u8) -> Stream {
         &members(accounts),
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
         ),
     )
 }
@@ -1905,7 +1905,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
         &seated,
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
         ),
     );
     let taken = reopened.restore().map_err(failed)?.0;
@@ -3206,7 +3206,7 @@ fn bodied(store: Arc<EmbeddedStore>, account: u8) -> Stream {
         &members(2),
         (
             tables,
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
         ),
     )
 }
@@ -4694,7 +4694,7 @@ fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), Str
         &members(2),
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| true),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(true)),
         ),
     );
     let mut peer = end(2, 2);
@@ -5340,7 +5340,7 @@ fn sibling() -> Stream {
         &siblings(2),
         (
             tables,
-            std::rc::Rc::new(|table: &str, _: &str, _: Option<&value::Value>| table == "logs"),
+            std::rc::Rc::new(|table: &str, _: &str, _: Option<&value::Value>| Ok(table == "logs")),
         ),
     )
 }
@@ -5608,7 +5608,7 @@ fn switched_at(dir: &Path, sibling: bool) -> Result<String, String> {
         &seated,
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
         ),
     );
     joined(&store, &mut device, &mut peer)?;

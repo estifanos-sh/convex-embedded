@@ -7,6 +7,12 @@ pub enum Owed<I> {
     Again { input: I, first: StorageError },
 }
 
+impl<I: Default> Default for Owed<I> {
+    fn default() -> Self {
+        Self::Fresh(I::default())
+    }
+}
+
 impl<I> Owed<I> {
     #[must_use]
     pub const fn input(&self) -> &I {

@@ -48,7 +48,7 @@ pub use storage::room::{Tables, projected};
 pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 
 /// docs/spec/sync/peers.yaml, Projected
-pub type Rule = std::rc::Rc<dyn Fn(&str, &str, Option<&Value>) -> bool>;
+pub type Rule = std::rc::Rc<dyn Fn(&str, &str, Option<&Value>) -> Result<bool, StorageError>>;
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
 enum Deleted {
@@ -514,7 +514,7 @@ impl Draft<'_> {
         let renders = order.renders(
             (&self.tables, again),
             &|_, _, switched| switched || closing,
-            &|table, id, value| closing || rule(table, id, value),
+            &|table, id, value| Ok(closing || rule(table, id, value)?),
             (
                 &mut |render| {
                     rows += 1;
@@ -530,6 +530,13 @@ impl Draft<'_> {
                 &mut walked,
             ),
         );
+        let renders = match renders {
+            Ok(renders) => renders,
+            Err(error) => {
+                order.facts.fail(error);
+                return Moved::default();
+            }
+        };
         self.counts.rendered += walked;
         self.counts.rows += rows;
         self.counts.cells += cells;

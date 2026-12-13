@@ -56,7 +56,7 @@ impl Room {
             &[],
             (
                 std::collections::BTreeMap::new(),
-                std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+                std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
             ),
         ))
     }

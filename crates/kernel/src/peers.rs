@@ -304,10 +304,11 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Keyrings, Room
     pub(crate) fn keyrings(
         &mut self,
+        store: &storage::Step<'_>,
         entropy: &mut seal::Entropy,
         outbox: &mut Outbox,
     ) -> Result<(bool, Moved), StorageError> {
-        self.rooms.keyrings(entropy, outbox)
+        self.rooms.keyrings(store, entropy, outbox)
     }
 
     /// docs/spec/sync/peers.yaml, Released

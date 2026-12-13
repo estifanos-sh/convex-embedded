@@ -103,6 +103,14 @@ impl Keys {
         Some(member)
     }
 
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(crate) fn owed_rows<'a>(&'a self, table: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.owed
+            .values()
+            .filter(move |owed| owed.table == table)
+            .map(|owed| owed.row.as_str())
+    }
+
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn length(&self, table: &str, row: Option<String>) -> u64 {
         row.and_then(|row| self.audiences.get(&(table.to_owned(), row)))

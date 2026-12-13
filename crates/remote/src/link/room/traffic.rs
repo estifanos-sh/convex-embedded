@@ -11,7 +11,8 @@ use super::{
 };
 
 /// docs/spec/sync/peers.yaml, Projected
-pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
+pub type Ours<'a> =
+    dyn Fn(usize, &str, &str, Option<&Value>) -> Result<bool, storage::StorageError> + 'a;
 
 /// docs/spec/sync/peers.yaml, Forked
 pub type Framer<'a> =
@@ -36,7 +37,13 @@ pub fn frames(
             }
             let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
             let moved = stream.lend_in(event, |stream, order| {
-                let mut named = stream.departing_rows(order, push, &ours);
+                let mut named = match stream.departing_rows(order, push, &ours) {
+                    Ok(named) => named,
+                    Err(error) => {
+                        order.facts.fail(error);
+                        return None;
+                    }
+                };
                 if leaving == named.is_empty() {
                     return None;
                 }
@@ -44,7 +51,13 @@ pub fn frames(
                     .iter()
                     .map(|departure| (departure.table.clone(), departure.row.clone()))
                     .collect();
-                named.extend(Draft::projected(order, (push, written, held), &ours));
+                match Draft::projected(order, (push, written, held), &ours) {
+                    Ok(projected) => named.extend(projected),
+                    Err(error) => {
+                        order.facts.fail(error);
+                        return None;
+                    }
+                }
                 if named.is_empty() {
                     return Some(None);
                 }
@@ -333,24 +346,24 @@ impl Draft<'_> {
         &self,
         order: &Order<'_, '_>,
         push: &Push,
-        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
-    ) -> Vec<Named> {
-        push.after_images
-            .iter()
-            .filter_map(|image| match image {
-                Image::Value {
-                    table,
-                    row_id,
-                    value,
-                    ..
-                } if !ours(table, row_id, Some(value))
-                    && order.holding(&self.tables, table, row_id) =>
-                {
-                    Self::departing(order, table, row_id)
-                }
-                Image::Value { .. } | Image::Deleted { .. } => None,
-            })
-            .collect()
+        ours: &storage::room::Ours<'_>,
+    ) -> Result<Vec<Named>, storage::StorageError> {
+        let mut named = Vec::new();
+        for image in &push.after_images {
+            if let Image::Value {
+                table,
+                row_id,
+                value,
+                ..
+            } = image
+                && order.holding(&self.tables, table, row_id)
+                && !ours(table, row_id, Some(value))?
+                && let Some(departing) = Self::departing(order, table, row_id)
+            {
+                named.push(departing);
+            }
+        }
+        Ok(named)
     }
 
     /// docs/spec/sync/peers.yaml, Departed
@@ -541,11 +554,10 @@ impl Stream {
     pub fn project(
         &mut self,
         record: Record<'_>,
-        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+        ours: &storage::room::Ours<'_>,
     ) -> Result<Vec<Named>, storage::StorageError> {
-        Ok(self
-            .lend(|_, order| Draft::projected(order, record, ours))?
-            .0)
+        self.lend(|_, order| Draft::projected(order, record, ours))?
+            .0
     }
 }
 
@@ -554,10 +566,10 @@ impl Draft<'_> {
     pub(super) fn projected(
         order: &Order<'_, '_>,
         (push, written, held): Record<'_>,
-        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
-    ) -> Vec<Named> {
-        let named = Named::project((push, written, held), ours);
-        Self::stated(order, &named)
+        ours: &storage::room::Ours<'_>,
+    ) -> Result<Vec<Named>, storage::StorageError> {
+        let named = Named::project((push, written, held), ours)?;
+        Ok(Self::stated(order, &named))
     }
 }
 

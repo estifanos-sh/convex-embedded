@@ -52,9 +52,10 @@ impl Bench {
         outbox.sealer = Sealer::new(Some(schema));
         let log = logs.pop().unwrap_or_default();
         let tables = outbox.sealer.tables(&audience.0);
-        let rule = outbox
-            .sealer
-            .rule(&audience, Box::new(|_: &str, id: &str| Some(id.to_owned())));
+        let rule = outbox.sealer.rule(
+            &audience,
+            Box::new(|_: &str, id: &str| Ok(Some(id.to_owned()))),
+        );
         let seated = Seated {
             scope: Scope::Audience { audience },
             root,
@@ -132,10 +133,10 @@ impl Bench {
         (removed, log, withheld): (Vec<Digest>, Vec<(Digest, Era)>, Vec<u32>),
     ) -> Result<(), StorageError> {
         let tables = self.outbox.sealer.tables(&audience.0);
-        let rule = self
-            .outbox
-            .sealer
-            .rule(&audience, Box::new(|_: &str, id: &str| Some(id.to_owned())));
+        let rule = self.outbox.sealer.rule(
+            &audience,
+            Box::new(|_: &str, id: &str| Ok(Some(id.to_owned()))),
+        );
         let seated = Seated {
             scope: Scope::Audience { audience },
             root,
@@ -244,10 +245,11 @@ impl Bench {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings
-    pub fn keyrings(&mut self, drawn: [u8; 32]) -> Result<(), StorageError> {
-        let (_, moved) = self
-            .rooms
-            .keyrings(&mut seal::Entropy::new(drawn), &mut self.outbox)?;
+    pub fn keyrings(&mut self, store: &EmbeddedStore, drawn: [u8; 32]) -> Result<(), StorageError> {
+        let (rooms, outbox) = (&mut self.rooms, &mut self.outbox);
+        let (_, moved) = crate::broken::stepped(store, |step| {
+            rooms.keyrings(step, &mut seal::Entropy::new(drawn), outbox)
+        })?;
         self.moved.join(moved);
         Ok(())
     }

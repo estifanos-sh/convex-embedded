@@ -62,7 +62,7 @@ fn end(account: u8, members: &[Member]) -> Stream {
         members,
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
         ),
     )
 }
@@ -741,11 +741,11 @@ fn projected() -> Result<String, String> {
         unset: Vec::new(),
         revision_checkpoints: Vec::new(),
     };
-    let ours = |table: &str, id: &str, value: Option<&Value>| -> bool {
-        (table == "spaces" && id == "s1")
+    let ours = |table: &str, id: &str, value: Option<&Value>| {
+        Ok((table == "spaces" && id == "s1")
             || (table == "notes"
                 && matches!(value, Some(Value::Object(object))
-                    if object.get("space") == Some(&Value::String("s1".to_owned()))))
+                    if object.get("space") == Some(&Value::String("s1".to_owned())))))
     };
     let written = storage::Writes {
         images: push.after_images.clone(),
@@ -902,7 +902,7 @@ fn summed() -> Result<String, String> {
     };
     let writes = end(1, &members(2))
         .project((&push, &storage::Writes::default(), &[]), &|table, _, _| {
-            table == "notes"
+            Ok(table == "notes")
         })
         .map_err(|error| error.to_string())?;
     let effects: Vec<Effect> = writes.iter().map(|write| write.effect).collect();

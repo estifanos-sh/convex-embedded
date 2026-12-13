@@ -7,6 +7,7 @@ use sequence::room::{self, Author, Rank};
 use value::Value;
 
 use super::order::{Cell, CellKey, Epoch, Room, RowKey, UnitKey, VISITED, WALKED, count, saturate};
+use crate::StorageError;
 use crate::room::{Motion, Order, Presence};
 
 /// docs/spec/sync/peers.yaml, Checked
@@ -324,8 +325,8 @@ fn carries(room: &Room, key: &Op) -> Carries {
 pub fn projected(
     cells: &[(String, Shown)],
     stored: Option<&Value>,
-    ours: &dyn Fn(Option<&Value>) -> bool,
-) -> bool {
+    ours: &dyn Fn(Option<&Value>) -> Result<bool, StorageError>,
+) -> Result<bool, StorageError> {
     let inserted = || {
         cells.iter().find_map(|(field, shown)| match shown {
             Shown::Value(Some(image)) if field.is_empty() => Some(image),
@@ -354,9 +355,9 @@ impl Order<'_, '_> {
         &mut self,
         (tables, again): (&Tables, &BTreeSet<(String, String)>),
         switched: &dyn Fn(&str, &str, bool) -> bool,
-        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+        ours: &crate::room::Ours<'_>,
         (seen, walked): (&mut dyn FnMut(&Render), &mut u64),
-    ) -> Vec<Render> {
+    ) -> Result<Vec<Render>, StorageError> {
         let again: BTreeSet<(String, String)> = again
             .iter()
             .filter(|(table, id)| self.holding(tables, table, id))
@@ -378,7 +379,7 @@ impl Order<'_, '_> {
             let cells = self.showing((&table, &row), shown, walked);
             if !projected(&cells, state.image.as_ref(), &|value| {
                 ours(&table, &state.id, value)
-            }) {
+            })? {
                 self.unshowing(&table, &row);
                 continue;
             }
@@ -392,7 +393,7 @@ impl Order<'_, '_> {
             renders.push(render);
         }
         self.room.rendered();
-        renders
+        Ok(renders)
     }
 
     /// docs/spec/sync/peers.yaml, Released, Departed

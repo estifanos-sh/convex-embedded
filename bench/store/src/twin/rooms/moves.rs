@@ -120,7 +120,7 @@ impl World {
                     (
                         std::iter::once((TABLE.to_owned(), std::collections::BTreeSet::new()))
                             .collect(),
-                        std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+                        std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
                     ),
                 );
                 for far in *accounts {
@@ -381,11 +381,11 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
     let names: Vec<&'static str> = held.keys().copied().collect();
     let mut streams: Vec<&mut Stream> = held.values_mut().collect();
     let ours = |at: usize, table: &str, _: &str, value: Option<&Value>| {
-        table == TABLE
+        Ok(table == TABLE
             && names.get(at).is_some_and(|room| {
                 matches!(value, Some(Value::Object(object))
                     if object.get("space") == Some(&Value::String((*room).to_owned())))
-            })
+            }))
     };
     let mut framed = Vec::new();
     let written = storage::Writes {

@@ -1646,36 +1646,23 @@ fn removed_since(log: &Log, accounts: &[Digest], at: u64) -> bool {
 }
 
 /// docs/spec/sync/keys.yaml, Added
-fn deleted(store: &storage::Step<'_>, table: &str, id: &str) -> bool {
-    RowId::decode(id)
-        .and_then(|row| store.id().resolve(table, row).ok())
-        .is_some_and(|filing| {
-            store
-                .doc()
-                .image(table, filing.id())
-                .is_ok_and(|image| image.is_none())
-                && store
-                    .remote()
-                    .doc()
-                    .base(table, filing.id())
-                    .is_ok_and(|base| base.is_some())
-        })
+fn deleted(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, StorageError> {
+    let Some(row) = RowId::decode(id) else {
+        return Ok(false);
+    };
+    let filing = store.id().resolve(table, row)?;
+    Ok(store.doc().image(table, filing.id())?.is_none()
+        && store.remote().doc().base(table, filing.id())?.is_some())
 }
 
 /// docs/spec/sync/keys.yaml, Added
-fn gone(store: &storage::Step<'_>, table: &str, id: &str) -> bool {
-    let Some(filing) = RowId::decode(id).and_then(|row| store.id().resolve(table, row).ok()) else {
-        return true;
+fn gone(store: &storage::Step<'_>, table: &str, id: &str) -> Result<bool, StorageError> {
+    let Some(row) = RowId::decode(id) else {
+        return Ok(true);
     };
-    store
-        .doc()
-        .image(table, filing.id())
-        .is_ok_and(|image| image.is_none())
-        && store
-            .remote()
-            .doc()
-            .base(table, filing.id())
-            .is_ok_and(|base| base.is_none())
+    let filing = store.id().resolve(table, row)?;
+    Ok(store.doc().image(table, filing.id())?.is_none()
+        && store.remote().doc().base(table, filing.id())?.is_none())
 }
 
 /// docs/spec/sync/keys.yaml, Anchored

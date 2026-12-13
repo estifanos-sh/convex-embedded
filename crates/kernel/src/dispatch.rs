@@ -429,13 +429,12 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn land(&mut self, now: Time) {
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
-            let binds = self.outbox.sealer.binds();
-            let mut watches = &self.watches;
+            let mut lent = (&self.watches, &self.outbox.sealer);
             match self.broken.step(
                 &self.store,
                 commit,
-                &mut watches,
-                |commit, watches, step| read(step, watches, commit, binds),
+                &mut lent,
+                |commit, (watches, sealer), step| read(step, (watches, sealer), commit),
             ) {
                 Took::Landed(commit, read) => self.landed(now, settles, commit, read),
                 Took::Owed(commit) | Took::Refused { owed: commit, .. } => {
@@ -483,7 +482,7 @@ impl Core {
         reranked(&mut commit.change, ranked, read.images);
         self.rendered(now, std::mem::take(&mut commit.rendered));
         self.outbox.sealer.committed(
-            &self.store,
+            &read.hosts,
             read.seq,
             &commit.change.rows,
             &commit.removed,
@@ -746,14 +745,15 @@ pub(crate) struct Read {
     /// docs/spec/sync/keys.yaml, Ordered
     seq: Option<i64>,
     withheld: Withheld,
+    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
+    hosts: crate::sealer::Hosts,
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/keys.yaml, Ordered
 fn read(
     store: &storage::Step<'_>,
-    watches: &Watches,
+    (watches, sealer): (&Watches, &crate::sealer::Sealer),
     commit: &Commit,
-    binds: bool,
 ) -> Result<Read, StorageError> {
     let ranked = &commit.rendered.rows;
     let images = ranked
@@ -761,7 +761,7 @@ fn read(
         .map(|(table, id)| store.doc().image(table, id))
         .collect::<Result<_, _>>()?;
     let seq = match commit.pushed.as_deref() {
-        Some(mutation) if binds => store.remote().envelope().seq(mutation)?,
+        Some(mutation) if sealer.binds() => store.remote().envelope().seq(mutation)?,
         _ => None,
     };
     let rows = commit
@@ -773,10 +773,12 @@ fn read(
         .iter()
         .map(|(table, id)| (table.as_str(), id.as_str()));
     let withheld = watches.withheld(store, rows.chain(ranks))?;
+    let hosts = sealer.hosts(store, &commit.change.rows, &commit.removed, &commit.moved)?;
     Ok(Read {
         images,
         seq,
         withheld,
+        hosts,
     })
 }
 

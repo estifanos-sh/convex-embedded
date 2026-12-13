@@ -1,5 +1,7 @@
 //! docs/spec/sync/keys.yaml, Rooted, Recovery
 
+use storage::StorageError;
+
 use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Kind,
@@ -353,31 +355,41 @@ impl Keys {
         clippy::too_many_lines,
         reason = "one pass over every owed membership, each the root, removal, pending or add it owes"
     )]
-    pub(super) fn add(&mut self, store: &storage::Step<'_>, entropy: &mut Entropy) -> bool {
+    pub(super) fn add(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+    ) -> Result<bool, StorageError> {
         let Some(account) = self.account.as_ref().map(|account| account.root) else {
-            return false;
+            return Ok(false);
         };
         let owed: Vec<Owed> = self.owed.values().cloned().collect();
+        let mut hosts: BTreeMap<(String, String), String> = BTreeMap::new();
+        for each in &owed {
+            if let Some(row) = crate::sealer::hosted(store, &each.table, &each.row)? {
+                hosts.insert((each.table.clone(), each.row.clone()), row);
+            }
+        }
         self.counted.owing += u64::try_from(owed.len()).unwrap_or(u64::MAX);
         let mut moved = false;
         let mut rooting: BTreeMap<(String, String), Vec<(Grantee, Owed)>> = BTreeMap::new();
         for each in owed {
-            let Some(row) = crate::sealer::hosted(store, &each.table, &each.row) else {
+            let Some(row) = hosts.get(&(each.table.clone(), each.row.clone())) else {
                 continue;
             };
-            let name = (each.table.clone(), row);
+            let name = (each.table.clone(), row.clone());
             self.audiences
                 .entry(name.clone())
                 .or_insert_with(Audience::new);
             if each.removed {
-                let gone = !each.members.is_empty() && gone(store, &each.members, &each.member);
+                let gone = !each.members.is_empty() && gone(store, &each.members, &each.member)?;
                 moved |= self.remove(entropy, &name, each, gone).unwrap_or(false);
                 continue;
             }
             // docs/spec/sync/keys.yaml, Added; docs/spec/storage/ids.md, Settled
             if !each.members.is_empty()
-                && (deleted(store, &each.members, &each.member)
-                    || self.delivered_deleted(store, &name, &each))
+                && (deleted(store, &each.members, &each.member)?
+                    || self.delivered_deleted(store, &name, &each)?)
             {
                 self.pay(each);
                 continue;
@@ -387,7 +399,8 @@ impl Keys {
             let Some(member) = self.member(&each.user, sealer) else {
                 continue;
             };
-            let resolve = |table: &str, row: &str| crate::sealer::hosted(store, table, row);
+            let resolve =
+                |table: &str, row: &str| hosts.get(&(table.to_owned(), row.to_owned())).cloned();
             let Some(audience) = self.audiences.get(&name) else {
                 continue;
             };
@@ -462,7 +475,7 @@ impl Keys {
                 _ => {}
             }
         }
-        self.root_owed(entropy, account, rooting) || moved
+        Ok(self.root_owed(entropy, account, rooting) || moved)
     }
 
     /// docs/spec/sync/sealer.yaml, Owes
@@ -496,12 +509,13 @@ impl Keys {
         store: &storage::Step<'_>,
         name: &(String, String),
         owed: &Owed,
-    ) -> bool {
-        let member = crate::sealer::hosted(store, &owed.members, &owed.member);
-        self.deleted
+    ) -> Result<bool, StorageError> {
+        let member = crate::sealer::hosted(store, &owed.members, &owed.member)?;
+        Ok(self
+            .deleted
             .get(&(name.0.clone(), name.1.clone(), owed.user.clone()))
             .is_some_and(|deleted| {
                 deleted.member == owed.member || member.as_deref() == Some(deleted.member.as_str())
-            })
+            }))
     }
 }

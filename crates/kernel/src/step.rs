@@ -166,6 +166,7 @@ impl Core {
         self.then(|core| {
             let moved = core.peers.drive(&core.store, &mut core.broken);
             core.rendered(now, moved);
+            core.outbox.sealer.note(&core.store, &mut core.broken);
         });
         self.then(|core| {
             core.decide(|owing| &mut owing.admit, Self::admit);
@@ -304,7 +305,7 @@ impl Core {
         if wanting == Some(true) {
             client.wanted(now);
         }
-        let (reads, appends, reloaded) = self.outbox.sealer.wanted();
+        let (reads, appends, reloaded) = self.outbox.sealer.asks(&self.store, &mut self.broken);
         client.keyrings(now, reads, appends, reloaded);
         client.run(
             now,
@@ -316,8 +317,8 @@ impl Core {
         self.peers.moved(client.listed());
         // docs/spec/sync/keys.yaml, Held
         let (sealer, sealing) = (&mut self.outbox.sealer, &mut self.sealing);
-        let turned = (self.broken).read(&self.store, &mut self.budgets.turned, |_| {
-            sealer.turn(sealing, client.keyring_answers())
+        let turned = (self.broken).read(&self.store, &mut self.budgets.turned, |step| {
+            sealer.turn(step, sealing, client.keyring_answers())
         });
         // docs/spec/sync/keys.yaml, Ordered
         if let Some(withheld) = shared {
@@ -334,8 +335,8 @@ impl Core {
             }
         }
         let (peers, sealing, outbox) = (&mut self.peers, &mut self.sealing, &mut self.outbox);
-        let linked = (self.broken).read(&self.store, &mut self.budgets.linked, |_| {
-            peers.keyrings(sealing, outbox)
+        let linked = (self.broken).read(&self.store, &mut self.budgets.linked, |step| {
+            peers.keyrings(step, sealing, outbox)
         });
         let linked = linked.is_some_and(|(linked, moved)| {
             client.placed(
@@ -426,8 +427,8 @@ impl Core {
     /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/peers.yaml, Keyrings
     fn linked_keys(&mut self, now: Time) {
         let (peers, sealing, outbox) = (&mut self.peers, &mut self.sealing, &mut self.outbox);
-        let linked = (self.broken).read(&self.store, &mut self.budgets.linked, |_| {
-            peers.keyrings(sealing, outbox)
+        let linked = (self.broken).read(&self.store, &mut self.budgets.linked, |step| {
+            peers.keyrings(step, sealing, outbox)
         });
         if let Some((linked, moved)) = linked {
             self.rendered(now, moved);

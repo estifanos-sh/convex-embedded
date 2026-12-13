@@ -286,7 +286,7 @@ impl Product {
         let key = seed.map_or([0; 32], seal::Seed::key);
         let tables = std::iter::once((TABLE.to_owned(), BTreeSet::new())).collect();
         let rule: remote::link::room::Rule =
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false);
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false));
         Stream::new(
             (
                 store,

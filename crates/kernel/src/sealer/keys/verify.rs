@@ -266,7 +266,7 @@ impl Keys {
                 read,
                 deleted,
                 tables: room::Tables::new(),
-                rule: std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
+                rule: std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
             });
         }
         rooms

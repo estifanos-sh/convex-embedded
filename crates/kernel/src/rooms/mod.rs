@@ -426,7 +426,7 @@ impl Rooms {
                         &print.table,
                         &print.id,
                         stored(step, &print.table, &print.id)?.as_ref(),
-                    ) && let Some(id) = filed(step, &print.table, &print.id)?
+                    )? && let Some(id) = filed(step, &print.table, &print.id)?
                     {
                         rows.insert((print.table.to_string(), id));
                     }

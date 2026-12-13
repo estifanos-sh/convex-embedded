@@ -23,8 +23,8 @@ pub use self::order::{
     CellKey, Composed, Effect, Epoch, Frame, Hold, Projector, Pruned, ROW, Room, RowKey, Sign,
     Snapshots, UnitKey, Write,
 };
-pub use self::own::Record;
 pub use self::own::{Claimed, Pushed};
+pub use self::own::{Ours, Record};
 pub use self::presence::Presence;
 #[cfg(feature = "counters")]
 pub use self::presence::{JUDGED, STOOD};

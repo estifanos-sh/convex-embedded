@@ -496,7 +496,9 @@ impl Core {
 
     /// docs/spec/sync/peers.yaml, Released
     fn changed(&mut self, now: Time, row: &remote::ChangedRow) {
-        self.outbox.sealer.changed(&self.store, row);
+        self.outbox
+            .sealer
+            .changed(&self.store, &mut self.broken, row);
         if !row.fields.is_empty() {
             return;
         }

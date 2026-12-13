@@ -278,12 +278,13 @@ impl Sealer {
             )),
             loading: asking || keying,
         })?;
+        let resolved = super::resolved(store, keys, audience.0).map_err(Failure::from)?;
         let (bound, generation, key) = keys
             .sealing(
                 entropy,
                 audience,
                 place,
-                &|table, row| super::hosted(store, table, row),
+                &|_, row| resolved.get(row).cloned(),
                 asking,
             )
             .map_err(|unsealed| unsealed_of(&unsealed, audience.0, audience.1))?;
@@ -566,11 +567,12 @@ impl Sealer {
             if !names(doc.get(&field.name)) {
                 continue;
             }
-            let Some(row) = doc
-                .get(&field.audience)
-                .and_then(Value::as_str)
-                .and_then(|row| hosted(store, &field.table, row))
-            else {
+            let row = match doc.get(&field.audience).and_then(Value::as_str) {
+                Some(row) => hosted(store, &field.table, row)
+                    .map_err(|error| Unread::Refused(error.into()))?,
+                None => None,
+            };
+            let Some(row) = row else {
                 continue;
             };
             audiences.push((
