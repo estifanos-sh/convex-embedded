@@ -33,6 +33,7 @@ pub(super) struct Budgets {
     pub(super) unshown: Owed<()>,
     pub(super) counted: Owed<()>,
     pub(super) driven: Owed<()>,
+    pub(super) keys: Owed<()>,
     pub(super) peer_offline: Owed<()>,
     pub(super) peer_carry: Owed<()>,
     pub(super) peer_turn: Owed<()>,
@@ -65,6 +66,7 @@ impl Default for Budgets {
             unshown: Owed::Fresh(()),
             counted: Owed::Fresh(()),
             driven: Owed::Fresh(()),
+            keys: Owed::Fresh(()),
             peer_offline: Owed::Fresh(()),
             peer_carry: Owed::Fresh(()),
             peer_turn: Owed::Fresh(()),
@@ -459,10 +461,12 @@ impl Core {
 
     pub(super) fn stand_keys(&mut self) {
         let seed = self.slot.seed(&self.store);
-        let loaded = self
-            .outbox
-            .sealer
-            .stand(&self.store, seed, self.calls.changes());
+        let loaded = self.outbox.sealer.stand(
+            &self.store,
+            (&mut self.broken, &mut self.budgets.keys),
+            seed,
+            self.calls.changes(),
+        );
         if loaded || self.reach_keys() {
             self.outbox.unsealed(&self.store);
             self.calls.landed();

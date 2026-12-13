@@ -458,6 +458,7 @@ impl Sealer {
     pub(crate) fn stand(
         &mut self,
         store: &EmbeddedStore,
+        (broken, budget): (&mut crate::broken::Broken, &mut storage::Owed<()>),
         seed: Option<&seal::Seed>,
         changes: u32,
     ) -> bool {
@@ -482,9 +483,11 @@ impl Sealer {
         let Some(seed) = seed else {
             return false;
         };
-        let loaded =
-            crate::broken::stepped(store, |step| self.load(step, (partition, changes), seed));
-        loaded.unwrap_or_else(|error| self.fail(error.code(), error.into()))
+        broken
+            .read(store, budget, |step| {
+                self.load(step, (partition, changes), seed)
+            })
+            .unwrap_or_default()
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
