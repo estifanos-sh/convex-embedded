@@ -76,7 +76,7 @@ impl Receipts {
     }
 }
 
-fn written(store: &EmbeddedStore, receipt: &Receipt) -> Result<(), StorageError> {
+fn written(store: &storage::Step<'_>, receipt: &Receipt) -> Result<(), StorageError> {
     let mutation = store.mutation();
     let held = mutation.receipt();
     match receipt {

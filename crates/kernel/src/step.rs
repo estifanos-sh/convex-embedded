@@ -99,11 +99,13 @@ impl Core {
     pub(super) fn decide<T>(
         &mut self,
         slot: fn(&mut Budgets) -> &mut Owed<()>,
-        work: impl FnOnce(&mut Self) -> Result<T, StorageError>,
+        work: impl FnOnce(&mut Self, &storage::Step<'_>) -> Result<T, StorageError>,
     ) -> Decided<T> {
         let owed = std::mem::replace(slot(&mut self.budgets), Owed::Fresh(()));
         let store = Arc::clone(&self.store);
-        let attempt = broken::run(&store, owed.input(), self, |(), core, _| work(core));
+        let attempt = broken::run(&store, owed.input(), self, |(), core, step| {
+            work(core, step)
+        });
         match self.broken.finish(broken::Asked::Nobody, owed, attempt) {
             Took::Landed((), answer) => Decided::Landed(answer),
             Took::Owed(owed) => {
@@ -180,7 +182,10 @@ impl Core {
         self.then(Self::stand_keys);
         self.then(|core| {
             if matches!(
-                core.decide(|owing| &mut owing.keep, |core| core.outbox.sealer.keep()),
+                core.decide(
+                    |owing| &mut owing.keep,
+                    |core, step| core.outbox.sealer.keep(step)
+                ),
                 Decided::Landed(true)
             ) {
                 core.unseal();
@@ -488,8 +493,8 @@ impl Core {
         }
         let mut shares = sealer::Shares::default();
         let sealer = &mut self.outbox.sealer;
-        (self.broken).read(&self.store, &mut self.budgets.present, |_| {
-            sealer.present(&mut shares)
+        (self.broken).read(&self.store, &mut self.budgets.present, |step| {
+            sealer.present(step, &mut shares)
         });
         for (link, token) in shares.0 {
             self.outbox.effect(&CoreEffect::Share { link, token });
@@ -525,9 +530,9 @@ impl Core {
         let turned = self
             .decide(
                 |budgets| &mut budgets.peer_turn,
-                |core| {
+                |core, step| {
                     core.peers.turn(
-                        &core.store,
+                        (&core.store, step),
                         &core.slot,
                         core.replication.runtime(),
                         (&mut core.outbox, online),
@@ -539,17 +544,14 @@ impl Core {
         let turned = turned.and_then(|listed| {
             self.decide(
                 |budgets| &mut budgets.peer_drain,
-                |core| core.peers.drain(&core.store, &mut core.outbox),
+                |core, step| core.peers.drain(step, &mut core.outbox),
             )
             .landed()
             .map(|moved| (listed, moved))
         });
         self.decide(
             |budgets| &mut budgets.peer_report,
-            |core| {
-                core.reports
-                    .turn(&core.store, &mut core.peers, &mut core.outbox)
-            },
+            |core, step| core.reports.turn(step, &mut core.peers, &mut core.outbox),
         );
         let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
         match turned {

@@ -478,7 +478,7 @@ impl Watches {
     /// docs/spec/runtime/kernel.yaml, Watched, Recorded
     pub(crate) fn withheld<'a>(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         rows: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Result<Withheld, StorageError> {
         Self::withheld_by(rows, &self.heard, store)
@@ -502,7 +502,7 @@ impl Watches {
     fn withheld_by<'a>(
         rows: impl Iterator<Item = (&'a str, &'a str)>,
         heard: &Heard,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
     ) -> Result<Withheld, StorageError> {
         let mut withheld = Withheld::new();
         if !heard.withholds() {

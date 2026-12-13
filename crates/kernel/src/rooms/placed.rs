@@ -1,8 +1,8 @@
 //! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
-    BTreeSet, CoreEffect, Delta, Dial, EmbeddedStore, Moved, Outbox, Principal, Reach, Rooms,
-    StorageError, Stream, Value, Writer, filed, frames, units,
+    BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, StorageError,
+    Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -111,7 +111,7 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) fn land(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         bytes: &[u8],
     ) -> Result<Moved, StorageError> {
         self.reported = None;
@@ -153,7 +153,7 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn landed(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         table: &str,
         row: &str,
         online: bool,
@@ -204,7 +204,7 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub(crate) fn down(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
+    pub(crate) fn down(&mut self, store: &storage::Step<'_>) -> Result<Moved, StorageError> {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
@@ -221,7 +221,7 @@ impl Rooms {
     /// docs/spec/storage/durability.md, Marker
     pub(crate) fn drain(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         endpoint: Reach<'_>,
         outbox: &mut Outbox,
     ) -> Result<Moved, StorageError> {
@@ -338,7 +338,7 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Departed; docs/spec/storage/durability.md, Savepoint
-    pub(super) fn withdraw(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
+    pub(super) fn withdraw(&mut self, store: &storage::Step<'_>) -> Result<Moved, StorageError> {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }

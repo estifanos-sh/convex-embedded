@@ -1,10 +1,10 @@
 //! docs/spec/sync/sealer.yaml, Counted
 
 use super::{
-    Audience, BTreeMap, Code, Digest, EmbeddedStore, Entropy, Entry, Failure, Hex, KeyringEntry,
-    KeyringsHeld, Keys, Log, Moved, Object, Op, Owed, Read, Share, Unopened, Value, Wanted,
-    bytes_of, eras,
+    Audience, BTreeMap, Code, Digest, Entropy, Entry, Failure, Hex, KeyringEntry, KeyringsHeld,
+    Keys, Log, Moved, Object, Op, Owed, Read, Share, Unopened, Value, Wanted, bytes_of, eras,
 };
+use storage::EmbeddedStore;
 
 /// docs/spec/sync/sealer.yaml, Counted
 type Stated = (bool, Option<String>, Option<String>, String);
@@ -210,7 +210,8 @@ impl Bench {
 
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn keep(&mut self, store: &EmbeddedStore) -> Result<(), String> {
-        self.keys.keep(store).map_err(|error| error.to_string())
+        crate::broken::stepped(store, |step| self.keys.keep(step))
+            .map_err(|error| error.to_string())
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
@@ -506,27 +507,30 @@ impl Bench {
                 verified: false,
             },
         )]);
-        let _queued = crate::sealer::queued(&readers, store, &mut self.keys);
+        let keys = &mut self.keys;
+        let _queued =
+            crate::broken::stepped(store, |step| crate::sealer::queued(&readers, step, keys));
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn advance(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
-        Ok(self.keys.add(store, &mut self.entropy))
+        let (keys, entropy) = (&mut self.keys, &mut self.entropy);
+        crate::broken::stepped(store, |step| Ok(keys.add(step, entropy)))
+            .map_err(|error| error.to_string())
     }
 
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn turn(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
-        let moved = self
-            .keys
-            .advance(store, &mut self.entropy)
+        let (keys, entropy) = (&mut self.keys, &mut self.entropy);
+        let moved = crate::broken::stepped(store, |step| keys.advance(step, entropy))
             .map_err(|error| error.to_string())?;
         let Some(root) = self.keys.recovering().copied() else {
             return Ok(moved);
         };
         let code = Code::fresh(&mut self.entropy);
         self.keys.recover(&root, &code);
-        self.keys
-            .advance(store, &mut self.entropy)
+        let (keys, entropy) = (&mut self.keys, &mut self.entropy);
+        crate::broken::stepped(store, |step| keys.advance(step, entropy))
             .map_err(|error| error.to_string())
     }
 

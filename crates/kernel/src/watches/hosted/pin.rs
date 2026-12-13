@@ -9,7 +9,6 @@ use crate::handlers::registry::{self};
 use crate::handlers::tracker::Paged;
 use crate::handlers::{Pins, Reads};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use storage::StorageError;
 use value::Value;
 
@@ -22,20 +21,20 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) fn copy(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         reads: &Reads,
         kept: &mut Kept,
         run: Option<&Value>,
         lens: &Lens<'_>,
     ) -> Result<Option<Cache>, StorageError> {
-        let store = Arc::clone(&self.store);
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
+            None => kept.reading.insert(Readback::new(&kept.entry, step)?),
         };
         let result = &kept.entry;
         let past = past(result);
-        let mut retained = Retained::new(result, &store, reading, kept.withheld && !self.online());
+        let mut retained = Retained::new(result, step, reading, kept.withheld && !self.online());
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(None);
         };

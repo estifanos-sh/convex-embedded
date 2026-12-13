@@ -221,8 +221,12 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/storage/lifecycle.yaml, Stepped
-    pub(super) fn migrate(&mut self, now: Time) -> Result<Step, StorageError> {
-        let maintenance = self.store.maintenance();
+    pub(super) fn migrate(
+        &mut self,
+        step: &storage::Step<'_>,
+        now: Time,
+    ) -> Result<Step, StorageError> {
+        let maintenance = step.maintenance();
         let due = maintenance.due();
         if due > 0 {
             maintenance.step(due)?;
@@ -233,7 +237,7 @@ impl Core {
         };
         #[cfg(feature = "counters")]
         let stepping = storage::Phase::enter("install setup");
-        let unit = setup.step(&self.store);
+        let unit = setup.step(step);
         #[cfg(feature = "counters")]
         drop(stepping);
         match unit {
@@ -254,7 +258,7 @@ impl Core {
             // docs/spec/runtime/kernel.yaml, Owes; docs/spec/storage/maintenance.md, Unit
             Ok(Unit::Done) => {
                 self.setup = None;
-                return self.maintain();
+                return Self::maintain(step);
             }
             // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen
             Err(_) if self.store.ended() => {}

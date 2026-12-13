@@ -70,7 +70,9 @@ impl Bench {
             tables,
             rule,
         };
-        let moved = rooms.stand(store, vec![seated], key, secret, false)?;
+        let moved = crate::broken::stepped(store, |step| {
+            rooms.stand((store, step), vec![seated], key, secret, false)
+        })?;
         Ok(Self {
             rooms,
             outbox,
@@ -149,9 +151,10 @@ impl Bench {
             tables,
             rule,
         };
-        let moved = self
-            .rooms
-            .stand(store, vec![seated], key, secret, self.connected)?;
+        let moved = crate::broken::stepped(store, |step| {
+            self.rooms
+                .stand((store, step), vec![seated], key, secret, self.connected)
+        })?;
         self.moved.join(moved);
         Ok(())
     }
@@ -191,16 +194,18 @@ impl Bench {
         );
         match approval {
             Approval::Approved(seated) => {
-                let moved = self
-                    .rooms
-                    .stand(store, vec![*seated], key, secret, self.connected)?;
+                let moved = crate::broken::stepped(store, |step| {
+                    self.rooms
+                        .stand((store, step), vec![*seated], key, secret, self.connected)
+                })?;
                 self.moved.join(moved);
                 Ok(None)
             }
             Approval::Awaited { length, .. } => {
-                let moved = self
-                    .rooms
-                    .stand(store, Vec::new(), key, secret, self.connected)?;
+                let moved = crate::broken::stepped(store, |step| {
+                    self.rooms
+                        .stand((store, step), Vec::new(), key, secret, self.connected)
+                })?;
                 self.moved.join(moved);
                 Ok(Some(length))
             }
@@ -213,9 +218,10 @@ impl Bench {
         store: &Arc<EmbeddedStore>,
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let moved = self
-            .rooms
-            .stand(store, Vec::new(), key, secret, self.connected)?;
+        let moved = crate::broken::stepped(store, |step| {
+            self.rooms
+                .stand((store, step), Vec::new(), key, secret, self.connected)
+        })?;
         self.moved.join(moved);
         Ok(std::mem::take(&mut self.moved.rows))
     }
@@ -308,7 +314,7 @@ impl Bench {
         online: bool,
     ) -> Result<Vec<(String, String)>, StorageError> {
         if self.connected && !online {
-            let moved = self.rooms.down(store)?;
+            let moved = crate::broken::stepped(store, |step| self.rooms.down(step))?;
             self.moved.join(moved);
         }
         self.connected = online;
@@ -322,7 +328,9 @@ impl Bench {
         table: &str,
         row: &str,
     ) -> Result<(), StorageError> {
-        let moved = self.rooms.landed(store, table, row, self.connected)?;
+        let connected = self.connected;
+        let moved =
+            crate::broken::stepped(store, |step| self.rooms.landed(step, table, row, connected))?;
         self.moved.join(moved);
         Ok(())
     }
@@ -340,7 +348,7 @@ impl Bench {
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
     pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
-        let moved = self.rooms.land(store, units)?;
+        let moved = crate::broken::stepped(store, |step| self.rooms.land(step, units))?;
         self.moved.join(moved);
         Ok(())
     }
@@ -400,7 +408,7 @@ impl Bench {
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Homes
     pub fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        self.rooms.rehome(store)
+        crate::broken::stepped(store, |step| self.rooms.rehome(step))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Dialed
@@ -436,7 +444,8 @@ impl Bench {
         endpoint: Reach<'_>,
     ) -> Result<Vec<CoreEffect>, StorageError> {
         self.read()?;
-        let moved = self.rooms.drain(store, endpoint, &mut self.outbox)?;
+        let (rooms, outbox) = (&mut self.rooms, &mut self.outbox);
+        let moved = crate::broken::stepped(store, |step| rooms.drain(step, endpoint, outbox))?;
         self.moved.join(moved);
         let released = self.outbox.release();
         let mut input = Reader::new(&released);

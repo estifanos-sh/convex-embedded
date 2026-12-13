@@ -989,7 +989,7 @@ fn held(db: &str, schema: &storage::StoreSchema) -> Result<Held, String> {
     )
     .map_err(failed)?;
     store.migration().prepare(schema).map_err(failed)?;
-    let key = store.identity().key();
+    let key = store.standing().key();
     store
         .identity()
         .write(&User::A.partition(), None, None)
@@ -1405,7 +1405,7 @@ fn carrying(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Carrie
     } else {
         0
     };
-    let key = store.identity().key();
+    let key = store.standing().key();
     let mut exact = matched(
         armed,
         format_args!("(deliveries, replays, renames, distinct targets, receipts, partition)"),
@@ -1849,7 +1849,7 @@ fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
         now(1),
     )
     .map_err(|error| error.to_string())?
-    .identity()
+    .standing()
     .key();
     let mut driven = Driven::after(host, &db, true, 10, 3000)?;
     let provider = client(&mut driven, &root)?;

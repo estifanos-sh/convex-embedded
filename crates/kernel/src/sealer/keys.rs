@@ -28,9 +28,9 @@ use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
 };
 use storage::{
-    EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed,
-    KeyringRecipient, KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent, KeyringWrap,
-    KeyringsHeld, StorageError,
+    KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed, KeyringRecipient,
+    KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent, KeyringWrap, KeyringsHeld,
+    StorageError,
 };
 use value::{Digest, Hex, Limits, Object, RowId, Value, Writer};
 
@@ -1646,7 +1646,7 @@ fn removed_since(log: &Log, accounts: &[Digest], at: u64) -> bool {
 }
 
 /// docs/spec/sync/keys.yaml, Added
-fn deleted(store: &EmbeddedStore, table: &str, id: &str) -> bool {
+fn deleted(store: &storage::Step<'_>, table: &str, id: &str) -> bool {
     RowId::decode(id)
         .and_then(|row| store.id().resolve(table, row).ok())
         .is_some_and(|filing| {
@@ -1663,7 +1663,7 @@ fn deleted(store: &EmbeddedStore, table: &str, id: &str) -> bool {
 }
 
 /// docs/spec/sync/keys.yaml, Added
-fn gone(store: &EmbeddedStore, table: &str, id: &str) -> bool {
+fn gone(store: &storage::Step<'_>, table: &str, id: &str) -> bool {
     let Some(filing) = RowId::decode(id).and_then(|row| store.id().resolve(table, row).ok()) else {
         return true;
     };

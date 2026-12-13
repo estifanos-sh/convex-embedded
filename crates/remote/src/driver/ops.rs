@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use storage::{EmbeddedStore, UploadClaim};
+use storage::UploadClaim;
 
 use super::clock::{Close, Reconnect};
 use super::uploads::Posted;
@@ -296,7 +296,7 @@ impl Operations {
     /// docs/spec/sync/remote.yaml, Tabled
     pub fn uploaded(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         now: value::Time,
         op: OpId,
         reply: Result<(u32, &str), &str>,

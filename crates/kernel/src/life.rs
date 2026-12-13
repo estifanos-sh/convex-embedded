@@ -22,7 +22,7 @@ impl Core {
     pub fn suspend(&mut self) -> Result<(), StorageError> {
         self.edge()?;
         self.store.suspend()?;
-        self.store.maintenance().uncache();
+        self.store.uncache();
         self.release_pages();
         Ok(())
     }

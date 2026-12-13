@@ -205,7 +205,10 @@ impl Core {
         let Some(metadata) = self.stored(&mut |store| store.file().read(storage_id))? else {
             return Ok(none);
         };
-        let opened = self.outbox.sealer.opening(&self.store, &metadata);
+        let sealer = &mut self.outbox.sealer;
+        let opened =
+            crate::broken::stepped(&self.store, |step| Ok(sealer.opening(step, &metadata)))
+                .unwrap_or_else(|error| Err(Unread::Refused(error.into())));
         let opening = match opened {
             Ok(opening) => opening,
             Err(Unread::Unloaded) => return Ok(none),

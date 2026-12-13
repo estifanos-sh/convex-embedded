@@ -160,6 +160,7 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn describe(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         lens: &Lens<'_>,
     ) -> Result<Option<String>, StorageError> {
@@ -192,7 +193,7 @@ impl Watches {
         }
         let mut touched = BTreeSet::new();
         let walk = registry.declared(function)?.walk.as_ref();
-        let formed = self.form(watch, walk, &mut touched);
+        let formed = self.form(step, watch, walk, &mut touched);
         // docs/spec/runtime/dispatch.yaml, Formed
         self.file(watch, touched);
         let Some(formed) = formed? else {

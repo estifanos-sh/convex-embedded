@@ -1,6 +1,6 @@
 //! docs/spec/storage/migration.md, Candidate, Units, Failure, Replaced
 
-use storage::{EmbeddedStore, MigrationStep, StorageError, StoreSchema, Target};
+use storage::{MigrationStep, StorageError, StoreSchema, Target};
 
 use crate::handlers::Root;
 use crate::sealer::Sealer;
@@ -92,7 +92,7 @@ impl Setup {
     }
 
     /// docs/spec/storage/migration.md, Failure
-    pub(crate) fn release(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+    pub(crate) fn release(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         if self.bound() {
             self.stage = Stage::Prepare;
             store.migration().unbind()?;
@@ -101,7 +101,7 @@ impl Setup {
     }
 
     /// docs/spec/storage/migration.md, Failure
-    pub fn step(&mut self, store: &EmbeddedStore) -> Result<Unit, StorageError> {
+    pub fn step(&mut self, store: &storage::Step<'_>) -> Result<Unit, StorageError> {
         let unit = self.unit(store);
         if unit.is_err() {
             self.release(store)?;
@@ -109,7 +109,7 @@ impl Setup {
         unit
     }
 
-    fn unit(&mut self, store: &EmbeddedStore) -> Result<Unit, StorageError> {
+    fn unit(&mut self, store: &storage::Step<'_>) -> Result<Unit, StorageError> {
         let migration = store.migration();
         let schema = self.target.schema();
         let ran = |phase, step: MigrationStep| Unit::Ran {

@@ -145,11 +145,7 @@ impl Core {
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.watches.follow(&self.watches);
         std::mem::swap(&mut fresh.client, &mut self.client);
-        fresh
-            .store
-            .remote()
-            .session()
-            .follow(self.store.remote().session().open());
+        fresh.store.session().follow(self.store.session().open());
         fresh.next_wait = self.next_wait;
         fresh.next_first = self.next_first;
         fresh.identity.follow(&self.identity);
@@ -216,10 +212,10 @@ impl Core {
     }
 
     /// docs/spec/storage/lifecycle.yaml, Stepped
-    pub(super) fn maintain(&self) -> Result<Step, StorageError> {
+    pub(super) fn maintain(step: &storage::Step<'_>) -> Result<Step, StorageError> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("store maintenance");
-        let maintenance = self.store.maintenance();
+        let maintenance = step.maintenance();
         let due = maintenance.due();
         let stepped = if due > 0 {
             maintenance.step(due).map(|step| step.owes())

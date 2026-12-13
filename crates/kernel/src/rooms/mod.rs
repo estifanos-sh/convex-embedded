@@ -62,7 +62,7 @@ pub enum Reach<'a> {
 
 /// docs/spec/sync/peers.yaml, Room
 pub(crate) fn stored(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     table: &str,
     row: &str,
 ) -> Result<Option<Value>, StorageError> {
@@ -73,7 +73,11 @@ pub(crate) fn stored(
 }
 
 /// docs/spec/sync/peers.yaml, Room
-fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Result<Option<String>, StorageError> {
+fn filed(
+    store: &storage::Step<'_>,
+    table: &str,
+    row: &str,
+) -> Result<Option<String>, StorageError> {
     RowId::decode(row)
         .map(|id| {
             store
@@ -249,7 +253,7 @@ impl Rooms {
 
     fn event<T>(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         work: impl FnOnce(
             &storage::room::Event<'_, '_>,
             &mut [(Scope, remote::link::room::Draft<'_>)],
@@ -308,7 +312,7 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn stand(
         &mut self,
-        store: &Arc<EmbeddedStore>,
+        (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         seated: Vec<Seated>,
         key: &[u8; 32],
         secret: &[u8; 32],
@@ -325,11 +329,12 @@ impl Rooms {
                 .get(&seat.scope)
                 .is_none_or(|room| room.root != seat.root)
             {
-                let (stream, shown) = self.opened(store, &mut seat, (key, secret), online)?;
+                let (stream, shown) =
+                    self.opened((store, step), &mut seat, (key, secret), online)?;
                 self.unshown.join(shown);
                 if let Some(old) = self.held.get_mut(&seat.scope) {
                     Self::release(
-                        store,
+                        step,
                         &mut old.stream,
                         &self.carried,
                         (&mut self.effects, &mut self.fenced),
@@ -375,13 +380,13 @@ impl Rooms {
             .cloned()
             .collect();
         for scope in removed {
-            let moved = self.unseat(store, &scope)?;
+            let moved = self.unseat(step, &scope)?;
             self.unshown.join(moved);
             self.held.remove(&scope);
         }
         self.ask(key);
         self.moved = true;
-        self.rehome(store)?;
+        self.rehome(step)?;
         let gone: Vec<u32> = self
             .carried
             .iter()
@@ -394,7 +399,7 @@ impl Rooms {
         let moved = self.unpark();
         self.unshown.join(moved);
         if opened && !online {
-            let moved = self.down(store)?;
+            let moved = self.down(step)?;
             self.unshown.join(moved);
         }
         Ok(std::mem::take(&mut self.unshown))
@@ -403,7 +408,7 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Room
     fn opened(
         &self,
-        store: &Arc<EmbeddedStore>,
+        (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
         online: bool,
@@ -411,7 +416,7 @@ impl Rooms {
         let mut followed = Vec::new();
         if online {
             let mut rows = BTreeSet::new();
-            for page in store.remote().held().list()? {
+            for page in step.remote().held().list()? {
                 for print in page
                     .prints
                     .iter()
@@ -420,14 +425,14 @@ impl Rooms {
                     if (seat.rule)(
                         &print.table,
                         &print.id,
-                        stored(store, &print.table, &print.id)?.as_ref(),
-                    ) && let Some(id) = filed(store, &print.table, &print.id)?
+                        stored(step, &print.table, &print.id)?.as_ref(),
+                    ) && let Some(id) = filed(step, &print.table, &print.id)?
                     {
                         rows.insert((print.table.to_string(), id));
                     }
                 }
             }
-            followed = store
+            followed = step
                 .fields()
                 .prepare(&rows.into_iter().collect::<Vec<_>>())?;
         }
@@ -458,7 +463,7 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Released
-    fn unseat(&mut self, store: &EmbeddedStore, scope: &Scope) -> Result<Moved, StorageError> {
+    fn unseat(&mut self, store: &storage::Step<'_>, scope: &Scope) -> Result<Moved, StorageError> {
         let Some(room) = self.held.get_mut(scope) else {
             return Ok(Moved::default());
         };
@@ -499,7 +504,7 @@ impl Rooms {
 
     /// docs/spec/storage/durability.md, Marker, Savepoint
     fn release(
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         stream: &mut Stream,
         carried: &BTreeMap<u32, Carried>,
         (effects, fenced): (&mut Vec<CoreEffect>, &mut Option<u32>),
@@ -619,32 +624,34 @@ impl Rooms {
         let Some(store) = self.held.values().next().map(|room| room.stream.store()) else {
             return Ok(Moved::default());
         };
-        self.event(&store, |event, streams, seed| {
-            let mut moved = Moved::default();
-            for (_, stream) in streams {
-                moved.join(
-                    stream
-                        .lend_in(event, |stream, order| {
-                            if let Some((mutation, rejected)) = settlement {
-                                order.room.answered(&principal.writer, principal.counter);
-                                order.room.claims_mut().settle(mutation, rejected);
-                            }
-                            if settlement.is_none_or(|(_, rejected)| rejected)
-                                && let Some(seed) = seed
-                                && let Some((header, _)) =
-                                    order.room.principal(&principal.writer, principal.counter)
-                            {
-                                let (author, turn) = (header.author, header.turn);
-                                let signature =
-                                    seed.said(&remote::link::room::statement(&header.digest));
-                                stream.deciding(order, None, (author, turn), signature);
-                                order.room.answered(&principal.writer, principal.counter);
-                            }
-                        })?
-                        .1,
-                );
-            }
-            Ok(moved)
+        crate::broken::stepped(&store, |step| {
+            self.event(step, |event, streams, seed| {
+                let mut moved = Moved::default();
+                for (_, stream) in streams {
+                    moved.join(
+                        stream
+                            .lend_in(event, |stream, order| {
+                                if let Some((mutation, rejected)) = settlement {
+                                    order.room.answered(&principal.writer, principal.counter);
+                                    order.room.claims_mut().settle(mutation, rejected);
+                                }
+                                if settlement.is_none_or(|(_, rejected)| rejected)
+                                    && let Some(seed) = seed
+                                    && let Some((header, _)) =
+                                        order.room.principal(&principal.writer, principal.counter)
+                                {
+                                    let (author, turn) = (header.author, header.turn);
+                                    let signature =
+                                        seed.said(&remote::link::room::statement(&header.digest));
+                                    stream.deciding(order, None, (author, turn), signature);
+                                    order.room.answered(&principal.writer, principal.counter);
+                                }
+                            })?
+                            .1,
+                    );
+                }
+                Ok(moved)
+            })
         })
     }
 
@@ -775,7 +782,7 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Homes
-    pub(crate) fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+    pub(crate) fn rehome(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         let mut homes = BTreeMap::new();
         for ask in &self.asks {
             homes.extend(store.book().homes(&ask.root)?);

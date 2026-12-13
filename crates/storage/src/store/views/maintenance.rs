@@ -120,11 +120,6 @@ impl Maintenance<'_> {
             .map_err(|error| self.store.driver.failed(error))
     }
 
-    /// docs/spec/storage/arenas.md, Returned
-    pub fn uncache(&self) {
-        self.store.driver.uncache();
-    }
-
     #[cfg(feature = "counters")]
     pub fn memory(&self) -> Result<[u64; 7], StorageError> {
         self.store

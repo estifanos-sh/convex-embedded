@@ -372,11 +372,15 @@ impl Identity {
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
-    pub(crate) fn settle(&mut self, stage: &mut Stage<'_>) -> Result<(), StorageError> {
+    pub(crate) fn settle(
+        &mut self,
+        step: &storage::Step<'_>,
+        stage: &mut Stage<'_>,
+    ) -> Result<(), StorageError> {
         if self.unadmitted.is_empty() {
             return Ok(());
         }
-        self.sync(true, stage)?;
+        self.sync(true, step, stage)?;
         for Unadmitted {
             session,
             authenticated,
@@ -424,13 +428,14 @@ impl Identity {
     pub(crate) fn sync(
         &mut self,
         refresh: bool,
+        step: &storage::Step<'_>,
         stage: &mut Stage<'_>,
     ) -> Result<(), StorageError> {
-        if !refresh && stage.store.identity().named(&stage.calls.standing().key) {
+        if !refresh && stage.store.standing().named(&stage.calls.standing().key) {
             return Ok(());
         }
         // docs/spec/storage/lifecycle.yaml, Stepped
-        let (key, identity) = stage.store.identity().read()?;
+        let (key, identity) = step.identity().read()?;
         let moved = stage.calls.stood(Tenure {
             key: key.clone(),
             identity,
@@ -445,7 +450,11 @@ impl Identity {
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
-    pub(crate) fn progress(&mut self, stage: &mut Stage<'_>) -> Result<(), StorageError> {
+    pub(crate) fn progress(
+        &mut self,
+        step: &storage::Step<'_>,
+        stage: &mut Stage<'_>,
+    ) -> Result<(), StorageError> {
         if stage.store.gate().held() {
             return Ok(());
         }
@@ -456,8 +465,8 @@ impl Identity {
         #[cfg(feature = "counters")]
         self.visit(signing.len() as u64);
         // docs/spec/storage/lifecycle.yaml, Stepped
-        stage.store.identity().write(&self.signed_out, None, None)?;
-        self.sync(true, stage)?;
+        step.identity().write(&self.signed_out, None, None)?;
+        self.sync(true, step, stage)?;
         for provider in signing {
             if self
                 .providers

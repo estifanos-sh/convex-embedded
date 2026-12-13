@@ -257,7 +257,7 @@ pub const MOVED: &str = "user|moved";
 
 pub fn away(deployment: &Deployment, hosted: Option<&str>) -> Result<Away, String> {
     let store = &deployment.store;
-    if store.identity().key() != MOVED {
+    if store.standing().key() != MOVED {
         return Err("the identity read did not move the store".to_owned());
     }
     let failed = |error: storage::StorageError| error.to_string();

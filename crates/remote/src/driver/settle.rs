@@ -4,7 +4,7 @@ use crate::store::Access::Partition;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use storage::{AuthoritativeRow, EmbeddedStore, Locus};
+use storage::{AuthoritativeRow, Locus};
 
 use super::{
     dispatch::{filed, filing, hosted_id_of, named},
@@ -149,7 +149,7 @@ impl Settlement<'_> {
 
 /// docs/spec/sync/remote.yaml, Settled
 fn settle(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     queued: &PushEnvelope,
     (now_ms, observed): (i64, Option<i64>),
     (outcome, rows): (storage::RemoteSettlementOutcome<'_>, storage::SettledRows),
@@ -179,7 +179,11 @@ fn respelled(tick: &mut RemoteTick, refused: &[storage::Rejection]) {
 }
 
 /// docs/spec/storage/ids.md, Behind
-fn ended(store: &EmbeddedStore, queued: &PushEnvelope, tick: &mut RemoteTick) -> RemoteResult<()> {
+fn ended(
+    store: &storage::Step<'_>,
+    queued: &PushEnvelope,
+    tick: &mut RemoteTick,
+) -> RemoteResult<()> {
     for (table, row_id) in &queued.local_images {
         tick.ended(table, filed(store, table, row_id)?);
     }
@@ -188,7 +192,7 @@ fn ended(store: &EmbeddedStore, queued: &PushEnvelope, tick: &mut RemoteTick) ->
 
 /// docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Rejected
 fn rejected<'a>(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     queued: &'a PushEnvelope,
     rejection: storage::Rejection,
     projections: Vec<AuthoritativeRow>,
@@ -214,7 +218,7 @@ fn rejected<'a>(
 
 /// docs/spec/sync/remote.yaml, Settled
 fn authoritative_projections(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     queued: &PushEnvelope,
     answer: &RecordAnswer,
     now_ms: i64,
@@ -265,7 +269,7 @@ fn authoritative_projections(
 
 /// docs/spec/storage/ids.md, Behind
 fn addressed<'a>(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     queued: &'a PushEnvelope,
     rows: &Rows<'a>,
     change: &'a AuthoritativeChange,
@@ -401,7 +405,7 @@ fn answered(
 
 /// docs/spec/sync/remote.yaml, Settled
 struct Minted<'a> {
-    store: &'a EmbeddedStore,
+    store: &'a storage::Step<'a>,
     own: &'a BTreeMap<&'a str, (&'a str, &'a str)>,
 }
 
@@ -466,7 +470,7 @@ struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     fn new(
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         queued: &'a PushEnvelope,
         answer: &'a RecordAnswer,
     ) -> RemoteResult<Self> {
@@ -532,7 +536,7 @@ impl<'a> Rows<'a> {
     /// docs/spec/sync/remote.yaml, Settled
     fn local_id(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         queued: &PushEnvelope,
         table: &str,
         server_id: &str,

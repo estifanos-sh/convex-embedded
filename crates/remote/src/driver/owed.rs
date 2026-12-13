@@ -81,7 +81,7 @@ impl Owed {
     fn refresh(&mut self, session: &Session) -> RemoteResult<()> {
         let seen = self.read.as_ref().map(|(seen, _)| *seen);
         let read = session.store.step(Partition, |store| {
-            if store.remote().envelope().barrier().is_none() {
+            if store.barrier().read().is_none() {
                 return Ok(None);
             }
             let changes = store.fields().owed_changes()?;
@@ -133,7 +133,7 @@ impl Owed {
     /// docs/spec/sync/remote.yaml, Metered
     pub(crate) fn owes(&self, session: &Session) -> RemoteResult<bool> {
         session.store.step(Partition, |store| {
-            if store.remote().envelope().barrier().is_none() {
+            if store.barrier().read().is_none() {
                 return Ok(false);
             }
             if let Some((seen, rows)) = &self.read

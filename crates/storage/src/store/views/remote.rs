@@ -35,10 +35,9 @@ pub(in crate::store) fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
 }
 
-scoped! { Remote, Session, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Settled }
+scoped! { Remote, Session, Barrier, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Settled }
 
 subviews!(Remote {
-    session: Session,
     subscription: Subscription,
     envelope: Envelope,
     pending: Pending,
@@ -243,7 +242,7 @@ impl Envelope<'_> {
         &self,
         previous: Option<(i64, &str)>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let barrier = self.barrier();
+        let barrier = self.store.barrier.read();
         Ok(self
             .store
             .read(|txn| txn.push_envelope_after(previous))?
@@ -254,7 +253,7 @@ impl Envelope<'_> {
         &self,
         previous: Option<(i64, &str)>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let barrier = self.barrier();
+        let barrier = self.store.barrier.read();
         Ok(self
             .store
             .read(|txn| txn.push_whole_after(previous))?
@@ -338,7 +337,9 @@ impl Envelope<'_> {
             }
         })
     }
+}
 
+impl Barrier<'_> {
     /// docs/spec/mutations/online.yaml, Barrier
     pub fn hold(&self, barrier: Option<i64>) {
         self.store.barrier.write(barrier);
@@ -346,7 +347,7 @@ impl Envelope<'_> {
 
     /// docs/spec/mutations/online.yaml, Barrier
     #[must_use]
-    pub fn barrier(&self) -> Option<i64> {
+    pub fn read(&self) -> Option<i64> {
         self.store.barrier.read()
     }
 }

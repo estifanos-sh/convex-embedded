@@ -190,7 +190,7 @@ impl Slot {
     /// docs/spec/runtime/kernel.yaml, Slotted
     fn stands(&self, owner: &Owner, store: &EmbeddedStore) -> bool {
         self.deployment.as_deref() == Some(owner.deployment.as_str())
-            && store.identity().named(&owner.key)
+            && store.standing().named(&owner.key)
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
@@ -202,11 +202,11 @@ impl Slot {
         {
             let owner = Owner {
                 deployment: deployment.clone(),
-                key: store.identity().key(),
+                key: store.standing().key(),
                 store: self.store.clone(),
             };
             self.recovery = Recovery::Unread;
-            match store.replica().sends() {
+            match crate::broken::stepped(store, |step| step.replica().sends()) {
                 Ok(count) => {
                     self.op = self.op.wrapping_add(1);
                     outbox.effect(&CoreEffect::Slot {
@@ -278,7 +278,10 @@ impl Slot {
                 ),
             },
             // docs/spec/sync/reclaim.yaml, Fresh, Copies
-            (None, None) if let Err(error) = store.replica().fresh() => {
+            (None, None)
+                if let Err(error) =
+                    crate::broken::stepped(store, |step| step.replica().fresh()) =>
+            {
                 self.fail(owner, error.into(), outbox);
             }
             (None, None) => {
@@ -724,7 +727,7 @@ impl Slot {
 
     /// docs/spec/storage/durability.md, Marker
     fn caught(&self, count: u32, store: &EmbeddedStore, outbox: &mut Outbox) {
-        match store.replica().sends() {
+        match crate::broken::stepped(store, |step| step.replica().sends()) {
             Ok(sends) if sends > count => {
                 outbox.marker(self.marker(store));
                 outbox.mark(sends);

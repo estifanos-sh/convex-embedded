@@ -1,9 +1,9 @@
 //! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
-    Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found, HANDLE, Hex, KEY_ID,
-    KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, StorageError, Value, WRAP,
-    Wrapped, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
+    Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID, KeyringUnsent,
+    Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, StorageError, Value, WRAP, Wrapped, Wraps,
+    args, fixed, float, ordinal, read, refused, roots_of, text,
 };
 
 impl Keys {
@@ -244,7 +244,7 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Asked
     pub(crate) fn answered(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         answers: Vec<remote::KeyringAnswer>,
     ) -> Result<bool, StorageError> {
         let moved = self.took(answers);

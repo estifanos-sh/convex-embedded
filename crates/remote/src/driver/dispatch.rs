@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use sequence::Writer;
-use storage::{EmbeddedStore, Locus, WIRE_ENDPOINT_PUSH};
+use storage::{Locus, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
@@ -210,7 +210,7 @@ impl Mints {
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/push.yaml, Lost
     fn keys(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         held: &mut Held,
         envelope: &PushEnvelope,
     ) -> RemoteResult<bool> {
@@ -244,7 +244,7 @@ impl Mints {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded
-    fn behind(store: &EmbeddedStore, held: &mut Held) -> RemoteResult<()> {
+    fn behind(store: &storage::Step<'_>, held: &mut Held) -> RemoteResult<()> {
         let Some(last) = store.remote().envelope().last()? else {
             return Ok(());
         };
@@ -259,7 +259,7 @@ impl Mints {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded
-    fn unkeyed(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
+    fn unkeyed(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
         let fields = store.fields();
         let written = envelope.held.len();
         let mut kept = Vec::with_capacity(written);
@@ -282,7 +282,7 @@ impl Mints {
     /// docs/spec/sync/remote.yaml, Batched
     fn mint(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         held: &mut Held,
         envelope: &mut PushEnvelope,
     ) -> RemoteResult<Vec<(String, i64)>> {
@@ -1921,7 +1921,7 @@ impl PushLane {
         reason = "one walk of the queue, each record's every way of going beside the others"
     )]
     fn next(
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         (writer, batch, held): (Writer, Writer, &mut Held),
         runtime: &RuntimeWireIdentity,
         frame: usize,
@@ -2071,7 +2071,7 @@ impl PushLane {
 }
 
 /// docs/spec/storage/ids.md, Behind
-pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
+pub(super) fn bind(store: &storage::Step<'_>, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
     envelope.local_images = envelope
         .written
         .iter()
@@ -2168,7 +2168,7 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
 }
 
 /// docs/spec/sync/remote.yaml, Batched
-fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<()> {
+fn bind_ids(store: &storage::Step<'_>, value: &mut value::Value) -> RemoteResult<()> {
     match value {
         value::Value::String(text) => {
             if let Some(hosted) = named(store, text)?.and_then(Locus::hosted) {
@@ -2200,7 +2200,7 @@ fn bind_ids(store: &EmbeddedStore, value: &mut value::Value) -> RemoteResult<()>
 }
 
 /// docs/spec/sync/remote.yaml, Batched
-fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<bool> {
+fn names_upload(store: &storage::Step<'_>, envelope: &PushEnvelope) -> RemoteResult<bool> {
     if uploading(store, &envelope.args)? {
         return Ok(true);
     }
@@ -2220,7 +2220,7 @@ fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<
 }
 
 /// docs/spec/sync/remote.yaml, Batched
-fn uploading(store: &EmbeddedStore, value: &value::Value) -> RemoteResult<bool> {
+fn uploading(store: &storage::Step<'_>, value: &value::Value) -> RemoteResult<bool> {
     let mut files = Vec::new();
     value.held_minted(&mut |id| {
         if id.starts_with("_storage|") {
@@ -2241,7 +2241,10 @@ fn minted(text: &str) -> Option<value::RowId<'_>> {
 }
 
 /// docs/spec/sync/remote.yaml, Batched
-pub(super) fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Option<Locus<'a>>> {
+pub(super) fn named<'a>(
+    store: &storage::Step<'_>,
+    text: &'a str,
+) -> RemoteResult<Option<Locus<'a>>> {
     let Some(id) = minted(text) else {
         return Ok(None);
     };
@@ -2252,7 +2255,7 @@ pub(super) fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Op
 
 /// docs/spec/sync/remote.yaml, Batched
 pub(super) fn filing<'a>(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     table: &str,
     row_id: &'a str,
 ) -> RemoteResult<Option<Locus<'a>>> {
@@ -2263,13 +2266,13 @@ pub(super) fn filing<'a>(
 }
 
 /// docs/spec/sync/remote.yaml, Batched
-pub(super) fn filed(store: &EmbeddedStore, table: &str, row_id: &str) -> RemoteResult<String> {
+pub(super) fn filed(store: &storage::Step<'_>, table: &str, row_id: &str) -> RemoteResult<String> {
     Ok(filing(store, table, row_id)?.map_or_else(|| row_id.to_owned(), Locus::into_id))
 }
 
 /// docs/spec/sync/remote.yaml, Batched
 pub(super) fn hosted_id_of(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     table: &str,
     text: &str,
 ) -> RemoteResult<Option<String>> {

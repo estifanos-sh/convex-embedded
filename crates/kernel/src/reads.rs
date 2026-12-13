@@ -3,7 +3,6 @@
 use std::cell::Cell;
 
 use binding::{Failure, Read, ReadAnswer, ReadCounts, Readings};
-use storage::EmbeddedStore;
 
 use crate::calls::Calls;
 use crate::handlers::Handlers;
@@ -31,7 +30,7 @@ impl Tally {
 
 pub(crate) struct Reads<'a> {
     pub(crate) handlers: Option<&'a Handlers>,
-    pub(crate) store: &'a EmbeddedStore,
+    pub(crate) store: &'a storage::Step<'a>,
     pub(crate) tally: &'a Tally,
     pub(crate) calls: &'a Calls,
 }

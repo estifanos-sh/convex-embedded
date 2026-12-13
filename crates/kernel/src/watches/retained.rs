@@ -8,9 +8,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use storage::walk::Walk;
-use storage::{
-    EmbeddedStore, IdMappingContent, Locus, ResultEntry, RowKey, StorageError, TablePlacement,
-};
+use storage::{IdMappingContent, Locus, ResultEntry, RowKey, StorageError, TablePlacement};
 use value::{Object, Tag, Value, Writer};
 
 use crate::handlers::rows;
@@ -57,7 +55,10 @@ fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
 }
 
 impl Readback {
-    pub(super) fn new(entry: &ResultEntry, store: &EmbeddedStore) -> Result<Self, StorageError> {
+    pub(super) fn new(
+        entry: &ResultEntry,
+        store: &storage::Step<'_>,
+    ) -> Result<Self, StorageError> {
         let count = u32::try_from(entry.rows.len())
             .map_err(|_| invariant("a retained result holds more rows than a place names"))?;
         let mut places: Vec<u32> = (0..count).collect();
@@ -161,7 +162,7 @@ impl Readback {
     pub(super) fn touch(
         &mut self,
         entry: &ResultEntry,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         (moved, withheld): (&[RowKey], &[String]),
     ) -> Result<(), StorageError> {
         if entry.withheld {
@@ -219,7 +220,7 @@ impl Readback {
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn moved(&mut self, store: &EmbeddedStore) -> Result<bool, StorageError> {
+    pub(super) fn moved(&mut self, store: &storage::Step<'_>) -> Result<bool, StorageError> {
         let mut held = Vec::new();
         for id in &self.edited {
             if hold(store, id)? == Hold::Free {
@@ -235,7 +236,7 @@ impl Readback {
     /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn stands(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         edits: &mut Edits,
         (foreign, misses): (bool, &[String]),
         value: &Value,
@@ -258,7 +259,11 @@ impl Readback {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback
-    fn every_kept(&self, store: &EmbeddedStore, edits: &mut Edits) -> Result<bool, StorageError> {
+    fn every_kept(
+        &self,
+        store: &storage::Step<'_>,
+        edits: &mut Edits,
+    ) -> Result<bool, StorageError> {
         for id in self.hosted.iter().filter_map(|place| self.id(*place)) {
             if !edits.output(id) && !edits.edited(store, id, false)? {
                 return Ok(false);
@@ -314,7 +319,7 @@ impl Edits {
     /// docs/spec/runtime/dispatch.yaml, Readback
     fn held(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         id: &str,
         output: bool,
     ) -> Result<Hold, StorageError> {
@@ -351,7 +356,7 @@ impl Edits {
     /// docs/spec/runtime/dispatch.yaml, Readback
     fn edited(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         id: &str,
         output: bool,
     ) -> Result<bool, StorageError> {
@@ -361,7 +366,7 @@ impl Edits {
     /// docs/spec/queries/watches.yaml, `OwnWrites`
     pub(super) fn read(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         docs: &Docs,
     ) -> Result<(Hold, bool), StorageError> {
         let (mut held, mut archived) = (Hold::Free, false);
@@ -389,7 +394,7 @@ impl Edits {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback
-    fn returned(&mut self, store: &EmbeddedStore, value: &Value) -> Result<bool, StorageError> {
+    fn returned(&mut self, store: &storage::Step<'_>, value: &Value) -> Result<bool, StorageError> {
         Ok(match value {
             Value::Array(items) => {
                 let mut any = false;
@@ -438,7 +443,7 @@ type Rows<'r> = BTreeMap<(&'r str, &'r [String], String), Object>;
 
 pub(super) struct Retained<'a> {
     entry: &'a ResultEntry,
-    store: &'a EmbeddedStore,
+    store: &'a storage::Step<'a>,
     reading: &'a Readback,
     /// docs/spec/queries/watches.yaml, Unreturned
     sent: bool,
@@ -452,7 +457,7 @@ pub(super) struct Retained<'a> {
 impl<'a> Retained<'a> {
     pub(super) fn new(
         entry: &'a ResultEntry,
-        store: &'a EmbeddedStore,
+        store: &'a storage::Step<'a>,
         reading: &'a Readback,
         sent: bool,
     ) -> Self {
@@ -736,7 +741,7 @@ impl<'a> Retained<'a> {
 
 /// docs/spec/runtime/dispatch.yaml, Localized
 fn mapped(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     table: &str,
     convex_id: &str,
 ) -> Result<Option<Local>, StorageError> {
@@ -759,7 +764,7 @@ fn mapped(
         }))
 }
 
-fn replicated(store: &EmbeddedStore, table: &str) -> bool {
+fn replicated(store: &storage::Step<'_>, table: &str) -> bool {
     store
         .table(table)
         .is_ok_and(|def| def.placement == TablePlacement::Replicated)
@@ -787,7 +792,7 @@ impl Hold {
 }
 
 /// docs/spec/queries/watches.yaml, Overlay
-fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
+fn hold(store: &storage::Step<'_>, id: &str) -> Result<Hold, StorageError> {
     // docs/spec/runtime/dispatch.yaml, Readback
     let Some(row) = value::RowId::decode(id) else {
         return Ok(Hold::Free);

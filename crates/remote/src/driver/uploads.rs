@@ -4,8 +4,8 @@ use crate::store::Access::Partition;
 use std::collections::BTreeSet;
 
 use storage::{
-    EmbeddedStore, IdMappingContent, PendingUpload, StorageError, UploadClaim, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, WIRE_ENDPOINT_PUSH,
+    IdMappingContent, PendingUpload, StorageError, UploadClaim, UploadLeaseWrite, UploadPlace,
+    UploadReceipt, WIRE_ENDPOINT_PUSH,
 };
 
 use super::{
@@ -85,7 +85,7 @@ impl Posted {
     /// docs/spec/sync/remote.yaml, Uploaded
     pub(crate) fn settle(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         reply: Result<(u32, &str), &str>,
         hold: bool,
         now_ms: i64,

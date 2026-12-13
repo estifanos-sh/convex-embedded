@@ -510,7 +510,8 @@ impl Core {
                 .extend(plain.into_iter().map(|(asked, _)| asked));
             return self.unbar(&calls);
         }
-        let low = match self.store.remote().envelope().span() {
+        let low = match crate::broken::stepped(&self.store, |step| step.remote().envelope().span())
+        {
             Ok((low, _)) => low,
             Err(error) => {
                 let answer = CoreAnswer::Failed {
@@ -569,7 +570,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     pub(super) fn place_hosted(
         hosted: &mut Hosted,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
     ) -> Result<(), StorageError> {
         if hosted.anchors.is_empty() {
             return Ok(());
@@ -605,14 +606,14 @@ impl Core {
         hosted.barriers = barriers;
         deferred.append(&mut hosted.deferred);
         hosted.deferred = deferred;
-        envelope.hold(hosted.barrier());
+        store.barrier().hold(hosted.barrier());
         hosted.stirred = true;
         Ok(())
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
-    pub(super) fn anchor(&mut self) -> Result<(), StorageError> {
-        let envelope = self.store.remote().envelope();
+    pub(super) fn anchor(&mut self, step: &storage::Step<'_>) -> Result<(), StorageError> {
+        let envelope = step.remote().envelope();
         let barred = &self.hosted.barred;
         let mut named = self
             .hosted
@@ -658,7 +659,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Barrier
     pub(crate) fn bar(&mut self, call: u32) {
-        self.store.remote().envelope().hold(self.hosted.barrier());
+        self.store.barrier().hold(self.hosted.barrier());
         self.replication.owe();
         self.outbox.track(call);
     }
@@ -666,7 +667,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Barred
     pub(crate) fn unbar(&mut self, calls: &[u32]) {
         if self.hosted.answered(calls) {
-            self.store.remote().envelope().hold(self.hosted.barrier());
+            self.store.barrier().hold(self.hosted.barrier());
             self.replication.owe();
         }
     }
@@ -887,7 +888,7 @@ fn mapped(
     }
 }
 
-fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
+fn map(store: &storage::Step<'_>, args: &Value) -> Result<Mapped, StorageError> {
     loop {
         let mut swapped = args.clone();
         let mut blocked = Vec::new();
@@ -917,7 +918,7 @@ fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
 }
 
 fn swap(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     value: &mut Value,
     blocked: &mut Vec<(String, Locus<'static>)>,
 ) -> Result<(), StorageError> {

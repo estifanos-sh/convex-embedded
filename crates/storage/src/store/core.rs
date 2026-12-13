@@ -216,7 +216,7 @@ impl EmbeddedStore {
                     "the cached identity state is corrupt: {error}"
                 ))
             })?;
-            self.identity().write(
+            super::views::identity::Identity { store: self }.write(
                 &state.identity_key,
                 state.identity.as_ref(),
                 state.user.as_deref(),
@@ -279,6 +279,11 @@ impl EmbeddedStore {
             .lock()
             .as_ref()
             .map_or(Ok(()), |lease| lease.suspend())
+    }
+
+    /// docs/spec/storage/arenas.md, Returned
+    pub fn uncache(&self) {
+        self.driver.uncache();
     }
 
     /// docs/spec/storage/end.md, Reopen

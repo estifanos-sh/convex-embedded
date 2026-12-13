@@ -5,7 +5,7 @@ use binding::{CoreAnswer, CoreInput, Failure};
 use remote::Operations;
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use storage::{Batch, Carried, EmbeddedStore, Opened, Owed, Restored, StorageError};
+use storage::{Batch, Carried, Opened, Owed, Restored, StorageError};
 
 use crate::broken::{Refusal, Took};
 use crate::handlers::Handlers;
@@ -89,7 +89,7 @@ impl Core {
         }
         self.decide(
             |owing| &mut owing.admit,
-            |core| {
+            |core, step| {
                 let mut stage = stage(
                     &core.store,
                     &mut core.client,
@@ -98,7 +98,7 @@ impl Core {
                     &mut core.watches,
                     &core.tally,
                 );
-                core.identity.settle(&mut stage)
+                core.identity.settle(step, &mut stage)
             },
         );
     }
@@ -280,7 +280,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored
-    pub(super) fn admit(&mut self) -> Result<(), StorageError> {
+    pub(super) fn admit(&mut self, step: &storage::Step<'_>) -> Result<(), StorageError> {
         let installed = self.handlers.is_some();
         let before = self.calls.moves();
         let mut stage = stage(
@@ -293,15 +293,15 @@ impl Core {
         );
         let admitted = self
             .identity
-            .sync(false, &mut stage)
+            .sync(false, step, &mut stage)
             .and_then(|()| {
                 if installed {
-                    self.identity.progress(&mut stage)
+                    self.identity.progress(step, &mut stage)
                 } else {
                     Ok(())
                 }
             })
-            .and_then(|()| self.identity.settle(&mut stage));
+            .and_then(|()| self.identity.settle(step, &mut stage));
         self.entered(before);
         admitted
     }
@@ -377,7 +377,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Owned
     pub(super) fn stored<T>(
         &mut self,
-        work: &mut dyn FnMut(&EmbeddedStore) -> Result<T, StorageError>,
+        work: &mut dyn FnMut(&storage::Step<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut answer = Err(StorageError::Ended);
         let took = crate::broken::Broken::held(self.own(
@@ -400,11 +400,11 @@ impl Core {
             Phase::Halted(stop) if stop.ended() => Decided::Landed(IDLE),
             Phase::Open | Phase::Halted(_) => self.decide(
                 |owing| &mut owing.unit,
-                |core| {
+                |core, stepped| {
                     if core.setup.is_some() {
-                        core.migrate(now)
+                        core.migrate(stepped, now)
                     } else {
-                        let step = core.maintain()?;
+                        let step = Self::maintain(stepped)?;
                         if core.pages.maintained(step == Step::Busy) {
                             core.release_pages();
                         }
@@ -447,7 +447,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Driven
     pub(super) fn uploaded(
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         now: Time,
         operations: &mut Operations,
         input: &CoreInput<'static>,

@@ -308,7 +308,7 @@ impl Session {
     ) -> RemoteResult<Self> {
         let epoch = entropy.uuid();
         let (id, numbered) = store.step(crate::store::Access::Session, |store| {
-            Ok(store.remote().session().open())
+            Ok(store.session().open())
         })?;
         let mut base = SyncClient::new();
         base.number_from(numbered);
@@ -656,7 +656,7 @@ impl Session {
         let next = self.base.next_request();
         if next > self.numbered {
             self.store.step(crate::store::Access::Session, |store| {
-                store.remote().session().advance(next);
+                store.session().advance(next);
                 Ok(())
             })?;
             self.numbered = next;

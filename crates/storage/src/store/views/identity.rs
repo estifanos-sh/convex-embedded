@@ -4,9 +4,9 @@ use crate::keyspace::replicas::ReplicaRecord;
 use crate::store::{Clock, IDENTITY_STATE_META, StorageError, Txn};
 use crate::types::IdentityState;
 
-scoped! { Identity }
+scoped! { Identity, Standing }
 
-impl Identity<'_> {
+impl Standing<'_> {
     #[must_use]
     pub fn key(&self) -> String {
         self.store.identity_key.read().as_ref().to_owned()
@@ -16,7 +16,9 @@ impl Identity<'_> {
     pub fn named(&self, key: &str) -> bool {
         self.store.identity_key.read().as_ref() == key
     }
+}
 
+impl Identity<'_> {
     pub fn read(&self) -> Result<(String, Option<value::Value>), StorageError> {
         let (identity_key, state) = self.state()?;
         Ok((identity_key, state.and_then(|state| state.identity)))

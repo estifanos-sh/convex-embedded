@@ -7,8 +7,8 @@ use std::sync::Arc;
 use binding::Failure;
 use runtime::{Answer, Answered, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
-    Built, EmbeddedStore, JobCompletion, Locus, RunWrite, ScheduledFunctionKind, ScheduledJob,
-    StorageError, TableDef, TablePlacement,
+    Built, JobCompletion, Locus, RunWrite, ScheduledFunctionKind, ScheduledJob, StorageError,
+    TableDef, TablePlacement,
 };
 use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
 
@@ -22,7 +22,7 @@ use crate::sealer::Unread;
 
 /// docs/spec/runtime/dispatch.yaml, Port
 pub(crate) struct Env<'a> {
-    pub(crate) store: &'a EmbeddedStore,
+    pub(crate) store: &'a storage::Step<'a>,
     pub(crate) registry: &'a Registry,
     pub(crate) ids: &'a mut Ids,
     pub(crate) urls: &'a mut Urls,
@@ -1990,7 +1990,7 @@ fn blob(bytes: Vec<u8>, content_type: Option<String>) -> Value {
 
 /// docs/spec/runtime/dispatch.yaml, Fetched
 pub(crate) fn file_bytes(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     metadata: &storage::FileMetadata,
 ) -> Result<Value, Fault> {
     let Some(body) = store.file().body(&metadata.sha256).map_err(authored)? else {
@@ -2016,7 +2016,7 @@ pub(crate) fn file_bytes(
 
 /// docs/spec/runtime/dispatch.yaml, Fetched; docs/spec/files/reads.yaml, Local
 fn exported(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     directory: &str,
     metadata: &storage::FileMetadata,
     opening: Option<crate::sealer::Plain>,

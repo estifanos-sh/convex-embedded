@@ -132,8 +132,8 @@ pub(crate) struct Call<'a> {
 }
 
 /// docs/spec/runtime/kernel.yaml, Owned
-pub(crate) struct Context<'a> {
-    pub(crate) store: &'a EmbeddedStore,
+pub(crate) struct Context<'a, S = storage::Step<'a>> {
+    pub(crate) store: &'a S,
     pub(crate) urls: &'a mut Urls,
     pub(crate) now: Time,
     /// docs/spec/runtime/kernel.yaml, Gated
@@ -143,6 +143,32 @@ pub(crate) struct Context<'a> {
     pub(crate) sealing: &'a mut seal::Entropy,
     /// docs/spec/sync/peers.yaml, Effects
     pub(crate) rooms: &'a mut crate::rooms::Rooms,
+}
+
+impl<S> Context<'_, S> {
+    /// docs/spec/storage/lifecycle.yaml, Stepped
+    fn lend<'b>(&'b mut self, step: &'b storage::Step<'b>) -> Context<'b> {
+        Context {
+            store: step,
+            urls: self.urls,
+            now: self.now,
+            standing: self.standing,
+            sealer: self.sealer,
+            sealing: self.sealing,
+            rooms: self.rooms,
+        }
+    }
+}
+
+impl Context<'_, EmbeddedStore> {
+    /// docs/spec/storage/lifecycle.yaml, Stepped
+    fn step<T>(
+        &mut self,
+        work: impl FnOnce(&mut Context<'_>) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let store = self.store;
+        crate::broken::stepped(store, |step| Ok(work(&mut self.lend(step)))).map_err(authored)?
+    }
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -577,7 +603,7 @@ fn prefix(entropy: &mut Entropy) -> u64 {
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/runtime/limits/transactions.yaml, Replay
 #[inline(never)]
 fn replays(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     state: &mut State,
     args: &Value,
     contexts: [usize; 5],
@@ -593,7 +619,7 @@ fn replays(
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
-fn loading(store: &EmbeddedStore, loads: u64, failure: &Failure) -> bool {
+fn loading(store: &storage::Step<'_>, loads: u64, failure: &Failure) -> bool {
     failure.code.as_deref() == Some("EMBEDDED_UNHELD") && store.fields().loads() != loads
 }
 
@@ -980,7 +1006,7 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn call(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, EmbeddedStore>,
         id: u32,
         call: &Call<'_>,
         given: Option<Value>,
@@ -996,13 +1022,18 @@ impl Handlers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
-    fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>, mut given: Option<Value>) -> Ran {
+    fn sync(
+        &mut self,
+        cx: &mut Context<'_, EmbeddedStore>,
+        call: &Call<'_>,
+        mut given: Option<Value>,
+    ) -> Ran {
         let store = cx.store;
         let mut admitted = false;
         let mut ran = None;
-        let exit = store.step(&mut |_| {
+        let exit = store.step(&mut |step| {
             admitted = true;
-            ran = Some(self.run(cx, call, given.take()));
+            ran = Some(self.run(&mut cx.lend(step), call, given.take()));
             Ok(())
         });
         if !admitted {
@@ -1127,7 +1158,7 @@ impl Handlers {
         reason = "the run failed with its own error, which the call is answered with"
     )]
     fn start(
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         state: &mut State,
         call: &Call<'_>,
         (args, merged, paths): (&Value, &[(String, String)], &[String]),
@@ -1238,7 +1269,7 @@ impl Handlers {
     #[inline(never)]
     fn finish_query(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         mut state: State,
         name: &str,
         met: u64,
@@ -1280,7 +1311,7 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Validated
     fn returned(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         name: &str,
         bytes: Vec<u8>,
         allow_pending: bool,
@@ -1295,7 +1326,7 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Validated
     fn checked(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         name: &str,
         bytes: &[u8],
         allow_pending: bool,
@@ -1697,7 +1728,7 @@ pub(crate) fn answered(receipt: storage::MutationRecord) -> Done {
 }
 
 pub(crate) fn keep(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     client: &str,
     mutation: &str,
     answer: &binding::CoreAnswer,
@@ -1758,7 +1789,31 @@ enum Performed {
 
 impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Awaited
-    fn start_action(&mut self, cx: &mut Context<'_>, id: u32, call: &Call<'_>, out: &mut Advanced) {
+    fn start_action(
+        &mut self,
+        cx: &mut Context<'_, EmbeddedStore>,
+        id: u32,
+        call: &Call<'_>,
+        out: &mut Advanced,
+    ) {
+        match cx.step(|cx| self.open_action(cx, call)) {
+            Err(message) => out.settled.push(Settled {
+                call: id,
+                ran: Ran::failed(message),
+            }),
+            Ok((run, state, requests)) => {
+                self.runs.insert(run, Active { call: id, state });
+                self.drive(cx, run, requests, out);
+            }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    fn open_action(
+        &mut self,
+        cx: &mut Context<'_>,
+        call: &Call<'_>,
+    ) -> Result<(u64, State, Vec<Requested>), Fault> {
         let name = canonical(call.name).to_owned();
         let prepared = match self.registry.get(&name) {
             None => Err(missing(&name)),
@@ -1782,16 +1837,7 @@ impl Handlers {
                 })
                 .map(|args| (args, function.placement)),
         };
-        let ((_, bytes), placement) = match prepared {
-            Ok(prepared) => prepared,
-            Err(message) => {
-                out.settled.push(Settled {
-                    call: id,
-                    ran: Ran::failed(message),
-                });
-                return;
-            }
-        };
+        let ((_, bytes), placement) = prepared?;
         self.next += 1;
         let run = self.next;
         let request = self.request_id();
@@ -1811,22 +1857,14 @@ impl Handlers {
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&self.entropy.read()[..16]);
         let time = cx.now.wall_ms();
-        match self.execute(cx, &mut state, &name, Kind::Action, &bytes, (seed, time)) {
-            Err(message) => out.settled.push(Settled {
-                call: id,
-                ran: Ran::failed(message),
-            }),
-            Ok(requests) => {
-                self.runs.insert(run, Active { call: id, state });
-                self.drive(cx, run, requests, out);
-            }
-        }
+        let requests = self.execute(cx, &mut state, &name, Kind::Action, &bytes, (seed, time))?;
+        Ok((run, state, requests))
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
     fn drive(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, EmbeddedStore>,
         run: u64,
         requests: Vec<Requested>,
         out: &mut Advanced,
@@ -1838,7 +1876,7 @@ impl Handlers {
                 .get(&run)
                 .is_some_and(|active| active.state.finished.is_some())
             {
-                self.settle(cx.store, run, out);
+                self.settle(cx, run, out);
                 return;
             }
             let Some(request) = queue.pop_front() else {
@@ -1869,7 +1907,7 @@ impl Handlers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
-    fn settle(&mut self, store: &EmbeddedStore, run: u64, out: &mut Advanced) {
+    fn settle(&mut self, cx: &mut Context<'_, EmbeddedStore>, run: u64, out: &mut Advanced) {
         let Some(mut active) = self.runs.remove(&run) else {
             return;
         };
@@ -1880,8 +1918,9 @@ impl Handlers {
             .map_or_else(String::new, |frame| frame.name.clone());
         let done = match active.state.finished.take() {
             Some(Finished::Returned(bytes)) => {
-                self.returned(store, &name, bytes, false, active.state.meter.limited())
-                    .0
+                let limited = active.state.meter.limited();
+                cx.step(|cx| Ok(self.returned(cx.store, &name, bytes, false, limited).0))
+                    .unwrap_or_else(Done::Failed)
             }
             Some(Finished::Threw(failure)) => Done::Threw(failure),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
@@ -1899,7 +1938,7 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Awaited
     fn resume(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, EmbeddedStore>,
         run: u64,
         effect: runtime::Effect,
         answer: &Result<Value, Rejected>,
@@ -1907,6 +1946,19 @@ impl Handlers {
         let Some(mut active) = self.runs.remove(&run) else {
             return Ok(Vec::new());
         };
+        let requests = cx.step(|cx| self.completed(cx, &mut active.state, effect, answer))?;
+        self.runs.insert(run, active);
+        Ok(requests)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    fn completed(
+        &mut self,
+        cx: &mut Context<'_>,
+        state: &mut State,
+        effect: runtime::Effect,
+        answer: &Result<Value, Rejected>,
+    ) -> Result<Vec<Requested>, Fault> {
         let Self {
             script,
             registry,
@@ -1932,7 +1984,7 @@ impl Handlers {
             sealing: cx.sealing,
             names,
         };
-        let mut session = Session::new(&mut env, &mut active.state);
+        let mut session = Session::new(&mut env, state);
         let completed = match answer {
             Ok(value) => {
                 let bytes = value.encode();
@@ -1960,15 +2012,13 @@ impl Handlers {
         };
         completed.map_err(|error| fault("EMBEDDED_INVARIANT", &error.to_string()))?;
         session.close_streams()?;
-        let requests = std::mem::take(&mut session.requests);
-        self.runs.insert(run, active);
-        Ok(requests)
+        Ok(std::mem::take(&mut session.requests))
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn complete(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, EmbeddedStore>,
         run: u64,
         effect: u64,
         answer: &Result<Value, Rejected>,
@@ -1983,7 +2033,7 @@ impl Handlers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
-    pub(crate) fn wake_due(&mut self, cx: &mut Context<'_>) -> Advanced {
+    pub(crate) fn wake_due(&mut self, cx: &mut Context<'_, EmbeddedStore>) -> Advanced {
         let mut out = Advanced::default();
         let now = cx.now.wall_ms();
         let due = self.sleeping.take_due(now);
@@ -2003,7 +2053,7 @@ impl Handlers {
 
     fn perform(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, EmbeddedStore>,
         run: u64,
         request: &Requested,
         out: &mut Advanced,
@@ -2029,12 +2079,21 @@ impl Handlers {
             }
             2 => Performed::Now(self.call_effect(cx, run, argument, out)),
             3 => Performed::Now(
-                self.schedule_effect(cx, run, argument, out)
+                cx.step(|cx| self.schedule_effect(cx, run, argument, out))
                     .map_err(Rejected::from),
             ),
-            4 => Performed::Now(Self::cancel_effect(cx, argument, out).map_err(Rejected::from)),
-            5 => Performed::Now(self.store_effect(cx, argument, out).map_err(Rejected::from)),
-            6 => Performed::Now(Self::get_effect(cx, argument).map_err(Rejected::from)),
+            4 => Performed::Now(
+                cx.step(|cx| Self::cancel_effect(cx, argument, out))
+                    .map_err(Rejected::from),
+            ),
+            5 => Performed::Now(
+                cx.step(|cx| self.store_effect(cx, argument, out))
+                    .map_err(Rejected::from),
+            ),
+            6 => Performed::Now(
+                cx.step(|cx| Self::get_effect(cx, argument))
+                    .map_err(Rejected::from),
+            ),
             op => Performed::Now(Err(
                 fault("EMBEDDED_INVARIANT", &format!("no effect {op}")).into()
             )),
@@ -2044,7 +2103,7 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Awaited
     fn call_effect(
         &mut self,
-        cx: &mut Context<'_>,
+        cx: &mut Context<'_, EmbeddedStore>,
         run: u64,
         argument: &Value,
         out: &mut Advanced,

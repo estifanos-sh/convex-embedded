@@ -83,6 +83,18 @@ pub(crate) fn run<I, L, P>(
     }
 }
 
+/// docs/spec/storage/lifecycle.yaml, Stepped
+pub(crate) fn stepped<P>(
+    store: &EmbeddedStore,
+    read: impl FnOnce(&storage::Step<'_>) -> Result<P, StorageError>,
+) -> Result<P, StorageError> {
+    match run(store, &(), &mut (), |(), (), step| read(step)) {
+        Attempt::Landed(answer) => Ok(answer),
+        Attempt::Failed(error) | Attempt::Joined(error) => Err(error),
+        Attempt::Refused(reason) => Err(reason.error()),
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/end.md, Failed
 #[derive(Clone, Copy)]
 pub(crate) enum Asked {

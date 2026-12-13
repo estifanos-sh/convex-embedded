@@ -1,7 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Reported; docs/spec/sync/peers.yaml, Observed; docs/spec/sync/keys.yaml, Observed
 
 use binding::{CoreEffect, KeysReport, PeersReport};
-use storage::{EmbeddedStore, StorageError};
+use storage::StorageError;
 
 use crate::outbox::Outbox;
 use crate::peers::Peers;
@@ -60,7 +60,7 @@ impl Reports {
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         peers: &mut Peers,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {

@@ -320,7 +320,7 @@ impl Schedule {
         next: &mut Owed<Next>,
         store: &EmbeddedStore,
         broken: &mut Broken,
-        read: &mut dyn FnMut(&EmbeddedStore) -> Result<Option<i64>, StorageError>,
+        read: &mut dyn FnMut(&storage::Step<'_>) -> Result<Option<i64>, StorageError>,
     ) -> Next {
         if let read @ Next::Read(_) = *next.input() {
             return read;
@@ -358,7 +358,7 @@ const fn precise(due: i64) -> f64 {
 }
 
 fn settle(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     at: i64,
     job: &str,
     outcome: &Outcome,

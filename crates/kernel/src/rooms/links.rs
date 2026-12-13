@@ -1,9 +1,8 @@
 //! docs/spec/sync/peers.yaml, Room, Dialed
 
 use super::{
-    BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era, Link,
-    Moved, Outbox, Reader, Room, Rooms, Scope, Side, StorageError, Stream, VecDeque, Writer,
-    unasked,
+    BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, Era, Link, Moved, Outbox,
+    Reader, Room, Rooms, Scope, Side, StorageError, Stream, VecDeque, Writer, unasked,
 };
 
 impl Rooms {
@@ -343,7 +342,7 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Homes, Dialed
     pub(super) fn dial(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         relay: Option<&str>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {

@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, Step, StorageError};
 
 use crate::RemoteResult;
 
@@ -56,7 +56,7 @@ impl Store {
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     pub(crate) fn leaves(&self, partition: &str) -> RemoteResult<bool> {
         self.fenced()?;
-        Ok(!self.held.identity().named(partition))
+        Ok(!self.held.standing().named(partition))
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
@@ -64,16 +64,12 @@ impl Store {
         self.partition
             .borrow()
             .as_deref()
-            .is_some_and(|bound| !self.held.identity().named(bound))
+            .is_some_and(|bound| !self.held.standing().named(bound))
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Post
     #[inline(never)]
-    fn run(
-        &self,
-        access: Access,
-        work: &mut dyn FnMut(&EmbeddedStore),
-    ) -> Result<(), StorageError> {
+    fn run(&self, access: Access, work: &mut dyn FnMut(&Step<'_>)) -> Result<(), StorageError> {
         if matches!(access, Access::Partition) {
             self.fenced()?;
         }
@@ -87,12 +83,12 @@ impl Store {
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     fn fence(&self) -> Result<String, StorageError> {
         self.fenced()?;
-        Ok(self.held.identity().key())
+        Ok(self.held.standing().key())
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     fn fenced(&self) -> Result<(), StorageError> {
-        let identity = self.held.identity();
+        let identity = self.held.standing();
         let mut partition = self.partition.borrow_mut();
         match partition.as_deref() {
             Some(bound) if identity.named(bound) => Ok(()),
@@ -134,7 +130,7 @@ impl Store {
     pub(crate) fn step<T>(
         &self,
         access: Access,
-        work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
+        work: impl FnOnce(&Step<'_>) -> RemoteResult<T>,
     ) -> RemoteResult<T> {
         let mut work = Some(work);
         let mut result = None;

@@ -1,7 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Prefixed
 
 use rustc_hash::FxHashMap;
-use storage::{EmbeddedStore, StorageError};
+use storage::StorageError;
 use value::{Minted, Value};
 
 /// docs/spec/runtime/dispatch.yaml, Prefixed
@@ -31,7 +31,7 @@ impl Ids {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Prefixed
-pub(crate) fn filed(store: &EmbeddedStore, value: &mut Value) -> Result<(), StorageError> {
+pub(crate) fn filed(store: &storage::Step<'_>, value: &mut Value) -> Result<(), StorageError> {
     let mut filed = FxHashMap::default();
     let mut refused = None;
     value.held_minted(&mut |text| {

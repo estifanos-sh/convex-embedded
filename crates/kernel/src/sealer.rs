@@ -418,7 +418,7 @@ impl Sealer {
             self.store = Some(Arc::clone(store));
             self.held.unload();
         }
-        let partition = store.identity().key();
+        let partition = store.standing().key();
         if self.stood.as_ref() != Some(&partition) {
             self.held = Held::Unloaded;
             self.restated = true;
@@ -436,11 +436,17 @@ impl Sealer {
         let Some(seed) = seed else {
             return false;
         };
-        self.load(store, (partition, changes), seed)
+        let loaded = crate::broken::stepped(store, |step| {
+            Ok(self.load(step, (partition, changes), seed))
+        });
+        loaded.unwrap_or_else(|error| self.fail(error.code(), error.into()))
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
-    fn held_audiences(&self, store: &EmbeddedStore) -> Result<Vec<(String, String)>, StorageError> {
+    fn held_audiences(
+        &self,
+        store: &storage::Step<'_>,
+    ) -> Result<Vec<(String, String)>, StorageError> {
         let tables: BTreeSet<&str> = self
             .readers
             .values()
@@ -478,7 +484,7 @@ impl Sealer {
     #[inline(never)]
     fn load(
         &mut self,
-        store: &Arc<EmbeddedStore>,
+        store: &storage::Step<'_>,
         (partition, changes): (String, u32),
         seed: &seal::Seed,
     ) -> bool {
@@ -555,7 +561,7 @@ impl Sealer {
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn withheld(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
     ) -> Result<Option<u64>, storage::StorageError> {
         let floor = match (self.held.keys(), self.unsent.as_ref()) {
             (Some(keys), _) => keys.withheld(),
@@ -587,7 +593,7 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Owes; docs/spec/sync/keys.yaml, Added
-    fn queued(&mut self, store: &EmbeddedStore) -> Result<(), storage::StorageError> {
+    fn queued(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         if let Some(keys) = self.held.keys_mut() {
             queued(&self.readers, store, keys)?;
         }
@@ -598,7 +604,7 @@ impl Sealer {
     #[inline(never)]
     pub(crate) fn seal(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         entropy: &mut Entropy,
         sealed: &[crate::handlers::SealedArg],
         args: &mut Value,
@@ -741,7 +747,10 @@ impl Sealer {
         };
         let mut walked = Walked::default();
         self.numbers = None;
-        let moved = self.walk(&store, &mut decoded, 0, &mut walked);
+        let moved = crate::broken::stepped(&store, |step| {
+            Ok(self.walk(step, &mut decoded, 0, &mut walked))
+        })
+        .unwrap_or_else(|error| Err(error.into()));
         let kept = walked.unopened > 0;
         if !walked.loading && moved.is_ok() {
             self.pending = self.pending.saturating_add(walked.unopened);
@@ -770,7 +779,8 @@ impl Sealer {
         };
         let mut walked = Walked::default();
         self.numbers = None;
-        self.walk(&store, value, 0, &mut walked)?;
+        crate::broken::stepped(&store, |step| Ok(self.walk(step, value, 0, &mut walked)))
+            .map_err(Failure::from)??;
         if walked.loading {
             return Err(unheld(
                 "a sealed value this action read waits on a key the deployment has not answered",
@@ -867,10 +877,7 @@ impl Sealer {
                 user: user.clone(),
             });
             let row = hosted(store, &readers.table, &audience).unwrap_or(audience);
-            let queued = store
-                .remote()
-                .envelope()
-                .span()
+            let queued = crate::broken::stepped(store, |step| step.remote().envelope().span())
                 .map_or_default(|(_, newest)| newest.cast_unsigned());
             match self.held.keys_mut() {
                 Some(keys) => keys.deleted(&readers.table, &row, &user, &held, queued),
@@ -886,12 +893,15 @@ impl Sealer {
             return;
         }
         let Some(filed) = RowId::decode(id)
-            .and_then(|row| store.id().resolve(table, row).ok())
+            .and_then(|row| {
+                crate::broken::stepped(store, |step| step.id().resolve(table, row)).ok()
+            })
             .map(|filing| filing.id().to_owned())
         else {
             return;
         };
-        if let Ok(Some(doc)) = store.doc().image(table, &filed) {
+        if let Ok(Some(doc)) = crate::broken::stepped(store, |step| step.doc().image(table, &filed))
+        {
             let audience = doc.get(&readers.audience).and_then(Value::as_str);
             let user = doc.get(&readers.field).and_then(Value::as_str);
             self.member(store, table, &held, audience, user);
@@ -933,7 +943,7 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Walked
     fn walk(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         value: &mut Value,
         depth: usize,
         walked: &mut Walked,
@@ -978,7 +988,7 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Walked
-    fn table_of(&mut self, store: &EmbeddedStore, id: &str) -> Result<Option<String>, Failure> {
+    fn table_of(&mut self, store: &storage::Step<'_>, id: &str) -> Result<Option<String>, Failure> {
         let Some(row) = RowId::decode(id) else {
             return Ok(None);
         };
@@ -1006,7 +1016,7 @@ impl Sealer {
 
     fn document(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         table: &str,
         object: &mut value::Object,
         walked: &mut Walked,
@@ -1157,7 +1167,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Opened, Unkeyed
     pub(crate) fn open_placed(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         place: &Place,
         envelope: &[u8],
     ) -> Result<Value, Unsealed> {
@@ -1203,7 +1213,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Image, Unkeyed
     pub(crate) fn seal_written(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         entropy: &mut Entropy,
         (table, field): (&str, &str),
         row: &Value,
@@ -1301,7 +1311,7 @@ impl Sealer {
     #[inline(never)]
     pub(crate) fn reseal(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         entropy: &mut Entropy,
         table: &str,
         before: &Value,
@@ -1375,7 +1385,7 @@ impl Sealer {
     /// docs/spec/sync/keys.yaml, Generation
     pub(crate) fn removable(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         table: &str,
         before: &Value,
     ) -> Result<(), Failure> {
@@ -1472,18 +1482,18 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    pub(crate) fn keep(&mut self) -> Result<bool, storage::StorageError> {
-        self.flush()?;
+    pub(crate) fn keep(&mut self, step: &storage::Step<'_>) -> Result<bool, storage::StorageError> {
+        self.flush(step)?;
         let told = self.held.keys_mut().is_some_and(Keys::told);
         self.keyed |= told;
         Ok(told)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    fn flush(&mut self) -> Result<(), storage::StorageError> {
-        let Some(store) = self.store.as_ref() else {
+    fn flush(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
+        if self.store.is_none() {
             return Ok(());
-        };
+        }
         if !self.remembered.is_empty() || !self.unmembered.is_empty() || !self.deletes.is_empty() {
             let kept = KeyringsHeld {
                 members: std::mem::take(&mut self.remembered),
@@ -1491,7 +1501,7 @@ impl Sealer {
                 deleted: std::mem::take(&mut self.deletes),
                 ..KeyringsHeld::default()
             };
-            let written = store.keyrings().keep(&store.identity().key(), &kept);
+            let written = store.keyrings().keep(&store.standing().key(), &kept);
             if written.is_err() {
                 self.remembered = kept.members;
                 self.unmembered = kept.unmembered;
@@ -1532,7 +1542,7 @@ impl Sealer {
     /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn tips(&self) -> Result<Vec<remote::link::wire::Tip>, storage::StorageError> {
         match (self.held.keys(), self.store.as_ref()) {
-            (Some(keys), Some(store)) => keys.tips(store),
+            (Some(keys), Some(store)) => crate::broken::stepped(store, |step| keys.tips(step)),
             _ => Ok(Vec::new()),
         }
     }
@@ -1543,7 +1553,9 @@ impl Sealer {
         far: &[remote::link::wire::Tip],
     ) -> Result<(Vec<remote::link::wire::Records>, bool), storage::StorageError> {
         match (self.held.keys(), self.store.as_ref()) {
-            (Some(keys), Some(store)) => keys.lacks(store, far),
+            (Some(keys), Some(store)) => {
+                crate::broken::stepped(store, |step| keys.lacks(step, far))
+            }
             _ => Ok((Vec::new(), false)),
         }
     }
@@ -1555,7 +1567,9 @@ impl Sealer {
         far: &[remote::link::senders::Range],
     ) -> Result<Option<remote::link::wire::Records>, storage::StorageError> {
         match (self.held.keys(), self.store.as_ref()) {
-            (Some(keys), Some(store)) => keys.ranged(store, root, far),
+            (Some(keys), Some(store)) => {
+                crate::broken::stepped(store, |step| keys.ranged(step, root, far))
+            }
             _ => Ok(None),
         }
     }
@@ -1572,8 +1586,10 @@ impl Sealer {
         if records.is_empty() {
             return Ok(false);
         }
-        keys.linked(store, records)?;
-        keys.advance(store, entropy)?;
+        crate::broken::stepped(store, |step| {
+            keys.linked(step, records)?;
+            keys.advance(step, entropy)
+        })?;
         let moved = keys.told();
         self.keyed |= moved;
         Ok(moved)
@@ -1593,8 +1609,10 @@ impl Sealer {
             return self.unsent_turn(&answers);
         };
         self.unsent = None;
-        keys.answered(store, answers)?;
-        keys.advance(store, entropy)?;
+        crate::broken::stepped(store, |step| {
+            keys.answered(step, answers)?;
+            keys.advance(step, entropy)
+        })?;
         let moved = keys.told();
         self.keyed |= moved;
         Ok(moved)
@@ -1607,7 +1625,9 @@ impl Sealer {
     ) -> Result<bool, storage::StorageError> {
         self.unsent_open()?;
         match (self.unsent.as_mut(), self.store.as_ref()) {
-            (Some(unsent), Some(store)) => unsent.answered(store, answers),
+            (Some(unsent), Some(store)) => {
+                crate::broken::stepped(store, |step| unsent.answered(step, answers))
+            }
             _ => Ok(false),
         }
     }
@@ -1623,7 +1643,9 @@ impl Sealer {
                 .as_ref()
                 .is_none_or(|unsent| unsent.partition() != partition)
         {
-            self.unsent = Some(Unsent::open(store, partition)?);
+            self.unsent = Some(crate::broken::stepped(store, |step| {
+                Unsent::open(step, partition)
+            })?);
         }
         Ok(())
     }
@@ -1714,7 +1736,7 @@ impl Sealer {
             !self
                 .stood
                 .as_deref()
-                .is_some_and(|stood| store.identity().named(stood))
+                .is_some_and(|stood| store.standing().named(stood))
         });
         if self.keying || moved || (self.online && !self.identified) {
             return Ok(());
@@ -1744,7 +1766,7 @@ impl Sealer {
     pub(crate) fn invite(
         &mut self,
         entropy: &mut Entropy,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         audience: &str,
         url: &str,
     ) -> Moved {
@@ -1872,7 +1894,7 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Declared
     fn audience_of(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         id: &str,
     ) -> Result<Option<(String, String)>, storage::StorageError> {
         let mut tables = self.readers.values().map(|readers| readers.table.as_str());
@@ -1904,9 +1926,13 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Invited
-    pub(crate) fn present(&mut self, host: &mut dyn Share) -> Result<(), storage::StorageError> {
+    pub(crate) fn present(
+        &mut self,
+        step: &storage::Step<'_>,
+        host: &mut dyn Share,
+    ) -> Result<(), storage::StorageError> {
         if self.held.keys().is_some_and(Keys::sharing) {
-            self.flush()?;
+            self.flush(step)?;
         }
         if let Some(keys) = self.held.keys_mut() {
             keys.present(host);
@@ -2019,7 +2045,7 @@ impl Sealer {
 /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
 fn queued(
     readers: &BTreeMap<String, Readers>,
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     keys: &mut Keys,
 ) -> Result<(), storage::StorageError> {
     let envelope = store.remote().envelope();
@@ -2182,16 +2208,14 @@ fn resealed(
 fn hosted(store: &EmbeddedStore, table: &str, id: &str) -> Option<String> {
     let row = RowId::decode(id)?;
     let hosted_id = matches!(row, RowId::Hosted { .. });
-    store
-        .id()
-        .resolve(table, row)
+    crate::broken::stepped(store, |step| step.id().resolve(table, row))
         .ok()?
         .hosted()
         .or_else(|| hosted_id.then(|| id.to_owned()))
 }
 
 /// docs/spec/sync/keys.yaml, Module, Rooted
-fn principal(store: &EmbeddedStore) -> Result<Option<String>, storage::StorageError> {
+fn principal(store: &storage::Step<'_>) -> Result<Option<String>, storage::StorageError> {
     if let Some(user) = store.identity().user()? {
         return Ok(Some(user));
     }

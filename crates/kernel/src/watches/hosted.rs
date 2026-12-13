@@ -897,11 +897,7 @@ fn ranged(set: &ReadSet) -> Vec<&str> {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readback
-fn retained(
-    store: &storage::EmbeddedStore,
-    view: &mut View,
-    key: &str,
-) -> Result<bool, StorageError> {
+fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<bool, StorageError> {
     let known = view
         .retained
         .as_ref()
@@ -937,7 +933,7 @@ fn retained(
 
 /// docs/spec/runtime/dispatch.yaml, Readback
 fn kept(
-    store: &storage::EmbeddedStore,
+    store: &storage::Step<'_>,
     view: &mut View,
     key: &str,
     spans: Option<u64>,
@@ -955,7 +951,7 @@ fn kept(
 
 /// docs/spec/queries/pagination.yaml, Complete
 fn spanned(
-    store: &storage::EmbeddedStore,
+    store: &storage::Step<'_>,
     view: &mut View,
     key: &str,
     turn: u64,

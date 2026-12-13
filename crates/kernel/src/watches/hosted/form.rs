@@ -8,7 +8,6 @@ use crate::handlers::cursor::Cursor;
 use crate::handlers::{Done, Reads};
 use remote::RemoteCursor;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use storage::{ColValue, StorageError};
 use value::{Object, Value};
 
@@ -37,6 +36,7 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn form(
         &self,
+        step: &storage::Step<'_>,
         watch: Watch,
         walk: Option<&storage::walk::Walk>,
         touched: &mut BTreeSet<(String, String)>,
@@ -46,7 +46,7 @@ impl Watches {
         };
         let view = &entry.view;
         let mut args = Value::decode(&entry.request.args).unwrap_or(Value::Null);
-        if !self.hosted_args(&mut args, walk, touched)? {
+        if !Self::hosted_args(step, &mut args, walk, touched)? {
             return Ok(None);
         }
         let Ok(cursor) = &view.cursor else {
@@ -74,7 +74,8 @@ impl Watches {
                 .and_then(|start| Cursor::decode(start))
                 .unwrap_or_else(|| end.clone())
         });
-        let end = match self.boundary(
+        let end = match Self::boundary(
+            step,
             asked
                 .or_else(|| pinned.and_then(|end| Cursor::decode(end)))
                 .as_ref(),
@@ -99,7 +100,7 @@ impl Watches {
             .and_then(|_| self.hosts.pinned(view.seam.as_ref()))
             .and_then(|start| Cursor::decode(start));
         let start = anchored.as_ref().unwrap_or(cursor);
-        let row = match self.boundary(Some(start), touched)? {
+        let row = match Self::boundary(step, Some(start), touched)? {
             Boundary::Row(row) => row,
             // docs/spec/sync/pages.yaml, Stand
             Boundary::Sealed(sealed) => {
@@ -131,7 +132,7 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn hosted_args(
-        &self,
+        step: &storage::Step<'_>,
         args: &mut Value,
         walk: Option<&storage::walk::Walk>,
         touched: &mut BTreeSet<(String, String)>,
@@ -151,7 +152,7 @@ impl Watches {
                 continue;
             };
             touched.insert((table.to_owned(), local.clone()));
-            let Some(hosted) = self.hosted_id(table, id)? else {
+            let Some(hosted) = Self::hosted_id(step, table, id)? else {
                 return Ok(false);
             };
             if let Some(slot) = args.pointer_mut(&pointer) {
@@ -163,22 +164,26 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn hosted_id(
-        &self,
+        step: &storage::Step<'_>,
         table: &str,
         id: value::RowId<'_>,
     ) -> Result<Option<String>, StorageError> {
-        Ok(self.store.id().resolve(table, id)?.hosted())
+        Ok(step.id().resolve(table, id)?.hosted())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
-    pub(super) fn pending(&self, table: &str, id: value::RowId<'_>) -> Result<bool, StorageError> {
-        let filing = self.store.id().resolve(table, id)?;
-        self.store.id().pending(table, &filing)
+    pub(super) fn pending(
+        step: &storage::Step<'_>,
+        table: &str,
+        id: value::RowId<'_>,
+    ) -> Result<bool, StorageError> {
+        let filing = step.id().resolve(table, id)?;
+        step.id().pending(table, &filing)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn boundary(
-        &self,
+        step: &storage::Step<'_>,
         cursor: Option<&Cursor>,
         touched: &mut BTreeSet<(String, String)>,
     ) -> Result<Boundary, StorageError> {
@@ -199,10 +204,10 @@ impl Watches {
         let named = value::RowId::decode(row);
         let convex_id = if let Some((table, id)) = named.and_then(|id| Some((id.table()?, id))) {
             touched.insert((table.to_owned(), row.clone()));
-            match self.hosted_id(table, id)? {
+            match Self::hosted_id(step, table, id)? {
                 Some(convex_id) => convex_id,
                 // docs/spec/queries/pagination.yaml, Refused
-                None if !self.pending(table, id)? => row.clone(),
+                None if !Self::pending(step, table, id)? => row.clone(),
                 None => return Ok(Boundary::Unmapped),
             }
         } else if named.is_some() {
@@ -232,7 +237,7 @@ impl Watches {
                         let mapped = match named {
                             Some((table, id)) => {
                                 touched.insert((table.to_owned(), text.clone()));
-                                self.hosted_id(table, id)?
+                                Self::hosted_id(step, table, id)?
                             }
                             None => None,
                         };
@@ -279,9 +284,15 @@ impl Watches {
                     broken,
                     crate::broken::Asked::Somebody,
                     |budgets| &mut budgets.formed,
-                    |watches, _| {
-                        outcome =
-                            watches.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
+                    |watches, step| {
+                        outcome = watches.hosted(
+                            step,
+                            watch,
+                            (&bytes, value.as_ref()),
+                            reads,
+                            scoped,
+                            lens,
+                        );
                         watches.prune(watch);
                         Ok(())
                     },
@@ -302,8 +313,8 @@ impl Watches {
                     broken,
                     crate::broken::Asked::Somebody,
                     |budgets| &mut budgets.formed,
-                    |watches, _| {
-                        outcome = watches.landed(watch, reads, scoped, lens);
+                    |watches, step| {
+                        outcome = watches.landed(step, watch, reads, scoped, lens);
                         Ok(())
                     },
                 );
@@ -336,6 +347,7 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Served
     pub(super) fn hosted(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         (bytes, value): (&[u8], Option<&Value>),
         reads: &Reads,
@@ -345,14 +357,14 @@ impl Watches {
         let mut withheld = false;
         let mut local = false;
         if scoped {
-            let key = self.scoping(watch, lens);
+            let key = self.scoping(step, watch, lens);
             let (own, archived) = if reads.waiting {
                 (false, false)
             } else {
-                self.own(watch, reads, (key.as_deref(), lens))?
+                self.own(step, watch, reads, (key.as_deref(), lens))?
             };
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
-                withheld = self.unreturned(watch, (key, lens), own)?;
+                withheld = self.unreturned(step, watch, (key, lens), own)?;
             }
             local = (own || archived) && !withheld && !reads.unpinned();
         }
@@ -377,18 +389,18 @@ impl Watches {
                 return Ok(Err(refused));
             }
         }
-        self.serve(watch, (bytes, value), reads, scoped, lens)
+        self.serve(step, watch, (bytes, value), reads, scoped, lens)
             .map(Ok)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Served, Readback; docs/spec/queries/watches.yaml, Overlay, `OwnWrites`, Refused; docs/spec/mutations/revisions.yaml, Listed
     pub(super) fn own(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         reads: &Reads,
         (key, lens): (Option<&str>, &Lens<'_>),
     ) -> Result<(bool, bool), StorageError> {
-        let store = Arc::clone(&self.store);
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
         let current = key.filter(|key| !online || self.hosts.scope.landed(key));
@@ -412,15 +424,15 @@ impl Watches {
         {
             #[cfg(feature = "counters")]
             let _touching = storage::Phase::enter("watch readback");
-            reading.touch(entry, &store, (&moved, &withheld))?;
+            reading.touch(entry, step, (&moved, &withheld))?;
         }
-        let (held, archived) = view.edits.read(&store, &reads.set.docs)?;
+        let (held, archived) = view.edits.read(step, &reads.set.docs)?;
         // docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, OwnWrites
         let bare = match key {
             Some(key)
                 if current.is_none() && refused.is_none() && (held == Hold::Edit || archived) =>
             {
-                !kept(&store, view, key, spans)?
+                !kept(step, view, key, spans)?
             }
             _ => false,
         };
@@ -428,7 +440,7 @@ impl Watches {
             Hold::Edit => !bare,
             Hold::Applied(commit) => match (refused, current) {
                 (Some(at), _) => at.is_some_and(|at| at < commit),
-                (None, Some(key)) => kept(&store, view, key, spans)?,
+                (None, Some(key)) => kept(step, view, key, spans)?,
                 (None, None) => false,
             },
             Hold::Archived | Hold::Free => false,
@@ -436,7 +448,7 @@ impl Watches {
         let ranging: Vec<String> = match refused {
             Some(Some(at)) => {
                 let tables = ranged(&reads.set);
-                if !own && store.remote().settled().written(&tables, at)? {
+                if !own && step.remote().settled().written(&tables, at)? {
                     own = true;
                 }
                 tables.into_iter().map(str::to_owned).collect()

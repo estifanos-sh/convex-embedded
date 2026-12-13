@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use binding::Failure;
 use seal::{Bound, Entropy, HANDLE, Key, Stream};
-use storage::{CHUNK_ROOM, EmbeddedStore, FileMetadata, IdMappingContent, SEALED, StorageError};
+use storage::{CHUNK_ROOM, FileMetadata, IdMappingContent, SEALED, StorageError};
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
@@ -35,7 +35,7 @@ impl Envelope {
     /// docs/spec/sync/sealer.yaml, Streamed
     fn read(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         mut at: u64,
         len: u64,
         out: &mut Vec<u8>,
@@ -108,7 +108,7 @@ impl Plain {
     /// docs/spec/sync/sealer.yaml, Streamed
     pub(crate) fn read(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         index: u32,
         out: &mut Vec<u8>,
     ) -> Result<bool, StorageError> {
@@ -190,7 +190,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn attach_all(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         entropy: &mut Entropy,
         attaching: &[Attachment],
     ) -> Result<(), Unsealed> {
@@ -209,7 +209,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached
     fn attach(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         entropy: &mut Entropy,
         id: &str,
         audience: (&str, &str),
@@ -264,7 +264,7 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Streamed
     fn seal_file(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         entropy: &mut Entropy,
         metadata: &FileMetadata,
         audience: (&str, &str),
@@ -311,7 +311,7 @@ impl Sealer {
     }
 
     fn stream_file(
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         stream: &Stream,
         body: &storage::FileBody,
         chunks: u32,
@@ -359,7 +359,7 @@ impl Sealer {
     #[inline(never)]
     pub(crate) fn name(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         sealed_args: &[&str],
         args: &Value,
     ) -> Result<Vec<String>, Failure> {
@@ -408,7 +408,7 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
-    pub(crate) fn name_all(store: &EmbeddedStore, naming: &[String]) -> Result<(), Failure> {
+    pub(crate) fn name_all(store: &storage::Step<'_>, naming: &[String]) -> Result<(), Failure> {
         for id in naming {
             store.file().name(id)?;
         }
@@ -418,7 +418,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) fn opening(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         metadata: &FileMetadata,
     ) -> Result<Option<Plain>, Unread> {
         if metadata.content_type.as_deref() != Some(SEALED) || !self.filing() {
@@ -447,7 +447,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Served
     fn opened_under(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         metadata: &FileMetadata,
         (audience, place): ((&str, &str), (&str, &str)),
     ) -> Result<Option<Plain>, Unread> {
@@ -474,7 +474,7 @@ impl Sealer {
     )]
     fn envelope(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         metadata: &FileMetadata,
     ) -> Result<Option<(Envelope, Vec<u8>)>, Unread> {
         let Some(body) = store
@@ -504,7 +504,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Served
     fn audiences(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         metadata: &FileMetadata,
         (at, handle): (u32, [u8; HANDLE]),
     ) -> Result<Audiences, Unread> {
@@ -584,7 +584,7 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Served
     fn under(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         envelope: &mut Envelope,
         prefix: &[u8],
         (at, handle): (u32, [u8; HANDLE]),

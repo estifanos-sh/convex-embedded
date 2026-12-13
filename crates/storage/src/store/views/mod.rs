@@ -47,8 +47,26 @@ impl<'a> FieldAt<'a> {
 
 // docs/engineering/shape.yaml, Composition
 macro_rules! receivers {
-    ($($name:ident: $module:ident::$view:ident),* $(,)?) => {
+    (held { $($held:ident: $hmodule:ident::$hview:ident),* $(,)? }
+     stepped { $($name:ident: $module:ident::$view:ident),* $(,)? }) => {
+        // docs/spec/storage/lifecycle.yaml, Stepped
         impl EmbeddedStore {
+            $(
+                #[must_use]
+                pub fn $held(&self) -> $hmodule::$hview<'_> {
+                    $hmodule::$hview { store: self }
+                }
+            )*
+            $(
+                #[must_use]
+                #[cfg(feature = "counters")]
+                pub fn $name(&self) -> $module::$view<'_> {
+                    $module::$view { store: self }
+                }
+            )*
+        }
+
+        impl super::Step<'_> {
             $(
                 #[must_use]
                 pub fn $name(&self) -> $module::$view<'_> {
@@ -60,32 +78,39 @@ macro_rules! receivers {
 }
 
 receivers! {
-    book: book::Book,
-    keyrings: keyrings::Keyrings,
-    remote: remote::Remote,
-    schedule: schedule::Schedule,
-    upload: upload::Upload,
-    doc: doc::Doc,
-    id: id::Id,
-    file: file::File,
-    download: download::Download,
-    stage: stage::Stage,
-    mutation: mutation::Mutation,
-    result: result::Results,
-    migration: migration::Migration,
-    identity: identity::Identity,
-    clock: clock::Clock,
-    deployment: deployment::Deployment,
-    fence: fence::Fence,
-    fields: fields::Fields,
-    gate: gate::Gate,
-    held: held::Held,
-    run: run::Run,
-    wal: wal::Wal,
-    maintenance: maintenance::Maintenance,
-    replica: replica::Replica,
-    outbox: outbox::Outbox,
-    rooms: rooms::Rooms,
+    held {
+        standing: identity::Standing,
+        rooms: rooms::Rooms,
+        clock: clock::Clock,
+        gate: gate::Gate,
+        session: remote::Session,
+        barrier: remote::Barrier,
+    }
+    stepped {
+        identity: identity::Identity,
+        book: book::Book,
+        keyrings: keyrings::Keyrings,
+        remote: remote::Remote,
+        schedule: schedule::Schedule,
+        upload: upload::Upload,
+        doc: doc::Doc,
+        id: id::Id,
+        file: file::File,
+        download: download::Download,
+        stage: stage::Stage,
+        mutation: mutation::Mutation,
+        result: result::Results,
+        migration: migration::Migration,
+        deployment: deployment::Deployment,
+        fence: fence::Fence,
+        fields: fields::Fields,
+        held: held::Held,
+        run: run::Run,
+        wal: wal::Wal,
+        maintenance: maintenance::Maintenance,
+        replica: replica::Replica,
+        outbox: outbox::Outbox,
+    }
 }
 
 macro_rules! scoped {
@@ -93,7 +118,7 @@ macro_rules! scoped {
         $(
             $(#[$attr])*
             pub struct $view<'a> {
-                pub(super) store: &'a $crate::store::EmbeddedStore,
+                pub(crate) store: &'a $crate::store::EmbeddedStore,
             }
         )*
     };

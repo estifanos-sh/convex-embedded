@@ -42,7 +42,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/sync/peers.yaml, Dialed
     pub(super) fn book(&self, key: &[u8]) -> Message {
         let found = match <&[u8; 32]>::try_from(key) {
-            Ok(key) => self.store.book().read(key),
+            Ok(key) => crate::broken::stepped(&self.store, |step| step.book().read(key)),
             Err(_) => Ok(Vec::new()),
         };
         match found {
@@ -189,17 +189,18 @@ impl Core {
     pub(super) fn read(&mut self, request: &[u8]) -> Message {
         let answers = &mut self.answers;
         let mut reply = Message::default();
-        let reads = Reads {
-            handlers: self.handlers.as_ref(),
-            store: &self.store,
-            tally: &self.tally,
-            calls: &self.calls,
-        };
+        let (handlers, tally, calls) = (self.handlers.as_ref(), &self.tally, &self.calls);
         match crate::broken::Broken::held(self.broken.own(
             &self.store,
             crate::broken::Asked::Somebody,
             &mut self.budgets.file,
-            |_| {
+            |step| {
+                let reads = Reads {
+                    handlers,
+                    store: step,
+                    tally,
+                    calls,
+                };
                 reply = binding::answer_reads(&reads, answers, request);
                 Ok(())
             },

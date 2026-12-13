@@ -1,6 +1,6 @@
 //! docs/spec/runtime/calls.yaml, Answered
 
-use storage::{EmbeddedStore, StorageError};
+use storage::StorageError;
 
 use crate::{
     Bound, Encoded, Failure, FileMetadata, FileStoreInput, Handler, IdMap, IdentityState,
@@ -391,7 +391,7 @@ impl From<FileStoreInput> for storage::FileStoreInput {
     }
 }
 
-impl Handler for EmbeddedStore {
+impl Handler for storage::Step<'_> {
     fn identity_read(&self) -> Result<IdentityState, Failure> {
         let (identity_key, identity) = self.identity().read()?;
         Ok(IdentityState {

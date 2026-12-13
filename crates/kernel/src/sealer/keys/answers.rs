@@ -1,10 +1,10 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, KEY_ID, KeyringEntry,
-    KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, StorageError, Value,
-    Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number,
-    placed, refused, sender_of, unordered, unrootable, walk,
+    Audience, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient, KeyringWrap,
+    Keys, Name, Ordered, PAGE, Proposed, StorageError, Value, Wrapped, Wraps, agrees, apart,
+    bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused, sender_of,
+    unordered, unrootable, walk,
 };
 
 impl Keys {
@@ -454,7 +454,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Turn
-    pub(crate) fn keep(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+    pub(crate) fn keep(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         if self.unkept.logs.is_empty()
             && self.unkept.wraps.is_empty()
             && self.unkept.senders.is_empty()
@@ -496,7 +496,7 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn advance(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         entropy: &mut Entropy,
     ) -> Result<bool, StorageError> {
         let mut moved = false;

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use remote::{KeyringAnswer, KeyringAppend};
-use storage::{EmbeddedStore, KeyringUnsent, KeyringsHeld, StorageError};
+use storage::{KeyringUnsent, KeyringsHeld, StorageError};
 use value::{Hex, Object, Value};
 
 /// docs/spec/sync/sealer.yaml, Turn
@@ -26,7 +26,7 @@ pub(crate) struct Unsent {
 
 impl Unsent {
     /// docs/spec/sync/keys.yaml, Ordered
-    pub(crate) fn open(store: &EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
+    pub(crate) fn open(store: &storage::Step<'_>, partition: &str) -> Result<Self, StorageError> {
         let held = store.keyrings().held(partition)?;
         let bytes: BTreeMap<([u8; 32], [u8; 16], String), Vec<u8>> = held
             .senders
@@ -103,7 +103,7 @@ impl Unsent {
     /// docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn answered(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         answers: &[KeyringAnswer],
     ) -> Result<bool, StorageError> {
         let held = self.holds();
@@ -140,8 +140,8 @@ pub struct Resent(Unsent);
 #[cfg(feature = "counters")]
 impl Resent {
     /// docs/spec/sync/keys.yaml, Ordered
-    pub fn open(store: &EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
-        Unsent::open(store, partition).map(Self)
+    pub fn open(store: &storage::EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
+        crate::broken::stepped(store, |step| Unsent::open(step, partition)).map(Self)
     }
 
     #[must_use]
@@ -156,9 +156,9 @@ impl Resent {
     /// docs/spec/sync/keys.yaml, Ordered
     pub fn answered(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::EmbeddedStore,
         answers: &[KeyringAnswer],
     ) -> Result<bool, StorageError> {
-        self.0.answered(store, answers)
+        crate::broken::stepped(store, |step| self.0.answered(step, answers))
     }
 }

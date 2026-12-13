@@ -119,7 +119,7 @@ pub fn route(request: &[u8]) -> Option<Mode> {
 pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
     let mut reply = Message::default();
     match store.step(&mut |store| {
-        reply = answer::<storage::EmbeddedStore>(store, request);
+        reply = answer::<storage::Step<'_>>(store, request);
         Ok(())
     }) {
         Ok(()) => reply,

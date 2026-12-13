@@ -37,7 +37,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub fn store_uncache(&self) {
-        self.store.maintenance().uncache();
+        self.store.uncache();
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged

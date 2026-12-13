@@ -5,7 +5,6 @@ use super::super::retained::{Edits, Readback};
 use super::super::scope::Watch;
 use crate::handlers::Reads;
 use crate::outbox::Outbox;
-use std::sync::Arc;
 use storage::StorageError;
 use value::Value;
 
@@ -21,11 +20,11 @@ impl Watches {
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(super) fn unreturned(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         (key, lens): (&str, &Lens<'_>),
         own: bool,
     ) -> Result<bool, StorageError> {
-        let store = Arc::clone(&self.store);
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
         if !self.current(key) {
@@ -35,7 +34,7 @@ impl Watches {
             return Ok(false);
         };
         let view = &mut entry.view;
-        if !kept(&store, view, key, spans)? {
+        if !kept(step, view, key, spans)? {
             return Ok(false);
         }
         let Some(kept) = view.retained.as_mut().filter(|kept| kept.entry.withheld) else {
@@ -43,7 +42,7 @@ impl Watches {
         };
         let awake = |page: &str| lens.client.is_some_and(|client| client.awake(page));
         let live: Option<&dyn Fn(&str) -> bool> = online.then_some(&awake);
-        kept.withheld = store.result().withheld(&kept.entry.key, live)?;
+        kept.withheld = step.result().withheld(&kept.entry.key, live)?;
         if !kept.withheld {
             return Ok(false);
         }
@@ -53,17 +52,22 @@ impl Watches {
         }
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
+            None => kept.reading.insert(Readback::new(&kept.entry, step)?),
         };
-        if own || reading.moved(&store)? {
+        if own || reading.moved(step)? {
             return Err(StorageError::Unheld(entry.request.name.clone()));
         }
         Ok(true)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
-    pub(super) fn scoping(&mut self, watch: Watch, lens: &Lens<'_>) -> Option<String> {
-        let described = self.describe(watch, lens);
+    pub(super) fn scoping(
+        &mut self,
+        step: &storage::Step<'_>,
+        watch: Watch,
+        lens: &Lens<'_>,
+    ) -> Option<String> {
+        let described = self.describe(step, watch, lens);
         let entry = self.watched.get_mut(&watch)?;
         match described {
             Ok(key) => {
@@ -154,6 +158,7 @@ impl Watches {
     /// docs/spec/queries/watches.yaml, Throws; docs/spec/fields/sealed.yaml, Served
     pub(super) fn landed(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         reads: &Reads,
         scoped: bool,
@@ -162,11 +167,11 @@ impl Watches {
         if !scoped || reads.opened {
             return Ok(Ok(Landed::Run(true)));
         }
-        let Some(key) = self.scoping(watch, lens) else {
+        let Some(key) = self.scoping(step, watch, lens) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        let (own, _) = self.own(watch, reads, (Some(&key), lens))?;
-        let withheld = self.unreturned(watch, (&key, lens), own)?;
+        let (own, _) = self.own(step, watch, reads, (Some(&key), lens))?;
+        let withheld = self.unreturned(step, watch, (&key, lens), own)?;
         if own && !withheld && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }
@@ -177,7 +182,7 @@ impl Watches {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        if !current || !retained(&self.store, &mut entry.view, &key)? {
+        if !current || !retained(step, &mut entry.view, &key)? {
             return Ok(Ok(Landed::Run(false)));
         }
         if (!self.online() && !withheld) || reads.waiting {
@@ -190,7 +195,7 @@ impl Watches {
         else {
             return Ok(Ok(Landed::Run(false)));
         };
-        let copy = self.copy(watch, reads, &mut kept, None, lens);
+        let copy = self.copy(step, watch, reads, &mut kept, None, lens);
         let unread = withheld && !self.online();
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Ok(Landed::Run(false)));
@@ -219,6 +224,7 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Served
     pub(super) fn serve(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         (bytes, value): (&[u8], Option<&Value>),
         reads: &Reads,
@@ -244,7 +250,7 @@ impl Watches {
                 pins: true,
             });
         }
-        let key = self.scoping(watch, lens);
+        let key = self.scoping(step, watch, lens);
         let spans = (!self.online()).then_some(self.hosts.turns);
         let current = key.as_deref().is_some_and(|key| self.current(key));
         let Some(entry) = self.watched.get_mut(&watch) else {
@@ -253,7 +259,7 @@ impl Watches {
         let Some(key) = key else {
             return Ok(Served::run(entry.view.described.is_some()));
         };
-        let kept = kept(&self.store, &mut entry.view, &key, spans)?;
+        let kept = kept(step, &mut entry.view, &key, spans)?;
         if !current || !kept {
             return Ok(Served {
                 pins: kept || spans.is_some(),
@@ -273,7 +279,14 @@ impl Watches {
             return Ok(Served::run(false));
         };
         let mut edits = std::mem::take(&mut entry.view.edits);
-        let served = self.answer(watch, (bytes, value), reads, (&mut kept, &mut edits), lens);
+        let served = self.answer(
+            step,
+            watch,
+            (bytes, value),
+            reads,
+            (&mut kept, &mut edits),
+            lens,
+        );
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.retained = Some(kept);
             entry.view.edits = edits;
@@ -284,6 +297,7 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Served, Readback
     pub(super) fn answer(
         &mut self,
+        step: &storage::Step<'_>,
         watch: Watch,
         (bytes, value): (&[u8], Option<&Value>),
         reads: &Reads,
@@ -299,12 +313,11 @@ impl Watches {
             })?;
             &decoded
         };
-        let store = Arc::clone(&self.store);
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Readback::new(&kept.entry, &store)?),
+            None => kept.reading.insert(Readback::new(&kept.entry, step)?),
         };
-        let standing = reading.stands(&store, edits, (reads.foreign, &reads.misses), value)?;
+        let standing = reading.stands(step, edits, (reads.foreign, &reads.misses), value)?;
         let withheld = kept.withheld;
         // docs/spec/queries/pagination.yaml, Short
         let open = kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false));
@@ -329,17 +342,19 @@ impl Watches {
         if !standing.retained && !short && !ends && !reads.unreached && !withheld {
             return Ok(Served::run(true));
         }
-        Ok(match self.copy(watch, reads, kept, Some(value), lens)? {
-            None if withheld && !self.online() => {
-                return Err(StorageError::Unheld(kept.entry.key.clone()));
-            }
-            None => Served::run(false),
-            Some(cache) => Served {
-                cache: Some(cache),
-                complete: true,
-                local: false,
-                pins: true,
+        Ok(
+            match self.copy(step, watch, reads, kept, Some(value), lens)? {
+                None if withheld && !self.online() => {
+                    return Err(StorageError::Unheld(kept.entry.key.clone()));
+                }
+                None => Served::run(false),
+                Some(cache) => Served {
+                    cache: Some(cache),
+                    complete: true,
+                    local: false,
+                    pins: true,
+                },
             },
-        })
+        )
     }
 }

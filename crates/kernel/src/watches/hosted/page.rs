@@ -282,15 +282,15 @@ impl Watches {
             broken,
             crate::broken::Asked::Nobody,
             |budgets| &mut budgets.settled,
-            |watches, _| {
-                watches.settle(lens);
+            |watches, step| {
+                watches.settle(step, lens);
                 Ok(())
             },
         );
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
-    pub(super) fn settle(&mut self, lens: &Lens<'_>) {
+    pub(super) fn settle(&mut self, step: &storage::Step<'_>, lens: &Lens<'_>) {
         if self.hosts.identity.as_deref() != Some(lens.partition) {
             self.hosts.identity = Some(lens.partition.to_owned());
             let scoped: Vec<Watch> = self.hosts.scoped.iter().copied().collect();
@@ -299,7 +299,7 @@ impl Watches {
             }
         }
         for watch in std::mem::take(&mut self.hosts.pending) {
-            self.scoping(watch, lens);
+            self.scoping(step, watch, lens);
         }
     }
 }

@@ -6,7 +6,7 @@ use remote::KeyringAnswer;
 use remote::link::senders::{Range, Senders};
 use remote::link::wire::{Records, Tip};
 use seal::layout::{Entry, Name, Op};
-use storage::{EmbeddedStore, KeyringWrap, KeyringsHeld, StorageError};
+use storage::{KeyringWrap, KeyringsHeld, StorageError};
 use value::{Hex, Object, Value};
 
 use super::{HANDLE, Keys, kind_name, kind_of};
@@ -95,7 +95,7 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 
 impl Keys {
     /// docs/spec/sync/peers.yaml, Keyrings
-    pub(crate) fn tips(&self, store: &EmbeddedStore) -> Result<Vec<Tip>, StorageError> {
+    pub(crate) fn tips(&self, store: &storage::Step<'_>) -> Result<Vec<Tip>, StorageError> {
         let held = store.keyrings().held(&self.partition)?;
         Ok(logs(&held).into_values().map(|log| log.tip).collect())
     }
@@ -103,7 +103,7 @@ impl Keys {
     /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn lacks(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         far: &[Tip],
     ) -> Result<(Vec<Records>, bool), StorageError> {
         let held = store.keyrings().held(&self.partition)?;
@@ -149,7 +149,7 @@ impl Keys {
     /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn ranged(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         root: &[u8; 32],
         far: &[Range],
     ) -> Result<Option<Records>, StorageError> {
@@ -173,7 +173,7 @@ impl Keys {
     /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn linked(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         records: Vec<Records>,
     ) -> Result<bool, StorageError> {
         let mut logs = Vec::new();

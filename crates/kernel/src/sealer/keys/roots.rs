@@ -1,11 +1,10 @@
 //! docs/spec/sync/keys.yaml, Rooted, Recovery
 
 use super::{
-    Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, EmbeddedStore, Entropy, Entry,
-    Failure, Found, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent,
-    KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Rooted,
-    Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name, owing, rescuer,
-    text,
+    Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
+    Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Kind,
+    Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Rooted, Value, Wrap, Wrapped, deleted,
+    encoded, gone, keyed, kind_byte, kind_name, owing, rescuer, text,
 };
 
 impl Keys {
@@ -354,7 +353,7 @@ impl Keys {
         clippy::too_many_lines,
         reason = "one pass over every owed membership, each the root, removal, pending or add it owes"
     )]
-    pub(super) fn add(&mut self, store: &EmbeddedStore, entropy: &mut Entropy) -> bool {
+    pub(super) fn add(&mut self, store: &storage::Step<'_>, entropy: &mut Entropy) -> bool {
         let Some(account) = self.account.as_ref().map(|account| account.root) else {
             return false;
         };
@@ -494,7 +493,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Added
     pub(super) fn delivered_deleted(
         &self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         name: &(String, String),
         owed: &Owed,
     ) -> bool {

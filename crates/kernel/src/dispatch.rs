@@ -19,7 +19,7 @@ use crate::handlers::{
 use crate::outbox::On;
 use crate::schedule::Outcome;
 use crate::watches::{Lens, Watches, Withheld};
-use storage::{EmbeddedStore, Owed, StorageError};
+use storage::{Owed, StorageError};
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
 const JOB: u32 = u32::MAX;
@@ -226,17 +226,18 @@ impl Core {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
         };
-        let barrier = match self.store.remote().envelope().span() {
-            Ok((_, high)) => high,
-            Err(error) => {
-                return self.outbox.settle(
-                    call,
-                    CoreAnswer::Failed {
-                        failure: binding::Failure::from(error),
-                    },
-                );
-            }
-        };
+        let barrier =
+            match crate::broken::stepped(&self.store, |step| step.remote().envelope().span()) {
+                Ok((_, high)) => high,
+                Err(error) => {
+                    return self.outbox.settle(
+                        call,
+                        CoreAnswer::Failed {
+                            failure: binding::Failure::from(error),
+                        },
+                    );
+                }
+            };
         self.hosted.defer(
             call,
             request.name.clone(),
@@ -326,7 +327,9 @@ impl Core {
                 .outbox
                 .settle(call, answer_of(crate::handlers::answered(record))),
             Ok(None) => {
-                let barrier = match self.store.remote().envelope().span() {
+                let barrier = match crate::broken::stepped(&self.store, |step| {
+                    step.remote().envelope().span()
+                }) {
                     Ok((_, high)) => high,
                     Err(error) => {
                         return self.outbox.settle(
@@ -383,7 +386,7 @@ impl Core {
         }
         let options = options_of(request, identity, partition, token, push, pins);
         let mut cx = Context {
-            store: &self.store,
+            store: &*self.store,
             urls: &mut self.urls,
             now,
             standing: self.calls.partition(),
@@ -562,7 +565,7 @@ impl Core {
             return;
         };
         let mut cx = Context {
-            store: &self.store,
+            store: &*self.store,
             urls: &mut self.urls,
             now,
             standing: self.calls.partition(),
@@ -580,7 +583,7 @@ impl Core {
             return;
         };
         let mut cx = Context {
-            store: &self.store,
+            store: &*self.store,
             urls: &mut self.urls,
             now,
             standing: self.calls.partition(),
@@ -747,7 +750,7 @@ pub(crate) struct Read {
 
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/keys.yaml, Ordered
 fn read(
-    store: &EmbeddedStore,
+    store: &storage::Step<'_>,
     watches: &Watches,
     commit: &Commit,
     binds: bool,

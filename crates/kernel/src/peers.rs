@@ -115,7 +115,7 @@ enum RoomWork {
 }
 
 impl RoomWork {
-    fn step(&self, store: &EmbeddedStore, rooms: &mut Rooms) -> Result<Moved, StorageError> {
+    fn step(&self, store: &storage::Step<'_>, rooms: &mut Rooms) -> Result<Moved, StorageError> {
         match self {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
@@ -217,7 +217,7 @@ impl Peers {
     }
 
     /// docs/spec/sync/peers.yaml, Book; docs/spec/storage/end.md, Failed
-    pub(crate) fn book(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+    pub(crate) fn book(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         if self.unwritten.started {
             store.book().browsed()?;
             self.unwritten.started = false;
@@ -333,16 +333,16 @@ impl Peers {
 
     fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) {
         self.work
-            .push_back((store.identity().key(), Owed::Fresh(work)));
+            .push_back((store.standing().key(), Owed::Fresh(work)));
     }
 
     pub(crate) fn drive(&mut self, store: &EmbeddedStore, broken: &mut Broken) -> Moved {
         while let Some((key, owed)) = self.work.pop_front() {
-            if !store.identity().named(&key) {
+            if !store.standing().named(&key) {
                 continue;
             }
-            match broken.step(store, owed, &mut self.rooms, |work, rooms, _| {
-                work.step(store, rooms)
+            match broken.step(store, owed, &mut self.rooms, |work, rooms, step| {
+                work.step(step, rooms)
             }) {
                 Took::Landed(_, moved) => self.unrendered.join(moved),
                 Took::Owed(owed) | Took::Refused { owed, .. } => {
@@ -359,7 +359,7 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Carried
     pub(crate) fn carry(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         client: &mut Client,
     ) -> Result<Vec<remote::Carry>, StorageError> {
         for answer in client.carried() {
@@ -377,7 +377,7 @@ impl Peers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
-    pub(crate) fn offline(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+    pub(crate) fn offline(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         self.rooms.custody(store, false).map(drop)
     }
 
@@ -446,7 +446,7 @@ impl Peers {
     #[inline(never)]
     fn stand(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         slot: &Slot,
         runtime: Option<(&str, &str)>,
         outbox: &mut Outbox,
@@ -493,7 +493,7 @@ impl Peers {
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,
-        store: &Arc<EmbeddedStore>,
+        (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         slot: &Slot,
         runtime: Option<(&str, &str)>,
         (outbox, online): (&mut Outbox, bool),
@@ -502,13 +502,13 @@ impl Peers {
         let derived = self.stale || self.opened;
         if derived {
             self.rooms.principal = self.listing.as_ref().map(|card| card.principal.clone());
-            self.rooms.rehome(store)?;
+            self.rooms.rehome(step)?;
         }
-        self.stand(store, slot, runtime, outbox)?;
-        let seated = self.seat(store, slot, (outbox, online))?;
+        self.stand(step, slot, runtime, outbox)?;
+        let seated = self.seat((store, step), slot, (outbox, online))?;
         self.unrendered.join(seated);
-        self.browse(store, outbox)?;
-        self.book(store)?;
+        self.browse(step, outbox)?;
+        self.book(step)?;
         Ok(moved)
     }
 
@@ -516,7 +516,7 @@ impl Peers {
     #[inline(never)]
     pub(crate) fn drain(
         &mut self,
-        store: &EmbeddedStore,
+        store: &storage::Step<'_>,
         outbox: &mut Outbox,
     ) -> Result<Moved, StorageError> {
         let drained = self.rooms.drain(store, self.endpoint.reach(), outbox)?;
@@ -558,7 +558,7 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Room, Scope; docs/spec/sync/keys.yaml, Approved
     fn seat(
         &mut self,
-        store: &Arc<EmbeddedStore>,
+        (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         slot: &Slot,
         (outbox, online): (&Outbox, bool),
     ) -> Result<Moved, StorageError> {
@@ -575,7 +575,7 @@ impl Peers {
         let Some((key, secret)) = held else {
             let moved = self
                 .rooms
-                .stand(store, Vec::new(), &[0; 32], &[0; 32], online)?;
+                .stand((store, step), Vec::new(), &[0; 32], &[0; 32], online)?;
             self.seated = at;
             return Ok(moved);
         };
@@ -583,14 +583,19 @@ impl Peers {
         if open && let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
             seated.push(*account);
         }
-        let moved = self.rooms.stand(store, seated, &key, &secret, online)?;
+        let moved = self
+            .rooms
+            .stand((store, step), seated, &key, &secret, online)?;
         self.seated = at;
         Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Observed
     #[inline(never)]
-    pub(crate) fn report(&mut self, store: &EmbeddedStore) -> Result<PeersReport, StorageError> {
+    pub(crate) fn report(
+        &mut self,
+        store: &storage::Step<'_>,
+    ) -> Result<PeersReport, StorageError> {
         let key = self.listing.as_ref().map(|listing| listing.key);
         let mut members = Vec::new();
         for (peer, relay, link) in self.rooms.devices() {
@@ -641,7 +646,7 @@ impl Peers {
     }
 
     /// docs/spec/sync/peers.yaml, Admitted
-    fn home(store: &EmbeddedStore, slot: &Slot) -> Result<Option<String>, StorageError> {
+    fn home(store: &storage::Step<'_>, slot: &Slot) -> Result<Option<String>, StorageError> {
         let listed = slot.listed().map_or(Ok(false), |(principal, key, ..)| {
             Ok::<bool, StorageError>(store.book().wanted(principal)?.contains_key(key))
         })?;
@@ -652,7 +657,11 @@ impl Peers {
     }
 
     /// docs/spec/sync/peers.yaml, Book
-    fn browse(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) -> Result<(), StorageError> {
+    fn browse(
+        &mut self,
+        store: &storage::Step<'_>,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
         self.stale |= self.rooms.moved();
         if !self.stale && !self.opened {
             return Ok(());

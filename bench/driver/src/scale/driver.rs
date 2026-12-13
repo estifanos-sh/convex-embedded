@@ -1658,7 +1658,7 @@ impl Deployment {
         if self.authenticates > 0 {
             return None;
         }
-        let key = self.store.identity().key();
+        let key = self.store.standing().key();
         if key == SIGNED_OUT {
             return Some((query, signed_out()));
         }
@@ -2734,7 +2734,7 @@ fn unadopted(dir: &Path) -> Result<(bool, bool, bool), String> {
     let failed = effects
         .iter()
         .any(|effect| matches!(effect, Effect::Ended(Err(exit)) if exit.ending == remote::Halt::Transient));
-    let stayed = store.identity().key() == "unauthenticated";
+    let stayed = store.standing().key() == "unauthenticated";
     let waits = !driver.retire().startable(now);
     Ok((failed, stayed, waits))
 }

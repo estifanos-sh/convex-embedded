@@ -75,7 +75,7 @@ impl super::Rooms {
     /// docs/spec/sync/peers.yaml, Carried
     pub(crate) fn custody(
         &mut self,
-        store: &storage::EmbeddedStore,
+        store: &storage::Step<'_>,
         up: bool,
     ) -> Result<Vec<remote::Carry>, storage::StorageError> {
         let Some((scope, room)) = self
