@@ -1,4 +1,5 @@
-import { basename } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 
 import { WsDialer } from "./socket";
 import { FileSlot } from "./slot";
@@ -113,7 +114,17 @@ export class NativeHost implements ThreadHost {
     return this.artifact.dial(deployment, header);
   }
 
+  /** {@link Hosted} */
   async open(path: string): Promise<NativeStore> {
+    try {
+      await mkdir(dirname(path), { recursive: true });
+    } catch (error) {
+      throw new EmbeddedError(
+        "EMBEDDED_STORAGE",
+        `the store's directory ${dirname(path)} could not be created`,
+        { cause: error },
+      );
+    }
     return await NativeStore.open(
       this.artifact.module.Store,
       path,

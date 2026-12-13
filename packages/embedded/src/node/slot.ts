@@ -20,7 +20,7 @@ export class FileSlot implements Slot {
       bytes = new Uint8Array(await readFile(this.path(name)));
     } catch (error) {
       if (absent(error)) return undefined;
-      throw unavailable(error);
+      throw unavailable(this.path(name), error);
     }
     if (bytes.length === WHOLE) return bytes;
     bytes.fill(0);
@@ -36,19 +36,25 @@ export class FileSlot implements Slot {
     if ((await this.size(path)) >= WHOLE)
       throw new EmbeddedError("EMBEDDED_STORAGE", "the slot already holds a key");
     const apart = `${path}.filling`;
-    const file = await open(apart, "w", 0o600);
     try {
-      await file.writeFile(secret);
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    await rename(apart, path);
-    const directory = await open(dirname(path), "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
+      const file = await open(apart, "w", 0o600);
+      try {
+        await file.writeFile(secret);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      await rename(apart, path);
+      const directory = await open(dirname(path), "r");
+      try {
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
+    } catch (error) {
+      throw new EmbeddedError("EMBEDDED_STORAGE", `the slot ${path} could not be filled`, {
+        cause: error,
+      });
     }
   }
 
@@ -58,7 +64,7 @@ export class FileSlot implements Slot {
     try {
       await unlink(path);
     } catch (error) {
-      if (!absent(error)) throw unavailable(error);
+      if (!absent(error)) throw unavailable(path, error);
       if (!unfilled) return;
     }
     const directory = await open(dirname(path), "r");
@@ -78,7 +84,7 @@ export class FileSlot implements Slot {
         if (file.startsWith(prefix)) await rm(join(directory, file), { force: true });
     } catch (error) {
       if (absent(error)) return;
-      throw unavailable(error);
+      throw unavailable(directory, error);
     }
   }
 
@@ -89,7 +95,7 @@ export class FileSlot implements Slot {
       return true;
     } catch (error) {
       if (absent(error)) return false;
-      throw unavailable(error);
+      throw unavailable(`${this.path(name)}.filling`, error);
     }
   }
 
@@ -98,7 +104,7 @@ export class FileSlot implements Slot {
       return (await stat(path)).size;
     } catch (error) {
       if (absent(error)) return 0;
-      throw unavailable(error);
+      throw unavailable(path, error);
     }
   }
 
@@ -112,6 +118,8 @@ function absent(error: unknown): boolean {
   return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
 }
 
-function unavailable(error: unknown): EmbeddedError {
-  return new EmbeddedError("EMBEDDED_STORAGE", "the slot could not be read", { cause: error });
+function unavailable(path: string, error: unknown): EmbeddedError {
+  return new EmbeddedError("EMBEDDED_STORAGE", `the slot ${path} could not be read`, {
+    cause: error,
+  });
 }
