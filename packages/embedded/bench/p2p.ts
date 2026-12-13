@@ -64,11 +64,11 @@ const CONVEX = join(ROOT, "node_modules/.bin/convex");
 const SPACE = "P2P";
 const IOS_HOP = 39210;
 /**
- * The relying party every device of a run signs in to, as the deployed demo's (`demos/notes/convex/auth.ts`):
- * a simulator reaches it through its hosts file, and the Node host's software passkey
- * (`bench/p2p/passkey.ts`) answers as a ceremony from its origin.
+ * The relying party every device of a run signs in to: `127.0.0.1.nip.io` resolves to loopback
+ * without editing `/etc/hosts`, so a simulator reaches the bench's HTTPS well-known server on 443
+ * directly, and the Node host's software passkey (`bench/p2p/passkey.ts`) answers from its origin.
  */
-const RP_ID = "embedded.trestle.space";
+const RP_ID = "127.0.0.1.nip.io";
 const RP_ORIGIN = `https://${RP_ID}`;
 /** A hang guard for each phase, deciding no outcome but that the phase never ended. */
 const PHASE_MS = 180_000;
@@ -412,7 +412,13 @@ const HOSTS: Record<string, Kind> = {
     port: () => 47031,
     mobile: "ios",
     open: async (name, user, hop, built) =>
-      IosHost.open(name, await built.builds.ios(hop), user, await built.provider(), reactNative),
+      IosHost.open(
+        name,
+        await built.builds.ios(hop, RP_ID),
+        user,
+        await built.provider(),
+        reactNative,
+      ),
   },
   kotlin: {
     port: (name) => (name === "a" ? 47041 : 47042),
@@ -493,6 +499,7 @@ const iosApp = async (): Promise<string> => {
       "build",
       `VITE_CONVEX_URL=${hopUrl(IOS_HOP)}`,
       `CONVEX_EMBEDDED_SIGNING_KEY_FILE=${keyFile}`,
+      `EMBEDDED_RP_ID=${RP_ID}`,
       "EMBEDDED_RP_MODE=?mode=developer",
     ],
     {

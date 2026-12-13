@@ -86,9 +86,9 @@ export class Builds {
   }
 
   /** React Native's demo for the simulator, dialing `hop`. */
-  ios(hop: string): Promise<string> {
+  ios(hop: string, rpId: string): Promise<string> {
     return this.once("native-ios", async () => {
-      const env = this.native(hop, { RP_MODE: "?mode=developer" });
+      const env = this.native(hop, { RP_ID: rpId, RP_MODE: "?mode=developer" });
       await this.prebuild("ios", env);
       await exec("pod", ["install"], { cwd: join(NATIVE, "ios"), env });
       const derived = join(this.target, "native-ios");
@@ -109,6 +109,8 @@ export class Builds {
           derived,
           "-quiet",
           "build",
+          // Matches `APPLE_TEAM_ID` in `p2p.ts` so `application-identifier` passes AASA verification.
+          "DEVELOPMENT_TEAM=U829M9DC6Z",
         ],
         { cwd: NATIVE, env },
       );

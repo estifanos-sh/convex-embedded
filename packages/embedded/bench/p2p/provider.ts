@@ -58,7 +58,7 @@ export class Provider {
       "-quiet",
       "build-for-testing",
     ]);
-    const tls = join(derived, "tls");
+    const tls = join(derived, "tls", rpId);
     mkdirSync(tls, { recursive: true });
     const file = (name: string) => join(tls, name);
     if (!existsSync(file("leaf.pem"))) {
