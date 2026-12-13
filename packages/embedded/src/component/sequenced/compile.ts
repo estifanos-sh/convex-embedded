@@ -11,7 +11,7 @@ import { Values } from "../../sequence/values";
 import { EmbeddedError, hostedFailure } from "../../lib/error";
 import type { Text } from "../../sequence/text/delta";
 import type { Field } from "./field";
-import { Lists } from "./lists";
+import { foldList } from "./lists";
 import type { Logged } from "./log";
 import type { Unit } from "./placed";
 import { pathSlot } from "./route";
@@ -151,7 +151,7 @@ export class Compile {
       }
       case "list":
       case "tree": {
-        const fold = await Lists.fold(
+        const fold = await foldList(
           this.field.db,
           this.field.ref,
           path,

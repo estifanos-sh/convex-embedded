@@ -14,7 +14,7 @@ import { Controls } from "./controls";
 import { type Cut, pathSteps, presentValue, splicedCuts } from "./cut";
 import { Ids } from "./ids";
 import { Registers, registerWrite, storeWrites, type Write } from "./keyed";
-import { Lists, type Read } from "./lists";
+import { type Read, foldList, listValue, settleList } from "./lists";
 import { Log, type Logged, ORIGIN, type Past } from "./log";
 import { Newest } from "./newest";
 import { PAGE_SCALARS, Placer, type Unit } from "./placed";
@@ -572,7 +572,7 @@ export class Field {
           break;
         case "list": {
           for (const [at, [before, after]] of steps.entries()) {
-            const fold = await Lists.fold(
+            const fold = await foldList(
               this.db,
               this.ref,
               route.path,
@@ -584,8 +584,8 @@ export class Field {
             out[at]?.push(
               ...splicedCuts(
                 pathSteps(route.path),
-                Lists.value(fold, before.frontier),
-                Lists.value(fold, after.frontier),
+                listValue(fold, before.frontier),
+                listValue(fold, after.frontier),
               ),
             );
           }
@@ -1192,17 +1192,9 @@ export class Field {
           break;
         }
         case "list": {
-          const settled = await Lists.settle(
-            db,
-            this.ref,
-            route.path,
-            route.at,
-            rows,
-            slice,
-            seeds,
-          );
+          const settled = await settleList(db, this.ref, route.path, route.at, rows, slice, seeds);
           if (renders)
-            cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
+            cuts.push({ kind: "value", path, value: listValue(settled.fold, after.frontier) });
           if (settled.floor !== undefined) seeded = seeded.union(settled.floor);
           break;
         }

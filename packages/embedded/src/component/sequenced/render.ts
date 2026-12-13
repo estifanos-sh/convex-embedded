@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 import type { Path, Step } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import type { Field } from "./field";
-import { Lists } from "./lists";
+import { foldList, listValue } from "./lists";
 import type { Unit } from "./placed";
 import type { Logged } from "./log";
 import { CELL, Registers, registerWrite, type Write } from "./keyed";
@@ -67,8 +67,8 @@ export class Render {
         return field.sum(path, this.#units(slot), field.shown);
       case "list":
       case "tree":
-        return Lists.value(
-          await Lists.fold(field.db, field.ref, path, kind, this.tail, field.lists),
+        return listValue(
+          await foldList(field.db, field.ref, path, kind, this.tail, field.lists),
           field.shown.frontier,
         );
       case "value":
