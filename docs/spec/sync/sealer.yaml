@@ -62,10 +62,10 @@ Walked:
 Withheld:
   rule: >-
     A delivery whose sealed values wait on a key the deployment has not answered is held by the
-    sealer, and a watch's newest publication refused for a key is kept; once a key moves, every
-    held delivery and kept refusal is handed back to deliver, or to wait or refuse again
-    (fields/sealed.yaml, Unkeyed). A watch's publication supersedes every earlier one of it held or
-    refused, so none lands after it; and a sealed file's read that loaded for a key runs the watches
+    sealer, and a watch's newest publication delivered with a value unopened is kept; once a key
+    moves, every held delivery and kept publication is handed back to deliver, to open, wait or
+    keep its envelope again (fields/sealed.yaml, Unkeyed, Delivered). A watch's publication
+    supersedes every earlier one of it held or kept, so none lands after it; and a sealed file's read that loaded for a key runs the watches
     again at that key's answer.
   from: [fields/sealed.Unkeyed, principles.Deterministic, principles.Events]
 
@@ -166,7 +166,7 @@ Counted:
     The keys count the work an open and each act cost: entries verified, keys unwrapped, values
     opened and sealed, keys wrapped, pending deletes and account logs a turn looked at, owes looked
     at, generations taken as the account's newest, lookups' visits, and entries re-appended or
-    dropped by why; and the sealed reads refused since the store opened, which the keys report
+    dropped by why; and the sealed values delivered unopened since the store opened, which the keys report
     (sync/keys.yaml, Observed). Built with the bench's `counters` feature alone, a harness handle
     (`kernel::Sealing`, which `bench-core scale sealer` drives) loads, extends, seals, opens and
     turns the keys with no store or deployment as a turn does; no shipped build holds it.

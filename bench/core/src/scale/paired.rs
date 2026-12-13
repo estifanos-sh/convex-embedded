@@ -1610,6 +1610,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     );
     learns(&mut world, &vault, &unsent.map(drop), judged)?;
     relocated(&mut world, &vault, judged)?;
+    unopened(&mut world, &vault, judged);
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -2557,6 +2558,53 @@ fn relocated(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<()
         ),
     );
     Ok(())
+}
+
+/// `unopened`: Bob, removed from the vault, calls its list online: the rows sealed under the
+/// generations he held open, and row 3, which Alice sealed after his removal, reads as its
+/// envelope in place, so one value he cannot open refuses no answer
+/// (docs/spec/fields/sealed.yaml, Delivered, Unkeyed).
+fn unopened(world: &mut World, vault: &Value, judged: &mut Judged) {
+    let listed = world.call(
+        1,
+        CallKind::Query,
+        "vaults:list",
+        &object(&[("vault", vault.clone())]),
+    );
+    let pays: BTreeMap<u64, &Value> = match &listed {
+        Ok(Value::Array(rows)) => rows
+            .iter()
+            .filter_map(|row| match (row.get("n"), row.get("pay")) {
+                (Some(Value::Float64(n)), Some(pay)) => Some((*n as u64, pay)),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    let sealed = matches!(pays.get(&3), Some(Value::Bytes(_)));
+    let opened = pays
+        .iter()
+        .filter(|(n, _)| **n != 3)
+        .all(|(_, pay)| pay.get("owner").is_some());
+    judged.check(
+        "unopened",
+        sealed && opened && pays.len() > 1,
+        format!(
+            "bob's list of the vault he left: {}",
+            match &listed {
+                Err(error) => error.clone(),
+                Ok(_) => format!(
+                    "{} row(s); row 3's pay {}; the rest opened {opened}",
+                    pays.len(),
+                    if sealed {
+                        "an envelope"
+                    } else {
+                        "not an envelope"
+                    }
+                ),
+            }
+        ),
+    );
 }
 
 /// A vault device `at` creates for `run`, by its hosted id, and the text of an invite link to it

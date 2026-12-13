@@ -65,9 +65,10 @@ Unheld:
     delivered (mutations/online.yaml, Unheld), or a held file's bytes (files/reads.yaml, Uninstalled);
     online the reader waits, a sealed call waits in memory for the answer it needs
     (fields/sealed.yaml, Unkeyed), and the deployment runs the mutation, which waits for it while
-    it is out of reach. A sealed call or read
+    it is out of reach. A sealed call
     refuses online only once the deployment answered, for good, that the device holds no key it
-    needs (fields/sealed.yaml, Unkeyed). A run that inserts or deletes a membership row the
+    needs (fields/sealed.yaml, Unkeyed); a sealed value read then is delivered as its envelope in
+    place and refuses nothing (fields/sealed.yaml, Delivered). A run that inserts or deletes a membership row the
     deployment may not decide refuses online too (sync/keys.yaml, Added), on the device or on the
     deployment.
   from: [Typed, principles.Deterministic]

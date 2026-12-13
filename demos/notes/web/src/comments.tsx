@@ -7,6 +7,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Button } from "@/components/ui/button";
 
+import { readable } from "../../lib/workspace";
 import { Person } from "./mark";
 import { ago, Banner, decodeFailure, Empty, Loading, when, type Failure } from "./ui";
 
@@ -87,7 +88,7 @@ export function Comments(props: {
                         {ago(comment._creationTime, props.now)}
                       </time>
                     </p>
-                    <p className="commentText">{comment.sealed ?? comment.body}</p>
+                    <p className="commentText">{readable(comment.body, comment.sealed)}</p>
                     <div className="commentActions">
                       <button
                         className="chip"

@@ -15,7 +15,7 @@ import { api } from "../../convex/_generated/api.ts";
 import type { Id } from "../../convex/_generated/dataModel.ts";
 import { shortcuts, solid } from "../../lib/kinds.ts";
 import type { Title } from "../../lib/title.ts";
-import { title as titled, type Space } from "../../lib/workspace.ts";
+import { body, title as titled, type Space } from "../../lib/workspace.ts";
 import { client } from "./lib/client.ts";
 import { Editor, type BlockRow } from "./lib/editor.ts";
 import { BOLD, Boundary, DIM, INVERSE, Quiet, said, tone } from "./ui.tsx";
@@ -247,11 +247,11 @@ function BlockLine(props: {
 }): ReactNode {
   const { editor, line } = props;
   const { row, depth, number } = line;
-  const text = (row.sealed ?? row).content.text;
+  const text = body(row).content.text;
   const writer = useMemo(() => editor.block(row), [editor, row._id]);
   useEffect(() => editor.read(row._id, text, row), [editor, row, text]);
   const draft = useDraft(writer);
-  const props_ = (row.sealed ?? row).props;
+  const props_ = body(row).props;
   const look = shape(row.type, props_, number);
   return (
     <box

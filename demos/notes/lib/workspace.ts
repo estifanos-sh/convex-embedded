@@ -1,8 +1,10 @@
-import type { Opened } from "@estifanos-sh/convex-embedded/values";
+import type { Opened, Sealed } from "@estifanos-sh/convex-embedded/values";
 import type { FunctionReturnType } from "convex/server";
 
 import type { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
+import type { Props } from "./kinds.ts";
+import type { Rich } from "./rich.ts";
 
 /** One of the caller's spaces as `spaces:list` answers it: the membership, the space, its name. */
 export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>["page"][number];
@@ -13,9 +15,36 @@ export type Page = Opened<FunctionReturnType<typeof api.pages.list>>["page"][num
 /** A block row as `blocks:search` answers it. */
 export type Hit = Opened<FunctionReturnType<typeof api.blocks.search>>["page"][number];
 
+/** What the apps show in place of a sealed value this device holds no key to open. */
+export const LOCKED = "🔒 Locked";
+
+/**
+ * A sealed field as an answer carries it: its plaintext, or `undefined` where this device holds
+ * no key that opens it and the answer carries its envelope in place
+ * (docs/spec/fields/sealed.yaml, Delivered).
+ */
+function unsealed<T>(value: T | Sealed<T>): T | undefined {
+  return value instanceof ArrayBuffer ? undefined : value;
+}
+
+/** A text a private row seals: the plain one where it holds none, {@link LOCKED} where it is unopened. */
+export function readable(plain: string, sealed: string | Sealed<string> | undefined): string {
+  return sealed === undefined ? plain : (unsealed(sealed) ?? LOCKED);
+}
+
+/** A block's text and props. */
+type Body = { readonly content: Rich; readonly props: Props };
+
+/** A block's text and props: a shared block's own, a private one's opened `sealed`, or
+ * {@link LOCKED} where this device cannot open it. */
+export function body(row: Body & { readonly sealed?: Body | Sealed<Body> }): Body {
+  if (row.sealed === undefined) return row;
+  return unsealed(row.sealed) ?? { content: { text: LOCKED, marks: [] }, props: {} };
+}
+
 /** A page's name: a shared page's merged title, a private one's opened `sealed`. */
 export function title(page: Pick<Page, "title" | "sealed">): string {
-  return page.sealed ?? page.title;
+  return readable(page.title, page.sealed);
 }
 
 /**
@@ -27,8 +56,11 @@ export function spaceName(space: Space): string | undefined {
 }
 
 /** A space's name row's name: a shared space's plain one, a private one's opened `sealed`. */
-export function named(row: { readonly name: string; readonly sealed?: string }): string {
-  return row.sealed ?? row.name;
+export function named(row: {
+  readonly name: string;
+  readonly sealed?: string | Sealed<string>;
+}): string {
+  return readable(row.name, row.sealed);
 }
 
 /** One visible row of a space's page tree, as the sidebar draws it. */

@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Keyrings, Sealed } from "../../../docs/spec/sync/peers.yaml";
+import type { Delivered } from "../../../docs/spec/fields/sealed.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
@@ -67,8 +68,8 @@ function code(error: unknown): string {
  *    is `e.sealed`, its first sealed write, so its sender record exists on A alone. Each row is
  *    awaited until B's own run of `vaults:list` answers its plaintext: B can hold it only through
  *    A's frame, its envelope placed, and A's sender record, carried as a key record.
- * 3. `outside`: C's run of `vaults:list` is refused `EMBEDDED_UNHELD`: it holds the envelope and
- *    no key that opens it.
+ * 3. `outside`: C's run of `vaults:list` answers each row it holds with its pay as its envelope in
+ *    place: it holds the envelope and no key that opens it ({@link Delivered}).
  * 4. `land`: the sockets come back; once every device is idle the deployment holds every row,
  *    none of whose bytes name its owner, and B answers each plaintext.
  */
@@ -199,11 +200,13 @@ export class SealedPeerCheck {
     stage = "outside";
     let refused = "answered";
     try {
-      await c.query(list, { vault });
+      const held = secrets(await c.query(list, { vault }));
+      const opened = held.filter((row) => !(row.pay instanceof ArrayBuffer)).length;
+      if (held.length === 0 || opened > 0) refused = `${opened} of ${held.length} rows opened`;
     } catch (error) {
       refused = code(error);
     }
-    if (refused !== "EMBEDDED_UNHELD")
+    if (refused !== "answered")
       failures.push(`outside: c's read of the sealed rows answered ${refused}`);
 
     stage = "land";

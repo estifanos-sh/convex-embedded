@@ -289,12 +289,14 @@ Unkeyed:
     unreachable, or once the deployment answered what ends the wait for good: that no keyring
     roots its row or admits this device's account, that the account admitting it is one this
     device does not trust (sync/keys.yaml, Trusted), that no wrap of its newest generation names
-    this device's account, or that its log split (sync/keys.yaml, Split). A read whose sealed
-    value's key the device does not hold loads while the deployment has not answered for it, and
-    refuses `EMBEDDED_UNHELD` once the deployment answered that no keyring roots its row for this
-    device's account, or none wraps its generation to it, online and offline alike: that answer
-    is the event the wait ends on, and a wrap arriving later is the event that delivers it again.
-    Until the device key's slot answered, a read loads too, and the slot's answer delivers it.
+    this device's account, or that its log split (sync/keys.yaml, Split). A read decides each
+    sealed value alone: an answer holding a value whose key the device does not hold loads while
+    the deployment has not answered for it, and once the deployment answered that no keyring roots
+    its row for this device's account, or none wraps its generation to it, online and offline
+    alike, the value is delivered as its envelope in place (Delivered) and refuses nothing: that
+    answer is the event the wait ends on, and a wrap arriving later is the event that delivers the
+    answer again, opened. Until the device key's slot answered, a read loads too, and the slot's
+    answer delivers it.
   from: [Call, Delivered, errors/codes.Unheld, fields/disclosure.Unlanded, principles.Events]
 
 Blind:
@@ -318,7 +320,10 @@ Delivered:
     `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator refuses
     `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, whose sender
     record's signer the held logs do not yet cover, or which no held record of its handle opens,
-    is Unkeyed's, since a record that opens it could still arrive (sync/keys.yaml, Sender).
+    is Unkeyed's, since a record that opens it could still arrive (sync/keys.yaml, Sender): once
+    Unkeyed's wait ends it is delivered in place as its envelope, the `Sealed<T>` every handler
+    sees, so the application reads `T | Sealed<T>` at that field and one value it cannot open
+    refuses neither its document nor the answer (errors/codes.yaml, Unheld).
   from: [Envelope, sync/keys.Sender, principles.Deterministic, principles.Typed]
 
 Redacted:

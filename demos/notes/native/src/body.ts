@@ -25,6 +25,7 @@ import { Pages } from "../../lib/pages";
 import { clipped, mapped, marked, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
+import { body, readable } from "../../lib/workspace";
 import { shown, Written, type Sealed } from "../../lib/written";
 
 export type Row = FunctionReturnType<typeof api.pages.blocks>["page"][number];
@@ -76,9 +77,7 @@ const FILES = "/__convex_embedded/file/";
  * `content` and `props`, which a private space keeps empty. A shared block is the row itself.
  */
 function opened(row: Row): Row {
-  return row.sealed === undefined
-    ? row
-    : { ...row, content: row.sealed.content, props: row.sealed.props };
+  return row.sealed === undefined ? row : { ...row, ...body(row) };
 }
 
 /**
@@ -438,7 +437,7 @@ export class Body {
     const readTitle = (): void => {
       try {
         const read = row.localQueryResult();
-        if (read) body.lead.read(read.page.sealed ?? read.page.title);
+        if (read) body.lead.read(readable(read.page.title, read.page.sealed));
       } catch {
         return;
       }

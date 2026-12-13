@@ -8,6 +8,7 @@ import { defaults, lists, paragraph, turned, type Props } from "../../../lib/kin
 import { mapped, typed } from "../../../lib/rich.ts";
 import { Signal } from "../../../lib/signal.ts";
 import { Title } from "../../../lib/title.ts";
+import { body } from "../../../lib/workspace.ts";
 import { shown, Written, type Plain, type Sealed } from "../../../lib/written.ts";
 
 /** A block's row as `pages:blocks` answers it, a private block's `sealed` opened. */
@@ -20,7 +21,7 @@ export type Caret =
 
 /** A row's text and props as the editor shows them: a shared block's own, a private one's opened. */
 function opened(row: BlockRow): Plain {
-  return row.sealed ?? row;
+  return body(row);
 }
 
 const TITLE = "title";

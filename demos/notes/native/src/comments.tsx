@@ -12,6 +12,7 @@ import { Person } from "./mark";
 import { palettes, space, text, useScheme, type Palette } from "./theme";
 import { Banner, Button, Empty, Field, Footnote, Loading } from "./ui";
 import { ago } from "./when";
+import { readable } from "../../lib/workspace";
 
 /**
  * A page's comments, oldest first, each with its reactions, which add up across devices rather
@@ -99,7 +100,7 @@ export function CommentsSheet({
                 <Text style={[text.footnote, styles.muted]}>{ago(comment._creationTime, now)}</Text>
               </View>
               <Text selectable style={[text.prose, styles.body]}>
-                {comment.sealed ?? comment.body}
+                {readable(comment.body, comment.sealed)}
               </Text>
               <Pressable
                 accessibilityLabel={

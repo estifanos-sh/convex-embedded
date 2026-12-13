@@ -8,6 +8,7 @@ import type { Rich } from "../../../lib/rich";
 import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
 import { Signal } from "../../../lib/signal";
+import { body } from "../../../lib/workspace";
 import type { Blocks } from "./blocks";
 
 /** A block's row as `pages:blocks` answers it. */
@@ -25,7 +26,7 @@ export type Look = {
  * `sealed` value, which holds both (`convex/schema.ts`).
  */
 export function opened(row: BlockRow): { readonly content: Rich; readonly props: Props } {
-  return row.sealed ?? row;
+  return body(row);
 }
 
 /** What a block reports to the body that holds it. */

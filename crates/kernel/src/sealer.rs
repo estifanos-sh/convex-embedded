@@ -153,6 +153,8 @@ impl Held {
 enum Opened {
     Same,
     Changed(CoreAnswer),
+    /// docs/spec/fields/sealed.yaml, Delivered
+    Kept(CoreAnswer),
     Unloaded,
 }
 
@@ -187,8 +189,8 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/keys.yaml, Held
     reloaded: bool,
     waiting: Vec<Withheld>,
-    /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/sealer.yaml, Withheld
-    refused: BTreeMap<u32, Withheld>,
+    /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Withheld
+    unopened: BTreeMap<u32, Withheld>,
     /// docs/spec/sync/sealer.yaml, Withheld
     file_waited: bool,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
@@ -730,10 +732,17 @@ impl Sealer {
         };
         let mut loading = false;
         self.numbers = None;
-        match self.walk(&store, &mut decoded, 0, &mut loading) {
+        let pending = self.pending;
+        let walked = self.walk(&store, &mut decoded, 0, &mut loading);
+        let kept = self.pending != pending;
+        match walked {
             Err(failure) => Opened::Changed(CoreAnswer::Failed { failure }),
             Ok(_) if loading => Opened::Unloaded,
+            Ok(false) if kept => Opened::Kept(answer.clone()),
             Ok(false) => Opened::Same,
+            Ok(true) if kept => Opened::Kept(CoreAnswer::Returned {
+                value: decoded.encode(),
+            }),
             Ok(true) => Opened::Changed(CoreAnswer::Returned {
                 value: decoded.encode(),
             }),
@@ -772,13 +781,14 @@ impl Sealer {
                 self.opened(answer)
             }
         };
-        let answer = match opened {
+        let (answer, kept) = match opened {
             Opened::Same => return Some(waiting),
             Opened::Unloaded => {
                 self.waiting.push(waiting);
                 return None;
             }
-            Opened::Changed(answer) => answer,
+            Opened::Changed(answer) => (answer, false),
+            Opened::Kept(answer) => (answer, true),
         };
         Some(match waiting {
             Withheld::Publish {
@@ -786,9 +796,8 @@ impl Sealer {
                 at,
                 answer: sealed,
             } => {
-                if matches!(&answer, CoreAnswer::Failed { failure } if failure.code.as_deref() == Some("EMBEDDED_UNHELD"))
-                {
-                    self.refused.insert(
+                if kept {
+                    self.unopened.insert(
                         watch,
                         Withheld::Publish {
                             watch,
@@ -805,7 +814,7 @@ impl Sealer {
 
     /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn supersede(&mut self, watch: u32) {
-        self.refused.remove(&watch);
+        self.unopened.remove(&watch);
         self.waiting.retain(
             |held| !matches!(held, Withheld::Publish { watch: each, .. } if *each == watch),
         );
@@ -814,7 +823,7 @@ impl Sealer {
     /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn unheld(&mut self) -> Vec<Withheld> {
         let mut unheld = std::mem::take(&mut self.waiting);
-        unheld.extend(std::mem::take(&mut self.refused).into_values());
+        unheld.extend(std::mem::take(&mut self.unopened).into_values());
         unheld
     }
 
@@ -1008,11 +1017,9 @@ impl Sealer {
                     *loading = true;
                     continue;
                 }
+                // docs/spec/fields/sealed.yaml, Delivered
                 self.pending = self.pending.saturating_add(1);
-                return Err(unheld(&format!(
-                    "this device holds no key of {table}.{}",
-                    field.name
-                )));
+                continue;
             };
             let plain = match keys.open(
                 (&field.table, &row),
@@ -1025,12 +1032,9 @@ impl Sealer {
                     *loading = true;
                     continue;
                 }
-                Err(Unopened::Unheld(what)) => {
+                Err(Unopened::Unheld(_)) => {
                     self.pending = self.pending.saturating_add(1);
-                    return Err(unheld(&format!(
-                        "this device holds no {what} of audience {}.{row}",
-                        field.table
-                    )));
+                    continue;
                 }
                 Err(Unopened::Forged) => {
                     self.forged = self.forged.saturating_add(1);
@@ -1490,7 +1494,7 @@ impl Sealer {
             devices,
             keyrings: self.held.keys().map_or_default(Keys::rings),
             waiting: u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),
-            withheld: u32::try_from(self.refused.len()).unwrap_or(u32::MAX),
+            withheld: u32::try_from(self.unopened.len()).unwrap_or(u32::MAX),
             forged: count(self.forged),
             shape: count(self.shape),
             pending: count(self.pending),

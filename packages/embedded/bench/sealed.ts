@@ -120,7 +120,7 @@ class Member {
  * `e.sealed(v.object({ owner, salary }), "vault")`, and as many rows of the same pay plain:
  *
  * 1. `opened`: B's device answers every row's plaintext;
- * 2. `refused`: C, no member, is refused `EMBEDDED_UNHELD`;
+ * 2. `refused`: C, no member, answers every row, each pay its envelope in place ({@link Delivered});
  * 3. `stored`: the deployment's copy of each sealed row, read by a plain Convex client, holds
  *    bytes carrying neither the owner nor the salary;
  * 4. `reopened`: B's store, closed and reopened offline, answers every row's plaintext from the
@@ -734,9 +734,10 @@ export class SealedCheck {
 
     stage = "refused";
     const refused = await answered(c.device, false);
-    if (refused.error !== "EMBEDDED_UNHELD")
+    const enveloped = (refused.rows ?? []).filter((row) => row.pay instanceof ArrayBuffer).length;
+    if (refused.rows === undefined || enveloped !== scale)
       failures.push(
-        `refused: the non-member's device answered ${refused.error ?? `${refused.rows?.length ?? 0} rows`}`,
+        `refused: the non-member's device answered ${refused.error ?? `${enveloped} of ${refused.rows?.length ?? 0} rows enveloped`}`,
       );
 
     stage = "stored";
