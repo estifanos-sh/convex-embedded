@@ -100,7 +100,7 @@ pub(super) fn landed(device: &mut Device, deployment: &Deployment) -> Out<Vec<(i
     };
     let settled = device
         .held
-        .transition(&mut device.fields, transition)
+        .land(&mut device.fields, transition)
         .map_err(|error| format!("d{}'s landing: {error}", device.index))?;
     device.at = deployment.version;
     device.persist()?;

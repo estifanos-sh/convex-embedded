@@ -1,5 +1,6 @@
 //! docs/spec/mutations/online.yaml, Barrier; docs/spec/fields/log.yaml, Owed
 
+use crate::store::Access::Partition;
 use storage::Unshown;
 use value::Limits;
 
@@ -50,7 +51,7 @@ impl Owed {
                     if !shown.is_empty() {
                         session
                             .store
-                            .write(|store| Ok(store.fields().confirmed(&shown)?))?;
+                            .step(Partition, |store| Ok(store.fields().confirmed(&shown)?))?;
                     }
                 }
             }
@@ -79,7 +80,7 @@ impl Owed {
 
     fn refresh(&mut self, session: &Session) -> RemoteResult<()> {
         let seen = self.read.as_ref().map(|(seen, _)| *seen);
-        let read = session.store.read(|store| {
+        let read = session.store.step(Partition, |store| {
             if store.remote().envelope().barrier().is_none() {
                 return Ok(None);
             }
@@ -131,7 +132,7 @@ impl Owed {
 
     /// docs/spec/sync/remote.yaml, Metered
     pub(crate) fn owes(&self, session: &Session) -> RemoteResult<bool> {
-        session.store.read(|store| {
+        session.store.step(Partition, |store| {
             if store.remote().envelope().barrier().is_none() {
                 return Ok(false);
             }

@@ -1,5 +1,6 @@
 //! docs/spec/sync/driver.yaml, Inputs, Ends; docs/spec/sync/remote.yaml, Turn, Clocked
 
+use crate::store::Access::Partition;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -322,23 +323,23 @@ enum Run {
     Live,
     /// docs/spec/storage/end.md, Failed; docs/spec/principles.yaml, Explicit
     Unread(Box<Interrupted>),
+    Resumed(Box<Interrupted>),
     /// docs/spec/sync/remote.yaml, Ended
     Closed(Closure),
 }
 
 struct Interrupted {
-    next: Next,
+    next: storage::Owed<Next>,
     tick: RemoteTick,
-    notice: Notice,
-}
-
-enum Notice {
-    Unread(storage::StorageError),
-    Reported,
 }
 
 enum Next {
     Turn,
+    Queue { fenced: bool, landed: bool },
+    Held(bool),
+    Keyed(bool),
+    Fields(bool),
+    Flush,
     Release,
     Connected(OpId, Result<(), String>),
     Downloaded(OpId, Result<u32, String>),
@@ -348,6 +349,7 @@ enum Next {
     Subscriber(crate::sync::SubscriberId, Waiter, bool),
     Stood(Waiter, FunctionResult),
     Adopt(u64, FunctionResult),
+    Accept(u64, Box<AcceptedIdentity>, bool),
     Continued(Waiter, FunctionResult),
     Parked(VecDeque<Parked>),
     Routed(Parked),
@@ -361,6 +363,7 @@ enum Next {
     Late(OpId, Result<RemoteUploadReply, String>, Closure),
 }
 
+#[derive(Clone)]
 enum Closure {
     Fenced(Vec<u64>),
     Ended(Result<(), RemoteExit>),
@@ -546,11 +549,10 @@ impl RemoteDriver {
         };
         driver.authenticate(reader, provider)?;
         match driver.session.identity(reader) {
-            Err(RemoteError::Storage(error)) if error.rereads() => {
+            Err(RemoteError::Storage(error)) => {
                 driver.run = Run::Unread(Box::new(Interrupted {
-                    next: Next::Authenticate(reader),
+                    next: storage::Owed::Fresh(Next::Authenticate(reader)).unread(error)?,
                     tick: RemoteTick::default(),
-                    notice: Notice::Unread(error),
                 }));
             }
             other => other?,
@@ -749,8 +751,8 @@ impl RemoteDriver {
     #[must_use]
     pub fn stall(&self) -> String {
         let store = &self.session.store;
-        let unlanded = store.read(|store| Ok(store.fields().stall()?));
-        let head = store.read(|store| {
+        let unlanded = store.step(Partition, |store| Ok(store.fields().stall()?));
+        let head = store.step(Partition, |store| {
             let Some(front) = store.remote().envelope().after(None)? else {
                 return Ok("none".to_owned());
             };
@@ -780,8 +782,8 @@ impl RemoteDriver {
                 self.replay.fenced(),
                 self.authenticating(),
                 !matches!(self.replay, Replay::Unchecked | Replay::UncheckedFenced),
-                store.read(|store| Ok(store.fields().let_go())).unwrap_or(0),
-                store.read(|store| Ok(store.fields().sown())).unwrap_or(0)
+                store.step(Partition, |store| Ok(store.fields().let_go())).unwrap_or(0),
+                store.step(Partition, |store| Ok(store.fields().sown())).unwrap_or(0)
             ),
         ]
         .join(" | ")
@@ -886,31 +888,35 @@ impl RemoteDriver {
     /// docs/spec/sync/remote.yaml, Ended
     #[must_use]
     pub const fn ended(&self) -> bool {
-        !matches!(self.run, Run::Live | Run::Unread(_))
+        matches!(self.run, Run::Closed(_))
     }
 
     pub const fn interrupted(&self) -> bool {
-        matches!(self.run, Run::Unread(_))
+        matches!(self.run, Run::Unread(_) | Run::Resumed(_))
     }
 
     pub fn unread(&mut self) -> Option<storage::StorageError> {
-        match &mut self.run {
-            Run::Unread(work) => match std::mem::replace(&mut work.notice, Notice::Reported) {
-                Notice::Unread(error) => Some(error),
-                Notice::Reported => None,
-            },
-            _ => None,
+        let Run::Unread(work) = &self.run else {
+            return None;
+        };
+        let storage::Owed::Again { first, .. } = &work.next else {
+            return None;
+        };
+        let error = first.clone();
+        if let Run::Unread(work) = std::mem::replace(&mut self.run, Run::Live) {
+            self.run = Run::Resumed(work);
         }
+        Some(error)
     }
 
     pub fn resume(&mut self, now: value::Time) {
-        if !matches!(&self.run, Run::Unread(work) if matches!(work.notice, Notice::Reported)) {
+        if !matches!(self.run, Run::Resumed(_)) {
             return;
         }
-        if let Run::Unread(work) = std::mem::replace(&mut self.run, Run::Live) {
+        if let Run::Resumed(work) = std::mem::replace(&mut self.run, Run::Live) {
             self.session.clock = now;
             let jobs = self.session.store.jobs();
-            self.advance(work.next, work.tick, jobs);
+            self.drive(work.next, work.tick, jobs);
         }
     }
 
@@ -1025,86 +1031,114 @@ impl RemoteDriver {
         }
     }
 
-    fn advance(&mut self, mut next: Next, mut tick: RemoteTick, jobs: usize) {
-        loop {
-            let result = match next {
-                Next::Upload(op, ref reply) => {
-                    let accepted = !self.authenticating();
-                    self.uploads
-                        .uploaded(&mut self.session, op, reply, accepted)
-                        .map(|settled| Some(settled.map_or(Next::Turn, Next::Settled)))
-                }
-                Next::Settled(ref settled) => self
-                    .uploads
-                    .settled(&mut self.session, settled, &mut tick)
-                    .map(|end| Some(if end { Next::EndUpload } else { Next::Turn })),
-                Next::EndUpload => self.uploads.end(&self.session).map(|()| Some(Next::Turn)),
-                Next::Late(op, ref reply, _) => self.late(op, reply).map(|()| None),
-                Next::Frame(ref mut received, ref mut logs) => {
-                    self.received(received, logs).map(Some)
-                }
-                Next::Refresh => self.refreshed().map(|()| Some(Next::Stamp)),
-                Next::Authenticate(call) => self.session.identity(call).map(|()| Some(Next::Turn)),
-                Next::Transition => Ok(Some(self.transition())),
-                Next::Subscriber(subscriber, waiter, parked) => self
-                    .subscriber(subscriber, waiter, parked, &mut tick)
-                    .map(Some),
-                Next::Stood(waiter, ref result) => self
+    fn advance(&mut self, next: Next, tick: RemoteTick, jobs: usize) {
+        self.drive(storage::Owed::Fresh(next), tick, jobs);
+    }
+
+    fn handle(&mut self, next: &mut Next, tick: &mut RemoteTick) -> RemoteResult<Option<Next>> {
+        match *next {
+            Next::Upload(op, ref reply) => {
+                let accepted = !self.authenticating();
+                self.uploads
+                    .uploaded(&mut self.session, op, reply, accepted)
+                    .map(|settled| Some(settled.map_or(Next::Turn, Next::Settled)))
+            }
+            Next::Settled(ref settled) => self
+                .uploads
+                .settled(&mut self.session, settled, tick)
+                .map(|end| Some(if end { Next::EndUpload } else { Next::Turn })),
+            Next::EndUpload => self.uploads.end(&self.session).map(|()| Some(Next::Turn)),
+            Next::Late(op, ref reply, _) => self.late(op, reply).map(|()| None),
+            Next::Frame(ref mut received, ref mut logs) => self.received(received, logs).map(Some),
+            Next::Refresh => self.refreshed().map(|()| Some(Next::Stamp)),
+            Next::Authenticate(call) => self.session.identity(call).map(|()| Some(Next::Turn)),
+            Next::Transition => Ok(Some(self.transition())),
+            Next::Subscriber(subscriber, waiter, parked) => {
+                self.subscriber(subscriber, waiter, parked, tick).map(Some)
+            }
+            Next::Stood(waiter, ref result) => self
+                .session
+                .stood()
+                .map(|()| Some(Self::continued_step(waiter, result.clone()))),
+            Next::Adopt(call, ref result) => self.adopt(call, result).map(Some),
+            Next::Accept(call, ref accepted, leaving) => {
+                let answer = self
                     .session
-                    .stood()
-                    .map(|()| Some(Self::continued_step(waiter, result.clone()))),
-                Next::Adopt(call, ref result) => self
-                    .adopt(call, result)
-                    .map(|held| Some(Next::Parked(held.into()))),
-                Next::Continued(waiter, ref result) => self
-                    .continued(waiter, result.clone(), None, &mut tick)
-                    .map(|()| Some(Next::Transition)),
-                Next::Parked(ref mut held) => self
-                    .unpark(held, &mut tick)
-                    .map(|()| Some(Next::Transition)),
-                Next::Routed((waiter, ref result, at)) => self
-                    .continued(waiter, result.clone(), at, &mut tick)
-                    .map(|()| Some(Next::Stamp)),
-                Next::Stamp => self.stamp().map(|()| Some(Next::Turn)),
-                Next::Identity(call) => self.session.identity_read(call).map(|()| Some(Next::Turn)),
-                Next::Connected(socket, ref result) => self
-                    .opened(socket, result.clone(), &mut tick)
-                    .map(|()| Some(Next::Turn)),
-                Next::Downloaded(op, ref result) => self
-                    .downloads
-                    .downloaded(&mut self.session, op, result, &mut tick)
-                    .map(|()| Some(Next::Turn)),
-                Next::Call(call, ref mut command) => self.call(call, command, &mut tick).map(Some),
-                Next::Turn => self.turn(&mut tick).map(|()| Some(Next::Release)),
-                Next::Release => self.tick_release(&mut tick).map(|()| None),
+                    .identity_adopt(accepted)
+                    .map(|()| (**accepted).clone());
+                self.accept(call, answer, leaving).map(Some)
+            }
+            Next::Continued(waiter, ref result) => self
+                .continued(waiter, result.clone(), None, tick)
+                .map(|()| Some(Next::Transition)),
+            Next::Parked(ref mut held) => self.unpark(held, tick).map(|()| Some(Next::Transition)),
+            Next::Routed((waiter, ref result, at)) => self
+                .continued(waiter, result.clone(), at, tick)
+                .map(|()| Some(Next::Stamp)),
+            Next::Stamp => self.stamp().map(|()| Some(Next::Turn)),
+            Next::Identity(call) => self.session.identity_read(call).map(|()| Some(Next::Turn)),
+            Next::Connected(socket, ref result) => self
+                .opened(socket, result.clone(), tick)
+                .map(|()| Some(Next::Turn)),
+            Next::Downloaded(op, ref result) => self
+                .downloads
+                .downloaded(&mut self.session, op, result, tick)
+                .map(|()| Some(Next::Turn)),
+            Next::Call(call, ref mut command) => self.call(call, command, tick).map(Some),
+            Next::Turn => self.turn(tick).map(Some),
+            Next::Queue { fenced, landed } => {
+                self.queue_changed_results(tick, fenced, landed).map(Some)
+            }
+            Next::Held(dispatch) => self
+                .pushes
+                .held_turn(&mut self.session, &mut self.pulls.paged)
+                .map(|written| {
+                    tick.merge(written);
+                    Some(Next::Keyed(dispatch))
+                }),
+            Next::Keyed(dispatch) => self.keyed(tick).map(|()| Some(Next::Fields(dispatch))),
+            Next::Fields(dispatch) => self.fields(tick, dispatch).map(|()| Some(Next::Flush)),
+            Next::Flush => self.flush(tick).map(|()| Some(Next::Release)),
+            Next::Release => self.tick_release(tick).map(|()| None),
+        }
+    }
+
+    fn drive(&mut self, mut owed: storage::Owed<Next>, mut tick: RemoteTick, jobs: usize) {
+        loop {
+            let next = match &mut owed {
+                storage::Owed::Fresh(input) | storage::Owed::Again { input, .. } => input,
             };
+            let result = self.handle(next, &mut tick);
             match result {
                 Ok(None) if matches!(next, Next::Late(..)) => {
-                    if let Next::Late(_, _, closing) = next {
+                    if let Next::Late(_, _, closing) = std::mem::replace(next, Next::Turn) {
                         self.run = Run::Closed(closing);
                         self.closed();
                     }
                     return;
                 }
                 Ok(_) if !self.live() => return,
-                Ok(Some(step)) => next = step,
+                Ok(Some(step)) => owed = storage::Owed::Fresh(step),
                 Ok(None) => break,
-                Err(RemoteError::Storage(error)) if error.rereads() => {
-                    self.session.record_store_jobs(&mut tick, jobs);
-                    self.run = Run::Unread(Box::new(Interrupted {
-                        next,
-                        tick,
-                        notice: Notice::Unread(error),
-                    }));
-                    return;
-                }
                 Err(error) => {
-                    match next {
-                        Next::Late(_, _, closing) => self.run = Run::Closed(closing),
-                        Next::Call(call, Command::Close) => {
-                            self.run = Run::Closed(Closure::Fenced(vec![call]));
-                        }
-                        _ => {}
+                    let closing = match next {
+                        Next::Late(_, _, closing) => Some(closing.clone()),
+                        Next::Call(call, Command::Close) => Some(Closure::Fenced(vec![*call])),
+                        _ => None,
+                    };
+                    let error = match error {
+                        RemoteError::Storage(error) => match owed.unread(error) {
+                            Ok(next) => {
+                                self.session.record_store_jobs(&mut tick, jobs);
+                                self.run = Run::Unread(Box::new(Interrupted { next, tick }));
+                                return;
+                            }
+                            Err(first) => RemoteError::Storage(first),
+                        },
+                        other => other,
+                    };
+                    if let Some(closing) = closing {
+                        self.run = Run::Closed(closing);
                     }
                     return self.failed_step(&error, tick, jobs);
                 }
@@ -1136,7 +1170,17 @@ impl RemoteDriver {
         if let Some(posted) = self.session.ops.post(op)? {
             self.session
                 .store
-                .settle(posted, reply, false, self.session.clock.now_ms())?;
+                .step(crate::store::Access::Session, |store| {
+                    Ok(posted.settle(
+                        store,
+                        reply
+                            .as_ref()
+                            .map(|r| (r.status, r.body.as_str()))
+                            .map_err(String::as_str),
+                        false,
+                        self.session.clock.now_ms(),
+                    )?)
+                })?;
             self.session.ops.posted(op);
         }
         Ok(())
@@ -1145,7 +1189,9 @@ impl RemoteDriver {
     /// docs/spec/storage/close.md, Settled; docs/spec/sync/remote.yaml, Ended
     pub fn panicked(&mut self, exit: RemoteExit) {
         match self.run {
-            Run::Live | Run::Unread(_) | Run::Closed(Closure::Fenced(_)) => self.finish(Err(exit)),
+            Run::Live | Run::Unread(_) | Run::Resumed(_) | Run::Closed(Closure::Fenced(_)) => {
+                self.finish(Err(exit));
+            }
             Run::Closed(Closure::Ended(_)) => {}
         }
     }
@@ -1601,10 +1647,9 @@ impl RemoteDriver {
     ) -> RemoteResult<Next> {
         while let Some((route, _)) = logs.front_mut() {
             if let Route::Record { mutation, worker } = route {
-                *worker = self
-                    .session
-                    .store
-                    .read(|store| Ok(store.remote().envelope().author(mutation)?))?;
+                *worker = self.session.store.step(Partition, |store| {
+                    Ok(store.remote().envelope().author(mutation)?)
+                })?;
             }
             if let Some((route, logged)) = logs.pop_front() {
                 self.session.effects.push(Effect::Log { route, logged });
@@ -1919,29 +1964,32 @@ impl RemoteDriver {
         Ok(())
     }
 
-    fn adopt(&mut self, call: u64, result: &FunctionResult) -> RemoteResult<Vec<Parked>> {
-        let answer = Session::identity_answer(result);
-        let leaving = match &answer {
-            Ok((accepted, _)) => self.session.store.leaves(&accepted.identity_key),
-            Err(_) => Ok(false),
+    fn adopt(&mut self, call: u64, result: &FunctionResult) -> RemoteResult<Next> {
+        let (accepted, deployment) = match Session::identity_answer(result) {
+            Ok(answer) => answer,
+            Err(error) => return self.accept(call, Err(error), false),
         };
-        let leaving = match leaving {
-            Ok(leaving) => leaving,
-            Err(error) => {
-                self.answer(call, Err(RemoteError::Exited(RemoteExit::from(&error))));
-                return Err(error);
-            }
-        };
+        let leaving = self.session.store.leaves(&accepted.identity_key)?;
         if leaving {
-            // docs/spec/sync/remote.yaml, Uploaded
             self.uploads.abandon(&mut self.session)?;
         }
-        let answer = answer.and_then(|(accepted, deployment)| {
-            self.session.identity_adopt(&accepted, deployment)?;
-            Ok(accepted)
-        });
-        if matches!(&answer, Err(RemoteError::Storage(error)) if error.rereads()) {
-            return answer.map(|_| Vec::new());
+        match self.session.deployment(&deployment) {
+            Ok(()) => Ok(Next::Accept(call, Box::new(accepted), leaving)),
+            Err(error) => self.accept(call, Err(error), leaving),
+        }
+    }
+
+    fn accept(
+        &mut self,
+        call: u64,
+        answer: RemoteResult<AcceptedIdentity>,
+        leaving: bool,
+    ) -> RemoteResult<Next> {
+        if let Err(RemoteError::Storage(error)) = &answer
+            && !error.refuses()
+            && !matches!(error, storage::StorageError::CommitIndeterminate(_))
+        {
+            return Err(error.clone().into());
         }
         self.session.ops.mismatched &= answer.is_err();
         // docs/spec/sync/auth/switch.yaml, Ends
@@ -1952,7 +2000,7 @@ impl RemoteDriver {
             let ended = answer.as_ref().map(|_| ()).map_err(RemoteExit::from);
             self.answer(call, answer.map(Answered::Identity));
             self.finish(ended);
-            return Ok(Vec::new());
+            return Ok(Next::Parked(VecDeque::new()));
         }
         if answer.is_ok() {
             self.session.resend()?;
@@ -1971,9 +2019,9 @@ impl RemoteDriver {
             if !self.session.refused() {
                 self.session.base.resume();
             }
-            return Ok(held);
+            return Ok(Next::Parked(held.into()));
         }
-        Ok(Vec::new())
+        Ok(Next::Parked(VecDeque::new()))
     }
 
     /// docs/spec/sync/reset.md, Begin
@@ -2029,7 +2077,7 @@ impl RemoteDriver {
         for place in self.rows.tails.dropped() {
             self.session
                 .store
-                .read(|store| Ok(store.fields().unfollowed(&place)?))?;
+                .step(Partition, |store| Ok(store.fields().unfollowed(&place)?))?;
             relisted.push(place);
         }
         let rows = &self.rows;
@@ -2044,14 +2092,17 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/remote.yaml, Turn
-    fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+    fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<Next> {
         self.require_attempts_resolved()?;
-        let fenced = self.replay.fenced();
+        if self.session.ops.mismatched {
+            return Ok(Next::Fields(false));
+        }
+        self.lanes(tick)
+    }
+
+    fn fields(&mut self, tick: &mut RemoteTick, dispatch: bool) -> RemoteResult<()> {
         let mismatched = self.session.ops.mismatched;
-        let landed = !mismatched && self.lanes(tick)?;
-        // docs/spec/sync/push.yaml, Serial
-        let lifted = fenced && !self.replay.fenced();
-        if (landed || lifted) && !self.authenticating() && !mismatched {
+        if dispatch {
             self.settle_and_dispatch(tick)?;
         }
         self.unreachable();
@@ -2064,13 +2115,19 @@ impl RemoteDriver {
                 self.pushes
                     .held_turn(&mut self.session, &mut self.pulls.paged)?,
             );
-            if std::mem::take(&mut self.pushes.keyed) && !self.replay.fenced() {
+            if self.pushes.keyed && !self.replay.fenced() {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
+            self.pushes.keyed = false;
             if self.fields_turn()? {
                 self.settle_and_dispatch(tick)?;
             }
         }
+        Ok(())
+    }
+
+    fn flush(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        let mismatched = self.session.ops.mismatched;
         if !mismatched && !self.authenticating() {
             self.directory.turn(&mut self.session)?;
             self.keyrings.turn(&mut self.session)?;
@@ -2096,7 +2153,8 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/auth/switch.yaml, Paused; docs/spec/fields/feeds.yaml, Tail
-    fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<bool> {
+    fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<Next> {
+        let fenced = self.replay.fenced();
         let paused = self.authenticating();
         if !paused {
             self.settle_and_dispatch(tick)?;
@@ -2118,16 +2176,19 @@ impl RemoteDriver {
             if !self.replay.fenced() && !matches!(self.identity, Identity::Unaccepted { .. }) {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
-            return Ok(false);
+            return Ok(Next::Fields(false));
         }
-        let landed = self.queue_changed_results(tick)?;
-        tick.merge(
-            self.pushes
-                .held_turn(&mut self.session, &mut self.pulls.paged)?,
-        );
-        if std::mem::take(&mut self.pushes.keyed) && !self.replay.fenced() {
+        Ok(Next::Queue {
+            fenced,
+            landed: false,
+        })
+    }
+
+    fn keyed(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        if self.pushes.keyed && !self.replay.fenced() {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
+        self.pushes.keyed = false;
         if let Some(through) = self
             .session
             .results_ts
@@ -2142,26 +2203,31 @@ impl RemoteDriver {
         for key in self.rows.landings(&self.pulls.scope) {
             tick.result(key);
         }
-        Ok(landed)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Staged
-    fn queue_changed_results(&mut self, tick: &mut RemoteTick) -> RemoteResult<bool> {
-        let mut landed = false;
-        loop {
-            tick.merge(
-                self.rows
-                    .advance(&mut self.session, &mut self.pulls, false)?,
-            );
-            self.rows_fence_release();
-            let echo = self.pushes.echo(self.replay.fenced());
-            let Some(written) = self.pulls.write_next(&mut self.session, echo)? else {
-                return Ok(landed);
-            };
-            let (written, moved) = self.complete_write(written)?;
-            tick.merge(written);
-            landed |= moved;
-        }
+    fn queue_changed_results(
+        &mut self,
+        tick: &mut RemoteTick,
+        fenced: bool,
+        landed: bool,
+    ) -> RemoteResult<Next> {
+        tick.merge(
+            self.rows
+                .advance(&mut self.session, &mut self.pulls, false)?,
+        );
+        self.rows_fence_release();
+        let echo = self.pushes.echo(self.replay.fenced());
+        let Some(written) = self.pulls.write_next(&mut self.session, echo)? else {
+            return Ok(Next::Held(landed || (fenced && !self.replay.fenced())));
+        };
+        let (written, moved) = self.complete_write(written)?;
+        tick.merge(written);
+        Ok(Next::Queue {
+            fenced,
+            landed: landed || moved,
+        })
     }
 
     /// docs/spec/sync/remote.yaml, Staged
@@ -2187,7 +2253,7 @@ impl RemoteDriver {
             Replay::Fenced | Replay::Open => return Ok(()),
         };
         self.rows.restore(&self.session, &mut self.pulls)?;
-        let resolutions = self.session.store.read(|store| {
+        let resolutions = self.session.store.step(Partition, |store| {
             let mut resolutions = Vec::new();
             let mut after = String::new();
             while let Some(attempt) = store.remote().page().attempt().list(&after, 1)?.pop() {
@@ -2220,7 +2286,7 @@ impl RemoteDriver {
         let durable = self
             .session
             .store
-            .read(|store| Ok(store.remote().pending().read()?))?;
+            .step(Partition, |store| Ok(store.remote().pending().read()?))?;
         let (waiting, refused) = self.rows.pending();
         let lagging = self.pushes.lagging(&self.session)?;
         Ok(RemoteWork {
@@ -2316,7 +2382,7 @@ impl RemoteDriver {
         }
         let through = i64::from(through);
         loop {
-            let (released, remaining, full) = self.session.store.write(move |store| {
+            let (released, remaining, full) = self.session.store.step(Partition, move |store| {
                 Ok(store.remote().settled().release(through, SETTLED_BATCH)?)
             })?;
             self.settled = if remaining {
@@ -2387,7 +2453,7 @@ impl RemoteDriver {
             Written::Other(result) => {
                 matches!(result, Err(storage::StorageError::CommitIndeterminate(_)))
             }
-            Written::Held { result, .. } => {
+            Written::Held(result) => {
                 matches!(result, Err(storage::StorageError::CommitIndeterminate(_)))
             }
         };
@@ -2397,27 +2463,20 @@ impl RemoteDriver {
         let units = match written {
             Written::Other(result) => {
                 let written = match result {
-                    Ok(written) => written,
+                    Ok(written) => *written,
                     Err(error) => return Ok((PullLane::refused(error)?, false)),
                 };
                 let (tick, _, moved) = self.written(written, 0)?;
                 self.rows_fence_release();
                 return Ok((tick, moved));
             }
-            Written::Held { units, result } => {
-                result?;
-                units
-            }
+            Written::Held(result) => result?,
         };
         let mut tick = RemoteTick::default();
         let mut moved = false;
         for unit in units {
-            let Some(written) = unit.held.written else {
-                return Err(RemoteError::protocol(
-                    "the store answered no outcome of a held write",
-                ));
-            };
-            let (landed, unit_moved) = self.complete_unit(unit.generation, unit.pages, written)?;
+            let (landed, unit_moved) =
+                self.complete_unit(unit.generation, unit.pages, unit.written)?;
             tick.merge(landed);
             moved |= unit_moved;
         }

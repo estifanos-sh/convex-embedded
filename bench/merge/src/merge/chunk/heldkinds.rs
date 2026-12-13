@@ -1537,9 +1537,7 @@ fn counted(landing: Arrival) -> Out<Value> {
         )],
         ..Transition::default()
     };
-    device
-        .transition(&mut fields, first)
-        .map_err(|e| e.to_string())?;
+    device.land(&mut fields, first).map_err(|e| e.to_string())?;
     let containers = fields
         .get_mut(NAME)
         .and_then(Field::containers_mut)
@@ -1564,7 +1562,7 @@ fn counted(landing: Arrival) -> Out<Value> {
     let mut flying = None;
     if let Arrival::BeforeAnswer = landing {
         device
-            .transition(&mut fields, landed)
+            .land(&mut fields, landed)
             .map_err(|e| e.to_string())?;
         flying = Some(read(&mut fields)?);
         device.answer(&mut fields, ran).map_err(|e| e.to_string())?;
@@ -1572,7 +1570,7 @@ fn counted(landing: Arrival) -> Out<Value> {
     } else {
         device.answer(&mut fields, ran).map_err(|e| e.to_string())?;
         device
-            .transition(&mut fields, landed)
+            .land(&mut fields, landed)
             .map_err(|e| e.to_string())?;
         shown.push(read(&mut fields)?);
     }
@@ -1582,9 +1580,7 @@ fn counted(landing: Arrival) -> Out<Value> {
             status: vec![(writer(0), NAME.to_owned(), None, Admission::default())],
             ..Transition::default()
         };
-        device
-            .transition(&mut fields, after)
-            .map_err(|e| e.to_string())?;
+        device.land(&mut fields, after).map_err(|e| e.to_string())?;
         shown.push(read(&mut fields)?);
     }
     let doubled = shown
@@ -1628,7 +1624,7 @@ fn rawed() -> Out<Value> {
         own: None,
     };
     device
-        .transition(
+        .land(
             &mut fields,
             Transition {
                 ts: 1,
@@ -1704,7 +1700,7 @@ fn rawed() -> Out<Value> {
         through: None,
     };
     device
-        .transition(
+        .land(
             &mut fields,
             Transition {
                 ts: 3,
@@ -1716,7 +1712,7 @@ fn rawed() -> Out<Value> {
     let held_raw = read(&mut fields)? == oops;
     let still = fields.get(NAME).is_some_and(Field::pending);
     let settled = device
-        .transition(
+        .land(
             &mut fields,
             Transition {
                 ts: 4,
@@ -1770,7 +1766,7 @@ fn rawed() -> Out<Value> {
     let five = Containers::seed(Kind::Count, &value::Value::Float64(5.0)).map_err(held)?;
     let adopted = Hosted::new(&five);
     device
-        .transition(
+        .land(
             &mut fields,
             Transition {
                 ts: 5,
@@ -1893,7 +1889,7 @@ fn large(name: &str, kind: &Kind, value: &value::Value, added: &value::Value) ->
         own: None,
     };
     device
-        .transition(
+        .land(
             &mut fields,
             Transition {
                 ts: 1,
@@ -2597,17 +2593,13 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
             )],
             ..Transition::default()
         };
-        device
-            .transition(&mut fields, first)
-            .map_err(|e| e.to_string())?;
+        device.land(&mut fields, first).map_err(|e| e.to_string())?;
         let paged = Transition {
             ts: 2,
             pages: vec![(NAME.to_owned(), moved)],
             ..Transition::default()
         };
-        device
-            .transition(&mut fields, paged)
-            .map_err(|e| e.to_string())?;
+        device.land(&mut fields, paged).map_err(|e| e.to_string())?;
     }
     let mut seeded = Field::seed(&kind, Some(&rendered)).map_err(held)?;
     seeded.write_as(own).map_err(held)?;
@@ -2632,7 +2624,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         ..Transition::default()
     };
     let landed = device
-        .transition(&mut fields, answer)
+        .land(&mut fields, answer)
         .map_err(|e| e.to_string())?;
     let unpaired = landed.iter().find_map(|each| match each {
         Settled::Refused {
@@ -3113,7 +3105,7 @@ fn objects(tree: bool) -> Out<Value> {
         chunks: vec![(NAME.to_owned(), listed(&hosted, moved)?)],
         ..Transition::default()
     };
-    let settled = match device.transition(&mut fields, answer) {
+    let settled = match device.land(&mut fields, answer) {
         Ok(settled) => settled,
         Err(failed) => {
             return Ok(json!({
@@ -3255,7 +3247,7 @@ fn retracted_bare() -> Out<Value> {
     fields.insert(NAME.to_owned(), seeded);
     device.hold(NAME);
     device
-        .transition(
+        .land(
             &mut fields,
             Transition {
                 ts: 1,
@@ -3327,7 +3319,7 @@ fn retracted_bare() -> Out<Value> {
         .collect();
     let answered = read(&mut fields)?;
     device
-        .transition(
+        .land(
             &mut fields,
             Transition {
                 ts: 3,

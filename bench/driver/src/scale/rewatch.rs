@@ -634,12 +634,7 @@ fn torn(dir: &Path) -> Result<(Option<usize>, usize, usize), String> {
         if let Some(last) = unit.last_mut() {
             last.page.results = parts;
         }
-        let mut units = vec![storage::RemoteHeldUnit {
-            pages: unit,
-            written: None,
-        }];
-        store.remote().held().write(&mut units)?;
-        Ok(match units.pop().and_then(|unit| unit.written) {
+        Ok(match store.remote().held().write(&[&unit])?.pop() {
             Some(storage::HeldWritten::Refused { at, .. }) => Some(at),
             Some(storage::HeldWritten::Landed(_) | storage::HeldWritten::Stale) | None => None,
         })

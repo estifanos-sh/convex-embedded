@@ -57,7 +57,7 @@ fn turns(n: u32) -> Result<(u64, u128), String> {
             current: vec![NAME.to_owned()],
             ..Transition::default()
         };
-        held.transition(&mut fields, transition).map_err(fault)?;
+        held.land(&mut fields, transition).map_err(fault)?;
         if held.placing(NAME) != (ts <= TURNS) {
             return Err(format!("turn {ts}: the told record waits as it should not"));
         }

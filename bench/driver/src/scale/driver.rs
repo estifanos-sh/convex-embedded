@@ -1380,7 +1380,7 @@ pub type Pages = BTreeMap<String, serde_json::Value>;
 /// page of one row per scope entry, and later changes every page whose watch it answers in one
 /// transition.
 pub struct Deployment {
-    driver: RemoteDriver,
+    pub(super) driver: RemoteDriver,
     /// The driver's store, read beside it.
     pub store: Arc<EmbeddedStore>,
     socket: u32,

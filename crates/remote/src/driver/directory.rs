@@ -1,5 +1,6 @@
 //! docs/spec/sync/peers.yaml, Members, Homes
 
+use crate::store::Access::Partition;
 use std::collections::BTreeMap;
 
 use storage::{Member, WIRE_ENDPOINT_PUSH};
@@ -111,13 +112,13 @@ impl Directory {
         };
         self.moved |= session
             .store
-            .write(|store| Ok(store.book().relayed(&relays)?))?;
+            .step(Partition, |store| Ok(store.book().relayed(&relays)?))?;
         let Some(principal) = principal else {
             return Ok(());
         };
-        self.moved |= session
-            .store
-            .write(|store| Ok(store.book().members(&principal, &members)?))?;
+        self.moved |= session.store.step(Partition, |store| {
+            Ok(store.book().members(&principal, &members)?)
+        })?;
         let listed = members
             .iter()
             .any(|(key, member)| *key == listing.key && member.relay == listing.relay);
@@ -171,7 +172,7 @@ impl Directory {
             if !asked.iter().any(|home| home.root == root) {
                 self.moved |= session
                     .store
-                    .write(|store| Ok(store.book().homed(&root, &[])?))?;
+                    .step(Partition, |store| Ok(store.book().homed(&root, &[])?))?;
             }
         }
         for home in asked {
@@ -215,7 +216,7 @@ impl Directory {
                 .collect();
             self.moved |= session
                 .store
-                .write(|store| Ok(store.book().homed(root, &homes)?))?;
+                .step(Partition, |store| Ok(store.book().homed(root, &homes)?))?;
         }
         Ok(())
     }

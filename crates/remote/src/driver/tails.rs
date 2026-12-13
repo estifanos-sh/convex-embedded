@@ -1,5 +1,6 @@
 //! docs/spec/fields/feeds.yaml, Tail
 
+use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -39,7 +40,7 @@ impl Tails {
             .iter()
             .map(|print| (&*print.table, &*print.id))
             .collect::<Vec<_>>();
-        let (followed, own) = session.store.read(|store| {
+        let (followed, own) = session.store.step(Partition, |store| {
             let fields = store.fields();
             let followed = fields.follows(&rows)?;
             let places = followed

@@ -1,5 +1,6 @@
 //! docs/spec/fields/log.yaml, Spent
 
+use crate::store::Access::Partition;
 use storage::Asked;
 use value::Limits;
 
@@ -52,7 +53,7 @@ impl Unlogged {
                 if !spent.is_empty() {
                     let (committed, kept) = session
                         .store
-                        .write(|store| Ok(store.fields().unlogged(&spent)?))?;
+                        .step(Partition, |store| Ok(store.fields().unlogged(&spent)?))?;
                     for commit in &committed {
                         tick.committed(commit);
                     }
@@ -62,7 +63,7 @@ impl Unlogged {
         }
         let rows = session
             .store
-            .read(|store| Ok(store.fields().asking(NAMED)?))?;
+            .step(Partition, |store| Ok(store.fields().asking(NAMED)?))?;
         if self.watch.as_ref().is_some_and(|watch| watch.rows == rows) {
             return Ok(tick);
         }

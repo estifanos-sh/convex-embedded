@@ -1,5 +1,6 @@
 //! docs/spec/sync/remote.yaml, Downloaded
 
+use crate::store::Access::Partition;
 use storage::PendingDownload;
 
 use super::{
@@ -108,7 +109,7 @@ impl Downloads {
         };
         session.ops.abandon(get.op);
         let stage = get.stage;
-        session.store.write(move |store| {
+        session.store.step(Partition, move |store| {
             store.stage().discard(stage);
             Ok(())
         })
@@ -172,7 +173,9 @@ impl Downloads {
             let pass = *pass;
             let next = session
                 .store
-                .read(|store| Ok(store.download().page(after.as_deref(), 1)?))?
+                .step(Partition, |store| {
+                    Ok(store.download().page(after.as_deref(), 1)?)
+                })?
                 .pop();
             let Some(download) = next else {
                 (self.retry, self.walk) = match pass {
@@ -182,15 +185,16 @@ impl Downloads {
                 };
                 return Ok(());
             };
-            if session
-                .store
-                .write(|store| Ok(store.download().install(&download, None)?))?
-            {
+            if session.store.step(Partition, |store| {
+                Ok(store.download().install(&download, None)?)
+            })? {
                 *after = Some(download.local_storage_id.clone());
                 tick.row(Self::changed(download.local_storage_id));
                 continue;
             }
-            let opened = session.store.write(|store| Ok(store.stage().open()?))?;
+            let opened = session
+                .store
+                .step(Partition, |store| Ok(store.stage().open()?))?;
             let stage = opened.stage;
             let op = session.ops.issue(Host::Fetch { stage })?;
             session.effects.push(Effect::Download {
@@ -216,13 +220,13 @@ impl Downloads {
         let stage = get.stage;
         let download = &get.download;
         if !succeeded {
-            session.store.write(move |store| {
+            session.store.step(Partition, move |store| {
                 store.stage().discard(stage);
                 Ok(())
             })?;
             return Ok(None);
         }
-        session.store.write(move |store| {
+        session.store.step(Partition, move |store| {
             let (sha256, size) = store.stage().digest(stage)?;
             if sha256 != download.file.sha256
                 || i64::try_from(size).ok() != Some(download.file.size)

@@ -1,5 +1,6 @@
 //! docs/spec/sync/remote.yaml, Settled
 
+use crate::store::Access::Partition;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,7 +41,7 @@ impl Settlement<'_> {
         let answer = self.answer;
         let observed = session.observed();
         let mut tick = RemoteTick::default();
-        let (settled, answered) = session.store.write(|store| {
+        let (settled, answered) = session.store.step(Partition, |store| {
             let queued = self.envelope;
             let projections =
                 authoritative_projections(store, queued, answer, now, self.committed_at)?;

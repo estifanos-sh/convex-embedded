@@ -10,7 +10,7 @@ use crate::store::{
 };
 use crate::types::{
     Attempt, HeldWritten, IdMap, IdMappingContent, Membership, Origin, OriginKind, PageRow,
-    RemoteHeldUnits, RemoteHeldWrite, RemoteVerdicts,
+    RemoteHeldWrite, RemoteVerdicts,
 };
 
 fn unwritten() -> RemotePageWriteResult {
@@ -114,49 +114,45 @@ impl Subscription<'_> {
 
 impl HeldPage<'_> {
     /// docs/spec/sync/pages.yaml, Untaken
-    pub fn write(&self, units: &mut dyn RemoteHeldUnits) -> Result<(), StorageError> {
+    pub fn write(&self, units: &[&[RemoteHeldWrite]]) -> Result<Vec<HeldWritten>, StorageError> {
         self.store.read(|txn| {
             let mut clock = None;
             let written = txn.whole(|| {
-                let mut at = 0;
-                while let Some(unit) = units.unit(at) {
-                    unit.written = Some(txn.held_unit(&unit.pages, &mut clock)?);
-                    at += 1;
-                }
-                Ok(())
+                units
+                    .iter()
+                    .map(|pages| txn.held_unit(pages, &mut clock))
+                    .collect::<Result<Vec<_>, _>>()
             });
-            match written {
-                Ok(()) => {}
+            let outcomes = match written {
+                Ok(outcomes) => outcomes,
                 Err(error) if error.refuses() => {
                     let mut error = Some(error);
-                    let mut at = 0;
-                    while let Some(unit) = units.unit(at) {
-                        txn.held_untaken(&unit.pages)?;
-                        unit.written = Some(match error.take() {
-                            Some(error) => HeldWritten::Refused {
-                                at: unit.pages.len().saturating_sub(1),
-                                error,
-                            },
-                            None => HeldWritten::Stale,
-                        });
-                        at += 1;
-                    }
-                    return Ok(());
+                    return units
+                        .iter()
+                        .map(|pages| {
+                            txn.held_untaken(pages)?;
+                            Ok(match error.take() {
+                                Some(error) => HeldWritten::Refused {
+                                    at: pages.len().saturating_sub(1),
+                                    error,
+                                },
+                                None => HeldWritten::Stale,
+                            })
+                        })
+                        .collect();
                 }
                 Err(error) => return Err(error),
-            }
-            let mut at = 0;
-            while let Some(unit) = units.unit(at) {
-                if let Some(HeldWritten::Landed(written)) = &unit.written {
+            };
+            for unit in &outcomes {
+                if let HeldWritten::Landed(written) = unit {
                     for result in written {
                         txn.store()
                             .observe_commit_results(&result.projection.committed);
                     }
                 }
-                at += 1;
             }
             txn.store().observe_clock(clock);
-            Ok(())
+            Ok(outcomes)
         })
     }
 

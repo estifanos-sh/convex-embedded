@@ -226,8 +226,15 @@ struct Moved {
     operations: u64,
 }
 
-fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
-    let mut deployment = watching(dir, &format!("behind-{n}"), n, None)?;
+struct Asked {
+    deployment: Deployment,
+    at: u64,
+    firsts: Vec<(u64, String)>,
+    quiet: Vec<(u64, String)>,
+}
+
+fn asking(dir: &Path, name: &str, n: usize) -> Result<Asked, String> {
+    let mut deployment = watching(dir, name, n, None)?;
     let mut at = deployment.version.1.max(FIRST) + 1;
     let quiet = deployment
         .watching
@@ -253,6 +260,73 @@ fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
     deployment.drain()?;
     at += 1;
     let firsts = answered(&deployment, 1)?;
+    Ok(Asked {
+        deployment,
+        at,
+        firsts,
+        quiet,
+    })
+}
+
+/// docs/spec/sync/remote.yaml, Transited. Fail each transaction of the first chunk answer
+/// once. No second frame comes to key the record.
+pub fn unread(dir: &Path) -> Result<bool, String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut transitions = Vec::new();
+    let mut pushes = Vec::new();
+    let mut skip = 0;
+    loop {
+        let Asked {
+            mut deployment,
+            at,
+            firsts,
+            ..
+        } = asking(dir, &format!("unread-{skip}"), 1)?;
+        if firsts.len() != 1 {
+            return Err("expected one chunk subscription".to_owned());
+        }
+        let before = deployment.driver.transitions();
+        let began = storage::TRANSACTIONS.load(Relaxed);
+        *storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((skip, 1));
+        deployment.transition_to(deployment.version.0, &firsts, at);
+        let taken = storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .is_none();
+        if taken && deployment.driver.unread().is_some() {
+            deployment.driver.resume(value::Time::ZERO);
+        }
+        deployment.drain()?;
+        if deployment.driver.transitions() != before + 1 {
+            transitions.push(skip.to_string());
+        }
+        if deployment.pushes.len() != 1 {
+            pushes.push(skip.to_string());
+        }
+        if !taken {
+            println!(
+                "held: {skip} injected reads, {} transactions through drain on control",
+                storage::TRANSACTIONS.load(Relaxed) - began
+            );
+            for (gate, failed) in [("one held transition", &transitions), ("one push", &pushes)] {
+                println!("{gate}: failed positions [{}]", failed.join(", "));
+            }
+            return Ok(skip > 0 && transitions.is_empty() && pushes.is_empty());
+        }
+        skip += 1;
+    }
+}
+
+fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
+    let Asked {
+        mut deployment,
+        mut at,
+        firsts,
+        quiet,
+    } = asking(dir, &format!("behind-{n}"), n)?;
     deployment.transition_to(deployment.version.0, &firsts, at);
     deployment.drain()?;
     folded(&mut deployment, &mut at, n)?;

@@ -1,5 +1,6 @@
 //! docs/spec/sync/remote.yaml, Linked, Tokens, Identified
 
+use crate::store::Access::Partition;
 use std::collections::BTreeMap;
 
 use storage::{CURRENT_WIRE_CONTRACT_ID, Epoch, WIRE_ENDPOINT_PULL};
@@ -306,7 +307,9 @@ impl Session {
         ops: Operations,
     ) -> RemoteResult<Self> {
         let epoch = entropy.uuid();
-        let (id, numbered) = store.session(|store| Ok(store.remote().session().open()))?;
+        let (id, numbered) = store.step(crate::store::Access::Session, |store| {
+            Ok(store.remote().session().open())
+        })?;
         let mut base = SyncClient::new();
         base.number_from(numbered);
         Ok(Self {
@@ -652,7 +655,7 @@ impl Session {
     pub(crate) fn number(&mut self) -> RemoteResult<()> {
         let next = self.base.next_request();
         if next > self.numbered {
-            self.store.session(|store| {
+            self.store.step(crate::store::Access::Session, |store| {
                 store.remote().session().advance(next);
                 Ok(())
             })?;
@@ -672,8 +675,9 @@ impl Session {
             if let ClientMessage::Mutation { request_id, .. } = message
                 && let Some((mutation, owner)) = self.untaken.get(request_id)
             {
-                self.store
-                    .write(|store| Ok(store.mutation().receipt().send(owner, mutation)?))?;
+                self.store.step(Partition, |store| {
+                    Ok(store.mutation().receipt().send(owner, mutation)?)
+                })?;
                 self.untaken.remove(request_id);
             }
             self.effects.push(Effect::Send {
@@ -1024,7 +1028,7 @@ impl Session {
     /// docs/spec/sync/reset.md, Denied
     fn named(&self) -> RemoteResult<Named> {
         let replica = ReplicaId::decode(self.store.replica()?);
-        self.store.read(|store| {
+        self.store.step(Partition, |store| {
             let fields = store.fields();
             let writer = match (fields.writer()?, &replica) {
                 (Some(writer), _) => writer,
@@ -1099,7 +1103,7 @@ impl Session {
             _ => return Err(epoch_unread()),
         };
         let name = parse_deployment(value)?.get("name").cloned();
-        self.store.write(move |store| {
+        self.store.step(Partition, move |store| {
             let deployment = store.deployment();
             // docs/spec/sync/reset.md, Foreign
             if deployment
@@ -1172,7 +1176,8 @@ impl Session {
 
     /// docs/spec/sync/reset.md, Pushed
     pub(crate) fn epoch(&self) -> RemoteResult<Option<Epoch>> {
-        self.store.read(|store| Ok(store.deployment().epoch()?))
+        self.store
+            .step(Partition, |store| Ok(store.deployment().epoch()?))
     }
 
     /// docs/spec/sync/remote.yaml, Identified
@@ -1234,26 +1239,27 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Identified
-    pub(crate) fn identity_adopt(
-        &mut self,
-        accepted: &AcceptedIdentity,
-        deployment: Value,
-    ) -> RemoteResult<()> {
+    pub(crate) fn deployment(&self, deployment: &Value) -> RemoteResult<()> {
+        #[cfg(feature = "counters")]
+        self.store.refused()?;
+        self.store.step(Partition, |store| {
+            Ok(store.deployment().write(deployment)?)
+        })
+    }
+
+    pub(crate) fn identity_adopt(&mut self, accepted: &AcceptedIdentity) -> RemoteResult<()> {
+        self.store.step(Partition, |store| {
+            Ok(store.identity().write(
+                &accepted.identity_key,
+                accepted.identity.as_ref(),
+                accepted.user.as_deref(),
+            )?)
+        })?;
         self.config
             .runtime
             .contract_id
             .clone_from(&accepted.contract_id);
-        #[cfg(feature = "counters")]
-        self.store.refused()?;
-        let key = accepted.identity_key.clone();
-        let identity = accepted.identity.clone();
-        let user = accepted.user.clone();
-        self.store.write(move |store| {
-            store.deployment().write(&deployment)?;
-            Ok(store
-                .identity()
-                .write(&key, identity.as_ref(), user.as_deref())?)
-        })
+        Ok(())
     }
 }
 

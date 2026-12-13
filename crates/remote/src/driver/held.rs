@@ -1,5 +1,6 @@
 //! docs/spec/sync/remote.yaml, Transited
 
+use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::Writer;
@@ -67,7 +68,7 @@ pub(crate) struct Paged {
     rows: BTreeMap<String, BTreeMap<String, Vec<Placed>>>,
     pages: BTreeMap<String, Page>,
     /// docs/spec/sync/remote.yaml, Transited
-    values: BTreeMap<String, (u128, ::value::Value)>,
+    values: crate::held::Rows,
     /// docs/spec/sync/remote.yaml, Transited
     pub(crate) taken: u64,
 }
@@ -113,7 +114,8 @@ impl Paged {
                             .map_err(|_| RemoteError::protocol("a pulled row's held value"))?,
                         None => ::value::Value::Null,
                     };
-                    self.values.insert(held.name.clone(), (digest, value));
+                    self.values
+                        .insert(held.name.clone(), (digest, std::sync::Arc::new(value)));
                 }
                 let entry = change
                     .entries
@@ -244,7 +246,6 @@ pub(crate) struct Watch {
     unread: BTreeSet<QueryId>,
     /// docs/spec/fields/merge.yaml, Holds
     back: BTreeSet<QueryId>,
-    withheld: BTreeSet<String>,
     wired: Wired,
     /// docs/spec/sync/remote.yaml, Transited
     marks: BTreeMap<String, u64>,
@@ -260,6 +261,32 @@ pub(crate) struct Watch {
     told: BTreeMap<Row, Vec<String>>,
     /// docs/spec/queries/watches.yaml, Late
     stirred: BTreeSet<Row>,
+}
+
+#[derive(Default)]
+struct Changes {
+    seen: u64,
+    unread: BTreeSet<QueryId>,
+    back: BTreeSet<QueryId>,
+    withheld: BTreeSet<String>,
+    admissions: BTreeMap<Writer, (Option<Admitted>, bool)>,
+    listed: BTreeMap<[u8; sequence::WRITER], Vec<u8>>,
+    marks: BTreeMap<String, u64>,
+    follows: BTreeMap<Row, Response>,
+    lifted: BTreeSet<SubscriberId>,
+}
+
+enum Response {
+    Current,
+    Refused,
+    Unheld,
+}
+
+#[derive(Default)]
+struct Plan<'a> {
+    edits: Transition,
+    chunks: Vec<(String, &'a [u8], Writer, Option<Admitted>)>,
+    ahead: Option<Admitted>,
 }
 
 impl Watch {
@@ -320,34 +347,74 @@ impl Watch {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
-    fn answered(&mut self, name: &str) -> RemoteResult<()> {
-        let follow = self
-            .rows
-            .get(name)
-            .and_then(|row| self.follows.get_mut(row))
-            .map(|followed| &mut followed.follow)
-            .ok_or_else(|| RemoteError::protocol("a follow answer of a row not asked"))?;
-        if let Some(row) = self.rows.get(name) {
-            self.stirred.insert(row.clone());
+    fn apply(
+        &mut self,
+        session: &mut Session,
+        held: &mut Held,
+        paged: &mut Paged,
+        changes: Changes,
+        delta: Option<crate::held::Delta>,
+    ) {
+        if let Some(delta) = delta {
+            held.apply(delta);
+            self.transitions += 1;
         }
-        *follow = match std::mem::replace(follow, Follow::Unasked) {
-            Follow::Asked { query, versions }
-            | Follow::Current { query, versions }
-            | Follow::Refused { query, versions } => Follow::Current { query, versions },
-            Follow::Unasked | Follow::Ungranted { .. } | Follow::Unheld { .. } => {
-                return Err(RemoteError::protocol("a follow answer of a row not asked"));
+        paged.pages.clear();
+        paged.values.clear();
+        self.seen = changes.seen;
+        self.unread = changes.unread;
+        self.back = changes.back;
+        self.listed.extend(changes.listed);
+        for (writer, (admission, sealed)) in changes.admissions {
+            self.admitted.insert(writer.0, admission);
+            if sealed {
+                self.sealed.insert(writer.0);
+            } else {
+                self.sealed.remove(&writer.0);
             }
-        };
-        Ok(())
+        }
+        for (wire, id) in changes.marks {
+            self.named.insert(id, wire.clone());
+            self.marks.insert(wire, id);
+        }
+        for subscriber in changes.lifted {
+            drop(session.base.lift(subscriber));
+        }
+        for (row, response) in changes.follows {
+            if matches!(response, Response::Unheld) {
+                self.waiting.remove(&row);
+            }
+            if let Some(RowFollow { follow, .. }) = self.follows.get_mut(&row) {
+                *follow = match std::mem::take(follow) {
+                    Follow::Asked { query, versions }
+                    | Follow::Current { query, versions }
+                    | Follow::Refused { query, versions } => match response {
+                        Response::Current => Follow::Current { query, versions },
+                        Response::Refused => Follow::Refused { query, versions },
+                        Response::Unheld => Follow::Unasked,
+                    },
+                    Follow::Ungranted { row, .. } if matches!(response, Response::Unheld) => {
+                        Follow::Unheld { row }
+                    }
+                    other => other,
+                };
+            }
+            self.stirred.insert(row);
+        }
     }
 
     /// docs/spec/sync/driver.yaml, Follow
-    fn blocked(&self, answered: &BTreeMap<Want, SubscriberId>) -> BTreeSet<SubscriberId> {
+    fn blocked(
+        &self,
+        answered: &BTreeMap<Want, SubscriberId>,
+        changes: &Changes,
+    ) -> BTreeSet<SubscriberId> {
         answered
             .iter()
             .filter(|(want, _)| match want {
                 Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => {
                     !self.admitted.contains_key(writer)
+                        && !changes.admissions.contains_key(&Writer(*writer))
                         && self.open.contains_key(&Want::Markers(*writer))
                 }
                 Want::Status(_, _, None) | Want::Markers(_) => false,
@@ -357,17 +424,17 @@ impl Watch {
     }
 
     /// docs/spec/sync/driver.yaml, Follow
-    fn lift(
-        session: &mut Session,
+    fn answers<'a>(
+        session: &'a Session,
         answered: &BTreeMap<Want, SubscriberId>,
         blocked: &BTreeSet<SubscriberId>,
-    ) -> BTreeMap<SubscriberId, FunctionResult> {
+    ) -> BTreeMap<SubscriberId, &'a FunctionResult> {
         let mut lifted = BTreeMap::new();
         for (want, subscriber) in answered {
             if !matches!(want, Want::Markers(_))
                 && !blocked.contains(subscriber)
                 && !lifted.contains_key(subscriber)
-                && let Some(result) = session.base.lift(*subscriber)
+                && let Some(result) = session.base.latest_results().get(subscriber)
             {
                 lifted.insert(*subscriber, result);
             }
@@ -379,7 +446,7 @@ impl Watch {
     fn zipped<'v>(
         &self,
         answered: &BTreeMap<Want, SubscriberId>,
-        lifted: &'v BTreeMap<SubscriberId, FunctionResult>,
+        lifted: &BTreeMap<SubscriberId, &'v FunctionResult>,
     ) -> RemoteResult<BTreeMap<String, &'v [u8]>> {
         let mut rows: BTreeMap<&Row, SubscriberId> = BTreeMap::new();
         for (want, subscriber) in answered {
@@ -399,7 +466,7 @@ impl Watch {
                     | Follow::Refused { versions, .. },
                 ),
             ) = (
-                lifted.get(&subscriber),
+                lifted.get(&subscriber).copied(),
                 self.follows.get(row).map(|followed| &followed.follow),
             )
             else {
@@ -420,11 +487,11 @@ impl Watch {
     pub(crate) fn landed(
         &self,
         held: &Held,
-        landed: Vec<(String, value::Shared)>,
+        landed: &[(String, value::Shared)],
     ) -> RemoteResult<Vec<(String, Chunks)>> {
         let mut out = Vec::with_capacity(landed.len());
         for (field, value) in landed {
-            let Some(name) = self.wired.name(&field) else {
+            let Some(name) = self.wired.name(field) else {
                 continue;
             };
             let chunks = chunks(value.bytes(), held.writer, None)?;
@@ -456,7 +523,7 @@ impl Watch {
 
     /// docs/spec/queries/watches.yaml, Late
     fn tell(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
-        for row in std::mem::take(&mut self.stirred) {
+        while let Some(row) = self.stirred.first().cloned() {
             let asked = matches!(
                 self.follows.get(&row).map(|followed| &followed.follow),
                 Some(Follow::Asked { .. })
@@ -474,22 +541,24 @@ impl Watch {
                 }
                 tick.events
                     .push(crate::TickEvent::Behind(key(&row), fields.clone()));
-                self.told.insert(row, fields);
+                self.told.insert(row.clone(), fields);
             } else if !asked && let Some(fields) = self.told.remove(&row) {
                 tick.events
                     .push(crate::TickEvent::Caught(key(&row), fields));
             }
+            self.stirred.pop_first();
         }
         Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Transited
     fn admit(
-        &mut self,
-        session: &mut Session,
+        &self,
+        session: &Session,
         held: &Held,
         answered: &mut BTreeMap<Want, SubscriberId>,
         transition: &mut Transition,
+        changes: &mut Changes,
     ) -> RemoteResult<(bool, Option<Admitted>)> {
         let mut moved = false;
         let mut ahead = None;
@@ -498,17 +567,19 @@ impl Watch {
             let Want::Markers(writer) = want else {
                 continue;
             };
-            let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber) else {
+            changes.lifted.insert(*subscriber);
+            let Some(FunctionResult::Value(value)) = session.base.latest_results().get(subscriber)
+            else {
                 continue;
             };
             let value = value.bytes();
             let (list, admission, sealed) = listed(value)?;
-            let resealed = if sealed {
-                self.sealed.insert(*writer)
-            } else {
-                self.sealed.remove(writer)
-            };
-            if self.admitted.insert(*writer, admission) != Some(admission) || resealed {
+            changes
+                .admissions
+                .insert(Writer(*writer), (admission, sealed));
+            if self.admitted.get(writer) != Some(&admission)
+                || self.sealed.contains(writer) != sealed
+            {
                 if Writer(*writer) == held.writer {
                     moved = true;
                     ahead = admission;
@@ -523,9 +594,9 @@ impl Watch {
                 );
             }
             if self.listed.get(writer).map(Vec::as_slice) != Some(list) {
-                self.listed.insert(*writer, list.to_vec());
+                changes.listed.insert(*writer, list.to_vec());
                 moved = true;
-                let ids = (&mut self.marks, &mut self.named);
+                let ids = (&self.marks, &mut changes.marks);
                 transition
                     .markers
                     .extend(markers(value, Writer(*writer), &self.wired, ids)?);
@@ -544,12 +615,11 @@ impl Watch {
 
     /// docs/spec/fields/merge.yaml, Holds
     fn withhold(
-        &mut self,
+        changes: &mut Changes,
         session: &Session,
         answered: &mut BTreeMap<Want, SubscriberId>,
         ts: u64,
     ) -> RemoteResult<()> {
-        self.withheld.clear();
         let names: Vec<String> = answered
             .keys()
             .filter_map(|want| match want {
@@ -561,14 +631,14 @@ impl Watch {
             return Ok(());
         }
         let ts = i64::try_from(ts).unwrap_or(i64::MAX);
-        self.withheld = session
+        changes.withheld = session
             .store
-            .read(|store| Ok(store.fields().waiting(&names, ts)?))?;
-        if self.withheld.is_empty() {
+            .step(Partition, |store| Ok(store.fields().waiting(&names, ts)?))?;
+        if changes.withheld.is_empty() {
             return Ok(());
         }
-        let withheld = &self.withheld;
-        let back = &mut self.back;
+        let withheld = &changes.withheld;
+        let back = &mut changes.back;
         answered.retain(|want, subscriber| match want {
             Want::Chunks(name, ..) if withheld.contains(name) => {
                 back.insert(subscriber.query());
@@ -582,9 +652,10 @@ impl Watch {
     /// docs/spec/sync/remote.yaml, Transited
     fn current(
         &self,
-        session: &mut Session,
+        session: &Session,
         held: &Held,
         answered: &BTreeMap<Want, SubscriberId>,
+        changes: &Changes,
     ) -> Vec<String> {
         let every = if held.dirtied().is_none() {
             held.names()
@@ -600,7 +671,7 @@ impl Watch {
         let mut current = Vec::new();
         for name in candidates {
             crate::visit(1);
-            if !held.placing(name) || self.withheld.contains(name) {
+            if !held.placing(name) || changes.withheld.contains(name) {
                 continue;
             }
             let results = session.base.latest_results();
@@ -632,56 +703,63 @@ impl Watch {
         paged: &mut Paged,
         ts: u64,
     ) -> RemoteResult<Option<Taken>> {
-        let Some((transition, ahead)) = self.transition(session, held, paged, ts)? else {
-            return Ok(None);
-        };
-        self.transitions += 1;
-        Self::land(session, held, transition, ahead).map(Some)
+        let (changes, plan) = self.transition(session, held, paged, ts)?;
+        let landed = plan
+            .map(|plan| Self::land(session, held, paged, &plan))
+            .transpose()?;
+        let (taken, delta) = landed.unzip();
+        self.apply(session, held, paged, changes, delta);
+        Ok(taken)
     }
 
     /// docs/spec/sync/remote.yaml, Transited
-    fn transition(
-        &mut self,
-        session: &mut Session,
+    fn transition<'a>(
+        &self,
+        session: &'a Session,
         held: &Held,
-        paged: &mut Paged,
+        paged: &Paged,
         ts: u64,
-    ) -> RemoteResult<Option<(Transition, Option<Admitted>)>> {
+    ) -> RemoteResult<(Changes, Option<Plan<'a>>)> {
+        let mut changes = Changes::default();
+        let mut reads = Vec::new();
         let mut transition = Transition {
             ts,
-            pages: std::mem::take(&mut paged.pages).into_iter().collect(),
-            rows: std::mem::take(&mut paged.values)
-                .into_iter()
-                .map(|(name, (digest, value))| (name, digest, value))
+            pages: paged
+                .pages
+                .iter()
+                .map(|(name, page)| (name.clone(), *page))
                 .collect(),
             ..Transition::default()
         };
         let results = session.base.latest_results();
         let latest = results.latest();
-        let unread = std::mem::take(&mut self.unread);
-        let back = std::mem::take(&mut self.back);
         let mut answered: BTreeMap<Want, SubscriberId> = results
             .since(self.seen)
-            .chain(unread)
-            .chain(back)
+            .chain(self.unread.iter().copied())
+            .chain(self.back.iter().copied())
             .flat_map(|query| self.queries.get(&query).into_iter().flatten())
             .filter_map(|want| Some((want.clone(), self.open.get(want)?.subscriber)))
             .collect();
-        self.seen = latest;
-        self.withhold(session, &mut answered, ts)?;
-        let (markers_moved, ahead) = self.admit(session, held, &mut answered, &mut transition)?;
+        changes.seen = latest;
+        Self::withhold(&mut changes, session, &mut answered, ts)?;
+        let (markers_moved, ahead) =
+            self.admit(session, held, &mut answered, &mut transition, &mut changes)?;
         let mut moved = !transition.pages.is_empty() || markers_moved;
-        let blocked = self.blocked(&answered);
-        let lifted = Self::lift(session, &answered, &blocked);
+        let blocked = self.blocked(&answered, &changes);
+        let lifted = Self::answers(session, &answered, &blocked);
+        changes.lifted.extend(lifted.keys().copied());
         let zipped = self.zipped(&answered, &lifted)?;
         for (want, subscriber) in &answered {
             if blocked.contains(subscriber) {
-                self.unread.insert(subscriber.query());
+                changes.unread.insert(subscriber.query());
                 continue;
             }
             let admission = match want {
                 Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => {
-                    self.admitted.get(writer).copied().flatten()
+                    changes.admissions.get(&Writer(*writer)).map_or_else(
+                        || self.admitted.get(writer).copied().flatten(),
+                        |entry| entry.0,
+                    )
                 }
                 Want::Status(_, _, None) | Want::Markers(_) => None,
             };
@@ -689,25 +767,8 @@ impl Watch {
                 (Some(FunctionResult::Value(value)), _) => value,
                 (Some(_), Want::Chunks(name, ..)) => {
                     moved = true;
-                    if let Some(follow) = self
-                        .rows
-                        .get(name)
-                        .and_then(|row| self.follows.get_mut(row))
-                        .map(|followed| &mut followed.follow)
-                    {
-                        *follow = match std::mem::replace(follow, Follow::Unasked) {
-                            Follow::Asked { query, versions }
-                            | Follow::Current { query, versions }
-                            | Follow::Refused { query, versions } => {
-                                Follow::Refused { query, versions }
-                            }
-                            unasked @ (Follow::Unasked
-                            | Follow::Ungranted { .. }
-                            | Follow::Unheld { .. }) => unasked,
-                        };
-                    }
                     if let Some(row) = self.rows.get(name) {
-                        self.stirred.insert(row.clone());
+                        changes.follows.insert(row.clone(), Response::Refused);
                     }
                     transition.refused.push(name.clone());
                     continue;
@@ -718,18 +779,20 @@ impl Watch {
             match want {
                 Want::Chunks(name, _, writer) => {
                     moved = true;
-                    self.answered(name)?;
+                    let row = self.rows.get(name).ok_or_else(|| undecoded("follow"))?;
+                    changes.follows.insert(row.clone(), Response::Current);
                     let answer = zipped.get(name).ok_or_else(|| undecoded("follow"))?;
-                    transition
-                        .chunks
-                        .push((name.clone(), chunks(answer, Writer(*writer), admission)?));
+                    reads.push((name.clone(), *answer, Writer(*writer), admission));
                 }
                 Want::Status(writer, name, record) => {
                     moved = true;
                     let (status, mut answer) = status(value)?;
                     if record.is_some() {
                         answer.ready = admission.map(|admitted| admitted.ready);
-                        answer.sealed = self.sealed.contains(writer);
+                        answer.sealed = changes
+                            .admissions
+                            .get(&Writer(*writer))
+                            .map_or_else(|| self.sealed.contains(writer), |entry| entry.1);
                     }
                     transition
                         .status
@@ -738,12 +801,19 @@ impl Watch {
                 Want::Markers(_) => {}
             }
         }
-        moved |= self.unheld(session, &mut transition);
+        moved |= self.unheld(session, &mut transition, &mut changes);
         if !moved {
-            return Ok(None);
+            return Ok((changes, None));
         }
-        transition.current = self.current(session, held, &answered);
-        Ok(Some((transition, ahead)))
+        transition.current = self.current(session, held, &answered, &changes);
+        Ok((
+            changes,
+            Some(Plan {
+                edits: transition,
+                chunks: reads,
+                ahead,
+            }),
+        ))
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -765,21 +835,21 @@ impl Watch {
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
-    fn unheld(&mut self, session: &Session, transition: &mut Transition) -> bool {
+    fn unheld(
+        &self,
+        session: &Session,
+        transition: &mut Transition,
+        changes: &mut Changes,
+    ) -> bool {
         if !session.offline() || self.waiting.is_empty() {
             return false;
         }
-        for row in std::mem::take(&mut self.waiting) {
-            self.stirred.insert(row.clone());
-            if let Some(RowFollow { follow, .. }) = self.follows.get_mut(&row)
-                && let Follow::Ungranted { row, versions } = follow
+        for row in &self.waiting {
+            changes.follows.insert(row.clone(), Response::Unheld);
+            if let Some(RowFollow { follow, .. }) = self.follows.get(row)
+                && let Follow::Ungranted { versions, .. } = follow
             {
-                transition
-                    .refused
-                    .extend(std::mem::take(versions).into_keys());
-                *follow = Follow::Unheld {
-                    row: std::mem::take(row),
-                };
+                transition.refused.extend(versions.keys().cloned());
             }
         }
         true
@@ -788,25 +858,34 @@ impl Watch {
     /// docs/spec/sync/remote.yaml, Transited
     fn land(
         session: &Session,
-        held: &mut Held,
-        transition: Transition,
-        ahead: Option<Admitted>,
-    ) -> RemoteResult<Taken> {
-        let touched = held.moving(&transition);
-        held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
-        let ahead = Self::ahead(held.heard, &transition, ahead.map(|own| (held.writer, own)));
-        let ts = i64::try_from(transition.ts).unwrap_or(i64::MAX);
-        session.store.write(|store| {
-            if let Some((ready, clock)) = ahead {
-                store.fields().ahead(ready, clock)?;
-            }
-            Ok(store.fields().transition(&touched, ts, |holds| {
-                let settled = held
-                    .transition(&mut holds.fields, transition)
-                    .map_err(storage::StorageError::from)?;
+        held: &Held,
+        paged: &Paged,
+        plan: &Plan<'_>,
+    ) -> RemoteResult<(Taken, crate::held::Delta)> {
+        let mut touched = held.moving(&plan.edits);
+        touched.extend(plan.chunks.iter().map(|read| read.0.clone()));
+        touched.sort_unstable();
+        touched.dedup();
+        let heard = session
+            .store
+            .step(Partition, |store| Ok(store.fields().heard()?))?;
+        let ts = i64::try_from(plan.edits.ts).unwrap_or(i64::MAX);
+        session.store.step(Partition, |store| {
+            let ((settled, delta), written) = store.fields().transition(&touched, ts, |holds| {
+                let mut transition = plan.edits.clone();
+                for (name, bytes, writer, admission) in &plan.chunks {
+                    transition
+                        .chunks
+                        .push((name.clone(), chunks(bytes, *writer, *admission)?));
+                }
+                let ahead =
+                    Self::ahead(heard, &transition, plan.ahead.map(|own| (held.writer, own)));
+                let (settled, delta) =
+                    held.transition(&mut holds.fields, transition, &paged.values, heard)?;
                 reject(holds, &settled);
-                Ok(settled)
-            })?)
+                Ok(((settled, delta), ahead))
+            })?;
+            Ok(((settled, written), delta))
         })
     }
 
@@ -842,10 +921,10 @@ impl Watch {
         held: &mut Held,
         paged: &mut Paged,
     ) -> RemoteResult<()> {
-        let mut names = std::mem::take(&mut self.deferred);
+        let mut names = self.deferred.clone();
         let mut writers = BTreeSet::from([held.writer]);
-        if let Some(changed) = held.changed() {
-            names.extend(changed);
+        if let Some(changed) = held.dirtied() {
+            names.extend(changed.iter().cloned());
         } else {
             names.extend(held.names());
             names.extend(self.asked.keys().cloned());
@@ -856,28 +935,45 @@ impl Watch {
             }));
         }
         // docs/spec/fields/feeds.yaml, Reasked
-        let mut refollow = std::mem::take(&mut self.reasked);
+        let mut plans = Vec::with_capacity(names.len());
         for name in names {
+            let mut next = held.wants(&name);
+            if next.chunks.is_none()
+                && self
+                    .asked
+                    .get(&name)
+                    .is_some_and(|(asker, last)| last.chunks.is_some() && *asker == held.writer)
+            {
+                next.chunks = held.control(&name);
+            }
+            let asks = Self::reads(&name, &next, held.writer);
+            let placement = if asks.iter().any(|want| {
+                matches!(want, Want::Chunks(..))
+                    && (!self.open.contains_key(want) || self.refused(&name))
+            }) {
+                Self::placed(session, &name)?
+            } else {
+                None
+            };
+            plans.push((name, next, asks, placement));
+        }
+        held.changed();
+        self.deferred.clear();
+        for (name, next, asks, mut placement) in plans {
             if held.placing(&name) {
                 self.placing.insert(name.clone());
             } else {
                 self.placing.remove(&name);
             }
-            let mut next = held.wants(&name);
             let (asker, last) = self
                 .asked
                 .remove(&name)
                 .unwrap_or_else(|| (held.writer, Wants::default()));
-            // docs/spec/sync/driver.yaml, Follow
-            if next.chunks.is_none() && last.chunks.is_some() && asker == held.writer {
-                next.chunks = held.control(&name);
-            }
-            let asks = Self::reads(&name, &next, held.writer);
             for want in Self::reads(&name, &last, asker) {
                 if !asks.contains(&want) {
                     self.close(session, &want);
                     if let (Want::Chunks(..), Some(row)) = (&want, self.rows.get(&name)) {
-                        refollow.insert(row.clone());
+                        self.reasked.insert(row.clone());
                     }
                 }
             }
@@ -903,19 +999,23 @@ impl Watch {
                 *self.reading.entry(*writer).or_default() += 1;
             }
             for want in asks {
-                if self.open.contains_key(&want) {
-                    if !self.regranted(session, &name, &want)? {
+                if let Some(open) = self.open.get(&want) {
+                    if !matches!(want, Want::Chunks(..))
+                        || !self.refused(&name)
+                        || placement.as_ref().and_then(|placed| placed.2.as_ref())
+                            == open.grant.as_ref()
+                    {
                         continue;
                     }
                     self.close(session, &want);
                 }
                 let args = match &want {
                     Want::Chunks(..) => {
-                        match Self::placed(session, &name)? {
+                        match placement.take() {
                             Some((place, row, ..)) => {
                                 let row = (place.table, row);
                                 self.file(&name, &row);
-                                refollow.insert(row);
+                                self.reasked.insert(row);
                             }
                             None => {
                                 self.deferred.insert(name.clone());
@@ -941,9 +1041,6 @@ impl Watch {
                 self.asked.insert(name, (held.writer, next));
             }
         }
-        for row in refollow {
-            self.refollow(session, paged, held.writer, row)?;
-        }
         for writer in writers {
             let want = Want::Markers(writer.0);
             let wanted =
@@ -959,18 +1056,11 @@ impl Watch {
                 _ => {}
             }
         }
-        Ok(())
-    }
-
-    /// docs/spec/fields/feeds.yaml, Reasked
-    fn regranted(&self, session: &Session, name: &str, want: &Want) -> RemoteResult<bool> {
-        let Some(open) = self.open.get(want) else {
-            return Ok(false);
-        };
-        if !matches!(want, Want::Chunks(..)) || !self.refused(name) {
-            return Ok(false);
+        while let Some(row) = self.reasked.first().cloned() {
+            self.refollow(session, paged, held.writer, row.clone())?;
+            self.reasked.remove(&row);
         }
-        Ok(Self::placed(session, name)?.and_then(|placed| placed.2) != open.grant)
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -1065,7 +1155,7 @@ impl Watch {
 
     /// docs/spec/sync/remote.yaml, Transited
     fn placed(session: &Session, name: &str) -> RemoteResult<Option<Placement>> {
-        session.store.read(|store| {
+        session.store.step(Partition, |store| {
             let (place, _) = store.fields().held(&[], |holds| {
                 Ok(holds.places.get(name).cloned().map(|place| {
                     let field = holds.fields.get(name);
@@ -1536,7 +1626,7 @@ fn markers(
     value: &[u8],
     writer: Writer,
     wired: &Wired,
-    (marks, named): (&mut BTreeMap<String, u64>, &mut BTreeMap<u64, String>),
+    (marks, new): (&BTreeMap<String, u64>, &mut BTreeMap<String, u64>),
 ) -> RemoteResult<Vec<Marker>> {
     let wire = Spans::exact(
         value,
@@ -1547,9 +1637,11 @@ fn markers(
     for marker in wire.array("markers")? {
         let marker = Spans::exact(marker, "marker", &["id", "field", "flipped"])?;
         let wire = marker.string("id")?;
-        let next = u64::try_from(marks.len()).unwrap_or(u64::MAX);
-        let id = *marks.entry(wire.clone()).or_insert(next);
-        named.entry(id).or_insert(wire);
+        let next = u64::try_from(marks.len() + new.len()).unwrap_or(u64::MAX);
+        let id = marks
+            .get(&wire)
+            .copied()
+            .unwrap_or_else(|| *new.entry(wire).or_insert(next));
         let field = marker.string("field")?;
         let Some(name) = wired.name(&field).cloned() else {
             continue;

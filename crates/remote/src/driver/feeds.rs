@@ -1,5 +1,6 @@
 //! docs/spec/fields/log.yaml, Followed, Seeded; docs/spec/fields/feeds.yaml, Tail
 
+use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet};
 
 use storage::{Fed, Follow, WIRE_ENDPOINT_PUSH};
@@ -85,7 +86,7 @@ impl Feeds {
         if self.restored {
             return Ok(());
         }
-        let followed = session.store.read(|store| {
+        let followed = session.store.step(Partition, |store| {
             let fields = store.fields();
             fields.unfollowed_all()?;
             let mut followed = Vec::new();
@@ -123,7 +124,7 @@ impl Feeds {
         through: Option<i64>,
         awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<Followed> {
-        let changed = session.store.read(|store| {
+        let changed = session.store.step(Partition, |store| {
             let fields = store.fields();
             if let Some(through) = through {
                 fields.unlisted(through)?;
@@ -138,7 +139,7 @@ impl Feeds {
                 ..Followed::default()
             });
         }
-        let (owed, disclosing) = session.store.read(|store| {
+        let (owed, disclosing) = session.store.step(Partition, |store| {
             let fields = store.fields();
             let mut pages = Vec::new();
             let mut owed = Vec::with_capacity(changed.len());
@@ -195,7 +196,9 @@ impl Feeds {
 
     /// docs/spec/fields/feeds.yaml, Walked
     fn left(&mut self, session: &Session) -> RemoteResult<(Vec<String>, Vec<Place>)> {
-        let gone = session.store.read(|store| Ok(store.fields().ended()?))?;
+        let gone = session
+            .store
+            .step(Partition, |store| Ok(store.fields().ended()?))?;
         let left = gone
             .iter()
             .filter_map(|name| self.gone(name))
@@ -203,7 +206,7 @@ impl Feeds {
         if left.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        let pages = session.store.read(|store| {
+        let pages = session.store.step(Partition, |store| {
             let fields = store.fields();
             let mut pages = Vec::new();
             for follow in &left {
@@ -224,7 +227,7 @@ impl Feeds {
         if places.is_empty() {
             return Ok(());
         }
-        let owed = session.store.read(|store| {
+        let owed = session.store.step(Partition, |store| {
             let fields = store.fields();
             let mut owed = Vec::with_capacity(places.len());
             for at in places {
@@ -270,18 +273,17 @@ impl Feeds {
         session: &Session,
         awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<Vec<(String, String, String)>> {
-        let names = std::mem::take(&mut self.passed);
         let mut unpassed = Vec::new();
-        let found = session.store.read(|store| {
+        let found = session.store.step(Partition, |store| {
             let fields = store.fields();
             let mut found = Vec::new();
-            for name in names {
-                let Some(held) = self.held.get(&name) else {
+            for name in &self.passed {
+                let Some(held) = self.held.get(name) else {
                     continue;
                 };
                 let follow = &held.follow;
                 let bare = follow.cap.is_none();
-                let page = if self.landing.contains(&name)
+                let page = if self.landing.contains(name)
                     && fields
                         .owed(&place(follow))?
                         .is_some_and(|first| bare || first <= held.shown)
@@ -297,11 +299,12 @@ impl Feeds {
                     let row = fields.hosted(&follow.table, &follow.row)?;
                     found.push((page, follow.table.clone(), row));
                 } else {
-                    unpassed.push(name);
+                    unpassed.push(name.clone());
                 }
             }
             Ok(found)
         })?;
+        self.passed.clear();
         for name in unpassed {
             if let Some(held) = self.held.get_mut(&name) {
                 held.passed = None;
@@ -427,10 +430,12 @@ impl Feeds {
         };
         let follow = &held.follow;
         let at = place(follow);
-        let digest = session.store.read(|store| Ok(store.fields().proof(&at)?))?;
-        let row = session
+        let digest = session
             .store
-            .read(|store| Ok(store.fields().hosted(&follow.table, &follow.row)?))?;
+            .step(Partition, |store| Ok(store.fields().proof(&at)?))?;
+        let row = session.store.step(Partition, |store| {
+            Ok(store.fields().hosted(&follow.table, &follow.row)?)
+        })?;
         let mut field = Object::default()
             .text("table", &follow.table)
             .text("rowId", &row)
@@ -506,9 +511,9 @@ impl Feeds {
             }
         }
         if !grants.is_empty() {
-            session
-                .store
-                .write(move |store| Ok(store.fields().grant_all(&grants)?))?;
+            session.store.step(Partition, move |store| {
+                Ok(store.fields().grant_all(&grants)?)
+            })?;
         }
         if !answered {
             self.unreached(session, [&name])?;
@@ -527,7 +532,7 @@ impl Feeds {
         let at = place(&held.follow);
         session
             .store
-            .write(move |store| Ok(store.fields().ungrant(&at)?))
+            .step(Partition, move |store| Ok(store.fields().ungrant(&at)?))
     }
 
     fn unreached<'a>(
@@ -540,7 +545,7 @@ impl Feeds {
                 let at = place(&held.follow);
                 session
                     .store
-                    .write(move |store| Ok(store.fields().unreached(&at)?))?;
+                    .step(Partition, move |store| Ok(store.fields().unreached(&at)?))?;
             }
         }
         Ok(())

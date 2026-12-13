@@ -68,7 +68,7 @@ fn landed(device: &mut Device, deployment: &Deployment) -> Out<Landed> {
     };
     let mut settled = device
         .held
-        .transition(&mut device.fields, paged)
+        .land(&mut device.fields, paged)
         .map_err(|error| format!("d{}'s page: {error}", device.index))?;
     let asked = device
         .held
@@ -91,7 +91,7 @@ fn landed(device: &mut Device, deployment: &Deployment) -> Out<Landed> {
     settled.extend(
         device
             .held
-            .transition(&mut device.fields, transition)
+            .land(&mut device.fields, transition)
             .map_err(|error| format!("d{}'s landing: {error}", device.index))?,
     );
     device.at = deployment.version;

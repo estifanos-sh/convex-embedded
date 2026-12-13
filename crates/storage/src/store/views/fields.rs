@@ -420,22 +420,22 @@ impl Fields<'_> {
         &self,
         names: &[String],
         ts: i64,
-        work: impl FnOnce(&mut crate::store::Holds) -> Result<T, StorageError>,
+        work: impl Fn(&mut crate::store::Holds) -> Result<(T, Option<(u64, u64)>), StorageError>,
     ) -> Result<(T, crate::store::Written), StorageError> {
-        let mut work = Some(work);
-        let mut out = None;
-        let committed = self.store.read(|txn| {
+        self.store.read(|txn| {
             txn.atomic(|| {
-                txn.held_taken(names, ts, &mut |holds| {
-                    if let Some(work) = work.take() {
-                        out = Some(work(holds)?);
-                    }
+                let mut out = None;
+                let committed = txn.held_taken(names, ts, &mut |holds| {
+                    out = Some(work(holds)?);
                     Ok(())
-                })
+                })?;
+                let (out, ahead) = out.ok_or_else(unran)?;
+                if let Some((counter, clock)) = ahead {
+                    txn.fields_past(txn.fields_replica()?, counter.saturating_add(1), clock)?;
+                }
+                Ok((out, committed))
             })
-        })?;
-        let out = out.ok_or_else(unran)?;
-        Ok((out, committed))
+        })
     }
 
     pub fn minted<T>(
@@ -514,13 +514,6 @@ impl Fields<'_> {
                 return Ok(None);
             };
             Ok(Some((writer, txn.fields_front()?.unwrap_or(replica.next))))
-        })
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Ahead
-    pub fn ahead(&self, counter: u64, clock: u64) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| txn.fields_past(txn.fields_replica()?, counter.saturating_add(1), clock))
         })
     }
 

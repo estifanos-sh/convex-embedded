@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | downloaded | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | downloaded | stranded | behind | unread | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -70,6 +70,12 @@ fn scale(args: &[String]) -> ExitCode {
                 "a record's inserted rows did not fit its call",
             )
         }),
+        Some("unread") => stores(args, &|dir| {
+            verdict(
+                behind::unread(dir).map_err(storage::StorageError::Invariant),
+                "a failed read broke the one held transition or one push gate",
+            )
+        }),
         Some("behind") => stores(args, &|dir| {
             verdict(
                 behind::run(dir).map_err(storage::StorageError::Invariant),
@@ -102,7 +108,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | downloaded | stranded | behind | turns"
+                "usage: bench-driver scale fielded | fold | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | downloaded | stranded | behind | unread | turns"
             );
             ExitCode::FAILURE
         }

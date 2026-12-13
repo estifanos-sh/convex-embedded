@@ -3,9 +3,13 @@ use std::sync::Arc;
 
 use storage::{EmbeddedStore, StorageError};
 
-use crate::driver::uploads::{Posted, Settled};
-use crate::upload::RemoteUploadReply;
-use crate::{RemoteError, RemoteResult};
+use crate::RemoteResult;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Access {
+    Partition,
+    Session,
+}
 
 /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
 pub(crate) struct Store {
@@ -67,10 +71,10 @@ impl Store {
     #[inline(never)]
     fn run(
         &self,
-        unfenced: bool,
+        access: Access,
         work: &mut dyn FnMut(&EmbeddedStore),
     ) -> Result<(), StorageError> {
-        if !unfenced {
+        if matches!(access, Access::Partition) {
             self.fenced()?;
         }
         self.jobs.set(self.jobs.get() + 1);
@@ -110,7 +114,7 @@ impl Store {
         self.fenced()?;
         match self.held.replica_held() {
             Some(id) => Ok(id),
-            None => self.read(|store| Ok(store.replica().id()?)),
+            None => self.step(Access::Partition, |store| Ok(store.replica().id()?)),
         }
     }
 
@@ -122,62 +126,22 @@ impl Store {
         {
             return Ok(*root);
         }
-        let root = self.read(|store| Ok(store.replica().root()?))?;
+        let root = self.step(Access::Partition, |store| Ok(store.replica().root()?))?;
         *self.root.borrow_mut() = Some((key, root));
         Ok(root)
     }
 
-    fn exec<T, E: From<StorageError>>(
+    pub(crate) fn step<T>(
         &self,
-        unfenced: bool,
-        work: impl FnOnce(&EmbeddedStore) -> Result<T, E>,
-    ) -> Result<T, E> {
+        access: Access,
+        work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
+    ) -> RemoteResult<T> {
         let mut work = Some(work);
         let mut result = None;
-        self.run(unfenced, &mut |store| {
+        self.run(access, &mut |store| {
             result = work.take().map(|work| work(store));
         })?;
         result.unwrap_or_else(|| Err(terminated().into()))
-    }
-
-    /// docs/spec/sync/auth/partitions.yaml, Post
-    pub(crate) fn settle(
-        &self,
-        posted: &Posted,
-        reply: &Result<RemoteUploadReply, String>,
-        hold: bool,
-        now_ms: i64,
-    ) -> RemoteResult<Settled> {
-        self.exec(true, |store| {
-            let reply = reply
-                .as_ref()
-                .map(|r| (r.status, r.body.as_str()))
-                .map_err(String::as_str);
-            Ok::<_, RemoteError>(posted.settle(store, reply, hold, now_ms)?)
-        })
-    }
-
-    /// docs/spec/sync/auth/partitions.yaml, Session
-    pub(crate) fn session<T>(
-        &self,
-        work: impl FnOnce(&EmbeddedStore) -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        self.exec(true, work)
-    }
-
-    /// docs/spec/sync/link.yaml, Driven
-    pub(crate) fn read<T>(
-        &self,
-        work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
-    ) -> RemoteResult<T> {
-        self.exec(false, work)
-    }
-
-    pub(crate) fn write<T>(
-        &self,
-        work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
-    ) -> RemoteResult<T> {
-        self.exec(false, work)
     }
 
     /// docs/spec/sync/link.yaml, Counted
@@ -192,13 +156,5 @@ impl Store {
             return Err(StorageError::withdrawn().into());
         }
         Ok(())
-    }
-
-    /// docs/spec/sync/link.yaml, Driven
-    pub(crate) fn apply<T>(
-        &self,
-        work: impl FnOnce(&EmbeddedStore) -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        self.exec(false, work)
     }
 }

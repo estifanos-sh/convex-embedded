@@ -1,5 +1,6 @@
 //! docs/spec/mutations/admission.yaml, Carried; docs/spec/sync/peers.yaml, Return
 
+use crate::store::Access::Partition;
 use std::collections::{BTreeMap, VecDeque};
 
 use storage::QueuedPush;
@@ -91,7 +92,7 @@ impl Carries {
         };
         let (low, _) = session
             .store
-            .read(|store| Ok(store.remote().envelope().span()?))?;
+            .step(Partition, |store| Ok(store.remote().envelope().span()?))?;
         let Some(author) = self
             .queued
             .iter()
@@ -115,7 +116,10 @@ impl Carries {
             return Ok(());
         };
         // docs/spec/storage/durability.md, Marker
-        match session.store.read(|store| Ok(store.replica().arm()?)) {
+        match session
+            .store
+            .step(Partition, |store| Ok(store.replica().arm()?))
+        {
             Ok(Some(sends)) => session.effects.push(super::Effect::Mark { sends }),
             Ok(None) => {}
             Err(error) => {
@@ -180,7 +184,7 @@ impl Carries {
             }) else {
                 break;
             };
-            let bound = session.store.read(|store| {
+            let bound = session.store.step(Partition, |store| {
                 let mut envelope = PushEnvelope::decode(
                     &store.fields(),
                     QueuedPush {

@@ -568,27 +568,10 @@ pub struct RemoteHeldWrite {
     pub record: RemoteHeldPage,
 }
 
-/// docs/spec/sync/pages.yaml, Untaken
-#[derive(Debug)]
-pub struct RemoteHeldUnit {
-    pub pages: Vec<RemoteHeldWrite>,
-    pub written: Option<HeldWritten>,
-}
-
 /// docs/spec/fields/log.yaml, Prepared
 pub trait RemoteVerdicts {
     fn names(&mut self) -> Vec<String>;
     fn answer(&mut self, holds: &mut crate::store::Holds) -> Result<Vec<String>, StorageError>;
-}
-
-pub trait RemoteHeldUnits {
-    fn unit(&mut self, at: usize) -> Option<&mut RemoteHeldUnit>;
-}
-
-impl RemoteHeldUnits for Vec<RemoteHeldUnit> {
-    fn unit(&mut self, at: usize) -> Option<&mut RemoteHeldUnit> {
-        self.get_mut(at)
-    }
 }
 
 /// docs/spec/sync/pages.yaml, Untaken

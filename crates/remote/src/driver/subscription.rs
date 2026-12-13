@@ -1,5 +1,6 @@
 //! docs/spec/sync/remote.yaml, Scoped, Staged
 
+use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -83,62 +84,15 @@ pub(crate) struct Settle {
 /// docs/spec/sync/remote.yaml, Staged
 pub(crate) enum Written {
     /// docs/spec/sync/pages.yaml, Untaken
-    Held {
-        units: Units,
-        result: Result<(), storage::StorageError>,
-    },
-    Other(Result<storage::RemotePageWriteResult, storage::StorageError>),
-}
-
-/// docs/spec/sync/remote.yaml, Staged
-pub(crate) struct Units {
-    first: Unit,
-    rest: Vec<Unit>,
+    Held(Result<Vec<Unit>, storage::StorageError>),
+    Other(Result<Box<storage::RemotePageWriteResult>, storage::StorageError>),
 }
 
 /// docs/spec/sync/remote.yaml, Staged
 pub(crate) struct Unit {
-    subscription: String,
     pub generation: u64,
     pub pages: Vec<Settle>,
-    pub held: storage::RemoteHeldUnit,
-}
-
-impl storage::RemoteHeldUnits for Units {
-    fn unit(&mut self, at: usize) -> Option<&mut storage::RemoteHeldUnit> {
-        match at.checked_sub(1) {
-            None => Some(&mut self.first.held),
-            Some(at) => self.rest.get_mut(at).map(|unit| &mut unit.held),
-        }
-    }
-}
-
-impl IntoIterator for Units {
-    type Item = Unit;
-    type IntoIter = std::iter::Chain<std::iter::Once<Unit>, std::vec::IntoIter<Unit>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        std::iter::once(self.first).chain(self.rest)
-    }
-}
-
-impl Unit {
-    const fn new(
-        subscription: String,
-        generation: u64,
-        pages: Vec<Settle>,
-        writes: Vec<storage::RemoteHeldWrite>,
-    ) -> Self {
-        Self {
-            subscription,
-            generation,
-            pages,
-            held: storage::RemoteHeldUnit {
-                pages: writes,
-                written: None,
-            },
-        }
-    }
+    pub written: storage::HeldWritten,
 }
 
 /// docs/spec/sync/remote.yaml, Staged
@@ -151,27 +105,6 @@ pub(crate) struct WriteQueue {
 }
 
 impl WriteQueue {
-    fn restore(&mut self, generation: u64, pending: PendingRemoteWrite) {
-        self.order
-            .push_front((pending.subscription.clone(), generation));
-        self.pending
-            .insert(pending.subscription.clone(), (generation, pending));
-    }
-
-    fn restore_units(&mut self, units: Units) {
-        for unit in units.into_iter().rev() {
-            self.restore(
-                unit.generation,
-                PendingRemoteWrite {
-                    subscription: unit.subscription,
-                    write: RemoteWrite::Held {
-                        writes: unit.held.pages,
-                        pages: unit.pages,
-                    },
-                },
-            );
-        }
-    }
     /// docs/spec/sync/remote.yaml, Staged
     #[must_use]
     pub(crate) fn receipt(entropy: &mut value::Entropy) -> storage::RemotePageReceipt {
@@ -393,7 +326,7 @@ impl PullLane {
         if !echo.fenced() {
             resolve.queued = None;
         } else if resolve.queued.is_none() {
-            resolve.queued = Some(session.store.read(|store| {
+            resolve.queued = Some(session.store.step(Partition, |store| {
                 let queue = store.remote().envelope();
                 let mut minted = BTreeSet::new();
                 let mut queued = queue.after(None)?;
@@ -415,7 +348,7 @@ impl PullLane {
             tables.insert(row.table.as_str());
             Ok(true)
         })?;
-        let unmapped = session.store.read(|store| {
+        let unmapped = session.store.step(Partition, |store| {
             let mut unmapped = false;
             write.each(&mut |row| {
                 if let Some(id) = value::RowId::decode(&row.server_document_id) {
@@ -547,70 +480,89 @@ impl PullLane {
         if resolving && !self.resolved(session, generation, minted)? {
             return Ok(None);
         }
-        let Some((generation, mut pending)) = self.writes.next() else {
-            return Ok(None);
-        };
-        if let (true, Some((_, named))) = (resolving, &self.resolve.answered) {
+        if resolving
+            && let Some((_, named)) = &self.resolve.answered
+            && let Some((key, _)) = self.writes.order.front()
+            && let Some((_, pending)) = self.writes.pending.get_mut(key)
+        {
             pending.write.name(named);
         }
-        let result = match pending.write {
-            RemoteWrite::Held { writes, pages } => {
-                let mut units = Units {
-                    first: Unit::new(pending.subscription, generation, pages, writes),
-                    rest: Vec::new(),
-                };
-                while let Some((_, next)) = self.writes.front()
-                    && matches!(next.write, RemoteWrite::Held { .. })
-                {
-                    match Self::unknown(&mut self.resolve, session, &next.write, echo) {
-                        Ok(minted) if !minted.is_empty() => break,
-                        Ok(_) => {}
-                        Err(error) => {
-                            self.writes.restore_units(units);
-                            return Err(error);
-                        }
+        let mut queue = self.writes.order.iter().filter_map(|(key, generation)| {
+            self.writes
+                .pending
+                .get(key)
+                .filter(|(staged, _)| staged == generation)
+                .map(|(_, pending)| pending)
+        });
+        let Some(pending) = queue.next() else {
+            return Ok(None);
+        };
+        let result = match &pending.write {
+            RemoteWrite::Held { writes, .. } => {
+                let mut batch = vec![writes.as_slice()];
+                for next in queue {
+                    let RemoteWrite::Held { writes, .. } = &next.write else {
+                        break;
+                    };
+                    if !Self::unknown(&mut self.resolve, session, &next.write, echo)?.is_empty() {
+                        break;
                     }
+                    batch.push(writes);
+                }
+                let outcomes = session
+                    .store
+                    .step(Partition, |store| Ok(store.remote().held().write(&batch)))?;
+                let outcomes = match outcomes {
+                    Err(error)
+                        if !error.refuses()
+                            && !matches!(error, storage::StorageError::CommitIndeterminate(_)) =>
+                    {
+                        return Err(error.into());
+                    }
+                    Err(error) => return Ok(Some(Written::Held(Err(error)))),
+                    Ok(outcomes) => outcomes,
+                };
+                let mut units = Vec::with_capacity(outcomes.len());
+                for written in outcomes {
                     let Some((
                         generation,
                         PendingRemoteWrite {
-                            write: RemoteWrite::Held { writes, pages },
-                            subscription,
+                            write: RemoteWrite::Held { pages, .. },
+                            ..
                         },
                     )) = self.writes.next()
                     else {
-                        break;
+                        return Err(RemoteError::protocol("held write lost its queue entry"));
                     };
-                    units
-                        .rest
-                        .push(Unit::new(subscription, generation, pages, writes));
+                    units.push(Unit {
+                        generation,
+                        pages,
+                        written,
+                    });
                 }
-                let result = session
-                    .store
-                    .apply(|store| store.remote().held().write(&mut units));
-                return match result {
-                    Err(error) if error.rereads() => {
-                        self.writes.restore_units(units);
-                        Err(error.into())
-                    }
-                    result => Ok(Some(Written::Held { units, result })),
-                };
+                return Ok(Some(Written::Held(Ok(units))));
             }
-            RemoteWrite::Result(ref page) => session
+            RemoteWrite::Result(page) => session
                 .store
-                .apply(|store| store.remote().page().write(&**page)),
-            RemoteWrite::SubscriptionDelete => session
-                .store
-                .apply(|store| store.remote().subscription().delete(&pending.subscription)),
-            RemoteWrite::Supersede { ref subscription } => session
-                .store
-                .apply(|store| store.remote().held().supersede(subscription)),
+                .step(Partition, |store| Ok(store.remote().page().write(&**page)))?,
+            RemoteWrite::SubscriptionDelete => session.store.step(Partition, |store| {
+                Ok(store.remote().subscription().delete(&pending.subscription))
+            })?,
+            RemoteWrite::Supersede { subscription } => session.store.step(Partition, |store| {
+                Ok(store.remote().held().supersede(subscription))
+            })?,
         };
         match result {
-            Err(error) if error.rereads() => {
-                self.writes.restore(generation, pending);
+            Err(error)
+                if !error.refuses()
+                    && !matches!(error, storage::StorageError::CommitIndeterminate(_)) =>
+            {
                 Err(error.into())
             }
-            result => Ok(Some(Written::Other(result))),
+            result => {
+                self.writes.next();
+                Ok(Some(Written::Other(result.map(Box::new))))
+            }
         }
     }
 

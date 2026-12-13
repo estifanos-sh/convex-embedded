@@ -140,7 +140,7 @@ pub(super) fn landed(
         ..Transition::default()
     };
     let (usage, settled) =
-        bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
+        bench_trace::HEAP.measure(|| device.held.land(&mut device.fields, transition));
     let settled = settled.map_err(|error| format!("its landing: {error}"))?;
     let refused = settled
         .into_iter()

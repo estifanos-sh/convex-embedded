@@ -1,5 +1,6 @@
 //! docs/spec/sync/remote.yaml, Opened, Watched, Staged
 
+use crate::store::Access::Partition;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU64;
 use std::ops::Bound;
@@ -1143,13 +1144,14 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Restored
     fn sweep(&mut self, session: &Session, pulls: &PullLane) -> RemoteResult<()> {
-        for key in std::mem::take(&mut self.unread) {
-            if !key.is_empty() && !self.filed.contains_key(key.as_str()) && !pulls.scope.reads(&key)
+        while let Some(key) = self.unread.first() {
+            if !key.is_empty() && !self.filed.contains_key(key.as_str()) && !pulls.scope.reads(key)
             {
                 session
                     .store
-                    .write(move |store| Ok(store.result().delete(&key)?))?;
+                    .step(Partition, move |store| Ok(store.result().delete(key)?))?;
             }
+            self.unread.pop_first();
         }
         Ok(())
     }
@@ -1472,7 +1474,7 @@ impl RowsLane {
         let key = Self::key(page_id);
         session
             .store
-            .read(|store| Ok(store.remote().held().prints(&key)?))
+            .step(Partition, |store| Ok(store.remote().held().prints(&key)?))
     }
 
     /// docs/spec/sync/peers.yaml, Scope
@@ -1482,7 +1484,7 @@ impl RowsLane {
     ) -> RemoteResult<Vec<storage::RemotePrint>> {
         session
             .store
-            .read(|store| Ok(store.rooms().projected(prints)?))
+            .step(Partition, |store| Ok(store.rooms().projected(prints)?))
     }
 
     fn unmark(&mut self, page_id: &Arc<str>, held: &HeldPage) {
@@ -1635,7 +1637,7 @@ impl RowsLane {
         if self.restored {
             return Ok(());
         }
-        let (held, keys, pending) = session.store.read(|store| {
+        let (held, keys, pending) = session.store.step(Partition, |store| {
             let remote = store.remote();
             let fields = store.fields();
             let mut pending = BTreeSet::new();
@@ -2212,10 +2214,11 @@ impl RowsLane {
             }
             match std::mem::replace(&mut self.pass, Pass::Idle) {
                 Pass::Idle => {
-                    if !std::mem::take(&mut self.owed) {
+                    if !self.owed {
                         break;
                     }
                     self.restore(session, pulls)?;
+                    self.owed = false;
                     self.repin(pulls);
                     self.supersede(pulls);
                     self.reopening = false;
@@ -2299,13 +2302,15 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Opened
     fn looped(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<()> {
-        if !std::mem::take(&mut self.reopening) {
+        if !self.reopening {
             // docs/spec/sync/remote.yaml, Watched
             self.watched(session)?;
             self.settle(pulls);
             return Ok(());
         }
-        self.opens_all(session)
+        self.opens_all(session)?;
+        self.reopening = false;
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Opened
@@ -2896,9 +2901,9 @@ impl RowsLane {
                     })
                     .collect::<Vec<_>>();
                 if !taken.is_empty() {
-                    let took = session
-                        .store
-                        .read(|store| Ok(store.remote().held().took(&parent, &taken)?))?;
+                    let took = session.store.step(Partition, |store| {
+                        Ok(store.remote().held().took(&parent, &taken)?)
+                    })?;
                     inherited.insert(page_id.clone(), took);
                 }
             }
@@ -3293,7 +3298,7 @@ impl RowsLane {
             .iter()
             .map(|print| (&*print.table, &*print.id))
             .collect::<Vec<_>>();
-        session.store.read(|store| {
+        session.store.step(Partition, |store| {
             Ok(store
                 .fields()
                 .follows(&rows)?
@@ -3371,7 +3376,7 @@ impl RowsLane {
             .collect::<Vec<_>>();
         let mut ready = BTreeSet::new();
         if !asked.is_empty() {
-            let pending = session.store.read(|store| {
+            let pending = session.store.step(Partition, |store| {
                 let fields = store.fields();
                 let mut pending = Vec::with_capacity(asked.len());
                 for place in &asked {
@@ -4204,31 +4209,38 @@ impl RowsLane {
         {
             return Ok(());
         }
-        self.valid = Some(through);
         let mut live = BTreeSet::new();
-        for page_id in std::mem::take(&mut self.entering) {
+        for page_id in &self.entering {
             let current = self
                 .pages
-                .get(&page_id)
+                .get(page_id)
                 .is_some_and(|held| held.currency.current())
-                && !self.dormant.contains(&page_id);
+                && !self.dormant.contains(page_id);
             let Some(held) = self
                 .pages
-                .get_mut(&page_id)
+                .get(page_id)
                 .filter(|held| current && !held.result_key().is_empty())
             else {
                 continue;
             };
             live.insert((held.result_key().to_owned(), String::from(&*held.position)));
-            if !held.lived {
+        }
+        if self.confirmed.is_none() || !live.is_empty() || !self.parted.is_empty() {
+            self.confirmed_at(session, through, live)?;
+        }
+        self.valid = Some(through);
+        for page_id in std::mem::take(&mut self.entering) {
+            if let Some(held) = self.pages.get_mut(&page_id)
+                && held.currency.current()
+                && !self.dormant.contains(&page_id)
+                && !held.result_key().is_empty()
+                && !held.lived
+            {
                 held.lived = true;
                 self.lived += 1;
             }
         }
-        if self.confirmed.is_some() && live.is_empty() && self.parted.is_empty() {
-            return Ok(());
-        }
-        self.confirmed_at(session, through, live)
+        Ok(())
     }
 
     /// docs/spec/queries/pagination.yaml, Complete
@@ -4248,13 +4260,18 @@ impl RowsLane {
         through: Timestamp,
         live: BTreeSet<(String, String)>,
     ) -> RemoteResult<()> {
-        let mut left = std::mem::take(&mut self.parted);
-        left.retain(|(part, _)| !live.contains(part));
+        let left: Vec<_> = self
+            .parted
+            .iter()
+            .filter(|(part, _)| !live.contains(part))
+            .cloned()
+            .collect();
         let live = live.into_iter().collect::<Vec<_>>();
         let confirmed = (session.epoch, i64::from(through));
-        session
-            .store
-            .write(|store| Ok(store.result().confirm(confirmed, &live, &left)?))?;
+        session.store.step(Partition, |store| {
+            Ok(store.result().confirm(confirmed, &live, &left)?)
+        })?;
+        self.parted.clear();
         self.confirmed = Some(through);
         Ok(())
     }

@@ -1546,7 +1546,7 @@ impl<'a> System<'a> {
         device.held.heard = Some(device.front());
         let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) =
-            bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
+            bench_trace::HEAP.measure(|| device.held.land(&mut device.fields, transition));
         probe.add(device.store.as_ref());
         growth::wire(0, answer);
         self.carried = taken - std::mem::replace(&mut device.landed, taken) + device.unsettled();
@@ -2127,7 +2127,7 @@ impl<'a> System<'a> {
         // every marker standing lands first.
         let marked = device
             .held
-            .transition(
+            .land(
                 &mut device.fields,
                 Transition {
                     ts: u64::from(flight.version),

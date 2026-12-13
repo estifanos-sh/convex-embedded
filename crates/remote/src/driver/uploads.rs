@@ -1,5 +1,6 @@
 //! docs/spec/sync/remote.yaml, Uploaded
 
+use crate::store::Access::Partition;
 use std::collections::BTreeSet;
 
 use storage::{
@@ -151,7 +152,7 @@ impl Uploads {
         self.owed = false;
         if !session
             .store
-            .read(|store| Ok(store.upload().has_pending()?))?
+            .step(Partition, |store| Ok(store.upload().has_pending()?))?
         {
             return Ok(tick);
         }
@@ -167,8 +168,10 @@ impl Uploads {
         next: bool,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        match std::mem::take(&mut self.step) {
+        match &self.step {
             Step::Reserved { upload, content } => {
+                let upload = upload.clone();
+                let content = *content;
                 let reserved = match Self::classify(result) {
                     Ok(Answer::Value(reserved)) => Reservation::decode(&reserved).map(Some),
                     Ok(Answer::Refused(error) | Answer::Rejected(error)) => {
@@ -195,29 +198,37 @@ impl Uploads {
                     }
                     Err(error) => self.failed(&mut tick, upload, error)?,
                 }
+                self.step = Step::Idle;
                 self.walk_on(session, &mut tick)?;
             }
-            Step::Bound { upload } => match self.bound(session, &mut tick, &upload, result) {
-                Ok(None) => {
-                    if next {
-                        self.walk_on(session, &mut tick)?;
+            Step::Bound { upload } => {
+                let upload = upload.clone();
+                match self.bound(session, &mut tick, &upload, result) {
+                    Ok(None) => {
+                        self.step = Step::Idle;
+                        if next {
+                            self.walk_on(session, &mut tick)?;
+                        }
                     }
-                }
-                Ok(Some(error)) | Err(error @ RemoteError::Protocol(_)) => {
-                    if self.strike(session, &mut tick, upload, &error)? && next {
-                        self.walk_on(session, &mut tick)?;
-                    } else {
+                    Ok(Some(error)) | Err(error @ RemoteError::Protocol(_)) => {
+                        let struck = self.strike(session, &mut tick, upload, &error)?;
+                        self.step = Step::Idle;
+                        if struck && next {
+                            self.walk_on(session, &mut tick)?;
+                        } else {
+                            self.end(session)?;
+                        }
+                    }
+                    Err(error @ RemoteError::Storage(_)) => return Err(error),
+                    Err(error) => {
+                        self.step = Step::Idle;
+                        self.walk.failed.push(upload.local_storage_id);
                         self.end(session)?;
+                        Self::survive(&mut tick, error)?;
                     }
                 }
-                Err(error) => {
-                    self.walk.failed.push(upload.local_storage_id);
-                    self.end(session)?;
-                    Self::survive(&mut tick, error)?;
-                }
-            },
-            step @ (Step::Idle | Step::Posted { .. }) => {
-                self.step = step;
+            }
+            Step::Idle | Step::Posted { .. } => {
                 session.ops.stale = session.ops.stale.saturating_add(1);
             }
         }
@@ -237,9 +248,17 @@ impl Uploads {
         let Some(posted) = session.ops.post(op)? else {
             return Ok(None);
         };
-        let settled = session
-            .store
-            .settle(posted, reply, own && hold, session.clock.now_ms())?;
+        let settled = session.store.step(crate::store::Access::Session, |store| {
+            Ok(posted.settle(
+                store,
+                reply
+                    .as_ref()
+                    .map(|r| (r.status, r.body.as_str()))
+                    .map_err(String::as_str),
+                own && hold,
+                session.clock.now_ms(),
+            )?)
+        })?;
         session.ops.posted(op);
         if !own {
             self.owed = true;
@@ -283,11 +302,16 @@ impl Uploads {
 
     /// docs/spec/sync/remote.yaml, Uploaded; docs/spec/files/upload.yaml, Release
     pub(super) fn abandon(&mut self, session: &mut Session) -> RemoteResult<()> {
-        if let Step::Posted { upload, .. } = std::mem::take(&mut self.step) {
-            self.claimed.remove(&upload.local_storage_id);
-        }
+        let posted = match &self.step {
+            Step::Posted { upload, .. } => Some(&upload.local_storage_id),
+            _ => None,
+        };
+        Self::release(
+            session,
+            self.claimed.iter().filter(|id| Some(*id) != posted),
+        )?;
+        self.step = Step::Idle;
         self.walk = Walk::default();
-        Self::release(session, self.claimed.iter())?;
         self.claimed.clear();
         Ok(())
     }
@@ -302,7 +326,9 @@ impl Uploads {
                 Claimed::Unsendable(reason) => tick.diagnostic(reason),
                 Claimed::Posted(upload, receipt) => return self.bind(session, upload, &receipt),
                 Claimed::Unsent(upload, content) => {
-                    let replica = session.store.read(|store| Ok(store.replica().id()?))?;
+                    let replica = session
+                        .store
+                        .step(Partition, |store| Ok(store.replica().id()?))?;
                     let request = Upload {
                         replica: &Self::replica(replica)?,
                         pending: &upload,
@@ -356,7 +382,9 @@ impl Uploads {
         upload_url: String,
         claim: UploadClaim,
     ) -> RemoteResult<()> {
-        let replica = session.store.read(|store| Ok(store.replica().id()?))?;
+        let replica = session
+            .store
+            .step(Partition, |store| Ok(store.replica().id()?))?;
         let op = session.ops.issue(Host::Post(Posted {
             claim,
             replica,
@@ -434,13 +462,14 @@ impl Uploads {
 
     fn release<'a>(
         session: &Session,
-        uploads: impl ExactSizeIterator<Item = &'a String>,
+        uploads: impl Iterator<Item = &'a String>,
     ) -> RemoteResult<()> {
-        if uploads.len() == 0 {
+        let mut uploads = uploads.peekable();
+        if uploads.peek().is_none() {
             return Ok(());
         }
         let now_ms = session.clock.now_ms();
-        session.store.write(move |store| {
+        session.store.step(Partition, move |store| {
             for local_storage_id in uploads {
                 store.upload().lease().write(UploadLeaseWrite::Unclaimed {
                     local_storage_id: local_storage_id.clone(),
@@ -471,7 +500,7 @@ impl Uploads {
     ) -> RemoteResult<(Option<Claimed>, Option<UploadPlace>)> {
         let now_ms = session.clock.now_ms();
         let posting = session.ops.posts();
-        session.store.write(move |store| {
+        session.store.step(Partition, move |store| {
             let Some(upload) = store.upload().lease().write(UploadLeaseWrite::Claimed {
                 now_ms,
                 after,
@@ -520,15 +549,15 @@ impl Uploads {
         storage_id: String,
         what: &str,
     ) -> RemoteResult<()> {
-        self.claimed.remove(&upload.local_storage_id);
-        self.struck.remove(&upload.local_storage_id);
         let local_storage_id = upload.local_storage_id.clone();
         let now_ms = session.clock.now_ms();
-        let completed = session.store.write(move |store| {
+        let completed = session.store.step(Partition, move |store| {
             Ok(store
                 .upload()
                 .complete(&local_storage_id, &storage_id, now_ms)?)
         })?;
+        self.claimed.remove(&upload.local_storage_id);
+        self.struck.remove(&upload.local_storage_id);
         if let Some(commit) = completed {
             tick.rows_applied += commit.rows.len();
             tick.committed(&commit);
@@ -543,13 +572,14 @@ impl Uploads {
 
     /// docs/spec/sync/remote.yaml, Uploaded
     fn delete(&mut self, session: &Session, upload: &PendingUpload) -> RemoteResult<()> {
-        self.claimed.remove(&upload.local_storage_id);
-        self.struck.remove(&upload.local_storage_id);
         let local_storage_id = upload.local_storage_id.clone();
-        session.store.write(move |store| {
+        session.store.step(Partition, move |store| {
             store.upload().delete(&local_storage_id)?;
             Ok(())
-        })
+        })?;
+        self.claimed.remove(&upload.local_storage_id);
+        self.struck.remove(&upload.local_storage_id);
+        Ok(())
     }
 
     /// docs/spec/files/upload.yaml, Bind
@@ -568,7 +598,7 @@ impl Uploads {
             Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();
                 let now_ms = session.clock.now_ms();
-                session.store.write(move |store| {
+                session.store.step(Partition, move |store| {
                     store.upload().receipt().forget(&local_storage_id, now_ms)?;
                     Ok(())
                 })?;
@@ -619,9 +649,9 @@ impl Uploads {
     /// docs/spec/sync/remote.yaml, Uploaded
     fn claimed(session: &Session, upload: &PendingUpload) -> RemoteResult<Option<UploadClaim>> {
         let local_storage_id = upload.local_storage_id.clone();
-        session
-            .store
-            .read(move |store| Ok(store.upload().lease().claim(&local_storage_id)?))
+        session.store.step(Partition, move |store| {
+            Ok(store.upload().lease().claim(&local_storage_id)?)
+        })
     }
 }
 
