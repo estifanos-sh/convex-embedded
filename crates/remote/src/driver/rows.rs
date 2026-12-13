@@ -182,9 +182,19 @@ pub(crate) struct HeldPage {
     followed: bool,
     /// docs/spec/sync/remote.yaml, Restored
     landed: bool,
+    /// docs/spec/queries/watches.yaml, Late
+    pace: Pace,
     /// docs/spec/sync/remote.yaml, Opened
     currency: Currency,
     seam: Option<Value>,
+}
+
+/// docs/spec/queries/watches.yaml, Late
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Pace {
+    #[default]
+    Current,
+    Behind,
 }
 
 /// docs/spec/fields/log.yaml, Reread
@@ -451,9 +461,18 @@ impl HeldPage {
             lived: false,
             followed: false,
             landed: false,
+            pace: Pace::Current,
             currency: Currency::Unread,
             seam: page.seam,
         }
+    }
+
+    const fn settled(&self) -> bool {
+        self.landed && matches!(self.stage, Staged::Settled)
+    }
+
+    const fn settled_current(&self) -> bool {
+        self.settled() && matches!(self.pace, Pace::Current)
     }
 
     /// docs/spec/sync/remote.yaml, Positioned
@@ -503,6 +522,7 @@ impl HeldPage {
             lived: false,
             followed: false,
             landed: false,
+            pace: Pace::Current,
             currency: Currency::Unread,
             seam: self.seam.clone(),
         }
@@ -768,6 +788,8 @@ enum Endpoint {
 struct Stance {
     /// docs/spec/sync/remote.yaml, Opened
     landed: bool,
+    /// docs/spec/queries/watches.yaml, Late
+    whole: bool,
     /// docs/spec/sync/remote.yaml, Opened
     pending: u32,
     /// docs/spec/sync/remote.yaml, Opened
@@ -809,92 +831,6 @@ enum Mark {
     Withheld,
     /// docs/spec/sync/remote.yaml, Refusals
     Reasked,
-}
-
-/// docs/spec/queries/watches.yaml, Late
-#[derive(Default)]
-struct Late {
-    pages: BTreeMap<Arc<str>, Box<str>>,
-    scopes: BTreeMap<Key, Box<str>>,
-    counts: BTreeMap<Box<str>, usize>,
-    stirred: BTreeSet<Box<str>>,
-    told: BTreeSet<Box<str>>,
-}
-
-impl Late {
-    fn hold_page(&mut self, page_id: &Arc<str>, key: &str) {
-        if key.is_empty() || self.pages.contains_key(page_id) {
-            return;
-        }
-        let boxed: Box<str> = key.into();
-        self.pages.insert(Arc::clone(page_id), boxed.clone());
-        self.bump(boxed, true);
-    }
-
-    fn clear_page(&mut self, page_id: &str) {
-        if let Some(key) = self.pages.remove(page_id) {
-            self.bump(key, false);
-        }
-    }
-
-    fn hold_scope(&mut self, scope: &Key, key: &str) {
-        if key.is_empty() || self.scopes.contains_key(scope) {
-            return;
-        }
-        let boxed: Box<str> = key.into();
-        self.scopes.insert(scope.clone(), boxed.clone());
-        self.bump(boxed, true);
-    }
-
-    fn clear_scope(&mut self, scope: &Key) {
-        if let Some(key) = self.scopes.remove(scope) {
-            self.bump(key, false);
-        }
-    }
-
-    fn bump(&mut self, key: Box<str>, add: bool) {
-        if add {
-            let count = self.counts.entry(key.clone()).or_default();
-            *count += 1;
-            if *count == 1 {
-                self.stirred.insert(key);
-            }
-        } else if let Some(count) = self.counts.get_mut(&key) {
-            *count -= 1;
-            if *count == 0 {
-                self.counts.remove(&key);
-                self.stirred.insert(key);
-            }
-        }
-    }
-
-    fn reset(&mut self) {
-        self.pages.clear();
-        self.scopes.clear();
-        self.counts.clear();
-        self.stirred.extend(self.told.iter().cloned());
-    }
-
-    fn reconnected(&mut self) {
-        self.pages.clear();
-        self.scopes.clear();
-        self.counts.clear();
-        self.stirred.clear();
-        self.told.clear();
-    }
-
-    fn tell(&mut self, tick: &mut RemoteTick) {
-        while let Some(key) = self.stirred.pop_first() {
-            let behind = self.counts.contains_key(&key);
-            if behind && self.told.insert(key.clone()) {
-                tick.events
-                    .push(crate::TickEvent::PageBehind(String::from(key)));
-            } else if !behind && self.told.remove(&key) {
-                tick.events
-                    .push(crate::TickEvent::PageCaught(String::from(key)));
-            }
-        }
-    }
 }
 
 #[derive(Default)]
@@ -1020,7 +956,8 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/remote.yaml, Opened
     front: Front,
     /// docs/spec/queries/watches.yaml, Late
-    late: Late,
+    told_behind: BTreeMap<Key, Box<str>>,
+    stirred_behind: BTreeSet<Key>,
     /// docs/spec/queries/pagination.yaml, Complete
     lived: usize,
     stalled: BTreeSet<Arc<str>>,
@@ -1160,7 +1097,7 @@ impl RowsLane {
             !self.subscribed.contains(&page.scope) && !self.lingering.contains_key(&page_id);
         let woke = !dormant && self.dormant.remove(&page_id);
         if dormant {
-            self.late.clear_page(&page_id);
+            page.pace = Pace::Current;
             self.dormant.insert(Arc::clone(&page_id));
         }
         if woke {
@@ -1217,7 +1154,9 @@ impl RowsLane {
         {
             *replaced = before.map(Box::new);
         }
+        let scope = held.scope.clone();
         self.pages.insert(page_id, held);
+        self.refresh_scope(&scope);
     }
 
     /// docs/spec/sync/remote.yaml, Restored
@@ -1257,27 +1196,131 @@ impl RowsLane {
         std::mem::take(&mut self.roomed)
     }
 
+    pub(crate) fn tracks(&self, page_id: &str) -> bool {
+        self.pages
+            .get(page_id)
+            .is_some_and(|held| self.standings.contains_key(&held.scope))
+    }
+
+    fn pieces_settled(&self, key: &Key) -> bool {
+        let mut any = false;
+        for (_, page_id) in self.entry_pages(key) {
+            any = true;
+            if self.dormant.contains(page_id)
+                || !self
+                    .pages
+                    .get(&**page_id)
+                    .is_some_and(|page| page.settled())
+            {
+                return false;
+            }
+        }
+        any
+    }
+
+    fn pieces_current(&self, key: &Key) -> bool {
+        let mut any = false;
+        for (_, page_id) in self.entry_pages(key) {
+            any = true;
+            if self.dormant.contains(page_id)
+                || !self
+                    .pages
+                    .get(&**page_id)
+                    .is_some_and(|page| page.settled_current())
+            {
+                return false;
+            }
+        }
+        any
+    }
+
+    fn scope_whole_settled(&self, key: &Key) -> bool {
+        self.subscribed.contains(key)
+            && self
+                .standings
+                .get(key)
+                .is_some_and(|standing| standing.landed && standing.back.is_none())
+            && self.pieces_settled(key)
+    }
+
+    fn scope_behind(&self, key: &Key) -> bool {
+        self.subscribed.contains(key)
+            && self
+                .standings
+                .get(key)
+                .is_some_and(|standing| standing.whole && standing.back.is_none())
+            && !(self
+                .standings
+                .get(key)
+                .is_some_and(|standing| standing.landed)
+                && self.pieces_current(key))
+    }
+
+    fn refresh_scope(&mut self, key: &Key) {
+        if self.scope_whole_settled(key)
+            && let Some(standing) = self.standings.get_mut(key)
+        {
+            standing.whole = true;
+        }
+        self.stirred_behind.insert(key.clone());
+    }
+
     /// docs/spec/queries/watches.yaml, Late
-    pub(crate) fn tell(&mut self, tick: &mut RemoteTick) {
-        self.late.tell(tick);
+    pub(crate) fn tell(&mut self, scope: &Scope, tick: &mut RemoteTick) {
+        while let Some(key) = self.stirred_behind.pop_first() {
+            let wanted = self
+                .scope_behind(&key)
+                .then(|| scope.get(&key))
+                .flatten()
+                .map(|subscription| &*subscription.result_cache_key)
+                .filter(|result_key| !result_key.is_empty());
+            match (self.told_behind.get(&key).map(Box::as_ref), wanted) {
+                (Some(told), Some(wanted)) if told == wanted => {}
+                (told, wanted) => {
+                    if let Some(old) = told.map(str::to_owned) {
+                        self.told_behind.remove(&key);
+                        tick.events.push(crate::TickEvent::PageCaught(old));
+                    }
+                    if let Some(new) = wanted {
+                        self.told_behind.insert(key, new.into());
+                        tick.events
+                            .push(crate::TickEvent::PageBehind(new.to_owned()));
+                    }
+                }
+            }
+        }
     }
 
     /// docs/spec/queries/watches.yaml, Late
     fn behind_page(&mut self, page_id: &Arc<str>) {
-        let Some(page) = self.pages.get(&**page_id) else {
+        if self.dormant.contains(&**page_id) {
+            return;
+        }
+        let Some(page) = self.pages.get_mut(&**page_id) else {
             return;
         };
-        if page.landed
-            && !self.dormant.contains(&**page_id)
-            && self.subscribed.contains(&page.scope)
-        {
-            self.late.hold_page(page_id, page.result_key());
+        if !self.subscribed.contains(&page.scope) || page.pace == Pace::Behind {
+            return;
         }
+        page.pace = Pace::Behind;
+        let scope = page.scope.clone();
+        self.stirred_behind.insert(scope);
+    }
+
+    fn clear_behind_page(&mut self, page_id: &str) {
+        let Some(page) = self.pages.get_mut(page_id) else {
+            return;
+        };
+        if page.pace == Pace::Current {
+            return;
+        }
+        page.pace = Pace::Current;
+        let scope = page.scope.clone();
+        self.refresh_scope(&scope);
     }
 
     /// docs/spec/sync/remote.yaml, Opened
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
-        self.late.clear_page(page_id);
         self.dormant.remove(page_id);
         self.stale.remove(page_id);
         self.lingering.remove(page_id);
@@ -1316,6 +1359,7 @@ impl RowsLane {
         {
             self.opening.insert(held.scope.clone());
         }
+        self.refresh_scope(&held.scope);
         Some(*held)
     }
 
@@ -1324,19 +1368,21 @@ impl RowsLane {
         if !self.subscribed.remove(key) {
             return Ok(());
         }
-        self.late.clear_scope(key);
         let pages = self
             .entry_pages(key)
             .map(|(_, page_id)| Arc::clone(page_id))
             .collect::<Vec<_>>();
         for page_id in pages {
-            self.late.clear_page(&page_id);
+            if let Some(page) = self.pages.get_mut(&page_id) {
+                page.pace = Pace::Current;
+            }
             if self.answering(session, &page_id)? {
                 self.linger(&page_id);
             } else {
                 self.sleep(&page_id);
             }
         }
+        self.stirred_behind.insert(key.clone());
         Ok(())
     }
 
@@ -1410,14 +1456,7 @@ impl RowsLane {
         if matches!(mark, Mark::Failed | Mark::Withheld) && on {
             self.opening.remove(key);
         }
-        if on
-            && matches!(
-                mark,
-                Mark::Landed | Mark::Failed | Mark::Withheld | Mark::Orphaned | Mark::Invalid
-            )
-        {
-            self.late.clear_scope(key);
-        }
+        self.refresh_scope(key);
         changed
     }
 
@@ -1472,6 +1511,7 @@ impl RowsLane {
             self.orphans.remove(key);
             self.unreread(key);
             self.repinning.remove(key);
+            self.stirred_behind.insert(key.clone());
         }
         for key in left {
             self.lull(session, key)?;
@@ -1503,6 +1543,7 @@ impl RowsLane {
                 self.backlog.push_back(page_id);
             }
             if self.standings.contains_key(key) {
+                self.refresh_scope(key);
                 continue;
             }
             let standing = Stance {
@@ -1511,6 +1552,7 @@ impl RowsLane {
                     .get(&(key.clone(), Box::default()))
                     .and_then(|page_id| self.pages.get(page_id))
                     .is_some_and(|page| page.landed),
+                whole: false,
                 pending: self
                     .entry_pages(key)
                     .filter(|(_, page_id)| {
@@ -1526,6 +1568,7 @@ impl RowsLane {
                 self.stood.insert(key.clone());
             }
             self.standings.insert(key.clone(), standing);
+            self.refresh_scope(key);
             if !standing.opens() {
                 self.refusals.insert(
                     key.clone(),
@@ -1843,15 +1886,10 @@ impl RowsLane {
         let held = self.pages.get(page_id)?;
         let scope = held.scope.clone();
         if self.entry_pages(&scope).nth(1).is_none() {
-            let late = held.landed && self.subscribed.contains(&scope);
-            let result_key = held.result_key().to_owned();
             self.forget(page_id);
             self.release(pulls, Self::key(page_id));
             // docs/spec/sync/remote.yaml, Opened
-            self.reopen(scope.clone());
-            if late && self.opening.contains(&scope) {
-                self.late.hold_scope(&scope, &result_key);
-            }
+            self.reopen(scope);
             return None;
         }
         let mut held = held.asked();
@@ -2021,12 +2059,13 @@ impl RowsLane {
             }
         }
         if answered {
-            self.late.clear_page(page_id);
+            self.clear_behind_page(page_id);
         }
         self.land(page_id, true);
         if let Some(scope) = scope {
             self.mark(&scope, Mark::Landed, true);
         }
+        self.refresh_scope(&entry);
     }
 
     /// docs/spec/sync/remote.yaml, Watched
@@ -2089,6 +2128,7 @@ impl RowsLane {
     fn untake(&mut self, page_id: &Arc<str>) {
         self.lapse(page_id);
         if self.pages.contains_key(page_id) {
+            self.behind_page(page_id);
             self.backlog.push_back(Arc::clone(page_id));
         }
     }
@@ -2188,7 +2228,13 @@ impl RowsLane {
             }
         }
         self.pushed = None;
-        self.late.reset();
+        for held in self.pages.values_mut() {
+            held.pace = Pace::Current;
+        }
+        for standing in self.standings.values_mut() {
+            standing.whole = false;
+        }
+        self.stirred_behind.extend(self.told_behind.keys().cloned());
     }
 
     /// docs/spec/sync/remote.yaml, Opened
@@ -2201,7 +2247,16 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Refusals
     pub(crate) fn reconnected(&mut self, scope: &Scope) {
-        self.late.reconnected();
+        for held in self.pages.values_mut() {
+            held.pace = Pace::Current;
+        }
+        self.told_behind.clear();
+        self.stirred_behind.clear();
+        for key in self.standings.keys() {
+            if self.scope_behind(key) {
+                self.stirred_behind.insert(key.clone());
+            }
+        }
         self.said.clear();
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
             self.backlog.push_back(page_id);
@@ -2576,6 +2631,7 @@ impl RowsLane {
             lived: false,
             followed: false,
             landed: false,
+            pace: Pace::Current,
             currency: Currency::Unread,
             seam: None,
         };
@@ -3156,15 +3212,25 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Refusals
     pub(crate) fn landings(&mut self, scope: &Scope) -> Vec<String> {
-        std::mem::take(&mut self.stood)
-            .into_iter()
-            .filter(|key| {
-                self.standings
-                    .get(key)
-                    .is_some_and(|standing| standing.landed)
-            })
-            .filter_map(|key| Some(scope.get(&key)?.result_cache_key.clone().into_string()))
-            .collect()
+        let mut deferred = BTreeSet::new();
+        let mut ready = Vec::new();
+        for key in std::mem::take(&mut self.stood) {
+            let Some(standing) = self.standings.get(&key) else {
+                continue;
+            };
+            if !standing.landed {
+                continue;
+            }
+            if standing.back.is_none() && (!standing.whole || !self.pieces_settled(&key)) {
+                deferred.insert(key);
+                continue;
+            }
+            if let Some(entry) = scope.get(&key) {
+                ready.push(entry.result_cache_key.clone().into_string());
+            }
+        }
+        self.stood = deferred;
+        ready
     }
 
     /// docs/spec/sync/remote.yaml, Refusals
@@ -3896,15 +3962,15 @@ impl RowsLane {
                         .extend(desync.take().map(|error| (Arc::clone(page_id), error)));
                 }
                 Effect::Held => {
-                    self.late.clear_page(page_id);
+                    self.clear_behind_page(page_id);
                     self.held(session, page_id, latest);
                 }
                 Effect::Stands => {
-                    self.late.clear_page(page_id);
+                    self.clear_behind_page(page_id);
                     self.stands(page_id, session.results_ts);
                 }
                 Effect::Report => {
-                    self.late.clear_page(page_id);
+                    self.clear_behind_page(page_id);
                     if let Some(answer) = answer.take() {
                         self.report_again(page_id, *answer, session.results_ts);
                     }
@@ -4287,13 +4353,13 @@ impl RowsLane {
     /// docs/spec/sync/reset.md, Unanswered
     fn hold_reset(&mut self, page_id: &str, mut held: HeldPage) {
         let key = self.page_key(page_id);
-        self.late.clear_page(&key);
+        let scope = held.scope.clone();
         let owing = self.owed_reset.contains(&key)
             || self
                 .pages
                 .get(&key)
                 .is_none_or(|page| !page.stage.answered());
-        let held = match self.pages.get(&key) {
+        let mut held = match self.pages.get(&key) {
             Some(page) if !owing => HeldPage::clone(page),
             _ => {
                 held.stage.hold();
@@ -4301,10 +4367,15 @@ impl RowsLane {
                 held
             }
         };
+        held.pace = Pace::Current;
         self.hold(Arc::clone(&key), held);
         if owing {
             self.owed_reset.insert(key);
         }
+        if let Some(standing) = self.standings.get_mut(&scope) {
+            standing.whole = false;
+        }
+        self.stirred_behind.insert(scope);
     }
 
     /// docs/spec/sync/pages.yaml, Applied
@@ -4571,7 +4642,6 @@ impl RowsLane {
             };
             if let Some((page_id, page, kept, part)) = page {
                 let scope = held.scope.clone();
-                let result_key = remnant.then(|| held.result_key().to_owned());
                 let key = self.page_key(&page_id);
                 if printed {
                     self.printed.insert(Arc::clone(&key));
@@ -4579,12 +4649,6 @@ impl RowsLane {
                     self.printed.remove(&key);
                 }
                 self.hold(Arc::clone(&key), held);
-                if let Some(result_key) = result_key
-                    && !self.dormant.contains(&key)
-                    && self.subscribed.contains(&scope)
-                {
-                    self.late.hold_page(&key, &result_key);
-                }
                 pages.push(Stash {
                     page_id,
                     scope,

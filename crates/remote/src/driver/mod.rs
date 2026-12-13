@@ -1486,10 +1486,14 @@ impl RemoteDriver {
                 self.apply_scopes(None, tick)?;
                 self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
-                self.rows.tell(tick);
+                self.rows.tell(&self.pulls.scope, tick);
                 #[cfg(feature = "counters")]
                 self.fault()?;
                 self.session.flush()?;
+                let observed = std::mem::take(tick);
+                if self.should_observe(&observed) {
+                    self.session.effects.push(Effect::Tick(observed));
+                }
                 self.run = Run::Closed(Closure::Fenced(vec![call]));
                 self.finish(Ok(()));
             }
@@ -2174,7 +2178,7 @@ impl RemoteDriver {
                 self.rows
                     .advance(&mut self.session, &mut self.pulls, true)?,
             );
-            self.rows.tell(tick);
+            self.rows.tell(&self.pulls.scope, tick);
             if !self.replay.fenced() && !matches!(self.identity, Identity::Unaccepted { .. }) {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
@@ -2205,7 +2209,7 @@ impl RemoteDriver {
         for key in self.rows.landings(&self.pulls.scope) {
             tick.result(key);
         }
-        self.rows.tell(tick);
+        self.rows.tell(&self.pulls.scope, tick);
         Ok(())
     }
 
@@ -2469,7 +2473,7 @@ impl RemoteDriver {
                     Ok(written) => *written,
                     Err(error) => return Ok((PullLane::refused(error)?, false)),
                 };
-                let (tick, _, moved) = self.written(written, 0)?;
+                let (tick, _, moved) = self.written(written, 0, true)?;
                 self.rows_fence_release();
                 return Ok((tick, moved));
             }
@@ -2498,8 +2502,10 @@ impl RemoteDriver {
         match written {
             storage::HeldWritten::Landed(results) => {
                 for (page, result) in pages.into_iter().zip(results) {
-                    let rewritten = !result.projection.committed.is_empty();
-                    let (landed, stood, fed) = self.written(result, page.pull_changes)?;
+                    let tracked = self.rows.tracks(&page.page_id);
+                    let rewritten = !result.projection.committed.is_empty()
+                        || (tracked && result.result_changed.is_some());
+                    let (landed, stood, fed) = self.written(result, page.pull_changes, !tracked)?;
                     tick.merge(landed);
                     moved |= fed;
                     self.rows
@@ -2539,10 +2545,11 @@ impl RemoteDriver {
         &mut self,
         mut written: storage::RemotePageWriteResult,
         pull_changes: usize,
+        emit_result: bool,
     ) -> RemoteResult<(RemoteTick, bool, bool)> {
         let downloads = written.downloads;
         let fed = std::mem::take(&mut written.fed);
-        let mut tick = PullLane::written(written, pull_changes);
+        let mut tick = PullLane::written(written, pull_changes, emit_result);
         let mut landed = false;
         let stood = fed.iter().any(|(_, fed)| {
             matches!(

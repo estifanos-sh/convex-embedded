@@ -617,6 +617,7 @@ impl PullLane {
     pub(crate) fn written(
         mut apply: storage::RemotePageWriteResult,
         pull_changes: usize,
+        emit_result: bool,
     ) -> RemoteTick {
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
@@ -632,7 +633,7 @@ impl PullLane {
                 deleted: false,
             });
         }
-        if let Some(key) = apply.result_changed {
+        if emit_result && let Some(key) = apply.result_changed {
             tick.result(key);
         }
         tick.revisions(apply.flipped);

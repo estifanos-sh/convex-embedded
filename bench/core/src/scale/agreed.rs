@@ -835,6 +835,89 @@ fn copied_seam_agreed(pack: &str, program: &str, dir: &Path) -> Result<Agreed, S
     ran
 }
 
+fn remnant_agreed(pack: &str, program: &str, dir: &Path) -> Result<Agreed, String> {
+    const LIVE: u32 = 1;
+    const BIG: u32 = 2;
+    let mut socket = Socket::open(program)?;
+    socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": "remnant-live", "count": 2, "bytes": 8, "from": 0 }),
+    )?;
+    for from in [-18, -9] {
+        socket.write(
+            "watch:seed",
+            &serde_json::json!({ "run": "remnant-big", "count": 9, "bytes": 720_000, "from": from }),
+        )?;
+    }
+    let mut driven = Driven::opened(pack, &dir.join("remnant-stall"), true, &|_| Ok(()))?;
+    let ran = (|| -> Result<Agreed, String> {
+        socket.answer(&mut driven)?;
+        let live = object(&[
+            ("run", text("remnant-live")),
+            (
+                "paginationOpts",
+                object(&[("numItems", number(64.0)), ("cursor", Value::Null)]),
+            ),
+        ]);
+        watch(&mut driven, LIVE, "watch:paged", &live)?;
+        socket.answer(&mut driven)?;
+        let big = object(&[
+            ("run", text("remnant-big")),
+            (
+                "paginationOpts",
+                object(&[("numItems", number(64.0)), ("cursor", Value::Null)]),
+            ),
+        ]);
+        watch(&mut driven, BIG, "watch:paged", &big)?;
+        socket.step(&mut driven)?;
+        let local_move = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call: local_move,
+            request: request(
+                CallKind::Mutation,
+                "watch:move",
+                &object(&[
+                    ("run", text("remnant-live")),
+                    ("n", number(0.0)),
+                    ("into", text("remnant-live")),
+                    ("to", number(2.0)),
+                ]),
+            ),
+        }])?;
+        let live_ns: Vec<f64> = decoded(driven.shown(LIVE))
+            .and_then(|value| page_rows(&value))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        let mut out = Agreed {
+            turns: 1,
+            shown: 1,
+            ..Agreed::default()
+        };
+        if driven.settled(local_move).is_none() || !same_ns(&live_ns, &[1.0, 2.0]) {
+            out.failures.push(format!(
+                "unlanded remnant stalled live watch at {live_ns:?}"
+            ));
+        }
+        socket.answer(&mut driven)?;
+        let big_ns: Vec<f64> = decoded(driven.shown(BIG))
+            .and_then(|value| page_rows(&value))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        let expected_big: Vec<f64> = (-18i32..0).map(f64::from).collect();
+        if !same_ns(&big_ns, &expected_big) {
+            out.split += 1;
+            out.example(format!("remnant-big: got {} rows", big_ns.len()));
+        }
+        Ok(out)
+    })();
+    socket.close();
+    ran
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale agreed <pack> <socket> [dir]");
@@ -851,6 +934,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         copied_seam_agreed(pack, program, &dir),
         &mut failed,
     );
+    report("remnant", remnant_agreed(pack, program, &dir), &mut failed);
     for case in &CASES {
         report(case.name, agreed(pack, program, &dir, case), &mut failed);
         report(
