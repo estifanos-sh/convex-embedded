@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackHeaderRightView, ScreenStackItem } from "react-native-screens";
 
@@ -159,7 +159,10 @@ export function TopBar({
  * native sheet lays its content out at its highest detent and lifts it over the keyboard by no
  * more than the room above that detent, so with any lower one the `footer` lies out of view. It
  * rests at Material's one partial height, where the footer shows and rises with the keyboard.
- * `done` is iOS's Done: a Material bottom sheet closes by its drag or its scrim.
+ * `done` is iOS's Done: a Material bottom sheet closes by its drag or its scrim. iOS's native sheet
+ * sizes and places a ScrollView that is its content's direct child over whatever sits beside it,
+ * so the head stays a view of its own and the scroll and the footer share one body; that sheet
+ * moves for no keyboard, so the body takes the part of it the keyboard covers as padding.
  */
 export function Sheet({
   screen,
@@ -184,6 +187,26 @@ export function Sheet({
   const insets = useSafeAreaInsets();
   const close = () => navigator.dismissed(screen);
   const dialog = full && !ios;
+  const body = useRef<ComponentRef<typeof View>>(null);
+  const [covered, setCovered] = useState(0);
+  useEffect(() => {
+    if (!ios) return;
+    const moved = Keyboard.addListener("keyboardWillChangeFrame", (event) => {
+      body.current?.measureInWindow((_x, y, _width, height) => {
+        Keyboard.scheduleLayoutAnimation(event);
+        setCovered(Math.max(0, y + height - event.endCoordinates.screenY - insets.bottom));
+      });
+    });
+    const hidden = Keyboard.addListener("keyboardWillHide", (event) => {
+      Keyboard.scheduleLayoutAnimation(event);
+      setCovered(0);
+    });
+    return () => {
+      moved.remove();
+      hidden.remove();
+    };
+  }, [insets.bottom]);
+
   return (
     <ScreenStackItem
       contentStyle={dialog ? styles.dialog : styles.sheet}
@@ -192,7 +215,6 @@ export function Sheet({
       screenId={screen}
       sheetAllowedDetents={ios ? detents : "medium"}
       sheetCornerRadius={corner.sheet}
-      sheetExpandsWhenScrolledToEdge
       sheetGrabberVisible
       stackPresentation={dialog ? "fullScreenModal" : "formSheet"}
     >
@@ -201,7 +223,7 @@ export function Sheet({
           {action === undefined ? null : <Action {...action} />}
         </TopBar>
       ) : (
-        <View style={styles.sheetHead}>
+        <View collapsable={false} style={styles.sheetHead}>
           <View style={styles.sheetLead}>
             {ios && !done ? (
               <Pressable accessibilityRole="button" hitSlop={10} onPress={close}>
@@ -223,15 +245,17 @@ export function Sheet({
           </View>
         </View>
       )}
-      <ScrollView
-        contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + space.xl }]}
-        keyboardShouldPersistTaps="handled"
-        nestedScrollEnabled
-        style={dialog ? styles.dialog : styles.sheet}
-      >
-        {children}
-      </ScrollView>
-      {footer}
+      <View ref={body} style={[styles.sheetBody, { paddingBottom: covered }]}>
+        <ScrollView
+          contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + space.xl }]}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          style={dialog ? styles.dialog : styles.sheet}
+        >
+          {children}
+        </ScrollView>
+        {footer}
+      </View>
     </ScreenStackItem>
   );
 }
@@ -305,6 +329,7 @@ function sheet(colors: Palette) {
       color: colors.content.primary,
     },
     sheetAction: { flex: 1, alignItems: "flex-end" },
+    sheetBody: { flex: 1 },
     sheetContent: { gap: space.xs, paddingTop: space.sm },
   });
 }
