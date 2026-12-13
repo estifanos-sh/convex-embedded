@@ -84,8 +84,12 @@ function opened(row: Row): Row {
  * read before keeps its opened rows, so an unchanged page stays the same array.
  */
 class Opener {
-  #read: PaginationResult<Row> | undefined;
-  #opened: PaginationResult<Row> | undefined;
+  #cached:
+    | {
+        readonly read: PaginationResult<Row>;
+        readonly opened: PaginationResult<Row>;
+      }
+    | undefined;
 
   constructor(
     private readonly watch: {
@@ -100,12 +104,16 @@ class Opener {
 
   localQueryResult(): PaginationResult<Row> | undefined {
     const read = this.watch.localQueryResult();
-    if (read === undefined || read === this.#read) return this.#opened;
-    this.#read = read;
-    this.#opened = read.page.some((row) => row.sealed !== undefined)
+    if (read === undefined) {
+      this.#cached = undefined;
+      return undefined;
+    }
+    if (this.#cached?.read === read) return this.#cached.opened;
+    const openedPage = read.page.some((row) => row.sealed !== undefined)
       ? { ...read, page: read.page.map(opened) }
       : read;
-    return this.#opened;
+    this.#cached = { read, opened: openedPage };
+    return openedPage;
   }
 }
 
@@ -462,19 +470,24 @@ export class Body {
       this.refused.write(error);
       return;
     }
-    const outlineMoved = rows !== undefined && rows !== this.#outline;
-    if (outlineMoved && rows !== undefined) {
+    const outlineMoved = rows !== this.#outline;
+    if (outlineMoved) {
       this.#outline = rows;
-      this.#order = [];
       this.#children = new Map();
-      for (const row of rows)
-        if (row.parent === undefined) this.#order = row.blocks;
-        else this.#children.set(row.parent, row.blocks);
+      if (rows === undefined) {
+        this.#order = undefined;
+      } else {
+        this.#order = [];
+        for (const row of rows)
+          if (row.parent === undefined) this.#order = row.blocks;
+          else this.#children.set(row.parent, row.blocks);
+      }
     }
     const snapshot = this.#pages.snapshot;
     if (snapshot.status === "Failed") return this.refused.write(snapshot.error);
+    if (this.refused.get() !== undefined) this.refused.write(undefined);
     const { pages, status } = snapshot;
-    if (status === "LoadingFirstPage") return;
+    if (rows === undefined || status === "LoadingFirstPage") return this.#unload();
     this.whole.write(status === "Exhausted");
     const before = this.#read;
     const pagesMoved =
@@ -508,6 +521,19 @@ export class Body {
     const laid = this.#laid;
     if (this.#grow(pages, before.length) || placed || laid === undefined) this.#walk();
     else this.#resume(laid);
+  }
+
+  #unload(): void {
+    this.#read = undefined;
+    this.#laid = undefined;
+    this.#blocks.clear();
+    this.#index = new Map();
+    if (this.entries.get().length > 0) this.entries.write([]);
+    if (this.head.get() !== undefined) this.head.write(undefined);
+    if (this.focused.get() !== null) this.focused.write(null);
+    if (this.selected.get().size > 0) this.selected.write(new Set());
+    if (this.whole.get()) this.whole.write(false);
+    if (this.loaded.get()) this.loaded.write(false);
   }
 
   #grow(pages: readonly (readonly Row[])[], from: number): boolean {

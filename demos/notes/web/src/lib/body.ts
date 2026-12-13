@@ -233,17 +233,22 @@ export class Body implements Holder {
         this.failed(error);
         return;
       }
-      const outlineMoved = rows !== undefined && rows !== this.#outline;
-      if (outlineMoved && rows !== undefined) {
+      const outlineMoved = rows !== this.#outline;
+      if (outlineMoved) {
         this.#outline = rows;
-        this.#order = [];
         this.#children = new Map();
-        for (const row of rows)
-          if (row.parent === undefined) this.#order = row.blocks;
-          else this.#children.set(row.parent, row.blocks);
+        if (rows === undefined) {
+          this.#order = undefined;
+        } else {
+          this.#order = [];
+          for (const row of rows)
+            if (row.parent === undefined) this.#order = row.blocks;
+            else this.#children.set(row.parent, row.blocks);
+        }
       }
       const snapshot = pages.snapshot;
       if (snapshot.status === "Failed") return this.failed(snapshot.error);
+      if (rows === undefined || snapshot.status === "LoadingFirstPage") return this.#unload();
       if (snapshot.status !== "Exhausted") return this.#withheld();
       this.#paged(snapshot.pages, outlineMoved);
     };
@@ -561,6 +566,16 @@ export class Body implements Holder {
   get #placed(): boolean {
     const focus = this.#focus ?? this.#owed?.at;
     return focus === undefined || this.entry(focus.id) !== undefined;
+  }
+
+  #unload(): void {
+    this.#pages = undefined;
+    this.#blocks.clear();
+    this.#index = new Map();
+    if (this.entries.get().length > 0) this.entries.write([]);
+    if (this.selected.get().size > 0) this.selected.write(none);
+    if (this.slash.get() !== undefined) this.slash.write(undefined);
+    if (this.loaded.get()) this.loaded.write(false);
   }
 
   /** The pages answered a list the editor does not read yet: no block lays a row until the next. */
