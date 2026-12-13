@@ -20,7 +20,6 @@ ignores:
   - packages/embedded/src/client/value.ts # Value; the Convex value algebra (compare, equal, clone, freeze, JSON); 23 importers, component, server and devtools among them
   - packages/embedded/src/lib/limit.ts # Limit; Convex's limit refusal texts; component/meter.ts calls it 20 times
   - packages/embedded/src/lib/minted.ts # Minted; the minted id's spelling; component and server read split, pack and owner
-  - packages/embedded/src/sequence/values.ts # Values
   - packages/embedded/src/server/answer.ts # Answer
   - packages/embedded/src/server/batch.ts # Envelopes
   - packages/embedded/src/server/inserts.ts # Inserts

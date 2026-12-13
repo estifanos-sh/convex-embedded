@@ -4,7 +4,7 @@ import type { Value } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Values } from "../values";
+import { valueField, valueObject } from "../values";
 import type { Chunk } from "./codec";
 import type { Op } from "./op";
 import { type Span, type Text } from "./text";
@@ -127,7 +127,7 @@ export class Marks {
 
   /** {@link Rich} */
   static written(this: void, value: Value): [string, Shown[]] {
-    const fields = Values.object(value);
+    const fields = valueObject(value);
     const text = fields?.text;
     if (typeof text !== "string")
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
@@ -137,12 +137,12 @@ export class Marks {
       throw new EmbeddedInvalidArgumentError("a rich text's marks are an array");
     const out: Shown[] = [];
     for (const mark of marks) {
-      const key = Values.get(mark, "key");
-      if (Values.object(mark) === undefined || typeof key !== "string")
+      const key = valueField(mark, "key");
+      if (valueObject(mark) === undefined || typeof key !== "string")
         throw new EmbeddedInvalidArgumentError("a mark is { from, to, key, value }");
-      const from = unit(Values.get(mark, "from"));
-      const to = Math.min(unit(Values.get(mark, "to")), chars);
-      out.push({ from, key, to, value: Values.get(mark, "value") ?? null });
+      const from = unit(valueField(mark, "from"));
+      const to = Math.min(unit(valueField(mark, "to")), chars);
+      out.push({ from, key, to, value: valueField(mark, "value") ?? null });
     }
     return [text, out];
   }

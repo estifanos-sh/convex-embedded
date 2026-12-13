@@ -2,7 +2,7 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import { Values } from "./values";
+import { valueField } from "./values";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 
 export type Placed = readonly [node: Value, parent: number | undefined];
@@ -11,13 +11,13 @@ export class Flat {
   static decode(written: readonly Value[]): Placed[] {
     const named = new Map<string, number>();
     written.forEach((node, at) => {
-      const id = Values.get(node, "_id");
+      const id = valueField(node, "_id");
       if (typeof id === "string" && !named.has(id)) named.set(id, at);
     });
     const roots: number[] = [];
     const children: number[][] = written.map(() => []);
     written.forEach((node, at) => {
-      const parent = Flat.#parent(Values.get(node, "parent"), named, written.length);
+      const parent = Flat.#parent(valueField(node, "parent"), named, written.length);
       if (parent === undefined) roots.push(at);
       else if (parent === at)
         throw new EmbeddedInvalidArgumentError("a tree node naming itself as its parent");

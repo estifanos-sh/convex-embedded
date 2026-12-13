@@ -9,7 +9,7 @@ import { type Side, opAnchor } from "../../sequence/fold/row";
 import type { Placed } from "../../sequence/fold/positions";
 import { findSeat } from "./seat";
 import type { View } from "./view";
-import { Values } from "../../sequence/values";
+import { equalValues } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Asked, Edges, Runs } from "../../../../../docs/spec/fields/log.yaml";
@@ -603,7 +603,7 @@ export class Fragment {
       }
       for (const [key, [from, value]] of open) {
         const next = winners.get(key)?.value;
-        if (next === undefined || !Values.equal(next, value)) {
+        if (next === undefined || !equalValues(next, value)) {
           open.delete(key);
           stretches.push([from, rank, key, value]);
         }

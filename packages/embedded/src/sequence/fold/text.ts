@@ -8,7 +8,7 @@ import type { Rendered } from "../diff";
 import type { Id } from "../id";
 import { refuse } from "../fits";
 import { type Writers, readNumber } from "../codec";
-import { Values } from "../values";
+import { compareStrings, equalValues } from "../values";
 import { type Cover, Covers, seat } from "./covers";
 import type { Covered } from "./keyed";
 import { type Mark, Over } from "./over";
@@ -220,7 +220,7 @@ export class Text {
       out.count(run.len);
     }
     out.count(marks.size);
-    for (const [key, marked] of [...marks].sort(([a], [b]) => Values.compare(a, b))) {
+    for (const [key, marked] of [...marks].sort(([a], [b]) => compareStrings(a, b))) {
       out.str(key);
       spell(marked, rows, out, ids);
     }
@@ -911,7 +911,7 @@ export class Text {
       for (const key of over.changed()) {
         const won = over.best(key, seen, work)?.value;
         const held = open.get(key);
-        if (held !== undefined && won !== undefined && Values.equal(won, held[1])) continue;
+        if (held !== undefined && won !== undefined && equalValues(won, held[1])) continue;
         if (held !== undefined) {
           open.delete(key);
           stretches.push([held[0], rank, key, held[1]]);
@@ -922,7 +922,7 @@ export class Text {
       return true;
     });
     for (const [key, [from, held]] of open) stretches.push([from, rank, key, held]);
-    stretches.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : Values.compare(a[2], b[2])));
+    stretches.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : compareStrings(a[2], b[2])));
     return [text, stretches];
   }
 

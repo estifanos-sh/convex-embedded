@@ -10,7 +10,7 @@ import { compare } from "../lib/compare";
 import { ItemId } from "../sequence/chunk/items";
 import { Author } from "../sequence/chunk/author";
 import type { Kind } from "../sequence/schema";
-import { Values } from "../sequence/values";
+import { equalValues, valueField } from "../sequence/values";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import type { Ids, Minted } from "../../../../docs/spec/sync/reset.md";
@@ -86,7 +86,7 @@ export class Remint {
       const value: Value | undefined = row[name];
       if (value === undefined) continue;
       const minted = Remint.row(kind, value, index);
-      if (!Values.equal(minted, value)) patch[name] = minted;
+      if (!equalValues(minted, value)) patch[name] = minted;
     }
     const id = typeof row._id === "string" ? this.ctx.db.normalizeId(table, row._id) : null;
     if (id !== null && Object.keys(patch).length > 0) await this.ctx.db.patch(table, id, patch);
@@ -128,7 +128,7 @@ export class Remint {
         const out = Remint.#copy(value);
         if (out === undefined) return value;
         for (const [key, inner] of kind.fields) {
-          const at = Values.get(value, key);
+          const at = valueField(value, key);
           if (at !== undefined) out[key] = Remint.bare(inner, at);
         }
         return out;
@@ -138,14 +138,14 @@ export class Remint {
         if (!Array.isArray(value) || kind.item.kind !== "map") return value;
         const at = new Map<string, number>();
         value.forEach((item, position) => {
-          const id = Values.get(item, "_id");
+          const id = valueField(item, "_id");
           if (typeof id === "string") at.set(id, position);
         });
         return value.map((item) => {
           const out = Remint.#copy(Remint.bare(kind.item, item));
           if (out === undefined) return item;
           delete out._id;
-          const parent = Values.get(item, "parent");
+          const parent = valueField(item, "parent");
           const position = typeof parent === "string" ? at.get(parent) : undefined;
           if (kind.kind === "tree" && position !== undefined) out.parent = position;
           return out;
@@ -168,7 +168,7 @@ export class Remint {
   static value(this: void, kind: Kind, value: Value, index: number): Value {
     let next = 0;
     Remint.#walk(kind, value, (item) => {
-      const named = Values.get(item, "_id");
+      const named = valueField(item, "_id");
       const id = typeof named === "string" ? ItemId.decode(named) : undefined;
       if (id !== undefined && Remint.#under(id, index)) next = Math.max(next, id.counter + 1);
       return item;
@@ -178,7 +178,7 @@ export class Remint {
       kind,
       value,
       (item) => {
-        const named = Values.get(item, "_id");
+        const named = valueField(item, "_id");
         const out = Remint.#copy(item);
         const id = typeof named === "string" ? ItemId.decode(named) : undefined;
         if (typeof named !== "string" || out === undefined) return item;
@@ -208,7 +208,7 @@ export class Remint {
         const out = Remint.#copy(value);
         if (out === undefined) return value;
         for (const [key, inner] of kind.fields) {
-          const at = Values.get(value, key);
+          const at = valueField(value, key);
           if (at !== undefined) out[key] = Remint.#walk(inner, at, item, renamed);
         }
         return out;
@@ -219,7 +219,7 @@ export class Remint {
         const items = value.map(item);
         if (kind.kind === "list" || renamed === undefined) return items;
         return items.map((node) => {
-          const parent = Values.get(node, "parent");
+          const parent = valueField(node, "parent");
           const id = typeof parent === "string" ? renamed.get(parent) : undefined;
           const out = Remint.#copy(node);
           if (id === undefined || out === undefined) return node;

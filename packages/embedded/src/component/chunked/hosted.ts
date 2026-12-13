@@ -9,7 +9,7 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
-import { Values } from "../../sequence/values";
+import { equalValues } from "../../sequence/values";
 import type { Doc } from "../server";
 import { Own } from "./own";
 import { Authors } from "./authors";
@@ -126,7 +126,7 @@ export class Host {
     const trusted = stale !== undefined && (await this.#trusts(stale, hosted, counter));
     const reads = trusted ? stale : this.store;
     const stood = await Host.#stand(reads, hosted.field, hosted.kind, hosted.value, hosted.seen);
-    if (stood.rows === 0 && Values.equal(hosted.value, hosted.written)) return "unchanged";
+    if (stood.rows === 0 && equalValues(hosted.value, hosted.written)) return "unchanged";
     const { field, own, started } = stood;
     const hoster = new Authors(hosted.field).hosted;
     const writer = hoster.hex;

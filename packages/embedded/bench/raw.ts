@@ -8,7 +8,7 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId, Value } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
-import { Values } from "../src/sequence/values";
+import { equalValues } from "../src/sequence/values";
 import { Large } from "./linear/large";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
@@ -160,7 +160,7 @@ export class RawCheck {
         return typeof row === "object" && row !== null ? Reflect.get(row, large.column) : undefined;
       };
       const read = await column();
-      const adoptedBack = read !== undefined && Values.equal(read, large.value);
+      const adoptedBack = read !== undefined && equalValues(read, large.value);
       if (!adoptedBack) failures.push(`${large.shape}: the row read back apart from its write`);
       await lineup.hold(adoptions, { id }, (row) => row !== null);
       await lineup.mutation(adopt, { id, shape: large.shape });
@@ -168,7 +168,7 @@ export class RawCheck {
       const expected = large.edited;
       const edited = await within(async () => {
         const now = await column();
-        return now !== undefined && Values.equal(now, expected);
+        return now !== undefined && equalValues(now, expected);
       });
       if (!edited) failures.push(`${large.shape}: the device's next edit never folded`);
       larges[large.shape] = { adopted: adoptedBack, edited };

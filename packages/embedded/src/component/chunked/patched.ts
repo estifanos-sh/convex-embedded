@@ -2,7 +2,7 @@ import type { Value } from "convex/values";
 
 import { DocumentSize } from "../../lib/size";
 import { type Kind, emptyValue } from "../../sequence/schema";
-import { Values } from "../../sequence/values";
+import { equalValues } from "../../sequence/values";
 import type { Version } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -43,7 +43,7 @@ export class Patched {
     const taken =
       shown &&
       folded.value !== undefined &&
-      (framed.absent !== true || !Values.equal(folded.value, emptyValue(kind) ?? null));
+      (framed.absent !== true || !equalValues(folded.value, emptyValue(kind) ?? null));
     if (taken) row.bytes += key + DocumentSize.value(folded.value);
     else if (!shown && restored && value !== undefined)
       row.bytes += key + DocumentSize.value(value);

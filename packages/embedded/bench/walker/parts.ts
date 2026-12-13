@@ -25,7 +25,7 @@ import { type Id } from "../../src/sequence/id";
 import { Writer } from "../../src/sequence/writer";
 import { writePath } from "../../src/sequence/op";
 import { Writers } from "../../src/sequence/codec";
-import { Values } from "../../src/sequence/values";
+import { compareStrings } from "../../src/sequence/values";
 import { type Scene, Keystrokes } from "./sown";
 import type { Paged, Root, Sown as SownLaw } from "../../../../docs/spec/fields/log.yaml";
 
@@ -195,7 +195,7 @@ class Joined {
     }
     out.count(marks.size);
     for (const [key, { entries, stretches }] of [...marks].sort(([a], [b]) =>
-      Values.compare(a, b),
+      compareStrings(a, b),
     )) {
       out.str(key);
       const order = entries

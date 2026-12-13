@@ -12,7 +12,7 @@ import { Ids } from "./ids";
 import { Keyeds } from "./keyed";
 import type { Slots } from "./slots";
 import { type Kind, fieldKind } from "../schema";
-import { Values as Plain } from "../values";
+import { compareStrings, equalValues, valueObject } from "../values";
 import { DICTIONARY, Key } from "./key";
 import { type Author } from "./author";
 import type { Tie } from "./tie";
@@ -121,7 +121,7 @@ export function renderList(chunks: readonly Chunk[]): Item[] {
 }
 
 function writtenName(written: Value): string | undefined | null {
-  const fields = Plain.object(written);
+  const fields = valueObject(written);
   if (fields === undefined) return null;
   const named = fields._id;
   if (named === undefined) return undefined;
@@ -129,7 +129,7 @@ function writtenName(written: Value): string | undefined | null {
 }
 
 function alikeItem(item: Item, each: Value, identity: Identity): boolean {
-  return identity === "value" ? Plain.equal(item.value, each) : writtenName(each) === item.id.text;
+  return identity === "value" ? equalValues(item.value, each) : writtenName(each) === item.id.text;
 }
 
 /** {@link Values} */
@@ -188,7 +188,7 @@ function listRefused(view: readonly [Span, Item][], written: readonly Value[]): 
   for (const [, item] of view) ids.set(item.id.text, item.id);
   const named: ItemId[] = [];
   for (const each of written) {
-    const fields = Plain.object(each);
+    const fields = valueObject(each);
     if (fields === undefined)
       return new EmbeddedInvalidArgumentError("an object list's item is an object");
     const text = fields._id;
@@ -211,7 +211,7 @@ function listRefused(view: readonly [Span, Item][], written: readonly Value[]): 
 }
 
 export function listStored(written: Value, identity: Identity, declared: Kind): Value {
-  const fields = Plain.object(written);
+  const fields = valueObject(written);
   if (identity === "value" || fields === undefined) return written;
   const value: Record<string, Value> = {};
   for (const [key, held] of Object.entries(fields))
@@ -229,7 +229,7 @@ export function nestedList(
   ops: Op[],
 ): void {
   if (declared.kind !== "map" || declared.fields.length === 0) return;
-  const fields = Plain.object(now);
+  const fields = valueObject(now);
   if (fields === undefined)
     throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
   const written: Record<string, Value> = {};
@@ -446,10 +446,10 @@ export function assignedItems(
   declared: Kind = PLAIN,
 ): void {
   nestedList(item.id, item.keyed, declared, now, ops);
-  const was = Plain.object(item.value);
-  const next = Plain.object(now);
+  const was = valueObject(item.value);
+  const next = valueObject(now);
   if (was === undefined || next === undefined) {
-    if (Plain.equal(item.value, now)) return;
+    if (equalValues(item.value, now)) return;
     throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
   }
   const keys = [
@@ -459,11 +459,11 @@ export function assignedItems(
         (key) => !placing.includes(key) && fieldKind(declared, key) === undefined,
       ),
     ]),
-  ].sort(Plain.compare);
+  ].sort(compareStrings);
   for (const key of keys) {
     const [old, value] = [was[key], next[key]];
     if (value !== undefined) {
-      if (old === undefined || !Plain.equal(old, value))
+      if (old === undefined || !equalValues(old, value))
         ops.push({ kind: "set", id: item.id, key, value, spans: [] });
     } else if (old !== undefined)
       ops.push({ kind: "set", id: item.id, key, value: undefined, spans: [] });

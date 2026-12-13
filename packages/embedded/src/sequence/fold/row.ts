@@ -9,7 +9,7 @@ import { WRITER } from "../writer";
 import { Writer } from "../writer";
 import { type Path, readPath, writePath } from "../op";
 import { Writers, readNumber, readOptValue, writeOptValue } from "../codec";
-import { Values } from "../values";
+import { equalValues } from "../values";
 import type { Merged, Named, Row as RowLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Spelled } from "../../../../../docs/spec/fields/log.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -161,7 +161,7 @@ export function sameMint(a: Op, b: Op): boolean {
       left.values.length === right.values.length &&
       left.values.every((value, at) => {
         const other = right.values[at];
-        return other !== undefined && Values.equal(value, other);
+        return other !== undefined && equalValues(value, other);
       })
     );
   if (left.kind === "move" && right.kind === "move")

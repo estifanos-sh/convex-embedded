@@ -4,7 +4,7 @@ import type { Value } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Flat, type Placed as Ordered } from "../flat";
 import { type Kind, fieldKind } from "../schema";
-import { Values } from "../values";
+import { valueField, valueObject } from "../values";
 import { Bits } from "./bits";
 import type { Chunk } from "./codec";
 import { type Item, ItemId, type Placed } from "./items";
@@ -53,12 +53,12 @@ const NOWHERE = 0xffffffff;
 type Under = ItemId | "root" | "new";
 
 const named = (node: Value): ItemId | undefined => {
-  const id = Values.get(node, "_id");
+  const id = valueField(node, "_id");
   return typeof id === "string" ? ItemId.decode(id) : undefined;
 };
 
 const listed = (node: Value, held: boolean): ItemId | undefined => {
-  const fields = Values.object(node);
+  const fields = valueObject(node);
   if (fields === undefined)
     throw new EmbeddedInvalidArgumentError("an object list's item is an object");
   const text = fields._id;
@@ -73,7 +73,7 @@ const listed = (node: Value, held: boolean): ItemId | undefined => {
 
 const stored = (node: Value, declared: Kind): Value => {
   const value: Record<string, Value> = {};
-  for (const [key, held] of Object.entries(Values.object(node) ?? {}))
+  for (const [key, held] of Object.entries(valueObject(node) ?? {}))
     if (held !== undefined && !NODE.includes(key) && fieldKind(declared, key) === undefined)
       value[key] = held;
   return value;
@@ -385,14 +385,14 @@ class Order {
     }
     const node = this.written[at];
     if (node === undefined) return undefined;
-    const named = Values.get(node, "parent");
+    const named = valueField(node, "parent");
     if (named === undefined) return parent === undefined;
     if (parent === undefined) return false;
     if (typeof named === "number")
       return (
         Number.isInteger(named) && named >= 0 && named < this.written.length && named === parent
       );
-    if (typeof named === "string") return Values.get(this.written[parent], "_id") === named;
+    if (typeof named === "string") return valueField(this.written[parent], "_id") === named;
     return false;
   }
 }

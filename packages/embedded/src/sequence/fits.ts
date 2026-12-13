@@ -5,7 +5,7 @@ import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { type Kind, fieldKind, itemKind } from "./schema";
-import { type Fields, Values } from "./values";
+import { type Fields, valueEntries, valueObject } from "./values";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
 /** {@link FitsLaw} */
@@ -30,7 +30,7 @@ export function checkFits(kind: Kind, written: Value): void {
       const item = at === undefined ? undefined : itemKind(at);
       const tree = at?.kind === "tree";
       for (const held of value) {
-        const fields = Values.object(held);
+        const fields = valueObject(held);
         if (item?.kind === "map" && fields !== undefined) {
           let count = presentFields(fields);
           if (fields._id === undefined) {
@@ -42,9 +42,9 @@ export function checkFits(kind: Kind, written: Value): void {
         stack.push([held, item, tree]);
       }
     } else {
-      const fields = Values.object(value);
+      const fields = valueObject(value);
       if (fields !== undefined) {
-        const entries = Values.entries(fields);
+        const entries = valueEntries(fields);
         if (entries.length > LIMITS.objectFields) fieldsRefused(entries.length);
         for (const [key, field] of entries)
           if (node && key === "parent" && typeof field === "number") rendered += PARENT;

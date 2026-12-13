@@ -9,7 +9,7 @@ import { type Frontier } from "../../sequence/fold/frontier";
 import type { Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { PRESENCE_PATH, emptyValue, fieldKind } from "../../sequence/schema";
-import { Values } from "../../sequence/values";
+import { equalValues, valueObject } from "../../sequence/values";
 import { EmbeddedError, hostedFailure } from "../../lib/error";
 import type { Text } from "../../sequence/text/delta";
 import type { Field } from "./field";
@@ -88,7 +88,7 @@ export class Compile {
   #presence(head: Value | undefined, written: Value | undefined): void {
     if (written === undefined) {
       if (head !== undefined) this.#push(PRESENCE_PATH, { kind: "clear" });
-    } else if (head === undefined && Values.equal(written, emptyValue(this.field.kind) ?? null))
+    } else if (head === undefined && equalValues(written, emptyValue(this.field.kind) ?? null))
       this.#push(PRESENCE_PATH, { kind: "cell", value: null });
   }
 
@@ -98,7 +98,7 @@ export class Compile {
     head: Value | undefined,
     written: Value | undefined,
   ): Promise<void> {
-    if (Values.equal(head ?? null, written ?? null)) return;
+    if (equalValues(head ?? null, written ?? null)) return;
     switch (kind.kind) {
       case "text":
         return await this.#text(
@@ -130,8 +130,8 @@ export class Compile {
         return;
       }
       case "map": {
-        const before = Values.object(head ?? {}) ?? {};
-        const after = Values.object(written ?? {}) ?? {};
+        const before = valueObject(head ?? {}) ?? {};
+        const after = valueObject(written ?? {}) ?? {};
         for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
           const nested = fieldKind(kind, key);
           const step: Step = { key };
@@ -146,7 +146,7 @@ export class Compile {
             }
           } else if (after[key] === undefined) {
             if (before[key] !== undefined) this.#push(path, { kind: "unset", key });
-          } else if (before[key] === undefined || !Values.equal(before[key], after[key]))
+          } else if (before[key] === undefined || !equalValues(before[key], after[key]))
             this.#push(path, { kind: "assign", key, value: after[key] });
         }
         return;

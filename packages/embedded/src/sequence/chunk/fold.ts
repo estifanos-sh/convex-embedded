@@ -7,7 +7,7 @@ import {
   EmbeddedInvariantError,
 } from "../../lib/error";
 import { type Kind, emptyValue, fieldKind } from "../schema";
-import { Values } from "../values";
+import { Values, compareBytes, equalValues, valueField, valueObject } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, type Item, ItemId, type Kept, type Then } from "./items";
 import { Index } from "./index";
@@ -423,7 +423,7 @@ export class Fold {
     const wanted = Values.encode(value);
     for (const piece of pieces)
       for (const id of this.chunk(incOf(piece.run)).touching(this.router, piece, key))
-        if (Values.bytes(Values.encode(this.named(id)), wanted) === 0) return id;
+        if (compareBytes(Values.encode(this.named(id)), wanted) === 0) return id;
     return this.#give(value);
   }
 
@@ -1241,7 +1241,7 @@ export class Fold {
   }
 
   static assign(this: void, object: Value, key: string, value: Value | undefined): Value {
-    const fields = Values.object(object);
+    const fields = valueObject(object);
     if (fields === undefined)
       throw new EmbeddedInvariantError("sequence: a set on an item that is not an object");
     const out: Record<string, Value> = {};
@@ -1508,7 +1508,7 @@ export class Fold {
     for (const address of Fold.addresses(kind).slice(1)) {
       const inner = Fold.at(kind, address);
       const held = value(address, inner);
-      const shown = !Values.equal(held, emptyValue(inner));
+      const shown = !equalValues(held, emptyValue(inner));
       root = Fold.#lodged(root, address, 0, held, shown) ?? root;
     }
     return root;
@@ -1542,7 +1542,7 @@ export class Fold {
     shown: boolean,
   ): Value | undefined {
     const key = path[depth] ?? "";
-    const fields = Values.object(at);
+    const fields = valueObject(at);
     if (at !== undefined && fields === undefined)
       throw new EmbeddedInvariantError("sequence: a nested container under a value not a map");
     const held = fields?.[key];
@@ -1554,7 +1554,7 @@ export class Fold {
 
   static reached(this: void, written: Value, path: Address): Value | undefined {
     let at: Value | undefined = written;
-    for (const key of path) at = Values.get(at, key);
+    for (const key of path) at = valueField(at, key);
     return at;
   }
 
@@ -1642,15 +1642,13 @@ export class Fold {
   }
 
   static #shown(item: Item, parent: ItemId | undefined, declared: Kind): Value {
-    const fields = Values.object(item.value);
+    const fields = valueObject(item.value);
     if (fields === undefined)
       throw new EmbeddedInvariantError("sequence: an object list's item that is not an object");
     const out: Record<string, Value> = {};
     for (const [key, value] of Object.entries(fields)) if (value !== undefined) out[key] = value;
     const nested =
-      item.keyed === undefined
-        ? undefined
-        : Values.object(new Keyeds(declared).render([item.keyed]));
+      item.keyed === undefined ? undefined : valueObject(new Keyeds(declared).render([item.keyed]));
     for (const [key, value] of Object.entries(nested ?? {}))
       if (value !== undefined) out[key] = value;
     out._id = item.id.text;
@@ -1666,7 +1664,7 @@ export class Fold {
       const items = address.length === 0 ? value : Fold.reached(value, address);
       if ((inner !== "list" && inner !== "tree") || !Array.isArray(items)) continue;
       for (const item of items) {
-        const named = Values.get(item, "_id");
+        const named = valueField(item, "_id");
         const who = typeof named === "string" ? ItemId.decode(named)?.author.who : undefined;
         if (typeof who === "number" && who + 1 < DICTIONARY) index = Math.max(index, who + 1);
       }
@@ -1910,7 +1908,7 @@ class Inner {
     for (const [id, value] of news) if (!placed.has(value)) placed.set(value, id);
     for (const each of written) {
       const fresh = placed.get(each);
-      const named = Values.get(each, "_id");
+      const named = valueField(each, "_id");
       const id = fresh ?? (typeof named === "string" ? ItemId.decode(named) : undefined);
       if (id === undefined)
         throw new EmbeddedInvariantError("sequence: a held item written without its _id");

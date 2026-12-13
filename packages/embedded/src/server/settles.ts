@@ -12,7 +12,7 @@ import type { Version } from "../component/chunked/version";
 import type { Handles } from "../component/handles";
 import { LIMITS } from "../lib/limits";
 import { type Kind, emptyValue } from "../sequence/schema";
-import { Values } from "../sequence/values";
+import { equalValues } from "../sequence/values";
 import { Transport } from "./transport";
 import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Folded, Minted } from "../../../../docs/spec/sync/reset.md";
@@ -126,5 +126,5 @@ export function shows(
   kind: Kind,
   value: Value,
 ): boolean {
-  return row?.[name] !== undefined || !Values.equal(value, emptyValue(kind) ?? null);
+  return row?.[name] !== undefined || !equalValues(value, emptyValue(kind) ?? null);
 }

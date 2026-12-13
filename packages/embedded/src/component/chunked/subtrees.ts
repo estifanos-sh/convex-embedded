@@ -6,7 +6,7 @@ import type { Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { Flat } from "../../sequence/flat";
 import type { Vertex } from "../../sequence/chunk/tree";
-import { Values } from "../../sequence/values";
+import { equalValues, valueObject } from "../../sequence/values";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 
 interface Was {
@@ -43,7 +43,7 @@ export class Subtrees {
       this.#stretch(parent === undefined ? [] : (this.#under.get(parent) ?? []), node, children);
       if (node?.id !== undefined) {
         const was = this.#was.get(node.id.text);
-        if (was !== undefined && !Values.equal(was.value, node.value)) this.#take(node);
+        if (was !== undefined && !equalValues(was.value, node.value)) this.#take(node);
       }
     }
     for (const node of this.#taken)
@@ -121,7 +121,7 @@ export class Subtrees {
 
   #old(nodes: readonly Value[]): void {
     for (const node of nodes) {
-      const fields = Values.object(node);
+      const fields = valueObject(node);
       const id = fields?._id;
       if (fields === undefined || typeof id !== "string")
         throw new EmbeddedInvariantError("chunked: a tree's node with no _id");
@@ -137,7 +137,7 @@ export class Subtrees {
     const roots: Now[] = [];
     const placed: Now[] = [];
     for (const [node, at] of Flat.decode(nodes)) {
-      const fields = Values.object(node);
+      const fields = valueObject(node);
       if (fields === undefined)
         throw new EmbeddedInvalidArgumentError("an object list's item is an object");
       const named = fields._id;

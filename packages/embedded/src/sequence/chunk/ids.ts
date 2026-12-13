@@ -7,7 +7,7 @@ import { readRun, writeRun } from "./codec";
 import { indexed, type Names } from "./names";
 import { type Inc } from "./key";
 import { Rank } from "./rank";
-import { Values } from "../values";
+import { compareStrings } from "../values";
 
 export class Ids {
   constructor(
@@ -23,7 +23,7 @@ export class Ids {
       const mid = (lo + hi) >>> 1;
       const set = this.sets[mid];
       if (set === undefined) break;
-      const order = set.id.order(id) || Values.compare(set.key, key);
+      const order = set.id.order(id) || compareStrings(set.key, key);
       if (order === 0) return [true, mid];
       if (order < 0) lo = mid + 1;
       else hi = mid;

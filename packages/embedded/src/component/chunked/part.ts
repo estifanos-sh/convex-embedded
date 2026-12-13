@@ -17,7 +17,7 @@ import { type Slot, Slots } from "../../sequence/chunk/slots";
 import { type Span } from "../../sequence/chunk/text";
 import { scalarUnit } from "../../sequence/chunk/scalars";
 import type { Applied } from "../../sequence/chunk/valued";
-import { Values } from "../../sequence/values";
+import { equalValues, valueObject } from "../../sequence/values";
 import { BOUND, type Container } from "./container";
 import type { Named } from "../../../../../docs/spec/fields/log.yaml";
 import type { Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -271,7 +271,7 @@ export class Part {
     const parents = new Map<string, Branch>();
     if (!Array.isArray(old)) throw new EmbeddedInvalidArgumentError("a tree's nodes are an array");
     for (const value of old) {
-      const fields = Values.object(value);
+      const fields = valueObject(value);
       const id = fields?._id;
       if (fields === undefined || typeof id !== "string")
         throw new EmbeddedInvalidArgumentError("a tree's node is an object with its _id");
@@ -309,7 +309,7 @@ export class Part {
     const entries = (item: Item): Value =>
       item.keyed === undefined ? {} : keyeds.render([item.keyed]);
     const shown = (item: Item): Record<string, Value> => {
-      const fields = Values.object(Fold.node(item, undefined, declared)) ?? unread();
+      const fields = valueObject(Fold.node(item, undefined, declared)) ?? unread();
       const out: Record<string, Value> = {};
       for (const [key, held] of Object.entries(fields)) if (held !== undefined) out[key] = held;
       return out;
@@ -319,8 +319,8 @@ export class Part {
       const now = after.get(id);
       if (now === undefined || !sameKey(now.key, was.key)) detach(id);
       else if (
-        !Values.equal(now.item.value, was.item.value) ||
-        !Values.equal(entries(now.item), entries(was.item))
+        !equalValues(now.item.value, was.item.value) ||
+        !equalValues(entries(now.item), entries(was.item))
       ) {
         const branch = branches.get(id);
         if (branch !== undefined) branch.shown = shown(now.item);

@@ -38,7 +38,7 @@ import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
-import { type Fields, Values } from "../../src/sequence/values";
+import { type Fields, valueObject } from "../../src/sequence/values";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { type Span, Text } from "../../src/sequence/chunk/text";
 import { Seg } from "../../src/sequence/chunk/seg";
@@ -82,7 +82,7 @@ const valued = (identity: number, pad: number): Value => ({
   p: "-".repeat(pad),
 });
 
-const objectOf = (value: Value): Fields | undefined => Values.object(value);
+const objectOf = (value: Value): Fields | undefined => valueObject(value);
 
 /** One item of a whole-array write: the id it was read with, none for a new item. */
 interface Written {

@@ -13,7 +13,7 @@ import { keyText } from "../key";
 import { type Edit, type Path, type Step, child, readPath, writePath } from "../op";
 import { type Kind, PRESENCE_PATH, emptyValue, fieldKind, itemKind, kindAt } from "../schema";
 import { Sorted } from "../sorted";
-import { Values } from "../values";
+import { compareStrings, equalValues, valueObject } from "../values";
 import { Writers } from "../codec";
 import { Mint } from "../mint";
 import { Jobs, type Stance } from "./jobs";
@@ -145,7 +145,7 @@ const slot = (path: Path): string =>
   JSON.stringify(path.map((step) => ("key" in step ? [0, step.key] : [1, step.item.key])));
 
 const step = (a: Step, b: Step): number => {
-  if ("key" in a) return "key" in b ? Values.compare(a.key, b.key) : -1;
+  if ("key" in a) return "key" in b ? compareStrings(a.key, b.key) : -1;
   return "key" in b ? 1 : Id.compare(a.item, b.item);
 };
 
@@ -166,7 +166,7 @@ const nesting = (value: Value): number => {
     const [held, depth] = next;
     if (Array.isArray(held)) for (const item of held) stack.push([item, depth + 1]);
     else {
-      const fields = Values.object(held);
+      const fields = valueObject(held);
       if (fields === undefined) continue;
       for (const item of Object.values(fields))
         if (item !== undefined) stack.push([item, depth + 1]);
@@ -1362,7 +1362,7 @@ export class Fold {
     };
     if (form.kind === "place")
       for (const [offset, value] of form.values.entries()) {
-        const fields = Values.object(value);
+        const fields = valueObject(value);
         if (fields === undefined) continue;
         const held = this.#containers.get(slot(child(op.path, { item: form.first.add(offset) })));
         if (held?.container.kind === "map")
@@ -1555,7 +1555,7 @@ export class Fold {
           fresh(form.first, form.values.length) &&
           placed(form.parent, [form.left, form.right], form.side) &&
           (itemKind(kind)?.kind === "value" ||
-            form.values.every((value) => Values.object(value) !== undefined));
+            form.values.every((value) => valueObject(value) !== undefined));
         break;
       case "move":
         fits =
@@ -1572,7 +1572,7 @@ export class Fold {
         const empty = field === undefined ? undefined : emptyValue(field);
         fits =
           kind.kind === "map" &&
-          (field === undefined || (empty !== undefined && Values.equal(empty, form.value)));
+          (field === undefined || (empty !== undefined && equalValues(empty, form.value)));
         break;
       }
       case "unset":
@@ -1620,7 +1620,7 @@ export class Fold {
     const form = op.form;
     if (form.kind === "place" && !plain)
       for (const [offset, value] of form.values.entries()) {
-        const fields = Values.object(value);
+        const fields = valueObject(value);
         if (fields === undefined) continue;
         const held = this.#container(child(op.path, { item: form.first.add(offset) }));
         if (held.kind !== "map") continue;
@@ -2018,7 +2018,7 @@ export class Fold {
     const best = this.#register(path)?.best(this.#rows, seen, this.work);
     if (best === undefined || best.value !== undefined) return false;
     const empty = emptyValue(kind);
-    return empty !== undefined && Values.equal(value, empty);
+    return empty !== undefined && equalValues(value, empty);
   }
 
   #register(path: Step[]): Register | undefined {
@@ -2125,7 +2125,7 @@ export class Fold {
       if (top === undefined) return;
       const [under, id] = top;
       const value = this.#item(seen, [list, each], path, id, depth);
-      const fields = Values.object(value);
+      const fields = valueObject(value);
       out.push(
         under === undefined || fields === undefined ? value : { ...fields, parent: under.text },
       );
@@ -2150,7 +2150,7 @@ export class Fold {
     const [rendered] = this.#render(seen, each, path, depth + 1);
     path.pop();
     const value = rendered ?? null;
-    const fields = Values.object(value);
+    const fields = valueObject(value);
     if (fields === undefined) return value;
     const object: { [key: string]: Value } = {};
     for (const [key, field] of Object.entries(fields)) if (field !== undefined) object[key] = field;

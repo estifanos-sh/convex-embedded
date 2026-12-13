@@ -1,6 +1,6 @@
 import type { Value } from "convex/values";
 
-import { Values } from "../sequence/values";
+import { valueObject } from "../sequence/values";
 import type { Respelled as Law } from "../../../../docs/spec/fields/lineage.yaml";
 
 /** {@link Law} */
@@ -33,7 +33,7 @@ export class Respelled {
       });
       return changed ? items : held;
     }
-    const fields = Values.object(held);
+    const fields = valueObject(held);
     if (fields === undefined) return held;
     let changed = false;
     const out: Record<string, Value> = {};

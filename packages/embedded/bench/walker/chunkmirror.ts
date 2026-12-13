@@ -34,7 +34,7 @@ import { Tie } from "../../src/sequence/chunk/tie";
 import { Valued } from "../../src/sequence/chunk/valued";
 import { Values as MarkValues } from "../../src/sequence/chunk/values";
 import type { Kind } from "../../src/sequence/schema";
-import { Values } from "../../src/sequence/values";
+import { valueField, valueText } from "../../src/sequence/values";
 import { Random, TIE } from "./chunk";
 
 const SMALL: Bound = { bytes: 160, chars: 24, runs: Fold.RUNS };
@@ -102,7 +102,7 @@ class Field {
   /** The field's characters: a text's value, a rich text's `text`. */
   get text(): string {
     const value = Fold.render(this.kind, { view: () => this.view() });
-    return Values.text(this.kind.kind === "rich" ? Values.get(value, "text") : value);
+    return valueText(this.kind.kind === "rich" ? valueField(value, "text") : value);
   }
 
   /** The ops that take the field as it stands to `value`, read back from their row's bytes. */

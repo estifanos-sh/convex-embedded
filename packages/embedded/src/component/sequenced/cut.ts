@@ -6,7 +6,7 @@ import { decodeKind } from "../chunked/kind";
 import { keyText } from "../../sequence/key";
 import type { Path } from "../../sequence/op";
 import { type Kind, emptyValue } from "../../sequence/schema";
-import { Values } from "../../sequence/values";
+import { equalValues, valueObject } from "../../sequence/values";
 import { Kept } from "./kept";
 import { sameValue } from "./same";
 import type { Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
@@ -71,12 +71,12 @@ export type Cut = Infer<ReturnType<typeof cutValidator>>;
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
 const object = (value: Value | undefined): Record<string, Value | undefined> =>
-  Values.object(value ?? {}) ?? {};
+  valueObject(value ?? {}) ?? {};
 
 const memberKey = (value: Value): string => keyText(value);
 
 const own = (item: Value | undefined): string => {
-  const fields = Values.object(item ?? null);
+  const fields = valueObject(item ?? null);
   return fields === undefined ? keyText(["plain", item ?? null]) : keyText(["object", fields]);
 };
 
@@ -227,7 +227,7 @@ function cutMarks(
   const add = (from: number, to: number, key: string, value: Value): void => {
     if (to <= from) return;
     const ending = open.get(`${key}\u0000${from}`);
-    const joined = ending?.find((held) => Values.equal(held.value, value));
+    const joined = ending?.find((held) => equalValues(held.value, value));
     if (joined === undefined) {
       const stretch = { from, to, key, value };
       out.push(stretch);
@@ -241,7 +241,7 @@ function cutMarks(
     open.set(name, [...(open.get(name) ?? []), joined]);
   };
   const held = marks.flatMap((mark) => {
-    const fields = Values.object(mark);
+    const fields = valueObject(mark);
     return fields === undefined
       ? []
       : [

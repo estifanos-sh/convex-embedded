@@ -1,13 +1,13 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Values } from "../../sequence/values";
+import { valueObject } from "../../sequence/values";
 
 export class Resumed {
-  private constructor(private readonly key: NonNullable<ReturnType<typeof Values.object>>) {}
+  private constructor(private readonly key: NonNullable<ReturnType<typeof valueObject>>) {}
 
   static decode(this: void, value: Value | undefined): Resumed | undefined {
-    const key = Values.object(value);
+    const key = valueObject(value);
     return key === undefined ? undefined : new Resumed(key);
   }
 

@@ -23,7 +23,7 @@ import { type Snap, Snapshot } from "./snapshot";
 import { FIRST, type Pair, type Version, digest } from "./version";
 import type { Edited } from "../../sequence/chunk/fold";
 import { Row } from "../../sequence/chunk/op";
-import { Values } from "../../sequence/values";
+import { equalValues } from "../../sequence/values";
 import type { Kind } from "../../sequence/schema";
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
@@ -362,8 +362,8 @@ export class Push {
       if ((await Push.#applied(head, edits, index)) !== undefined) return false;
     const rendered = await head.render();
     return (
-      Values.equal(spelling.written(rendered), written) ||
-      Values.equal(new Unminted(holding.kind, read).written(rendered), written)
+      equalValues(spelling.written(rendered), written) ||
+      equalValues(new Unminted(holding.kind, read).written(rendered), written)
     );
   }
 
@@ -433,7 +433,7 @@ export class Push {
     holding.shown = undefined;
     if (judged.wrote === "other" || restored) return judged;
     const rendered = await holding.head.render();
-    if (Values.equal(spelling.written(rendered), spelling.written(expected))) return judged;
+    if (equalValues(spelling.written(rendered), spelling.written(expected))) return judged;
     if (judged.wrote === "none" && prepared.prepared.unminted !== undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a record written new moved past its correction");
     return {
@@ -509,7 +509,7 @@ export class Push {
     return (
       holding.stored === true &&
       holding.physical === Push.#digest(holding, holding.checked.value) &&
-      Values.equal(read, holding.checked.value)
+      equalValues(read, holding.checked.value)
     );
   }
 
@@ -610,7 +610,7 @@ export class Push {
         digest: Push.#digest(holding, expected),
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
         ...(spelled === expected ? {} : { spelled: digest(spelled) }),
-        ...(Values.equal(read, expected) ? {} : { moved: true as const }),
+        ...(equalValues(read, expected) ? {} : { moved: true as const }),
         ...(before !== undefined && before.expected === read ? { after: before.record } : {}),
         ...(this.#born(holding.place)
           ? { born: true as const }
@@ -797,7 +797,7 @@ export class Push {
         !restored &&
         (rewritten !== undefined ||
           (left?.written !== undefined &&
-            Values.equal(spelling.written(prepared.expected), left.written)));
+            equalValues(spelling.written(prepared.expected), left.written)));
       const each = Push.#left(left, spelled, restored);
       const found: Taken = {
         wrote: prepared.unkeyed ? Admit.unkeyed(each) : each,

@@ -37,7 +37,7 @@ import { type Vertex, diffTree, renderTree } from "../../src/sequence/chunk/tree
 import { Writers } from "../../src/sequence/chunk/writers";
 import { type Span, Text } from "../../src/sequence/chunk/text";
 import { Seg } from "../../src/sequence/chunk/seg";
-import { Values } from "../../src/sequence/values";
+import { valueObject } from "../../src/sequence/values";
 import { Random, writer } from "./chunk";
 import { DEPLOYMENT, fnv, hex, NONE, same, sameBytes, seeder, Store } from "./chunklists";
 
@@ -600,7 +600,7 @@ class Drawn {
     for (const [at, parent] of order) {
       const node = this.nodes[at];
       if (node === undefined) continue;
-      const fields: Record<string, Value | undefined> = { ...Values.object(node.value) };
+      const fields: Record<string, Value | undefined> = { ...valueObject(node.value) };
       if (node.id !== undefined) fields._id = node.id.text;
       const index = parent === undefined ? undefined : place.get(parent);
       if (index !== undefined) fields.parent = index;
@@ -658,7 +658,7 @@ class Dev {
         const value = PALETTE[world.random.below(PALETTE.length)] ?? 0;
         const at = order[chosen]?.[0];
         const node = at === undefined ? undefined : drawn.nodes[at];
-        const object = node === undefined ? undefined : Values.object(node.value);
+        const object = node === undefined ? undefined : valueObject(node.value);
         if (node !== undefined && object !== undefined) node.value = { ...object, [key]: value };
       } else if (roll < 0.5 && n > 0) {
         const chosen = order[pick()];

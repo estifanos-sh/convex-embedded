@@ -6,7 +6,7 @@ import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/writer";
 import { decodeNamed } from "../sequence/room/scope";
-import { Values } from "../sequence/values";
+import { equalValues } from "../sequence/values";
 import type { Kind } from "../sequence/schema";
 import {
   type Doc,
@@ -2336,7 +2336,7 @@ const hosting = async (
   const rendered = Lineage.hosting(applyCuts(value, cuts), hosted) ?? null;
   return {
     digest: hashValue(Domain.PLAIN, rendered),
-    unmoved: Values.equal(rendered, value ?? null),
+    unmoved: equalValues(rendered, value ?? null),
   };
 };
 

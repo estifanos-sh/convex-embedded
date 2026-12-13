@@ -55,7 +55,7 @@ import { memberKey } from "../../src/server/capture";
 import { Missed } from "../../src/server/missed";
 import { Packed } from "../../src/server/packed";
 import type { Kind } from "../../src/sequence/schema";
-import { Values } from "../../src/sequence/values";
+import { equalValues } from "../../src/sequence/values";
 import { Deployment } from "./deployment";
 import { Registry } from "./registry";
 import { type Ctx, type Doc, type Read, Versions, type Write } from "./store";
@@ -725,7 +725,7 @@ export class Carry {
           ).length;
         if (stand === "kept")
           read = Paged.decode(answer.entered).filter(
-            ({ value }) => value !== undefined && !Values.equal(value, NAMED),
+            ({ value }) => value !== undefined && !equalValues(value, NAMED),
           ).length;
         const log = deployment.spent.get(Deployment.PUSH) ?? none;
         charged = ctx.used.databaseQueries - charging;
@@ -1256,7 +1256,7 @@ export class Carry {
             WRITER,
             handle,
           );
-          return seen !== undefined && Values.equal(seen, before ?? null);
+          return seen !== undefined && equalValues(seen, before ?? null);
         }
         let left: Value | undefined;
         for (const entry of held) {
@@ -1275,7 +1275,7 @@ export class Carry {
               )?.value ?? before;
           at = 1;
         }
-        return seen !== undefined && Values.equal(seen, left ?? null);
+        return seen !== undefined && equalValues(seen, left ?? null);
       });
     };
     return { run: await read(false), alone: await read(true) };
@@ -1323,7 +1323,7 @@ export class Carry {
           )
             continue;
           const value = Registry.value(after?.[name] ?? null);
-          if (!Values.equal(value, Registry.value(before.get(rowId)?.[name] ?? null)))
+          if (!equalValues(value, Registry.value(before.get(rowId)?.[name] ?? null)))
             unread.push({ rowId, name, value });
         }
       }

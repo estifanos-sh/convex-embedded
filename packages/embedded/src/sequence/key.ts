@@ -2,7 +2,7 @@
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
 import { put } from "../lib/reader";
-import { Values } from "./values";
+import { utf8Bytes, valueEntries } from "./values";
 import type { Diff } from "../../../../docs/spec/fields/kinds.yaml";
 
 const NULL = 0x03;
@@ -89,7 +89,7 @@ function writeKey(value: Value, out: Out): void {
     }
     case "string":
       pushByte(out, STRING);
-      writeEscaped(Values.utf8(value), out);
+      writeEscaped(utf8Bytes(value), out);
       return;
   }
   if (value instanceof ArrayBuffer) {
@@ -104,8 +104,8 @@ function writeKey(value: Value, out: Out): void {
     return;
   }
   pushByte(out, OBJECT);
-  for (const [key, field] of Values.entries(value)) {
-    writeEscaped(Values.utf8(key), out);
+  for (const [key, field] of valueEntries(value)) {
+    writeEscaped(utf8Bytes(key), out);
     if (key === "") pushByte(out, ESCAPE);
     writeKey(field, out);
   }

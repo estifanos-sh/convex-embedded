@@ -60,7 +60,14 @@ import { Fold } from "../../src/sequence/fold/field";
 import { Row as LogRow } from "../../src/sequence/fold/row";
 import { PENDING as UNLANDED } from "../../src/sequence/fold/rows";
 import type { Kind } from "../../src/sequence/schema";
-import { Values } from "../../src/sequence/values";
+import {
+  compareStrings,
+  equalValues,
+  valueField,
+  valueItems,
+  valueObject,
+  valueText,
+} from "../../src/sequence/values";
 import { Push } from "../../src/component/chunked/push";
 import { HeldKind } from "../../src/server/held";
 import { Packed } from "../../src/server/packed";
@@ -260,7 +267,7 @@ const message = (error: unknown): string =>
 const shown = (kind: string, value: Value | undefined): string => {
   const strip = (held: Value | undefined): Value | undefined => {
     if (Array.isArray(held)) return held.map((item) => strip(item) ?? null);
-    const fields = Values.object(held);
+    const fields = valueObject(held);
     if (fields === undefined) return held;
     const out: Record<string, Value> = {};
     for (const key of Object.keys(fields).sort()) {
@@ -272,7 +279,7 @@ const shown = (kind: string, value: Value | undefined): string => {
   if (kind === "rich") return JSON.stringify(strip(painted(value)));
   if (kind === "tree") return JSON.stringify(strip(Nested.outline(value)));
   if (kind === "object") {
-    const fields = Values.object(value) ?? {};
+    const fields = valueObject(value) ?? {};
     return JSON.stringify(
       strip({ ...fields, ...(fields.title === "" ? { title: undefined } : {}) }),
     );
@@ -282,24 +289,24 @@ const shown = (kind: string, value: Value | undefined): string => {
 
 /** A rich text's marks painted per char, the latest over an earlier, as maximal runs. */
 const painted = (value: Value | undefined): Value => {
-  const text = Values.text(Values.get(value, "text"));
+  const text = valueText(valueField(value, "text"));
   const chars = text.length;
   const keyed = new Map<string, (Value | undefined)[]>();
-  for (const mark of Values.items(Values.get(value, "marks"))) {
-    const key = Values.text(Values.get(mark, "key"));
+  for (const mark of valueItems(valueField(value, "marks"))) {
+    const key = valueText(valueField(mark, "key"));
     let held = keyed.get(key);
     if (held === undefined) keyed.set(key, (held = Array.from({ length: chars }, () => undefined)));
-    const to = Math.min(Number(Values.get(mark, "to")), chars);
-    for (let at = Number(Values.get(mark, "from")); at < to; at++)
-      held[at] = Values.get(mark, "value") ?? null;
+    const to = Math.min(Number(valueField(mark, "to")), chars);
+    for (let at = Number(valueField(mark, "from")); at < to; at++)
+      held[at] = valueField(mark, "value") ?? null;
   }
   const marks: Value[] = [];
-  for (const [key, held] of [...keyed].sort(([a], [b]) => Values.compare(a, b))) {
+  for (const [key, held] of [...keyed].sort(([a], [b]) => compareStrings(a, b))) {
     let at = 0;
     while (at < chars) {
       const mark = held[at];
       let end = at + 1;
-      while (end < chars && Values.equal(held[end], mark)) end += 1;
+      while (end < chars && equalValues(held[end], mark)) end += 1;
       if (mark !== undefined) marks.push({ from: at, key, to: end, value: mark });
       at = end;
     }
@@ -613,20 +620,20 @@ export class Replay {
         for (let at = 0; at < records; at += 1) {
           this.#counter += 1;
           const k = `a${at}`;
-          const value = [...Values.items(await viewed.field.render()), { k }];
+          const value = [...valueItems(await viewed.field.render()), { k }];
           const held = [await this.#held(viewed, "items", value, this.#counter, true)];
           sent.push(
             this.#sent("grow", { key, k }, this.#counter, key, false, held, undefined, (model) => {
               const row = model.get(key);
               if (row !== undefined)
-                model.set(key, { ...row, items: [...Values.items(row.items), { k }] });
+                model.set(key, { ...row, items: [...valueItems(row.items), { k }] });
             }),
           );
         }
         let listed = 0;
         await this.#guard(async () => {
           const other = await this.#view(key, "items", new Map(), new Map(), OTHER);
-          const items = [...Values.items(await other.field.render())];
+          const items = [...valueItems(await other.field.render())];
           for (let at = 0; at < rows; at += 1) items.push({ k: `b${at}` });
           listed = DocumentSize.value(items);
           const held = [await this.#held(other, "items", items, 0)];
@@ -717,7 +724,7 @@ export class Replay {
             const held: HeldSent[] = [];
             for (const [n, key] of keys.slice(0, writes).entries()) {
               const viewed = await this.#view(key, "body", new Map(), views);
-              const read = Values.text(await viewed.field.render());
+              const read = valueText(await viewed.field.render());
               const value = n === 0 ? `${read}!?` : `${read}!`;
               values.set(key, value);
               held.push(await this.#held(viewed, "body", value, counter, true));
@@ -839,7 +846,7 @@ export class Replay {
           const values = new Map<string, string>();
           for (const [n, key] of owned.entries()) {
             const viewed = await this.#view(key, "body", new Map(), views);
-            const read = Values.text(await viewed.field.render());
+            const read = valueText(await viewed.field.render());
             const value = n === 0 ? `${read}!?` : `${read}!`;
             values.set(key, value);
             held.push(await this.#held(viewed, "body", value, counter, true));
@@ -1072,7 +1079,7 @@ export class Replay {
             const local = this.#local(App.BLOCKS);
             const next = this.#key();
             placed.push(next);
-            const value = [...Values.items(await viewed.field.render())];
+            const value = [...valueItems(await viewed.field.render())];
             value.splice(value.indexOf(anchor) + 1, 0, local);
             const held = [await this.#held(viewed, "order", value, this.#counter, true)];
             sent.push(
@@ -1138,7 +1145,7 @@ export class Replay {
             ["row", order()],
             ["field", render ?? order()],
           ] as const)
-            if (!Values.equal(held, want))
+            if (!equalValues(held, want))
               this.#fail(
                 "lost",
                 `the block's order ${what} holds ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
@@ -1194,7 +1201,7 @@ export class Replay {
             this.#counter += 1;
             const local = this.#local(App.BLOCKS);
             const next = this.#key();
-            const value = [...Values.items(await viewed.field.render())];
+            const value = [...valueItems(await viewed.field.render())];
             value.splice(value.indexOf(anchor) + 1, 0, local);
             const held = [await this.#held(viewed, "order", value, this.#counter, true)];
             sent.push(
@@ -1213,7 +1220,7 @@ export class Replay {
           };
           const entered = await enter();
           this.#counter += 1;
-          const value = Values.items(await viewed.field.render()).filter(
+          const value = valueItems(await viewed.field.render()).filter(
             (each) => each !== entered.local,
           );
           const held = [await this.#held(viewed, "order", value, this.#counter, true)];
@@ -1263,7 +1270,7 @@ export class Replay {
             ["row", order()],
             ["field", render ?? order()],
           ] as const)
-            if (!Values.equal(held, want))
+            if (!equalValues(held, want))
               this.#fail(
                 "lost",
                 `the block's order ${what} holds ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
@@ -1293,11 +1300,11 @@ export class Replay {
     return await this.#quiet(async () => {
       const key = this.#key();
       const refs = (): Value =>
-        Values.items(
+        valueItems(
           Registry.value(
             this.#store.docs(App.BLOCKS).find((each) => each.key === key)?.cells ?? null,
           ) ?? [],
-        ).map((cell) => Values.get(cell, "ref") ?? null);
+        ).map((cell) => valueField(cell, "ref") ?? null);
       const hosted = (named: string): string => {
         const doc = this.#store.docs(App.BLOCKS).find((each) => each.key === named);
         if (doc === undefined) this.#fail("threw", `no block ${named}`);
@@ -1323,10 +1330,10 @@ export class Replay {
           const cell =
             (ref: string) =>
             (item: Value, at: number): Value => {
-              const fields = Values.object(item) ?? {};
+              const fields = valueObject(item) ?? {};
               return at === 0 ? { ...fields, ref } : item;
             };
-          const pointed = Values.items(await viewed.field.render()).map(cell(local));
+          const pointed = valueItems(await viewed.field.render()).map(cell(local));
           sent.push(
             this.#sent(
               "link",
@@ -1341,7 +1348,7 @@ export class Replay {
           );
           this.#counter += 1;
           const relinked = [
-            ...Values.items(await viewed.field.render()).map(cell(hosted(first))),
+            ...valueItems(await viewed.field.render()).map(cell(hosted(first))),
             { ref: hosted(last) },
           ];
           sent.push(
@@ -1385,13 +1392,13 @@ export class Replay {
             );
             return field === undefined
               ? undefined
-              : Values.items(await field.render()).map((each) => Values.get(each, "ref") ?? null);
+              : valueItems(await field.render()).map((each) => valueField(each, "ref") ?? null);
           });
           for (const [what, held] of [
             ["row", refs()],
             ["field", render ?? refs()],
           ] as const)
-            if (!Values.equal(held, want))
+            if (!equalValues(held, want))
               this.#fail(
                 "lost",
                 `the block's cells ${what} name ${JSON.stringify(held)}, plain Convex ${JSON.stringify(want)}`,
@@ -1422,7 +1429,7 @@ export class Replay {
       const first = this.#key();
       const second = this.#key();
       const body = (): string =>
-        Values.text(
+        valueText(
           Registry.value(
             this.#store.docs(App.TABLE).find((each) => each.key === first)?.body ?? "",
           ),
@@ -1445,7 +1452,7 @@ export class Replay {
           await this.#push(inserts);
           await this.#settle();
           const viewed = await this.#view(first, "body", new Map(), new Map());
-          const value = `${Values.text(await viewed.field.render())}!`;
+          const value = `${valueText(await viewed.field.render())}!`;
           this.#counter += 1;
           const held = [await this.#held(viewed, "body", value, this.#counter)];
           const skim = this.#sent(
@@ -1618,7 +1625,7 @@ export class Replay {
           const id = this.#ids.get(key);
           if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
           const viewed = await this.#view(key, "body", new Map(), new Map());
-          const body = `${Values.text(await viewed.field.render())}!`;
+          const body = `${valueText(await viewed.field.render())}!`;
           this.#counter += 1;
           const held = [await this.#held(viewed, "body", body, this.#counter)];
           const blind = this.#sent(
@@ -1711,12 +1718,12 @@ export class Replay {
         return Registry.value(doc?.[field] ?? null);
       };
       const named = (value: Value): string | undefined => {
-        const items = Values.items(value);
-        const ids = new Set(items.map((node) => Values.get(node, "_id")));
-        const unnamed = items.find((node) => typeof Values.get(node, "_id") !== "string");
+        const items = valueItems(value);
+        const ids = new Set(items.map((node) => valueField(node, "_id")));
+        const unnamed = items.find((node) => typeof valueField(node, "_id") !== "string");
         if (unnamed !== undefined) return `a node holds no _id: ${JSON.stringify(unnamed)}`;
         const orphan = items.find((node) => {
-          const parent = Values.get(node, "parent");
+          const parent = valueField(node, "parent");
           return parent !== undefined && (typeof parent !== "string" || !ids.has(parent));
         });
         return orphan === undefined
@@ -1762,12 +1769,12 @@ export class Replay {
           const read = named(nodes());
           if (read !== undefined) this.#fail("read", `the ${by} insert's ${field}: ${read}`);
           if (field === "blocks") return;
-          const under = Values.items(nodes()).find((node) => Values.get(node, "k") === "b");
-          const parent = Values.get(under ?? null, "_id");
+          const under = valueItems(nodes()).find((node) => valueField(node, "k") === "b");
+          const parent = valueField(under ?? null, "_id");
           if (typeof parent !== "string") this.#fail("read", "the row holds no node b");
           this.#counter += 1;
           const viewed = await this.#view(key, "nodes", new Map(), new Map());
-          const value = [...Values.items(nodes()), { k: "e", parent }];
+          const value = [...valueItems(nodes()), { k: "e", parent }];
           const held = [await this.#held(viewed, "nodes", value, this.#counter)];
           let sent = [
             this.#sent(
@@ -1797,8 +1804,8 @@ export class Replay {
           const after = nodes();
           const left = named(after);
           if (left !== undefined) this.#fail("read", `after the device's node: ${left}`);
-          const placed = Values.items(after).find((node) => Values.get(node, "k") === "e");
-          if (Values.get(placed ?? null, "parent") !== parent)
+          const placed = valueItems(after).find((node) => valueField(node, "k") === "e");
+          if (valueField(placed ?? null, "parent") !== parent)
             this.#fail("lost", `the device's node stands elsewhere: ${JSON.stringify(after)}`);
         });
         return { nodes: nodes() };
@@ -1829,7 +1836,7 @@ export class Replay {
     return await this.#quiet(async () => {
       const key = this.#key();
       const left = new Map<string, number>();
-      const body = (of = key): string => Values.text(this.#model.get(of)?.body ?? "");
+      const body = (of = key): string => valueText(this.#model.get(of)?.body ?? "");
       const typing = async (text: string, of = key): Promise<void> => {
         const pos = body(of).length;
         await this.#registry.mutation("notes:type", { key: of, pos, text });
@@ -1846,7 +1853,7 @@ export class Replay {
       const plain = async (text: string): Promise<void> => {
         const id = this.#ids.get(key) ?? "";
         const row = this.#store.docs(App.TABLE).find((each) => each.key === key);
-        const value = `${Values.text(Registry.value(row?.body ?? ""))}${text}`;
+        const value = `${valueText(Registry.value(row?.body ?? ""))}${text}`;
         await this.#store.write(async (ctx) => {
           await ctx.db.patch(App.TABLE, id, { body: value });
         });
@@ -1858,7 +1865,7 @@ export class Replay {
         const counter = (counters.get(replica) ?? -1) + 1;
         counters.set(replica, counter);
         const viewed = await this.#view(key, "body", new Map(), new Map(), replica);
-        const view = Values.text(await viewed.field.render());
+        const view = valueText(await viewed.field.render());
         const value = merged(view);
         const held = [await this.#held(viewed, "body", value, counter)];
         let sent = [
@@ -1884,12 +1891,12 @@ export class Replay {
         );
       };
       const rich = (of: string): string =>
-        Values.text(Values.get(this.#model.get(of)?.rich ?? null, "text"));
+        valueText(valueField(this.#model.get(of)?.rich ?? null, "text"));
       // A rich text is held by the sequenced log (fieldLog), apart from the text's chunks.
       const append = async (of: string, text: string): Promise<void> => {
         const counter = (counters.get(REPLICA) ?? -1) + 1;
         counters.set(REPLICA, counter);
-        const view = Values.text(Values.get(this.#rowValue(of, "rich"), "text"));
+        const view = valueText(valueField(this.#rowValue(of, "rich"), "text"));
         const value = { marks: [], text: `${view}${text}` };
         let sent = [
           this.#sent(
@@ -1981,7 +1988,7 @@ export class Replay {
           }
           const waits =
             this.#statusOf("slices") === "parked"
-              ? Values.get(Registry.value(this.#store.docs("slices")[0]?.status ?? null), "field")
+              ? valueField(Registry.value(this.#store.docs("slices")[0]?.status ?? null), "field")
               : undefined;
           this.#say(
             `reset ran before the settle the push scheduled: ${typeof waits === "string" ? `its slice waits on ${waits}` : "no slice waits"}, ${this.#store.count("chunkAdoptions")} adoption(s) left`,
@@ -2005,7 +2012,7 @@ export class Replay {
               `the reset left ${[...left].map(([table, docs]) => `${docs} ${table}`).join(", ")}`,
             );
           const written = this.#store.docs(App.TABLE).find((each) => each.key === during);
-          const hosted = Values.text(Registry.value(written?.body ?? ""));
+          const hosted = valueText(Registry.value(written?.body ?? ""));
           if (hosted !== body(during))
             this.#fail(
               "lost",
@@ -2013,7 +2020,7 @@ export class Replay {
             );
           await typing("q", during);
           const held = this.#store.docs(App.TABLE).find((each) => each.key === key);
-          const folded = Values.text(Values.get(Registry.value(held?.rich ?? null), "text"));
+          const folded = valueText(valueField(Registry.value(held?.rich ?? null), "text"));
           if (folded !== rich(key))
             this.#fail(
               "lost",
@@ -2069,12 +2076,12 @@ export class Replay {
       const items = (): Value =>
         Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.items ?? null);
       const named = (value: Value): string[] =>
-        Values.items(value).flatMap((item) => {
-          const id = Values.get(item, "_id");
+        valueItems(value).flatMap((item) => {
+          const id = valueField(item, "_id");
           return typeof id === "string" ? [id] : [];
         });
       const plain = (value: Value): Value[] =>
-        Values.items(value).map((item) => ({ k: Values.text(Values.get(item, "k")) }));
+        valueItems(value).map((item) => ({ k: valueText(valueField(item, "k")) }));
       const counters = new Map<string, number>();
       const edit = async (written: (row: Value) => Value, replica = REPLICA): Promise<void> => {
         const counter = (counters.get(replica) ?? -1) + 1;
@@ -2112,8 +2119,8 @@ export class Replay {
           this.#ids.set(key, String(doc._id));
           this.#model.set(key, { ...EMPTY, key });
           await edit(() => [{ k: "a" }, { k: "b" }, { k: "c" }]);
-          await edit((row) => [...Values.items(row), { k: "d" }], OTHER);
-          await edit((row) => Values.items(row).filter((item) => Values.get(item, "k") !== "b"));
+          await edit((row) => [...valueItems(row), { k: "d" }], OTHER);
+          await edit((row) => valueItems(row).filter((item) => valueField(item, "k") !== "b"));
           const old = named(items());
           for (const id of old) before.add(id);
           await this.#store.write(async (ctx) => {
@@ -2133,7 +2140,7 @@ export class Replay {
             if (failed !== undefined) this.#fail("lost", `a scheduled job failed: ${failed}`);
           }
           const hosted = [
-            ...Values.items(items()).filter((item) => Values.get(item, "k") !== "d"),
+            ...valueItems(items()).filter((item) => valueField(item, "k") !== "d"),
             { _id: old[2] ?? "", k: "d" },
             { k: "h" },
           ];
@@ -2166,7 +2173,7 @@ export class Replay {
           const stood = old[0];
           if (stood === undefined) this.#fail("threw", "the list held no item before the reset");
           const viewed = await this.#view(key, "items", new Map(), new Map());
-          const offline = [{ _id: stood, k: "z" }, ...Values.items(restored).slice(1)];
+          const offline = [{ _id: stood, k: "z" }, ...valueItems(restored).slice(1)];
           try {
             await this.#held(viewed, "items", offline, 0);
             stale = "applied";
@@ -2185,7 +2192,7 @@ export class Replay {
               "refused",
               `the device's write naming ${stood}, read before the reset, ${stale === "applied" ? "applied" : `met ${stale}`}`,
             );
-          await edit((row) => [...Values.items(row), { k: "e" }]);
+          await edit((row) => [...valueItems(row), { k: "e" }]);
           const reused = named(items()).filter((id) => before.has(id));
           if (reused.length > 0)
             this.#fail(
@@ -2231,9 +2238,9 @@ export class Replay {
         Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.grid ?? null);
       const shown = (value: Value): string =>
         JSON.stringify(
-          Values.items(value).map((item) =>
-            Values.items(item)
-              .map((array) => Values.items(array).length)
+          valueItems(value).map((item) =>
+            valueItems(item)
+              .map((array) => valueItems(array).length)
               .join("+"),
           ),
         );
@@ -2241,7 +2248,7 @@ export class Replay {
         reads += 1;
         const held = grid();
         this.#say(`${where}: the row holds ${shown(held)}`);
-        if (Values.equal(held, want)) return;
+        if (equalValues(held, want)) return;
         torn.set(where, (torn.get(where) ?? 0) + 1);
         if (!first.has(where))
           first.set(where, `holds ${shown(held)}, plain Convex ${shown(want)}`);
@@ -2278,7 +2285,7 @@ export class Replay {
           });
           await settle(written, "operator");
           const viewed = await this.#view(key, GRID, new Map(), new Map());
-          const value = [...Values.items(await viewed.field.render()), [[1n]]];
+          const value = [...valueItems(await viewed.field.render()), [[1n]]];
           this.#counter += 1;
           const counter = this.#counter;
           await this.#push([
@@ -2343,8 +2350,8 @@ export class Replay {
           this.#store.docs(App.TABLE).find((each) => each.key === key)?.blocks ?? null,
         );
       const named = (value: Value): string[] =>
-        Values.items(value).flatMap((item) => {
-          const id = Values.get(item, "_id");
+        valueItems(value).flatMap((item) => {
+          const id = valueField(item, "_id");
           return typeof id === "string" ? [id] : [];
         });
       const write = async (value: Value): Promise<void> => {
@@ -2366,7 +2373,7 @@ export class Replay {
           await this.#settle();
           for (const id of named(blocks())) before.add(id);
           await write([
-            ...Values.items(blocks()).filter((item) => Values.get(item, "t") !== "b"),
+            ...valueItems(blocks()).filter((item) => valueField(item, "t") !== "b"),
             { t: "d" },
           ]);
           const old = named(blocks());
@@ -2388,7 +2395,7 @@ export class Replay {
             await this.#registry.mutation("notes:edit", {
               key,
               field: BLOCKS,
-              value: [{ _id: stood, t: "z" }, ...Values.items(restored).slice(1)],
+              value: [{ _id: stood, t: "z" }, ...valueItems(restored).slice(1)],
             });
             stale = "applied";
           } catch (error) {
@@ -2407,7 +2414,7 @@ export class Replay {
             );
           if (stale !== "EMBEDDED_INVALID_ARGUMENT")
             this.#fail("refused", `the write naming ${stood}, read before the reset: ${stale}`);
-          await write([...Values.items(blocks()), { t: "e" }]);
+          await write([...valueItems(blocks()), { t: "e" }]);
           const reused = named(blocks()).filter((id) => before.has(id));
           if (reused.length > 0)
             this.#fail(
@@ -2453,14 +2460,14 @@ export class Replay {
 
   /** The `status` kind of the component's one `contracts` or `slices` row. */
   #statusOf(table: "contracts" | "slices"): unknown {
-    return Values.get(Registry.value(this.#store.docs(table)[0]?.status ?? null), "kind");
+    return valueField(Registry.value(this.#store.docs(table)[0]?.status ?? null), "kind");
   }
 
   /** The epoch the `contracts` row began, none while a reset runs or before the first. */
   #epochBegun(): string | undefined {
     const status = Registry.value(this.#store.docs("contracts")[0]?.status ?? null);
-    const epoch = Values.get(status, "epoch");
-    return Values.get(status, "kind") === "begun" && typeof epoch === "string" ? epoch : undefined;
+    const epoch = valueField(status, "epoch");
+    return valueField(status, "kind") === "begun" && typeof epoch === "string" ? epoch : undefined;
   }
 
   /**
@@ -2480,12 +2487,12 @@ export class Replay {
       const items = (): Value =>
         Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.items ?? null);
       const named = (value: Value): string[] =>
-        Values.items(value).flatMap((item) => {
-          const id = Values.get(item, "_id");
+        valueItems(value).flatMap((item) => {
+          const id = valueField(item, "_id");
           return typeof id === "string" ? [id] : [];
         });
       const plain = (value: Value): Value[] =>
-        Values.items(value).map((item) => ({ k: Values.text(Values.get(item, "k")) }));
+        valueItems(value).map((item) => ({ k: valueText(valueField(item, "k")) }));
       const counters = new Map<string, number>();
       // Each device mints its items' counters from its own, from 0 on a device new to the field.
       const minted = new Map<string, number>();
@@ -2535,7 +2542,7 @@ export class Replay {
             const gave = new Set<string>();
             for (const [at, replica] of replicas.entries()) {
               await edit(
-                (row) => [...Values.items(row), { k: `${era}${at}a` }, { k: `${era}${at}b` }],
+                (row) => [...valueItems(row), { k: `${era}${at}a` }, { k: `${era}${at}b` }],
                 replica,
               );
               for (const id of named(items())) gave.add(id);
@@ -2557,7 +2564,7 @@ export class Replay {
           const read = eras[1]?.[0];
           if (read === undefined) this.#fail("threw", "the era two resets before gave no _id");
           const viewed = await this.#view(key, "items", new Map(), new Map());
-          const offline = [{ _id: read, k: "z" }, ...Values.items(items()).slice(1)];
+          const offline = [{ _id: read, k: "z" }, ...valueItems(items()).slice(1)];
           try {
             await this.#held(viewed, "items", offline, 0);
             stale = "applied";
@@ -2748,8 +2755,8 @@ export class Replay {
       const items = (): Value =>
         Registry.value(this.#store.docs(App.TABLE).find((each) => each.key === key)?.items ?? null);
       const named = (): string[] =>
-        Values.items(items()).flatMap((item) => {
-          const id = Values.get(item, "_id");
+        valueItems(items()).flatMap((item) => {
+          const id = valueField(item, "_id");
           return typeof id === "string" ? [id] : [];
         });
       const era = (): boolean => {
@@ -2808,7 +2815,7 @@ export class Replay {
           this.#ended();
           era();
           const viewed = await this.#view(key, "items", new Map(), new Map());
-          const offline = [{ _id: read, k: "z" }, ...Values.items(items()).slice(1)];
+          const offline = [{ _id: read, k: "z" }, ...valueItems(items()).slice(1)];
           try {
             await this.#held(viewed, "items", offline, 0);
             stale = "applied";
@@ -2927,7 +2934,7 @@ export class Replay {
           await this.#registry.mutation("notes:edit", {
             key,
             field: BLOCKS,
-            value: [...Values.items(value), { t: "c" }],
+            value: [...valueItems(value), { t: "c" }],
           });
           await this.#settle();
           await this.#rotate();
@@ -3060,8 +3067,8 @@ export class Replay {
         const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
         if (doc === undefined) this.#fail("lost", `the torn row ${key} is gone`);
         return {
-          body: Values.text(Registry.value(doc.body ?? "")),
-          rich: Values.text(Values.get(Registry.value(doc.rich ?? null), "text")),
+          body: valueText(Registry.value(doc.body ?? "")),
+          rich: valueText(valueField(Registry.value(doc.rich ?? null), "text")),
         };
       };
       const landed = async (where: string): Promise<void> => {
@@ -3072,7 +3079,7 @@ export class Replay {
             await Field.open(queried(ctx), ref, kind, { kind: "value", value: row().body }),
         );
         const { body, rich } = row();
-        read(where, opened === undefined ? body : Values.text(await opened.render()), rich);
+        read(where, opened === undefined ? body : valueText(await opened.render()), rich);
       };
       const committed = async (label: string): Promise<void> => {
         const { body, rich } = row();
@@ -3097,7 +3104,7 @@ export class Replay {
         await settle();
         const was = this.#model.get(key);
         if (was === undefined) return;
-        const body = Values.text(was.body);
+        const body = valueText(was.body);
         const pos = this.#random.below(body.length + 1);
         const text = String.fromCharCode(0x41 + this.#random.below(26));
         await this.#registry.mutation("notes:mirror", { key, pos, text });
@@ -3118,7 +3125,7 @@ export class Replay {
             : undefined;
         for (let at = 0; at < count; at += 1) {
           const viewed = await this.#view(key, "body", new Map(), views);
-          const view = Values.text(await viewed.field.render());
+          const view = valueText(await viewed.field.render());
           const pos = this.#random.below(view.length + 1);
           const text = String.fromCharCode(0x61 + this.#random.below(26));
           this.#counter += 1;
@@ -3139,7 +3146,7 @@ export class Replay {
               (rows) => {
                 const was = rows.get(key);
                 if (was === undefined) return;
-                const body = typed(Values.text(was.body), pos, text);
+                const body = typed(valueText(was.body), pos, text);
                 rows.set(key, { ...was, body, rich: mirrored(body) });
               },
             ),
@@ -3212,8 +3219,8 @@ export class Replay {
       const read = (where: string): void => {
         const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
         if (doc === undefined) this.#fail("lost", `the cut row ${key} is gone`);
-        const rich = Values.text(Values.get(Registry.value(doc.rich ?? null), "text"));
-        const gloss = Values.text(Values.get(Registry.value(doc.gloss ?? null), "text"));
+        const rich = valueText(valueField(Registry.value(doc.rich ?? null), "text"));
+        const gloss = valueText(valueField(Registry.value(doc.gloss ?? null), "text"));
         reads += 1;
         if (rich === gloss) return;
         torn.set(where, (torn.get(where) ?? 0) + 1);
@@ -3297,8 +3304,8 @@ export class Replay {
       const read = (where: string): void => {
         const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
         if (doc === undefined) this.#fail("lost", `the pair row ${key} is gone`);
-        const body = Values.text(Registry.value(doc.body ?? ""));
-        const note = Values.text(Registry.value(doc.note ?? ""));
+        const body = valueText(Registry.value(doc.body ?? ""));
+        const note = valueText(Registry.value(doc.note ?? ""));
         const holds = body.includes("b");
         reads += 1;
         if (note.includes("b") === holds) return;
@@ -3330,7 +3337,7 @@ export class Replay {
           if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
           const text = await this.#view(key, "body", new Map(), new Map(), OTHER);
           const note = await this.#view(key, NOTE, new Map(), new Map(), OTHER);
-          const was = Values.text(await text.field.render());
+          const was = valueText(await text.field.render());
           await this.#push([await this.#jot(key, ["body"], "a".repeat(GROWN))]);
           this.#say(
             `the first jot left ${this.#store.docs("chunkRows").length} chunk row(s) unfolded`,
@@ -3386,7 +3393,7 @@ export class Replay {
       const rich = (key: string): string => {
         const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
         if (doc === undefined) this.#fail("lost", `the beyond row ${key} is gone`);
-        return Values.text(Values.get(Registry.value(doc.rich ?? null), "text"));
+        return valueText(valueField(Registry.value(doc.rich ?? null), "text"));
       };
       const read = (where: string): void => {
         const there = [
@@ -3495,7 +3502,7 @@ export class Replay {
         return found;
       };
       const text = (field: string): string =>
-        Values.text(Values.get(Registry.value(doc()[field] ?? null), "text"));
+        valueText(valueField(Registry.value(doc()[field] ?? null), "text"));
       try {
         await this.#guard(async () => {
           const local = this.#local();
@@ -3601,16 +3608,15 @@ export class Replay {
         if (found === undefined) this.#fail("lost", `the away row ${key} is gone`);
         return found;
       };
-      const rich = (): string =>
-        Values.text(Values.get(Registry.value(doc().rich ?? null), "text"));
+      const rich = (): string => valueText(valueField(Registry.value(doc().rich ?? null), "text"));
       const modeled = (): string =>
-        Values.text(Values.get(this.#model.get(key)?.rich ?? null, "text"));
+        valueText(valueField(this.#model.get(key)?.rich ?? null, "text"));
       const pressed = (pos: number, text: string) => (rows: Map<string, Row>) => {
         const was = rows.get(key);
         if (was !== undefined)
           rows.set(key, {
             ...was,
-            rich: mirrored(typed(Values.text(Values.get(was.rich ?? null, "text")), pos, text)),
+            rich: mirrored(typed(valueText(valueField(was.rich ?? null, "text")), pos, text)),
           });
       };
       const press = async (
@@ -3716,12 +3722,12 @@ export class Replay {
       const texts = (): string[] => {
         const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
         if (found === undefined) this.#fail("lost", `the trailed row ${key} is gone`);
-        return Values.items(Registry.value(found[REFS] ?? null)).map((item) =>
-          Values.text(Values.get(item, "t") ?? null),
+        return valueItems(Registry.value(found[REFS] ?? null)).map((item) =>
+          valueText(valueField(item, "t") ?? null),
         );
       };
-      const items = (fold: Fold): Value[] => [...Values.items(fold.value(undefined))];
-      const named = (item: Value): string => Values.text(Values.get(item, "t") ?? null);
+      const items = (fold: Fold): Value[] => [...valueItems(fold.value(undefined))];
+      const named = (item: Value): string => valueText(valueField(item, "t") ?? null);
       const trim = (
         fold: Fold,
         rowId: string,
@@ -3730,7 +3736,7 @@ export class Replay {
       ): Sent => {
         this.#counter += 1;
         const kept = items(fold).map((item) => {
-          const fields = Values.object(item) ?? {};
+          const fields = valueObject(item) ?? {};
           return cut === undefined ? item : { ...fields, t: named(item).replace(cut, "") };
         });
         const written = add === undefined ? kept : [{ t: add }, ...kept];
@@ -3871,7 +3877,7 @@ export class Replay {
         return found;
       };
       const text = (field: string): string =>
-        Values.text(Values.get(Registry.value(doc()[field] ?? null), "text"));
+        valueText(valueField(Registry.value(doc()[field] ?? null), "text"));
       try {
         await this.#guard(async () => {
           const local = this.#local();
@@ -3935,7 +3941,7 @@ export class Replay {
               if (was !== undefined)
                 rows.set(key, {
                   ...was,
-                  rich: mirrored(typed(Values.text(Values.get(was.rich ?? null, "text")), 1, "a")),
+                  rich: mirrored(typed(valueText(valueField(was.rich ?? null, "text")), 1, "a")),
                 });
             },
           );
@@ -3996,12 +4002,12 @@ export class Replay {
         return found;
       };
       const rich = (): string => {
-        const text = Values.text(Values.get(Registry.value(doc().rich ?? null), "text"));
+        const text = valueText(valueField(Registry.value(doc().rich ?? null), "text"));
         return text.endsWith(TAIL) ? text.slice(0, -TAIL.length) : text;
       };
-      const items = (value: Value | undefined): Value[] => [...Values.items(value ?? null)];
-      const named = (item: Value): string => Values.text(Values.get(item, "t") ?? null);
-      const id = (item: Value): string => Values.text(Values.get(item, "_id") ?? null);
+      const items = (value: Value | undefined): Value[] => [...valueItems(value ?? null)];
+      const named = (item: Value): string => valueText(valueField(item, "t") ?? null);
+      const id = (item: Value): string => valueText(valueField(item, "_id") ?? null);
       const refs = (): Value[] => items(Registry.value(doc()[REFS] ?? null));
       const laid = (text: string) => (rows: Map<string, Row>) => {
         const was = rows.get(key);
@@ -4032,7 +4038,7 @@ export class Replay {
                 false,
                 [{ ...(await this.#held(viewed, "rich", value, counter)), argument: "rich" }],
                 undefined,
-                laid(Values.text(Values.get(value, "text")).slice(0, -TAIL.length)),
+                laid(valueText(valueField(value, "text")).slice(0, -TAIL.length)),
               );
               return { ...sent, clock: replica === REPLICA ? this.#clock : counter * 1_000 };
             }
@@ -4076,7 +4082,7 @@ export class Replay {
             await this.#view(key, "rich", new Map(), new Map())
           ).field.render();
           const savedRefs = items(this.#folded(refsRef, refsKind).value(undefined));
-          const revId = Values.text(
+          const revId = valueText(
             Registry.value(await this.#registry.mutation("notes:save", { id: rowId })),
           );
           const [p, q] = savedRefs;
@@ -4093,7 +4099,7 @@ export class Replay {
             held.has(id(item))
               ? item
               : Object.fromEntries(
-                  Object.entries(Values.object(item) ?? {}).filter(([name]) => name !== "_id"),
+                  Object.entries(valueObject(item) ?? {}).filter(([name]) => name !== "_id"),
                 ),
           );
           this.#counter += 1;
@@ -4191,11 +4197,10 @@ export class Replay {
         if (found === undefined) this.#fail("lost", `the rewrite row ${key} is gone`);
         return found;
       };
-      const rich = (): string =>
-        Values.text(Values.get(Registry.value(doc().rich ?? null), "text"));
-      const items = (value: Value | undefined): Value[] => [...Values.items(value ?? null)];
-      const named = (item: Value): string => Values.text(Values.get(item, "t") ?? null);
-      const id = (item: Value): string => Values.text(Values.get(item, "_id") ?? null);
+      const rich = (): string => valueText(valueField(Registry.value(doc().rich ?? null), "text"));
+      const items = (value: Value | undefined): Value[] => [...valueItems(value ?? null)];
+      const named = (item: Value): string => valueText(valueField(item, "t") ?? null);
+      const id = (item: Value): string => valueText(valueField(item, "_id") ?? null);
       const refs = (): Value[] => items(Registry.value(doc()[REFS] ?? null));
       const laid = (text: string) => (rows: Map<string, Row>) => {
         const was = rows.get(key);
@@ -4226,7 +4231,7 @@ export class Replay {
                 false,
                 [{ ...(await this.#held(viewed, "rich", value, counter)), argument: "rich" }],
                 undefined,
-                laid(Values.text(Values.get(value, "text"))),
+                laid(valueText(valueField(value, "text"))),
               );
               return { ...sent, clock: replica === REPLICA ? this.#clock : counter * 1_000 };
             }
@@ -4382,10 +4387,10 @@ export class Replay {
               const was = await viewed.field.render();
               const value: Value =
                 field === "items"
-                  ? [...Values.items(was), { k: `r${round}` }]
+                  ? [...valueItems(was), { k: `r${round}` }]
                   : field === "props"
                     ? { a: `o${round}` }
-                    : `${Values.text(was)}x`;
+                    : `${valueText(was)}x`;
               const counter =
                 replica === REPLICA
                   ? (this.#counter += 1)
@@ -4497,12 +4502,12 @@ export class Replay {
     const items = (): readonly Value[] => {
       const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
       if (found === undefined) this.#fail("lost", `the pins row ${key} is gone`);
-      return Values.items(Registry.value(found[field] ?? null));
+      return valueItems(Registry.value(found[field] ?? null));
     };
     const spelled = (value: Value, from: string, to: string): Value => {
       if (value === from) return to;
       if (Array.isArray(value)) return value.map((item) => spelled(item, from, to));
-      const fields = Values.object(value);
+      const fields = valueObject(value);
       if (fields === undefined) return value;
       return Object.fromEntries(
         Object.entries(fields).map(([name, item]) => [name, spelled(item ?? null, from, to)]),
@@ -4538,7 +4543,7 @@ export class Replay {
       const row = stored(pinned);
       for (const [name, plain] of Object.entries(want)) {
         reads += 1;
-        const held = Values.text(Registry.value(row[name] ?? "none"));
+        const held = valueText(Registry.value(row[name] ?? "none"));
         this.#say(`${field} ${record} stored ${name} ${held}, plain Convex ${plain}`);
         if (held === plain) continue;
         const where = `${field} ${record} ${name}`;
@@ -4609,13 +4614,13 @@ export class Replay {
       const hosted = this.#ids.get(block) ?? "";
       this.#say(`${field} after the first pin: ${JSON.stringify(items())}`);
       const viewed = this.#folded(ref, kind);
-      const seen = Values.items(viewed.value(undefined));
+      const seen = valueItems(viewed.value(undefined));
       const pick = tree ? "b" : "a";
       const added = tree
         ? {
             t: "c",
             parent:
-              Values.get(seen.find((item) => Values.get(item, "t") === "b") ?? null, "_id") ?? null,
+              valueField(seen.find((item) => valueField(item, "t") === "b") ?? null, "_id") ?? null,
           }
         : { t: "c" };
       const argued = spelled([...seen, added], minted, hosted);
@@ -4625,7 +4630,7 @@ export class Replay {
       const second = pin(rowId, pinnedTwice, argued, pick, twice, clock);
       this.#clock = clock + twice.minted;
       const other = this.#folded(ref, kind);
-      const shown = Values.items(other.value(undefined));
+      const shown = valueItems(other.value(undefined));
       this.#others += 1;
       const turn = this.#others;
       const laying = spelled([...shown, { t: "x" }], minted, hosted);
@@ -4660,9 +4665,9 @@ export class Replay {
       const settled = items();
       this.#say(`${field} settled: ${JSON.stringify(settled)}`);
       const named = (text: string): Value | undefined =>
-        settled.find((item) => Values.get(item, "t") === text);
+        settled.find((item) => valueField(item, "t") === text);
       const id = (text: string, name = "_id"): string =>
-        Values.text(Values.get(named(text) ?? null, name) ?? "none");
+        valueText(valueField(named(text) ?? null, name) ?? "none");
       if (["a", "b", "c", "x"].some((text) => named(text) === undefined))
         this.#fail("lost", `the pins row ${key} settled ${JSON.stringify(settled)}`);
       judge("first pin", pinnedOnce, { pin: "none", ref: hosted, under: "none" });
@@ -4741,7 +4746,7 @@ export class Replay {
         if (doc === undefined) this.#fail("lost", `the whole row ${key} is gone`);
         const there = [
           this.#store.docs(App.PARENTS).some((each) => each.key === inserted),
-          Values.text(Registry.value(doc.body ?? "")).includes("b"),
+          valueText(Registry.value(doc.body ?? "")).includes("b"),
         ];
         reads += 1;
         if (there[0] === there[1]) return;
@@ -4774,7 +4779,7 @@ export class Replay {
           const id = this.#ids.get(key);
           if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
           const other = await this.#view(key, "body", new Map(), new Map(), OTHER);
-          const lagging = `${Values.text(await other.field.render())}${"c".repeat(SPANNED)}`;
+          const lagging = `${valueText(await other.field.render())}${"c".repeat(SPANNED)}`;
           await this.#push(
             [
               this.#sent(
@@ -4792,7 +4797,7 @@ export class Replay {
           );
           read("deployment after the other device's push");
           const viewed = await this.#view(key, "body", new Map(), new Map());
-          const value = `${Values.text(await viewed.field.render())}${"b".repeat(LAGGED)}`;
+          const value = `${valueText(await viewed.field.render())}${"b".repeat(LAGGED)}`;
           const parent = this.#local(App.PARENTS);
           this.#counter += 1;
           const counter = this.#counter;
@@ -4823,7 +4828,7 @@ export class Replay {
           read("deployment after push");
           await settle();
           read("deployment settled");
-          const held = Values.text(
+          const held = valueText(
             Registry.value(
               this.#store.docs(App.TABLE).find((each) => each.key === key)?.body ?? "",
             ),
@@ -4868,11 +4873,11 @@ export class Replay {
         return doc;
       };
       const appended = (key: string): boolean =>
-        Values.text(Registry.value(row(key).body ?? "")).includes("b");
+        valueText(Registry.value(row(key).body ?? "")).includes("b");
       const labeled = (key: string): number =>
-        Values.text(Registry.value(row(key).label ?? "")).length;
+        valueText(Registry.value(row(key).label ?? "")).length;
       const shown = (key: string): string => {
-        const body = Values.text(Registry.value(row(key).body ?? ""));
+        const body = valueText(Registry.value(row(key).body ?? ""));
         return `body ${body.length} characters (${appended(key) ? "appended" : "unappended"}), label ${labeled(key)}`;
       };
       const settle = async (read: (where: string) => void): Promise<void> => {
@@ -4891,7 +4896,7 @@ export class Replay {
         if (modeled !== undefined)
           this.#model.set(key, {
             ...modeled,
-            body: Values.text(Registry.value(row(key).body ?? "")),
+            body: valueText(Registry.value(row(key).body ?? "")),
           });
       };
       const answered = (counter: number): string => this.#answers.get(counter) ?? "none";
@@ -5019,8 +5024,8 @@ export class Replay {
                 (this.#answers.get(counter) ?? "none").split(" ")[0] ?? "",
               ),
           );
-          const label = Values.text(Registry.value(this.#row(key).label ?? ""));
-          const body = Values.text(Registry.value(this.#row(key).body ?? ""));
+          const label = valueText(Registry.value(this.#row(key).label ?? ""));
+          const body = valueText(Registry.value(this.#row(key).body ?? ""));
           this.#say(
             `jot then ${n} labels: ${refused.length} refused, label ${JSON.stringify(label)}, body ${body.length} characters`,
           );
@@ -5062,7 +5067,7 @@ export class Replay {
     const id = this.#ids.get(key);
     if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
     const viewed = await this.#view(key, "body", new Map(), new Map());
-    return { key, id, viewed: Values.text(await viewed.field.render()) };
+    return { key, id, viewed: valueText(await viewed.field.render()) };
   }
 
   /** A record setting the plain `label` of `key`'s row, `id`, to `label`: a `label`, or a
@@ -5088,7 +5093,7 @@ export class Replay {
       const name = [...this.#app.kinds.keys()].find((each) => each === field);
       if (name === undefined) this.#fail("threw", `jot names no held text ${field}`);
       const viewed = await this.#view(key, name, new Map(), new Map());
-      const value = `${Values.text(await viewed.field.render())}${typing}`;
+      const value = `${valueText(await viewed.field.render())}${typing}`;
       values[field] = value;
       held.push({ ...(await this.#held(viewed, name, value, counter)), argument: field });
     }
@@ -5184,8 +5189,8 @@ export class Replay {
     const shown = await viewed.field.render();
     const value: Value =
       this.#kind(field).kind === "rich"
-        ? mirrored(typed(Values.text(Values.get(shown, "text")), pos, typing))
-        : typed(Values.text(shown), pos, typing);
+        ? mirrored(typed(valueText(valueField(shown, "text")), pos, typing))
+        : typed(valueText(shown), pos, typing);
     const sent = await this.#held(viewed, field, value, counter, true);
     return argument === undefined ? sent : { ...sent, argument };
   }
@@ -5352,7 +5357,7 @@ export class Replay {
                   rows.set(key, {
                     ...was,
                     rich: mirrored(
-                      typed(Values.text(Values.get(was.rich ?? null, "text")), pos, "a"),
+                      typed(valueText(valueField(was.rich ?? null, "text")), pos, "a"),
                     ),
                   });
               },
@@ -5475,11 +5480,11 @@ export class Replay {
   #flips(): void {
     for (const marker of this.#store.docs("chunkMarkers")) {
       if (marker.writer !== WRITER) continue;
-      for (const each of Values.items(Registry.value(marker.flipped))) {
-        const counter = Number(Values.get(each, "counter"));
+      for (const each of valueItems(Registry.value(marker.flipped))) {
+        const counter = Number(valueField(each, "counter"));
         if (this.#flipped.has(counter)) continue;
         this.#flipped.add(counter);
-        const said = `#${counter} (${this.#origins.get(counter) ?? "?"}): ${Values.text(Values.get(each, "code"))}`;
+        const said = `#${counter} (${this.#origins.get(counter) ?? "?"}): ${valueText(valueField(each, "code"))}`;
         this.#say(`fold flipped ${said}`);
         if (this.#applied.has(counter))
           this.#fail("refused", `the fold flipped ${said}, which plain Convex's run applies`);
@@ -5594,7 +5599,7 @@ export class Replay {
     if (key === undefined) return undefined;
     const viewed = await this.#view(key, "items", new Map(), new Map(), OTHER);
     const k = `m${this.#calls}`;
-    const items = [...Values.items(await viewed.field.render()), { k }];
+    const items = [...valueItems(await viewed.field.render()), { k }];
     this.#others += 1;
     const held = [await this.#held(viewed, "items", items, this.#others)];
     return this.#sent(
@@ -5620,7 +5625,7 @@ export class Replay {
     if (!this.#settled) await this.#settle();
     const row = this.#model.get(key);
     if (row === undefined) return;
-    const body = Values.text(row.body);
+    const body = valueText(row.body);
     const pos = this.#random.below(body.length + 1);
     const text = String.fromCharCode(0x41 + this.#random.below(26));
     await this.#registry.mutation("notes:type", { key, pos, text });
@@ -5660,9 +5665,9 @@ export class Replay {
         const retyped =
           value ??
           typed(
-            Values.text(await viewed.field.render()),
+            valueText(await viewed.field.render()),
             Number(record.args.pos),
-            Values.text(record.args.text ?? ""),
+            valueText(record.args.text ?? ""),
           );
         held.push(await this.#held(viewed, field, retyped, record.counter, value === undefined));
       }
@@ -5745,7 +5750,7 @@ export class Replay {
         if (!whole && Push.unread(error)) return { unread: true as const };
         const named =
           error instanceof ConvexError
-            ? Values.get(Registry.value(error.data), "embeddedRefused")
+            ? valueField(Registry.value(error.data), "embeddedRefused")
             : undefined;
         if (named === undefined) throw error;
         return { named };
@@ -5754,8 +5759,8 @@ export class Replay {
     if ("unread" in pushed) return await this.#push(records, replica, at, stubs, true);
     if ("named" in pushed) {
       // docs/spec/sync/push.yaml, Refused
-      const counter = Values.get(pushed.named, "counter");
-      const failed = Values.get(pushed.named, "failed");
+      const counter = valueField(pushed.named, "counter");
+      const failed = valueField(pushed.named, "failed");
       const k = records.findIndex((record) => record.counter === counter);
       if (k < 0 || failed === undefined)
         this.#fail("threw", "a push named a refused record it did not send");
@@ -5779,12 +5784,12 @@ export class Replay {
     }
     const { answer } = pushed;
     this.#cost(records);
-    const answers = Values.items(Values.get(Registry.value(answer), "answers"));
+    const answers = valueItems(valueField(Registry.value(answer), "answers"));
     if (answers.length === 0) this.#fail("threw", "a push answered no record");
     for (const [at, each] of answers.entries()) {
       const record = records[at];
       if (record === undefined) this.#fail("threw", "a push answered more records than it sent");
-      if (Values.text(Values.get(each, "outcome")) === "held") {
+      if (valueText(valueField(each, "outcome")) === "held") {
         if (at !== answers.length - 1)
           this.#fail("threw", `held record #${record.counter} is not its call's last answer`);
         await this.#wait(record, each, replica);
@@ -5795,15 +5800,15 @@ export class Replay {
     }
     const unstarted = new Map<string, string>();
     for (const landed of Paged.decode(
-      Values.items(Values.get(Registry.value(answer), "chunks") ?? []).map((page) =>
-        Values.items(page),
+      valueItems(valueField(Registry.value(answer), "chunks") ?? []).map((page) =>
+        valueItems(page),
       ),
     )) {
-      const chunks = Values.get(landed, "chunks");
-      if (Values.get(chunks, "kind") === "unstarted")
+      const chunks = valueField(landed, "chunks");
+      if (valueField(chunks, "kind") === "unstarted")
         unstarted.set(
-          Values.text(Values.get(landed, "field")),
-          Values.text(Values.get(Values.get(chunks, "row") ?? null, "digest")),
+          valueText(valueField(landed, "field")),
+          valueText(valueField(valueField(chunks, "row") ?? null, "digest")),
         );
     }
     if (answers.length === 0 || answers.length === records.length)
@@ -5886,15 +5891,15 @@ export class Replay {
    * until `embedded:pull` `owed` answers its row's key, the settle's jobs running one at a time
    * meanwhile; its resend, and every record after it, states the backlog it was held at. */
   async #wait(record: Sent, answer: Value, replica: string): Promise<void> {
-    const wait = Values.get(answer, "wait");
-    const backlog = Values.get(wait, "backlog");
+    const wait = valueField(answer, "wait");
+    const backlog = valueField(wait, "backlog");
     if (wait === undefined || typeof backlog !== "number")
       this.#fail("threw", `held record #${record.counter} answered no row to wait on`);
     const row = {
-      table: Values.text(Values.get(wait, "table")),
-      rowId: Values.text(Values.get(wait, "rowId")),
-      ts: Values.get(wait, "ts"),
-      seq: Values.get(wait, "seq"),
+      table: valueText(valueField(wait, "table")),
+      rowId: valueText(valueField(wait, "rowId")),
+      ts: valueField(wait, "ts"),
+      seq: valueField(wait, "seq"),
     };
     this.#outcomes.held = (this.#outcomes.held ?? 0) + 1;
     this.#waited.set(`${replica}:${record.counter}`, backlog);
@@ -5910,7 +5915,7 @@ export class Replay {
           request: { kind: "owed", rows: [], row },
         }),
       );
-      const passed = Values.text(Values.get(owed, "row"));
+      const passed = valueText(valueField(owed, "row"));
       if (passed !== "") {
         this.#passes.push(passed);
         this.#say(`#${record.counter}'s row answered ${passed} after ${jobs} job(s)`);
@@ -5932,10 +5937,10 @@ export class Replay {
 
   /** A record's answer: the outcome its draw expects, the model moved where it applied. */
   #judge(record: Sent, answer: Value, replica = REPLICA): void {
-    const outcome = Values.text(Values.get(answer, "outcome"));
-    const code = Values.text(Values.get(Values.get(answer, "error") ?? null, "code"));
+    const outcome = valueText(valueField(answer, "outcome"));
+    const code = valueText(valueField(valueField(answer, "error") ?? null, "code"));
     this.#outcomes[outcome] = (this.#outcomes[outcome] ?? 0) + 1;
-    const refusal = Values.text(Values.get(Values.get(answer, "error") ?? null, "refusal"));
+    const refusal = valueText(valueField(valueField(answer, "error") ?? null, "refusal"));
     this.#answers.set(
       record.counter,
       [outcome, code, refusal].filter((each) => each !== "").join(" "),
@@ -5950,8 +5955,8 @@ export class Replay {
     this.#verdicts.set(
       record.counter,
       Paged.decode(
-        Values.items(Values.get(answer, "held") ?? []).map((page) => Values.items(page)),
-      ).map((held) => Values.text(Values.get(held, "verdict"))),
+        valueItems(valueField(answer, "held") ?? []).map((page) => valueItems(page)),
+      ).map((held) => valueText(valueField(held, "verdict"))),
     );
     if (record.fails) {
       if (outcome !== "rejected" || !code.startsWith("EMBEDDED_"))
@@ -5964,7 +5969,7 @@ export class Replay {
     if (outcome !== "merge" && outcome !== "head" && outcome !== "none")
       this.#fail(
         "refused",
-        `record #${record.counter} (${record.name} ${record.key}) answered ${outcome} ${code}: ${JSON.stringify(Values.get(answer, "error") ?? null).slice(0, 300)}`,
+        `record #${record.counter} (${record.name} ${record.key}) answered ${outcome} ${code}: ${JSON.stringify(valueField(answer, "error") ?? null).slice(0, 300)}`,
       );
     record.apply(this.#model);
     this.#applied.add(record.counter);
@@ -5974,8 +5979,8 @@ export class Replay {
       this.#unfolded.set(record.key, fields);
     }
     if (record.local !== undefined) {
-      const inserts = Values.get(Values.get(answer, "effects") ?? null, "inserts");
-      const id = Paged.decode(Values.items(inserts).map((page) => Values.items(page)))[0];
+      const inserts = valueField(valueField(answer, "effects") ?? null, "inserts");
+      const id = Paged.decode(valueItems(inserts).map((page) => valueItems(page)))[0];
       if (typeof id !== "string")
         this.#fail("threw", `record #${record.counter}'s insert answered no hosted id`);
       this.#ids.set(record.key, id);
@@ -6070,7 +6075,7 @@ export class Replay {
       this.#counter = counter;
       return this.#sent("peek", { key: peeked }, counter, peeked, false, [], undefined, (rows) => {
         const row = rows.get(peeked);
-        if (row !== undefined) rows.set(peeked, { ...row, n: stamped(Values.text(row.body)) + 1 });
+        if (row !== undefined) rows.set(peeked, { ...row, n: stamped(valueText(row.body)) + 1 });
       });
     }
     const nested = roll >= 0.75;
@@ -6102,7 +6107,7 @@ export class Replay {
         ? await this.#unheld(key, field, born, written)
         : await viewed.field.render();
     if (!nested && field === "body" && viewed !== undefined && random.next() < 0.3) {
-      const read = Values.text(before);
+      const read = valueText(before);
       const pos = random.below(read.length + 1);
       const text = String.fromCharCode(0x61 + random.below(26));
       this.#counter = counter;
@@ -6120,7 +6125,7 @@ export class Replay {
         (rows) => {
           const row = rows.get(key);
           if (row !== undefined)
-            rows.set(key, { ...row, body: typed(Values.text(row.body), pos, text) });
+            rows.set(key, { ...row, body: typed(valueText(row.body), pos, text) });
         },
       );
     }
@@ -6298,7 +6303,7 @@ export class Replay {
   async #put(key: string, counter: number): Promise<string> {
     const rowId = this.#ids.get(key) ?? "";
     const viewed = await this.#view(key, "rich", new Map(), new Map());
-    const value = mirrored(Values.text(Values.get(await viewed.field.render(), "text")).slice(1));
+    const value = mirrored(valueText(valueField(await viewed.field.render(), "text")).slice(1));
     let sent: Sent[] = [
       this.#sent(
         "put",
@@ -6376,12 +6381,12 @@ export class Replay {
     };
     switch (field) {
       case "body":
-        return text(Values.text(view));
+        return text(valueText(view));
       case "rich": {
-        const written = text(Values.text(Values.get(view, "text")));
+        const written = text(valueText(valueField(view, "text")));
         const chars = written.length;
-        const marks = Values.items(Values.get(view, "marks")).filter(
-          (mark) => Number(Values.get(mark, "to")) <= chars,
+        const marks = valueItems(valueField(view, "marks")).filter(
+          (mark) => Number(valueField(mark, "to")) <= chars,
         );
         if (chars > 0 && random.next() < 0.4) {
           const from = random.below(chars);
@@ -6395,37 +6400,37 @@ export class Replay {
         return { marks, text: written };
       }
       case "items": {
-        const items = [...Values.items(view)];
+        const items = [...valueItems(view)];
         if (items.length > 0 && random.next() < 0.3) items.splice(random.below(items.length), 1);
         else items.splice(random.below(items.length + 1), 0, { k: token });
         return items;
       }
       case "nodes": {
-        const nodes = [...Values.items(view)];
+        const nodes = [...valueItems(view)];
         const ids = nodes.flatMap((node) => {
-          const id = Values.get(node, "_id");
+          const id = valueField(node, "_id");
           return typeof id === "string" ? [id] : [];
         });
-        const parents = new Set(nodes.map((node) => Values.get(node, "parent")));
+        const parents = new Set(nodes.map((node) => valueField(node, "parent")));
         const leaves = ids.filter((id) => !parents.has(id));
         if (leaves.length > 0 && random.next() < 0.3) {
           const gone = random.of(leaves);
-          return nodes.filter((node) => Values.get(node, "_id") !== gone);
+          return nodes.filter((node) => valueField(node, "_id") !== gone);
         }
         const parent = ids.length > 0 && random.next() < 0.5 ? random.of(ids) : undefined;
         return [...nodes, { k: token, ...(parent === undefined ? {} : { parent }) }];
       }
       case "props": {
-        const props: Record<string, Value | undefined> = { ...Values.object(view) };
+        const props: Record<string, Value | undefined> = { ...valueObject(view) };
         const key = random.next() < 0.5 ? "a" : "b";
         if (props[key] !== undefined && random.next() < 0.3) delete props[key];
         else props[key] = token;
         return props;
       }
       case "meta": {
-        const meta: Record<string, Value | undefined> = { ...Values.object(view) };
+        const meta: Record<string, Value | undefined> = { ...valueObject(view) };
         if (random.next() < 0.5) meta.m = token;
-        else meta.title = text(Values.text(meta.title));
+        else meta.title = text(valueText(meta.title));
         return meta;
       }
     }

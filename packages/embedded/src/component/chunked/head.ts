@@ -5,7 +5,7 @@ import { type Edited, Fold } from "../../sequence/chunk/fold";
 import { runAuthor } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
-import { Values } from "../../sequence/values";
+import { equalValues } from "../../sequence/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Hex } from "../../lib/digest";
 import { LIMITS } from "../../lib/limits";
@@ -264,7 +264,7 @@ export class Head {
     if (code !== undefined) return { kind: "refused", code };
     const expected = await this.render();
     const wrote = written(expected);
-    if (Values.equal(wrote, expected)) return { kind: "applied", logged: { counter, ops } };
+    if (equalValues(wrote, expected)) return { kind: "applied", logged: { counter, ops } };
     const correction = await this.correct(wrote);
     return { kind: "replaced", logged: { counter, ops, correction } };
   }

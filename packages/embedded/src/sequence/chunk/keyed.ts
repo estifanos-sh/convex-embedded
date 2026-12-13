@@ -6,7 +6,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { decodeKey, encodeKey } from "../key";
 import { type Kind, emptyValue, fieldKind } from "../schema";
-import { Values } from "../values";
+import { compareStrings, equalValues, pendingValue, valueObject } from "../values";
 import { Bits } from "./bits";
 import type { Edit } from "./edits";
 import type { Op } from "./op";
@@ -165,7 +165,7 @@ export class Keyeds {
     switch (kind.kind) {
       case "map": {
         if (path.length > 0) out.push({ name, value: null });
-        const fields = Values.object(value) ?? unkeyed("map that is not an object");
+        const fields = valueObject(value) ?? unkeyed("map that is not an object");
         for (const [key, held] of Object.entries(fields)) {
           if (held === undefined) continue;
           const inner = fieldKind(kind, key);
@@ -306,7 +306,7 @@ export class Keyeds {
       at = to;
       first = Keyeds.#first({ ...under, from: at });
     }
-    return out.sort((a, b) => Values.compare(a[0], b[0]));
+    return out.sort((a, b) => compareStrings(a[0], b[0]));
   }
 
   /** {@link Unwritten} */
@@ -336,7 +336,7 @@ export class Keyeds {
       case "cell": {
         const held = base === undefined ? undefined : Keyeds.#value(base);
         const was = held === undefined && path.length === 0 ? null : held;
-        if (was === undefined || !Values.equal(was, written))
+        if (was === undefined || !equalValues(was, written))
           out.push([[...path], { kind: "assign", value: written }]);
         break;
       }
@@ -371,7 +371,7 @@ export class Keyeds {
     const kept = new Bits(to - from);
     const added: [Uint8Array, Value][] = [];
     for (const member of written) {
-      if (Values.pending(member))
+      if (pendingValue(member))
         throw new EmbeddedInvalidArgumentError("a set member is never a commit timestamp");
       const key = encodeKey(member);
       const at =
@@ -414,17 +414,17 @@ export class Keyeds {
     written: Value,
     out: [string[], Edit][],
   ): void {
-    const now = Values.object(written);
+    const now = valueObject(written);
     if (now === undefined) throw new EmbeddedInvalidArgumentError("a map's value is an object");
     const was = base === undefined ? [] : Keyeds.#keys(base);
     const keys = Object.keys(now)
       .filter((key) => now[key] !== undefined)
-      .sort(Values.compare);
+      .sort(compareStrings);
     let [at, next] = [0, 0];
     while (at < was.length || next < keys.length) {
       const held = was[at];
       const key = keys[next];
-      const order = held === undefined ? 1 : key === undefined ? -1 : Values.compare(held[0], key);
+      const order = held === undefined ? 1 : key === undefined ? -1 : compareStrings(held[0], key);
       const name = order <= 0 ? (held ?? unkeyed("key"))[0] : (key ?? unkeyed("key"));
       const old = order <= 0 ? held?.[1] : undefined;
       const value = order >= 0 ? now[name] : undefined;
@@ -435,7 +435,7 @@ export class Keyeds {
       if (inner !== undefined && value !== undefined) Keyeds.#at(inner, path, old, value, out);
       else if (value !== undefined) {
         const held = old === undefined ? undefined : Keyeds.#value(old);
-        if (held === undefined || !Values.equal(held, value))
+        if (held === undefined || !equalValues(held, value))
           out.push([[...path], { kind: "assign", value }]);
       } else if (old !== undefined) out.push([[...path], { kind: "unset" }]);
       path.pop();

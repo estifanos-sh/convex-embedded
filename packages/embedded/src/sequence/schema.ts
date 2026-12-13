@@ -2,7 +2,7 @@
 import type { Value } from "convex/values";
 
 import type { Path, Step } from "./op";
-import { Values } from "./values";
+import { valueField, valueObject } from "./values";
 import type { Unwritten, Composed } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
@@ -64,7 +64,7 @@ export function containerCount(kind: Kind): number {
 export function unnamedValue(kind: Kind, value: Value | undefined): boolean {
   switch (kind.kind) {
     case "map": {
-      const fields = Values.object(value);
+      const fields = valueObject(value);
       return (
         fields !== undefined &&
         kind.fields.some(([name, inner]) => unnamedValue(inner, fields[name]))
@@ -75,7 +75,7 @@ export function unnamedValue(kind: Kind, value: Value | undefined): boolean {
       return (
         !plainKind(kind) &&
         Array.isArray(value) &&
-        value.some((item) => Values.get(item, "_id") === undefined || unnamedValue(kind.item, item))
+        value.some((item) => valueField(item, "_id") === undefined || unnamedValue(kind.item, item))
       );
     default:
       return false;

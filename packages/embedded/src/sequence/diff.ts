@@ -18,7 +18,16 @@ import {
   plainKind,
 } from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
-import { Values } from "./values";
+import {
+  compareBytes,
+  compareStrings,
+  equalValues,
+  valueEntries,
+  valueField,
+  valueItems,
+  valueObject,
+  valueText,
+} from "./values";
 import { Member } from "./leaf";
 import type { Leaf } from "./leaf";
 import type { Diff as DiffLaw, Omitted, Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
@@ -285,10 +294,10 @@ const plainKey = (item: Kind | undefined, key: string, tree: boolean): boolean =
   (item === undefined || fieldKind(item, key) === undefined);
 
 function plain(item: Kind | undefined, tree: boolean, value: Value): Value {
-  const fields = Values.object(value);
+  const fields = valueObject(value);
   const out: { [key: string]: Value } = {};
   if (fields === undefined) return out;
-  for (const [key, held] of Values.entries(fields)) if (plainKey(item, key, tree)) out[key] = held;
+  for (const [key, held] of valueEntries(fields)) if (plainKey(item, key, tree)) out[key] = held;
   return out;
 }
 
@@ -569,7 +578,7 @@ export class Diff {
       diff.#container([], written, false);
       if (
         empty !== undefined &&
-        Values.equal(written, empty) &&
+        equalValues(written, empty) &&
         (removed || base.unreached?.([]) === true)
       )
         diff.#push(PRESENCE_PATH, { kind: "cell", value: null });
@@ -587,17 +596,17 @@ export class Diff {
   static richChanges(base: Value | undefined, value: Value | undefined): Change[] {
     const written = value ?? { marks: [], text: "" };
     checkFits({ kind: "rich" }, written);
-    if (Values.object(written) === undefined)
+    if (valueObject(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
-    const text = Values.text(Values.get(written, "text"));
-    const hunk = new Hunk(Values.text(Values.get(base ?? {}, "text")), text);
+    const text = valueText(valueField(written, "text"));
+    const hunk = new Hunk(valueText(valueField(base ?? {}, "text")), text);
     const changes: Change[] = hunk.changes(text);
     const old = hunk.rank + hunk.removed + hunk.after;
     const fresh = hunk.rank + hunk.inserted + hunk.after;
     const prefix = changes.length > 0 ? hunk.rank : old;
     const suffix = old - prefix - hunk.removed;
-    const held = Values.items(Values.get(base ?? {}, "marks")).flatMap((mark): Rendered[] => {
-      const fields = Values.object(mark);
+    const held = valueItems(valueField(base ?? {}, "marks")).flatMap((mark): Rendered[] => {
+      const fields = valueObject(mark);
       return fields === undefined
         ? []
         : [
@@ -632,19 +641,19 @@ export class Diff {
         stretches.push([Math.max(from, kept) + shift, to + shift, value]);
     }
     const marks = new Map<string, (readonly [number, number, Value, number])[]>();
-    Values.items(Values.get(written, "marks")).forEach((mark, order) => {
-      const key = Values.text(Values.get(mark, "key"));
+    valueItems(valueField(written, "marks")).forEach((mark, order) => {
+      const key = valueText(valueField(mark, "key"));
       let list = marks.get(key);
       if (list === undefined) marks.set(key, (list = []));
       list.push([
-        index(Values.get(mark, "from")),
-        Math.min(index(Values.get(mark, "to")), fresh),
-        Values.get(mark, "value") ?? null,
+        index(valueField(mark, "from")),
+        Math.min(index(valueField(mark, "to")), fresh),
+        valueField(mark, "value") ?? null,
         order,
       ]);
     });
     const out: [number, number, string, Value | undefined][] = [];
-    const keys = [...new Set([...shown.keys(), ...marks.keys()])].sort(Values.compare);
+    const keys = [...new Set([...shown.keys(), ...marks.keys()])].sort(compareStrings);
     for (const key of keys) {
       const has = shown.get(key) ?? [];
       const want = painted(marks.get(key) ?? []);
@@ -664,11 +673,11 @@ export class Diff {
         const from = sorted[at] ?? 0;
         const to = sorted[at + 1] ?? 0;
         const wants = wantAt.at(from);
-        if (Values.equal(wants, hasAt.at(from))) {
+        if (equalValues(wants, hasAt.at(from))) {
           flush();
           continue;
         }
-        if (run !== undefined && Values.equal(run[2], wants)) run[1] = to;
+        if (run !== undefined && equalValues(run[2], wants)) run[1] = to;
         else {
           flush();
           run = [from, to, wants];
@@ -723,7 +732,7 @@ export class Diff {
       case "cell": {
         const held = fresh ? undefined : base.cell(path);
         const shown = held === undefined && path.length === 0 ? null : held;
-        if (shown === undefined || !Values.equal(shown, written))
+        if (shown === undefined || !equalValues(shown, written))
           this.#push(path, { kind: "cell", value: written });
         return;
       }
@@ -758,42 +767,42 @@ export class Diff {
       throw new EmbeddedInvalidArgumentError("a set's value is an array");
     const sorted = written
       .map((value) => ({ key: encodeKey(value), value }))
-      .sort((a, b) => Values.bytes(a.key, b.key));
+      .sort((a, b) => compareBytes(a.key, b.key));
     const wanted: { readonly key: Uint8Array; readonly value: Value }[] = [];
     for (const member of sorted) {
       const last = wanted[wanted.length - 1];
-      if (last !== undefined && Values.bytes(last.key, member.key) === 0) wanted.pop();
+      if (last !== undefined && compareBytes(last.key, member.key) === 0) wanted.pop();
       wanted.push(member);
     }
     let next = 0;
     for (const leaf of held) {
       let found = wanted[next];
-      while (found !== undefined && Values.bytes(found.key, leaf.key) < 0) {
+      while (found !== undefined && compareBytes(found.key, leaf.key) < 0) {
         next += 1;
         found = wanted[next];
       }
-      if (found === undefined || Values.bytes(found.key, leaf.key) !== 0)
+      if (found === undefined || compareBytes(found.key, leaf.key) !== 0)
         this.#push(path, { kind: "remove", value: Member.decode(leaf) });
     }
     let at = 0;
     for (const { key, value } of wanted) {
       let leaf = held[at];
-      while (leaf !== undefined && Values.bytes(leaf.key, key) < 0) {
+      while (leaf !== undefined && compareBytes(leaf.key, key) < 0) {
         at += 1;
         leaf = held[at];
       }
-      if (leaf === undefined || Values.bytes(leaf.key, key) !== 0)
+      if (leaf === undefined || compareBytes(leaf.key, key) !== 0)
         this.#push(path, { kind: "add", value });
     }
   }
 
   #map(path: Path, kind: Kind & { readonly kind: "map" }, written: Value, fresh: boolean): void {
-    if (Values.object(written) === undefined)
+    if (valueObject(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a map's value is an object");
     const base = this.base;
     if (!fresh) {
       const held = base.map(path);
-      const fields = Values.object(written) ?? {};
+      const fields = valueObject(written) ?? {};
       const up = kindAt(base.kind, path.slice(0, -1));
       const node = path.length > 0 && up?.kind === "tree";
       const wrote = (key: string): Value | undefined =>
@@ -801,29 +810,29 @@ export class Diff {
       const changed: (readonly [string, Change])[] = [];
       for (const key in fields) {
         const after = wrote(key);
-        if (after !== undefined && !Values.equal(held.get(key), after))
+        if (after !== undefined && !equalValues(held.get(key), after))
           changed.push([key, { kind: "assign", key, value: after }]);
       }
       for (const [key, before] of held)
         if (
           before !== undefined &&
           wrote(key) === undefined &&
-          (fieldKind(kind, key) === undefined || Values.get(written, key) === undefined)
+          (fieldKind(kind, key) === undefined || valueField(written, key) === undefined)
         )
           changed.push([key, { kind: "unset", key }]);
-      changed.sort(([a], [b]) => Values.compare(a, b));
+      changed.sort(([a], [b]) => compareStrings(a, b));
       for (const [, change] of changed) this.#push(path, change);
     }
     for (const [key, declared] of kind.fields) {
       const at = child(path, { key });
-      const nested = Values.get(written, key);
+      const nested = valueField(written, key);
       if (nested !== undefined) {
         if (fresh || !base.same(at, nested)) {
           this.#container(at, nested, fresh);
           const empty = emptyValue(declared);
           if (
             empty !== undefined &&
-            Values.equal(nested, empty) &&
+            equalValues(nested, empty) &&
             (base.unreached?.(at) === true || base.unset?.(at) === true)
           )
             this.#push(path, { kind: "assign", key, value: empty });
@@ -842,9 +851,9 @@ export class Diff {
   }
 
   #rich(path: Path, base: Prose | undefined, written: Value): void {
-    if (Values.object(written) === undefined)
+    if (valueObject(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
-    const text = Values.text(Values.get(written, "text"));
+    const text = valueText(valueField(written, "text"));
     const trim = new Trim(base?.render() ?? "", text);
     const first = this.clock;
     for (const change of trim.changes(text)) this.#push(path, change);
@@ -909,7 +918,7 @@ export class Diff {
     const ordered: readonly Placed[] =
       kind.kind === "tree" ? Flat.decode(written) : written.map((value) => [value, undefined]);
     for (const [value, parent] of ordered) {
-      const named = Values.get(value, "_id");
+      const named = valueField(value, "_id");
       let id = NONE;
       if (typeof named === "string") {
         const parsed = Id.parse(named);

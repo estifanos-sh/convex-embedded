@@ -30,7 +30,7 @@ import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
-import { Values } from "../../sequence/values";
+import { Values, equalValues, valueObject } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
@@ -852,7 +852,7 @@ export class Field {
         if (dropped) bytes -= sized(item.value);
         else
           for (const key of keys) {
-            const was = Values.object(item.value)?.[key];
+            const was = valueObject(item.value)?.[key];
             if (was !== undefined) bytes -= sized(was);
           }
       }
@@ -1021,7 +1021,7 @@ export class Field {
         kind.kind === "tree" ? kind.item : undefined,
       );
     }
-    if (Values.equal(old, now)) return [];
+    if (equalValues(old, now)) return [];
     const units = Field.#units(container.content, old, now);
     let prefix = 0;
     while (prefix < units.old && prefix < units.now && units.same(prefix, prefix)) prefix += 1;
@@ -1076,7 +1076,7 @@ export class Field {
       return {
         old: old.length,
         now: now.length,
-        same: (at, to) => Values.equal(old[at] ?? null, now[to] ?? null),
+        same: (at, to) => equalValues(old[at] ?? null, now[to] ?? null),
         part: (from, to) => now.slice(from, to),
       };
     }

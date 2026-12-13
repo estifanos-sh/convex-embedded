@@ -2,7 +2,7 @@ import { Register, reachedRegisters } from "./keyed";
 import type { Value } from "convex/values";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import { Values } from "../values";
+import { compareStrings } from "../values";
 import { type Rows } from "./rows";
 import { type Seen } from "./seen";
 import type { Work } from "./work";
@@ -55,7 +55,7 @@ export class KeyedMap {
   }
 
   get sorted(): readonly (readonly [string, Register])[] {
-    return [...this.keys].sort(([a], [b]) => Values.compare(a, b));
+    return [...this.keys].sort(([a], [b]) => compareStrings(a, b));
   }
 
   plain(rows: Rows, seen: Seen, work: Work, out: { [key: string]: Value }): void {

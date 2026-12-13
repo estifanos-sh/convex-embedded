@@ -35,7 +35,7 @@ import type { Logs } from "../component/sequenced/lines";
 import { HeldKind } from "./held";
 import { entryOf, shows, valueOf } from "./settles";
 import type { Kind } from "../sequence/schema";
-import { Values } from "../sequence/values";
+import { equalValues } from "../sequence/values";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import { Settles } from "./settles";
@@ -367,7 +367,7 @@ export class Settle {
               throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);
           for (const { name } of folded.held)
             if (
-              !Values.equal(fieldValue(row, name) ?? null, fieldValue(judged, name) ?? null) ||
+              !equalValues(fieldValue(row, name) ?? null, fieldValue(judged, name) ?? null) ||
               !sameVersion(entryOf(row, name), entryOf(judged, name))
             )
               throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);

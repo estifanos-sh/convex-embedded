@@ -42,7 +42,14 @@ import { compareScalars, countScalars } from "../../src/sequence/chunk/scalars";
 import { Valued } from "../../src/sequence/chunk/valued";
 import { Values as MarkValues } from "../../src/sequence/chunk/values";
 import { type Kind, fieldKind } from "../../src/sequence/schema";
-import { Values } from "../../src/sequence/values";
+import {
+  compareStrings,
+  equalValues,
+  valueField,
+  valueItems,
+  valueObject,
+  valueText,
+} from "../../src/sequence/values";
 import { Random, TIE } from "./chunk";
 import { Tie } from "../../src/sequence/chunk/tie";
 import { DEPLOYMENT, fnv, hex } from "./chunklists";
@@ -161,14 +168,14 @@ const kindAt = (kind: Kind, address: Address): Kind => {
 
 const fields = (value: Value | undefined): Record<string, Value> => {
   const out: Record<string, Value> = {};
-  for (const [key, held] of Object.entries(Values.object(value) ?? {}))
+  for (const [key, held] of Object.entries(valueObject(value) ?? {}))
     if (held !== undefined) out[key] = held;
   return out;
 };
 
 const copy = (value: Value): Value => {
   if (Array.isArray(value)) return value.map(copy);
-  const object = Values.object(value);
+  const object = valueObject(value);
   if (object === undefined) return value;
   const out: Record<string, Value> = {};
   for (const [key, held] of Object.entries(object)) if (held !== undefined) out[key] = copy(held);
@@ -354,8 +361,8 @@ class Field implements Views {
       if (at.kind !== "list" && at.kind !== "tree") continue;
       const contained = Fold.contained(at.item);
       if (contained.length === 0) continue;
-      for (const each of Values.items(Fold.reached(now, address))) {
-        const id = Values.get(each, "_id");
+      for (const each of valueItems(Fold.reached(now, address))) {
+        const id = valueField(each, "_id");
         if (typeof id !== "string")
           throw new EmbeddedInvariantError("kinds: an item rendered without its _id");
         for (const path of contained) wanted.push([...address, `$${id}`, ...path]);
@@ -423,18 +430,18 @@ const edited = (random: Random, text: string): string => shifted(random, text)[0
 /** A rich text edited, its marks moved with the chars they cover, one maybe dropped and one maybe
  * added. */
 const enriched = (random: Random, value: Value | undefined): Value => {
-  const [text, shift] = shifted(random, Values.text(Values.get(value, "text")));
+  const [text, shift] = shifted(random, valueText(valueField(value, "text")));
   const chars = countScalars(text);
   const marks: Value[] = [];
-  for (const mark of Values.items(Values.get(value, "marks"))) {
-    const from = moved(shift, Number(Values.get(mark, "from")), false);
-    const to = Math.min(moved(shift, Number(Values.get(mark, "to")), true), chars);
+  for (const mark of valueItems(valueField(value, "marks"))) {
+    const from = moved(shift, Number(valueField(mark, "from")), false);
+    const to = Math.min(moved(shift, Number(valueField(mark, "to")), true), chars);
     if (from < to)
       marks.push({
         from,
-        key: Values.get(mark, "key") ?? "",
+        key: valueField(mark, "key") ?? "",
         to,
-        value: Values.get(mark, "value") ?? null,
+        value: valueField(mark, "value") ?? null,
       });
   }
   if (marks.length > 0 && random.next() < 0.2) marks.splice(random.below(marks.length), 1);
@@ -450,7 +457,7 @@ const enriched = (random: Random, value: Value | undefined): Value => {
 
 /** A list of objects with one item put, dropped, moved or set. */
 const listed = (random: Random, value: Value | undefined, fresh: () => number): Value => {
-  const out = [...Values.items(value)];
+  const out = [...valueItems(value)];
   const r = random.next();
   if (out.length === 0 || r < 0.35)
     out.splice(random.below(out.length + 1), 0, { a: 0, n: fresh() });
@@ -467,7 +474,7 @@ const listed = (random: Random, value: Value | undefined, fresh: () => number): 
 
 /** A list of plain values, some held twice, with one put, dropped, moved or replaced. */
 const valued = (random: Random, value: Value | undefined): Value => {
-  const out = [...Values.items(value)];
+  const out = [...valueItems(value)];
   const r = random.next();
   if (out.length === 0 || r < 0.35) out.splice(random.below(out.length + 1), 0, random.below(6));
   else if (r < 0.55) out.splice(random.below(out.length), 1);
@@ -483,20 +490,20 @@ const paths = (nodes: readonly Value[], prefix: number[], out: number[][]): numb
   nodes.forEach((node, at) => {
     const path = [...prefix, at];
     out.push(path);
-    paths(Values.items(Values.get(node, "children")), path, out);
+    paths(valueItems(valueField(node, "children")), path, out);
   });
   return out;
 };
 
 const height = (node: Value): number =>
-  1 + Math.max(0, ...Values.items(Values.get(node, "children")).map(height));
+  1 + Math.max(0, ...valueItems(valueField(node, "children")).map(height));
 
 /** The sibling array a path's node holds its children in, the roots for none. */
 const siblings = (roots: Value[], path: readonly number[]): Value[] => {
   let at = roots;
   for (const step of path) {
     const node = at[step];
-    const children = Values.get(node, "children");
+    const children = valueField(node, "children");
     if (!Array.isArray(children)) throw new EmbeddedInvariantError("kinds: a node's children");
     at = children;
   }
@@ -518,7 +525,7 @@ const treed = (
   levels: number,
   fresh: () => number,
 ): Value => {
-  const roots = Values.items(Nested.outline(copy(value ?? []))).slice();
+  const roots = valueItems(Nested.outline(copy(value ?? []))).slice();
   const all = paths(roots, [], []);
   const r = random.next();
   if (all.length === 0 || r < 0.35) {
@@ -543,23 +550,23 @@ const changed = (random: Random, value: Value, fresh: () => number): Value => {
   if (r < 0.1) {
     if (out.title === undefined) out.title = "";
     else delete out.title;
-  } else if (r < 0.25) out.title = edited(random, Values.text(out.title));
+  } else if (r < 0.25) out.title = edited(random, valueText(out.title));
   else if (r < 0.4) out.body = enriched(random, out.body);
   else if (r < 0.55) out.items = listed(random, out.items, fresh);
   else if (r < 0.7) out.outline = treed(random, out.outline, LEVELS - 1, fresh);
   else if (r < 0.8) out.n = (typeof out.n === "number" ? out.n : 0) + random.below(3) - 1;
   else if (r < 0.9) {
     const member = ["x", "y", "z"][random.below(3)] ?? "x";
-    const tags = Values.items(out.tags).filter((tag): tag is string => typeof tag === "string");
+    const tags = valueItems(out.tags).filter((tag): tag is string => typeof tag === "string");
     out.tags = tags.includes(member)
       ? tags.filter((tag) => tag !== member)
-      : [...tags, member].sort(Values.compare);
+      : [...tags, member].sort(compareStrings);
   } else if (out.meta === undefined) out.meta = { note: "", votes: 0 };
   else if (random.next() < 0.3) delete out.meta;
   else {
     const meta = fields(out.meta);
     out.meta = {
-      note: edited(random, Values.text(meta.note)),
+      note: edited(random, valueText(meta.note)),
       votes: (typeof meta.votes === "number" ? meta.votes : 0) + 1,
     };
   }
@@ -569,7 +576,7 @@ const changed = (random: Random, value: Value, fresh: () => number): Value => {
 const write = (name: Name, random: Random, value: Value, fresh: () => number): Value => {
   switch (name) {
     case "text":
-      return edited(random, Values.text(value));
+      return edited(random, valueText(value));
     case "rich":
       return enriched(random, value);
     case "list":
@@ -590,16 +597,16 @@ const write = (name: Name, random: Random, value: Value, fresh: () => number): V
 /** A rich text's marks painted per char, the latest over an earlier, as maximal runs by `from`,
  * then key. */
 const painted = (value: Value): Value => {
-  const text = Values.text(Values.get(value, "text"));
+  const text = valueText(valueField(value, "text"));
   const chars = countScalars(text);
   const keyed = new Map<string, (Value | undefined)[]>();
-  for (const mark of Values.items(Values.get(value, "marks"))) {
-    const key = Values.text(Values.get(mark, "key"));
+  for (const mark of valueItems(valueField(value, "marks"))) {
+    const key = valueText(valueField(mark, "key"));
     let held = keyed.get(key);
     if (held === undefined) keyed.set(key, (held = Array.from({ length: chars }, () => undefined)));
-    const to = Math.min(Number(Values.get(mark, "to")), chars);
-    for (let at = Number(Values.get(mark, "from")); at < to; at++)
-      held[at] = Values.get(mark, "value") ?? null;
+    const to = Math.min(Number(valueField(mark, "to")), chars);
+    for (let at = Number(valueField(mark, "from")); at < to; at++)
+      held[at] = valueField(mark, "value") ?? null;
   }
   const marks: { from: number; key: string; to: number; value: Value }[] = [];
   for (const [key, held] of keyed) {
@@ -607,7 +614,7 @@ const painted = (value: Value): Value => {
     while (at < chars) {
       const mark = held[at];
       let end = at + 1;
-      while (end < chars && Values.equal(held[end], mark)) end += 1;
+      while (end < chars && equalValues(held[end], mark)) end += 1;
       if (mark !== undefined) marks.push({ from: at, key, to: end, value: mark });
       at = end;
     }
@@ -618,7 +625,7 @@ const painted = (value: Value): Value => {
 
 /** A list of texts with one item put, dropped, moved or its text edited. */
 const texted = (random: Random, value: Value | undefined): Value => {
-  const out = [...Values.items(value)];
+  const out = [...valueItems(value)];
   const r = random.next();
   if (out.length === 0 || r < 0.3) {
     const at = random.below(out.length + 1);
@@ -630,14 +637,14 @@ const texted = (random: Random, value: Value | undefined): Value => {
   } else {
     const at = random.below(out.length);
     const item = fields(out[at]);
-    out[at] = { ...item, t: edited(random, Values.text(item.t)) };
+    out[at] = { ...item, t: edited(random, valueText(item.t)) };
   }
   return out;
 };
 
 /** A tree of notes with one node put, dropped, moved, or its text or rich body edited. */
 const noted = (random: Random, value: Value | undefined): Value => {
-  const roots = Values.items(Nested.outline(copy(value ?? []))).slice();
+  const roots = valueItems(Nested.outline(copy(value ?? []))).slice();
   const all = paths(roots, [], []);
   const r = random.next();
   if (all.length === 0 || r < 0.3) {
@@ -657,7 +664,7 @@ const noted = (random: Random, value: Value | undefined): Value => {
     const node = fields(under[at]);
     under[at] =
       r < 0.8
-        ? { ...node, t: edited(random, Values.text(node.t)) }
+        ? { ...node, t: edited(random, valueText(node.t)) }
         : { ...node, body: enriched(random, node.body) };
   }
   return Nested.flat(roots);
@@ -679,7 +686,7 @@ const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
   if (kind.kind === "list" || kind.kind === "tree") {
     const item = kind.item;
     const strip = (each: Value): Value => {
-      const object = Values.object(each);
+      const object = valueObject(each);
       if (object === undefined) return each;
       const out: Record<string, Value> = {};
       for (const [key, held] of Object.entries(object)) {
@@ -687,14 +694,14 @@ const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
         const inner = fieldKind(item, key);
         out[key] =
           key === "children"
-            ? Values.items(held).map(strip)
+            ? valueItems(held).map(strip)
             : inner === undefined
               ? held
               : (shown(inner, held) ?? held);
       }
       return out;
     };
-    return Values.items(kind.kind === "tree" ? Nested.outline(value) : value).map(strip);
+    return valueItems(kind.kind === "tree" ? Nested.outline(value) : value).map(strip);
   }
   return value;
 };
