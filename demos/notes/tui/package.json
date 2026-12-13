@@ -1,0 +1,23 @@
+{
+  "name": "@estifanos-sh/convex-embedded-demo-notes-tui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pack": "bun --env-file=../../../.env.local build.ts",
+    "start": "bun --env-file=../../../.env.local src/main.tsx",
+    "compile": "bun --env-file=../../../.env.local build.ts --compile"
+  },
+  "dependencies": {
+    "@convex-dev/auth": "catalog:",
+    "@estifanos-sh/convex-embedded": "workspace:*",
+    "@opentui/core": "catalog:",
+    "@opentui/react": "catalog:",
+    "convex": "catalog:",
+    "react": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:"
+  }
+}

@@ -3,6 +3,7 @@ packages:
   - packages/platforms/*
   - demos/notes/native
   - demos/notes/web
+  - demos/notes/tui
   - tools/spec
 
 catalogMode: prefer
@@ -54,6 +55,9 @@ catalog:
   expo-secure-store: ~58.0.4
   # The React Native notes demo's passkey ceremonies (Convex Auth's `react-custom` hooks).
   react-native-passkey: ^3.7.1
+  # The notes demo's terminal client (demos/notes/tui): OpenTUI and its React reconciler.
+  "@opentui/core": ^0.9.17
+  "@opentui/react": ^0.9.17
   # The notes demos' QR codes: a device's link code, its request and an account's fingerprint.
   qrcode: ^1.5.4
   "@types/qrcode": ^1.5.6
