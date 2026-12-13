@@ -542,7 +542,13 @@ impl Memtable {
         }
         self.link_back(node, preds[0]);
         for (level, pred) in preds.iter_mut().enumerate().take(height) {
-            self.link(node, level, self.next(*pred, level));
+            // docs/spec/storage/lsm.yaml, Listed
+            let mut next = self.next(*pred, level);
+            while next != NIL && self.compare(next, key) == Order::Less {
+                *pred = next;
+                next = self.next(next, level);
+            }
+            self.link(node, level, next);
             self.link(*pred, level, node);
             *pred = node;
         }
