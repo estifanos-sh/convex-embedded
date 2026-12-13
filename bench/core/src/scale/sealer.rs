@@ -1919,7 +1919,8 @@ fn created(seed: Digest, dir: &Path, late: usize) -> Result<(u64, u64), String> 
         .map_err(|error| error.to_string())?;
     let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
     let mut filed = Filed::default();
-    let audience = format!("{TABLE}:{}", hosted.0);
+    // docs/spec/sync/keys.yaml, Rooted: the creator's device names its row by the id it minted.
+    let audience = format!("{TABLE}:{vault}");
     let mut held: Vec<(usize, remote::KeyringAnswer)> = Vec::new();
     for round in 0..16 {
         if round == 1 {
@@ -1952,7 +1953,7 @@ fn created(seed: Digest, dir: &Path, late: usize) -> Result<(u64, u64), String> 
     }
     let sealed = u64::from(
         device
-            .seal_online((TABLE, &hosted.0), FIELD, b"sealed")
+            .seal_online((TABLE, &vault), FIELD, b"sealed")
             .is_ok(),
     );
     let roots =

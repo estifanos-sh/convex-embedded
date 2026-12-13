@@ -53,7 +53,7 @@ impl Chain {
                     chain.users.insert(user, *root);
                 }
                 Op::Root {
-                    name: Name::Audience { row, .. },
+                    name: Name::Audience { row, .. } | Name::Row { row, .. },
                     ..
                 } => chain.rows.entry(row).or_default().push(*root),
                 _ => {}
@@ -123,7 +123,7 @@ impl Chain {
                         seal::layout::Body {
                             op:
                                 Op::Root {
-                                    name: Name::Audience { row, .. },
+                                    name: Name::Audience { row, .. } | Name::Row { row, .. },
                                     ..
                                 },
                             ..
