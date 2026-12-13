@@ -10,7 +10,7 @@ import type {
 } from "convex/server";
 
 import { Meter } from "../component/meter";
-import { Cuts, type Cut } from "../component/sequenced/cut";
+import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
@@ -266,7 +266,7 @@ export class Mutation {
     field: string,
     cuts: readonly Cut[],
   ): Promise<Value | undefined> {
-    const moved = Cuts.apply(fieldValue(row, field), cuts);
+    const moved = applyCuts(fieldValue(row, field), cuts);
     return moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved);
   }
 }

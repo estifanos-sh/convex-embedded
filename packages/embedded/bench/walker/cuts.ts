@@ -1,12 +1,12 @@
 /**
- * {@link Spliced}: what `Cuts.spliced` spends and places between two renderings of a list of `n`
+ * {@link Spliced}: what `splicedCuts` spends and places between two renderings of a list of `n`
  * and `10n` items: one item replaced, every item replaced, the items reversed, one item moved,
  * repeated keys edited at scattered places and rewritten, and a tree with a leaf rewritten, a child
  * moved and one added. Each cut is applied to the first rendering and must give the second.
  */
 import type { Value } from "convex/values";
 
-import { type Cut, Cuts } from "../../src/component/sequenced/cut";
+import { type Cut, applyCuts, splicedCuts } from "../../src/component/sequenced/cut";
 import { Kept } from "../../src/component/sequenced/kept";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Nested } from "./nested";
@@ -124,9 +124,9 @@ export class CutCost {
     const draw = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000;
     const [before, after] = build(n, draw);
     CutCost.#bytes = 0;
-    const cuts: Cut[] = CutCost.#measure(() => Cuts.spliced([], before, after));
+    const cuts: Cut[] = CutCost.#measure(() => splicedCuts([], before, after));
     const bytes = CutCost.#bytes;
-    if (JSON.stringify(Cuts.apply(before, cuts)) !== JSON.stringify(after))
+    if (JSON.stringify(applyCuts(before, cuts)) !== JSON.stringify(after))
       throw new EmbeddedInvariantError("cuts: a cut applied to the first rendering differs");
     const keys = (list: Value[]): string[] => list.map((item) => JSON.stringify(item));
     const { work } = new Kept(keys(before), keys(after));

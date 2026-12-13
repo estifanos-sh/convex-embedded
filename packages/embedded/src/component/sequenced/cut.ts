@@ -80,203 +80,194 @@ const own = (item: Value | undefined): string => {
   return fields === undefined ? Key.text(["plain", item ?? null]) : Key.text(["object", fields]);
 };
 
-/** {@link Rendered} */
-export class Cuts {
-  /** {@link Spliced} */
-  static spliced(
-    this: void,
-    path: readonly (string | number)[],
-    before: Value | undefined,
-    after: Value | undefined,
-  ): Cut[] {
-    const from = Array.isArray(before) ? before : [];
-    const to = Array.isArray(after) ? after : [];
-    const kept = new Kept(from.map(own), to.map(own)).pairs;
-    const hunks: Cut[] = [];
-    let [i0, j0] = [-1, -1];
-    for (const [i1, j1] of [...kept, [from.length, to.length] as const]) {
-      if (i1 - i0 > 1 || j1 - j0 > 1)
-        hunks.push({
-          kind: "splice",
-          path: [...path],
-          at: i0 + 1,
-          removed: i1 - i0 - 1,
-          placed: to.slice(j0 + 1, j1),
-        });
-      [i0, j0] = [i1, j1];
-    }
-    return hunks.reverse();
-  }
-
-  static steps(this: void, path: Path): string[] {
-    return path.flatMap((step) => ("key" in step ? [step.key] : []));
-  }
-
-  static apply(this: void, value: Value | undefined, cuts: readonly Cut[]): Value | undefined {
-    let out = value;
-    const texts = new Map<string, Extract<Cut, { kind: "text" }>[]>();
-    for (const cut of cuts) {
-      if (cut.kind === "presence") continue;
-      if (cut.kind === "text") {
-        const key = JSON.stringify(cut.path);
-        const held = texts.get(key);
-        if (held === undefined) texts.set(key, [cut]);
-        else held.push(cut);
-        continue;
-      }
-      out = Cuts.#at(out, cut.path, (held) => {
-        switch (cut.kind) {
-          case "key": {
-            const fields = { ...object(held) };
-            if (cut.value === undefined) delete fields[cut.key];
-            else fields[cut.key] = cut.value;
-            return fields;
-          }
-          case "member": {
-            const members = Array.isArray(held) ? [...held] : [];
-            const key = memberKey(cut.member);
-            let at = 0;
-            while (at < members.length && memberKey(members[at] ?? null) < key) at++;
-            const there = at < members.length && memberKey(members[at] ?? null) === key;
-            if (cut.present && !there) members.splice(at, 0, cut.member);
-            else if (!cut.present && there) members.splice(at, 1);
-            return members;
-          }
-          case "value":
-            return cut.value;
-          case "splice": {
-            const items = Array.isArray(held) ? [...held] : [];
-            items.splice(cut.at, cut.removed, ...cut.placed);
-            return items;
-          }
-        }
+/** {@link Spliced} */
+export function splicedCuts(
+  path: readonly (string | number)[],
+  before: Value | undefined,
+  after: Value | undefined,
+): Cut[] {
+  const from = Array.isArray(before) ? before : [];
+  const to = Array.isArray(after) ? after : [];
+  const kept = new Kept(from.map(own), to.map(own)).pairs;
+  const hunks: Cut[] = [];
+  let [i0, j0] = [-1, -1];
+  for (const [i1, j1] of [...kept, [from.length, to.length] as const]) {
+    if (i1 - i0 > 1 || j1 - j0 > 1)
+      hunks.push({
+        kind: "splice",
+        path: [...path],
+        at: i0 + 1,
+        removed: i1 - i0 - 1,
+        placed: to.slice(j0 + 1, j1),
       });
-    }
-    for (const group of texts.values()) {
-      const path = group[0]?.path ?? [];
-      out = Cuts.#at(out, path, (held) => Cuts.#text(held, group));
-    }
-    for (const cut of cuts) {
-      if (cut.kind !== "presence") continue;
-      const kind = decodeKind(cut.field);
-      if (kind === undefined) throw broken("a presence cut names no kind");
-      if (cut.path.length === 0) out = Cuts.present(kind, out, cut.present);
-      else if (out !== undefined)
-        out = Cuts.#at(out, cut.path, (held) => Cuts.present(kind, held, cut.present));
-    }
-    return out;
+    [i0, j0] = [i1, j1];
   }
+  return hunks.reverse();
+}
 
-  /** {@link Removed} */
-  static present(this: void, kind: Kind, value: Value | undefined, present: boolean) {
-    const empty = Schema.empty(kind);
-    if (empty === undefined || !sameValue(kind, value, empty)) return value;
-    return present ? (value ?? empty) : undefined;
-  }
+export function pathSteps(path: Path): string[] {
+  return path.flatMap((step) => ("key" in step ? [step.key] : []));
+}
 
-  static #at(
-    value: Value | undefined,
-    path: readonly (string | number)[],
-    change: (held: Value | undefined) => Value | undefined,
-  ): Value | undefined {
-    const [step, ...rest] = path;
-    if (step === undefined) return change(value);
-    if (typeof step === "number") {
-      const items = Array.isArray(value) ? [...value] : [];
-      items[step] = Cuts.#at(items[step], rest, change) ?? null;
-      return items;
+/** {@link Rendered} */
+export function applyCuts(value: Value | undefined, cuts: readonly Cut[]): Value | undefined {
+  let out = value;
+  const texts = new Map<string, Extract<Cut, { kind: "text" }>[]>();
+  for (const cut of cuts) {
+    if (cut.kind === "presence") continue;
+    if (cut.kind === "text") {
+      const key = JSON.stringify(cut.path);
+      const held = texts.get(key);
+      if (held === undefined) texts.set(key, [cut]);
+      else held.push(cut);
+      continue;
     }
-    const fields = { ...object(value) };
-    const next = Cuts.#at(fields[step], rest, change);
-    if (next === undefined) delete fields[step];
-    else fields[step] = next;
-    return fields;
-  }
-
-  static #text(held: Value | undefined, cuts: readonly Extract<Cut, { kind: "text" }>[]): Value {
-    const rich = cuts[0]?.rich === true;
-    const fields = rich ? object(held) : undefined;
-    const body = rich ? fields?.text : held;
-    const text = typeof body === "string" ? body : "";
-    const ordered = [...cuts].sort((a, b) => a.offset - b.offset);
-    const pieces: string[] = [];
-    let unit = 0;
-    for (const cut of ordered) {
-      if (cut.unit < unit || !text.startsWith(cut.before, cut.unit))
-        throw broken("a field's rendered value differs from its state");
-      pieces.push(text.slice(unit, cut.unit), cut.after);
-      unit = cut.unit + cut.before.length;
-    }
-    pieces.push(text.slice(unit));
-    let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];
-    for (const cut of ordered.reverse()) {
-      if (rich)
-        marks = Cuts.#marks(
-          marks,
-          cut.offset,
-          cut.removed,
-          Scalars.count(cut.after),
-          cut.marks ?? [],
-        );
-    }
-    return rich ? { marks, text: pieces.join("") } : pieces.join("");
-  }
-
-  static #marks(
-    marks: readonly Value[],
-    offset: number,
-    removed: number,
-    added: number,
-    fresh: readonly { from: number; to: number; key: string; value: Value }[],
-  ): Value[] {
-    const end = offset + removed;
-    const delta = added - removed;
-    const out: { from: number; to: number; key: string; value: Value }[] = [];
-    const open = new Map<string, (typeof out)[number][]>();
-    const add = (from: number, to: number, key: string, value: Value): void => {
-      if (to <= from) return;
-      const ending = open.get(`${key}\u0000${from}`);
-      const joined = ending?.find((held) => Values.equal(held.value, value));
-      if (joined === undefined) {
-        const stretch = { from, to, key, value };
-        out.push(stretch);
-        const name = `${key}\u0000${to}`;
-        open.set(name, [...(open.get(name) ?? []), stretch]);
-        return;
+    out = atPath(out, cut.path, (held) => {
+      switch (cut.kind) {
+        case "key": {
+          const fields = { ...object(held) };
+          if (cut.value === undefined) delete fields[cut.key];
+          else fields[cut.key] = cut.value;
+          return fields;
+        }
+        case "member": {
+          const members = Array.isArray(held) ? [...held] : [];
+          const key = memberKey(cut.member);
+          let at = 0;
+          while (at < members.length && memberKey(members[at] ?? null) < key) at++;
+          const there = at < members.length && memberKey(members[at] ?? null) === key;
+          if (cut.present && !there) members.splice(at, 0, cut.member);
+          else if (!cut.present && there) members.splice(at, 1);
+          return members;
+        }
+        case "value":
+          return cut.value;
+        case "splice": {
+          const items = Array.isArray(held) ? [...held] : [];
+          items.splice(cut.at, cut.removed, ...cut.placed);
+          return items;
+        }
       }
-      ending?.splice(ending.indexOf(joined), 1);
-      joined.to = to;
-      const name = `${key}\u0000${to}`;
-      open.set(name, [...(open.get(name) ?? []), joined]);
-    };
-    const held = marks.flatMap((mark) => {
-      const fields = Values.object(mark);
-      return fields === undefined
-        ? []
-        : [
-            {
-              from: Number(fields.from),
-              to: Number(fields.to),
-              key: typeof fields.key === "string" ? fields.key : "",
-              value: fields.value ?? null,
-            },
-          ];
     });
-    const pieces = [
-      ...held.flatMap(({ from, to, key, value }) => [
-        ...(from < offset ? [{ from, to: Math.min(to, offset), key, value }] : []),
-        ...(to > end ? [{ from: Math.max(from, end) + delta, to: to + delta, key, value }] : []),
-      ]),
-      ...fresh.map(({ from, to, key, value }) => ({
-        from: from + offset,
-        to: to + offset,
-        key,
-        value,
-      })),
-    ].sort((a, b) => a.from - b.from || compare(a.key, b.key));
-    for (const { from, to, key, value } of pieces) add(from, to, key, value);
-    return out
-      .sort((a, b) => a.from - b.from || compare(a.key, b.key))
-      .map(({ from, key, to, value }) => ({ from, key, to, value }));
   }
+  for (const group of texts.values()) {
+    const path = group[0]?.path ?? [];
+    out = atPath(out, path, (held) => cutText(held, group));
+  }
+  for (const cut of cuts) {
+    if (cut.kind !== "presence") continue;
+    const kind = decodeKind(cut.field);
+    if (kind === undefined) throw broken("a presence cut names no kind");
+    if (cut.path.length === 0) out = presentValue(kind, out, cut.present);
+    else if (out !== undefined)
+      out = atPath(out, cut.path, (held) => presentValue(kind, held, cut.present));
+  }
+  return out;
+}
+
+/** {@link Removed} */
+export function presentValue(kind: Kind, value: Value | undefined, present: boolean) {
+  const empty = Schema.empty(kind);
+  if (empty === undefined || !sameValue(kind, value, empty)) return value;
+  return present ? (value ?? empty) : undefined;
+}
+
+function atPath(
+  value: Value | undefined,
+  path: readonly (string | number)[],
+  change: (held: Value | undefined) => Value | undefined,
+): Value | undefined {
+  const [step, ...rest] = path;
+  if (step === undefined) return change(value);
+  if (typeof step === "number") {
+    const items = Array.isArray(value) ? [...value] : [];
+    items[step] = atPath(items[step], rest, change) ?? null;
+    return items;
+  }
+  const fields = { ...object(value) };
+  const next = atPath(fields[step], rest, change);
+  if (next === undefined) delete fields[step];
+  else fields[step] = next;
+  return fields;
+}
+
+function cutText(held: Value | undefined, cuts: readonly Extract<Cut, { kind: "text" }>[]): Value {
+  const rich = cuts[0]?.rich === true;
+  const fields = rich ? object(held) : undefined;
+  const body = rich ? fields?.text : held;
+  const text = typeof body === "string" ? body : "";
+  const ordered = [...cuts].sort((a, b) => a.offset - b.offset);
+  const pieces: string[] = [];
+  let unit = 0;
+  for (const cut of ordered) {
+    if (cut.unit < unit || !text.startsWith(cut.before, cut.unit))
+      throw broken("a field's rendered value differs from its state");
+    pieces.push(text.slice(unit, cut.unit), cut.after);
+    unit = cut.unit + cut.before.length;
+  }
+  pieces.push(text.slice(unit));
+  let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];
+  for (const cut of ordered.reverse()) {
+    if (rich)
+      marks = cutMarks(marks, cut.offset, cut.removed, Scalars.count(cut.after), cut.marks ?? []);
+  }
+  return rich ? { marks, text: pieces.join("") } : pieces.join("");
+}
+
+function cutMarks(
+  marks: readonly Value[],
+  offset: number,
+  removed: number,
+  added: number,
+  fresh: readonly { from: number; to: number; key: string; value: Value }[],
+): Value[] {
+  const end = offset + removed;
+  const delta = added - removed;
+  const out: { from: number; to: number; key: string; value: Value }[] = [];
+  const open = new Map<string, (typeof out)[number][]>();
+  const add = (from: number, to: number, key: string, value: Value): void => {
+    if (to <= from) return;
+    const ending = open.get(`${key}\u0000${from}`);
+    const joined = ending?.find((held) => Values.equal(held.value, value));
+    if (joined === undefined) {
+      const stretch = { from, to, key, value };
+      out.push(stretch);
+      const name = `${key}\u0000${to}`;
+      open.set(name, [...(open.get(name) ?? []), stretch]);
+      return;
+    }
+    ending?.splice(ending.indexOf(joined), 1);
+    joined.to = to;
+    const name = `${key}\u0000${to}`;
+    open.set(name, [...(open.get(name) ?? []), joined]);
+  };
+  const held = marks.flatMap((mark) => {
+    const fields = Values.object(mark);
+    return fields === undefined
+      ? []
+      : [
+          {
+            from: Number(fields.from),
+            to: Number(fields.to),
+            key: typeof fields.key === "string" ? fields.key : "",
+            value: fields.value ?? null,
+          },
+        ];
+  });
+  const pieces = [
+    ...held.flatMap(({ from, to, key, value }) => [
+      ...(from < offset ? [{ from, to: Math.min(to, offset), key, value }] : []),
+      ...(to > end ? [{ from: Math.max(from, end) + delta, to: to + delta, key, value }] : []),
+    ]),
+    ...fresh.map(({ from, to, key, value }) => ({
+      from: from + offset,
+      to: to + offset,
+      key,
+      value,
+    })),
+  ].sort((a, b) => a.from - b.from || compare(a.key, b.key));
+  for (const { from, to, key, value } of pieces) add(from, to, key, value);
+  return out
+    .sort((a, b) => a.from - b.from || compare(a.key, b.key))
+    .map(({ from, key, to, value }) => ({ from, key, to, value }));
 }

@@ -13,7 +13,7 @@ import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { DocumentSize } from "../lib/size";
 import { arrayBuffer } from "../component/sequenced/bytes";
-import { type Cut, Cuts } from "../component/sequenced/cut";
+import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
 import { Lineage, type Named, type Positions } from "../component/sequenced/lineage";
@@ -596,7 +596,7 @@ export class Bases {
       this.named(view.named ?? []);
       this.#take(named.ref, view.tail);
       if (!view.below && view.through !== undefined)
-        this.#framed.set(named.ref, Cuts.apply(value, view.through));
+        this.#framed.set(named.ref, applyCuts(value, view.through));
     }
   }
 
@@ -743,14 +743,13 @@ export class Bases {
     value: Value | undefined,
     { started, cuts, through, below, chained }: Viewed,
   ): Promise<Based> {
-    const moved = Cuts.apply(value, cuts);
+    const moved = applyCuts(value, cuts);
     const held = moved === undefined ? undefined : await this.hosting(table, field, moved);
     if (below) return { started: true, value: held, through: moved, below: true };
     return {
       started: started || value !== undefined,
       value: held,
-      through:
-        through === undefined ? moved : Cuts.apply(chained === true ? moved : value, through),
+      through: through === undefined ? moved : applyCuts(chained === true ? moved : value, through),
     };
   }
 }

@@ -11,9 +11,9 @@ import { record } from "../../lib/record";
 import type { Absorbed } from "./absorbed";
 import { arrayBuffer } from "./bytes";
 import { Controls } from "./controls";
-import { type Cut, Cuts } from "./cut";
+import { type Cut, pathSteps, presentValue, splicedCuts } from "./cut";
 import { Ids } from "./ids";
-import { Registers, type Write } from "./keyed";
+import { Registers, registerWrite, storeWrites, type Write } from "./keyed";
 import { Lists, type Read } from "./lists";
 import { Log, type Logged, ORIGIN, type Past } from "./log";
 import { Newest } from "./newest";
@@ -543,7 +543,7 @@ export class Field {
     for (const { route, units } of routes.values()) {
       switch (route.kind) {
         case "text": {
-          const path = Cuts.steps(route.path);
+          const path = pathSteps(route.path);
           const slot = pathSlot(route.path);
           const under = unshown?.get(slot)?.units ?? [];
           const placing = await Placer.open(
@@ -566,7 +566,7 @@ export class Field {
           for (const [at, [, after]] of steps.entries())
             out[at]?.push({
               kind: "value",
-              path: Cuts.steps(route.path),
+              path: pathSteps(route.path),
               value: Number(this.#sum(route.path, units, regions, after)),
             });
           break;
@@ -582,8 +582,8 @@ export class Field {
               stood ?? after,
             ).catch(Field.#unheld);
             out[at]?.push(
-              ...Cuts.spliced(
-                Cuts.steps(route.path),
+              ...splicedCuts(
+                pathSteps(route.path),
                 Lists.value(fold, before.frontier),
                 Lists.value(fold, after.frontier),
               ),
@@ -593,7 +593,7 @@ export class Field {
         }
         default:
           for (const { op, row, index } of units) {
-            const write = Registers.write(route, op, row, index);
+            const write = registerWrite(route, op, row, index);
             if (write !== undefined) {
               writes.push(write);
               differing.push(write);
@@ -603,7 +603,7 @@ export class Field {
             for (const [index, op] of row.ops.entries()) {
               const held = routeOf(this.kind, op);
               if (held === undefined || pathSlot(held.path) !== pathSlot(route.path)) continue;
-              const write = Registers.write(route, op, row, index);
+              const write = registerWrite(route, op, row, index);
               if (write !== undefined) differing.push(write);
             }
       }
@@ -617,10 +617,12 @@ export class Field {
       }
       const newest = new Newest(writes, after.knows);
       const [unreached, omitted, presence] = await Promise.all([
-        Registers.cuts(this.db, this.ref, plain, newest).then(
-          async (cuts) =>
-            await this.#unreached([...(out[at] ?? []), ...cuts], regions, rows, after),
-        ),
+        new Registers(this.db, this.ref)
+          .cuts(plain, newest)
+          .then(
+            async (cuts) =>
+              await this.#unreached([...(out[at] ?? []), ...cuts], regions, rows, after),
+          ),
         this.#omitted(routes.values(), differing, newest),
         this.#presence(differing, newest),
       ]);
@@ -683,7 +685,7 @@ export class Field {
   async #presence(differing: readonly Write[], newest: Newest): Promise<Cut[]> {
     if (this.root?.removed !== true && differing.every(({ slot }) => slot !== PRESENCE_SLOT))
       return [];
-    const present = await Registers.present(this.db, this.ref, newest);
+    const present = await new Registers(this.db, this.ref).present(newest);
     return [{ kind: "presence", path: [], present: present !== false, field: this.kind }];
   }
 
@@ -710,14 +712,14 @@ export class Field {
     const present = await Promise.all(
       declared.map(
         async ({ path, key }) =>
-          await Registers.set(this.db, this.ref, { kind: "map", path }, key, newest),
+          await new Registers(this.db, this.ref).set({ kind: "map", path }, key, newest),
       ),
     );
     return declared.flatMap(({ path, key, kind }, at): Cut[] => {
       const held = present[at];
       return held === undefined
         ? []
-        : [{ kind: "presence", path: [...Cuts.steps(path), key], present: held, field: kind }];
+        : [{ kind: "presence", path: [...pathSteps(path), key], present: held, field: kind }];
     });
   }
 
@@ -725,19 +727,17 @@ export class Field {
   async presented(value: Value | undefined, rows: readonly Logged[]): Promise<Value | undefined> {
     const writes = this.#routed(rows).filter(({ slot }) => slot === PRESENCE_SLOT);
     if (this.root?.removed !== true && writes.length === 0) return value;
-    const present = await Registers.present(
-      this.db,
-      this.ref,
+    const present = await new Registers(this.db, this.ref).present(
       new Newest(writes, this.shown.knows),
     );
-    return Cuts.present(this.kind, value, present !== false);
+    return presentValue(this.kind, value, present !== false);
   }
 
   #routed(rows: readonly Logged[]): Write[] {
     return rows.flatMap(({ row }) =>
       row.ops.flatMap((op, index) => {
         const route = routeOf(this.kind, op);
-        const write = route === undefined ? undefined : Registers.write(route, op, row, index);
+        const write = route === undefined ? undefined : registerWrite(route, op, row, index);
         return write === undefined ? [] : [write];
       }),
     );
@@ -1169,7 +1169,7 @@ export class Field {
     const routes = this.#routes(rows, []);
     for (const { route, units } of routes.values()) {
       const slot = pathSlot(route.path);
-      const path = Cuts.steps(route.path);
+      const path = pathSteps(route.path);
       switch (route.kind) {
         case "text": {
           const placing = await Placer.open(ids, this.#tree(slot), units);
@@ -1208,7 +1208,7 @@ export class Field {
         }
         default:
           for (const { op, row, index } of units) {
-            const write = Registers.write(route, op, row, index);
+            const write = registerWrite(route, op, row, index);
             if (write === undefined) continue;
             writes.push(write);
             differing.push(write);
@@ -1219,14 +1219,14 @@ export class Field {
       const newest = new Newest(writes, after.knows);
       const [registers, omitted, presence] = await Promise.all([
         this.#plain(Field.#plainly(differing), rows).then(
-          async (plain) => await Registers.cuts(this.db, this.ref, plain, newest),
+          async (plain) => await new Registers(this.db, this.ref).cuts(plain, newest),
         ),
         this.#omitted(routes.values(), differing, newest),
         this.#presence(differing, newest),
       ]);
       cuts.push(...registers, ...omitted, ...presence);
     }
-    await Registers.store(
+    await storeWrites(
       db,
       this.ref,
       writes.filter(

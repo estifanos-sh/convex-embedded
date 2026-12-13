@@ -21,7 +21,7 @@ import {
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { Meter } from "../component/meter";
 import { sameVersion, type Version } from "../component/chunked/version";
-import { Cuts, type Cut } from "../component/sequenced/cut";
+import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
 import { Domain } from "../lib/domain";
@@ -713,7 +713,7 @@ export class Settle {
     const patch: Record<string, Value | undefined> = { ...shown };
     const patched: GenericDocument = { ...row, ...shown };
     for (const { field, name, value: held, seen, cuts } of fields) {
-      const moved = Cuts.apply(held, cuts);
+      const moved = applyCuts(held, cuts);
       const value = moved === undefined ? undefined : await lineages.hosted(table, name, moved);
       const digest = hashValue(Domain.PLAIN, value ?? null);
       if (digest === seen) continue;

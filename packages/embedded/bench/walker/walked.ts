@@ -2,7 +2,7 @@ import type { Value } from "convex/values";
 
 import { digest, fold, push, walk } from "../../src/component/fields";
 import { Replays } from "../../src/server/replays";
-import { type Cut, Cuts } from "../../src/component/sequenced/cut";
+import { type Cut, applyCuts } from "../../src/component/sequenced/cut";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
 import { stamp, Author } from "../../src/component/sequenced/author";
@@ -218,10 +218,10 @@ export class Walked {
         rendered: viewed.rendered,
         first: {
           walk: JSON.stringify(
-            walked.first === undefined ? null : Cuts.apply(this.stored, walked.first),
+            walked.first === undefined ? null : applyCuts(this.stored, walked.first),
           ),
           view: JSON.stringify(
-            viewed.rendered[0] === undefined ? null : Cuts.apply(this.stored, viewed.rendered[0]),
+            viewed.rendered[0] === undefined ? null : applyCuts(this.stored, viewed.rendered[0]),
           ),
         },
         walked: {
@@ -266,8 +266,8 @@ export class Walked {
       const cuts = record[0];
       const written = records[at];
       if (cuts === undefined || written === undefined) break;
-      const base = Cuts.apply(cuts.chained ? value : this.stored, cuts.step);
-      const through = Cuts.apply(cuts.chained ? base : this.stored, cuts.own);
+      const base = applyCuts(cuts.chained ? value : this.stored, cuts.step);
+      const through = applyCuts(cuts.chained ? base : this.stored, cuts.own);
       if (cuts.chained) value = through;
       answers.push(this.#held("walk", at, written, heads[at], base, through, cuts.chained));
     }
@@ -352,8 +352,8 @@ export class Walked {
     for (const [at, seen] of out.fields.entries()) {
       const written = records[at];
       if (written === undefined) break;
-      const base = Cuts.apply(this.stored, seen.cuts);
-      const through = Cuts.apply(this.stored, seen.through ?? []);
+      const base = applyCuts(this.stored, seen.cuts);
+      const through = applyCuts(this.stored, seen.through ?? []);
       answers.push(this.#held("view", at, written, heads[at], base, through, false));
     }
     return {
@@ -428,7 +428,7 @@ export class Walked {
           records.map((written, at) => {
             const { counter, clock } = written;
             const renders = rendering?.at === at;
-            const rendered = renders ? Cuts.apply(this.stored, rendering.cuts) : undefined;
+            const rendered = renders ? applyCuts(this.stored, rendering.cuts) : undefined;
             return {
               writer: DEVICE.bytes.slice().buffer,
               root: REPLICA,
@@ -495,7 +495,7 @@ export class Walked {
         ),
       );
     });
-    if (rendering !== undefined) this.stored = Cuts.apply(this.stored, rendering.cuts);
+    if (rendering !== undefined) this.stored = applyCuts(this.stored, rendering.cuts);
     for (const { row } of records.filter(({ headed }) => headed === true)) {
       const logged = [...this.store.table("fieldLog").values()].find(
         (doc) => doc.writer === DEVICE.hex && doc.counter === row.counter,
@@ -543,7 +543,7 @@ export class Walked {
         },
       );
       more = folded.more;
-      this.stored = Cuts.apply(this.stored, folded.fields[0]?.cuts ?? []);
+      this.stored = applyCuts(this.stored, folded.fields[0]?.cuts ?? []);
     }
     this.#shown = this.merged.encode();
     this.#since = [];

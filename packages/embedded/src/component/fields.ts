@@ -48,7 +48,7 @@ import { ConvexStore } from "./chunked/store";
 import { versionValidator } from "./chunked/version";
 import { Fences } from "./sequenced/fences";
 import { Rows } from "./sequenced/dropped";
-import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
+import { type Cut, cutValidator, applyCuts } from "./sequenced/cut";
 import { Field, STATE_SCALARS, type Owner } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
 import { Outcome } from "./outcome";
@@ -1359,7 +1359,7 @@ export const hosted = mutation({
       if (written?.row !== undefined) {
         const digest = hashValue(
           Domain.PLAIN,
-          Lineage.hosting(Cuts.apply(based.get(field), cuts), hostedOf) ?? null,
+          Lineage.hosting(applyCuts(based.get(field), cuts), hostedOf) ?? null,
         );
         const log = await writing.hosted(
           field,
@@ -2314,7 +2314,7 @@ const hosting = async (
   const hosted = new Map(
     (await new Lineage(db).pairs(Lineage.values(cuts))).map(({ id, lineage }) => [lineage, id]),
   );
-  const rendered = Lineage.hosting(Cuts.apply(value, cuts), hosted) ?? null;
+  const rendered = Lineage.hosting(applyCuts(value, cuts), hosted) ?? null;
   return {
     digest: hashValue(Domain.PLAIN, rendered),
     unmoved: Values.equal(rendered, value ?? null),

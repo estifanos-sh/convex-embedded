@@ -6,7 +6,7 @@ import type { Field } from "./field";
 import { Lists } from "./lists";
 import type { Unit } from "./placed";
 import type { Logged } from "./log";
-import { Registers, type Write } from "./keyed";
+import { CELL, Registers, registerWrite, type Write } from "./keyed";
 import { pathSlot } from "./route";
 import { sameValue } from "./same";
 import type { Adopted } from "../../../../../docs/spec/fields/log.yaml";
@@ -78,11 +78,11 @@ export class Render {
       case "map": {
         const route = { kind: kind.kind, path } as const;
         const writes = this.#units(slot).flatMap(({ op, row, index }): Write[] => {
-          const write = Registers.write(route, op, row, index);
+          const write = registerWrite(route, op, row, index);
           return write === undefined ? [] : [write];
         });
-        const winners = await Registers.all(field.db, field.ref, route, writes, knows);
-        if (kind.kind === "cell") return winners.get(Registers.CELL)?.value;
+        const winners = await new Registers(field.db, field.ref).all(route, writes, knows);
+        if (kind.kind === "cell") return winners.get(CELL)?.value;
         if (kind.kind === "set")
           return [...winners.values()].flatMap(({ value }) => (value === undefined ? [] : [value]));
         const out: Record<string, Value> = {};

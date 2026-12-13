@@ -10,7 +10,7 @@ import type { Kind } from "../../sequence/schema";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";
 import { Compile } from "./compile";
-import { type Cut, Cuts } from "./cut";
+import { type Cut, applyCuts } from "./cut";
 import { Field, type Owner } from "./field";
 import { Lineage, type Named as Pair, type Positions } from "./lineage";
 import { Scalars } from "./fragment";
@@ -318,7 +318,7 @@ export class Author {
     const field = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
     const passed = last > field.shown.get(writer.hex);
     const read = await field.head(writer.hex, counter, pushed);
-    const based = read === undefined ? head : Cuts.apply(head, read.cuts);
+    const based = read === undefined ? head : applyCuts(head, read.cuts);
     const row = await Compile.row(field, based, written, dot, this.now, read?.view);
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);

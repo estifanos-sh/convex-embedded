@@ -18,9 +18,7 @@ ignores:
   - packages/embedded/src/bundler/packer.ts # Packer
   - packages/embedded/src/client/patch.ts # Patch; one apply's state threaded through statics; worker/port.ts calls it
   - packages/embedded/src/client/value.ts # Value; the Convex value algebra (compare, equal, clone, freeze, JSON); 23 importers, component, server and devtools among them
-  - packages/embedded/src/component/sequenced/cut.ts # Cuts
   - packages/embedded/src/component/sequenced/fragment.ts # Scalars
-  - packages/embedded/src/component/sequenced/keyed.ts # Registers
   - packages/embedded/src/component/sequenced/lists.ts # Lists
   - packages/embedded/src/component/sequenced/log.ts # Log
   - packages/embedded/src/lib/limit.ts # Limit; Convex's limit refusal texts; component/meter.ts calls it 20 times

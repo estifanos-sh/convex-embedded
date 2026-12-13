@@ -1,7 +1,7 @@
 import type { GenericDocument } from "convex/server";
 import type { Value } from "convex/values";
 
-import { Cuts } from "../component/sequenced/cut";
+import { applyCuts } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
 import { fieldValue } from "../schema/field";
 import type { Seen } from "./bases";
@@ -51,7 +51,7 @@ export class Chain {
       const seen: Seen = view;
       if (seen.chained !== true) continue;
       const held = bases.find((entry) => entry.field === field)?.value;
-      this.#left.set(field, Cuts.apply(Cuts.apply(held, seen.cuts), seen.through ?? []));
+      this.#left.set(field, applyCuts(applyCuts(held, seen.cuts), seen.through ?? []));
     }
   }
 

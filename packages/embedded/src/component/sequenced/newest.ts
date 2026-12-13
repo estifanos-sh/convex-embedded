@@ -1,5 +1,5 @@
 import type { Known } from "./fragment";
-import { Registers, type Write } from "./keyed";
+import { type Write, writeOrder } from "./keyed";
 import type { Keyed } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Keyed} */
@@ -14,7 +14,7 @@ export class Newest {
       if (!known(write.writer, write.counter)) continue;
       const at = Newest.#at(write);
       const held = this.#held.get(at);
-      if (held === undefined || Registers.order(held, write) < 0) this.#held.set(at, write);
+      if (held === undefined || writeOrder(held, write) < 0) this.#held.set(at, write);
     }
   }
 

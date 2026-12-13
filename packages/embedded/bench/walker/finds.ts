@@ -2,9 +2,9 @@
  * {@link Intervals}, {@link Marks}: the linear searches the fold's placing and a text's cuts make,
  * counted as the elements `Array.prototype.find` visits while one `Placer.open` places `u` and
  * `10u` single-character units of one writer, each to the left of the one before it, and one
- * `Cuts.apply` of a cut into `m` and `10m` mark stretches.
+ * `applyCuts` of a cut into `m` and `10m` mark stretches.
  */
-import { Cuts } from "../../src/component/sequenced/cut";
+import { applyCuts } from "../../src/component/sequenced/cut";
 import { Placer, type Unit } from "../../src/component/sequenced/placed";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, Row } from "../../src/sequence/fold/row";
@@ -86,7 +86,7 @@ export class FindCost {
       after: "x",
       removed: 0,
     };
-    return await finding(() => Cuts.apply(value, [cut]));
+    return await finding(() => applyCuts(value, [cut]));
   }
 
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
