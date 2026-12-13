@@ -19,7 +19,16 @@ import { Log, type Logged, ORIGIN, type Past } from "./log";
 import { Newest } from "./newest";
 import { PAGE_SCALARS, Placer, type Unit } from "./placed";
 import { Ranks } from "./ranks";
-import { Routes, type Route } from "./route";
+import {
+  type Route,
+  PRESENCE_SLOT,
+  declaredKind,
+  pathSlot,
+  reachedSlots,
+  routeOf,
+  slotKeys,
+  textRoute,
+} from "./route";
 import { type Container, type Read as TreeRead, Tree } from "./tree";
 import { Tail } from "./tail";
 import { View } from "./view";
@@ -485,7 +494,7 @@ export class Field {
   #routes(rows: readonly Logged[], regions: readonly Row[], moving = false): Map<string, Routed> {
     const routes = new Map<string, Routed>();
     const routed = (route: Route): Routed => {
-      const key = Routes.slot(route.path);
+      const key = pathSlot(route.path);
       const held = routes.get(key);
       if (held !== undefined) return held;
       const fresh: Routed = { route, units: [] };
@@ -494,17 +503,17 @@ export class Field {
     };
     for (const { row, ts, seq } of rows)
       for (const [index, op] of row.ops.entries()) {
-        const route = Routes.of(this.kind, op);
+        const route = routeOf(this.kind, op);
         if (route !== undefined) routed(route).units.push({ op, row, index, at: { ts, seq } });
       }
     for (const row of regions)
       for (const op of row.ops) {
-        const route = Routes.of(this.kind, op);
+        const route = routeOf(this.kind, op);
         if (route !== undefined) routed(route);
       }
     if (moving && this.#paged) routed({ kind: "text", path: [], rich: this.kind.kind === "rich" });
     for (const slot of this.tail.absorbed.keys()) {
-      const route = Routes.text(this.kind, slot);
+      const route = textRoute(this.kind, slot);
       if (route !== undefined) routed(route);
     }
     return routes;
@@ -535,7 +544,7 @@ export class Field {
       switch (route.kind) {
         case "text": {
           const path = Cuts.steps(route.path);
-          const slot = Routes.slot(route.path);
+          const slot = pathSlot(route.path);
           const under = unshown?.get(slot)?.units ?? [];
           const placing = await Placer.open(
             ids,
@@ -592,9 +601,8 @@ export class Field {
           }
           for (const row of regions)
             for (const [index, op] of row.ops.entries()) {
-              const held = Routes.of(this.kind, op);
-              if (held === undefined || Routes.slot(held.path) !== Routes.slot(route.path))
-                continue;
+              const held = routeOf(this.kind, op);
+              if (held === undefined || pathSlot(held.path) !== pathSlot(route.path)) continue;
               const write = Registers.write(route, op, row, index);
               if (write !== undefined) differing.push(write);
             }
@@ -656,7 +664,7 @@ export class Field {
         if (
           next === undefined ||
           next.refused ||
-          !next.row.ops.every((op) => Routes.of(this.kind, op)?.kind === "text")
+          !next.row.ops.every((op) => routeOf(this.kind, op)?.kind === "text")
         )
           break;
       }
@@ -668,12 +676,12 @@ export class Field {
   }
 
   static #plainly(this: void, writes: readonly Write[]): Write[] {
-    return writes.filter(({ slot }) => slot !== Routes.presence);
+    return writes.filter(({ slot }) => slot !== PRESENCE_SLOT);
   }
 
   /** {@link Removed} */
   async #presence(differing: readonly Write[], newest: Newest): Promise<Cut[]> {
-    if (this.root?.removed !== true && differing.every(({ slot }) => slot !== Routes.presence))
+    if (this.root?.removed !== true && differing.every(({ slot }) => slot !== PRESENCE_SLOT))
       return [];
     const present = await Registers.present(this.db, this.ref, newest);
     return [{ kind: "presence", path: [], present: present !== false, field: this.kind }];
@@ -687,7 +695,7 @@ export class Field {
   ): Promise<Cut[]> {
     const keys = new Map<string, { path: Path; key: string }>();
     const hold = (path: Path, key: string): void => {
-      keys.set(`${Routes.slot(path)}\u0000${key}`, { path, key });
+      keys.set(`${pathSlot(path)}\u0000${key}`, { path, key });
     };
     for (const { route, key } of differing) if (route.kind === "map") hold(route.path, key);
     for (const { route } of routes)
@@ -696,7 +704,7 @@ export class Field {
     const declared = [...keys.values()]
       .sort((a, b) => b.path.length - a.path.length)
       .flatMap(({ path, key }) => {
-        const kind = Routes.declared(this.kind, path, key);
+        const kind = declaredKind(this.kind, path, key);
         return kind === undefined ? [] : [{ path, key, kind }];
       });
     const present = await Promise.all(
@@ -715,7 +723,7 @@ export class Field {
 
   /** {@link Removed} */
   async presented(value: Value | undefined, rows: readonly Logged[]): Promise<Value | undefined> {
-    const writes = this.#routed(rows).filter(({ slot }) => slot === Routes.presence);
+    const writes = this.#routed(rows).filter(({ slot }) => slot === PRESENCE_SLOT);
     if (this.root?.removed !== true && writes.length === 0) return value;
     const present = await Registers.present(
       this.db,
@@ -728,7 +736,7 @@ export class Field {
   #routed(rows: readonly Logged[]): Write[] {
     return rows.flatMap(({ row }) =>
       row.ops.flatMap((op, index) => {
-        const route = Routes.of(this.kind, op);
+        const route = routeOf(this.kind, op);
         const write = route === undefined ? undefined : Registers.write(route, op, row, index);
         return write === undefined ? [] : [write];
       }),
@@ -743,11 +751,11 @@ export class Field {
     after: View,
   ): Promise<Cut[]> {
     const slots = new Set(
-      regions.flatMap(({ ops }) => ops.flatMap((op) => Routes.reaches(this.kind, op))),
+      regions.flatMap(({ ops }) => ops.flatMap((op) => reachedSlots(this.kind, op))),
     );
     const gone = new Map<string, Promise<string[] | undefined>>();
     for (const slot of slots) {
-      const path = Routes.keys(slot);
+      const path = slotKeys(slot);
       const above: Promise<string[] | undefined>[] = [];
       for (let depth = 1; depth < path.length; depth++) {
         const held = gone.get(JSON.stringify(path.slice(0, depth)));
@@ -774,7 +782,7 @@ export class Field {
 
   async #reachedAt(slot: string, rows: readonly Logged[], after: View): Promise<boolean> {
     for (const [held, absorbed] of this.tail.absorbed) {
-      const keys = Routes.keys(held);
+      const keys = slotKeys(held);
       if (
         keys.some((_, depth) => JSON.stringify(keys.slice(0, depth + 1)) === slot) &&
         absorbed.past(this.state).reached(after.knows)
@@ -784,7 +792,7 @@ export class Field {
     for (const { row } of rows)
       if (
         after.knows(row.writer.hex, row.counter) &&
-        row.ops.some((op) => Routes.reaches(this.kind, op).includes(slot))
+        row.ops.some((op) => reachedSlots(this.kind, op).includes(slot))
       )
         return true;
     for await (const { writer, counter } of this.db
@@ -799,7 +807,7 @@ export class Field {
     const seen = new Set<string>();
     for (const { row } of slice)
       for (const op of row.ops)
-        for (const slot of Routes.reaches(this.kind, op)) {
+        for (const slot of reachedSlots(this.kind, op)) {
           const writer = row.writer.hex;
           const held = `${slot}\u0000${writer}`;
           if (seen.has(held)) continue;
@@ -824,7 +832,7 @@ export class Field {
   async #plain(differing: readonly Write[], rows: readonly Logged[]): Promise<Write[]> {
     const kept = await Promise.all(
       differing.map(async ({ route, key }) =>
-        route.kind !== "map" || Routes.declared(this.kind, route.path, key) === undefined
+        route.kind !== "map" || declaredKind(this.kind, route.path, key) === undefined
           ? true
           : !(await this.reached([...route.path, { key }], rows)),
       ),
@@ -834,10 +842,10 @@ export class Field {
 
   /** {@link Unwritten} */
   async reached(path: Path, rows: readonly Logged[]): Promise<boolean> {
-    const slot = Routes.slot(path);
+    const slot = pathSlot(path);
     const prefix = slot.slice(0, -1);
     const under = (held: string): boolean => held === slot || held.startsWith(`${prefix},`);
-    if (rows.some(({ row }) => row.ops.some((op) => under(Routes.slot(op.path))))) return true;
+    if (rows.some(({ row }) => row.ops.some((op) => under(pathSlot(op.path))))) return true;
     if ([...this.tail.absorbed.keys()].some(under)) return true;
     if (this.root?.containers.some((held) => under(held.slot)) === true) return true;
     if (this.root?.counts.some((held) => under(held.slot)) === true) return true;
@@ -958,7 +966,7 @@ export class Field {
 
   /** {@link Exact} */
   #sum(path: Path, units: readonly Unit[], regions: readonly Row[], after: View): bigint {
-    const slot = Routes.slot(path);
+    const slot = pathSlot(path);
     const { state } = this;
     let sum = BigInt(this.root?.counts.find((held) => held.slot === slot)?.sum ?? "0");
     for (const { op, row } of units)
@@ -971,8 +979,7 @@ export class Field {
     for (const row of regions)
       if (!after.knows(row.writer.hex, row.counter))
         for (const op of row.ops)
-          if (op.form.kind === "count" && Routes.slot(op.path) === slot)
-            sum -= BigInt(op.form.diff);
+          if (op.form.kind === "count" && pathSlot(op.path) === slot) sum -= BigInt(op.form.diff);
     return sum;
   }
 
@@ -1161,7 +1168,7 @@ export class Field {
     let seeded = this.seeded;
     const routes = this.#routes(rows, []);
     for (const { route, units } of routes.values()) {
-      const slot = Routes.slot(route.path);
+      const slot = pathSlot(route.path);
       const path = Cuts.steps(route.path);
       switch (route.kind) {
         case "text": {
@@ -1245,7 +1252,7 @@ export class Field {
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
       containers: this.#folded,
       ...(seeded.same(this.seeded) ? {} : { seeded: seeded.bytes }),
-      ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
+      ...(writes.some(({ slot }) => slot === PRESENCE_SLOT) ? { removed: true } : {}),
       ...(digest === undefined ? {} : { digest }),
       ...(ids.split.length === 0 ? {} : { moving: [...ids.split] }),
       ...(reclaim?.kind === "pinned" ? { reclaim: { ...reclaim, pinners: [...pinners] } } : {}),

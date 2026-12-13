@@ -8,7 +8,7 @@ import type { Cut } from "./cut";
 import { Cuts } from "./cut";
 import type { Known } from "./fragment";
 import type { Newest } from "./newest";
-import { Routes, type Route } from "./route";
+import { type Route, PRESENCE_SLOT, pathSlot } from "./route";
 import type { Adopted, Keyed, Removed } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -40,7 +40,7 @@ export class Registers {
 
   static write(this: void, route: Route, op: Op, row: Row, index: number): Write | undefined {
     const base = {
-      slot: Routes.slot(route.path),
+      slot: pathSlot(route.path),
       route,
       stamp: row.stamp,
       writer: row.writer.hex,
@@ -106,7 +106,7 @@ export class Registers {
     return winner === undefined ? undefined : winner.value !== undefined;
   }
 
-  static readonly #presence = { slot: Routes.presence, key: CELL };
+  static readonly #presence = { slot: PRESENCE_SLOT, key: CELL };
 
   /** {@link Omitted} */
   static async set(
@@ -117,7 +117,7 @@ export class Registers {
     key: string,
     newest: Newest,
   ): Promise<boolean | undefined> {
-    const slot = Routes.slot(route.path);
+    const slot = pathSlot(route.path);
     const winner = await Registers.#winner(db, field, { slot, key, route }, newest);
     return winner === undefined ? undefined : winner.value !== undefined;
   }
@@ -131,7 +131,7 @@ export class Registers {
     writes: readonly Write[],
     known: Known,
   ): Promise<Map<string, Write>> {
-    const slot = Routes.slot(route.path);
+    const slot = pathSlot(route.path);
     const out = new Map<string, Write>();
     const put = (write: Write): void => {
       const held = out.get(write.key);

@@ -5,7 +5,7 @@ import { ReplicaWriter } from "../component/replicawriter";
 import { type Bodied, type Counted, Meter, type Opened } from "../component/meter";
 import { type Entry as OutcomeEntry, Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
-import { Claim } from "../component/sequenced/claim";
+import { claimedRows, keptRows } from "../component/sequenced/claim";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
 import type { Refused } from "../component/sequenced/answers";
@@ -1000,8 +1000,8 @@ export class Call {
       clock: pushed.clock,
       minted: pushed.minted,
       ...(request.from === undefined ? {} : { from: request.from }),
-      rows: Claim.rows(pushed),
-      ...Claim.keep(pushed),
+      rows: claimedRows(pushed),
+      ...keptRows(pushed),
       acked: request.acked,
       epoch: request.epoch,
     };

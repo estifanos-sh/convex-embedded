@@ -1,6 +1,6 @@
 import { Row } from "../../sequence/fold/row";
 import { Absorbed } from "./absorbed";
-import { Routes } from "./route";
+import { pathSlot } from "./route";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
 import type { Absorbed as AbsorbedLaw, Delta } from "../../../../../docs/spec/fields/log.yaml";
@@ -78,7 +78,7 @@ export class Handed {
         : {
             writer: row.writer.hex,
             counter: row.counter,
-            slots: row.ops.map(({ path }) => Routes.slot(path)),
+            slots: row.ops.map(({ path }) => pathSlot(path)),
           };
     this.#dots.set(key, dot);
     return dot;

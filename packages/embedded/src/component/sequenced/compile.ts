@@ -14,7 +14,7 @@ import type { Field } from "./field";
 import { Lists } from "./lists";
 import type { Logged } from "./log";
 import type { Unit } from "./placed";
-import { Routes } from "./route";
+import { pathSlot } from "./route";
 import { Scalars } from "./fragment";
 import type { Ranks } from "./ranks";
 import { View } from "./view";
@@ -174,10 +174,10 @@ export class Compile {
 
   async #text(path: Path, changes: readonly Change[]): Promise<void> {
     if (changes.length === 0) return;
-    const slot = Routes.slot(path);
+    const slot = pathSlot(path);
     const units: Unit[] = this.tail.flatMap(({ row, ts, seq }) =>
       row.ops.flatMap((op, index) =>
-        Routes.slot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
+        pathSlot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
       ),
     );
     const seek = await this.field.seek(slot, units, this.#known);

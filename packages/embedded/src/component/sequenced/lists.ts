@@ -11,7 +11,7 @@ import { arrayBuffer } from "./bytes";
 import { Log, type Logged } from "./log";
 import { Marks } from "./marks";
 import { type Listed as Carried, Tail } from "./tail";
-import { Routes } from "./route";
+import { pathSlot } from "./route";
 import { View } from "./view";
 import type {
   Listed,
@@ -109,7 +109,7 @@ export class Lists {
         }),
       );
     const floor = new View(seed.frontier());
-    const slot = Routes.slot(path);
+    const slot = pathSlot(path);
     const passed = (mark?.rows ?? 0) + covered;
     await db.insert("fieldSeeded", {
       field,
@@ -214,7 +214,7 @@ export class Lists {
     read?: Read,
     after?: View,
   ): Promise<Loaded> {
-    const slot = Routes.slot(path);
+    const slot = pathSlot(path);
     const { mark, undercut } = await Lists.#mark(db, field, slot, rows, read, after);
     const key = mark === undefined ? `${slot}\u0000` : `${slot}\u0000${Tail.key(mark)}`;
     const held = read?.held.get(key) ?? Lists.#stored(db, field, slot, key, mark, read?.tail);
@@ -421,7 +421,7 @@ export class Lists {
     const held = new Row(row.writer, row.counter, row.stamp, row.frontier, ops);
     await db.insert("fieldLists", {
       field,
-      slot: Routes.slot(path),
+      slot: pathSlot(path),
       ts: Log.stamped(db, ts),
       seq,
       row: held.encode().slice().buffer,

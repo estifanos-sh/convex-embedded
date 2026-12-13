@@ -9,7 +9,13 @@
  * past the page keys it meets.
  */
 import type { Mark, Run } from "../../src/component/sequenced/fragment";
-import { type Cursor, type Header, type Part, Sown } from "../../src/component/sequenced/sown";
+import {
+  type Cursor,
+  type Header,
+  type Part,
+  sownHeader,
+  sownPart,
+} from "../../src/component/sequenced/sown";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Writer as Bytes } from "../../src/lib/writer";
@@ -300,7 +306,7 @@ export class SownParts {
   #header(): Header {
     const root = this.typing.root ?? broken("no root");
     this.tally.excepted += Array.isArray(root.folded) && root.folded.length > 0 ? 1 : 0;
-    const header: Header = Reflect.apply(Sown.header, undefined, [root]);
+    const header: Header = Reflect.apply(sownHeader, undefined, [root]);
     return header;
   }
 
@@ -330,7 +336,7 @@ export class SownParts {
       const { counted } = typing.store;
       const [documents, bytes] = [counted.documents, counted.bytes];
       const part: Part = await typing.store.run(async ({ db }) =>
-        Reflect.apply(Sown.part, undefined, [db, FIELD, header, from, ROOM]),
+        Reflect.apply(sownPart, undefined, [db, FIELD, header, from, ROOM]),
       );
       tally.parts += 1;
       tally.read += counted.documents - documents;

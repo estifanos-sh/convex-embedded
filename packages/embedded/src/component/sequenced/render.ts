@@ -7,7 +7,7 @@ import { Lists } from "./lists";
 import type { Unit } from "./placed";
 import type { Logged } from "./log";
 import { Registers, type Write } from "./keyed";
-import { Routes } from "./route";
+import { pathSlot } from "./route";
 import { sameValue } from "./same";
 import type { Adopted } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -39,7 +39,7 @@ export class Render {
   #units(slot: string): Unit[] {
     return this.tail.flatMap(({ row, ts, seq }) =>
       row.ops.flatMap((op, index) =>
-        Routes.slot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
+        pathSlot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
       ),
     );
   }
@@ -47,7 +47,7 @@ export class Render {
   async #walk(kind: Kind, path: Path): Promise<Value | undefined> {
     const { field } = this;
     const { knows } = field.shown;
-    const slot = Routes.slot(path);
+    const slot = pathSlot(path);
     if (path.length > 0 && kind.kind !== "map" && !(await field.reached(path, this.tail)))
       return undefined;
     switch (kind.kind) {

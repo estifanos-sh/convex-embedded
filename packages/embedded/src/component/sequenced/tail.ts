@@ -6,7 +6,7 @@ import { Row } from "../../sequence/fold/row";
 import { Absorbed, absorbedValidator } from "./absorbed";
 import { arrayBuffer } from "./bytes";
 import { Log, type Logged } from "./log";
-import { Routes } from "./route";
+import { pathSlot } from "./route";
 import { View } from "./view";
 import type { Stored } from "./lists";
 import type { Marks } from "./marks";
@@ -265,7 +265,7 @@ export class Tail {
     if (this.absorbed.size === 0) return;
     for (const [writer, held] of this.#rows)
       for (const [counter, { row, refused }] of held) {
-        const slots = row.ops.map(({ path }) => Routes.slot(path));
+        const slots = row.ops.map(({ path }) => pathSlot(path));
         if (
           refused ||
           slots.length === 0 ||

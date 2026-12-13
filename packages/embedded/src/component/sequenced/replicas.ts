@@ -22,7 +22,7 @@ import { LETTER } from "./judged";
 import { Paged } from "../../server/paged";
 import { Hex } from "../../lib/digest";
 import { Ancestry } from "./ancestry";
-import { Claim, type Envelope } from "./claim";
+import { type Envelope, claimDigest } from "./claim";
 import { Receipts } from "./receipts";
 import type { Admissions } from "./admissions";
 import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
@@ -369,7 +369,7 @@ export class Replicas {
       readyThrough,
       this.receipt,
       (receipt) =>
-        receipt.claim === Claim.of(envelope, rows)
+        receipt.claim === claimDigest(envelope, rows)
           ? "receipted"
           : Hex.encode(new Uint8Array(receipt.seed)) ===
               Hex.encode(new Uint8Array(envelope.randomSeed))
@@ -458,7 +458,7 @@ export class Replicas {
     const counter = envelope.mutationId;
     const receipt: Receipt = {
       counter,
-      claim: Claim.of(envelope, rows),
+      claim: claimDigest(envelope, rows),
       seed: envelope.randomSeed,
       outcome,
       ...(effects === undefined ? {} : { effects }),

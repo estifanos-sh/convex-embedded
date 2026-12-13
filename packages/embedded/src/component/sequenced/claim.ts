@@ -30,60 +30,53 @@ export const envelopeValidator = () =>
 export type Envelope = Infer<ReturnType<typeof envelopeValidator>>;
 
 /** {@link ClaimLaw} */
-export class Claim {
-  /** {@link ClaimLaw} */
-  static rows(
-    this: void,
-    pushed: { readonly fields: readonly { readonly row: ArrayBuffer }[] },
-  ): ArrayBuffer[] {
-    return pushed.fields.map(({ row }) => row);
-  }
+export function claimedRows(pushed: {
+  readonly fields: readonly { readonly row: ArrayBuffer }[];
+}): ArrayBuffer[] {
+  return pushed.fields.map(({ row }) => row);
+}
 
-  /** {@link Reminted} */
-  static keyed(
-    this: void,
-    pushed: {
-      readonly held?:
-        | readonly {
-            readonly field: string;
-            readonly rows: readonly {
-              readonly address: readonly string[];
-              readonly row: ArrayBuffer;
-            }[];
-          }[]
-        | undefined;
-    },
-  ): Keyed | undefined {
-    const entries = (pushed.held ?? []).flatMap(({ field, rows }, at) =>
-      rows.map(({ address, row }) => ({ at, field, address: [...address], row })),
-    );
-    return entries.length === 0 ? undefined : Paged.encode(entries);
-  }
+/** {@link Reminted} */
+export function keyedRows(pushed: {
+  readonly held?:
+    | readonly {
+        readonly field: string;
+        readonly rows: readonly {
+          readonly address: readonly string[];
+          readonly row: ArrayBuffer;
+        }[];
+      }[]
+    | undefined;
+}): Keyed | undefined {
+  const entries = (pushed.held ?? []).flatMap(({ field, rows }, at) =>
+    rows.map(({ address, row }) => ({ at, field, address: [...address], row })),
+  );
+  return entries.length === 0 ? undefined : Paged.encode(entries);
+}
 
-  /** {@link Reminted} */
-  static keep(this: void, pushed: Parameters<typeof Claim.keyed>[0]): { keyed?: Keyed } {
-    const keyed = Claim.keyed(pushed);
-    return keyed === undefined ? {} : { keyed };
-  }
+/** {@link Reminted} */
+export function keptRows(pushed: Parameters<typeof keyedRows>[0]): { keyed?: Keyed } {
+  const keyed = keyedRows(pushed);
+  return keyed === undefined ? {} : { keyed };
+}
 
-  static of(this: void, push: Envelope, rows: readonly ArrayBuffer[]): string {
-    const text = (part: string) => new TextEncoder().encode(part);
-    const value = (part: unknown) => Writer.encode((out) => out.value(part));
-    const hasher = new Hasher(Domain.RECORD_CLAIM)
-      .bytes(text(push.replicaId))
-      .fixed(u64(push.mutationId))
-      .bytes(text(push.logicalFingerprint))
-      .bytes(text(push.runtime))
-      .bytes(text(push.functionName))
-      .bytes(value(push.args))
-      .bytes(value(push.idPaths))
-      .fixed(u64(push.mutationTime))
-      .bytes(new Uint8Array(push.randomSeed))
-      .bytes(value(push.localSchedules))
-      .bytes(value(push.uploads))
-      .bytes(value(push.revisionCheckpoints))
-      .bytes(value(push.inserts));
-    for (const row of rows) hasher.bytes(new Uint8Array(row));
-    return Hex.encode(hasher.finish());
-  }
+export function claimDigest(push: Envelope, rows: readonly ArrayBuffer[]): string {
+  const text = (part: string) => new TextEncoder().encode(part);
+  const value = (part: unknown) => Writer.encode((out) => out.value(part));
+  const hasher = new Hasher(Domain.RECORD_CLAIM)
+    .bytes(text(push.replicaId))
+    .fixed(u64(push.mutationId))
+    .bytes(text(push.logicalFingerprint))
+    .bytes(text(push.runtime))
+    .bytes(text(push.functionName))
+    .bytes(value(push.args))
+    .bytes(value(push.idPaths))
+    .fixed(u64(push.mutationTime))
+    .bytes(new Uint8Array(push.randomSeed))
+    .bytes(value(push.localSchedules))
+    .bytes(value(push.uploads))
+    .bytes(value(push.revisionCheckpoints))
+    .bytes(value(push.inserts));
+  for (const row of rows) hasher.bytes(new Uint8Array(row));
+  return Hex.encode(hasher.finish());
 }

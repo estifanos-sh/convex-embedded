@@ -20,7 +20,7 @@ import { Field } from "../../src/component/sequenced/field";
 import { Fragment, type Known } from "../../src/component/sequenced/fragment";
 import { Log } from "../../src/component/sequenced/log";
 import { Placer, type Unit } from "../../src/component/sequenced/placed";
-import { Routes } from "../../src/component/sequenced/route";
+import { pathSlot } from "../../src/component/sequenced/route";
 import type { Ranks } from "../../src/component/sequenced/ranks";
 import { Tail } from "../../src/component/sequenced/tail";
 import { Tree } from "../../src/component/sequenced/tree";
@@ -357,16 +357,16 @@ export class LocatedCheck {
       const db = LocatedCheck.db(ctx);
       const field = await Field.open(db, FIELD, KIND, snapshot, new Tail());
       const units = this.#units(await field.rows(view));
-      const placing = await field.whole(Routes.slot([]), units, view);
+      const placing = await field.whole(pathSlot([]), units, view);
       return placing.fragment?.render(view.knows)[0] ?? "";
     });
   }
 
   #units(rows: readonly { row: Row; ts: bigint; seq: number }[]): Unit[] {
-    const slot = Routes.slot([]);
+    const slot = pathSlot([]);
     return rows.flatMap(({ row, ts, seq }) =>
       row.ops.flatMap((op, index) =>
-        Routes.slot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
+        pathSlot(op.path) === slot ? [{ op, row, index, at: { ts, seq } }] : [],
       ),
     );
   }
@@ -386,7 +386,7 @@ export class LocatedCheck {
       const opened = async () => await Field.open(db, FIELD, KIND, snapshot, new Tail());
       const field = await opened();
       const units = this.#units(await field.rows(view));
-      const slot = Routes.slot([]);
+      const slot = pathSlot([]);
       if (meter !== undefined) {
         const main = await opened();
         await meter.whole.count(this.store, async () => await main.whole(slot, units, known));
