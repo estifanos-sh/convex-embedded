@@ -187,13 +187,15 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
         ...(named.length === 0 ? [] : [exports(named)]),
         ...(named.length === names.length ? [] : ["export default $transports.default;"]),
         ...(names.some((name) => this.graph.manifest[moduleId]?.[name]?.kind === "mutation")
-          ? [`export const ${Transport.RUN} = Runs.of($app, ${JSON.stringify(moduleId)});`]
+          ? [
+              `export const ${Transport.RUN} = new Transports($app, ${JSON.stringify(moduleId)}).runs();`,
+            ]
           : []),
       ];
       sources.set(
         at,
         `${HEADER}
-import { Runs, Transports } from "@estifanos-sh/convex-embedded/internal/transport";
+import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "${Generated.#specifier(at, file)}";
 

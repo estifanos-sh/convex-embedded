@@ -1,18 +1,12 @@
-import { ConvexError, v } from "convex/values";
-import {
-  internalMutationGeneric,
-  type GenericDataModel,
-  type GenericMutationCtx,
-  type RegisteredMutation,
-  type TransactionMetrics,
-} from "convex/server";
+import { ConvexError } from "convex/values";
+import type { GenericDataModel, GenericMutationCtx, TransactionMetrics } from "convex/server";
 
 import { Loads } from "../component/loads";
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { validateJson } from "../client/validate";
-import { EmbeddedDefinitionError, hostedError, redacted } from "../lib/error";
+import { hostedError, redacted } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
@@ -24,28 +18,16 @@ import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage, type Named } from "../component/sequenced/lineage";
 import { Lineages } from "./lineage";
-import {
-  type Postponed,
-  type Ran,
-  ranValidator,
-  type Replayed,
-  type RunRequest,
-  runValidator,
-} from "./batch";
-import { Crossed } from "./crossed";
+import type { Postponed, Ran, Replayed, RunRequest } from "./batch";
 import { Carry } from "./carry";
 import type { HeadsAnswer } from "../component/chunked/heads";
 import { Inserts } from "./inserts";
-import { Mutation } from "./mutation";
 import { Overtaken } from "./overtaken";
 import { type LogEntry, type Logs, Replays } from "./replays";
 import { Transport } from "./transport";
 import { Push } from "../component/chunked/push";
 import { Unpushed } from "../component/chunked/unpushed";
-import type {
-  Runs as RunsLaw,
-  Transport as ReplayTransport,
-} from "../../../../docs/spec/mutations/replay.yaml";
+import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Cut, Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Deferred, Fence, Hosted, Walk } from "../../../../docs/spec/fields/log.yaml";
@@ -59,38 +41,6 @@ export class Runs {
     private readonly ctx: Ctx,
     private readonly replaying: ReadonlyMap<string, Replays>,
   ) {}
-
-  /** The module's shared run of a call's records, its transport ({@link ReplayTransport}). */
-  static of(
-    this: void,
-    app: Readonly<Record<string, unknown>>,
-    module: string,
-  ): RegisteredMutation<"internal", Record<string, unknown>, unknown> {
-    if (Object.hasOwn(app, Transport.RUN))
-      throw new EmbeddedDefinitionError(`${module}:${Transport.RUN} is reserved.`);
-    const replaying = new Map(
-      Object.entries(app).flatMap(([name, value]) => {
-        const held =
-          (typeof value === "function" || (typeof value === "object" && value !== null)) &&
-          Transport.KEY in value
-            ? value[Transport.KEY]
-            : undefined;
-        return held instanceof Mutation && Transport.visibility(value) === "public"
-          ? [[name === "default" ? module : `${module}:${name}`, new Replays(held, true)] as const]
-          : [];
-      }),
-    );
-    return internalMutationGeneric({
-      get args() {
-        return { [Transport.FIELD]: v.any() };
-      },
-      handler: async (ctx: Ctx, { [Transport.FIELD]: run }: Record<string, unknown>) =>
-        Crossed.encode(
-          ranValidator(),
-          await new Runs(ctx, replaying).run(Crossed.decode(runValidator(), run)),
-        ),
-    });
-  }
 
   async run({
     records,

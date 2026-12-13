@@ -1103,7 +1103,7 @@ export class Carry {
         answer: { born: fields, effects: { inserts: inserted } },
       }),
       sent: Versions.most({
-        envelope: Envelopes.of(WRITER, CURRENT_WIRE_CONTRACT_ID, decoded),
+        envelope: new Envelopes(WRITER, CURRENT_WIRE_CONTRACT_ID).encode(decoded),
         filed: [TABLE],
         effects: { inserts: Taken.encode(inserted) },
         fence: Paged.encode(rowsOf),

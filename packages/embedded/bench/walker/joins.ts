@@ -1,6 +1,6 @@
 /**
  * {@link Cost}, {@link Projected}: a join of `n` and `10n` posts, each `{ ...post, author }`, its
- * open and a one-row change answered through `Answer.of`; counts the change's bytes, the open's
+ * open and a one-row change answered through `Answer.read`; counts the change's bytes, the open's
  * against its result's, and whether a join whose result is about 10 MiB is answered.
  */
 import { componentsGeneric } from "convex/server";
@@ -57,9 +57,7 @@ export class JoinCost {
       ...posts.map((fields) => ({ table: "posts", rowId: fields._id, fields, mergeFields: [] })),
       ...users.map((fields) => ({ table: "users", rowId: fields._id, fields, mergeFields: [] })),
     ];
-    const answered = await Answer.of(
-      JoinCost.#ctx(),
-      JoinCost.#installation(),
+    const answered = await new Answer(JoinCost.#ctx(), JoinCost.#installation()).read(
       value,
       rows,
       Answer.disclosed(value, rows),
@@ -159,33 +157,18 @@ export class JoinCost {
       of.map((fields) => ({ table: "posts", rowId: fields._id, fields, mergeFields: [] }));
     const first = posts.slice(0, 20);
     const held = rows(first);
-    const known = await Answer.of(
-      ctx,
-      installation,
-      first,
-      held,
-      Answer.disclosed(first, held),
-      [],
-      {
-        known: new ArrayBuffer(0),
-        whole: false,
-      },
-    );
+    const answer = new Answer(ctx, installation);
+    const known = await answer.read(first, held, Answer.disclosed(first, held), [], {
+      known: new ArrayBuffer(0),
+      whole: false,
+    });
     const all = rows(posts);
     const bytes = DocumentSize.value(posts);
     try {
-      const answered = await Answer.of(
-        ctx,
-        installation,
-        posts,
-        all,
-        Answer.disclosed(posts, all),
-        [],
-        {
-          known: known.prints,
-          whole: true,
-        },
-      );
+      const answered = await answer.read(posts, all, Answer.disclosed(posts, all), [], {
+        known: known.prints,
+        whole: true,
+      });
       return { rows: bytes, answer: DocumentSize.value(answered) };
     } catch (error) {
       const data = error instanceof ConvexError ? record(error.data) : undefined;

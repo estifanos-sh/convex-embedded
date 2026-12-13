@@ -1,6 +1,6 @@
 /**
  * The page answer's files, held (the audit's C6): a page of `rows` rows each naming a file, one
- * row changed. An answer reads every file once (`Answer.of`), so the page's watch depends on each,
+ * row changed. An answer reads every file once (`Answer.read`), so the page's watch depends on each,
  * but looks up a URL and sends an entry only for the files of the changed row: what is counted is
  * those URL lookups and the bytes of the entries sent.
  */
@@ -40,7 +40,7 @@ export class FilesCost {
           return `https://files.example/${id}`;
         },
       },
-    } as unknown as Parameters<typeof Answer.of>[0];
+    } as unknown as ConstructorParameters<typeof Answer>[0];
     const items = Array.from({ length: rows }, (_, at) => ({
       _id: `notes|${at}`,
       file: `file${String(at).padStart(6, "0")}`,
@@ -53,12 +53,13 @@ export class FilesCost {
     }));
     const value = { page: items };
     const returned = Answer.disclosed(value, joined);
-    const everything = await Answer.of(ctx, installation, value, joined, returned, [], {
+    const answer = new Answer(ctx, installation);
+    const everything = await answer.read(value, joined, returned, [], {
       known: new ArrayBuffer(0),
       whole: false,
     });
     counted.urls = 0;
-    const answered = await Answer.of(ctx, installation, value, joined, returned, [], {
+    const answered = await answer.read(value, joined, returned, [], {
       known: everything.prints.slice(8),
       whole: false,
     });

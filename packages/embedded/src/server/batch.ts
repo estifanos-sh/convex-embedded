@@ -884,8 +884,4 @@ export class Envelopes {
       inserts: pushed.inserts,
     };
   }
-
-  static of(this: void, replicaId: string, contractId: string, pushed: Pushed): Envelope {
-    return new Envelopes(replicaId, contractId).encode(pushed);
-  }
 }

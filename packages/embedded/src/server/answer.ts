@@ -227,19 +227,6 @@ export class Answer {
     return returned;
   }
 
-  static async of(
-    this: void,
-    ctx: Reader,
-    installation: Installation,
-    value: unknown,
-    rows: readonly QueryRow[],
-    returned: ReadonlySet<QueryRow>,
-    minted: readonly Minted[],
-    ask: Ask,
-  ): Promise<Answered> {
-    return await new Answer(ctx, installation).read(value, rows, returned, minted, ask);
-  }
-
   async read(
     value: unknown,
     rows: readonly QueryRow[],

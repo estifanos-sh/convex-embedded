@@ -1,16 +1,28 @@
-import type { RegisteredMutation, RegisteredQuery } from "convex/server";
+import {
+  internalMutationGeneric,
+  type GenericDataModel,
+  type GenericMutationCtx,
+  type RegisteredMutation,
+  type RegisteredQuery,
+} from "convex/server";
+import { v } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import { ranValidator, runValidator } from "./batch";
+import { Crossed } from "./crossed";
 import { Mutation } from "./mutation";
 import { Queried } from "./queried";
 import { QueryRun } from "./query";
 import { Replays } from "./replays";
+import { Runs } from "./runs";
 import { Transport } from "./transport";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 import type {
   Transport as ReplayTransport,
   Stale,
 } from "../../../../docs/spec/mutations/replay.yaml";
+
+type Ctx = GenericMutationCtx<GenericDataModel>;
 
 type Carried<Function> = Function extends { isQuery: true }
   ? RegisteredQuery<"internal", Record<string, unknown>, unknown>
@@ -45,6 +57,39 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         `${Transport.MODULE}/${this.module} was generated for another version of ${this.module} (${stale.map((name) => `${this.module}:${name}`).join(", ")}): run the Convex Embedded bundler (\`vite build\`, or the Metro or unplugin build) before deploying.`,
       );
     return Object.fromEntries(carried);
+  }
+
+  /** {@link ReplayTransport} */
+  runs(): RegisteredMutation<"internal", Record<string, unknown>, unknown> {
+    if (Object.hasOwn(this.app, Transport.RUN))
+      throw new EmbeddedDefinitionError(`${this.module}:${Transport.RUN} is reserved.`);
+    const replaying = new Map(
+      Object.entries(this.app).flatMap(([name, value]) => {
+        const held =
+          (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+          Transport.KEY in value
+            ? value[Transport.KEY]
+            : undefined;
+        return held instanceof Mutation && Transport.visibility(value) === "public"
+          ? [
+              [
+                name === "default" ? this.module : `${this.module}:${name}`,
+                new Replays(held, true),
+              ] as const,
+            ]
+          : [];
+      }),
+    );
+    return internalMutationGeneric({
+      get args() {
+        return { [Transport.FIELD]: v.any() };
+      },
+      handler: async (ctx: Ctx, { [Transport.FIELD]: run }: Record<string, unknown>) =>
+        Crossed.encode(
+          ranValidator(),
+          await new Runs(ctx, replaying).run(Crossed.decode(runValidator(), run)),
+        ),
+    });
   }
 
   static #registered(

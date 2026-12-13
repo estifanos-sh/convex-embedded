@@ -163,9 +163,7 @@ export class SplitCost {
         }));
         const items = layout.augmented ? page.map((row) => ({ ...row, x: 0 })) : page;
         const value = { page: items, isDone, continueCursor, splitCursor: null, pageStatus: null };
-        const answered = await Answer.of(
-          ctx,
-          installation,
+        const answered = await new Answer(ctx, installation).read(
           value,
           joined,
           Answer.disclosed(value, joined),

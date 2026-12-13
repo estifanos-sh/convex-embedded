@@ -62,7 +62,7 @@ import { e } from "../../src/values";
 import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
-import { Runs } from "../../src/server/runs";
+import type { Runs } from "../../src/server/runs";
 import { Settle } from "../../src/server/settle";
 import { Transport } from "../../src/server/transport";
 import { Transports } from "../../src/server/transports";
@@ -913,10 +913,11 @@ export class App {
     registry.add("embedded:pull", embedded.pull);
     for (const [name, registration] of Object.entries(notes))
       registry.add(`${MODULE}:${name}`, registration);
-    const transports = new Transports(notes, MODULE).register(NAMES);
+    const moduleTransports = new Transports(notes, MODULE);
+    const transports = moduleTransports.register(NAMES);
     for (const [name, registration] of Object.entries(transports))
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
-    registry.add(App.RUN, Runs.of(notes, MODULE));
+    registry.add(App.RUN, moduleTransports.runs());
     const settle = this.#settle;
     const settled: Record<string, unknown> = {
       run: settle.run,
