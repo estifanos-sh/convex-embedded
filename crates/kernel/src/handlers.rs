@@ -161,7 +161,7 @@ impl<S> Context<'_, S> {
 }
 
 impl Context<'_, EmbeddedStore> {
-    /// docs/spec/storage/lifecycle.yaml, Stepped
+    /// docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/runtime/kernel.yaml, Broken
     fn step<T>(
         &mut self,
         work: impl FnOnce(&mut Context<'_>) -> Result<T, Fault>,
@@ -1021,7 +1021,7 @@ impl Handlers {
         out
     }
 
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
+    /// docs/spec/runtime/kernel.yaml, Recorded, Broken; docs/spec/storage/end.md, Failed
     fn sync(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
