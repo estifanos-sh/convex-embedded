@@ -56,12 +56,12 @@ struct Account: Equatable, Sendable {
 /// or uses a passkey for the deployment's `RP_ID` (this app's `webcredentials` domain), and the
 /// `finish` mutation answers the session. The session is kept in the Keychain, so a launch, and a
 /// launch offline, signs in again with no ceremony; a forced fetch refreshes it.
-final class SignIn: AuthProvider, @unchecked Sendable {
+@MainActor
+final class SignIn: AuthProvider {
   typealias T = Account
 
   private let deployment: String
-  /// The name the next `login` signs in or up as.
-  var name = ""
+  weak var app: AppModel?
 
   init(deployment: String) { self.deployment = deployment }
 
@@ -69,7 +69,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
   static var remembered: Bool { Minted.read() != nil }
 
   func login(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> Account {
-    let name = self.name
+    guard case .entry(let name) = app?.auth else { throw CancellationError() }
     let start = try await call("auth:startSignInWithUsernamePasskey", ["username": .string(name)])
     guard start["success"] == .bool(true), let options = start["options"] else {
       throw Failure(message: Self.said(start["userError"]))
@@ -116,7 +116,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
     Minted.clear()
   }
 
-  func extractIdToken(from authResult: Account) -> String { authResult.token }
+  nonisolated func extractIdToken(from authResult: Account) -> String { authResult.token }
 
   /// A public mutation through the deployment's HTTP API, as Convex Auth's own clients call its
   /// sign-in mutations: they answer before the client's socket holds a token.
@@ -321,15 +321,14 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
 @MainActor @Observable
 final class AppModel {
   /// Where sign-in stands. `restore` and `entry` wait on a sign-in and end on its answer only
-  /// while still the current state (an entry by its number); `exit` waits on a sign-out, which a
+  /// while still the current state; `exit` waits on a sign-out, which a
   /// sign-in awaits before it starts, so it never signs out the user who signed in meanwhile.
   enum Auth {
     /// Signing in again as the name this device signed in with last.
     case restore
     case signedOut
     case failed(Failure)
-    /// Signing in as a name just given, the sign-in this number names.
-    case entry(Int)
+    case entry(String)
     case signedIn(Workspace)
     /// Signing out: the task ends once the workspace closed and the client logged out.
     case exit(Task<Void, Never>)
@@ -357,28 +356,30 @@ final class AppModel {
   var signInDetail: String? {
     if case .failed(let failure) = auth { failure.detail } else { nil }
   }
-  @ObservationIgnored private let provider: SignIn
-  @ObservationIgnored private var entries = 0
-  @ObservationIgnored private var shared: Session?
-  @ObservationIgnored private var following: AnyCancellable?
+  private enum Peers {
+    case idle, requested
+    case watched(Session, AnyCancellable)
+  }
+  @ObservationIgnored private var peers = Peers.idle
 
   init(deploymentUrl: String, siteUrl: String) {
     let provider = SignIn(deployment: deploymentUrl)
-    self.provider = provider
     site = siteUrl.isEmpty ? nil : siteUrl
     client = ConvexClientWithAuth(
       deploymentUrl: deploymentUrl, authProvider: provider,
       exporter: siteUrl.isEmpty ? nil : Telemetry(site: siteUrl, deployment: deploymentUrl))
     connection = Connection(client, deployed: !deploymentUrl.isEmpty)
+    provider.app = self
     connection.opened = { [weak self] in self?.workspace?.reopen() }
   }
 
   /// Opens the session, which costs nothing while no other device of the user is reachable
   /// (docs/spec/sync/peers.yaml, Dialed), then signs in again as the name this device used last.
   func start() async {
-    if shared == nil, let opened = try? await Session.open(client) {
-      shared = opened
-      following = opened.watchState()
+    guard case .idle = peers else { return }
+    peers = .requested
+    if let opened = try? await Session.open(client) {
+      let following = opened.watchState()
         .receive(on: DispatchQueue.main)
         .sink { [weak self] state in
           MainActor.assumeIsolated {
@@ -386,6 +387,9 @@ final class AppModel {
             self.session = state
           }
         }
+      peers = .watched(opened, following)
+    } else {
+      peers = .idle
     }
     guard case .restore = auth else { return }
     guard SignIn.remembered else {
@@ -412,12 +416,9 @@ final class AppModel {
     case .entry, .exit, .signedIn: return
     case .restore, .signedOut, .failed: break
     }
-    entries += 1
-    let entry = entries
-    auth = .entry(entry)
-    provider.name = shown
+    auth = .entry(shown)
     let result = await client.login()
-    guard case .entry(entry) = auth else { return }
+    guard case .entry(shown) = auth else { return }
     switch result {
     case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
     // `loginFromCache` keeps the held session on a `URLError`, so `call` throws it unsaid and only a

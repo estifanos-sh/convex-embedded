@@ -7,24 +7,17 @@ import SwiftUI
 /// queries; the results shown are the newest search whose first pages have answered.
 @MainActor @Observable
 final class Search {
-  struct Found: Equatable {
+  struct Found {
     var pages: [(space: SpaceModel, page: PageRow)] = []
     var hits: [(space: SpaceModel, hit: Hit)] = []
     var loading = false
-
-    static func == (a: Found, b: Found) -> Bool {
-      a.loading == b.loading && a.pages.map(\.page.id) == b.pages.map(\.page.id)
-        && a.hits.map(\.hit.id) == b.hits.map(\.hit.id)
-    }
   }
 
   var query = "" {
     didSet { if query != oldValue { reopen() } }
   }
-  private(set) var found = Found()
   @ObservationIgnored private let workspace: Workspace
-  @ObservationIgnored private var titles: [String: Pages<PageRow>] = [:]
-  @ObservationIgnored private var texts: [String: Pages<Hit>] = [:]
+  private var reads: [SpaceID: (titles: Pages<PageRow>, texts: Pages<Hit>)] = [:]
 
   init(workspace: Workspace) {
     self.workspace = workspace
@@ -38,26 +31,20 @@ final class Search {
   func reopen() {
     close()
     let text = query.trimmingCharacters(in: .whitespaces)
-    guard !text.isEmpty else {
-      found = Found()
-      return
-    }
+    guard !text.isEmpty else { return }
     for space in workspace.ordered where space.kind == .shared {
       let args: [String: ConvexEncodable?] = ["space": space.id, "query": text]
       let pages = Pages<PageRow>(workspace.client, "pages:search", args, numItems: 20)
       let hits = Pages<Hit>(workspace.client, "blocks:search", args, numItems: 20)
-      pages.changed = { [weak self] in self?.gather() }
-      hits.changed = { [weak self] in self?.gather() }
-      titles[space.id] = pages
-      texts[space.id] = hits
+      reads[space.id] = (pages, hits)
     }
-    gather()
   }
 
-  private func gather() {
+  var found: Found {
     var next = Found()
-    next.loading = workspace.spaces.status == .loadingFirstPage
     let words = words
+    guard !words.isEmpty else { return next }
+    next.loading = workspace.spaces.status == .loadingFirstPage
     for space in workspace.ordered {
       if space.kind == .private {
         for page in space.pages.results where page.trashedAt == nil {
@@ -66,19 +53,23 @@ final class Search {
         }
         continue
       }
-      guard let pages = titles[space.id], let hits = texts[space.id] else { continue }
+      guard let (pages, hits) = reads[space.id] else {
+        next.loading = true
+        continue
+      }
       if pages.status == .loadingFirstPage || hits.status == .loadingFirstPage { next.loading = true }
       next.pages += pages.results.filter { $0.trashedAt == nil }.map { (space, $0) }
       next.hits += hits.results.map { (space, $0) }
     }
-    if next != found { found = next }
+    return next
   }
 
   func close() {
-    for pages in titles.values { pages.close() }
-    for hits in texts.values { hits.close() }
-    titles = [:]
-    texts = [:]
+    for (pages, hits) in reads.values {
+      pages.close()
+      hits.close()
+    }
+    reads.removeAll()
   }
 
   /// The line of `text` around the first word of the query it holds, the match's range in it.
@@ -194,7 +185,7 @@ struct SearchResults: View {
     .onChange(of: workspace.ordered.map(\.id)) { search.reopen() }
   }
 
-  private func open(_ page: String) {
+  private func open(_ page: PageID) {
     close()
     workspace.show(.page(page))
   }
@@ -203,7 +194,7 @@ struct SearchResults: View {
 /// Every space's trashed pages, newest first, each restorable or deleted for good.
 struct TrashScreen: View {
   let workspace: Workspace
-  @State private var trashed: [String: Pages<PageRow>] = [:]
+  @State private var trashed: [SpaceID: Pages<PageRow>] = [:]
   @State private var purging: PageRow?
 
   var body: some View {

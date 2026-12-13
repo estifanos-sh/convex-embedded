@@ -124,7 +124,7 @@ final class Drill {
   }
 
   /// The page titled `title` in any space, once its space's pages have loaded.
-  private func find(_ title: String, _ workspace: Workspace) async -> (SpaceModel, String)? {
+  private func find(_ title: String, _ workspace: Workspace) async -> (SpaceModel, PageID)? {
     await loaded(workspace)
     for space in workspace.ordered {
       await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
@@ -176,7 +176,7 @@ final class Drill {
       _ = await workspace.create(.private, title: "Journal")
       await until { workspace.ordered.contains { $0.kind == .private } }
       if let journal = workspace.ordered.first(where: { $0.kind == .private }) {
-        let entry: String = try await client.mutation(
+        let entry: PageID = try await client.mutation(
           "pages:create",
           with: ["space": journal.id, "parent": nil, "after": nil, "title": "", "icon": "🌱", "sealed": "Morning pages"])
         _ = try await client.mutation(
@@ -228,7 +228,7 @@ final class Drill {
     guard let space = workspace.ordered.first(where: { $0.kind == .shared }) else { return }
     let client = workspace.client
     do {
-      let page: String = try await client.mutation(
+      let page: PageID = try await client.mutation(
         "pages:create", with: ["space": space.id, "parent": nil, "after": nil, "title": parts[0]])
       let block: String = try await client.mutation(
         "blocks:insert",
@@ -300,7 +300,7 @@ final class Drill {
     guard let space = workspace.ordered.first(where: { $0.name == parts[0] }) else { return }
     still { workspace.show(.space(space.id)) }
     await workspace.create(in: space, under: nil)
-    guard case .page(let id)? = workspace.detail ?? workspace.path.last else {
+    guard case .page(let id)? = workspace.detail else {
       return log.notice("drill refile refused: Write opened no page")
     }
     let page = workspace.page(id, in: space)
@@ -397,7 +397,7 @@ final class Drill {
     do {
       var args: [String: ConvexEncodable?] = ["space": space.id, "parent": nil, "after": nil, "title": sealed ? "" : parts[1]]
       if sealed { args["sealed"] = parts[1] }
-      let page: String = try await client.mutation("pages:create", with: args)
+      let page: PageID = try await client.mutation("pages:create", with: args)
       // The page's `meta` row, which `blocks:insert` reads, stays on the device only while
       // `pages:get` lists it (docs/spec/sync/pages.yaml, Release).
       hold(client, page)
@@ -422,7 +422,7 @@ final class Drill {
 
   /// Holds page `id`'s reads as its open editor does (`PageModel`, `Body`), for the app's life, so
   /// the store keeps what they return (docs/spec/sync/pages.yaml, Release).
-  private func hold(_ client: ConvexClient, _ id: String) {
+  private func hold(_ client: ConvexClient, _ id: PageID) {
     let reads: [(String, [String: ConvexEncodable?])] = [
       ("pages:get", ["id": id]),
       ("pages:outline", ["id": id]),

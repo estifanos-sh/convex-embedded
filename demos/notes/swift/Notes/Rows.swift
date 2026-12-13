@@ -1,14 +1,21 @@
 import ConvexMobile
 import Foundation
 
+struct DocumentID<Row>: RawRepresentable, Codable, Hashable, Sendable, ConvexEncodable {
+  let rawValue: String
+}
+
+typealias PageID = DocumentID<PageRow>
+typealias SpaceID = DocumentID<SpaceRow>
+
 // The rows the workspace's functions answer (`demos/notes/convex/lib/rows.ts`), a private space's
 // sealed fields already opened by the client: a sealed field this device cannot open yet fails the
 // whole answer `EMBEDDED_UNHELD`, so a decoded row always holds plaintext.
 
 /// A page as `pages:list`, `pages:search`, `pages:get` and `local/pins:pinned` answer it.
 struct PageRow: Decodable, Equatable, Identifiable, Hashable {
-  let _id: String
-  let space: String
+  let _id: PageID
+  let space: SpaceID
   let title: String
   /// A private page's title, opened; a shared page's is `title`.
   let sealed: String?
@@ -16,7 +23,7 @@ struct PageRow: Decodable, Equatable, Identifiable, Hashable {
   @ConvexFloat var updatedAt: Double
   @OptionalConvexFloat var trashedAt: Double?
 
-  var id: String { _id }
+  var id: PageID { _id }
 
   /// The page's name: a shared page's merged title, a private one's opened `sealed`.
   var name: String { sealed ?? title }
@@ -70,13 +77,13 @@ enum Role: String, Decodable, CaseIterable, Identifiable {
 
 /// A space's member: `user` the principal, `name` how they signed in.
 struct MemberRow: Decodable, Equatable, Identifiable {
-  let _id: String
-  let space: String
+  let _id: DocumentID<MemberRow>
+  let space: SpaceID
   let user: String
   let name: String
   let role: Role
 
-  var id: String { _id }
+  var id: DocumentID<MemberRow> { _id }
 }
 
 /// One node of a space's page tree as the `e.tree` field holds it: its parent is another node's
@@ -84,7 +91,7 @@ struct MemberRow: Decodable, Equatable, Identifiable {
 struct TreeNode: Decodable, Equatable {
   let _id: String?
   let parent: String?
-  let page: String
+  let page: PageID
 
   private enum CodingKeys: String, CodingKey { case _id, parent, page }
 
@@ -92,7 +99,7 @@ struct TreeNode: Decodable, Equatable {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     _id = try container.decodeIfPresent(String.self, forKey: ._id)
     parent = try? container.decodeIfPresent(String.self, forKey: .parent)
-    page = try container.decode(String.self, forKey: .page)
+    page = try container.decode(PageID.self, forKey: .page)
   }
 }
 
@@ -102,7 +109,7 @@ enum SpaceKind: String, Decodable {
 }
 
 struct SpaceRow: Decodable, Equatable {
-  let _id: String
+  let _id: SpaceID
   let kind: SpaceKind
   let pages: [TreeNode]
 }
@@ -122,7 +129,7 @@ struct SpaceEntry: Decodable, Equatable, Identifiable {
   /// A shared space's name; null for a private one's, which is sealed and read alone.
   let name: NameRow?
 
-  var id: String { space._id }
+  var id: SpaceID { space._id }
 }
 
 /// One space as `spaces:get` answers it.
@@ -136,22 +143,22 @@ struct Visit: Decodable, Equatable, Identifiable {
   let page: PageRow
   @ConvexFloat var at: Double
 
-  var id: String { page._id }
+  var id: PageID { page._id }
 }
 
 /// A block whose text matched a search, as `blocks:search` answers it.
 struct Hit: Decodable, Equatable, Identifiable {
-  let _id: String
-  let space: String
-  let page: String
+  let _id: DocumentID<BlockRow>
+  let space: SpaceID
+  let page: PageID
   let text: String
 
-  var id: String { _id }
+  var id: DocumentID<BlockRow> { _id }
 }
 
 /// A comment, its private text opened.
 struct CommentRow: Decodable, Equatable, Identifiable {
-  let _id: String
+  let _id: DocumentID<CommentRow>
   @ConvexFloat var _creationTime: Double
   let author: String
   let name: String
@@ -159,7 +166,7 @@ struct CommentRow: Decodable, Equatable, Identifiable {
   let sealed: String?
   @ConvexFloat var reactions: Double
 
-  var id: String { _id }
+  var id: DocumentID<CommentRow> { _id }
   var text: String { sealed ?? body }
 }
 
@@ -225,15 +232,15 @@ struct Unlocked: Decodable, Equatable {
 /// An invite link nobody has joined by yet, as `invites:list` and `invites:get` answer it: `name`
 /// is who made it.
 struct InviteRow: Decodable, Equatable, Identifiable {
-  let _id: String
+  let _id: DocumentID<InviteRow>
   @ConvexFloat var _creationTime: Double
-  let space: String
+  let space: SpaceID
   let token: String
   let role: Role
   let name: String
   let joined: String?
 
-  var id: String { _id }
+  var id: DocumentID<InviteRow> { _id }
 }
 
 /// The invite a token names, as `invites:get` answers it: a private space's title is sealed, so

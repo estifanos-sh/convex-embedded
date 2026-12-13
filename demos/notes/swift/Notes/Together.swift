@@ -42,7 +42,7 @@ final class Together {
   }
 
   var line: Line? {
-    guard let room = rooms?.first(where: { $0.audience == space.id }) else { return nil }
+    guard let room = rooms?.first(where: { $0.audience == space.id.rawValue }) else { return nil }
     let me = space.row.value?.member.user ?? user
     let names = Dictionary(members.results.map { ($0.user, $0.name) }, uniquingKeysWith: { $1 })
     let name = { (member: PeerMember) in names[member.user] ?? "Someone" }

@@ -53,33 +53,37 @@ struct PageScreen: View {
         SelectionBar(selection: page.selection, count: count)
       }
     }
-    .sheet(isPresented: $page.discussing, onDismiss: page.closeComments) {
+    .sheet(isPresented: $page.discussing) {
       CommentsSheet(workspace: workspace, page: page)
     }
   }
 
   private func canvas(wide: Bool) -> some View {
     let inset = wide ? Theme.spaceXxxl - Theme.spaceLg : Theme.spaceXs
-    return VStack(alignment: .leading, spacing: 0) {
-      BlockEditor(
-        content: page.body, selection: page.selection, perf: app.perf,
-        header: VStack(alignment: .leading, spacing: Theme.spaceSm) {
-          PageNotice(workspace: workspace, page: page)
-          TogetherLine(connection: app.connection, together: together)
-          Meta(page: page)
-          if let icon = page.row?.icon, !icon.isEmpty {
-            Text(icon).font(.system(size: 40))
-          }
-          LeadField(page: page)
-        }
-        .padding(.horizontal, (wide ? Theme.spaceXxxl : Theme.spaceXl) - inset)
-        .padding(.vertical, Theme.spaceSm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      )
+    return BlockEditor(header: PageHeader(app: app, workspace: workspace, page: page, together: together))
       .padding(.horizontal, inset)
+      .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
+      .frame(maxWidth: .infinity)
+  }
+}
+
+struct PageHeader: View {
+  let app: AppModel
+  let workspace: Workspace
+  let page: PageModel
+  let together: Together?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Theme.spaceXs) {
+      PageNotice(workspace: workspace, page: page)
+      TogetherLine(connection: app.connection, together: together)
+      Meta(page: page)
+      if let icon = page.row?.icon, !icon.isEmpty { Text(icon).font(.title) }
+      LeadField(page: page)
     }
-    .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
-    .frame(maxWidth: .infinity)
+    .padding(.horizontal, Theme.spaceLg)
+    .padding(.vertical, Theme.spaceXs)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -283,7 +287,6 @@ private struct HistorySheet: View {
       }
     }
     .presentationDetents([.large])
-    .onAppear(perform: page.openRevisions)
   }
 
   @ViewBuilder private func content(_ revisions: [Revision]) -> some View {
@@ -303,11 +306,10 @@ private struct HistorySheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Theme.spaceXl)
-        if previewed(shown), let kept = page.kept, kept.revId == shown.revId {
-          Kept(blocks: kept.blocks)
+        if previewed(shown) {
+          Kept(page: page, revision: shown.revId).id(shown.revId)
         }
       }
-      .onChange(of: shown.revId, initial: true) { page.keep(previewed(shown) ? shown.revId : nil) }
       .safeAreaBar(edge: .bottom) {
         Card(revision: shown, revisions: revisions, busy: busy, editable: page.space.editable, picked: $picked) {
           busy = true
@@ -338,10 +340,16 @@ private struct HistorySheet: View {
 
 /// What a savepoint kept of the page's body, set as the editor sets it, to read before restoring.
 private struct Kept: View {
-  let blocks: Live<[SavedBlock]>
+  let page: PageModel
+  let revision: String
+  @State private var blocks: Live<[SavedBlock]>?
 
   var body: some View {
-    switch blocks.state {
+    preview.task { blocks = page.preview(revision) }
+  }
+
+  @ViewBuilder private var preview: some View {
+    switch blocks?.state ?? .unloaded {
     case .unloaded: ProgressView().frame(maxWidth: .infinity).padding(Theme.spaceXl)
     case .failed(let failed): Text(failed.message).font(.footnote).foregroundStyle(Theme.contentSecondary).padding(.horizontal, Theme.spaceXl)
     case .ready(let kept):
@@ -535,7 +543,6 @@ private struct CommentsSheet: View {
     }
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
-    .onAppear(perform: page.openComments)
   }
 
   @ViewBuilder private var content: some View {

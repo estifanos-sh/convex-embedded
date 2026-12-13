@@ -195,9 +195,10 @@ struct Line: Equatable {
 /// to the client as shared ones are, each the block's whole value.
 @MainActor @Observable
 final class Body {
-  private(set) var loaded = false
-  /// Whether every page of the blocks answered, so the lines are the whole body, not a prefix of it.
-  private(set) var whole = false
+  private enum Coverage { case asked, prefix, whole }
+  private var coverage = Coverage.asked
+  var loaded: Bool { coverage != .asked }
+  var whole: Bool { coverage == .whole }
   /// Where the writes stand: none to resolve, keystrokes handed to the client (the task ending
   /// once every one handed so far resolved), or intents draining in order behind them.
   private enum Pipeline {
@@ -207,13 +208,12 @@ final class Body {
   }
 
   private var pipeline: Pipeline = .idle
-  /// The failure of each block's last write that failed, kept until that block writes again; `""`
-  /// an intent of no one block.
-  private var failures: [String: Failure] = [:]
+  /// A nil key names a page-wide intent rather than a block's keystroke.
+  private var failures: [String?: Failure] = [:]
   var saving: Bool {
     if case .idle = pipeline { false } else { true }
   }
-  var failure: Failure? { failures.min { $0.key < $1.key }?.value }
+  var failure: Failure? { failures[nil] ?? failures.keys.compactMap { $0 }.min().flatMap { failures[$0] } }
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   /// Told when the head, or the head's row, changed: the lead field shows it, and no other block.
   @ObservationIgnored var headChanged: (() -> Void)?
@@ -270,14 +270,11 @@ final class Body {
   @ObservationIgnored private var files: [String: Live<String?>] = [:]
   /// The id each block this editor made answers now, held until it answers another (or none).
   @ObservationIgnored private var made: [String: Live<String?>] = [:]
-  /// Whether a read is queued behind the answers the main queue is still handing out.
-  @ObservationIgnored private var reading = false
-  /// Whether the pages of blocks answered since the last read.
-  @ObservationIgnored private var paged = false
-  /// Whether every intent sent has landed since the last read: the editor shows the rows its
-  /// inputs held back while typing, from that read's answer, not from `rows`, which can predate the
-  /// last write (`docs/spec/mutations/settlement.yaml, Answered`).
-  @ObservationIgnored private var drained = false
+  private enum Read { case idle, queued, paged }
+  @ObservationIgnored private var reading = Read.idle
+  /// Inputs held back while typing reconcile with the read after their last write
+  /// (docs/spec/mutations/settlement.yaml, Answered).
+  @ObservationIgnored private var settling = Set<String>()
 
   /// A private block's value as this device wrote it, and whether its write is still to return.
   private struct Written {
@@ -311,10 +308,7 @@ final class Body {
     outline = Live(client, "pages:outline", ["id": page])
     blocks = Pages(client, "pages:blocks", ["id": page], numItems: 64)
     outline.changed = { [weak self] in self?.answer() }
-    blocks.changed = { [weak self] in
-      self?.paged = true
-      self?.answer()
-    }
+    blocks.changed = { [weak self] in self?.answer(.paged) }
   }
 
   var readFailed: Failure? { outline.failed ?? blocks.failed }
@@ -425,7 +419,8 @@ final class Body {
       let outcome = await call.result
       await before?.value
       guard let self, let landed = keyed.removeValue(forKey: order) else { return }
-      let block = landed.typed ?? ""
+      let block = landed.typed
+      if let block { settling.insert(block) }
       switch outcome {
       case .success:
         release(landed.name, landed.args, applied: true)
@@ -438,14 +433,13 @@ final class Body {
       }
       guard keyed.isEmpty, case .keys = pipeline else { return }
       pipeline = .idle
-      drained = true
       answer()
     })
   }
 
   /// Shows a failure of an intent the editor could not send.
   func fail(_ message: String) {
-    failures[""] = Failure(message: message)
+    failures[nil] = Failure(message: message)
   }
 
   func retry() {
@@ -486,13 +480,14 @@ final class Body {
         applied = true
       } catch {
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[(running ?? intent).typed ?? ""] = failed }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[(running ?? intent).typed] = failed }
       }
       // A refile while the call ran moved `running`, never `intent`: it returns under the new id.
       let landed = running ?? intent
       running = nil
+      if let block = landed.typed { settling.insert(block) }
       if applied {
-        if failures[landed.typed ?? ""] != nil { failures[landed.typed ?? ""] = nil }
+        if failures[landed.typed] != nil { failures[landed.typed] = nil }
         if landed.typed != nil { committed?(landed.since) }
       }
       release(landed.name, landed.args, applied: applied)
@@ -503,7 +498,6 @@ final class Body {
       intent.done?(made)
     }
     pipeline = .idle
-    drained = true
     answer()
   }
 
@@ -677,19 +671,16 @@ final class Body {
   /// Reads the rows once the main queue has handed out every answer of the change that reached
   /// one: the client publishes a change's answers together, one subscription after another, so
   /// the read sees the outline, the pages and each followed id at the same change.
-  private func answer() {
-    guard !reading else { return }
-    reading = true
+  private func answer(_ request: Read = .queued) {
+    let pending = reading
+    if pending != .paged { reading = request }
+    guard pending == .idle else { return }
     DispatchQueue.main.async { [weak self] in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.reading = false
-        self.read()
-        if self.paged {
-          self.paged = false
-          self.timed?(self.blocks.began)
-        }
-      }
+      guard let self else { return }
+      let request = self.reading
+      self.reading = .idle
+      self.read()
+      if request == .paged { self.timed?(self.blocks.began) }
     }
   }
 
@@ -779,9 +770,10 @@ final class Body {
         renamed?(id, now)
       }
     }
-    guard !moved.isEmpty || relay || grew || !loaded || drained else { return }
-    drained = false
-    if grew { whole = true }
+    for id in settling where !typing(id) { moved.insert(id) }
+    settling.subtract(moved)
+    guard !moved.isEmpty || relay || grew || !loaded else { return }
+    if grew { coverage = .whole }
     top = order
     queue.removeAll { intent in
       guard case .string(let id)? = intent.args["id"], intent.name != "blocks:remove" else { return false }
@@ -798,7 +790,7 @@ final class Body {
       }
     }
     if frames == nil || !added.isEmpty || grew { lay() }
-    if !loaded { loaded = true }
+    if !loaded { coverage = .prefix }
     answered?(moved)
     if head != was || head.map(moved.contains) == true { headChanged?() }
   }
@@ -814,7 +806,7 @@ final class Body {
   /// Each block's children, by the outline's rows.
   @ObservationIgnored private(set) var nested: [String: [String]] = [:]
   /// The outline answer `nested` was read from.
-  @ObservationIgnored private var outlined = -1
+  @ObservationIgnored private var outlined = 0
 
   private struct Frame {
     let ids: [String]

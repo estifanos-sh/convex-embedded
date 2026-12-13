@@ -95,25 +95,59 @@ final class Toolbar {
   }
 
   var marks: Set<String> = [] {
-    didSet { if marks != oldValue, matches.isEmpty { show() } }
+    didSet { if marks != oldValue, position == nil { show() } }
   }
   var kind = Kind.all[0] {
-    didSet { if kind != oldValue, matches.isEmpty { show() } }
+    didSet { if kind != oldValue, position == nil { show() } }
   }
   var act: (Act) -> Void = { _ in }
-  /// The slash command's kinds, best first; none while no slash command is typed.
-  var matches: [Kind] = [] {
-    didSet {
-      guard matches != oldValue else { return }
-      bar.show(pills, end: end, crossfade: matches.isEmpty != oldValue.isEmpty, start: true)
-    }
+  private enum Command: Equatable {
+    case idle
+    case dismissed(Int)
+    case matched(at: Int, kinds: [Kind], selected: Int)
   }
-  var highlighted = 0 {
-    didSet {
-      guard highlighted != oldValue else { return }
-      show()
-      bar.reveal(highlighted)
+  private var command = Command.idle
+  var position: Int? {
+    if case .matched(let at, _, _) = command { at } else { nil }
+  }
+  var selected: Kind? {
+    if case .matched(_, let kinds, let index) = command { kinds[index] } else { nil }
+  }
+
+  func update(_ line: NSString, caret: NSRange) {
+    guard let at = EditorController.slashCommand(line, caret: caret) else { return reset() }
+    guard command != .dismissed(at) else { return }
+    let query = line.substring(with: NSRange(location: at + 1, length: caret.location - at - 1))
+    let kinds = Kind.matching(query)
+    guard !kinds.isEmpty else { return reset() }
+    if case .matched(at, kinds, _) = command { return }
+    let opening = position == nil
+    command = .matched(at: at, kinds: kinds, selected: 0)
+    bar.show(pills, end: end, crossfade: opening, start: true)
+  }
+
+  func reset() {
+    let closing = position != nil
+    command = .idle
+    if closing { bar.show(pills, end: end, crossfade: true, start: true) }
+  }
+
+  func press(_ key: UIKey) -> Bool {
+    guard case .matched(let at, let kinds, let index) = command else { return false }
+    let next: Int
+    switch key.keyCode {
+    case .keyboardUpArrow: next = (index + kinds.count - 1) % kinds.count
+    case .keyboardDownArrow: next = (index + 1) % kinds.count
+    case .keyboardEscape:
+      reset()
+      command = .dismissed(at)
+      return true
+    default: return false
     }
+    command = .matched(at: at, kinds: kinds, selected: next)
+    show()
+    bar.reveal(next)
+    return true
   }
   var choose: (Kind) -> Void = { _ in }
   let bar = KeyStrip(frame: CGRect(x: 0, y: 0, width: 320, height: KeyStrip.height))
@@ -127,18 +161,15 @@ final class Toolbar {
   }
 
   private var pills: [UIButton] {
-    matches.isEmpty ? formatting : kinds
-  }
-
-  private var end: UIButton? {
-    guard matches.isEmpty else { return nil }
-    return pill(nil, "keyboard.chevron.compact.down", "Hide keyboard", on: false) { $0.act(.done) }
-  }
-
-  private var kinds: [UIButton] {
-    matches.enumerated().map { index, kind in
-      pill(kind.title, kind.symbol, kind.title, on: index == highlighted) { $0.choose(kind) }
+    guard case .matched(_, let kinds, let selected) = command else { return formatting }
+    return kinds.enumerated().map { index, kind in
+      let title = kind.type == "heading" ? kind.id.uppercased() : kind.title
+      return pill(title, kind.symbol, kind.title, on: index == selected) { $0.choose(kind) }
     }
+  }
+
+  private lazy var end = pill(nil, "keyboard.chevron.compact.down", "Hide keyboard", on: false) {
+    $0.act(.done)
   }
 
   private var formatting: [UIButton] {
@@ -202,17 +233,14 @@ final class Toolbar {
   }
 }
 
-/// The keyboard bar's view: its pills in a row that scrolls sideways and fades at its trailing edge
-/// while more of the row lies past it, and one pill held at the trailing end.
-final class KeyStrip: UIView, UIScrollViewDelegate {
+/// Shortcuts scroll independently of the keyboard dismissal control.
+final class KeyStrip: UIView {
   static let height: CGFloat = 52
   static let pill: CGFloat = 36
 
-  private let clip = UIView()
   private let scroll = UIScrollView()
   private let row = UIStackView()
   private let tail = UIStackView()
-  private let fade = CAGradientLayer()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -221,30 +249,25 @@ final class KeyStrip: UIView, UIScrollViewDelegate {
     scroll.showsHorizontalScrollIndicator = false
     scroll.alwaysBounceHorizontal = true
     scroll.contentInset = UIEdgeInsets(top: 0, left: Theme.spaceMd, bottom: 0, right: Theme.spaceMd)
-    scroll.delegate = self
     row.axis = .horizontal
     row.alignment = .center
     row.spacing = Theme.spaceSm
-    fade.startPoint = CGPoint(x: 0, y: 0.5)
-    fade.endPoint = CGPoint(x: 1, y: 0.5)
-    fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-    let outer = UIStackView(arrangedSubviews: [clip, tail])
+    let divider = UIView()
+    divider.backgroundColor = .separator
+    divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+    divider.heightAnchor.constraint(equalToConstant: Theme.spaceXxl).isActive = true
+    let outer = UIStackView(arrangedSubviews: [scroll, divider, tail])
     outer.alignment = .center
-    outer.spacing = Theme.spaceXs
+    outer.spacing = Theme.spaceSm
     for view in [outer, scroll, row] { view.translatesAutoresizingMaskIntoConstraints = false }
     addSubview(outer)
-    clip.addSubview(scroll)
     scroll.addSubview(row)
     NSLayoutConstraint.activate([
-      outer.leadingAnchor.constraint(equalTo: leadingAnchor),
-      outer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Theme.spaceMd),
+      outer.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+      outer.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -Theme.spaceMd),
       outer.topAnchor.constraint(equalTo: topAnchor),
       outer.bottomAnchor.constraint(equalTo: bottomAnchor),
-      clip.heightAnchor.constraint(equalTo: outer.heightAnchor),
-      scroll.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
-      scroll.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
-      scroll.topAnchor.constraint(equalTo: clip.topAnchor),
-      scroll.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
+      scroll.heightAnchor.constraint(equalTo: outer.heightAnchor),
       row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
       row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
       row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
@@ -259,13 +282,12 @@ final class KeyStrip: UIView, UIScrollViewDelegate {
 
   /// Replaces the pills; `start` scrolls back to the first, `crossfade` fades the old row out over
   /// the new one.
-  func show(_ pills: [UIButton], end: UIButton?, crossfade: Bool, start: Bool) {
-    let old = crossfade && window != nil ? snapshotView(afterScreenUpdates: false) : nil
+  func show(_ pills: [UIButton], end: UIButton, crossfade: Bool, start: Bool) {
+    let old = crossfade && window != nil && !UIAccessibility.isReduceMotionEnabled ? snapshotView(afterScreenUpdates: false) : nil
     UIView.performWithoutAnimation {
-      for view in row.arrangedSubviews + tail.arrangedSubviews { view.removeFromSuperview() }
+      for view in row.arrangedSubviews { view.removeFromSuperview() }
       for pill in pills { row.addArrangedSubview(pill) }
-      if let end { tail.addArrangedSubview(end) }
-      tail.isHidden = end == nil
+      if end.superview == nil { tail.addArrangedSubview(end) }
       if start { scroll.contentOffset = CGPoint(x: -scroll.adjustedContentInset.left, y: 0) }
       layoutIfNeeded()
     }
@@ -284,28 +306,6 @@ final class KeyStrip: UIView, UIScrollViewDelegate {
     layoutIfNeeded()
     let frame = row.convert(row.arrangedSubviews[index].frame, to: scroll)
     scroll.scrollRectToVisible(frame.insetBy(dx: -Theme.spaceXxxl, dy: 0), animated: !UIAccessibility.isReduceMotionEnabled)
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    shade()
-  }
-
-  func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    shade()
-  }
-
-  /// Fades the trailing edge while more of the row lies past it.
-  private func shade() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    let width = clip.bounds.width
-    let past = scroll.contentSize.width + scroll.adjustedContentInset.right - scroll.contentOffset.x - width > 1
-    fade.frame = clip.bounds
-    let solid: CGFloat = width > 0 ? 1 - Theme.spaceXxxl / width : 1
-    fade.locations = [0, NSNumber(value: Double(solid)), 1]
-    clip.layer.mask = past ? fade : nil
-    CATransaction.commit()
   }
 }
 
@@ -343,7 +343,9 @@ struct SelectionBar: ToolbarContent {
         Button("Copy", systemImage: "doc.on.doc") { selection.act(.copy) }
         Button("Cut", systemImage: "scissors") { selection.act(.cut) }
         Button("Paste", systemImage: "doc.on.clipboard") { selection.act(.paste) }
-        Button("Delete", systemImage: "trash", role: .destructive) { selection.act(.delete) }
+        Menu("More", systemImage: Icon.more.symbol) {
+          Button("Delete blocks", systemImage: "trash", role: .destructive) { selection.act(.delete) }
+        }
       }
       .disabled(count == 0)
     }

@@ -4,18 +4,15 @@ import UniformTypeIdentifiers
 
 /// A document's body as a list of blocks, each its own text input, laid out only while on screen,
 /// under `header`, which scrolls with them.
-struct BlockEditor<Header: View>: UIViewControllerRepresentable {
-  let content: Body
-  let selection: Selection
-  let perf: Perf
-  let header: Header
+struct BlockEditor: UIViewControllerRepresentable {
+  let header: PageHeader
 
   func makeUIViewController(context: Context) -> EditorController {
-    EditorController(content: content, selection: selection, perf: perf, header: AnyView(header))
+    EditorController(header: header)
   }
 
   func updateUIViewController(_ controller: EditorController, context: Context) {
-    controller.header = AnyView(header)
+    if controller.header.together !== header.together { controller.header = header }
   }
 }
 
@@ -86,8 +83,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var typed: NSRange?
   /// The block a slash command's image goes after, and that block's parent, while the picker is up.
   private var placing: (String, String?)?
-  private var slashAt: Int?
-  private var dismissedSlash: Int?
   private var keyAt: ContinuousClock.Instant?
   private var observer: CFRunLoopObserver?
 
@@ -97,20 +92,20 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// What the page shows above its blocks: the list's section header, so it scrolls with them and a
   /// focused block is scrolled into view below it.
-  var header: AnyView {
+  var header: PageHeader {
     didSet { headerView?.contentConfiguration = Self.hosting(header) }
   }
   private weak var headerView: UICollectionViewListCell?
 
-  private static func hosting(_ header: AnyView) -> UIHostingConfiguration<AnyView, EmptyView> {
+  private static func hosting(_ header: PageHeader) -> UIHostingConfiguration<PageHeader, EmptyView> {
     UIHostingConfiguration { header }.margins(.all, 0)
   }
 
-  init(content: Body, selection: Selection, perf: Perf, header: AnyView) {
-    self.content = content
+  init(header: PageHeader) {
+    content = header.page.body
     self.header = header
-    picking = selection
-    self.perf = perf
+    picking = header.page.selection
+    perf = header.app.perf
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -237,21 +232,27 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// The rows answered: the list takes their order, and each block whose row changed shows it again.
   private func answer(_ changed: Set<String>) {
     let head = content.head
-    let next = content.lines.filter { $0.id != head }
+    // The head is always the first top-level paragraph. Keep a slice so a text edit
+    // doesn't copy the whole outline to omit that one line.
+    let next = content.lines.dropFirst(head == nil ? 0 : 1)
     var stale = changed
-    if let active { stale.insert(active.id) }
     let resumed = walks == content.walks && next.count >= lines.count && head == hidden
     hidden = head
     walks = content.walks
-    if resumed || (next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id }) {
+    // Even an empty note needs a section: its header owns the title and first paragraph.
+    if collection.numberOfSections > 0,
+      resumed || (next.count == lines.count && zip(next, lines).allSatisfy { $0.id == $1.id })
+    {
       let from = lines.count
       if resumed {
         for id in stale {
-          if let at = places[id], at < from, next[at] != lines[at] { lines[at] = next[at] }
+          guard let at = places[id], at < from else { continue }
+          let line = next[next.startIndex + at]
+          if line != lines[at] { lines[at] = line }
         }
       } else {
         for (index, line) in next.enumerated() where line != lines[index] { stale.insert(line.id) }
-        lines = next
+        lines = Array(next)
       }
       let reshaped = stale.filter { id in
         guard let path = places[id].map({ IndexPath(item: $0, section: 0) }) else { return false }
@@ -263,9 +264,10 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       if from < next.count || !reshaped.isEmpty {
         var snapshot = source.snapshot()
         if from < next.count {
-          for at in from..<next.count { places[next[at].id] = at }
-          lines.append(contentsOf: next[from...])
-          snapshot.appendItems(next[from...].map { item($0.id) })
+          let added = next.dropFirst(from)
+          for (offset, line) in added.enumerated() { places[line.id] = from + offset }
+          lines.append(contentsOf: added)
+          snapshot.appendItems(added.map { item($0.id) })
         }
         snapshot.reloadItems(reshaped.map(item))
         source.apply(snapshot, animatingDifferences: false)
@@ -274,7 +276,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     } else {
       let was = lines
       let wasPlaces = places
-      lines = next
+      lines = Array(next)
       places = Dictionary(uniqueKeysWithValues: lines.enumerated().map { ($1.id, $0) })
       var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
       snapshot.appendSections([0])
@@ -312,7 +314,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       raised = nil
       focus(id, at: at)
     }
-    if let active { update(active) }
+    if let active, active.isFirstResponder, stale.contains(active.id) { update(active) }
   }
 
   /// The block `old` is now `new`: the caret in it, and where the caret is to land, go with it.
@@ -477,21 +479,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   func press(_ key: UIKey, in input: BlockTextView) -> Bool {
     let shift = key.modifierFlags.contains(.shift)
     let plain = key.modifierFlags.subtracting([.numericPad]).isEmpty
-    if slashAt != nil, !formatting.matches.isEmpty {
-      switch key.keyCode {
-      case .keyboardUpArrow:
-        formatting.highlighted = (formatting.highlighted + formatting.matches.count - 1) % formatting.matches.count
-        return true
-      case .keyboardDownArrow:
-        formatting.highlighted = (formatting.highlighted + 1) % formatting.matches.count
-        return true
-      case .keyboardEscape:
-        dismissedSlash = slashAt
-        hideSlash()
-        return true
-      default: break
-      }
-    }
+    if formatting.press(key) { return true }
     let caret = input.selectedRange
     let x = input.selectedTextRange.map { input.caretRect(for: $0.end).midX }
     switch key.keyCode {
@@ -540,7 +528,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   func textViewDidEndEditing(_ textView: UITextView) {
     (textView.superview?.superview as? TextCell)?.refresh()
-    if active === textView { hideSlash() }
+    if active === textView { formatting.reset() }
   }
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -549,8 +537,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       hold = hold.plus(text)
       return false
     }
-    if text == "\n", slashAt != nil, formatting.matches.indices.contains(formatting.highlighted) {
-      choose(formatting.matches[formatting.highlighted])
+    if text == "\n", let kind = formatting.selected {
+      choose(kind)
       return false
     }
     if text == "\t" {
@@ -628,7 +616,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let marks = Set(selected(input).keys).union(armed.keys)
     if formatting.marks != marks { formatting.marks = marks }
     if armed.isEmpty { input.typingAttributes = typing(input, row) }
-    updateSlash(input)
+    formatting.update(input.text as NSString, caret: input.selectedRange)
   }
 
   /// The marks every character of the selection carries, or those around the caret.
@@ -882,7 +870,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// A paragraph after the body's last top-level block, the caret in it.
   private func append() {
-    let after = lines.last { $0.parent == nil }?.id
+    let after = lines.last { $0.parent == nil }?.id ?? content.head
     restructure { [content] in
       guard
         let made = await content.send("blocks:insert", [
@@ -993,7 +981,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   /// Where the slash command the caret ends in `text` starts: a `/` at the start or after a space,
   /// with no space between it and the caret.
   static func slashCommand(_ text: NSString, caret: NSRange) -> Int? {
-    guard caret.length == 0 else { return nil }
+    guard caret.length == 0, caret.location <= text.length else { return nil }
     var at = caret.location - 1
     while at >= 0, caret.location - at <= 24 {
       let character = text.character(at: at)
@@ -1004,35 +992,12 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     return nil
   }
 
-  private func updateSlash(_ input: BlockTextView) {
-    let caret = input.selectedRange
-    let text = input.text as NSString
-    let found = Self.slashCommand(text, caret: caret)
-    guard let found, found != dismissedSlash else {
-      if found == nil { dismissedSlash = nil }
-      return hideSlash()
-    }
-    let query = text.substring(with: NSRange(location: found + 1, length: caret.location - found - 1))
-    let matches = Kind.matching(query)
-    guard !matches.isEmpty else { return hideSlash() }
-    slashAt = found
-    if formatting.matches != matches {
-      formatting.matches = matches
-      formatting.highlighted = 0
-    }
-  }
-
-  private func hideSlash() {
-    slashAt = nil
-    formatting.matches = []
-  }
-
   /// A slash command chosen: the typed command leaves the text and the block becomes `kind`.
   private func choose(_ kind: Kind) {
-    guard let input = active, let at = slashAt, let row = row(input.id) else { return }
+    guard let input = active, let at = formatting.position, let row = row(input.id) else { return }
     let end = input.selectedRange.location
     let command = NSRange(location: at, length: end - at)
-    hideSlash()
+    formatting.reset()
     let typed = (input.text as NSString).substring(with: command)
     if at == 0, kind.text {
       content.post("blocks:convert", [

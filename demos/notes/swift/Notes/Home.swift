@@ -2,13 +2,18 @@ import ConvexMobile
 import SwiftUI
 
 /// Home: what needs the person first, in plain words, then the spaces, favorites and recent pages.
-/// Its subtitle says how sync stands only while there is something to say; search and compose are
-/// the glass bar at the bottom.
+/// Compose names a destination when more than one space can take a page.
 struct HomeScreen: View {
   let app: AppModel
   let workspace: Workspace
   @State private var search: Search?
   @State private var ending: SpaceModel?
+  @Environment(\.horizontalSizeClass) private var size
+
+  private var destinations: [SpaceModel] {
+    if case .space = workspace.detail { return [] }
+    return workspace.ordered.filter { $0.editable && ($0.kind == .shared || workspace.lock == .unlocked) }
+  }
 
   var body: some View {
     Group {
@@ -35,6 +40,21 @@ struct HomeScreen: View {
       }
       .sharedBackgroundVisibility(.hidden)
       DefaultToolbarItem(kind: .search, placement: .bottomBar)
+      let writable = destinations
+      if let first = writable.first {
+        ToolbarSpacer(size == .regular ? .flexible : .fixed, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) {
+          if writable.count == 1 {
+            WriteButton(workspace: workspace, space: first)
+          } else {
+            Menu("New page", systemImage: Icon.compose.symbol) {
+              ForEach(writable) { space in
+                Button(space.name) { Task { await workspace.create(in: space, under: nil) } }
+              }
+            }
+          }
+        }
+      }
     }
     .onAppear {
       if search == nil { search = Search(workspace: workspace) }
@@ -203,8 +223,9 @@ private struct SpaceLine: View {
     }
     var parts = [space.kind == .private ? "Sealed" : "Shared"]
     if !space.editable { parts.append("View only") }
-    if space.pages.status == .exhausted, space.count > 0 {
-      parts.append(space.count == 1 ? "1 page" : "\(space.count) pages")
+    if space.pages.status == .exhausted {
+      let count = space.count
+      if count > 0 { parts.append(count == 1 ? "1 page" : "\(count) pages") }
     }
     return parts.joined(separator: " · ")
   }
@@ -324,6 +345,7 @@ struct WriteButton: View {
       Task { await workspace.create(in: space, under: nil) }
     }
     .disabled(!space.editable)
+    .keyboardShortcut("n")
   }
 }
 
@@ -349,6 +371,7 @@ struct SpaceScreen: View {
     }
     .grouped()
     .navigationTitle(space.name)
+    .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         Button("Share", systemImage: "person.2") { workspace.sheet = .share(space.id) }
@@ -432,9 +455,11 @@ private struct TreeLine: View {
     }
     .buttonStyle(.plain)
     .listRowBackground(targeted ? Theme.backgroundTertiary : Theme.backgroundSecondary)
-    .draggable(row.page)
+    .draggable(row.page.rawValue)
     .dropDestination(for: String.self) { dropped, _ in
-      guard let page = dropped.first, page != row.page else { return false }
+      guard let value = dropped.first else { return false }
+      let page = PageID(rawValue: value)
+      guard page != row.page, space.holds(page) else { return false }
       Task { await workspace.move(page, onto: row.page, .inside, in: space) }
       return true
     } isTargeted: { targeted = $0 }
@@ -472,7 +497,7 @@ private struct TreeLine: View {
 private struct Trashable<Menu: View>: ViewModifier {
   let workspace: Workspace
   let space: SpaceModel?
-  let page: String
+  let page: PageID
   let menu: Menu
   @State private var refused: String?
 
@@ -500,7 +525,7 @@ private struct Trashable<Menu: View>: ViewModifier {
 
 extension View {
   fileprivate func trashable<Menu: View>(
-    workspace: Workspace, space: SpaceModel?, page: String, @ViewBuilder menu: () -> Menu = { EmptyView() }
+    workspace: Workspace, space: SpaceModel?, page: PageID, @ViewBuilder menu: () -> Menu = { EmptyView() }
   ) -> some View {
     modifier(Trashable(workspace: workspace, space: space, page: page, menu: menu()))
   }

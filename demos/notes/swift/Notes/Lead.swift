@@ -12,8 +12,7 @@ struct LeadField: UIViewRepresentable {
   func makeUIView(context: Context) -> LeadTextView { context.coordinator.input }
 
   func updateUIView(_ view: LeadTextView, context: Context) {
-    view.isEditable = page.editable
-    context.coordinator.render()
+    if view.isEditable != page.editable { view.isEditable = page.editable }
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, uiView: LeadTextView, context: Context) -> CGSize? {
@@ -64,11 +63,7 @@ final class Lead: NSObject, UITextViewDelegate {
   private var made: Made?
   /// Heads this field joined onto the title, each left out until its removal lands.
   private var joined: Set<String> = []
-  /// The slash command's kinds above the keyboard while one is typed on the second line, as a
-  /// block's (`EditorController`): where its `/` stands in that line, and one Escape dismissed.
   private let slash = Toolbar()
-  private var slashAt: Int?
-  private var dismissedSlash: Int?
 
   /// The keystroke the input is taking: `changed` carries the range of the shown text the input is
   /// replacing, and with what, from `shouldChangeTextIn` to `textViewDidChange`; `split` holds while
@@ -82,22 +77,19 @@ final class Lead: NSObject, UITextViewDelegate {
 
   /// `asked` ends on the insert's id, `minted` once the body's head is that id.
   private enum Made {
-    case asked(text: String, keys: [(base: String, text: String)], join: Bool)
+    case asked(text: String, keys: [(base: String, text: String)])
+    case joined(keys: [(base: String, text: String)])
     case minted(id: String, text: String)
 
     var id: String? {
       if case .minted(let id, _) = self { id } else { nil }
     }
 
-    var text: String {
+    var text: String? {
       switch self {
-      case .asked(let text, _, _), .minted(_, let text): text
+      case .asked(let text, _), .minted(_, let text): text
+      case .joined: nil
       }
-    }
-
-    /// Joined onto the title before its id came: it leaves once minted.
-    var leaves: Bool {
-      if case .asked(_, _, true) = self { true } else { false }
     }
   }
 
@@ -108,6 +100,9 @@ final class Lead: NSObject, UITextViewDelegate {
     input.delegate = self
     input.lead = self
     slash.choose = { [weak self] kind in self?.choose(kind) }
+    slash.act = { [weak self] action in
+      if case .done = action { self?.input.resignFirstResponder() }
+    }
     input.isScrollEnabled = false
     input.backgroundColor = .clear
     input.textContainer.lineFragmentPadding = 0
@@ -135,13 +130,13 @@ final class Lead: NSObject, UITextViewDelegate {
     render()
   }
 
-  private static var titleFont: UIFont { Typeset.face(Theme.scalePageTitleSize, .bold, .title1) }
+  private static var titleFont: UIFont { Typeset.face(Theme.scaleTitleSize, .bold, .title2) }
 
   private static var titled: [NSAttributedString.Key: Any] {
     let paragraph = NSMutableParagraphStyle()
-    paragraph.paragraphSpacing = Theme.spaceSm
+    paragraph.paragraphSpacing = Theme.spaceXs
     return [
-      .font: titleFont, .foregroundColor: Theme.UI.contentPrimary, .kern: Theme.scalePageTitleTracking,
+      .font: titleFont, .foregroundColor: Theme.UI.contentPrimary, .kern: Theme.scaleTitleTracking,
       .paragraphStyle: paragraph,
     ]
   }
@@ -174,9 +169,9 @@ final class Lead: NSObject, UITextViewDelegate {
     // The newline ends the title's paragraph, so the text storage gives it the title's style; built
     // any other way, `rendered` never equals what the input holds, and every keystroke would replace
     // the text under the keyboard, which then puts the caret back where it was a write ago.
-    if let made, !made.leaves {
+    if let text = made?.text {
       rendered.append(NSAttributedString(string: "\n", attributes: Self.titled))
-      rendered.append(NSAttributedString(string: made.text, attributes: Typeset.attributes([:], "paragraph", Typeset.base)))
+      rendered.append(NSAttributedString(string: text, attributes: Typeset.attributes([:], "paragraph", Typeset.base)))
     } else if let head, let row = body.rows[head] {
       rendered.append(NSAttributedString(string: "\n", attributes: Self.titled))
       if editing, body.typing(head), let line = parts.line {
@@ -256,65 +251,39 @@ final class Lead: NSObject, UITextViewDelegate {
 
   // MARK: Slash
 
-  var accessory: UIView? { slash.matches.isEmpty ? nil : slash.bar }
+  var accessory: UIView? { slash.position == nil ? nil : slash.bar }
 
   /// The slash command the caret ends on the second line, while that line is a block's.
   private func updateSlash() {
     let parts = Self.lines(input.text ?? "")
     let start = (parts.title as NSString).length + 1
     let caret = input.selectedRange
-    var found: Int?
+    let open = slash.position != nil
     if let line = parts.line, made?.id ?? head != nil, caret.location >= start {
-      found = EditorController.slashCommand(line as NSString, caret: NSRange(location: caret.location - start, length: caret.length))
+      slash.update(line as NSString, caret: NSRange(location: caret.location - start, length: caret.length))
+    } else {
+      slash.reset()
     }
-    guard let found, found != dismissedSlash, let line = parts.line as NSString? else {
-      if found == nil { dismissedSlash = nil }
-      return hideSlash()
-    }
-    let matches = Kind.matching(line.substring(with: NSRange(location: found + 1, length: caret.location - start - found - 1)))
-    guard !matches.isEmpty else { return hideSlash() }
-    slashAt = found
-    offer(matches)
-  }
-
-  private func hideSlash() {
-    slashAt = nil
-    offer([])
-  }
-
-  /// Shows `matches` in the bar, which stands above the keyboard only while there are any.
-  private func offer(_ matches: [Kind]) {
-    guard slash.matches != matches else { return }
-    let opened = slash.matches.isEmpty != matches.isEmpty
-    slash.matches = matches
-    slash.highlighted = 0
-    if opened { input.reloadInputViews() }
+    if open != (slash.position != nil) { input.reloadInputViews() }
   }
 
   /// A hardware key the slash bar takes: the arrows move its highlight, Escape dismisses it.
   func press(_ key: UIKey) -> Bool {
-    guard slashAt != nil, !slash.matches.isEmpty else { return false }
-    let count = slash.matches.count
-    switch key.keyCode {
-    case .keyboardUpArrow: slash.highlighted = (slash.highlighted + count - 1) % count
-    case .keyboardDownArrow: slash.highlighted = (slash.highlighted + 1) % count
-    case .keyboardEscape:
-      dismissedSlash = slashAt
-      hideSlash()
-    default: return false
-    }
+    guard slash.press(key) else { return false }
+    if slash.position == nil { input.reloadInputViews() }
     return true
   }
 
   /// A kind chosen for the head: the command leaves its text, as in a block, and the editor does
   /// the rest (`Body.slashHead`).
   private func choose(_ kind: Kind) {
-    guard let at = slashAt, let id = made?.id ?? head else { return }
+    guard let at = slash.position, let id = made?.id ?? head else { return }
     let parts = Self.lines(input.text ?? "")
     let start = (parts.title as NSString).length + 1
     let command = NSRange(location: start + at, length: input.selectedRange.location - start - at)
     let typed = ((input.text ?? "") as NSString).substring(with: command)
-    hideSlash()
+    slash.reset()
+    input.reloadInputViews()
     let converts = at == 0 && kind.text && kind != .image
     // A command typed mid-line takes the space that set it off with it.
     let spaced = at > 0 && ((input.text ?? "") as NSString).character(at: command.location - 1) == 0x20
@@ -338,7 +307,7 @@ final class Lead: NSObject, UITextViewDelegate {
 
   func textViewDidEndEditing(_ textView: UITextView) {
     keystroke = .rest
-    hideSlash()
+    slash.reset()
     render()
   }
 
@@ -347,8 +316,8 @@ final class Lead: NSObject, UITextViewDelegate {
       body.keyboard?(text)
       return false
     }
-    if text == "\n", slashAt != nil, slash.matches.indices.contains(slash.highlighted) {
-      choose(slash.matches[slash.highlighted])
+    if text == "\n", let kind = slash.selected {
+      choose(kind)
       return false
     }
     let parts = Self.lines(shown)
@@ -359,7 +328,7 @@ final class Lead: NSObject, UITextViewDelegate {
         keystroke = .changed(range: range, text: "")
         textViewDidChange(input)
       }
-      guard let rich = rich(head ?? "") else { return false }
+      guard let head, let rich = rich(head) else { return false }
       keystroke = .split
       body.enterHead?(range.location - titleLength - 1, rich)
       return false
@@ -391,11 +360,15 @@ final class Lead: NSObject, UITextViewDelegate {
       input.selectedRange = NSRange(location: min(caret, (shown as NSString).length), length: 0)
     } else if let separator, let line = was.line, edit.range.location > separator {
       second(base: line, text: parts.count > 1 ? parts[1] : "")
-      if parts.count > 2 { below(Array(parts.dropFirst(2))) }
+      if parts.count > 2 {
+        below(Array(parts.dropFirst(2)))
+        render()
+      }
     } else {
       top(parts, keeping: separator != nil)
+      input.hint.isHidden = !title.draft.isEmpty
+      if edit.text.contains("\n") { render() }
     }
-    render()
     typing()
     updateSlash()
   }
@@ -425,7 +398,7 @@ final class Lead: NSObject, UITextViewDelegate {
     title.type(lines.first ?? "")
     let fresh = Array(lines.dropFirst())
     guard let first = fresh.first else { return }
-    made = .asked(text: first, keys: [], join: false)
+    made = .asked(text: first, keys: [])
     Task {
       var after: String?
       for (index, text) in fresh.enumerated() {
@@ -448,26 +421,29 @@ final class Lead: NSObject, UITextViewDelegate {
 
   /// The paragraph made as the second line has its id: the keys typed into it are written now.
   private func landed(_ id: String) {
-    guard case .asked(let text, let keys, let join) = made else { return }
-    for key in keys { body.type(id, base: key.base, text: key.text) }
-    if join {
+    switch made {
+    case .joined(let keys):
+      for key in keys { body.type(id, base: key.base, text: key.text) }
       made = nil
       retire(id)
-    } else {
+    case .asked(let text, let keys):
+      for key in keys { body.type(id, base: key.base, text: key.text) }
       made = .minted(id: id, text: text)
+    case .minted, nil: return
     }
     render()
+    updateSlash()
   }
 
   /// A keystroke in the second line.
   private func second(base: String, text: String) {
     switch made {
-    case .asked(_, let keys, let join):
-      made = .asked(text: text, keys: keys + [(base, text)], join: join)
+    case .asked(_, let keys):
+      made = .asked(text: text, keys: keys + [(base, text)])
     case .minted(let id, _):
       body.type(id, base: base, text: text)
       made = .minted(id: id, text: text)
-    case nil:
+    case .joined, nil:
       if let head { body.type(head, base: base, text: text) }
     }
   }
@@ -496,9 +472,9 @@ final class Lead: NSObject, UITextViewDelegate {
     case .minted(let id, _):
       made = nil
       retire(id)
-    case .asked(let text, let keys, _):
-      made = .asked(text: text, keys: keys, join: true)
-    case nil:
+    case .asked(_, let keys):
+      made = .joined(keys: keys)
+    case .joined, nil:
       if let head { retire(head) }
     }
   }

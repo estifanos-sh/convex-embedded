@@ -4,31 +4,23 @@ import Observation
 
 /// Where the detail shows, or the compact stack pushes.
 enum Route: Hashable {
-  case space(String)
-  case page(String)
+  case space(SpaceID)
+  case page(PageID)
   case trash
   case settings
   case devices
 }
 
 /// The sheet over the workspace.
-enum Sheet: Identifiable, Equatable {
+enum Sheet: Identifiable, Hashable {
   case newSpace
-  case share(String)
+  case share(SpaceID)
   case search(String)
   case scan(Purpose)
   /// Another device's request, read: the approval, as the scanner shows it after a scan.
   case approve(String)
 
-  var id: String {
-    switch self {
-    case .newSpace: "new"
-    case .share(let space): "share \(space)"
-    case .search: "search"
-    case .scan(let scanning): "scan \(scanning)"
-    case .approve: "approve"
-    }
-  }
+  var id: Self { self }
 }
 
 /// What a scan is for: a locked device's link or recovery code, another device's request, a
@@ -46,7 +38,7 @@ enum Purpose: String, Equatable {
 /// history (docs/spec/mutations/revisions.yaml).
 struct Refused: Equatable, Identifiable {
   let id = UUID()
-  let page: String
+  let page: PageID
   let title: String
   let reason: String
 }
@@ -65,15 +57,15 @@ final class Workspace {
   let keys: Live<KeysState>
   let devices: Live<[DeviceRow]>
   /// The page, trash or settings the wide layout's detail shows.
-  var detail: Route?
+  var detail: Route? { path.last }
   /// The compact layout's stack above the sidebar.
   var path: [Route] = []
   var sheet: Sheet?
   var failure: Failure?
   var refused: Refused?
-  private(set) var models: [String: SpaceModel] = [:]
+  private(set) var models: [SpaceID: SpaceModel] = [:]
   @ObservationIgnored private(set) weak var app: AppModel?
-  @ObservationIgnored private var opened: [String: PageModel] = [:]
+  @ObservationIgnored private var opened: [PageID: PageModel] = [:]
 
   init(app: AppModel, user: String, name: String) {
     self.app = app
@@ -91,7 +83,7 @@ final class Workspace {
   /// The spaces in the order the list answered them.
   var ordered: [SpaceModel] { spaces.results.compactMap { models[$0.id] } }
 
-  var pinned: Set<String> { Set(pins.results.map(\.id)) }
+  var pinned: Set<PageID> { Set(pins.results.map(\.id)) }
 
 
   /// The device's lock as the screens read it, nil while the keys load.
@@ -108,11 +100,11 @@ final class Workspace {
     }
   }
 
-  func space(_ id: String) -> SpaceModel? { models[id] }
+  func space(_ id: SpaceID) -> SpaceModel? { models[id] }
 
   /// The page `id` names, opened once and held for the rest of the session, so it opens again at
   /// once and offline.
-  func page(_ id: String, in space: SpaceModel) -> PageModel {
+  func page(_ id: PageID, in space: SpaceModel) -> PageModel {
     if let held = opened[id] { return held }
     let page = PageModel(id: id, space: space, workspace: self)
     opened[id] = page
@@ -120,7 +112,7 @@ final class Workspace {
   }
 
   /// The page already held, or one opened in the space its row names.
-  func page(_ id: String) -> PageModel? {
+  func page(_ id: PageID) -> PageModel? {
     if let held = opened[id] { return held }
     for model in models.values where model.holds(id) { return page(id, in: model) }
     return nil
@@ -128,13 +120,12 @@ final class Workspace {
 
   /// Shows `route` in the detail, or pushed on the compact stack over home.
   func show(_ route: Route) {
-    detail = route
     path = [route]
     if case .page(let id) = route { visit(id) }
   }
 
   /// Opens `page`, over its space's screen when that is the one shown.
-  func open(_ page: String) {
+  func open(_ page: PageID) {
     if let space = models.values.first(where: { $0.holds(page) }), path.last == .space(space.id) {
       push(.page(page))
     } else {
@@ -144,17 +135,16 @@ final class Workspace {
 
   /// Pushes a page over the one shown, on the compact stack, as a subpage link does.
   func push(_ route: Route) {
-    detail = route
     path.append(route)
     if case .page(let id) = route { visit(id) }
   }
 
-  private func visit(_ id: String) {
+  private func visit(_ id: PageID) {
     let at = Date().timeIntervalSince1970 * 1000
     Task { await run("local/recent:visit", ["page": id, "at": at]) }
   }
 
-  func toggleFavorite(_ page: String) async {
+  func toggleFavorite(_ page: PageID) async {
     do {
       let _: Bool = try await client.mutation("local/pins:toggle", with: ["page": page])
     } catch {
@@ -170,8 +160,8 @@ final class Workspace {
   /// space with its membership and its name row: a call with a sealed argument is never handed to
   /// the deployment to decide (docs/spec/fields/sealed.yaml, Unkeyed), so on rows not held it
   /// refuses and the name stays unsealed.
-  func create(_ kind: SpaceKind, title: String) async -> String? {
-    let made: String
+  func create(_ kind: SpaceKind, title: String) async -> SpaceID? {
+    let made: SpaceID
     do {
       made = try await client.mutation(
         "spaces:create", with: ["kind": kind.rawValue, "name": kind == .shared ? title : ""])
@@ -206,13 +196,13 @@ final class Workspace {
   }
 
   /// A new page in `space` under `parent`, opened.
-  func create(in space: SpaceModel, under parent: String?) async {
+  func create(in space: SpaceModel, under parent: PageID?) async {
     var args: [String: ConvexEncodable?] = [
       "space": space.id, "parent": parent, "after": nil, "title": "",
     ]
     if space.kind == .private { args["sealed"] = "" }
     do {
-      let made: String = try await client.mutation("pages:create", with: args)
+      let made: PageID = try await client.mutation("pages:create", with: args)
       if let parent { space.collapsed.remove(parent) }
       // The id answered is the one this device minted; by now its row may be listed under its
       // hosted id, which `page(_:)` would never find, so the page opens in the space it was made in
@@ -224,8 +214,7 @@ final class Workspace {
     }
   }
 
-  func trash(_ page: String) async {
-    if detail == .page(page) { detail = nil }
+  func trash(_ page: PageID) async {
     path.removeAll { $0 == .page(page) }
     await run("pages:trash", ["id": page])
   }
@@ -242,7 +231,6 @@ final class Workspace {
       }
     }
     path.removeAll(where: shown)
-    if let detail, shown(detail) { self.detail = nil }
     if space.role == .owner {
       await run("spaces:remove", ["id": space.id])
     } else {
@@ -250,18 +238,18 @@ final class Workspace {
     }
   }
 
-  func restore(_ page: String) async { await run("pages:restore", ["id": page]) }
+  func restore(_ page: PageID) async { await run("pages:restore", ["id": page]) }
 
-  func purge(_ page: String) async { await run("pages:purge", ["id": page]) }
+  func purge(_ page: PageID) async { await run("pages:purge", ["id": page]) }
 
   /// Drag in the sidebar: `page` dropped `where` `target` in `space`'s tree.
-  func move(_ page: String, onto target: String, _ place: Tree.Drop, in space: SpaceModel) async {
+  func move(_ page: PageID, onto target: PageID, _ place: Tree.Drop, in space: SpaceModel) async {
     guard let moved = space.tree.moved(page, target, place) else { return }
     await run("pages:move", ["id": page, "parent": moved.parent, "after": moved.after])
   }
 
   /// Takes a page to its space's top level, last.
-  func lift(_ page: String, in space: SpaceModel) async {
+  func lift(_ page: PageID, in space: SpaceModel) async {
     await run("pages:move", ["id": page, "parent": nil, "after": space.tree.last])
   }
 
@@ -294,7 +282,7 @@ final class Workspace {
   /// link first joins by as `role` (docs/spec/sync/keys.yaml, Invited): the library's share sheet
   /// carries the link `<site>/join#<text>`, and the token `keys.invite` answers keys the row.
   /// Answers that link, which `keys.invite` answers beside the token, for a code to scan.
-  func invite(_ space: String, as role: Role, site: String) async throws -> String {
+  func invite(_ space: SpaceID, as role: Role, site: String) async throws -> String {
     let invite: Invite = try await client.mutation(
       "_embedded/keys:invite", with: ["audience": space, "url": "\(site)/join"])
     try await client.mutation(
@@ -309,7 +297,7 @@ final class Workspace {
   }
 
   /// Joins the space the invite `token` names (`spaces.join`), answering the space.
-  func join(_ token: String) async throws -> String {
+  func join(_ token: String) async throws -> SpaceID {
     try await client.mutation("spaces:join", with: ["token": token])
   }
 
@@ -347,13 +335,13 @@ final class Workspace {
 /// One space: its row and page tree, its pages, and which of them the sidebar folds.
 @MainActor @Observable
 final class SpaceModel: Identifiable {
-  let id: String
+  let id: SpaceID
   private(set) var entry: SpaceEntry
   let row: Live<SpaceRead>
   let pages: Pages<PageRow>
   /// A private space's sealed name, which `spaces:list` leaves out; nil for a shared space.
   let sealedName: Live<NameRow?>?
-  var collapsed: Set<String> = [] {
+  var collapsed: Set<PageID> = [] {
     didSet { if collapsed != oldValue { build() } }
   }
   private(set) var tree = Tree(nodes: [], pages: [:], collapsed: [])
@@ -390,22 +378,22 @@ final class SpaceModel: Identifiable {
   var editable: Bool { role.rank >= Role.editor.rank }
 
   /// Why this account can't move `page` to Trash, nil when it can: a viewer changes nothing.
-  func trashRefusal(_ page: String) -> String? {
+  func trashRefusal(_ page: PageID) -> String? {
     if !editable { return "You can read \(name) but not change it. Ask its owner to make you an editor." }
     return nil
   }
 
   /// Whether the page is this space's, as far as the loaded rows and the tree tell.
-  func holds(_ page: String) -> Bool {
+  func holds(_ page: PageID) -> Bool {
     byId[page] != nil || tree.rows.contains { $0.page == page }
   }
 
-  @ObservationIgnored private var byId: [String: PageRow] = [:]
+  @ObservationIgnored private var byId: [PageID: PageRow] = [:]
 
-  func row(_ page: String) -> PageRow? { byId[page] }
+  func row(_ page: PageID) -> PageRow? { byId[page] }
 
   /// The pages above `page`, the top first.
-  func ancestors(_ page: String) -> [String] { tree.ancestors(page) }
+  func ancestors(_ page: PageID) -> [PageID] { tree.ancestors(page) }
 
   private func build() {
     byId = Dictionary(pages.results.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
@@ -433,28 +421,28 @@ struct Tree: Equatable {
   /// One visible row: the page row once a page of `pages:list` delivered it, since the tree may
   /// name it first.
   struct Row: Equatable, Identifiable {
-    let page: String
+    let page: PageID
     let row: PageRow?
     let depth: Int
-    let parent: String?
+    let parent: PageID?
     let children: Bool
 
-    var id: String { page }
+    var id: PageID { page }
   }
 
   /// Where a drop over a row puts the dragged page.
   enum Drop { case before, inside, after }
 
   let rows: [Row]
-  private let nodes: [(page: String, parent: String?)]
+  private let nodes: [(page: PageID, parent: PageID?)]
 
-  init(nodes tree: [TreeNode], pages: [String: PageRow], collapsed: Set<String>) {
-    var byKey: [String: String] = [:]
+  init(nodes tree: [TreeNode], pages: [PageID: PageRow], collapsed: Set<PageID>) {
+    var byKey: [String: PageID] = [:]
     for node in tree { if let key = node._id { byKey[key] = node.page } }
     let nodes = tree.map { node in (page: node.page, parent: node.parent.flatMap { byKey[$0] }) }
     let parents = Set(nodes.compactMap(\.parent))
-    var depth: [String: Int] = [:]
-    var hidden: Set<String> = []
+    var depth: [PageID: Int] = [:]
+    var hidden: Set<PageID> = []
     var rows: [Row] = []
     for node in nodes {
       let row = pages[node.page]
@@ -474,11 +462,11 @@ struct Tree: Equatable {
   static func == (a: Tree, b: Tree) -> Bool { a.rows == b.rows }
 
   /// The last page at the top level.
-  var last: String? { nodes.last { $0.parent == nil }?.page }
+  var last: PageID? { nodes.last { $0.parent == nil }?.page }
 
   /// The `pages:move` arguments that put `page` `place` relative to `target`: before or after it
   /// among its siblings, or last inside it; nil when the drop would put a page inside itself.
-  func moved(_ page: String, _ target: String, _ place: Drop) -> (parent: String?, after: String?)? {
+  func moved(_ page: PageID, _ target: PageID, _ place: Drop) -> (parent: PageID?, after: PageID?)? {
     if page == target || ancestors(target).contains(page) { return nil }
     guard let at = nodes.first(where: { $0.page == target }) else { return nil }
     let parent = place == .inside ? target : at.parent
@@ -493,14 +481,15 @@ struct Tree: Equatable {
   }
 
   /// The pages above `page`, the top first.
-  func ancestors(_ page: String) -> [String] {
+  func ancestors(_ page: PageID) -> [PageID] {
     let parents = Dictionary(nodes.map { ($0.page, $0.parent) }, uniquingKeysWith: { $1 })
-    var found: [String] = []
+    var found: [PageID] = []
+    var seen = Set<PageID>()
     var at = parents[page] ?? nil
-    while let next = at, !found.contains(next) {
-      found.insert(next, at: 0)
+    while let next = at, seen.insert(next).inserted {
+      found.append(next)
       at = parents[next] ?? nil
     }
-    return found
+    return found.reversed()
   }
 }

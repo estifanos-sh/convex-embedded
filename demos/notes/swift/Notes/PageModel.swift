@@ -7,7 +7,7 @@ import Observation
 /// opens each read, so the model writes and reads plaintext.
 @MainActor @Observable
 final class PageModel {
-  let id: String
+  let id: PageID
   let space: SpaceModel
   let read: Live<PageRead?>
   let edited: Live<Edited?>
@@ -15,27 +15,40 @@ final class PageModel {
   let body: Body
   /// The blocks the editor has selected, for the bottom toolbar.
   let selection = Selection()
-  private(set) var revisions: Live<PageResult<Revision>>?
-  /// The body of the savepoint History shows, held while it shows it.
-  private(set) var kept: (revId: String, blocks: Live<[SavedBlock]>)?
-  private(set) var comments: Pages<CommentRow>?
   var failure: Failure?
   /// The one panel over the page: its history (the inspector on a wide screen, a sheet on a
   /// phone) or its comments.
-  enum Panel { case none, history, comments }
-  var panel: Panel = .none
+  private enum Panel {
+    case none
+    case history(Live<PageResult<Revision>>)
+    case comments(Pages<CommentRow>)
+  }
+  private var panel: Panel = .none
+  var revisions: Live<PageResult<Revision>>? {
+    if case .history(let read) = panel { read } else { nil }
+  }
+  var comments: Pages<CommentRow>? {
+    if case .comments(let read) = panel { read } else { nil }
+  }
   var history: Bool {
-    get { panel == .history }
-    set { panel = newValue ? .history : panel == .history ? .none : panel }
+    get { revisions != nil }
+    set {
+      guard newValue != history else { return }
+      let options: [String: ConvexEncodable?] = ["numItems": 64.0, "cursor": nil]
+      panel = newValue ? .history(Live(client, "rev:list", ["id": id, "paginationOpts": options])) : .none
+    }
   }
   var discussing: Bool {
-    get { panel == .comments }
-    set { panel = newValue ? .comments : panel == .comments ? .none : panel }
+    get { comments != nil }
+    set {
+      guard newValue != discussing else { return }
+      panel = newValue ? .comments(Pages(client, "comments:list", ["page": id], numItems: 64)) : .none
+    }
   }
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private weak var workspace: Workspace?
 
-  init(id: String, space: SpaceModel, workspace: Workspace) {
+  init(id: PageID, space: SpaceModel, workspace: Workspace) {
     self.id = id
     self.space = space
     self.workspace = workspace
@@ -54,7 +67,7 @@ final class PageModel {
         if let base { args["base"] = base }
         try await client.mutation("pages:editTitle", with: args)
       }
-    body = Body(client: client, space: space.id, page: id, sealed: space.kind == .private)
+    body = Body(client: client, space: space.id.rawValue, page: id.rawValue, sealed: space.kind == .private)
     let perf = workspace.app?.perf
     title.committed = { perf?.record(.keystroke, since: $0) }
     body.committed = { perf?.record(.keystroke, since: $0) }
@@ -94,24 +107,8 @@ final class PageModel {
 
   func icon(_ icon: String?) async { await run("pages:update", ["id": id, "icon": icon]) }
 
-  func openRevisions() {
-    guard revisions == nil else { return }
-    revisions = Live(
-      client, "rev:list",
-      ["id": id, "paginationOpts": ["numItems": 64.0, "cursor": nil] as [String: ConvexEncodable?]])
-  }
-
-  func closeRevisions() {
-    revisions?.close()
-    revisions = nil
-    keep(nil)
-  }
-
-  /// Holds the blocks one savepoint kept, or none.
-  func keep(_ revId: String?) {
-    guard kept?.revId != revId else { return }
-    kept?.blocks.close()
-    kept = revId.map { ($0, Live(client, "rev:blocks", ["id": id, "revId": $0])) }
+  func preview(_ revId: String) -> Live<[SavedBlock]> {
+    Live(client, "rev:blocks", ["id": id, "revId": revId])
   }
 
   func savepoint() async {
@@ -124,28 +121,18 @@ final class PageModel {
     let _: Revision? = await call("rev:restore", ["id": id, "revId": revId])
   }
 
-  func openComments() {
-    guard comments == nil else { return }
-    comments = Pages(client, "comments:list", ["page": id], numItems: 64)
-  }
-
-  func closeComments() {
-    comments?.close()
-    comments = nil
-  }
-
   func comment(_ text: String) async {
     var args: [String: ConvexEncodable?] = ["space": space.id, "page": id, "body": text]
     if space.kind == .private {
       args["body"] = ""
       args["sealed"] = text
     }
-    let _: String? = await call("comments:create", args)
+    let _: CommentRow.ID? = await call("comments:create", args)
   }
 
-  func react(_ comment: String) async { await run("comments:react", ["id": comment, "delta": 1.0]) }
+  func react(_ comment: CommentRow.ID) async { await run("comments:react", ["id": comment, "delta": 1.0]) }
 
-  func uncomment(_ comment: String) async { await run("comments:remove", ["id": comment]) }
+  func uncomment(_ comment: CommentRow.ID) async { await run("comments:remove", ["id": comment]) }
 
   func settle() async {
     await title.settle()
@@ -163,8 +150,7 @@ final class PageModel {
     await settle()
     read.close()
     body.close()
-    closeRevisions()
-    closeComments()
+    panel = .none
   }
 
   private func refuse(_ reason: String) {

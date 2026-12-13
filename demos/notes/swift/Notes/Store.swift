@@ -273,10 +273,9 @@ final class Live<Value: Decodable & Equatable> {
       Perf.watch(name, since: watched)
     }
     // An answer equal to the one held is not news: assigning it would render every view that reads it.
-    if next != state {
-      state = next
-      answers += 1
-    }
+    guard next != state else { return }
+    state = next
+    answers += 1
     changed?()
   }
 }
@@ -285,7 +284,7 @@ final class Live<Value: Decodable & Equatable> {
 /// each later page from the cursor the one before it continued at, and the results the in-order
 /// prefix of the pages that have answered.
 @MainActor @Observable
-final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == String {
+final class Pages<Item: Decodable & Equatable & Identifiable> {
   enum Status { case loadingFirstPage, canLoadMore, loadingMore, exhausted }
 
   /// `first`: the page not answered is the first. A failed page, or one held again after a
@@ -305,7 +304,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
-  @ObservationIgnored private var seen = Set<String>()
+  @ObservationIgnored private var seen = Set<Item.ID>()
   @ObservationIgnored private var rewrote = Int.max
 
   init(
@@ -408,7 +407,9 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
       else if loading { .unanswered(first: atStart) }
       else if pages.last?.value?.isDone ?? false { .exhausted }
       else { .canLoadMore }
-    if !results[kept...].elementsEqual(items) {
+    let different = !results[kept...].elementsEqual(items)
+    guard different || next != state else { return }
+    if different {
       results.replaceSubrange(kept..., with: items)
       rewrote = min(rewrote, kept)
     }
