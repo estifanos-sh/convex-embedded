@@ -133,7 +133,8 @@ impl Core {
         }
         let before = self.calls.moves();
         let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
-        self.calls.take(input, refused.as_ref(), &mut self.outbox);
+        self.calls
+            .take(input, refused.as_ref(), &self.store, &mut self.outbox);
         self.entered(before);
     }
 
@@ -350,8 +351,11 @@ impl Core {
                     }),
                 ),
             };
-            self.outbox
-                .settle(call, answer.unwrap_or_else(|error| failed(&error.into())));
+            self.outbox.settle(
+                &self.store,
+                call,
+                answer.unwrap_or_else(|error| failed(&error.into())),
+            );
         }
         if !self.asked.flushes.is_empty() {
             let answer = match self.phase {
@@ -361,7 +365,7 @@ impl Core {
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
-                self.outbox.settle(call, done(answer.clone()));
+                self.outbox.settle(&self.store, call, done(answer.clone()));
             }
         }
     }
@@ -432,12 +436,13 @@ impl Core {
                 self.refuse_carried();
                 self.release_landings(stop.ended());
                 if stop.ended() {
-                    self.outbox.pay_all(&failed(&indeterminate().into()));
+                    self.outbox
+                        .pay_all(&self.store, &failed(&indeterminate().into()));
                 }
-                self.outbox.end();
+                self.outbox.end(&self.store);
                 let answer = closed.map(|_| ()).map_err(Failure::from);
                 for call in std::mem::take(&mut self.asked.closes) {
-                    self.outbox.settle(call, done(answer.clone()));
+                    self.outbox.settle(&self.store, call, done(answer.clone()));
                 }
                 Decided::Landed(IDLE)
             }

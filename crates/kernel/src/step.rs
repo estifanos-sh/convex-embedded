@@ -214,8 +214,11 @@ impl Core {
     #[inline(never)]
     pub(super) fn refuse_calls(&mut self) {
         let refused = failed(&self.refused().into());
-        for ready in self.calls.serve(Some(&refused), &mut self.outbox) {
-            self.outbox.settle(ready.call, refused.clone());
+        for ready in self
+            .calls
+            .serve(Some(&refused), &self.store, &mut self.outbox)
+        {
+            self.outbox.settle(&self.store, ready.call, refused.clone());
         }
     }
 
@@ -233,7 +236,12 @@ impl Core {
                 client.placed(
                     now,
                     moved,
-                    (&mut self.outbox, &mut self.watches, &mut self.broken),
+                    (
+                        &self.store,
+                        &mut self.outbox,
+                        &mut self.watches,
+                        &mut self.broken,
+                    ),
                 );
             }
             ClientState::Idle(_) => {
@@ -284,6 +292,7 @@ impl Core {
         let ClientState::Active(client) = &mut self.client else {
             return;
         };
+        let store = &*self.store;
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
         self.watches.write(&lens, client, &mut self.broken);
         client.list(now, self.peers.listing());
@@ -296,7 +305,7 @@ impl Core {
             client.share(
                 now,
                 (withheld, None),
-                (&mut self.outbox, &mut self.watches, &mut self.broken),
+                (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             );
         }
         let wanting = (self.broken).read(&self.store, &mut self.budgets.wanting, |step| {
@@ -309,9 +318,7 @@ impl Core {
         client.keyrings(now, reads, appends, reloaded);
         client.run(
             now,
-            &mut self.outbox,
-            &mut self.watches,
-            &mut self.broken,
+            (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             frames,
         );
         self.peers.moved(client.listed());
@@ -330,7 +337,7 @@ impl Core {
                 client.share(
                     now,
                     (now_withheld, None),
-                    (&mut self.outbox, &mut self.watches, &mut self.broken),
+                    (store, &mut self.outbox, &mut self.watches, &mut self.broken),
                 );
             }
         }
@@ -342,13 +349,13 @@ impl Core {
             client.placed(
                 now,
                 moved,
-                (&mut self.outbox, &mut self.watches, &mut self.broken),
+                (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             );
             linked
         });
         let keyed = turned == Some(true) || linked;
         if keyed {
-            self.outbox.unsealed();
+            self.outbox.unsealed(&self.store);
             self.calls.landed();
             // docs/spec/fields/sealed.yaml, Served
             if self.outbox.sealer.file_waited() {
@@ -363,7 +370,7 @@ impl Core {
         client.placed(
             now,
             moved,
-            (&mut self.outbox, &mut self.watches, &mut self.broken),
+            (store, &mut self.outbox, &mut self.watches, &mut self.broken),
         );
         let peers = &mut self.peers;
         let carrying = (self.broken).read(&self.store, &mut self.budgets.peer_carry, |store| {
@@ -373,9 +380,7 @@ impl Core {
             client.carry(
                 now,
                 carrying,
-                &mut self.outbox,
-                &mut self.watches,
-                &mut self.broken,
+                (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             );
         }
         let report = client.report();
@@ -419,7 +424,8 @@ impl Core {
         if let Phase::Halted(stop) = self.phase {
             self.moves(Phased::Drained);
             if matches!(stop, Stop::Close { .. }) {
-                self.outbox.end_replays(&failed(&indeterminate().into()));
+                self.outbox
+                    .end_replays(&self.store, &failed(&indeterminate().into()));
             }
         }
     }
@@ -440,7 +446,7 @@ impl Core {
 
     /// docs/spec/fields/sealed.yaml, Unkeyed, Served
     fn unseal(&mut self) {
-        self.outbox.unsealed();
+        self.outbox.unsealed(&self.store);
         self.calls.landed();
         if self.outbox.sealer.file_waited() {
             let rereads = self.watches.reread(None, &mut self.outbox);
@@ -455,7 +461,7 @@ impl Core {
             .sealer
             .stand(&self.store, seed, self.calls.changes());
         if loaded || self.reach_keys() {
-            self.outbox.unsealed();
+            self.outbox.unsealed(&self.store);
             self.calls.landed();
         }
     }
@@ -521,7 +527,7 @@ impl Core {
         self.outbox.marker(self.slot.marker(&self.store));
         // docs/spec/runtime/kernel.yaml, Turn
         if self.reach_keys() {
-            self.outbox.unsealed();
+            self.outbox.unsealed(&self.store);
             self.calls.landed();
         }
         if self.recovery() {
@@ -597,7 +603,7 @@ impl Core {
         if self.broke() {
             self.refuse_calls();
         }
-        self.peers.answer(&mut self.outbox);
+        self.peers.answer(&self.store, &mut self.outbox);
         // docs/spec/runtime/kernel.yaml, Broken, Owes
         let outbox = &mut self.outbox;
         (self.broken).read(&self.store, &mut self.budgets.flush, |step| {

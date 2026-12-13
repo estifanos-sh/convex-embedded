@@ -2318,7 +2318,7 @@ impl Handlers {
             Done::Refused(reason) => return Err(authored(reason.error()).into()),
         };
         cx.sealer
-            .open(&mut value)
+            .open(cx.store, &mut value)
             .map_err(|failure| Rejected::from(Box::new(failure)))?;
         Ok(value)
     }

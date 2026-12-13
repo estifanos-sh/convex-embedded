@@ -184,6 +184,7 @@ impl Core {
                 operations(&mut self.client).release(op);
             }
             self.outbox.settle(
+                &self.store,
                 served.call,
                 failed(&Failure::from(storage::StorageError::Closed)),
             );

@@ -17,7 +17,7 @@ impl Core {
         if let CoreInput::Install { call, .. } = input
             && self.owed_install().is_some()
         {
-            return self.outbox.settle(call, failed(&installing()));
+            return self.outbox.settle(&self.store, call, failed(&installing()));
         }
         self.journal.installed(&input);
         if let CoreInput::Install {
@@ -146,12 +146,12 @@ impl Core {
                     Err(error) => {
                         self.carry();
                         let error = error.unwrap_or(StorageError::Ended);
-                        return self.outbox.settle(call, failed(&error.into()));
+                        return self.outbox.settle(&self.store, call, failed(&error.into()));
                     }
                 };
                 self.journal.serves(call, generation);
                 self.carry();
-                self.outbox.settle(call, CoreAnswer::Done);
+                self.outbox.settle(&self.store, call, CoreAnswer::Done);
             }
             Err(failure) => {
                 self.carry();
@@ -196,7 +196,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/storage/end.md, Reopen
     pub(super) fn install_refused(&mut self, now: Time, call: u32, failure: &Failure) {
-        self.outbox.settle(call, failed(failure));
+        self.outbox.settle(&self.store, call, failed(failure));
         let mut active = Ok(None);
         let read = crate::broken::Broken::held(self.own(
             crate::broken::Asked::Somebody,

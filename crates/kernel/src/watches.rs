@@ -220,7 +220,7 @@ impl Watches {
         self.queued.remove(&watch);
         self.late.remove(&watch);
         self.readers.delete(watch, &gone.reads);
-        outbox.pay(watch);
+        outbox.pay(&self.store, watch);
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -458,7 +458,7 @@ impl Watches {
                 self.late.insert(watch);
             } else {
                 let publication = self.publication(watch, signed(self.version), shown);
-                outbox.answer(watch, publication);
+                outbox.answer(&self.store, watch, publication);
             }
         }
         self.report(outbox);

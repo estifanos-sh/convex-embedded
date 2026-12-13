@@ -221,21 +221,21 @@ impl Core {
         if !self.is_open() {
             return self
                 .outbox
-                .settle(call, failed(&Failure::from(self.refused())));
+                .settle(&self.store, call, failed(&Failure::from(self.refused())));
         }
         let config = match RemoteConfig::try_from(options.clone()) {
             Ok(config) => config,
-            Err(failure) => return self.outbox.settle(call, failed(&failure)),
+            Err(failure) => return self.outbox.settle(&self.store, call, failed(&failure)),
         };
         if let Some(Err(failure)) = self
             .handlers
             .as_ref()
             .map(|handlers| handlers.skew(&options))
         {
-            return self.outbox.settle(call, failed(&failure));
+            return self.outbox.settle(&self.store, call, failed(&failure));
         }
         if let Err(failure) = self.outbox.sealer.label(&options.label) {
-            return self.outbox.settle(call, failed(&failure));
+            return self.outbox.settle(&self.store, call, failed(&failure));
         }
         self.slot.deploy(config.deployment_url.origin().to_owned());
         self.replication.terminal = None;
@@ -244,7 +244,7 @@ impl Core {
             self.replication.options = Some(options);
             self.restart();
         }
-        self.outbox.settle(call, CoreAnswer::Done);
+        self.outbox.settle(&self.store, call, CoreAnswer::Done);
     }
 
     /// docs/spec/sync/replication.yaml, Terminal
@@ -271,7 +271,7 @@ impl Core {
         self.hosted.stir();
         match &self.client {
             ClientState::Active(_) => self.stop_client(Caller::Host(call)),
-            ClientState::Idle(_) => self.outbox.settle(call, done(Ok(()))),
+            ClientState::Idle(_) => self.outbox.settle(&self.store, call, done(Ok(()))),
         }
     }
 
@@ -542,8 +542,12 @@ impl Core {
                             self.hosted.mapped(table, id);
                         }
                         let at = self.watches.sequence();
-                        self.outbox
-                            .replayed(&settlement.mutation_id, refusal(settlement), at);
+                        self.outbox.replayed(
+                            &self.store,
+                            &settlement.mutation_id,
+                            refusal(settlement),
+                            at,
+                        );
                     }
                     _ => {}
                 }

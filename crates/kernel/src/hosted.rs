@@ -457,16 +457,19 @@ impl Core {
             #[cfg(feature = "counters")]
             self.hosted.visit();
             if !open {
-                self.outbox
-                    .settle(asked.call, crate::failed(&self.refused().into()));
+                self.outbox.settle(
+                    &self.store,
+                    asked.call,
+                    crate::failed(&self.refused().into()),
+                );
                 continue;
             }
             if matches!(deployed, Deployed::None) {
-                self.outbox.settle(asked.call, undeployed());
+                self.outbox.settle(&self.store, asked.call, undeployed());
                 continue;
             }
             if matches!(deployed, Deployed::Refused) {
-                self.outbox.settle(asked.call, self.refusal());
+                self.outbox.settle(&self.store, asked.call, self.refusal());
                 continue;
             }
             let Some(asked) = self.map_args(asked, Parked::Action) else {
@@ -474,15 +477,19 @@ impl Core {
             };
             let args = asked.args;
             match (&mut self.client, deployed) {
-                (_, Deployed::None) => self.outbox.settle(asked.call, undeployed()),
+                (_, Deployed::None) => self.outbox.settle(&self.store, asked.call, undeployed()),
                 (ClientState::Active(client), _) if client.running() => {
                     client.action(asked.call, asked.path, args, asked.provider);
                 }
                 (_, Deployed::Reachable) => {
                     self.hosted.sessions.push(Asked { args, ..asked });
                 }
-                (_, Deployed::Unreachable) => self.outbox.settle(asked.call, unreachable()),
-                (_, Deployed::Refused) => self.outbox.settle(asked.call, self.refusal()),
+                (_, Deployed::Unreachable) => {
+                    self.outbox.settle(&self.store, asked.call, unreachable());
+                }
+                (_, Deployed::Refused) => {
+                    self.outbox.settle(&self.store, asked.call, self.refusal());
+                }
             }
         }
     }
@@ -647,7 +654,7 @@ impl Core {
         let refused: BTreeSet<u32> = calls.iter().copied().collect();
         for call in calls {
             self.calls.sent(*call);
-            self.outbox.settle(*call, answer.clone());
+            self.outbox.settle(&self.store, *call, answer.clone());
         }
         self.deferred.retain(|(call, _)| !refused.contains(call));
         self.hosted
@@ -677,16 +684,19 @@ impl Core {
             #[cfg(feature = "counters")]
             self.hosted.visit();
             if !open {
-                self.outbox
-                    .settle(asked.call, crate::failed(&self.refused().into()));
+                self.outbox.settle(
+                    &self.store,
+                    asked.call,
+                    crate::failed(&self.refused().into()),
+                );
                 continue;
             }
             if matches!(deployed, Deployed::None) {
-                self.outbox.settle(asked.call, undeployed());
+                self.outbox.settle(&self.store, asked.call, undeployed());
                 continue;
             }
             if matches!(deployed, Deployed::Refused) {
-                self.outbox.settle(asked.call, self.refusal());
+                self.outbox.settle(&self.store, asked.call, self.refusal());
                 continue;
             }
             let running = matches!(&self.client, ClientState::Active(client) if client.running());
@@ -722,11 +732,12 @@ impl Core {
                 None
             }
             Ok(Mapped::Unmapped) => {
-                self.outbox.settle(asked.call, unmapped());
+                self.outbox.settle(&self.store, asked.call, unmapped());
                 None
             }
             Err(error) => {
                 self.outbox.settle(
+                    &self.store,
                     asked.call,
                     CoreAnswer::Failed {
                         failure: Failure::from(error),
@@ -752,7 +763,8 @@ impl Core {
             match (&mut self.client, deployed) {
                 (_, Deployed::None) => {
                     let at = self.watches.at();
-                    self.outbox.publish(watch, at, Some(undeployed()));
+                    self.outbox
+                        .publish(&self.store, watch, at, Some(undeployed()));
                 }
                 (ClientState::Active(client), _)
                     if client.running() && self.calls.serves(&query.stand) =>
@@ -769,19 +781,25 @@ impl Core {
                         Ok(Mapped::Queued(row)) => self.hosted.park(row, Parked::Watch(watch)),
                         Ok(Mapped::Unmapped) => {
                             let at = self.watches.at();
-                            self.outbox.publish(watch, at, Some(unmapped()));
+                            self.outbox
+                                .publish(&self.store, watch, at, Some(unmapped()));
                         }
                         Err(error) => {
                             let at = self.watches.at();
                             let failure = Failure::from(error);
-                            self.outbox
-                                .publish(watch, at, Some(CoreAnswer::Failed { failure }));
+                            self.outbox.publish(
+                                &self.store,
+                                watch,
+                                at,
+                                Some(CoreAnswer::Failed { failure }),
+                            );
                         }
                     }
                 }
                 (_, Deployed::Refused) => {
                     let at = self.watches.at();
-                    self.outbox.publish(watch, at, Some(self.refusal()));
+                    self.outbox
+                        .publish(&self.store, watch, at, Some(self.refusal()));
                 }
                 _ => {
                     self.hosted.unsent.insert(watch);

@@ -259,9 +259,9 @@ impl Peers {
     }
 
     /// docs/spec/sync/peers.yaml, Scope
-    pub(crate) fn answer(&mut self, outbox: &mut Outbox) {
+    pub(crate) fn answer(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
         for call in self.owed.drain(..) {
-            outbox.settle(call, CoreAnswer::Done);
+            outbox.settle(store, call, CoreAnswer::Done);
         }
     }
 

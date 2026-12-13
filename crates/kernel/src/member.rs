@@ -15,7 +15,8 @@ impl Core {
     #[inline(never)]
     pub(super) fn arrive(&mut self, call: u32, hosted: bool) {
         let provider = self.number(hosted);
-        self.outbox.settle(call, CoreAnswer::Provider { provider });
+        self.outbox
+            .settle(&self.store, call, CoreAnswer::Provider { provider });
     }
 
     pub(super) fn number(&mut self, hosted: bool) -> u32 {
@@ -49,13 +50,13 @@ impl Core {
             } => {
                 if matches!(self.phase, Phase::Closed(_)) {
                     self.outbox
-                        .settle(call, failed(&Failure::from(self.refused())));
+                        .settle(&self.store, call, failed(&Failure::from(self.refused())));
                     return;
                 }
                 if let Some(failure) = scope::foreign(&client, &carried)
                     .or_else(|| self.scope.superseded(&client, generation))
                 {
-                    return self.outbox.settle(call, failed(&failure));
+                    return self.outbox.settle(&self.store, call, failed(&failure));
                 }
                 let provider = self.number(hosted);
                 let judged = self.scope.attach(&Attachment {
@@ -72,6 +73,7 @@ impl Core {
                     self.outbox.effect(&binding::CoreEffect::Attend { client });
                 }
                 self.outbox.settle(
+                    &self.store,
                     call,
                     CoreAnswer::Attached {
                         provider,
@@ -166,11 +168,11 @@ impl Core {
         self.acked(provider, None);
         if self
             .identity
-            .retire(provider, &mut self.calls, &mut self.outbox)
+            .retire(provider, &mut self.calls, &self.store, &mut self.outbox)
         {
             self.idle();
         }
-        self.outbox.depart(provider);
+        self.outbox.depart(&self.store, provider);
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/auth/claims.yaml, Shown
@@ -251,11 +253,11 @@ impl Core {
                 if matches!(self.phase, Phase::Closed(_)) =>
             {
                 self.outbox
-                    .settle(call, failed(&Failure::from(self.refused())));
+                    .settle(&self.store, call, failed(&Failure::from(self.refused())));
             }
             CoreInput::Close { call } if matches!(self.phase, Phase::Closed(_)) => {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
-                self.outbox.settle(call, done(answer));
+                self.outbox.settle(&self.store, call, done(answer));
             }
             CoreInput::Arrive { call, hosted } => self.arrive(call, hosted),
             input @ (CoreInput::Attach { .. }
@@ -271,7 +273,7 @@ impl Core {
                 fresh,
             } => {
                 self.set_source(provider, source, fresh, None);
-                self.outbox.settle(call, CoreAnswer::Done);
+                self.outbox.settle(&self.store, call, CoreAnswer::Done);
             }
             CoreInput::Retire { provider } => self.leave(provider),
             CoreInput::Visibility { provider, visible } => self.show(provider, visible),
@@ -313,6 +315,7 @@ impl Core {
                     .watches
                     .commit(&change, &mut self.outbox, &mut self.broken);
                 self.outbox.settle_at(
+                    &self.store,
                     call,
                     CoreAnswer::Committed { at: signed(at) },
                     at,
@@ -360,7 +363,10 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Found
     pub(super) fn end_firsts(&mut self) {
         if !self.carrying() {
-            for watch in self.outbox.end_firsts(&failed(&self.refused().into())) {
+            for watch in self
+                .outbox
+                .end_firsts(&self.store, &failed(&self.refused().into()))
+            {
                 self.watch(CoreInput::Unwatch { watch });
             }
             return;
@@ -372,7 +378,9 @@ impl Core {
                 .or_else(|| self.hosted.request(watch))
             {
                 Some(request) => self.carried.push(CoreInput::Call { call, request }),
-                None => self.outbox.settle(call, failed(&self.refused().into())),
+                None => self
+                    .outbox
+                    .settle(&self.store, call, failed(&self.refused().into())),
             }
             self.watch(CoreInput::Unwatch { watch });
         }

@@ -21,22 +21,28 @@ impl Session<'_, '_> {
         }
         self.state.tracker.table(sealer::KEYS);
         match text(argument, "step").unwrap_or("") {
-            "state" => match self.env.sealer.status().map_err(Box::new)? {
+            "state" => match self.env.sealer.status(self.env.store).map_err(Box::new)? {
                 Some(status) => Ok(stated(status)),
                 None => Err(self.waits()),
             },
-            "devices" => match self.env.sealer.devices().map_err(Box::new)? {
+            "devices" => match self.env.sealer.devices(self.env.store).map_err(Box::new)? {
                 Some(devices) => Ok(Value::Array(devices.into_iter().map(listed).collect())),
                 None => Err(self.waits()),
             },
             "unlock" => {
                 let value = text(argument, "value").unwrap_or("");
-                let moved = self.env.sealer.unlock(self.env.sealing, value);
+                let moved = self
+                    .env
+                    .sealer
+                    .unlock(self.env.sealing, self.env.store, value);
                 self.moved(moved)
             }
             "remove" => {
                 let device = text(argument, "device").unwrap_or("");
-                let moved = self.env.sealer.remove(self.env.sealing, device);
+                let moved = self
+                    .env
+                    .sealer
+                    .remove(self.env.sealing, self.env.store, device);
                 self.moved(moved)
             }
             "invite" => {

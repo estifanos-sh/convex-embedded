@@ -798,7 +798,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 "{write} {table} while the deployment would decide the call"
             ))));
         }
-        if !self.env.sealer.owable().map_err(Box::new)? {
+        if !self.env.sealer.owable(self.env.store).map_err(Box::new)? {
             self.state.keyed = true;
             return Err(authored(StorageError::Unheld(format!(
                 "{write} {table} before this device holds its keys"

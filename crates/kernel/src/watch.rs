@@ -127,7 +127,8 @@ impl Core {
             {
                 let at = self.watches.at();
                 let refused = failed(&crate::handlers::missing(&request.name));
-                self.outbox.answer(watch, Some((at, Some(refused))));
+                self.outbox
+                    .answer(&self.store, watch, Some((at, Some(refused))));
             }
             CoreInput::Watch { watch, request, .. }
                 if self

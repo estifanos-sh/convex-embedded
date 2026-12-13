@@ -207,7 +207,7 @@ impl Client {
         &mut self,
         now: Time,
         moved: remote::link::room::Moved,
-        (outbox, watches, broken): (&mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
         watches.placed(&moved.rows, outbox, broken);
         if moved.placed.is_empty() && moved.left.is_empty() && moved.followed.is_empty() {
@@ -217,7 +217,7 @@ impl Client {
         self.driver.placed(now, moved.placed);
         self.driver.left(now, moved.left);
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken);
         }
     }
 
@@ -231,11 +231,11 @@ impl Client {
         &mut self,
         now: Time,
         (below, asked): (Option<u64>, Option<u64>),
-        (outbox, watches, broken): (&mut Outbox, &mut Watches, &mut Broken),
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
         self.driver.share(now, below, asked);
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken);
         }
     }
 
@@ -263,13 +263,11 @@ impl Client {
         &mut self,
         now: Time,
         records: Vec<remote::Carry>,
-        outbox: &mut Outbox,
-        watches: &mut Watches,
-        broken: &mut Broken,
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
         self.driver.carry(now, records);
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken);
         }
     }
 
@@ -579,9 +577,7 @@ impl Client {
     pub(crate) fn run(
         &mut self,
         now: Time,
-        outbox: &mut Outbox,
-        watches: &mut Watches,
-        broken: &mut Broken,
+        (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
         brought: Vec<Arrived<'_>>,
     ) {
         let mut frames = VecDeque::from(brought);
@@ -611,12 +607,13 @@ impl Client {
                         socket,
                         text: &text,
                     },
+                    store,
                     outbox,
                     watches,
                     broken,
                 );
             } else if let Some((_, input)) = self.waiting.pop_front() {
-                self.input(now, input, outbox, watches, broken);
+                self.input(now, input, store, outbox, watches, broken);
             } else {
                 break;
             }
@@ -632,7 +629,7 @@ impl Client {
                 .panicked(RemoteExit::panic(payload.as_ref(), None));
         }
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken);
         }
     }
 
@@ -641,6 +638,7 @@ impl Client {
         &mut self,
         now: Time,
         input: Input<'_>,
+        store: &EmbeddedStore,
         outbox: &mut Outbox,
         watches: &mut Watches,
         broken: &mut Broken,
@@ -659,6 +657,7 @@ impl Client {
                         call,
                         answer: Ok(Answered::Done),
                     },
+                    store,
                     outbox,
                     watches,
                     broken,
@@ -680,7 +679,7 @@ impl Client {
                 .panicked(RemoteExit::panic(payload.as_ref(), None));
         }
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken);
         }
     }
 
@@ -727,6 +726,7 @@ impl Client {
     fn release(
         &mut self,
         effect: Effect,
+        store: &EmbeddedStore,
         outbox: &mut Outbox,
         watches: &mut Watches,
         broken: &mut Broken,
@@ -767,7 +767,7 @@ impl Client {
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },
-            Effect::Results(results) => return self.results(results, outbox, watches),
+            Effect::Results(results) => return self.results(results, store, outbox, watches),
             Effect::Refused => {
                 self.report.refused = self.provider;
                 return;
@@ -786,7 +786,7 @@ impl Client {
             }
             Effect::Answer { call, answer } => {
                 let call = match Caller::decode(call) {
-                    None => return self.unaddressable(outbox, watches, broken),
+                    None => return self.unaddressable(store, outbox, watches, broken),
                     Some(Caller::Nobody) => return,
                     Some(Caller::Identity) => {
                         let Some(answer) = Read::decode(answer) else {
@@ -801,7 +801,7 @@ impl Client {
                     Some(Caller::Host(call)) => call,
                 };
                 if let Some(asked) = self.mutations.remove(&call) {
-                    return self.mutated(asked, answer, outbox, watches.sequence());
+                    return self.mutated(asked, answer, store, outbox, watches.sequence());
                 }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some((path, _)), Ok(Answered::Action(end))) => {
@@ -812,7 +812,7 @@ impl Client {
                     }
                     (_, answer) => answered(answer),
                 };
-                outbox.settle(call, answer);
+                outbox.settle(store, call, answer);
                 return;
             }
             Effect::Ended(ended) => {
@@ -837,6 +837,7 @@ impl Client {
     fn results(
         &self,
         results: Vec<(u64, Arc<remote::sync::FunctionResult>)>,
+        store: &EmbeddedStore,
         outbox: &mut Outbox,
         watches: &Watches,
     ) {
@@ -849,7 +850,7 @@ impl Client {
                 continue;
             };
             let answer = crate::hosted::answered(path, &result);
-            outbox.publish(watch, at, Some(answer));
+            outbox.publish(store, watch, at, Some(answer));
         }
     }
 
@@ -858,6 +859,7 @@ impl Client {
         &mut self,
         asked: Asked,
         answer: Result<Answered, RemoteError>,
+        store: &EmbeddedStore,
         outbox: &mut Outbox,
         at: u64,
     ) {
@@ -871,13 +873,13 @@ impl Client {
                         "EMBEDDED_INVARIANT",
                         "the deployment answered a forwarded call with no forwarded answer",
                     );
-                    return outbox.settle(call, CoreAnswer::Failed { failure });
+                    return outbox.settle(store, call, CoreAnswer::Failed { failure });
                 };
                 let answer = CoreAnswer::Returned {
                     value: value.encode(),
                 };
                 self.kept(&asked, &answer);
-                outbox.settle_at(call, answer, at, On::Deployment);
+                outbox.settle_at(store, call, answer, at, On::Deployment);
             }
             Ok(Answered::Unanswered { sent, .. }) if self.state.closed() => {
                 let end = if sent {
@@ -885,7 +887,7 @@ impl Client {
                 } else {
                     Err(RemoteError::Closed)
                 };
-                outbox.settle(call, crate::hosted::answer(asked.path(), end, true));
+                outbox.settle(store, call, crate::hosted::answer(asked.path(), end, true));
             }
             Ok(Answered::Unanswered { request, .. }) => {
                 self.report.unsent.push(asked.numbered(request));
@@ -894,9 +896,9 @@ impl Client {
                 let answer = crate::hosted::answer(asked.path(), Ok(end), true);
                 self.kept(&asked, &answer);
                 if matches!(answer, CoreAnswer::Returned { .. }) {
-                    outbox.settle_at(call, answer, at, On::Deployment);
+                    outbox.settle_at(store, call, answer, at, On::Deployment);
                 } else {
-                    outbox.settle(call, answer);
+                    outbox.settle(store, call, answer);
                 }
             }
             Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.state.closed() => {
@@ -904,9 +906,9 @@ impl Client {
             }
             Err(error) => {
                 let answer = crate::hosted::answer(asked.path(), Err(error), self.state.closed());
-                outbox.settle(call, answer);
+                outbox.settle(store, call, answer);
             }
-            Ok(answer) => outbox.settle(call, answered(Ok(answer))),
+            Ok(answer) => outbox.settle(store, call, answered(Ok(answer))),
         }
     }
 
@@ -925,14 +927,20 @@ impl Client {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn unaddressable(&mut self, outbox: &mut Outbox, watches: &mut Watches, broken: &mut Broken) {
+    fn unaddressable(
+        &mut self,
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+        broken: &mut Broken,
+    ) {
         self.driver.panicked(RemoteExit {
             code: "EMBEDDED_INVARIANT",
             message: "an id exceeds the host wire's range".to_owned(),
             ending: remote::Halt::Terminal,
         });
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches, broken);
+            self.release(effect, store, outbox, watches, broken);
         }
     }
 }

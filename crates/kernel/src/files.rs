@@ -123,17 +123,17 @@ impl Core {
             CoreInput::Stage { call, url } => {
                 let answer = self.lend_stage(now, url);
                 self.outbox
-                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+                    .settle(&self.store, call, answer.unwrap_or_else(|f| failed(&f)));
             }
             CoreInput::Write { call, op, input } => {
                 let answer = self.publish(op, input);
                 self.outbox
-                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+                    .settle(&self.store, call, answer.unwrap_or_else(|f| failed(&f)));
             }
             CoreInput::Open { call, storage_id } => {
                 let answer = self.lend_body(&storage_id);
                 self.outbox
-                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+                    .settle(&self.store, call, answer.unwrap_or_else(|f| failed(&f)));
             }
             CoreInput::Release { op } => self.release(op),
             _ => {}

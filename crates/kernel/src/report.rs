@@ -71,7 +71,7 @@ impl Reports {
             }
         }
         if self.keys.on() {
-            let report = outbox.sealer.report();
+            let report = outbox.sealer.report(store);
             if self.keys.moved(&report) {
                 outbox.effect(&CoreEffect::Keys { report });
             }

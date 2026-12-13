@@ -185,7 +185,6 @@ pub(crate) struct Sealer {
     sealers: BTreeSet<String>,
     /// docs/spec/sync/sealer.yaml, Walked
     numbers: Option<BTreeMap<u32, String>>,
-    store: Option<Arc<EmbeddedStore>>,
     held: Held,
     /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) online: bool,
@@ -450,23 +449,20 @@ impl Sealer {
         !self.fields.is_empty()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/sealer.yaml, Stood
+    pub(crate) fn unload(&mut self) {
+        self.held.unload();
+    }
+
     /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn stand(
         &mut self,
-        store: &Arc<EmbeddedStore>,
+        store: &EmbeddedStore,
         seed: Option<&seal::Seed>,
         changes: u32,
     ) -> bool {
         if !self.sealing() {
             return false;
-        }
-        if !self
-            .store
-            .as_ref()
-            .is_some_and(|held| Arc::ptr_eq(held, store))
-        {
-            self.store = Some(Arc::clone(store));
-            self.held.unload();
         }
         let partition = store.standing().key();
         if self.stood.as_ref() != Some(&partition) {
@@ -782,13 +778,13 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Walked
-    fn opened(&mut self, answer: &CoreAnswer) -> Opened {
+    fn opened(&mut self, store: &EmbeddedStore, answer: &CoreAnswer) -> Opened {
         let CoreAnswer::Returned { value } = answer else {
             return Opened::Same;
         };
-        let Some(store) = self.store.clone() else {
+        if self.stood.is_none() {
             return Opened::Same;
-        };
+        }
         if !self.names(value) {
             return Opened::Same;
         }
@@ -797,7 +793,7 @@ impl Sealer {
         };
         let mut walked = Walked::default();
         self.numbers = None;
-        let moved = crate::broken::stepped(&store, |step| {
+        let moved = crate::broken::stepped(store, |step| {
             Ok(self.walk(step, &mut decoded, 0, &mut walked))
         })
         .unwrap_or_else(|error| Err(error.into()));
@@ -820,16 +816,13 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Walked
-    pub(crate) fn open(&mut self, value: &mut Value) -> Result<(), Failure> {
-        if !self.sealing() {
+    pub(crate) fn open(&mut self, store: &EmbeddedStore, value: &mut Value) -> Result<(), Failure> {
+        if !self.sealing() || self.stood.is_none() {
             return Ok(());
         }
-        let Some(store) = self.store.clone() else {
-            return Ok(());
-        };
         let mut walked = Walked::default();
         self.numbers = None;
-        crate::broken::stepped(&store, |step| Ok(self.walk(step, value, 0, &mut walked)))
+        crate::broken::stepped(store, |step| Ok(self.walk(step, value, 0, &mut walked)))
             .map_err(Failure::from)??;
         if walked.loading {
             return Err(unheld(
@@ -841,7 +834,7 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Withheld
-    pub(crate) fn deliver(&mut self, waiting: Withheld) -> Option<Withheld> {
+    pub(crate) fn deliver(&mut self, store: &EmbeddedStore, waiting: Withheld) -> Option<Withheld> {
         if !self.sealing() {
             return Some(waiting);
         }
@@ -850,7 +843,7 @@ impl Sealer {
         }
         let opened = match &waiting {
             Withheld::Publish { answer, .. } | Withheld::Settle { answer, .. } => {
-                self.opened(answer)
+                self.opened(store, answer)
             }
         };
         let (answer, kept) = match opened {
@@ -1321,7 +1314,7 @@ impl Sealer {
         };
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return Err(match self.unloaded() {
+            return Err(match self.unloaded(store) {
                 Ok(()) => Unsealed {
                     failure: Box::new(unheld(
                         "this device holds no key of the signed-in user's account",
@@ -1473,7 +1466,7 @@ impl Sealer {
         };
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return Err(match self.unloaded() {
+            return Err(match self.unloaded(store) {
                 Ok(()) => Unsealed {
                     failure: Box::new(unheld(
                         "this device holds no key of the signed-in user's account",
@@ -1576,7 +1569,7 @@ impl Sealer {
         }
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return Err(match self.unloaded() {
+            return Err(match self.unloaded(store) {
                 Ok(()) => Unsealed {
                     failure: Box::new(unheld(
                         "this device holds no key of the signed-in user's account",
@@ -1663,11 +1656,11 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Added
-    pub(crate) fn owable(&self) -> Result<bool, Failure> {
+    pub(crate) fn owable(&self, store: &EmbeddedStore) -> Result<bool, Failure> {
         if !self.sealing() || self.held.keys().is_some() {
             return Ok(true);
         }
-        self.unloaded().map(|()| false)
+        self.unloaded(store).map(|()| false)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -1803,7 +1796,7 @@ impl Sealer {
 
     /// docs/spec/sync/keys.yaml, Ordered
     fn flush(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
-        if self.store.is_none() {
+        if self.stood.is_none() {
             return Ok(());
         }
         if !self.remembered.is_empty() || !self.unmembered.is_empty() || !self.deletes.is_empty() {
@@ -1836,7 +1829,7 @@ impl Sealer {
     #[cfg(feature = "counters")]
     pub(crate) fn hold(
         &mut self,
-        store: &Arc<EmbeddedStore>,
+        store: &EmbeddedStore,
         seed: &seal::Seed,
         user: &str,
     ) -> Result<(), String> {
@@ -1852,7 +1845,7 @@ impl Sealer {
             &|_, row| Some(row.to_owned()),
         )
         .map_err(|error| error.to_string())?;
-        self.store = Some(Arc::clone(store));
+        self.stood = Some("bench".to_owned());
         self.held = Held::Loaded(Box::new(keys));
         Ok(())
     }
@@ -1921,7 +1914,7 @@ impl Sealer {
         entropy: &mut Entropy,
         answers: Vec<remote::KeyringAnswer>,
     ) -> Result<bool, storage::StorageError> {
-        if self.store.is_none() {
+        if self.stood.is_none() {
             return Ok(false);
         }
         let Some(keys) = self.held.keys_mut() else {
@@ -1965,32 +1958,35 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked
-    pub(crate) fn status(&self) -> Result<Option<Status>, Failure> {
+    pub(crate) fn status(&self, store: &EmbeddedStore) -> Result<Option<Status>, Failure> {
         if !self.sealing() {
             return Err(keyless());
         }
         match self.held.keys() {
             Some(keys) => Self::read(keys.status(self.answerable())),
-            None => self.unloaded().map(|()| None),
+            None => self.unloaded(store).map(|()| None),
         }
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked
-    pub(crate) fn devices(&mut self) -> Result<Option<Vec<Listed>>, Failure> {
+    pub(crate) fn devices(
+        &mut self,
+        store: &EmbeddedStore,
+    ) -> Result<Option<Vec<Listed>>, Failure> {
         if !self.sealing() {
             return Err(keyless());
         }
         let answerable = self.answerable();
         match self.held.keys_mut() {
             Some(keys) => Self::read(keys.devices(answerable)),
-            None => self.unloaded().map(|()| None),
+            None => self.unloaded(store).map(|()| None),
         }
     }
 
     /// docs/spec/sync/keys.yaml, Observed
     #[inline(never)]
-    pub(crate) fn report(&mut self) -> KeysReport {
-        let state = match self.status() {
+    pub(crate) fn report(&mut self, store: &EmbeddedStore) -> KeysReport {
+        let state = match self.status(store) {
             Err(_) if !self.sealing() => KeysState::Keyless,
             Err(failure) if failure.code.as_deref() == Some(UNHELD) => KeysState::Pending,
             Err(failure) => KeysState::Refused {
@@ -2001,7 +1997,7 @@ impl Sealer {
             Ok(Some(status)) if status.unlocked => KeysState::Unlocked,
             Ok(Some(_)) => KeysState::Locked,
         };
-        let devices = match self.devices() {
+        let devices = match self.devices(store) {
             Ok(Some(listed)) => listed
                 .into_iter()
                 .map(|listed| KeysDevice {
@@ -2042,16 +2038,14 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked; docs/spec/sync/sealer.yaml, Stood
-    fn unloaded(&self) -> Result<(), Failure> {
+    fn unloaded(&self, store: &EmbeddedStore) -> Result<(), Failure> {
         if let Some((_, failure)) = self.held.failure() {
             return Err(failure.clone());
         }
-        let moved = self.store.as_deref().is_some_and(|store| {
-            !self
-                .stood
-                .as_deref()
-                .is_some_and(|stood| store.standing().named(stood))
-        });
+        let moved = self
+            .stood
+            .as_deref()
+            .is_some_and(|stood| !store.standing().named(stood));
         if self.keying || moved || (self.online && !self.identified) {
             return Ok(());
         }
@@ -2071,9 +2065,14 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Unlock
-    pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str) -> Moved {
+    pub(crate) fn unlock(
+        &mut self,
+        entropy: &mut Entropy,
+        store: &EmbeddedStore,
+        text: &str,
+    ) -> Moved {
         let online = self.online;
-        self.moving(|keys| keys.unlock(entropy, text, online))
+        self.moving(store, |keys| keys.unlock(entropy, text, online))
     }
 
     /// docs/spec/sync/keys.yaml, Invited
@@ -2089,7 +2088,7 @@ impl Sealer {
             Err(error) => return Moved::Refused(error.code(), error.message()),
         };
         let online = self.online;
-        self.moving(|keys| keys.invite(entropy, name, url, online))
+        self.moving(store, |keys| keys.invite(entropy, name, url, online))
     }
 
     /// docs/spec/sync/peers.yaml, Room
@@ -2274,20 +2273,25 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Leave
-    pub(crate) fn remove(&mut self, entropy: &mut Entropy, device: &str) -> Moved {
+    pub(crate) fn remove(
+        &mut self,
+        entropy: &mut Entropy,
+        store: &EmbeddedStore,
+        device: &str,
+    ) -> Moved {
         if std::mem::take(&mut self.left) {
             return Moved::Done;
         }
         let online = self.online;
-        self.moving(|keys| keys.leave(entropy, device, online))
+        self.moving(store, |keys| keys.leave(entropy, device, online))
     }
 
-    fn moving(&mut self, act: impl FnOnce(&mut Keys) -> Moved) -> Moved {
+    fn moving(&mut self, store: &EmbeddedStore, act: impl FnOnce(&mut Keys) -> Moved) -> Moved {
         if !self.sealing() {
             return Moved::Refused("EMBEDDED_DEFINITION", keyless().message);
         }
         let Some(keys) = self.held.keys_mut() else {
-            return match (self.unloaded(), self.held.failure()) {
+            return match (self.unloaded(store), self.held.failure()) {
                 (Ok(()), _) => Moved::Waits,
                 (Err(failure), Some((code, _))) => Moved::Refused(code, failure.message),
                 (Err(_), None) => Moved::Refused(
@@ -2360,7 +2364,7 @@ impl Sealer {
 
     /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Held
     fn wanted(&mut self, store: &storage::Step<'_>) -> Result<Asks, StorageError> {
-        if self.held.keys().is_none() && self.store.is_some() {
+        if self.held.keys().is_none() && self.stood.is_some() {
             self.unsent_open(store)?;
         }
         let reloaded = std::mem::take(&mut self.reloaded);

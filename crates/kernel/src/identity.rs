@@ -185,9 +185,15 @@ impl Identity {
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
-    pub(crate) fn retire(&mut self, provider: u32, calls: &mut Calls, outbox: &mut Outbox) -> bool {
+    pub(crate) fn retire(
+        &mut self,
+        provider: u32,
+        calls: &mut Calls,
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+    ) -> bool {
         if self.providers.remove(&provider).is_some() {
-            calls.forget(provider, outbox);
+            calls.forget(provider, store, outbox);
         }
         self.signing.remove(&provider);
         self.claims.leave(provider)
@@ -548,6 +554,6 @@ fn enter_state(signing: &mut BTreeSet<u32>, provider: u32, entry: &mut Provider,
 
 /// docs/spec/runtime/kernel.yaml, Admitted
 fn gate(claims: &mut Claims, provider: u32, gate: Gate, stage: &mut Stage<'_>) {
-    stage.calls.gate(provider, gate, stage.outbox);
+    stage.calls.gate(provider, gate, stage.store, stage.outbox);
     claims.serve(provider, gate == Gate::Admitted);
 }

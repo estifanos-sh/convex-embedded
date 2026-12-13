@@ -35,9 +35,9 @@ const PERFORMED: u32 = 4;
 fn turn(effects: u32, rows: usize) -> Vec<u8> {
     let mut outbox = Outbox::default();
     for call in 0..effects {
-        outbox.settle(
-            call + 1,
-            CoreAnswer::Returned {
+        outbox.effect(&CoreEffect::Settle {
+            call: call + 1,
+            answer: CoreAnswer::Returned {
                 value: Value::Array(
                     (0..rows)
                         .map(|row| Value::String(row.to_string()))
@@ -45,7 +45,7 @@ fn turn(effects: u32, rows: usize) -> Vec<u8> {
                 )
                 .encode(),
             },
-        );
+        });
     }
     for socket in 0..PERFORMED {
         outbox.effect(&CoreEffect::Send {
@@ -141,7 +141,10 @@ fn performed(groups: u32) -> Vec<u8> {
                 body: Some(vec![7; 32]),
             },
         });
-        outbox.settle(group + 1, CoreAnswer::Done);
+        outbox.effect(&CoreEffect::Settle {
+            call: group + 1,
+            answer: CoreAnswer::Done,
+        });
     }
     let mut out = Writer::new();
     out.byte(0);

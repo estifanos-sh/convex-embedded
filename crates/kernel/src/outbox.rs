@@ -253,13 +253,14 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub fn settle(&mut self, call: u32, answer: CoreAnswer) {
+    pub fn settle(&mut self, store: &EmbeddedStore, call: u32, answer: CoreAnswer) {
         if call == REPLAYED {
             self.delivered(call, answer);
             return;
         }
-        let Some(Withheld::Settle { answer, .. }) =
-            self.sealer.deliver(Withheld::Settle { call, answer })
+        let Some(Withheld::Settle { answer, .. }) = self
+            .sealer
+            .deliver(store, Withheld::Settle { call, answer })
         else {
             return;
         };
@@ -324,10 +325,17 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn settle_at(&mut self, call: u32, answer: CoreAnswer, at: u64, on: On) {
+    pub(crate) fn settle_at(
+        &mut self,
+        store: &EmbeddedStore,
+        call: u32,
+        answer: CoreAnswer,
+        at: u64,
+        on: On,
+    ) {
         let client = self.callers.get(&call).copied();
         if self.least(client).is_none_or(|oldest| oldest > at) {
-            self.settle(call, answer);
+            self.settle(store, call, answer);
         } else {
             if let On::Device(Some(mutation)) = &on {
                 self.pushed.insert(mutation.clone(), false);
@@ -509,7 +517,7 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn depart(&mut self, client: Client) {
+    pub(crate) fn depart(&mut self, store: &EmbeddedStore, client: Client) {
         for (_, clients) in self.owed.values_mut() {
             clients.retain(|reached| *reached != client);
         }
@@ -518,28 +526,41 @@ impl Outbox {
             if let On::Device(Some(mutation)) = on {
                 self.pushed.remove(&mutation);
             }
-            self.settle(call, answer);
+            self.settle(store, call, answer);
         }
         self.leave(Some(client), None);
         self.stamps.remove(&client);
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn answer(&mut self, watch: u32, publication: Option<(i64, Option<CoreAnswer>)>) {
+    pub(crate) fn answer(
+        &mut self,
+        store: &EmbeddedStore,
+        watch: u32,
+        publication: Option<(i64, Option<CoreAnswer>)>,
+    ) {
         if let Some((at, answer)) = publication {
-            self.publish(watch, at, answer);
+            self.publish(store, watch, at, answer);
         }
-        self.pay(watch);
+        self.pay(store, watch);
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Shared
-    pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
+    pub(crate) fn publish(
+        &mut self,
+        store: &EmbeddedStore,
+        watch: u32,
+        at: i64,
+        answer: Option<CoreAnswer>,
+    ) {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("publish");
         let answer = if let Some(answer) = answer {
             #[cfg(feature = "counters")]
             let delivering = storage::Phase::enter("publish sealer deliver");
-            let delivered = self.sealer.deliver(Withheld::Publish { watch, at, answer });
+            let delivered = self
+                .sealer
+                .deliver(store, Withheld::Publish { watch, at, answer });
             #[cfg(feature = "counters")]
             drop(delivering);
             let Some(Withheld::Publish { answer, .. }) = delivered else {
@@ -635,11 +656,13 @@ impl Outbox {
     }
 
     /// docs/spec/fields/sealed.yaml, Unkeyed
-    pub(crate) fn unsealed(&mut self) {
+    pub(crate) fn unsealed(&mut self, store: &EmbeddedStore) {
         for waiting in self.sealer.unheld() {
             match waiting {
-                Withheld::Publish { watch, at, answer } => self.publish(watch, at, Some(answer)),
-                Withheld::Settle { call, answer } => self.settle(call, answer),
+                Withheld::Publish { watch, at, answer } => {
+                    self.publish(store, watch, at, Some(answer));
+                }
+                Withheld::Settle { call, answer } => self.settle(store, call, answer),
             }
         }
     }
@@ -722,17 +745,17 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Found
-    pub(crate) fn end_firsts(&mut self, answer: &CoreAnswer) -> Vec<u32> {
+    pub(crate) fn end_firsts(&mut self, store: &EmbeddedStore, answer: &CoreAnswer) -> Vec<u32> {
         self.found.clear();
         let firsts = std::mem::take(&mut self.firsts);
         for call in firsts.values() {
-            self.settle(*call, answer.clone());
+            self.settle(store, *call, answer.clone());
         }
         firsts.into_keys().collect()
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn pay(&mut self, watch: u32) {
+    pub(crate) fn pay(&mut self, store: &EmbeddedStore, watch: u32) {
         let Some((owed, clients)) = self.owed.remove(&watch) else {
             return;
         };
@@ -756,26 +779,26 @@ impl Outbox {
                 if let On::Device(Some(mutation)) = on {
                     self.pushed.remove(&mutation);
                 }
-                self.settle(call, answer);
+                self.settle(store, call, answer);
             }
         }
     }
 
     /// docs/spec/storage/end.md, Watches
-    pub(crate) fn pay_all(&mut self, ended: &CoreAnswer) {
+    pub(crate) fn pay_all(&mut self, store: &EmbeddedStore, ended: &CoreAnswer) {
         self.lose(ended);
-        self.end_replays(ended);
+        self.end_replays(store, ended);
         self.owed.clear();
         self.oldest.clear();
         self.owing.clear();
         self.pushed.clear();
         for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
-            self.settle(call, answer);
+            self.settle(store, call, answer);
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/close.md, Drained
-    pub(crate) fn end(&mut self) {
+    pub(crate) fn end(&mut self, store: &EmbeddedStore) {
         self.over = true;
         let waiting: Vec<Option<Client>> = self.waiting.keys().copied().collect();
         for client in waiting {
@@ -786,7 +809,7 @@ impl Outbox {
         self.owing.clear();
         self.pushed.clear();
         for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
-            self.settle(call, answer);
+            self.settle(store, call, answer);
         }
     }
 
@@ -812,18 +835,24 @@ impl Outbox {
     }
 
     /// docs/spec/storage/end.md, Watches
-    pub(crate) fn replayed(&mut self, mutation: &str, refusal: Option<CoreAnswer>, at: u64) {
+    pub(crate) fn replayed(
+        &mut self,
+        store: &EmbeddedStore,
+        mutation: &str,
+        refusal: Option<CoreAnswer>,
+        at: u64,
+    ) {
         if let Some(settled) = self.pushed.get_mut(mutation) {
             *settled = true;
         }
         if let Some((call, answer)) = self.replays.remove(mutation) {
-            self.settle_at(call, refusal.unwrap_or(answer), at, On::Deployment);
+            self.settle_at(store, call, refusal.unwrap_or(answer), at, On::Deployment);
         }
     }
 
-    pub(crate) fn end_replays(&mut self, ended: &CoreAnswer) {
+    pub(crate) fn end_replays(&mut self, store: &EmbeddedStore, ended: &CoreAnswer) {
         for (call, _) in std::mem::take(&mut self.replays).into_values() {
-            self.settle(call, ended.clone());
+            self.settle(store, call, ended.clone());
         }
     }
 
