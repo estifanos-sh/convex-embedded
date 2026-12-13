@@ -1619,8 +1619,10 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     forged(&mut world, judged)?;
     reached(&mut world, judged)?;
     founded(&mut world, dir, judged)?;
+    refounded(&mut world, dir, judged)?;
     twinned(&mut world, judged)?;
     shared(&mut world, judged)?;
+    noted(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -3278,6 +3280,247 @@ fn shared(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice created a vault with bob and its pay in one call offline: {}; settled {settled:?}; the deployment's vault {vault:?}, her revisions of it {revised:?}; its ring's members {members:?}; bob's list {opened:?}",
             shared.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `noted`: one field, `memo: e.sealed(e.text(), "vault")`, serves both kinds of vault
+/// (docs/spec/fields/sealed.yaml, Unindexed). Alice adds Bob to a sealed and an open vault of
+/// hers, and Bob unlocks each one's link, so he trusts her admission. In the open one Alice and Bob, both offline, each edit memo 1 from "hello"; online
+/// again, both and the deployment read the per-character merge "bob hello alice". In the sealed
+/// one Alice writes a memo, the deployment holds an envelope, and Bob reads the text.
+fn noted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    world.network(1, true)?;
+    let failed = world.socket.failed.len();
+    let vaults = [noting(world, false)?, noting(world, true)?];
+    let [(sealed, _), (open, alice_memo)] = vaults.as_slice() else {
+        return Err("noted made no two vaults".to_owned());
+    };
+    world.call(
+        1,
+        CallKind::Query,
+        "vaults:vault",
+        &object(&[("vault", open.clone())]),
+    )?;
+    let before = memo(world, 1, open)?;
+    let bob_memo = before.as_ref().map_or(Value::Null, |(id, _)| id.clone());
+    let warm = world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:annotate",
+        &object(&[
+            ("memo", bob_memo.clone()),
+            ("vault", open.clone()),
+            ("text", Value::String("hello".to_owned())),
+        ]),
+    );
+    world.network(0, false)?;
+    world.network(1, false)?;
+    let annotate = |world: &mut World, at: usize, memo: &Value, text: &str| {
+        world.call(
+            at,
+            CallKind::Mutation,
+            "vaults:annotate",
+            &object(&[
+                ("memo", memo.clone()),
+                ("vault", open.clone()),
+                ("text", Value::String(text.to_owned())),
+            ]),
+        )
+    };
+    let alice = annotate(world, 0, alice_memo, "hello alice");
+    let bobs = annotate(world, 1, &bob_memo, "bob hello");
+    world.network(0, true)?;
+    world.network(1, true)?;
+    let settled = world.settle();
+    let merged = (memo(world, 0, open)?, memo(world, 1, open)?);
+    let hosted = |world: &mut World, vault: &Value| -> Result<serde_json::Value, String> {
+        Ok(world
+            .socket
+            .rows("memos")?
+            .into_iter()
+            .find(|row| row["vault"].as_str() == vault.as_str())
+            .map_or(serde_json::Value::Null, |row| row["memo"].clone()))
+    };
+    let open_held = hosted(world, open)?;
+    let sealed_held = hosted(world, sealed)?;
+    let envelope = sealed_held.get("$bytes").is_some();
+    let opened = memo(world, 1, sealed)?;
+    let pushed = world
+        .socket
+        .failed
+        .get(failed..)
+        .unwrap_or_default()
+        .to_vec();
+    let text = |memo: &Option<(Value, String)>| memo.as_ref().map(|(_, text)| text.clone());
+    let want = Some("bob hello alice".to_owned());
+    judged.check(
+        "noted",
+        warm.is_ok()
+            && alice.is_ok()
+            && bobs.is_ok()
+            && settled.is_ok()
+            && text(&merged.0) == want
+            && text(&merged.1) == want
+            && open_held.as_str() == Some("bob hello alice")
+            && envelope
+            && text(&opened).as_deref() == Some("sealed memo")
+            && pushed.is_empty(),
+        format!(
+            "open vault from {:?}, bob's online write {}: alice wrote {}, bob {}, offline; online alice reads {:?}, bob {:?}, the deployment {open_held}; sealed vault: the deployment's memo {}, bob reads {:?}; failed pushes {pushed:?}",
+            text(&before),
+            warm.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            alice.as_ref().map_or_else(Clone::clone, |_| "hello alice".to_owned()),
+            bobs.as_ref().map_or_else(Clone::clone, |_| "bob hello".to_owned()),
+            text(&merged.0),
+            text(&merged.1),
+            if envelope { "an envelope".to_owned() } else { sealed_held.to_string() },
+            text(&opened),
+        ),
+    );
+    Ok(())
+}
+
+/// A vault of Alice's for [`noted`], open or sealed, Bob added by her and trusting her by its link,
+/// and her memo 1 in it: the vault's hosted id and the memo's id.
+fn noting(world: &mut World, open: bool) -> Result<(Value, Value), String> {
+    let run = format!("{RUN}-noted-{open}");
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", Value::String(run.clone())),
+            ("open", Value::Boolean(open)),
+        ]),
+    )?;
+    world.settle()?;
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or_else(|| format!("the deployment holds no vault {run}"))?;
+    let bob = world
+        .peers
+        .get(1)
+        .map_or_default(|peer| peer.user.to_owned());
+    let text = link(world, 0, &vault)?;
+    world.call(
+        1,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(text))]),
+    )?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:add",
+        &object(&[("vault", vault.clone()), ("user", Value::String(bob))]),
+    )?;
+    let first = if open { "hello" } else { "sealed memo" };
+    let memo = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:note",
+        &object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(1.0)),
+            ("memo", Value::String(first.to_owned())),
+        ]),
+    )?;
+    world.settle()?;
+    Ok((vault, memo))
+}
+
+/// Memo 1 of `vault` as device `at` lists it: its id and its text.
+fn memo(world: &mut World, at: usize, vault: &Value) -> Result<Option<(Value, String)>, String> {
+    let listed = world.call(
+        at,
+        CallKind::Query,
+        "vaults:memos",
+        &object(&[("vault", vault.clone())]),
+    )?;
+    let Value::Array(rows) = listed else {
+        return Ok(None);
+    };
+    Ok(rows
+        .iter()
+        .find(|row| row.get("n") == Some(&Value::Float64(1.0)))
+        .and_then(|row| match (row.get("_id"), row.get("memo")) {
+            (Some(id), Some(Value::String(text))) => Some((id.clone(), text.clone())),
+            _ => None,
+        }))
+}
+
+/// `refounded`: Bob takes a run online; Alice, offline, creates a vault of that run and its pay in
+/// one call (`vaults:found` with `once`), which her device runs, sealing the pay at the commit. The
+/// deployment's replay finds the run taken and throws, so her record is rejected and kept as her
+/// `rejected` revision, which carries the envelope alone: no file of her store holds the pay's
+/// plaintext (docs/spec/fields/sealed.yaml, Call; docs/spec/mutations/revisions.yaml).
+fn refounded(world: &mut World, dir: &Path, judged: &mut Judged) -> Result<(), String> {
+    const OWNER: &str = "refounded-owner-5150";
+    let run = format!("{RUN}-refounded");
+    world.network(0, true)?;
+    world.network(1, true)?;
+    world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String(run.clone()))]),
+    )?;
+    world.settle()?;
+    world.network(0, false)?;
+    let pay = object(&[
+        ("owner", Value::String(OWNER.to_owned())),
+        ("salary", Value::Float64(5150.0)),
+    ]);
+    let found = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:found",
+        &object(&[
+            ("run", Value::String(run.clone())),
+            ("pay", pay),
+            ("once", Value::Boolean(true)),
+        ]),
+    );
+    let minted = found.as_ref().ok().cloned().unwrap_or(Value::Null);
+    world.network(0, true)?;
+    let settled = world.settle();
+    let revised = world.call(
+        0,
+        CallKind::Query,
+        "vaults:revised",
+        &object(&[("id", minted)]),
+    );
+    let rejected = matches!(&revised, Ok(Value::Array(revisions)) if revisions.iter().any(|revision| {
+        revision.get("origin").and_then(Value::as_str) == Some("rejected")
+            && revision.get("code").and_then(Value::as_str) == Some("EMBEDDED_REJECTED")
+    }));
+    let hosted = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .filter(|row| row["run"].as_str() == Some(run.as_str()))
+        .count();
+    let leaked = scanned(&dir.join("alice"), OWNER)?;
+    let traced = world
+        .peers
+        .iter()
+        .flat_map(|peer| peer.traces.iter())
+        .filter(|trace| trace.contains(OWNER))
+        .count();
+    judged.check(
+        "refounded",
+        found.is_ok() && settled.is_ok() && rejected && hosted == 1 && leaked.is_empty() && traced == 0,
+        format!(
+            "alice created a vault of bob's run and its pay offline in one call: {}; settled {settled:?}; her revisions of it {revised:?}; the deployment's vaults of the run {hosted}; {} file(s) of her store and {traced} trace(s) hold the plaintext {leaked:?}",
+            found.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+            leaked.len(),
         ),
     );
     Ok(())

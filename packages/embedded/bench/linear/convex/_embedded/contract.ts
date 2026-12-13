@@ -530,6 +530,7 @@ const entries = {
   vaults: {
     add: { kind: "mutation", placement: "replicated", visibility: "public" },
     addAfterRead: { kind: "mutation", placement: "replicated", visibility: "public" },
+    annotate: { kind: "mutation", placement: "replicated", visibility: "public" },
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     drop: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -540,9 +541,11 @@ const entries = {
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     members: { kind: "query", placement: "replicated", visibility: "public" },
+    memos: { kind: "query", placement: "replicated", visibility: "public" },
     mine: { kind: "query", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     named: { kind: "query", placement: "replicated", visibility: "public" },
+    note: { kind: "mutation", placement: "replicated", visibility: "public" },
     page: { kind: "query", placement: "replicated", visibility: "public" },
     plant: { kind: "mutation", placement: "replicated", visibility: "public" },
     raise: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -587,9 +590,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "5d5c3be45a15bfc682b6d988b6271965b47e42c2de864702010818ac18be5c8a";
+export const moduleGraphHash = "e53206248cf8e1beb539487874b98529fe1a3cc3c199173e41bfd2283a87c417";
 
-export const schemaHash = "8ced4c5c043307e05c38601d365f3119998133803ba5480e6ba9341921f70711";
+export const schemaHash = "f7bc2a6a37727d10538de1d780692d785a6a18ed4d3dbe3099ac37ff36a3b059";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

@@ -184,6 +184,8 @@ function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
   const misplaced = (value: GenericValidator, key: boolean, within: boolean): boolean => {
     const merge = fieldMeta.decode(value)?.merge;
     if (merge !== undefined && !key) return true;
+    // docs/spec/fields/sealed.yaml, Unindexed
+    if (merge !== undefined && sealedMeta.decode(value) !== undefined) return false;
     switch (value.kind) {
       case "object": {
         const inside = within || merge?.kind === "object";

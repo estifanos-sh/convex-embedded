@@ -13,6 +13,12 @@ import { v } from "convex/values";
  */
 export const pay = e.sealed(v.object({ owner: v.string(), salary: v.number() }), "vault");
 
+/**
+ * The `noted` check's memo: one collaborative text, merged per character in an open vault and one
+ * envelope in a sealed one (docs/spec/fields/sealed.yaml, Unindexed).
+ */
+export const memo = e.sealed(e.text(), "vault");
+
 /** The `sealed` check's file (`bench/sealed.ts`): its id plain, its bytes sealed to its vault's members. */
 export const attachment = e.sealed(v.id("_storage"), "vault");
 
@@ -404,6 +410,10 @@ export default defineEmbeddedSchema({
     "by_vault",
     ["vault", "n"],
   ),
+  memos: replicatedTable({ vault: v.id("vaults"), n: v.number(), memo }).index("by_vault", [
+    "vault",
+    "n",
+  ]),
   /** The `sealed` check's control: the same pay, plain. */
   ledgers: replicatedTable({
     vault: v.id("vaults"),

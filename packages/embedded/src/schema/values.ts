@@ -223,11 +223,24 @@ function sealed(validator: GenericValidator, audience: string): GenericValidator
     );
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealed names no audience field");
   const sealing = new Veil(validator, audience);
-  return marked(
-    sealing.file ? v.id("_storage") : v.union(v.bytes(), validator),
-    sealedMeta,
-    sealing,
-  );
+  const merge = fieldMeta.decode(validator);
+  const held: GenericValidator = sealing.file ? v.id("_storage") : v.union(v.bytes(), validator);
+  return merge === undefined ? marked(held, sealedMeta, sealing) : veiled(held, sealing, merge);
+}
+
+/** {@link Unindexed} */
+function veiled(
+  validator: GenericValidator,
+  sealing: Veil,
+  merge: EmbeddedFieldMeta,
+): GenericValidator {
+  const base: unknown = Reflect.get(validator, "optional");
+  if (typeof base !== "function") throw new EmbeddedDefinitionError("validator has no optional");
+  const optional = () => veiled(base.call(validator), sealing, merge);
+  Object.defineProperty(validator, "asOptional", { value: optional });
+  Object.defineProperty(validator, "optional", { value: optional });
+  sealedMeta.write(validator, sealing);
+  return fieldMeta.write(validator, merge);
 }
 
 /** {@link Audience} {@link Added} {@link Trusted} */

@@ -251,8 +251,12 @@ Audience:
 Unindexed:
   rule: >-
     `e.sealed` takes a plain validator or one collaborative kind (`e.sealed(e.rich(), "space")`),
-    so one field serves a keyed and a keyless audience (Audience): in a keyed audience it is one
-    envelope of the kind's value, and the head run decides between concurrent writes. `e.sealed`
+    so one field serves a keyed and a keyless audience (Audience): in a keyless audience it is that
+    collaborative field, merged as its kind merges; in a keyed audience it is one envelope of the
+    kind's value, a plain value the head run decides between concurrent writes, which the device
+    store and the deployment keep out of the field's log. No collaborative kind holds bytes, so a
+    collaborative field holding bytes is that envelope, decided by the value alone, never by a
+    flag beside it. `e.sealed`
     of any other validator an `e.*` annotation sits in or on (`e.audience`, `e.readers`,
     `e.sealers`, `e.keyed`, `e.sealed`, or a collaborative kind below its top), and an index, search
     index or vector index reading a sealed field, are refused `EMBEDDED_DEFINITION`, since the
@@ -274,8 +278,9 @@ Call:
     (Audience; sync/keys.yaml, Generation) it is left plain, never decided by the row's keyed
     field, which the deployment can write; otherwise encoded in the binary codec and sealed to the
     keyring that row roots, under this device's sender key of its newest generation, and written
-    in every field the run stored it in. The record, the outbox and every replay carry only that
-    envelope, a run that throws stores nothing of it, and a record replayed is never sealed again.
+    in every field the run stored it in. The record, the outbox, every replay and a `rejected`
+    revision of the record carry only that envelope, a run that throws stores nothing of it, and a
+    record replayed is never sealed again.
     A call a worker makes under its page's receipt (runtime/tabs.yaml, Receipt), the first time or
     carried to a later term, holds the page's plaintext and is sealed as the application's call
     is. A device-run action's `ctx.runMutation` of a replicated mutation records a push of its own

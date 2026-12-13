@@ -3,7 +3,7 @@ import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/vaults";
-import { attachment, pay } from "./schema";
+import { attachment, memo, pay } from "./schema";
 
 /** A vault of `run`, its caller its first member: sealed, or `open`, its pay plain. */
 export const create = replicated.mutation({
@@ -153,12 +153,21 @@ export const write = replicated.mutation({
 /**
  * A sealed vault of `run`, its caller its first member and its row 1 holding `pay`: one call, the
  * pay sealed at the commit to the vault the call creates (docs/spec/fields/sealed.yaml, Call).
+ * With `once`, throws `TAKEN` where a vault of `run` exists.
  */
 export const found = replicated.mutation({
-  args: { run: v.string(), pay },
-  handler: async (ctx, { run, pay }) => {
+  args: { run: v.string(), pay, once: v.optional(v.boolean()) },
+  handler: async (ctx, { run, pay, once }) => {
     const user = await getAuthUserId(ctx);
     if (user === null) throw new ConvexError({ code: "NOT_SIGNED_IN" });
+    if (
+      once === true &&
+      (await ctx.db
+        .query("vaults")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .first()) !== null
+    )
+      throw new ConvexError({ code: "TAKEN", run });
     const vault = await ctx.db.insert("vaults", { run, kind: "sealed" });
     await ctx.db.insert("vaultMembers", { vault, user });
     await ctx.db.insert("secrets", { vault, n: 1, pay });
@@ -181,6 +190,31 @@ export const share = replicated.mutation({
     await ctx.db.insert("secrets", { vault, n: 1, pay });
     return vault;
   },
+});
+
+/** Row `n` of `vault`'s memos, holding `memo`. */
+export const note = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), memo },
+  handler: async (ctx, { vault, n, memo }) => await ctx.db.insert("memos", { vault, n, memo }),
+});
+
+/** `memo`'s text set to `text`: a collaborative write in an open vault, one envelope in a sealed one. */
+export const annotate = replicated.mutation({
+  args: { memo: v.id("memos"), vault: v.id("vaults"), text: memo },
+  handler: async (ctx, { memo, text }) => {
+    await ctx.db.patch("memos", memo, { memo: text });
+    return null;
+  },
+});
+
+/** Every memo of `vault` in `n` order. */
+export const memos = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) =>
+    await ctx.db
+      .query("memos")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect(),
 });
 
 /** Moves `secret` into `vault`, writing its `vault` alone: its device seals the pay again to that

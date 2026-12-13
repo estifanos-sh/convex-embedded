@@ -1543,7 +1543,9 @@ impl Txn<'_> {
                 write.written.iter().any(|held| &**held == name),
                 write.cleared.iter().any(|held| &**held == name),
             );
-            if !(written || cleared || (row.fresh && write.data.contains_key(name))) {
+            if !(written || cleared || (row.fresh && write.data.contains_key(name)))
+                || veiled(write.data.get(name))
+            {
                 continue;
             }
             let value = write.data.get(name).cloned().unwrap_or(Value::Null);
@@ -1602,7 +1604,9 @@ fn decode(value: &[u8], names: &mut Names) -> Result<Object, StorageError> {
 fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
     fields
         .entries()
-        .filter(|(name, _)| def.merge_fields.iter().any(|field| *field.field == ***name))
+        .filter(|(name, value)| {
+            !veiled(Some(value)) && def.merge_fields.iter().any(|field| *field.field == ***name)
+        })
         .map(|(name, _)| Arc::clone(name))
         .collect()
 }
@@ -1659,6 +1663,11 @@ fn presence(
     })
 }
 
+/// docs/spec/fields/sealed.yaml, Unindexed
+pub(crate) const fn veiled(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Bytes(_)))
+}
+
 fn same_time(method: &str, time: Option<f64>, held: f64) -> Result<(), StorageError> {
     match time {
         Some(time) if time.to_bits() != held.to_bits() => Err(refused(format!(
@@ -1676,6 +1685,9 @@ fn collaborative(
 ) -> Result<Vec<Arc<str>>, StorageError> {
     let mut written = Vec::new();
     for key in keys {
+        if veiled(value.get(key)) {
+            continue;
+        }
         let mut nested = None;
         let mut exact = None;
         for (index, field) in runtime.def.merge_fields.iter().enumerate() {
@@ -1728,7 +1740,7 @@ fn collaborative(
 
 fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> {
     for meta in &runtime.def.merge_fields {
-        let Some(initial) = fields.get(&meta.field) else {
+        let Some(initial) = fields.get(&meta.field).filter(|held| !veiled(Some(held))) else {
             continue;
         };
         let wrong = match meta.kind {
