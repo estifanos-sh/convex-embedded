@@ -351,6 +351,9 @@ Admitted:
     accept, or refused with none; one that names no one moves the store to the signed-out partition
     once nothing exclusive holds it. A negotiation for a source since replaced is not that source's,
     and one naming no one while the provider has a source is the deployment refusing the token. A
+    negotiation is admitted once the store's identity is read after it: one whose read the store
+    failed stays unadmitted, and the next turn reads again and admits it unless its source was
+    replaced since (Broken). A
     move of the store, whoever made it, is judged for every provider and runs every watch again;
     `onChange` reports once per source (sync/auth/admit.yaml, Reported).
   from:
@@ -359,6 +362,7 @@ Admitted:
       sync/auth/admit.Clear,
       sync/auth/admit.First,
       sync/auth/admit.Reported,
+      Broken,
       principles.Authorization,
     ]
 

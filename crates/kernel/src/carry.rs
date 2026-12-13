@@ -57,7 +57,7 @@ impl Core {
                 &self.tally,
             );
             if let Err(error) = self.identity.negotiated(session, accepted, &mut stage) {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
             }
         }
     }
@@ -157,13 +157,17 @@ impl Core {
             &mut self.watches,
             &self.tally,
         );
-        let admitted = self.identity.sync(false, &mut stage).and_then(|()| {
-            if installed {
-                self.identity.progress(&mut stage)
-            } else {
-                Ok(())
-            }
-        });
+        let admitted = self
+            .identity
+            .sync(false, &mut stage)
+            .and_then(|()| {
+                if installed {
+                    self.identity.progress(&mut stage)
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| self.identity.settle(&mut stage));
         self.entered(before);
         admitted
     }

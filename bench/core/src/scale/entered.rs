@@ -13,7 +13,8 @@
 //! deploy accepts, on the same socket (E7). Last, a signed-out store meeting such a deployment at
 //! its start, a mutation of the deployment's own answered and a write committed while it stands, its
 //! network lost and found, then a deploy: the write lands and a mutation called after it answers
-//! (E8).
+//! (E8). And a first session with each of its store's transactions failed once: the store stands
+//! and the identity it negotiated is admitted (E11; docs/spec/storage/end.md, Failed).
 
 use bench_driver::scale::driver::TRACE;
 use std::collections::BTreeMap;
@@ -1036,6 +1037,104 @@ fn established(pack: &str, path: &Path) -> Result<Established, String> {
     })
 }
 
+/// What a signed-in first session left, one of its store's transactions failed once.
+struct Unread {
+    /// The transactions the session began, from its source set to its page held.
+    began: u64,
+    /// Whether the failure armed was taken.
+    taken: bool,
+    /// Whether the store stood: no turn answered that it had failed.
+    stood: bool,
+    /// What the provider was told of its admission, in order.
+    told: Vec<bool>,
+    held: Held,
+}
+
+/// E11: a first session of user `a` over a store that stands in `a`'s partition and holds no
+/// page, the transaction `armed` skips to failed once (docs/spec/storage/end.md, Failed).
+fn unread(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Unread, String> {
+    let arm = |armed| {
+        std::mem::replace(
+            &mut *storage::UNREAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            armed,
+        )
+    };
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|store| {
+        store.identity().write(&User::A.partition(), None, None)
+    })?;
+    let schema = super::device::schema(&super::device::place(pack, &path.join("laid"))?)?;
+    let provider = client(&mut driven, &root)?;
+    driven.others = Some(Vec::new());
+    let mut deployment = Deployment::new(User::A);
+    let mut inputs = vec![source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    inputs.push(window(1, provider));
+    let before = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    arm(armed);
+    let stood = driven
+        .drive(inputs)
+        .and_then(|()| deployment.settle(&mut driven))
+        .is_ok();
+    let taken = arm(None).is_none();
+    let began = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let told = reports(&mut driven, provider);
+    drop(driven);
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    Ok(Unread {
+        began,
+        taken,
+        stood,
+        told,
+        held: held(&db, &schema)?,
+    })
+}
+
+/// E11: [`unread`] with each of the session's transactions failed once, a fresh device a
+/// transaction. The store stands at every one, and a session that holds its page told its
+/// provider once that it is authenticated, as the session no failure touched does
+/// (docs/spec/runtime/kernel.yaml, Admitted, Broken). Reported, never gated: the sessions a
+/// failure inside one of their own calls left without their page when the gate stopped driving.
+fn unreads(pack: &str, dir: &Path) -> Result<bool, String> {
+    let whole =
+        |held: &Held| held.key == User::A.partition() && held.mine == 2 && held.pages.len() == 1;
+    let clean = unread(pack, &dir.join("unread"), None)?;
+    if !clean.stood || !whole(&clean.held) || clean.told != [true] {
+        return Err("the session no failure touched did not hold its page".to_owned());
+    }
+    let (mut ended, mut untold) = (Vec::new(), Vec::new());
+    let (mut pageless, mut untaken) = (0_u64, 0_u64);
+    for skip in 0..clean.began {
+        let one = unread(pack, &dir.join("unread"), Some((skip, 1)))?;
+        if !one.stood {
+            ended.push(skip);
+        } else if !whole(&one.held) {
+            pageless += 1;
+        } else if one.told != [true] {
+            untold.push(skip);
+        }
+        untaken += u64::from(!one.taken);
+    }
+    let lost = ended.len() as u64 + untold.len() as u64 + untaken;
+    println!(
+        "{}",
+        super::gate(
+            "E11",
+            "a signed-in start, each transaction failed once: the store stands and its provider is told",
+            "devices whose store ended or whose provider was not told once",
+            (clean.began, clean.began),
+            (lost, lost),
+            &format!(
+                "= 0, of {} transactions the store ended at {ended:?}, a session holding its page told its provider other than once at {untold:?}, the failure was not taken at {untaken}; {pageless} sessions held no page when the gate stopped driving",
+                clean.began
+            ),
+            lost == 0
+        )
+    );
+    Ok(lost == 0)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trial {
     Unserved,
@@ -1842,7 +1941,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         )
     );
     pass &= held;
-    pass &= flown(pack, &dir.join("flight"))? & frozen(pack, dir)?;
+    pass &= flown(pack, &dir.join("flight"))? & frozen(pack, dir)? & unreads(pack, dir)?;
     pass &= refuted(pack, &dir.join("crossed"))? & rotated(pack, &dir.join("rotated"))?;
     let rounds = established(pack, &dir.join("rounds"))?.rounds;
     pass &= super::one(

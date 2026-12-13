@@ -87,8 +87,16 @@ impl Provider {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
+struct Unadmitted {
+    session: Option<(u32, u32)>,
+    authenticated: bool,
+}
+
 pub(crate) struct Identity {
     providers: BTreeMap<u32, Provider>,
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
+    unadmitted: Vec<Unadmitted>,
     /// docs/spec/runtime/kernel.yaml, Admitted
     next: u32,
     claims: Claims,
@@ -104,6 +112,7 @@ impl Identity {
     pub(crate) fn new(signed_out: String) -> Self {
         Self {
             providers: BTreeMap::new(),
+            unadmitted: Vec::new(),
             next: 0,
             claims: Claims::default(),
             signing: BTreeSet::new(),
@@ -343,34 +352,50 @@ impl Identity {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Admitted
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
     pub(crate) fn negotiated(
         &mut self,
         session: Option<(u32, u32)>,
         accepted: &AcceptedIdentity,
         stage: &mut Stage<'_>,
     ) -> Result<(), StorageError> {
-        let provider = session
-            .filter(|(provider, generation)| {
-                self.providers
-                    .get(provider)
-                    .is_some_and(|entry| entry.source.generation == *generation)
-            })
-            .map(|(provider, _)| provider);
-        if let Some(entry) = provider.and_then(|provider| self.providers.get_mut(&provider)) {
+        let session = session.filter(|(provider, generation)| {
+            self.providers
+                .get(provider)
+                .is_some_and(|entry| entry.source.generation == *generation)
+        });
+        if let Some(entry) = session.and_then(|(provider, _)| self.providers.get_mut(&provider)) {
             if accepted.identity.is_none() && entry.source.named {
                 entry.source.refused = true;
             }
             entry.source.accepted = Some(accepted.identity_key.clone());
         }
+        self.unadmitted.push(Unadmitted {
+            session,
+            authenticated: accepted.identity.is_some(),
+        });
+        self.settle(stage)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
+    pub(crate) fn settle(&mut self, stage: &mut Stage<'_>) -> Result<(), StorageError> {
+        if self.unadmitted.is_empty() {
+            return Ok(());
+        }
         self.sync(true, stage)?;
-        if let Some(provider) = provider
-            && self
-                .providers
-                .get(&provider)
-                .is_some_and(|entry| entry.state != State::Admitted)
+        for Unadmitted {
+            session,
+            authenticated,
+        } in std::mem::take(&mut self.unadmitted)
         {
-            self.admit(provider, accepted.identity.is_some(), true, stage);
+            let Some((provider, generation)) = session else {
+                continue;
+            };
+            if self.providers.get(&provider).is_some_and(|entry| {
+                entry.source.generation == generation && entry.state != State::Admitted
+            }) {
+                self.admit(provider, authenticated, true, stage);
+            }
         }
         Ok(())
     }
