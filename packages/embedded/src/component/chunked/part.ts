@@ -14,7 +14,8 @@ import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import type { Router } from "../../sequence/chunk/router";
 import { type Slot, Slots } from "../../sequence/chunk/slots";
-import { Scalars, type Span } from "../../sequence/chunk/text";
+import { type Span } from "../../sequence/chunk/text";
+import { scalarUnit } from "../../sequence/chunk/scalars";
 import type { Applied } from "../../sequence/chunk/valued";
 import { Values } from "../../sequence/values";
 import { BOUND, type Container } from "./container";
@@ -165,8 +166,8 @@ export class Part {
         base += piece.chunk.text.chars;
         continue;
       }
-      unit += Scalars.unit(old.slice(unit), piece.from - scalar);
-      const units = Scalars.unit(old.slice(unit), piece.to - piece.from);
+      unit += scalarUnit(old.slice(unit), piece.from - scalar);
+      const units = scalarUnit(old.slice(unit), piece.to - piece.from);
       out += old.slice(unit, unit + units);
       unit += units;
       scalar = piece.to;

@@ -3,7 +3,8 @@ import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { Glossary } from "./codec";
 import { type El, Element, type Inc, Key, type Run, Runs } from "./key";
-import { Seg, type Span } from "./text";
+import { type Span } from "./text";
+import { Seg } from "./seg";
 
 export interface Moved {
   readonly run: Run;

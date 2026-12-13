@@ -24,7 +24,8 @@ import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { type Fields, Values } from "../../src/sequence/values";
 import { Writers } from "../../src/sequence/chunk/writers";
-import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
+import { type Span, Text } from "../../src/sequence/chunk/text";
+import { Seg } from "../../src/sequence/chunk/seg";
 import { Random, writer } from "./chunk";
 
 export class Store implements Chunks {

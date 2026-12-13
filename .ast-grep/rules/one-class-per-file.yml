@@ -21,7 +21,6 @@ ignores:
   - packages/embedded/src/sequence/chunk/key.ts # Element, Key, Runs
   - packages/embedded/src/sequence/chunk/map.ts # KeyMaps
   - packages/embedded/src/sequence/chunk/op.ts # Answer
-  - packages/embedded/src/sequence/chunk/text.ts # Seg, Text
   - packages/embedded/src/sequence/fold/keyed.ts # Mapping, Members, Count
   - packages/embedded/src/sequence/fold/row.ts # Ops, Row
   - packages/embedded/src/sequence/fold/rows.ts # Rows

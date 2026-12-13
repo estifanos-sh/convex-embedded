@@ -25,7 +25,6 @@ ignores:
   - packages/embedded/src/sequence/chunk/key.ts # Element, Runs
   - packages/embedded/src/sequence/chunk/list.ts # List
   - packages/embedded/src/sequence/chunk/mint.ts # Mint
-  - packages/embedded/src/sequence/chunk/text.ts # Scalars
   - packages/embedded/src/sequence/chunk/tree.ts # Tree
   - packages/embedded/src/sequence/fold/row.ts # Ops
   - packages/embedded/src/sequence/values.ts # Values

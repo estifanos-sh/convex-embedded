@@ -10,7 +10,8 @@ import type { Tie } from "./tie";
 import { type Item, ItemId, Items } from "./items";
 import { type Edit, Edits } from "./edits";
 import { type Entry, Router } from "./router";
-import { Scalars, type Span } from "./text";
+import { type Span } from "./text";
+import { countScalars } from "./scalars";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Holds } from "../../../../../docs/spec/fields/merge.yaml";
@@ -168,7 +169,7 @@ const readOp = (reader: Reader, names: Names): Op => {
     const text = reader.str();
     let len = 0;
     for (const span of spans) len += span.len;
-    if (Scalars.count(text) !== len) reader.refuse("an insert's text as long as its spans");
+    if (countScalars(text) !== len) reader.refuse("an insert's text as long as its spans");
     return { kind: "insert", spans, text };
   }
   if (tag === 1) return { kind: "delete", spans: Glossary.readSpans(reader, names) };

@@ -27,7 +27,9 @@ import { Answer, type Op, Row } from "../../src/sequence/chunk/op";
 import { type Entry, Router } from "../../src/sequence/chunk/router";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Tie } from "../../src/sequence/chunk/tie";
-import { Scalars, Seg, type Span, Text } from "../../src/sequence/chunk/text";
+import { type Span, Text } from "../../src/sequence/chunk/text";
+import { countScalars, scalarUnit } from "../../src/sequence/chunk/scalars";
+import { Seg, textSeg } from "../../src/sequence/chunk/seg";
 import { Valued } from "../../src/sequence/chunk/valued";
 import { Values } from "../../src/sequence/chunk/values";
 import { Aheads } from "./chunkahead";
@@ -135,7 +137,7 @@ class Container {
     seed: string,
     readonly bound: Bound,
   ) {
-    const segs = seed.length === 0 ? [] : [Seg.of([Element.inc(1)], 0, seed)];
+    const segs = seed.length === 0 ? [] : [textSeg([Element.inc(1)], 0, seed)];
     const chunk = new Chunk(1, new Text(segs));
     this.store.chunks.set(1, chunk);
     const fold = new Fold(
@@ -294,8 +296,8 @@ const translate = (
       let rest = op.text;
       for (const span of op.spans)
         for (const piece of maps.current(held(span), upto, read)) {
-          const cut = Scalars.unit(rest, piece.len);
-          ins.push(Seg.of(piece.run, piece.off, rest.slice(0, cut)));
+          const cut = scalarUnit(rest, piece.len);
+          ins.push(textSeg(piece.run, piece.off, rest.slice(0, cut)));
           rest = rest.slice(cut);
         }
     } else if (op.kind === "mark") {
@@ -657,7 +659,7 @@ class Dev {
         for (const seg of ins) esc.place(this.router, new Seg(seg.run, seg.off, seg.len, seg.text));
         const at = esc.text.position(this.router, Key.char(first.run, first.off));
         const text = ins.map((seg) => seg.text).join("");
-        const len = Scalars.count(text);
+        const len = countScalars(text);
         const left = at > 0 ? fresh.text.at(at - 1) : undefined;
         const right = fresh.text.at(at);
         const made = Mint.run(
@@ -669,7 +671,7 @@ class Dev {
           this.chars,
           this.router,
         );
-        fresh.place(this.router, Seg.of(made.run, made.off, text));
+        fresh.place(this.router, textSeg(made.run, made.off, text));
         let k = 0;
         for (const seg of ins)
           for (let j = 0; j < seg.len; j++) {
@@ -1000,7 +1002,7 @@ const shuffle = <T>(r: Random, items: T[]): void => {
 /** Each typist's tie stands apart from {@link TIE}, the rows' own, as `typed` in
  * `bench/merge/src/merge/chunk/codec.rs`. */
 const typed = (r: Random, router: Router): Text => {
-  const text = new Text([Seg.of([Element.inc(1)], 0, "seed")]);
+  const text = new Text([textSeg([Element.inc(1)], 0, "seed")]);
   const counters: Counter[] = Array.from({ length: 8 }, () => ({ next: 1 }));
   for (let step = 0, steps = r.below(24); step < steps; step++) {
     const who = r.below(4);
@@ -1015,7 +1017,7 @@ const typed = (r: Random, router: Router): Text => {
     const made = Mint.run(keyOf(left), keyOf(text.at(pos)), len, author, tie, counter, router);
     let letters = "";
     for (let at = 0; at < len; at++) letters += String.fromCharCode(97 + ((pos + at) % 26));
-    text.place(router, Seg.of(made.run, made.off, letters));
+    text.place(router, textSeg(made.run, made.off, letters));
   }
   return text;
 };
@@ -1179,7 +1181,7 @@ const shortLine = (): Record<string, unknown> => {
   }));
   const bytes = new Chunk(
     1,
-    new Text([Seg.of([Element.inc(1)], 0, "ab")]),
+    new Text([textSeg([Element.inc(1)], 0, "ab")]),
     new Marks(stretches),
   ).encode();
   if (!same(Chunk.decode(bytes, 1).encode(), bytes))

@@ -24,7 +24,8 @@ import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import { Router } from "../../sequence/chunk/router";
-import { Seg, type Span, Text } from "../../sequence/chunk/text";
+import { type Span, Text } from "../../sequence/chunk/text";
+import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
@@ -300,7 +301,7 @@ export class Field {
   ): { router: Router; chunks: readonly Chunk[]; maps: readonly KeyMap[] } {
     const inc = next.inc + 1;
     next.inc = inc;
-    const segs = value.length === 0 ? [] : [Seg.of([{ kind: "inc", inc }], 0, value)];
+    const segs = value.length === 0 ? [] : [textSeg([{ kind: "inc", inc }], 0, value)];
     let seed: Chunk | undefined = new Chunk(inc, new Text(segs));
     const router = new Router([{ inc, version: 0, chars: seed.text.chars }]);
     const fold = new Fold("text", router, new KeyMaps(), {

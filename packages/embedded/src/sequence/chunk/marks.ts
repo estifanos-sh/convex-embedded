@@ -7,7 +7,8 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Values } from "../values";
 import type { Chunk } from "./codec";
 import type { Op } from "./op";
-import { Scalars, type Span, type Text } from "./text";
+import { type Span, type Text } from "./text";
+import { compareScalars, countScalars } from "./scalars";
 import { Valued } from "./valued";
 import type { Values as MarkValues } from "./values";
 import type { Marks as Covered } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -121,7 +122,7 @@ export class Marks {
       }
       if (last !== undefined) out.push({ from: last[0], key, to: last[1], value: last[2] });
     }
-    return out.sort((a, b) => a.from - b.from || Scalars.compare(a.key, b.key));
+    return out.sort((a, b) => a.from - b.from || compareScalars(a.key, b.key));
   }
 
   /** {@link Rich} */
@@ -130,7 +131,7 @@ export class Marks {
     const text = fields?.text;
     if (typeof text !== "string")
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
-    const chars = Scalars.count(text);
+    const chars = countScalars(text);
     const marks = fields?.marks ?? [];
     if (!Array.isArray(marks))
       throw new EmbeddedInvalidArgumentError("a rich text's marks are an array");
@@ -170,7 +171,7 @@ export class Marks {
       if (marks === undefined) want.set(mark.key, (marks = []));
       marks.push(mark);
     }
-    const keys = [...new Set([...after.keys(), ...want.keys()])].sort(Scalars.compare);
+    const keys = [...new Set([...after.keys(), ...want.keys()])].sort(compareScalars);
     const ops: Op[] = [];
     for (const key of keys) {
       const has = after.get(key) ?? [];
@@ -362,7 +363,7 @@ export class Marks {
       return;
     }
     sorted.sort(
-      (a, b) => Scalars.compare(a.key, b.key) || compare(a.start, b.start) || compare(a.id, b.id),
+      (a, b) => compareScalars(a.key, b.key) || compare(a.start, b.start) || compare(a.id, b.id),
     );
     const merged: Merged[] = [];
     for (const stretch of sorted) {
@@ -379,7 +380,7 @@ export class Marks {
       }
       merged.push({ ...stretch });
     }
-    merged.sort((a, b) => compare(a.start, b.start) || Scalars.compare(a.key, b.key));
+    merged.sort((a, b) => compare(a.start, b.start) || compareScalars(a.key, b.key));
     const table: Merged[] = [];
     const slots = new Map<string, number>();
     const entries: number[] = [];

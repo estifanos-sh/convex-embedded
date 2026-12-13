@@ -34,7 +34,8 @@ import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";
 import { Slots } from "../../src/sequence/chunk/slots";
-import { Scalars, Text } from "../../src/sequence/chunk/text";
+import { Text } from "../../src/sequence/chunk/text";
+import { compareScalars, countScalars } from "../../src/sequence/chunk/scalars";
 import { Valued } from "../../src/sequence/chunk/valued";
 import { Values as MarkValues } from "../../src/sequence/chunk/values";
 import { type Kind, fieldKind } from "../../src/sequence/schema";
@@ -420,7 +421,7 @@ const edited = (random: Random, text: string): string => shifted(random, text)[0
  * added. */
 const enriched = (random: Random, value: Value | undefined): Value => {
   const [text, shift] = shifted(random, Values.text(Values.get(value, "text")));
-  const chars = Scalars.count(text);
+  const chars = countScalars(text);
   const marks: Value[] = [];
   for (const mark of Values.items(Values.get(value, "marks"))) {
     const from = moved(shift, Number(Values.get(mark, "from")), false);
@@ -587,7 +588,7 @@ const write = (name: Name, random: Random, value: Value, fresh: () => number): V
  * then key. */
 const painted = (value: Value): Value => {
   const text = Values.text(Values.get(value, "text"));
-  const chars = Scalars.count(text);
+  const chars = countScalars(text);
   const keyed = new Map<string, (Value | undefined)[]>();
   for (const mark of Values.items(Values.get(value, "marks"))) {
     const key = Values.text(Values.get(mark, "key"));
@@ -608,7 +609,7 @@ const painted = (value: Value): Value => {
       at = end;
     }
   }
-  marks.sort((a, b) => a.from - b.from || Scalars.compare(a.key, b.key));
+  marks.sort((a, b) => a.from - b.from || compareScalars(a.key, b.key));
   return { marks, text };
 };
 

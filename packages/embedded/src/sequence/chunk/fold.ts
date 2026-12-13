@@ -24,7 +24,9 @@ import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import { type Entry, Router } from "./router";
 import { Seats } from "./seats";
-import { Scalars, Seg, type Span, Text } from "./text";
+import { type Span, Text } from "./text";
+import { scalarUnit } from "./scalars";
+import { Seg, textSeg } from "./seg";
 import { Tree } from "./tree";
 import { Counts } from "./counts";
 import { Valued } from "./valued";
@@ -567,16 +569,16 @@ export class Fold {
       case "insert": {
         let rest = op.text;
         for (const span of op.spans) {
-          const cut = Scalars.unit(rest, span.len);
+          const cut = scalarUnit(rest, span.len);
           let from = rest.slice(0, cut);
           rest = rest.slice(cut);
           for (const piece of this.current(span, names)) {
-            const at = Scalars.unit(from, piece.len);
+            const at = scalarUnit(from, piece.len);
             const part = from.slice(0, at);
             from = from.slice(at);
             const chunk = this.chunk(incOf(piece.run));
             const ahead = chunk.ahead.chars;
-            chunk.place(this.router, Seg.of(piece.run, piece.off, part));
+            chunk.place(this.router, textSeg(piece.run, piece.off, part));
             this.#met += ahead - chunk.ahead.chars;
           }
         }

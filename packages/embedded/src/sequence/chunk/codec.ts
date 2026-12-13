@@ -10,7 +10,9 @@ import { indexed, Names } from "./names";
 import type { Tie } from "./tie";
 import type { Router } from "./router";
 import { Parcel } from "./parcel";
-import { Scalars, Seg, type Span, Text } from "./text";
+import { type Span, Text } from "./text";
+import { countScalars, scalarUnit } from "./scalars";
+import { Seg } from "./seg";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
@@ -328,9 +330,9 @@ export class Chunk {
     const marks = Marks.read(reader, chars);
     let rest = reader.str();
     for (const seg of segs) {
-      const cut = Scalars.unit(rest, seg.len);
+      const cut = scalarUnit(rest, seg.len);
       seg.text = rest.slice(0, cut);
-      if (Scalars.count(seg.text) !== seg.len) reader.refuse("a text as long as its segments");
+      if (countScalars(seg.text) !== seg.len) reader.refuse("a text as long as its segments");
       rest = rest.slice(cut);
     }
     if (rest.length > 0) reader.refuse("a text as long as its segments");

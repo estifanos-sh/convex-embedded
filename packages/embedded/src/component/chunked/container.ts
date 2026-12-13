@@ -13,7 +13,8 @@ import { Slots } from "../../sequence/chunk/slots";
 import { Author, type Inc } from "../../sequence/chunk/key";
 import { List } from "../../sequence/chunk/list";
 import { Router } from "../../sequence/chunk/router";
-import { Seg, Text } from "../../sequence/chunk/text";
+import { Text } from "../../sequence/chunk/text";
+import { textSeg } from "../../sequence/chunk/seg";
 import { Valued } from "../../sequence/chunk/valued";
 import { Values as MarkValues } from "../../sequence/chunk/values";
 import type { Kind } from "../../sequence/schema";
@@ -254,7 +255,7 @@ export class Container {
   seeded(number: Inc, part: Payload): Uint8Array | undefined {
     const text = part === "chunk" ? this.#named?.get(number) : undefined;
     if (text !== undefined) {
-      const segs = text.length === 0 ? [] : [Seg.of([{ kind: "inc", inc: number }], 0, text)];
+      const segs = text.length === 0 ? [] : [textSeg([{ kind: "inc", inc: number }], 0, text)];
       return new Chunk(number, new Text(segs)).encode();
     }
     if (this.content === "text" && this.#named === undefined) return undefined;

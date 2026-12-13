@@ -1,3 +1,4 @@
+import { Seg } from "./seg";
 import { Key, type Run, Runs } from "./key";
 import type { Router } from "./router";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
@@ -18,74 +19,6 @@ export interface Piece {
 export interface Held {
   readonly pieces: readonly Piece[];
   readonly walked: number;
-}
-
-export class Scalars {
-  static count(this: void, text: string): number {
-    let n = 0;
-    for (let at = 0; at < text.length; at++) {
-      const unit = text.charCodeAt(at);
-      if (unit < 0xd800 || unit > 0xdbff) n += 1;
-    }
-    return n;
-  }
-
-  static unit(this: void, text: string, at: number): number {
-    let index = 0;
-    for (let n = 0; n < at && index < text.length; n++) {
-      const unit = text.charCodeAt(index);
-      index += unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length ? 2 : 1;
-    }
-    return index;
-  }
-
-  static compare(this: void, a: string, b: string): number {
-    let x = 0;
-    let y = 0;
-    while (x < a.length && y < b.length) {
-      const p = a.codePointAt(x) ?? 0;
-      const q = b.codePointAt(y) ?? 0;
-      if (p !== q) return p < q ? -1 : 1;
-      x += p > 0xffff ? 2 : 1;
-      y += q > 0xffff ? 2 : 1;
-    }
-    return (x < a.length ? 1 : 0) - (y < b.length ? 1 : 0);
-  }
-}
-
-export class Seg {
-  constructor(
-    public run: Run,
-    public off: number,
-    public len: number,
-    public text: string,
-  ) {}
-
-  static of(this: void, run: Run, off: number, text: string): Seg {
-    return new Seg(run, off, Scalars.count(text), text);
-  }
-
-  get key(): Key {
-    return Key.char(this.run, this.off);
-  }
-
-  get end(): number {
-    return this.off + this.len;
-  }
-
-  part(from: number, to: number): Seg {
-    const a = Scalars.unit(this.text, from);
-    const b = Scalars.unit(this.text, to);
-    return new Seg(this.run, this.off + from, to - from, this.text.slice(a, b));
-  }
-
-  below(router: Router, key: Key): number {
-    if (!Runs.within(key, this.run)) return router.cmp(this.key, key) < 0 ? this.len : 0;
-    const at = key.at(this.run.length);
-    if (at?.kind !== "off") return 0;
-    const most = key.length > this.run.length + 1 ? at.off : at.off - 1;
-    return Math.min(Math.max(most - this.off + 1, 0), this.len);
-  }
 }
 
 export class Text {

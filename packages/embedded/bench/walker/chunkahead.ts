@@ -14,7 +14,8 @@ import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Op } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Tie } from "../../src/sequence/chunk/tie";
-import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
+import { type Span, Text } from "../../src/sequence/chunk/text";
+import { Seg, textSeg } from "../../src/sequence/chunk/seg";
 import { Tree } from "../../src/sequence/chunk/tree";
 import type { Ahead } from "../../../../docs/spec/sync/peers.yaml";
 import { fnv, hex, Store } from "./chunklists";
@@ -71,7 +72,7 @@ class Field {
     const run: Run = [Element.inc(1)];
     this.next = { inc: 1 };
     let chunk: Chunk;
-    if (content === "text") chunk = new Chunk(1, new Text([Seg.of(run, 0, "abcde")]));
+    if (content === "text") chunk = new Chunk(1, new Text([textSeg(run, 0, "abcde")]));
     else {
       const keys = new Text([new Seg(run, 0, 4, "")]);
       const entries: Placed[] = [0, 1, 2, 3].map((at) => ({
