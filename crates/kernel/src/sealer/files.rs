@@ -8,7 +8,7 @@ use storage::{CHUNK_ROOM, EmbeddedStore, FileMetadata, IdMappingContent, SEALED,
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
-use super::{Sealer, Unsealed, hosted, refused, sealed, unheld, unsealed_of};
+use super::{Attachment, Sealer, Unsealed, hosted, refused, sealed, unheld, unsealed_of};
 
 /// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -187,8 +187,33 @@ impl Sealer {
         self.fields.values().flatten().any(|field| field.file)
     }
 
+    /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
+    pub(crate) fn attach_all(
+        &mut self,
+        store: &EmbeddedStore,
+        entropy: &mut Entropy,
+        attaching: &[Attachment],
+    ) -> Result<(), Unsealed> {
+        for each in attaching {
+            let mut attached = Ok(());
+            let exit = store.step(&mut |_| {
+                attached = self.attach(
+                    store,
+                    entropy,
+                    &each.id,
+                    (&each.audience.0, &each.audience.1),
+                    (&each.place.0, &each.place.1),
+                );
+                Ok(())
+            });
+            exit.map_err(Failure::from)?;
+            attached?;
+        }
+        Ok(())
+    }
+
     /// docs/spec/fields/sealed.yaml, Attached
-    pub(super) fn attach(
+    fn attach(
         &mut self,
         store: &EmbeddedStore,
         entropy: &mut Entropy,
@@ -343,9 +368,9 @@ impl Sealer {
         store: &EmbeddedStore,
         sealed_args: &[&str],
         args: &Value,
-    ) -> Result<(), Failure> {
+    ) -> Result<Vec<String>, Failure> {
         let Value::Object(object) = args else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let mut named = Vec::new();
         for (name, value) in object.iter() {
@@ -364,8 +389,10 @@ impl Sealer {
                 }
             });
         }
+        let mut naming = Vec::new();
         for id in named {
-            if store.file().name(&id).map_err(Failure::from)? {
+            if store.file().unnamed(&id).map_err(Failure::from)? {
+                naming.push(id);
                 continue;
             }
             let Some(metadata) = store.file().read(&id).map_err(Failure::from)? else {
@@ -382,6 +409,19 @@ impl Sealer {
                     ),
                 ));
             }
+        }
+        Ok(naming)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
+    pub(crate) fn name_all(store: &EmbeddedStore, naming: &[String]) -> Result<(), Failure> {
+        for id in naming {
+            let mut named = Ok(false);
+            let exit = store.step(&mut |_| {
+                named = store.file().name(id);
+                Ok(())
+            });
+            exit.and(named).map_err(Failure::from)?;
         }
         Ok(())
     }

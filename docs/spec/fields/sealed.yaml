@@ -87,7 +87,9 @@ Attached:
     `EMBEDDED_INVALID_ARGUMENT` at that call, committing nothing; one whose audience's keys the
     device does not hold, or that names a file whose bytes it does not hold yet, waits while the
     deployment is reachable and refuses `EMBEDDED_UNHELD` as Unkeyed states, the bytes' landing
-    one of the events it runs again at.
+    one of the events it runs again at. Each file's seal and each plain name commits after every
+    check of the call's arguments, as its own step whose commit is its last fallible act
+    (storage/lifecycle.yaml, Stepped).
   from: [File, Call, Unkeyed, files/upload.Order, principles.NoLoss, principles.Typed]
 
 Served:

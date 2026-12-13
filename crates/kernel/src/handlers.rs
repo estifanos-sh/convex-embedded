@@ -942,26 +942,34 @@ impl Handlers {
         let original =
             call.options.job.is_none() && (!call.options.internal || call.options.push.is_some());
         let refused = |failure: Failure| Refused::from(Box::new(failure));
+        let mut attaching = Vec::new();
         if seals && original && !declared.sealed.is_empty() {
-            cx.sealer
+            attaching = cx
+                .sealer
                 .seal(store, cx.sealing, &declared.sealed, &mut args)
                 .map_err(Refused::from)?;
         }
+        let mut naming = Vec::new();
         if seals && original && replicated && call.kind == Kind::Mutation && cx.sealer.filing() {
             let sealed: Vec<&str> = declared
                 .sealed
                 .iter()
                 .map(|arg| arg.name.as_str())
                 .collect();
-            cx.sealer.name(store, &sealed, &args).map_err(refused)?;
+            naming = cx.sealer.name(store, &sealed, &args).map_err(refused)?;
         }
         if let Some(validator) = &declared.args
-            && let Some(refusal) = validator.refusal(&args, "args", &|table| {
-                store.id().hosted().number(table).ok().flatten()
-            })
+            && let Some(refusal) = validator
+                .refusal(&args, "args", &|table| store.id().hosted().number(table))
+                .map_err(authored)?
         {
             return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal).into());
         }
+        // docs/spec/fields/sealed.yaml, Attached
+        cx.sealer
+            .attach_all(store, cx.sealing, &attaching)
+            .map_err(Refused::from)?;
+        crate::sealer::Sealer::name_all(store, &naming).map_err(refused)?;
         let bytes = args.encode();
         Ok((args, bytes))
     }
@@ -992,20 +1000,12 @@ impl Handlers {
             ran = Some(self.run(cx, call, given.take()));
             Ok(())
         });
-        let mut ran = match (exit, ran) {
+        match (exit, ran) {
             (Ok(()), Some(ran)) => ran,
             (Err(error), _) if error.rereads() => Ran::done(Done::Unread(error)),
             (Err(error), _) => Ran::failed(authored(error)),
             (Ok(()), None) => Ran::failed(authored(StorageError::Ended)),
-        };
-        // docs/spec/sync/peers.yaml, Released, Ranked
-        if let Some(commit) = &mut ran.commit {
-            let rows = std::mem::take(&mut commit.rendered.rows);
-            if let Err(error) = reranked(store, &mut commit.change, rows) {
-                return Ran::failed(authored(error));
-            }
         }
-        ran
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded
@@ -1318,9 +1318,12 @@ impl Handlers {
             let Ok(value) = Value::decode(bytes) else {
                 return Err(invariant());
             };
-            if let Some(refusal) = validator.refusal(&value, "return value", &|table| {
-                store.id().hosted().number(table).ok().flatten()
-            }) {
+            if let Some(refusal) = validator
+                .refusal(&value, "return value", &|table| {
+                    store.id().hosted().number(table)
+                })
+                .map_err(|error| Done::Failed(authored(error)))?
+            {
                 return Err(Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal)));
             }
             decoded = Some(value);
@@ -1489,7 +1492,7 @@ impl Handlers {
         let systems = system_rows(&effects);
         let commit_ts = pending(&value);
         let (store, rooms) = (cx.store, &mut *cx.rooms);
-        let mut rendered = remote::link::room::Moved::default();
+        let mut projected = None;
         let finished = store.run().projected(
             RunFinish::Returned {
                 result: recorded.then(|| value.clone()),
@@ -1498,7 +1501,7 @@ impl Handlers {
                 changes: true,
             },
             &mut |event, mutation, written| {
-                rendered.join(rooms.committed(event, (mutation, written))?);
+                projected = Some(rooms.committed(event, (mutation, written))?);
                 Ok(())
             },
         );
@@ -1508,6 +1511,8 @@ impl Handlers {
                 return Ran::failed(authored(error));
             }
         };
+        // docs/spec/sync/peers.yaml, Projected
+        let rendered = projected.unwrap_or_default();
         let resolved = commit_ts;
         let bytes = match (commit_ts, finished.commit_ts) {
             (true, Some(at)) => match Value::resolve(&bytes, at) {
@@ -1573,31 +1578,6 @@ fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
         )
         .map(|file| system_row("_storage", file.to_owned()));
     jobs.chain(files).collect()
-}
-
-/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries/watches.yaml, Rerun; docs/spec/sync/peers.yaml, Ranked
-fn reranked(
-    store: &storage::EmbeddedStore,
-    change: &mut WatchChange,
-    ranked: Vec<(String, String)>,
-) -> Result<(), storage::StorageError> {
-    for (table, id) in ranked {
-        let doc = store.doc().image(&table, &id)?;
-        match change
-            .rows
-            .iter_mut()
-            .find(|row| row.table == table && row.id == id)
-        {
-            Some(row) => row.doc = doc,
-            None => change.rows.push(WatchedDoc {
-                table,
-                id,
-                doc,
-                fields: None,
-            }),
-        }
-    }
-    Ok(())
 }
 
 fn watch_change(

@@ -54,6 +54,21 @@ fn named(argument: &Value) -> Result<String, Fault> {
 }
 
 impl Session<'_, '_> {
+    /// docs/spec/runtime/schema.yaml, Checked
+    fn validated(
+        &self,
+        validator: Option<&value::Validator>,
+        checked: &Value,
+        root: &str,
+    ) -> Result<(), Fault> {
+        let number = |table: &str| self.env.store.id().hosted().number(table);
+        match validator.map(|validator| validator.refusal(checked, root, &number)) {
+            Some(Ok(Some(refusal))) => Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal)),
+            Some(Err(error)) => Err(authored(error)),
+            Some(Ok(None)) | None => Ok(()),
+        }
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Nested
     fn admit(
         &self,
@@ -134,13 +149,8 @@ impl Session<'_, '_> {
         if name == LIST {
             self.lineage(&mut args)?;
         }
-        if let Some(validator) = &self.env.registry.declared(function).map_err(authored)?.args
-            && let Some(refusal) = validator.refusal(&args, "args", &|table| {
-                self.env.store.id().hosted().number(table).ok().flatten()
-            })
-        {
-            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
-        }
+        let declared = self.env.registry.declared(function).map_err(authored)?;
+        self.validated(declared.args.as_ref(), &args, "args")?;
         // docs/spec/runtime/meta.yaml, Uncharged
         let stale = stale.then(|| self.enter());
         let (arguments, limits) = match Self::budget(argument).and_then(|budget| {
@@ -452,18 +462,9 @@ impl Session<'_, '_> {
             }
         }
         // docs/spec/mutations/nested.yaml, Returned
-        if let Some(function) = self.env.registry.get(&frame.name)
-            && let Some(validator) = &self
-                .env
-                .registry
-                .declared(function)
-                .map_err(authored)?
-                .returns
-            && let Some(refusal) = validator.refusal(&result, "return value", &|table| {
-                self.env.store.id().hosted().number(table).ok().flatten()
-            })
-        {
-            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+        if let Some(function) = self.env.registry.get(&frame.name) {
+            let declared = self.env.registry.declared(function).map_err(authored)?;
+            self.validated(declared.returns.as_ref(), &result, "return value")?;
         }
         if frame.paged == Some(true) {
             if self.state.spent() {

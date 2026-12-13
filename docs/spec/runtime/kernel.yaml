@@ -287,7 +287,11 @@ Recorded:
     failure and returned: it ends as that failure. A mutation's
     run that committed nothing reports the first read the platform failed it (storage/end.md,
     Failed), a fact written only where the run's own store error becomes its failure and never read
-    off the failure's code, which a handler can throw itself.
+    off the failure's code, which a handler can throw itself. What a commit reads after it landed
+    (the images of the rows a room ranked again, its push's place in the queue, the pages its rows
+    withhold) is a step of its own whose input is the commit (storage/lifecycle.yaml, Stepped): its
+    call is answered only when that step lands, a commit owed holds the ones after it, and one the
+    store ended under answers its call what it returned.
   from:
     [
       fields/disclosure.Manifest,

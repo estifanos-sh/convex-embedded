@@ -24,6 +24,9 @@ use self::hosted::{Hosts, View};
 use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
+/// docs/spec/runtime/kernel.yaml, Watched
+pub(crate) type Withheld = BTreeMap<(String, String), Vec<u64>>;
+
 pub(crate) use self::hosted::{Lens, Link};
 #[cfg(feature = "counters")]
 pub use self::readers::Refiled;
@@ -417,17 +420,62 @@ impl Watches {
 
     /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn commit(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
+        let rows = change
+            .rows
+            .iter()
+            .map(|row| (row.table.as_str(), row.id.as_str()));
+        let read = Self::withholding(rows, &self.heard, &self.store);
+        self.delivered(change, read.as_ref().ok(), outbox)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Watched, Recorded
+    pub(crate) fn withheld<'a>(
+        &self,
+        store: &EmbeddedStore,
+        rows: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Withheld, StorageError> {
+        Self::withholding(rows, &self.heard, store)
+    }
+
+    fn withholding<'a>(
+        rows: impl Iterator<Item = (&'a str, &'a str)>,
+        heard: &Heard,
+        store: &EmbeddedStore,
+    ) -> Result<Withheld, StorageError> {
+        let mut withheld = Withheld::new();
+        if !heard.withholds() {
+            return Ok(withheld);
+        }
+        for (table, id) in rows {
+            let mut pages = Err(StorageError::Ended);
+            let ran = store.step(&mut |store| {
+                pages = store.remote().doc().withholding(table, id);
+                Ok(())
+            });
+            withheld.insert((table.to_owned(), id.to_owned()), ran.and(pages)?);
+        }
+        Ok(withheld)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Watched
+    pub(crate) fn delivered(
+        &mut self,
+        change: &WatchChange,
+        withheld: Option<&Withheld>,
+        outbox: &mut Outbox,
+    ) -> u64 {
         if change.tables.is_empty() && change.rows.is_empty() {
             return self.version;
         }
         if let Some(mut trace) = outbox.traced() {
             trace.committed("local", change);
         }
-        self.deliver(
+        self.reached(
             change
                 .rows
                 .iter()
                 .map(|row| (row.table.as_str(), row.id.as_str())),
+            withheld,
         );
         self.reach(change, outbox)
     }
@@ -669,13 +717,21 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
-    fn deliver<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeSet<Reader> {
-        let Self {
-            heard,
-            watched,
-            store,
-            ..
-        } = self;
+    fn deliver<'a>(
+        &mut self,
+        rows: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    ) -> BTreeSet<Reader> {
+        let read = Self::withholding(rows.clone(), &self.heard, &self.store);
+        self.reached(rows, read.as_ref().ok())
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
+    fn reached<'a>(
+        &mut self,
+        rows: impl Iterator<Item = (&'a str, &'a str)>,
+        read: Option<&Withheld>,
+    ) -> BTreeSet<Reader> {
+        let Self { heard, watched, .. } = self;
         let mut reached = BTreeSet::new();
         for (table, id) in rows {
             for watch in heard.row(id) {
@@ -690,26 +746,21 @@ impl Watches {
             if !heard.withholds() {
                 continue;
             }
-            let mut pages = Err(StorageError::Ended);
-            let ran = store.step(&mut |store| {
-                pages = store.remote().doc().withholding(table, id);
-                Ok(())
-            });
-            let mut withhold = |watch: Watch| {
+            let mut hide = |watch: Watch| {
                 if let Some(entry) = watched.get_mut(&watch) {
                     reached.insert(watch);
                     entry.view.inbox.withheld.insert(id.to_owned());
                 }
             };
-            match ran.and(pages) {
-                Ok(pages) => {
+            match read.and_then(|read| read.get(&(table.to_owned(), id.to_owned()))) {
+                Some(pages) => {
                     pages
                         .iter()
                         .flat_map(|page| heard.page(*page))
-                        .for_each(&mut withhold);
-                    heard.unread_watches().for_each(&mut withhold);
+                        .for_each(&mut hide);
+                    heard.unread_watches().for_each(&mut hide);
                 }
-                Err(_) => heard.holders().for_each(withhold),
+                None => heard.holders().for_each(hide),
             }
         }
         reached

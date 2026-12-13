@@ -145,8 +145,12 @@ fn union(n: u64) -> Cost {
         "kind",
         Value::String(format!("member {}", n - 1)),
     )]));
-    let (usage, refusal) = HEAP.measure(|| validator.refusal(&row, "documents", &|_| None));
-    assert!(refusal.is_none(), "the value holds the union");
+    let (usage, refusal) = HEAP.measure(|| {
+        validator.refusal(&row, "documents", &|_| {
+            Ok::<_, std::convert::Infallible>(None)
+        })
+    });
+    assert!(matches!(refusal, Ok(None)), "the value holds the union");
     Cost {
         reads: 0,
         blocks: usage.blocks,

@@ -66,6 +66,13 @@ impl Readers {
     }
 }
 
+/// docs/spec/fields/sealed.yaml, Attached
+pub(crate) struct Attachment {
+    id: String,
+    audience: (String, String),
+    place: (String, String),
+}
+
 /// docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) struct Unsealed {
     pub(crate) failure: Box<Failure>,
@@ -581,9 +588,10 @@ impl Sealer {
         entropy: &mut Entropy,
         sealed: &[crate::handlers::SealedArg],
         args: &mut Value,
-    ) -> Result<(), Unsealed> {
+    ) -> Result<Vec<Attachment>, Unsealed> {
+        let mut attaching = Vec::new();
         let Value::Object(object) = args else {
-            return Ok(());
+            return Ok(attaching);
         };
         for crate::handlers::SealedArg {
             name: argument,
@@ -615,9 +623,8 @@ impl Sealer {
                 })?;
             if declared
                 .validator
-                .refusal(plain, argument, &|table| {
-                    store.id().hosted().number(table).ok().flatten()
-                })
+                .refusal(plain, argument, &|table| store.id().hosted().number(table))
+                .map_err(Failure::from)?
                 .is_some()
             {
                 return Err(refused(
@@ -643,9 +650,11 @@ impl Sealer {
                 let Some(id) = plain.as_str() else {
                     continue;
                 };
-                let audience_table = declared.table.clone();
-                let audience = (audience_table.as_str(), row.as_str());
-                self.attach(store, entropy, id, audience, (table, field))?;
+                attaching.push(Attachment {
+                    id: id.to_owned(),
+                    audience: (declared.table.clone(), row),
+                    place: (table.clone(), field.clone()),
+                });
                 continue;
             }
             let asking = self.online;
@@ -672,7 +681,7 @@ impl Sealer {
                 .map_err(|unsealed| unsealed_of(&unsealed, &declared.table, &row))?;
             object.insert(argument.as_str(), Value::Bytes(envelope));
         }
-        Ok(())
+        Ok(attaching)
     }
 
     /// docs/spec/sync/sealer.yaml, Walked
@@ -917,7 +926,10 @@ impl Sealer {
             }
             Value::Object(object) => {
                 let id = object.get("_id").and_then(Value::as_str);
-                let table = id.and_then(|id| self.table_of(store, id));
+                let table = match id {
+                    Some(id) => self.table_of(store, id)?,
+                    None => None,
+                };
                 if let (Some(table), Some(id)) = (&table, id)
                     && let Some(readers) = self.readers.get(table)
                 {
@@ -942,26 +954,30 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Walked
-    fn table_of(&mut self, store: &EmbeddedStore, id: &str) -> Option<String> {
-        match RowId::decode(id)? {
+    fn table_of(&mut self, store: &EmbeddedStore, id: &str) -> Result<Option<String>, Failure> {
+        let Some(row) = RowId::decode(id) else {
+            return Ok(None);
+        };
+        Ok(match row {
             RowId::Minted { table, .. } => (self.fields.contains_key(table)
                 || self.readers.contains_key(table))
             .then(|| table.to_owned()),
-            RowId::Hosted { number, .. } => self
-                .numbers
-                .get_or_insert_with(|| {
-                    self.fields
-                        .keys()
-                        .chain(self.readers.keys())
-                        .filter_map(|table| {
-                            let held = store.id().hosted().number(table).ok().flatten()?;
-                            Some((held, table.clone()))
-                        })
-                        .collect()
-                })
-                .get(&number)
-                .cloned(),
-        }
+            RowId::Hosted { number, .. } => {
+                if self.numbers.is_none() {
+                    let mut numbers = BTreeMap::new();
+                    for table in self.fields.keys().chain(self.readers.keys()) {
+                        if let Some(held) = store.id().hosted().number(table)? {
+                            numbers.insert(held, table.clone());
+                        }
+                    }
+                    self.numbers = Some(numbers);
+                }
+                self.numbers
+                    .as_ref()
+                    .and_then(|numbers| numbers.get(&number))
+                    .cloned()
+            }
+        })
     }
 
     fn document(
@@ -1041,8 +1057,8 @@ impl Sealer {
             if field
                 .validator
                 .refusal(&opened, &field.name, &|table| {
-                    store.id().hosted().number(table).ok().flatten()
-                })
+                    store.id().hosted().number(table)
+                })?
                 .is_some()
             {
                 self.shape = self.shape.saturating_add(1);
@@ -1190,11 +1206,16 @@ impl Sealer {
         self.unloaded().map(|()| false)
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(crate) fn binds(&self) -> bool {
+        self.held.keys().is_some()
+    }
+
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
     pub(crate) fn committed(
         &mut self,
         store: &EmbeddedStore,
-        pushed: Option<&str>,
+        seq: Option<i64>,
         rows: &[binding::WatchedDoc],
         removed: &[(String, Value)],
         moved: &[(String, String, Value)],
@@ -1202,9 +1223,7 @@ impl Sealer {
         let Some(keys) = self.held.keys_mut() else {
             return;
         };
-        let push = pushed
-            .and_then(|mutation| store.remote().envelope().seq(mutation).ok().flatten())
-            .map_or_default(i64::cast_unsigned);
+        let push = seq.map_or_default(i64::cast_unsigned);
         if push > 0 {
             keys.bind(push);
         }

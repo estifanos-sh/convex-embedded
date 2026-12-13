@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
@@ -1705,10 +1706,12 @@ fn collaborative(
         else {
             continue;
         };
-        if members
-            .iter()
-            .any(|entry| member.refusal(entry, "value", numbers).is_some())
-        {
+        if members.iter().any(|entry| {
+            matches!(
+                member.refusal(entry, "value", &|table| Ok::<_, Infallible>(numbers(table))),
+                Ok(Some(_))
+            )
+        }) {
             return Err(refused(format!(
                 "{}.{key} holds a member its set's validator refuses",
                 runtime.def.name
@@ -1773,7 +1776,9 @@ fn stage_check(
         return Err(exceeded(nested));
     }
     if let Some(validator) = &runtime.validator
-        && let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers)
+        && let Ok(Some(refusal)) = validator.refusal(&row, &runtime.def.name, &|table| {
+            Ok::<_, Infallible>(numbers(table))
+        })
     {
         return Err(refused(refusal));
     }

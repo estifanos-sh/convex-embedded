@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use crate::{Hosted, Minted, Object, Value};
 
 /// docs/spec/runtime/schema.yaml, Checked
@@ -114,8 +116,28 @@ impl Validator {
     }
 
     /// docs/spec/runtime/schema.yaml, Checked
-    #[must_use]
-    pub fn refusal(
+    pub fn refusal<E>(
+        &self,
+        value: &Value,
+        root: &str,
+        numbers: &dyn Fn(&str) -> Result<Option<u32>, E>,
+    ) -> Result<Option<String>, E> {
+        let failed = Cell::new(None);
+        let refusal = self.checked(value, root, &|table| match failed.take() {
+            Some(error) => {
+                failed.set(Some(error));
+                None
+            }
+            None => numbers(table).unwrap_or_else(|error| {
+                failed.set(Some(error));
+                None
+            }),
+        });
+        failed.into_inner().map_or(Ok(refusal), Err)
+    }
+
+    #[inline(never)]
+    fn checked(
         &self,
         value: &Value,
         root: &str,

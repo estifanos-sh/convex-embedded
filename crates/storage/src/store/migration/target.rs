@@ -1,4 +1,5 @@
 use std::cell::OnceCell;
+use std::convert::Infallible;
 
 use rustc_hash::FxHashMap;
 use value::{Reader, Validator, Value};
@@ -126,11 +127,14 @@ impl Target {
                     let Some(held) = replicated(table) else {
                         return Ok(false);
                     };
-                    if held
-                        .wire
-                        .as_ref()
-                        .is_some_and(|wire| wire.refusal(value, &held.def.name, numbers).is_some())
-                    {
+                    if held.wire.as_ref().is_some_and(|wire| {
+                        matches!(
+                            wire.refusal(value, &held.def.name, &|table| {
+                                Ok::<_, Infallible>(numbers(table))
+                            }),
+                            Ok(Some(_))
+                        )
+                    }) {
                         return Ok(false);
                     }
                 }
@@ -186,8 +190,10 @@ impl Txn<'_> {
                 };
                 let id = row.remove("_id");
                 row.remove("_creationTime");
-                if let Some(detail) = whole.refusal(&Value::Object(row), &def.name, &self.numbers())
-                {
+                let numbers = self.numbers();
+                if let Ok(Some(detail)) = whole.refusal(&Value::Object(row), &def.name, &|table| {
+                    Ok::<_, Infallible>(numbers(table))
+                }) {
                     let id = match id {
                         Some(Value::String(id)) => id,
                         _ => String::new(),

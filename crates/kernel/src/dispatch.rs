@@ -8,6 +8,7 @@ use runtime::Kind;
 use value::{Time, Value};
 
 use crate::Core;
+use crate::broken::Took;
 use crate::calls::{Calls, Ready};
 use crate::client::Client;
 use crate::fan::FIRST;
@@ -17,7 +18,8 @@ use crate::handlers::{
 };
 use crate::outbox::On;
 use crate::schedule::Outcome;
-use crate::watches::Lens;
+use crate::watches::{Lens, Watches, Withheld};
+use storage::{EmbeddedStore, Owed, StorageError};
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
 const JOB: u32 = u32::MAX;
@@ -91,6 +93,7 @@ impl Core {
         if self.installing() {
             return;
         }
+        self.land(now);
         self.notice();
         if !self.is_open() && self.carrying() {
             return self.carry_calls();
@@ -398,8 +401,8 @@ impl Core {
             waits,
             commits,
         } = advanced;
-        for mut commit in commits {
-            self.landed(now, &mut commit);
+        for commit in commits {
+            self.landings.push_back(Tail::new(commit, None));
         }
         for wait in waits {
             self.wait(&wait);
@@ -407,13 +410,48 @@ impl Core {
         for settled in settled {
             self.settled(now, settled.call, settled.ran);
         }
+        self.land(now);
     }
 
-    fn landed(&mut self, now: Time, commit: &mut Commit) -> u64 {
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/lifecycle.yaml, Stepped
+    pub(crate) fn land(&mut self, now: Time) {
+        while let Some(Tail { settles, commit }) = self.landings.pop_front() {
+            let binds = self.outbox.sealer.binds();
+            let mut watches = &self.watches;
+            match self.broken.step(
+                &self.store,
+                commit,
+                &mut watches,
+                |commit, watches, step| read(step, watches, commit, binds),
+            ) {
+                Took::Landed(commit, read) => self.landed(now, settles, commit, read),
+                Took::Owed(commit) => {
+                    self.landings.push_front(Tail { settles, commit });
+                    return;
+                }
+                // docs/spec/runtime/kernel.yaml, Broken, Recorded
+                Took::Broke => {
+                    if let Some((call, answer)) = settles {
+                        self.outbox.settle(call, answer);
+                    }
+                }
+            }
+        }
+    }
+
+    fn landed(
+        &mut self,
+        now: Time,
+        settles: Option<(u32, CoreAnswer)>,
+        mut commit: Commit,
+        read: Read,
+    ) {
+        let ranked = std::mem::take(&mut commit.rendered.rows);
+        reranked(&mut commit.change, ranked, read.images);
         self.rendered(now, std::mem::take(&mut commit.rendered));
         self.outbox.sealer.committed(
             &self.store,
-            commit.pushed.as_deref(),
+            read.seq,
             &commit.change.rows,
             &commit.removed,
             &commit.moved,
@@ -422,7 +460,20 @@ impl Core {
             self.schedule.stale();
         }
         self.replication.owe();
-        self.watches.commit(&commit.change, &mut self.outbox)
+        let at = self
+            .watches
+            .delivered(&commit.change, Some(&read.withheld), &mut self.outbox);
+        let Some((call, answer)) = settles else {
+            return;
+        };
+        if let (Some(mut trace), Some(mutation)) = (self.outbox.traced(), commit.pushed.as_deref())
+        {
+            trace.applied(call, mutation);
+        }
+        self.outbox
+            .settle_at(call, answer, at, On::Device(commit.pushed));
+        #[cfg(feature = "counters")]
+        self.committed();
     }
 
     fn wait(&mut self, wait: &Wait) {
@@ -437,8 +488,8 @@ impl Core {
 
     fn settled(&mut self, now: Time, call: u32, mut ran: Ran) {
         if call == JOB {
-            if let Some(commit) = ran.commit.as_mut() {
-                self.landed(now, commit);
+            if let Some(commit) = ran.commit.take() {
+                self.landings.push_back(Tail::new(commit, None));
             }
             self.job_ended(now, ran);
             return;
@@ -451,18 +502,9 @@ impl Core {
         }
         let answer = answer_of(done);
         match commit {
-            Some(mut commit) => {
-                let at = self.landed(now, &mut commit);
-                if let (Some(mut trace), Some(mutation)) =
-                    (self.outbox.traced(), commit.pushed.as_deref())
-                {
-                    trace.applied(call, mutation);
-                }
-                self.outbox
-                    .settle_at(call, answer, at, On::Device(commit.pushed));
-                #[cfg(feature = "counters")]
-                self.committed();
-            }
+            Some(commit) => self
+                .landings
+                .push_back(Tail::new(commit, Some((call, answer)))),
             None => self.outbox.settle(call, answer),
         }
     }
@@ -638,6 +680,85 @@ impl Core {
         self.schedule
             .finished(now, &self.store, &self.calls, outcome, &mut self.broken);
         self.jobs_written();
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded
+pub(crate) struct Tail {
+    settles: Option<(u32, CoreAnswer)>,
+    commit: Owed<Commit>,
+}
+
+impl Tail {
+    const fn new(commit: Commit, settles: Option<(u32, CoreAnswer)>) -> Self {
+        Self {
+            settles,
+            commit: Owed::Fresh(commit),
+        }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded
+pub(crate) struct Read {
+    /// docs/spec/sync/peers.yaml, Ranked
+    images: Vec<Option<Value>>,
+    /// docs/spec/sync/keys.yaml, Ordered
+    seq: Option<i64>,
+    withheld: Withheld,
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/sync/peers.yaml, Ranked; docs/spec/sync/keys.yaml, Ordered
+fn read(
+    store: &EmbeddedStore,
+    watches: &Watches,
+    commit: &Commit,
+    binds: bool,
+) -> Result<Read, StorageError> {
+    let ranked = &commit.rendered.rows;
+    let images = ranked
+        .iter()
+        .map(|(table, id)| store.doc().image(table, id))
+        .collect::<Result<_, _>>()?;
+    let seq = match commit.pushed.as_deref() {
+        Some(mutation) if binds => store.remote().envelope().seq(mutation)?,
+        _ => None,
+    };
+    let rows = commit
+        .change
+        .rows
+        .iter()
+        .map(|row| (row.table.as_str(), row.id.as_str()));
+    let ranks = ranked
+        .iter()
+        .map(|(table, id)| (table.as_str(), id.as_str()));
+    let withheld = watches.withheld(store, rows.chain(ranks))?;
+    Ok(Read {
+        images,
+        seq,
+        withheld,
+    })
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries/watches.yaml, Rerun; docs/spec/sync/peers.yaml, Ranked
+fn reranked(
+    change: &mut binding::WatchChange,
+    ranked: Vec<(String, String)>,
+    images: Vec<Option<Value>>,
+) {
+    for ((table, id), doc) in ranked.into_iter().zip(images) {
+        match change
+            .rows
+            .iter_mut()
+            .find(|row| row.table == table && row.id == id)
+        {
+            Some(row) => row.doc = doc,
+            None => change.rows.push(binding::WatchedDoc {
+                table,
+                id,
+                doc,
+                fields: None,
+            }),
+        }
     }
 }
 

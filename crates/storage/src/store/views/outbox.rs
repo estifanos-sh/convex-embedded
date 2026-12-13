@@ -1,5 +1,7 @@
 //! docs/spec/storage/outbox.md, Reconcile
 
+use std::convert::Infallible;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::scoped;
@@ -735,7 +737,10 @@ impl Txn<'_> {
         };
         let time = fields.remove("_creationTime");
         let row = value::Value::Object(fields);
-        if validator.refusal(&row, table, &self.numbers()).is_some() {
+        let numbers = self.numbers();
+        if let Ok(Some(_)) =
+            validator.refusal(&row, table, &|table| Ok::<_, Infallible>(numbers(table)))
+        {
             return Ok(None);
         }
         let value::Value::Object(mut fields) = row else {
