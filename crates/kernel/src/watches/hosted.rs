@@ -229,8 +229,9 @@ impl View {
             return;
         }
         let mut pages = Err(StorageError::Ended);
-        let ran = store.job(&mut |store| {
+        let ran = store.step(&mut |store| {
             pages = store.remote().doc().pages(&entry.key);
+            Ok(())
         });
         match ran.and(pages) {
             Ok(pages) => {

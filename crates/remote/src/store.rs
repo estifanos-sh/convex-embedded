@@ -74,7 +74,10 @@ impl Store {
             self.fenced()?;
         }
         self.jobs.set(self.jobs.get() + 1);
-        self.held.job(work)
+        self.held.step(&mut |store| {
+            work(store);
+            Ok(())
+        })
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session

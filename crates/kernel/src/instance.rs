@@ -17,11 +17,9 @@ impl Core {
         if setup.answered() {
             return;
         }
-        let mut released = Ok(());
         let error = self
             .store
-            .job(&mut |store| released = setup.release(store))
-            .and(released)
+            .step(&mut |store| setup.release(store))
             .err()
             .unwrap_or(StorageError::Closed);
         self.outbox.settle(setup.call, failed(&error.into()));
@@ -163,9 +161,10 @@ impl Core {
         let deferred = std::mem::take(&mut self.deferred);
         let mut journal = std::mem::take(&mut self.journal);
         let mut active = Ok(None);
-        let read = fresh
-            .store
-            .job(&mut |store| active = store.migration().active());
+        let read = fresh.store.step(&mut |store| {
+            active = store.migration().active();
+            Ok(())
+        });
         let (providers, unclaimed, sets, hidden, inputs) =
             journal.replay(owed, emptied, read.and(active));
         fresh.journal = journal;
@@ -210,7 +209,7 @@ impl Core {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("store maintenance");
         let mut stepped = Ok(false);
-        self.store.job(&mut |store| {
+        self.store.step(&mut |store| {
             let maintenance = store.maintenance();
             let due = maintenance.due();
             stepped = if due > 0 {
@@ -218,6 +217,7 @@ impl Core {
             } else {
                 maintenance.idle()
             };
+            Ok(())
         })?;
         Ok(if stepped? { Step::Busy } else { IDLE })
     }

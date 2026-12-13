@@ -17,6 +17,7 @@ mod objects;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 mod outbox;
+mod owed;
 pub mod query;
 pub use store::room;
 mod store;
@@ -52,6 +53,7 @@ pub use outbox::{
     resynced, rewritten, rotted, sealed, tails, torn, typed, unemptied, unguarded, unjoined,
     unkept_moved, unlaid, unopened, unread_page, unretired, withdrawn_pinned,
 };
+pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -185,7 +187,7 @@ pub use store::views::replica::Rotated;
 pub use store::walk;
 pub use store::{
     Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld, MaintenanceStep,
-    Moved, PlacedHeld, Rejected, Rendered, SEALED, Target, Written, reference,
+    Moved, PlacedHeld, Rejected, Rendered, SEALED, Step, Target, Written, reference,
 };
 pub use types::push;
 pub use types::{

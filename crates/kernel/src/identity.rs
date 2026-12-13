@@ -436,9 +436,10 @@ impl Identity {
             return Ok(());
         }
         let mut read = Err(StorageError::Ended);
-        stage
-            .store
-            .job(&mut |store| read = store.identity().read())?;
+        stage.store.step(&mut |store| {
+            read = store.identity().read();
+            Ok(())
+        })?;
         let (key, identity) = read?;
         let moved = stage.calls.stood(Tenure {
             key: key.clone(),
@@ -464,11 +465,9 @@ impl Identity {
         let signing: Vec<u32> = self.signing.iter().copied().collect();
         #[cfg(feature = "counters")]
         self.visit(signing.len() as u64);
-        let mut written = Err(StorageError::Ended);
         stage
             .store
-            .job(&mut |store| written = store.identity().write(&self.signed_out, None, None))?;
-        written?;
+            .step(&mut |store| store.identity().write(&self.signed_out, None, None))?;
         self.sync(true, stage)?;
         for provider in signing {
             if self

@@ -275,9 +275,10 @@ impl Watches {
             Done::Returned(bytes) => {
                 let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
-                let job = store.job(&mut |_| {
+                let job = store.step(&mut |_| {
                     outcome = self.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
                     self.prune(watch);
+                    Ok(())
                 });
                 match job.and(outcome) {
                     Ok(Ok(served)) => self.shown(watch, bytes, reads, served),
@@ -288,8 +289,9 @@ impl Watches {
             done => {
                 let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
-                let job = store.job(&mut |_| {
+                let job = store.step(&mut |_| {
                     outcome = self.landed(watch, reads, scoped, lens);
+                    Ok(())
                 });
                 match job.and(outcome) {
                     Ok(Ok(Landed::Copy(cache))) => self.shown(

@@ -691,8 +691,9 @@ impl Watches {
                 continue;
             }
             let mut pages = Err(StorageError::Ended);
-            let ran = store.job(&mut |store| {
+            let ran = store.step(&mut |store| {
                 pages = store.remote().doc().withholding(table, id);
+                Ok(())
             });
             let mut withhold = |watch: Watch| {
                 if let Some(entry) = watched.get_mut(&watch) {
@@ -736,8 +737,9 @@ impl Watches {
     /// docs/spec/runtime/kernel.yaml, Watched
     fn image(&self, table: &str, id: &str) -> Result<Option<Value>, StorageError> {
         let mut image = Err(StorageError::Ended);
-        let ran = self.store.job(&mut |store| {
+        let ran = self.store.step(&mut |store| {
             image = store.doc().image(table, id);
+            Ok(())
         });
         ran.and(image)
     }

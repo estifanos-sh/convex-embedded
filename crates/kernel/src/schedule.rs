@@ -317,6 +317,9 @@ fn stored<T>(
     work: &mut dyn FnMut(&EmbeddedStore) -> Result<T, StorageError>,
 ) -> Result<T, StorageError> {
     let mut answer = Err(StorageError::Ended);
-    store.job(&mut |store| answer = work(store))?;
+    store.step(&mut |store| {
+        answer = work(store);
+        Ok(())
+    })?;
     answer
 }

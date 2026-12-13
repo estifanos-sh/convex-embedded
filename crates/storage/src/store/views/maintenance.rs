@@ -105,13 +105,19 @@ impl Maintenance<'_> {
 
     #[cfg(feature = "counters")]
     pub fn resident(&self) -> Result<[u64; 2], StorageError> {
-        self.store.driver.tally().map_err(crate::keyspace::engine)
+        self.store
+            .driver
+            .tally()
+            .map_err(|error| self.store.driver.failed(error))
     }
 
     /// docs/spec/storage/close.md, Steps
     #[cfg(feature = "counters")]
     pub fn closing(&self) -> Result<[u64; 2], StorageError> {
-        self.store.driver.closing().map_err(crate::keyspace::engine)
+        self.store
+            .driver
+            .closing()
+            .map_err(|error| self.store.driver.failed(error))
     }
 
     /// docs/spec/storage/arenas.md, Returned
@@ -121,7 +127,10 @@ impl Maintenance<'_> {
 
     #[cfg(feature = "counters")]
     pub fn memory(&self) -> Result<[u64; 7], StorageError> {
-        self.store.driver.memory().map_err(crate::keyspace::engine)
+        self.store
+            .driver
+            .memory()
+            .map_err(|error| self.store.driver.failed(error))
     }
 
     /// docs/spec/storage/outbox.md, Batch
@@ -132,7 +141,10 @@ impl Maintenance<'_> {
 
     #[cfg(feature = "counters")]
     pub fn census(&self) -> Result<[u64; 3], StorageError> {
-        self.store.driver.census().map_err(crate::keyspace::engine)
+        self.store
+            .driver
+            .census()
+            .map_err(|error| self.store.driver.failed(error))
     }
 
     pub fn counters(&self) -> lsm::Counters {

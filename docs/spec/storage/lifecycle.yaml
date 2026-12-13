@@ -95,6 +95,40 @@ Store:
       Fenced: { Close: Closed, Failed: Ended }
       Ended: { Failed: Ended, Free: Freed }
 
+Stepped:
+  rule: >-
+    Each attempt opens the latch until its first failed I/O, then stays
+    unread, even across a nested call on the same thread, which joins the attempt. A snapshot
+    or step on another thread neither sets nor reads that latch. A successful commit is the
+    last fallible act and lands the input, as does returning successfully without a write.
+    With the latch set, either exit fails instead. Only the outer exit clears the latch.
+  from: [storage/end.Failed, principles.Explicit]
+  machine:
+    states:
+      Idle: {}
+      Open: {}
+      Unread: { holds: { first: opaque } }
+    inputs: { Begin: {}, Fault: {}, Commit: {}, Return: {}, Fail: {} }
+    transitions:
+      Idle: { Begin: Open }
+      Open: { Fault: Unread, Commit: Idle, Return: Idle, Fail: Idle }
+      Unread: { Fault: Unread, Fail: Idle }
+
+Owed:
+  rule: >-
+    One owed input starts fresh. A failed attempt owes the same input again
+    only for a first failure a reread can mend. The retry keeps that first failure until the
+    input lands, is dropped or ends the store. Other inputs and skipped turns make no move.
+  from: [storage/lifecycle.Stepped, principles.Explicit, principles.NoLoss]
+  machine:
+    states:
+      Fresh: { holds: { input: opaque } }
+      Again: { holds: { input: opaque, first: opaque } }
+    inputs: { Retry: {}, Skip: {} }
+    transitions:
+      Fresh: { Retry: Again, Skip: Fresh }
+      Again: { Skip: Again }
+
 Core:
   rule: >-
     The core is open until it stops; halted, holding why, while its client and the run in flight

@@ -919,7 +919,7 @@ impl Txn<'_> {
         self.store().held.lock().put_out(answered.keys());
         #[cfg(feature = "counters")]
         if refused && crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            return Err(crate::keyspace::engine(lsm::Error::Withdrawn));
+            return Err(StorageError::withdrawn());
         }
         Ok(written)
     }

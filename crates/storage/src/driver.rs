@@ -1,11 +1,12 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
+use crate::keyspace::Keys;
 use crate::keyspace::names::Names;
-use crate::keyspace::{Keys, engine};
 use crate::outbox::{Frame, Outbox, RESERVE, Restored, Restorer};
 
 #[cfg(feature = "counters")]
@@ -16,6 +17,20 @@ pub use cuts::{Cuts, cuts};
 mod misheld;
 #[cfg(feature = "counters")]
 pub use misheld::{Misheld, misheld};
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn engine(error: lsm::Error) -> StorageError {
+    match error {
+        lsm::Error::Indeterminate | lsm::Error::Withdrawn => {
+            StorageError::CommitIndeterminate(Box::new(StorageError::Engine(error)))
+        }
+        lsm::Error::Ended | lsm::Error::Fenced => StorageError::Ended,
+        lsm::Error::Limit { .. } => StorageError::Exceeded(error.to_string()),
+        other => StorageError::Engine(other),
+    }
+}
 
 #[cold]
 #[optimize(size)]
@@ -152,10 +167,25 @@ struct Spare {
     scans: lsm::Scratch,
 }
 
+/// docs/spec/storage/lifecycle.yaml, Stepped
+enum Stepped {
+    Idle,
+    Open,
+    Unread { first: StorageError },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Scope {
+    Outer,
+    Nested,
+}
+
 pub(crate) struct Driver {
     engine: Arc<lsm::Engine>,
     arenas: Arenas,
     open: Guarded<Open>,
+    // docs/spec/storage/lifecycle.yaml, Stepped
+    stepped: RefCell<Stepped>,
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
     spare: Guarded<Spare>,
@@ -482,6 +512,7 @@ impl Driver {
             engine: Arc::new(opened),
             arenas,
             open: Guarded::new(Open::Idle { frames: Vec::new() }),
+            stepped: RefCell::new(Stepped::Idle),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
             spare: Guarded::new(Spare::default()),
@@ -666,6 +697,48 @@ impl Driver {
         self.life.read().refusal().map_or(Ok(()), Err)
     }
 
+    pub(crate) fn enter(&self) -> Result<Scope, StorageError> {
+        self.live()?;
+        let mut step = self.stepped.borrow_mut();
+        match *step {
+            Stepped::Idle => {
+                *step = Stepped::Open;
+                Ok(Scope::Outer)
+            }
+            Stepped::Open | Stepped::Unread { .. } => Ok(Scope::Nested),
+        }
+    }
+
+    pub(crate) fn leave(&self, scope: Scope) -> Result<(), StorageError> {
+        match scope {
+            Scope::Nested => self.checked(),
+            Scope::Outer => match self.stepped.replace(Stepped::Idle) {
+                Stepped::Unread { first } => Err(first),
+                Stepped::Idle | Stepped::Open => Ok(()),
+            },
+        }
+    }
+
+    fn checked(&self) -> Result<(), StorageError> {
+        match &*self.stepped.borrow() {
+            Stepped::Unread { first } => Err(first.clone()),
+            Stepped::Idle | Stepped::Open => Ok(()),
+        }
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn latch(&self, error: StorageError) -> StorageError {
+        let mut step = self.stepped.borrow_mut();
+        if let Stepped::Open = *step {
+            *step = Stepped::Unread {
+                first: error.clone(),
+            };
+        }
+        error
+    }
+
     pub(crate) fn life(&self) -> Life {
         self.life.read()
     }
@@ -686,7 +759,7 @@ impl Driver {
         ) {
             self.moved(Event::End(End::Failed));
         }
-        self.found(engine(error))
+        self.latch(self.found(engine(error)))
     }
 
     /// docs/spec/storage/end.md, Corrupt
@@ -867,6 +940,9 @@ impl Driver {
 
     pub(crate) fn commit(&self) -> Result<(), StorageError> {
         self.live()?;
+        if let Err(error) = self.checked() {
+            return Err(error.with_rollback(self.rollback()));
+        }
         let mut open = self.open.lock();
         let (staged, frames) = open.end().ok_or_else(|| {
             StorageError::Invariant("cannot commit - no transaction is active".into())
@@ -1143,7 +1219,7 @@ impl Driver {
         if matches!(error, StorageError::CommitIndeterminate(_)) {
             self.moved(Event::End(End::Failed));
         }
-        error
+        self.latch(error)
     }
 
     /// docs/spec/storage/outbox.md, Withdrawn
@@ -1151,9 +1227,13 @@ impl Driver {
     #[optimize(size)]
     #[inline(never)]
     fn withdrawn(&self, error: lsm::Error) -> StorageError {
-        let failure = self.outbox.lock().failure();
+        let failure = self
+            .outbox
+            .lock()
+            .failure()
+            .map(|failure| self.outbox_failed(failure));
         let error = self.failed(error);
-        failure.map_or(error, |failure| self.outbox_failed(failure))
+        failure.unwrap_or(error)
     }
 
     /// docs/engineering/size.yaml, Generics
@@ -1187,7 +1267,14 @@ impl Driver {
         let Spare { keys: spare, scans } = std::mem::take(&mut *self.spare.lock());
         if let Some(txn) = open.txn() {
             txn.lend(scans);
-            let mut keys = Keys::new(txn, (&self.names, &self.kept), generation, writable, spare);
+            let mut keys = Keys::new(
+                txn,
+                self,
+                (&self.names, &self.kept),
+                generation,
+                writable,
+                spare,
+            );
             let done = work(&mut keys);
             keys.names_flush();
             let keys = keys.spare();
@@ -1202,6 +1289,7 @@ impl Driver {
         self.kept.lock().begin();
         let mut keys = Keys::new(
             &mut alone,
+            self,
             (&self.names, &self.kept),
             generation,
             writable,
@@ -1216,6 +1304,7 @@ impl Driver {
         });
         let wrote = alone.staged();
         let done = done.and_then(|()| {
+            self.checked()?;
             if wrote && !writable {
                 return Err(unset());
             }
@@ -1257,6 +1346,7 @@ impl Driver {
         snapshot.lend(scans);
         let mut keys = Keys::reading(
             snapshot,
+            self,
             (&self.names, &self.kept),
             self.generation(),
             stamp,

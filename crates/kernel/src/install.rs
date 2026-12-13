@@ -137,9 +137,10 @@ impl Core {
                 }
                 self.watches.seal(self.outbox.sealer.filed());
                 let mut active = Ok(None);
-                let read = self
-                    .store
-                    .job(&mut |store| active = store.migration().active());
+                let read = self.store.step(&mut |store| {
+                    active = store.migration().active();
+                    Ok(())
+                });
                 self.journal.serves(call, read.and(active).ok().flatten());
                 self.carry();
                 self.outbox.settle(call, CoreAnswer::Done);
@@ -154,18 +155,19 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
     fn tried(&self, now: Time, root: &Root) -> Result<Option<String>, Failure> {
         let mut opened = Ok(None);
-        self.store
-            .job(&mut |store| opened = store.migration().pack())?;
+        self.store.step(&mut |store| {
+            opened = store.migration().pack();
+            Ok(())
+        })?;
         handlers::trial(root, now, opened?.as_deref())
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
     fn record(&mut self, digest: &str) {
-        let mut written = Ok(());
-        let job = self
+        if let Err(error) = self
             .store
-            .job(&mut |store| written = store.migration().pack_write(digest.as_bytes()));
-        if let Err(error) = job.and(written) {
+            .step(&mut |store| store.migration().pack_write(digest.as_bytes()))
+        {
             self.outbox.effect(&binding::CoreEffect::Trace {
                 span: "store.pack".to_owned(),
                 failure: error.into(),
@@ -177,9 +179,10 @@ impl Core {
     pub(super) fn install_refused(&mut self, now: Time, call: u32, failure: &Failure) {
         self.outbox.settle(call, failed(failure));
         let mut active = Ok(None);
-        let read = self
-            .store
-            .job(&mut |store| active = store.migration().active());
+        let read = self.store.step(&mut |store| {
+            active = store.migration().active();
+            Ok(())
+        });
         match self.journal.refused(call, read.and(active)) {
             Refused::Unserved => {}
             Refused::Serves => {
@@ -196,7 +199,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn migrate(&mut self, now: Time) -> Result<Step, StorageError> {
         let mut stepped = Ok(false);
-        self.store.job(&mut |store| {
+        self.store.step(&mut |store| {
             let maintenance = store.maintenance();
             let due = maintenance.due();
             stepped = if due > 0 {
@@ -204,6 +207,7 @@ impl Core {
             } else {
                 Ok(false)
             };
+            Ok(())
         })?;
         if stepped? {
             return Ok(Step::Busy);
@@ -214,7 +218,10 @@ impl Core {
         let mut unit = Err(StorageError::Ended);
         #[cfg(feature = "counters")]
         let stepping = storage::Phase::enter("install setup");
-        let ran = self.store.job(&mut |store| unit = setup.step(store));
+        let ran = self.store.step(&mut |store| {
+            unit = setup.step(store);
+            Ok(())
+        });
         #[cfg(feature = "counters")]
         drop(stepping);
         match ran.and(unit) {

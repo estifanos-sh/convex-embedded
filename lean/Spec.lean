@@ -8,6 +8,8 @@ import Spec.storage.lifecycle.Handle
 import Spec.storage.lifecycle.Engine
 import Spec.storage.lifecycle.Host
 import Spec.storage.lifecycle.Store
+import Spec.storage.lifecycle.Stepped
+import Spec.storage.lifecycle.Owed
 import Spec.storage.lifecycle.Core
 import Spec.storage.lifecycle.Stop
 import Spec.storage.lifecycle.Client

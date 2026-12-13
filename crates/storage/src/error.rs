@@ -2,7 +2,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 #[non_exhaustive]
 pub enum StorageError {
     Engine(lsm::Error),
@@ -63,7 +63,16 @@ pub enum StorageError {
 
     Clock,
 
-    Owner(#[from] std::io::Error),
+    Owner(#[source] std::sync::Arc<std::io::Error>),
+}
+
+impl From<std::io::Error> for StorageError {
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn from(error: std::io::Error) -> Self {
+        Self::Owner(std::sync::Arc::new(error))
+    }
 }
 
 /// docs/spec/sync/contracts.yaml, Derived
@@ -179,7 +188,7 @@ impl StorageError {
     #[inline(never)]
     #[must_use]
     pub fn withdrawn() -> Self {
-        crate::keyspace::engine(lsm::Error::Withdrawn)
+        Self::CommitIndeterminate(Box::new(Self::Engine(lsm::Error::Withdrawn)))
     }
 
     #[cold]

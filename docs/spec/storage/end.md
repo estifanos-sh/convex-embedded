@@ -40,8 +40,19 @@ a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_
 (errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
 on, and the next call that needs those bytes reads them again, as the outbox leaves a range it
 cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag
-or a structure check refuses are Corrupt. A step of the core's turn is such a call with no caller:
-its owner keeps the work owed and the next turn reads again (runtime/kernel.yaml, Broken).
+or a structure check refuses are Corrupt.
+
+A store step remembers the first failure the engine, arena or outbox hands it. Even if its work
+catches the failure and returns success, each later keyspace commit in the step rolls back and
+the step answers that first failure, whether or not it tried to commit. A nested step on the
+same thread shares the latch until the outer step exits. The store's thread alone can borrow
+it, including for a pinned snapshot. An end still ends the instance (Sync, Corrupt).
+
+For work with no caller, its owner holds the first failed read with the input it owes
+(storage/lifecycle.yaml, Owed). Only that input's landing or cancellation retires the debt.
+A second failure of the same input ends the store with the first failure, however many turns
+or other inputs intervened (runtime/kernel.yaml, Broken). A failure no reread can mend ends
+the work at once. A step to be run again writes at most once, as its last fallible act.
 
 ## Torn
 
@@ -82,7 +93,7 @@ panic, and nothing waits on the dead job.
 ## Unwind
 
 Native artifacts unwind: the Node addon's and host library's core catch a job's panic
-(`EmbeddedStore::job`) and serve on, and one in the replication client ends it alone
+(`EmbeddedStore::step`) and serve on, and one in the replication client ends it alone
 (`RemoteDriver::panicked`). A panic anywhere else in the core is caught where the host entered it:
 the host library's pass fails its store (runtime/host.yaml, Failed), and the Node addon drops the
 core, as a trap abandons the browser module: that call answers `EMBEDDED_INVARIANT`, the host's

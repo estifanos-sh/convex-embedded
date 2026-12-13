@@ -304,11 +304,7 @@ impl Operations {
         let Some(posted) = self.post(op)? else {
             return Ok(());
         };
-        let mut settled = Ok(());
-        store.job(&mut |store| {
-            settled = posted.settle(store, reply, false, now.now_ms()).map(drop);
-        })?;
-        settled?;
+        store.step(&mut |store| posted.settle(store, reply, false, now.now_ms()).map(drop))?;
         self.posted(op);
         Ok(())
     }

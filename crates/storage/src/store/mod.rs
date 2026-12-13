@@ -109,6 +109,17 @@ impl DirtyHead {
     }
 }
 
+/// docs/spec/storage/lifecycle.yaml, Stepped
+pub struct Step<'a>(&'a EmbeddedStore);
+
+impl std::ops::Deref for Step<'_> {
+    type Target = EmbeddedStore;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
 pub struct EmbeddedStore {
     entropy: Guarded<value::Entropy>,
     lease: Guarded<[u8; 16]>,

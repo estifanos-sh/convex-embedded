@@ -301,7 +301,10 @@ impl Core {
         work: &mut dyn FnMut(&EmbeddedStore) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut answer = Err(StorageError::Ended);
-        self.store.job(&mut |store| answer = work(store))?;
+        self.store.step(&mut |store| {
+            answer = work(store);
+            Ok(())
+        })?;
         answer
     }
 

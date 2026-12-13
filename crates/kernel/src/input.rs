@@ -192,10 +192,10 @@ impl Core {
         };
         let answers = &mut self.answers;
         let mut reply = Message::default();
-        match self
-            .store
-            .job(&mut |_| reply = binding::answer_reads(&reads, answers, request))
-        {
+        match self.store.step(&mut |_| {
+            reply = binding::answer_reads(&reads, answers, request);
+            Ok(())
+        }) {
             Ok(()) => reply,
             Err(error) => Reply::failed(&error.into()).into(),
         }
@@ -224,10 +224,8 @@ impl Core {
             return Ok(());
         }
         let stage = self.operations().stage(op).ok_or(StorageError::Ended)?;
-        let mut appended = Ok(());
         self.store
-            .job(&mut |store| appended = store.stage().append(stage, piece))?;
-        appended
+            .step(&mut |store| store.stage().append(stage, piece))
     }
 
     pub(super) fn post(
@@ -246,14 +244,17 @@ impl Core {
             let Some(length) = opening.length(index) else {
                 return Ok(false);
             };
-            self.store.job(&mut |store| {
+            self.store.step(&mut |store| {
                 head(out, length);
                 read = opening.read(store, index, out);
+                Ok(())
             })?;
             return read;
         }
-        self.store
-            .job(&mut |store| read = store.file().read_chunk(content, index, out, head))?;
+        self.store.step(&mut |store| {
+            read = store.file().read_chunk(content, index, out, head);
+            Ok(())
+        })?;
         read
     }
 

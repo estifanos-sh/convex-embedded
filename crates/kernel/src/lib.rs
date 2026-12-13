@@ -452,7 +452,10 @@ impl Core {
         )?);
         let sealing = seal::Entropy::new(entropy.read());
         let mut standing = Err(StorageError::Ended);
-        store.job(&mut |store| standing = store.identity().read())?;
+        store.step(&mut |store| {
+            standing = store.identity().read();
+            Ok(())
+        })?;
         let (standing_key, identity) = standing?;
         Ok(Self {
             owner: PhantomData,

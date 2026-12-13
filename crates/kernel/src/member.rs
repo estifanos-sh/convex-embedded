@@ -129,11 +129,7 @@ impl Core {
         if !self.receipts.owed() {
             return;
         }
-        let mut written = Ok(());
-        let done = self
-            .store
-            .job(&mut |store| written = self.receipts.write(store));
-        if let Err(error) = done.and(written) {
+        if let Err(error) = self.store.step(&mut |store| self.receipts.write(store)) {
             self.broken.unread(error);
         }
     }

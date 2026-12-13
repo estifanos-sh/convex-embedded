@@ -327,12 +327,17 @@ impl EmbeddedStore {
         drop(self.driver.failed(lsm::Error::Indeterminate));
     }
 
-    pub fn job(&self, work: &mut dyn FnMut(&Self)) -> Result<(), StorageError> {
-        self.driver.live()?;
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            work(self);
-        }))
-        .map_err(|panic| self.panicked(&*panic))
+    /// docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/storage/end.md, Panic
+    pub fn step(
+        &self,
+        work: &mut dyn FnMut(&super::Step<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let scope = self.driver.enter()?;
+        let ran =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&super::Step(self))))
+                .map_err(|panic| self.panicked(&*panic));
+        let exit = self.driver.leave(scope);
+        exit.and(ran?)
     }
 
     #[cold]

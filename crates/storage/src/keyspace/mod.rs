@@ -34,26 +34,14 @@ pub(crate) mod table;
 use std::cell::{Cell, RefCell};
 use std::ops::{Bound, ControlFlow};
 
+use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use key::{Key, Spelled};
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-pub(crate) fn engine(error: lsm::Error) -> StorageError {
-    match error {
-        lsm::Error::Indeterminate | lsm::Error::Withdrawn => {
-            StorageError::CommitIndeterminate(Box::new(StorageError::Engine(error)))
-        }
-        lsm::Error::Ended | lsm::Error::Fenced => StorageError::Ended,
-        lsm::Error::Limit { .. } => StorageError::Exceeded(error.to_string()),
-        other => StorageError::Engine(other),
-    }
-}
-
 pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
+    driver: &'t Driver,
     names: &'t Guarded<names::Names>,
     kept: &'t Guarded<kept::Kept>,
     reads: kept::Reads,
@@ -67,6 +55,7 @@ pub(crate) struct Keys<'t> {
 impl<'t> Keys<'t> {
     pub(crate) fn new(
         txn: &'t mut lsm::Transaction,
+        driver: &'t Driver,
         (names, kept): (&'t Guarded<names::Names>, &'t Guarded<kept::Kept>),
         generation: i64,
         writable: bool,
@@ -74,6 +63,7 @@ impl<'t> Keys<'t> {
     ) -> Self {
         Self {
             txn,
+            driver,
             names,
             kept,
             reads: kept::Reads::Locked,
@@ -118,6 +108,7 @@ impl<'t> Keys<'t> {
 
     pub(crate) fn reading(
         txn: &'t mut lsm::Transaction,
+        driver: &'t Driver,
         (names, kept): (&'t Guarded<names::Names>, &'t Guarded<kept::Kept>),
         generation: i64,
         stamp: Option<u64>,
@@ -125,6 +116,7 @@ impl<'t> Keys<'t> {
     ) -> Self {
         Self {
             txn,
+            driver,
             names,
             kept,
             reads: kept::Reads::Pinned(stamp),
@@ -134,6 +126,13 @@ impl<'t> Keys<'t> {
             spare: RefCell::new(spare),
             taken: Cell::new(0),
         }
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn failed(&self, error: lsm::Error) -> StorageError {
+        self.driver.failed(error)
     }
 
     fn peek_last(&self, lower: &[u8], upper: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
@@ -149,7 +148,7 @@ impl<'t> Keys<'t> {
                     ControlFlow::Break(())
                 },
             )
-            .map_err(engine)?;
+            .map_err(|error| self.failed(error))?;
         Ok(last)
     }
 
@@ -161,7 +160,10 @@ impl<'t> Keys<'t> {
     }
 
     fn read_spelled(&self, key: Spelled<'_>) -> Result<Option<Vec<u8>>, StorageError> {
-        let read = self.txn.read(key.as_bytes()).map_err(engine);
+        let read = self
+            .txn
+            .read(key.as_bytes())
+            .map_err(|error| self.failed(error));
         self.done(key);
         read
     }
@@ -200,7 +202,7 @@ impl<'t> Keys<'t> {
         let read = self
             .txn
             .read_as(key.as_bytes(), admit, visit)
-            .map_err(engine);
+            .map_err(|error| self.failed(error));
         self.done(key);
         read
     }
@@ -210,7 +212,9 @@ impl<'t> Keys<'t> {
         keys: &[&[u8]],
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<(), StorageError> {
-        self.txn.read_many(keys, visit).map_err(engine)?;
+        self.txn
+            .read_many(keys, visit)
+            .map_err(|error| self.failed(error))?;
         Ok(())
     }
 
@@ -303,7 +307,7 @@ impl<'t> Keys<'t> {
     ) -> Result<(), StorageError> {
         self.txn
             .visit_as(lower, upper, order, limit, admit, visit)
-            .map_err(engine)
+            .map_err(|error| self.failed(error))
     }
 
     pub(crate) fn scan(
@@ -313,7 +317,10 @@ impl<'t> Keys<'t> {
         order: lsm::Order,
         limit: usize,
     ) -> Result<Vec<lsm::Row>, StorageError> {
-        let rows = self.txn.scan(lower, upper, order, limit).map_err(engine)?;
+        let rows = self
+            .txn
+            .scan(lower, upper, order, limit)
+            .map_err(|error| self.failed(error))?;
         Ok(rows)
     }
 }

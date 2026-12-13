@@ -237,7 +237,7 @@ fn unupgraded() -> StorageError {
 #[optimize(size)]
 #[inline(never)]
 fn indeterminate() -> StorageError {
-    crate::keyspace::engine(lsm::Error::Indeterminate)
+    StorageError::CommitIndeterminate(Box::new(StorageError::Engine(lsm::Error::Indeterminate)))
 }
 
 /// docs/spec/storage/outbox.md, Key

@@ -205,7 +205,10 @@ impl Outbox {
             return Ok(());
         }
         let mut read = Err(storage::StorageError::Ended);
-        let ran = store.job(&mut |store| read = store.fields().landed());
+        let ran = store.step(&mut |store| {
+            read = store.fields().landed();
+            Ok(())
+        });
         let landed = ran.and(read)?;
         let leaving: Vec<Client> = self
             .waiting

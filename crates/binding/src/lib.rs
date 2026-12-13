@@ -118,7 +118,10 @@ pub fn route(request: &[u8]) -> Option<Mode> {
 #[must_use]
 pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
     let mut reply = Message::default();
-    match store.job(&mut |store| reply = answer(store, request)) {
+    match store.step(&mut |store| {
+        reply = answer::<storage::EmbeddedStore>(store, request);
+        Ok(())
+    }) {
         Ok(()) => reply,
         Err(error) => Reply::failed(&error.into()).into(),
     }

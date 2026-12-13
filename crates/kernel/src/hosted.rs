@@ -855,7 +855,10 @@ fn threw(path: &str, message: String, data: Option<Value>) -> CoreAnswer {
 /// docs/spec/runtime/kernel.yaml, Mapped
 fn mapped(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
     let mut result = Err(StorageError::Ended);
-    store.job(&mut |store| result = map(store, args))?;
+    store.step(&mut |store| {
+        result = map(store, args);
+        Ok(())
+    })?;
     result
 }
 

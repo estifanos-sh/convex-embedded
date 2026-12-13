@@ -49,7 +49,7 @@ Broken:
     what it releases, for nothing of that call committed (storage/end.md, Unknown). A read the
     platform failed breaks nothing the first time (storage/end.md, Failed): a step whose owner
     still holds the work it owes hands the error on as unread, the turn traces it `store.read`
-    and owes the next, and that turn's step reads again; a read that fails in that turn too is the
+    and owes the next, and the step reads again when run; a read that fails for the same input again is the
     store's failure, the first one's, so no step is retried without end (principles.NoLoss). A
     step that took its work before its store failed it breaks as before, the reopen its retry.
     The keys' keep is owed again: what a turn's answers and records moved is taken
@@ -601,7 +601,7 @@ Leased:
     failed stays in until the next turn settles it at that time, no job leased before (Broken). A
     mutation's job whose run committed nothing and reports a read the platform failed (Recorded) is
     not settled: its lease is owed, the error handed on as unread, and the next turn runs the job
-    again under the lease it holds, a read that fails in that turn too the store's failure
+    again under the lease it holds, a read that fails for the same input again the store's failure
     (Broken); a store that left the job's partition frees the lease instead. A turn a step broke
     runs no job after it, whichever step took the failure: the job stays in progress in its store,
     and the instance opened over that store next leases it as its own and runs it once. An

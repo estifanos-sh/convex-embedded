@@ -30,7 +30,7 @@ impl OwnerLease {
         let file = owner_file(path_key)?;
         file.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => held(),
-            TryLockError::Error(error) => StorageError::Owner(error),
+            TryLockError::Error(error) => error.into(),
         })?;
         Self::taken(file).map(Some)
     }
@@ -46,7 +46,7 @@ impl OwnerLease {
 
     /// docs/spec/storage/owner.yaml, Suspended
     pub(super) fn suspend(&self) -> Result<(), StorageError> {
-        self.file.unlock().map_err(StorageError::Owner)
+        self.file.unlock().map_err(StorageError::from)
     }
 
     pub(super) fn resume(&self) -> Result<bool, StorageError> {
@@ -57,19 +57,14 @@ impl OwnerLease {
 
     fn advance(&self) -> Result<u64, StorageError> {
         let mut bytes = [0; 8];
-        let read = self
-            .file
-            .read_at(&mut bytes, 0)
-            .map_err(StorageError::Owner)?;
+        let read = self.file.read_at(&mut bytes, 0)?;
         let found = if read == bytes.len() {
             u64::from_le_bytes(bytes)
         } else {
             0
         };
         let next = found.wrapping_add(1);
-        self.file
-            .write_all_at(&next.to_le_bytes(), 0)
-            .map_err(StorageError::Owner)?;
+        self.file.write_all_at(&next.to_le_bytes(), 0)?;
         self.taken.store(next, Ordering::Release);
         Ok(found)
     }
@@ -96,7 +91,7 @@ fn locked(file: &File) -> Result<(), StorageError> {
     loop {
         match file.lock() {
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            locked => return locked.map_err(StorageError::Owner),
+            locked => return locked.map_err(StorageError::from),
         }
     }
 }
@@ -105,7 +100,7 @@ fn locked(file: &File) -> Result<(), StorageError> {
 #[optimize(size)]
 #[inline(never)]
 fn held() -> StorageError {
-    StorageError::Owner(std::io::Error::new(
+    StorageError::from(std::io::Error::new(
         ErrorKind::WouldBlock,
         "another open store holds the path",
     ))

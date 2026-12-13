@@ -6,10 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use rustc_hash::FxHashSet;
 use value::{Object, Value};
 
-use super::Driver;
+use super::{Driver, engine};
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use crate::keyspace::engine;
 use crate::outbox::{COPY, Filed, Frame, Keep, Outbox, names};
 
 const LOG: usize = 4;
