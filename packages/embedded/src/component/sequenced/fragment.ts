@@ -12,6 +12,7 @@ import { Values } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Asked, Edges, Runs } from "../../../../../docs/spec/fields/log.yaml";
+import { scalars, sliceScalars } from "../../sequence/text/delta";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
@@ -62,35 +63,6 @@ const order = (a: Mark, b: Mark): number => {
   if (a.counter !== b.counter) return a.counter - b.counter;
   return a.index - b.index;
 };
-
-export class Scalars {
-  static count(this: void, text: string): number {
-    let count = text.length;
-    for (let at = 0; at < text.length; at++) {
-      const unit = text.charCodeAt(at);
-      if (unit >= 0xdc00 && unit <= 0xdfff) {
-        const lead = text.charCodeAt(at - 1);
-        if (lead >= 0xd800 && lead <= 0xdbff) count--;
-      }
-    }
-    return count;
-  }
-
-  static unit(this: void, text: string, rank: number): number {
-    let at = 0;
-    for (let left = rank; left > 0 && at < text.length; left--) {
-      const unit = text.charCodeAt(at);
-      at += unit >= 0xd800 && unit <= 0xdbff && at + 1 < text.length ? 2 : 1;
-    }
-    return at;
-  }
-
-  static slice(this: void, text: string, from: number, to?: number): string {
-    const start = Scalars.unit(text, from);
-    if (to === undefined) return text.slice(start);
-    return text.slice(start, start + Scalars.unit(text.slice(start), to - from));
-  }
-}
 
 interface Stored {
   readonly w: readonly string[];
@@ -314,7 +286,7 @@ export class Fragment {
       ...run,
       first: run.first.add(lo),
       len,
-      text: run.dead ? "" : Scalars.slice(run.text, from, to),
+      text: run.dead ? "" : sliceScalars(run.text, from, to),
       anchor: lo === 0 ? run.anchor : run.first.add(lo - 1),
       side: lo === 0 ? run.side : run.down ? "left" : "right",
       down: len > 1 && run.down,
@@ -456,7 +428,7 @@ export class Fragment {
     this.seat(
       {
         first,
-        len: Scalars.count(text),
+        len: scalars(text),
         text,
         anchor: Ops.anchor(side, left, right),
         side,
@@ -592,9 +564,7 @@ export class Fragment {
     if (hi - lo === run.len) return run.text.length;
     if (run.text.length === run.len) return hi - lo;
     return (
-      run.down
-        ? Scalars.slice(run.text, run.len - hi, run.len - lo)
-        : Scalars.slice(run.text, lo, hi)
+      run.down ? sliceScalars(run.text, run.len - hi, run.len - lo) : sliceScalars(run.text, lo, hi)
     ).length;
   }
 
@@ -643,8 +613,8 @@ export class Fragment {
         hi - lo === run.len
           ? run.text
           : run.down
-            ? Scalars.slice(run.text, run.len - hi, run.len - lo)
-            : Scalars.slice(run.text, lo, hi);
+            ? sliceScalars(run.text, run.len - hi, run.len - lo)
+            : sliceScalars(run.text, lo, hi);
       rank += hi - lo;
     }
     for (const [key, [from, value]] of open) stretches.push([from, rank, key, value]);

@@ -21,6 +21,12 @@ export function advance(text: string, from: number, n: number): number {
   return at;
 }
 
+export function sliceScalars(text: string, from: number, to?: number): string {
+  const start = advance(text, 0, from);
+  if (to === undefined) return text.slice(start);
+  return text.slice(start, advance(text, start, to - from));
+}
+
 export function scalars(text: string, from = 0, to = text.length): number {
   let count = to - from;
   for (let at = from + 1; at < to; at++) {

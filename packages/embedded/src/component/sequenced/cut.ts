@@ -7,10 +7,10 @@ import { Key } from "../../sequence/key";
 import type { Path } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
-import { Scalars } from "./fragment";
 import { Kept } from "./kept";
 import { sameValue } from "./same";
 import type { Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
+import { scalars } from "../../sequence/text/delta";
 
 const stepValidator = () => v.union(v.string(), v.number());
 
@@ -208,8 +208,7 @@ function cutText(held: Value | undefined, cuts: readonly Extract<Cut, { kind: "t
   pieces.push(text.slice(unit));
   let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];
   for (const cut of ordered.reverse()) {
-    if (rich)
-      marks = cutMarks(marks, cut.offset, cut.removed, Scalars.count(cut.after), cut.marks ?? []);
+    if (rich) marks = cutMarks(marks, cut.offset, cut.removed, scalars(cut.after), cut.marks ?? []);
   }
   return rich ? { marks, text: pieces.join("") } : pieces.join("");
 }

@@ -13,7 +13,6 @@ import { Compile } from "./compile";
 import { type Cut, applyCuts } from "./cut";
 import { Field, type Owner } from "./field";
 import { Lineage, type Named as Pair, type Positions } from "./lineage";
-import { Scalars } from "./fragment";
 import { Log } from "./log";
 import { Render } from "./render";
 import { Tail, type Tailed } from "./tail";
@@ -36,6 +35,7 @@ import type {
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
+import { scalars } from "../../sequence/text/delta";
 
 /** {@link Cursor} */
 const HOSTED_SEQ = Number.MIN_SAFE_INTEGER;
@@ -127,7 +127,7 @@ export class Author {
       const first =
         op.form.kind === "insert" || op.form.kind === "place" ? op.form.first : undefined;
       if (first === undefined) continue;
-      const spent = op.form.kind === "insert" ? Scalars.count(op.form.text) : Ops.minted(op);
+      const spent = op.form.kind === "insert" ? scalars(op.form.text) : Ops.minted(op);
       if (
         first.writer.hex !== writer.hex ||
         first.clock < clock ||

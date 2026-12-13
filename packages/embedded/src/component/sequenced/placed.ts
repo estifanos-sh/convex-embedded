@@ -5,7 +5,7 @@ import { type Op, Row } from "../../sequence/fold/row";
 import type { MutationCtx } from "../server";
 import { Absorbed, type Seated } from "./absorbed";
 import type { Cut } from "./cut";
-import { Fragment, type Known, type Run, Scalars } from "./fragment";
+import { Fragment, type Known, type Run } from "./fragment";
 import type { Ids } from "./ids";
 import { MAX_KEY, MIN_KEY, between } from "./keys";
 import { Log, type Past } from "./log";
@@ -24,6 +24,7 @@ import type {
   Unplaced,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Edges, Rendered, Written } from "../../../../../docs/spec/fields/log.yaml";
+import { scalars } from "../../sequence/text/delta";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
@@ -78,7 +79,7 @@ const merged = (intervals: readonly Interval[]): Interval[] => {
 const within = (interval: Interval, group: Group): boolean =>
   interval[0] < (group.hi ?? `${MAX_KEY}~`) && group.lo <= interval[1];
 
-const width = ({ form }: Op): number => (form.kind === "insert" ? Scalars.count(form.text) : 0);
+const width = ({ form }: Op): number => (form.kind === "insert" ? scalars(form.text) : 0);
 
 const minting = (item: Item): readonly [Id, number] | undefined => {
   if (item.seated !== undefined) return [item.seated.run.first, item.seated.run.len];
@@ -623,11 +624,11 @@ export class Placer {
       kind: "text",
       path: [...path],
       rich: false,
-      offset: offset + Scalars.count(was.slice(0, prefix)),
+      offset: offset + scalars(was.slice(0, prefix)),
       unit: unit + prefix,
       before: gone,
       after: now.slice(prefix, now.length - suffix),
-      removed: Scalars.count(gone),
+      removed: scalars(gone),
     };
   }
 

@@ -3,13 +3,14 @@ import type { Side } from "../../sequence/fold/row";
 import { hostedError } from "../../lib/error";
 import type { Absorbed } from "./absorbed";
 import type { Field } from "./field";
-import { Fragment, type Known, type Run, Scalars } from "./fragment";
+import { Fragment, type Known, type Run } from "./fragment";
 import { MIN_KEY } from "./keys";
 import { Placer, type Interval, type Unit } from "./placed";
 import type { Hit, Tree } from "./tree";
 import type { View } from "./view";
 import type { Dead, Located } from "../../../../../docs/spec/fields/log.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
+import { scalars } from "../../sequence/text/delta";
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 
@@ -297,7 +298,7 @@ export class Ranks {
       const span = this.#holding(ends);
       if (span !== undefined) {
         const { form } = unit.op;
-        if (form.kind === "insert") span.count += Scalars.count(form.text);
+        if (form.kind === "insert") span.count += scalars(form.text);
         else if (form.kind === "delete")
           span.count -= span.fragment.shown(form.first, form.last, this.#knows);
         Placer.put(span.fragment, unit);

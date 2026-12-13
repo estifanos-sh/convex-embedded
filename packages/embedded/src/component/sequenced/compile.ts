@@ -15,11 +15,11 @@ import { Lists } from "./lists";
 import type { Logged } from "./log";
 import type { Unit } from "./placed";
 import { pathSlot } from "./route";
-import { Scalars } from "./fragment";
 import type { Ranks } from "./ranks";
 import { View } from "./view";
 import type { Removed, Written } from "../../../../../docs/spec/fields/log.yaml";
 import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
+import { scalars } from "../../sequence/text/delta";
 
 type Change = ReturnType<typeof Diff.richChanges>[number] | Text;
 
@@ -200,7 +200,7 @@ export class Compile {
         const left = change.rank === 0 ? undefined : await seek.at(change.rank - 1);
         const [origin, right, side] = await seek.origin(left);
         const first = new Id(this.#minter, this.#clock);
-        this.#clock += Scalars.count(change.text);
+        this.#clock += scalars(change.text);
         return { kind: "insert", left: origin, right, side, first, text: change.text };
       }
       case "delete": {
