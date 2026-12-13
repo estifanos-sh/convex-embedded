@@ -67,7 +67,10 @@ class Telemetry(site: String, deployment: String, context: Context) : SpanExport
         val body = JsonObject(origin + ("spans" to JsonArray(kept.toList())))
         kept.clear()
         runCatching {
-            val connection = endpoint.openConnection() as HttpURLConnection
+            val connection = when (val opened = endpoint.openConnection()) {
+                is HttpURLConnection -> opened
+                else -> return@runCatching
+            }
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "text/plain")

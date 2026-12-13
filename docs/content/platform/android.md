@@ -98,7 +98,9 @@ contract, so the app can ask its user to [update](/guide/updates#asking-users-to
 replication stopped by (`code` `INVARIANT` for a fault of the sync driver's own, `REPLICATION` for
 an answer of the deployment's the device cannot take) until the network comes back up or the
 client starts again, never on a timer, and null otherwise; queries keep answering from the store
-meanwhile ([connection state](/guide/client#connection-state)). `peersFlow`, a `Flow` of
+meanwhile ([connection state](/guide/client#connection-state)). `pausedFlow`, a `StateFlow` of
+`Paused?`, is `Token` while sync waits on a sign-in token, `Identity` while the deployment has yet to
+accept it, and null otherwise, so the app can say it waits to sign in. `peersFlow`, a `Flow` of
 `List<PeerRoom>` (convex-js's `peers()` and `subscribeToPeers()`), emits the rooms this device is
 seated in and how far each member's edits have reached it while it is collected
 ([peers](/features/peers)). A failure with one of the

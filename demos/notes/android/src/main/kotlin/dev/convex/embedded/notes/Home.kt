@@ -1,8 +1,6 @@
 package dev.convex.embedded.notes
 
-import androidx.compose.runtime.derivedStateOf
 import android.net.Uri
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -15,33 +13,41 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,399 +59,793 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
-/**
- * Home: what needs this person first, as a Material card with its action on it (a refused edit,
- * this phone waiting to be added), then their spaces, favorites and the pages opened last. A space
- * shows its count once all of it has arrived, and progress until then, never a guess. The one line
- * under the title says where the edits stand only when there is something to say.
- */
+private enum class HomeMenu { None, Add, More }
+
 @Composable
-fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
+fun HomeScreen(workspace: Workspace) {
     val scope = rememberCoroutineScope()
-    var creating by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val app = workspace.app
-    // Read in the list's content, the line recomposes the list only when it changes, never on a write's count alone.
-    val said by remember(app) { derivedStateOf { standing(app.connection, app.session) } }
+    var menu by remember { mutableStateOf(HomeMenu.None) }
+
+    val sync by workspace.sync.collectAsStateWithLifecycle()
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
+    val pinsState by workspace.pins.state.collectAsStateWithLifecycle()
+    val recentState by workspace.recent.state.collectAsStateWithLifecycle()
+    val refusal by workspace.refusal.collectAsStateWithLifecycle()
+
+    val standingLine = remember(sync) { standing(sync) }
+    val locked = keysState.valueOrNull?.locked == true
+    val canCompose = remember(spacesState, locked) {
+        spacesState.items.any { it.member.role.canEdit && !(it.space.isPrivate && locked) }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0),
         topBar = {
-            Bar(
-                navigation = { IconButton(onClick = menu) { Glyph(R.drawable.ic_menu, description = "Menu") } },
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Surface(
+                    onClick = workspace::openSearch,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Glyph(
+                            Icon.search,
+                            size = 20.dp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "Search",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menu = HomeMenu.Add }) {
+                        Glyph(Icon.new, description = "New space or join")
+                    }
+                    DropdownMenu(
+                        expanded = menu == HomeMenu.Add,
+                        onDismissRequest = { menu = HomeMenu.None },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("New space") },
+                            leadingIcon = { Glyph(Icon.space, size = 20.dp) },
+                            onClick = {
+                                menu = HomeMenu.None
+                                workspace.openOverlay(WorkspaceOverlay.NewSpace())
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Scan to join") },
+                            leadingIcon = { Glyph(Icon.scanCode, size = 20.dp) },
+                            onClick = {
+                                menu = HomeMenu.None
+                                scan(context, { text -> scanned(workspace, text) }) { workspace.showNotice(it) }
+                            },
+                        )
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menu = HomeMenu.More }) {
+                        Glyph(Icon.more, description = "More")
+                    }
+                    DropdownMenu(
+                        expanded = menu == HomeMenu.More,
+                        onDismissRequest = { menu = HomeMenu.None },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(workspace.name, style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        standingLine ?: "Up to date",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            leadingIcon = { PersonMark(workspace.user, workspace.name, 24.dp) },
+                            onClick = {
+                                menu = HomeMenu.None
+                                workspace.go(Route.Devices)
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DropdownMenuItem(
+                            text = { Text("Devices") },
+                            leadingIcon = { Glyph(Icon.devices, size = 20.dp) },
+                            onClick = {
+                                menu = HomeMenu.None
+                                workspace.go(Route.Devices)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Trash") },
+                            leadingIcon = { Glyph(Icon.trash, size = 20.dp) },
+                            onClick = {
+                                menu = HomeMenu.None
+                                workspace.openTrash()
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DropdownMenuItem(
+                            text = { Text("Sign out") },
+                            leadingIcon = { Glyph(Icon.signOut, size = 20.dp) },
+                            onClick = {
+                                menu = HomeMenu.None
+                                workspace.onSignOut()
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        floatingActionButton = {
+            if (canCompose) {
+                NewNoteFab(
+                    modifier = Modifier.navigationBarsPadding(),
+                    onClick = { scope.launch { workspace.createQuickNote() } },
+                )
+            }
+        },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = padding.calculateTopPadding() + 4.dp, bottom = 112.dp),
+        ) {
+            if (standingLine != null) {
+                item(key = "standing") {
+                    val stopped = sync as? SyncState.Stopped
+                    Surface(
+                        onClick = {
+                            if (stopped != null) {
+                                workspace.openOverlay(WorkspaceOverlay.SyncStopped(stopped.failure, stopped.unsent))
+                            }
+                        },
+                        enabled = stopped != null,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Glyph(
+                                if (sync is SyncState.Stopped) Icon.refused else Icon.offline,
+                                size = 18.dp,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                standingLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+            if (locked) {
+                item(key = "locked") {
+                    NoticeCard(
+                        title = "Add this phone to open sealed spaces",
+                        line = "Shared spaces work already. Add this phone from one you already use.",
+                        action = "Add this phone" to { workspace.go(Route.Locked) },
+                    )
+                }
+            }
+            refusal?.let { current ->
+                item(key = "refusal") {
+                    NoticeCard(
+                        title = "Edit to ${current.title} wasn’t saved",
+                        line = "${current.revision.reason()} Kept in page history.",
+                        action = "Review" to { workspace.page(current.page, current.space)?.review(current.revision) },
+                        other = "Dismiss" to workspace::dismissRefusal,
+                    )
+                }
+            }
+            homeSpacesSection(workspace, spacesState, sync, locked)
+            val pins = pinsState.items.filter { it.trashedAt == null }
+            if (pins.isNotEmpty()) {
+                item(key = "favorites-header") { SectionLabel("Favorites") }
+                item(key = "favorites-card") {
+                    SectionCard {
+                        pins.forEachIndexed { index, page ->
+                            if (index > 0) CardHairline()
+                            PageItem(workspace, page)
+                        }
+                    }
+                }
+            }
+            val recent = recentState.items.filter { it.page.trashedAt == null }.take(5)
+            if (recent.isNotEmpty()) {
+                item(key = "recent-header") { SectionLabel("Recent") }
+                item(key = "recent-card") {
+                    SectionCard {
+                        recent.forEachIndexed { index, visit ->
+                            if (index > 0) CardHairline()
+                            PageItem(workspace, visit.page)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardHairline() {
+    HorizontalDivider(
+        Modifier.padding(start = 56.dp, end = 16.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+    )
+}
+
+private fun LazyListScope.homeSpacesSection(
+    workspace: Workspace,
+    spacesState: PagesState<SpaceEntry>,
+    sync: SyncState,
+    locked: Boolean,
+) {
+    when (spacesState) {
+        is PagesState.FailedFirst -> item(key = "spaces-failed") {
+            Empty("Spaces didn’t load", spacesState.failure, action = "Try again" to workspace.spaces::reopen)
+        }
+        PagesState.LoadingFirst -> if (sync is SyncState.Outdated) {
+            item(key = "spaces-outdated") {
+                Empty(
+                    title = "Update required",
+                    line = "This app and server are on different versions.",
+                    code = "EMBEDDED_PROTOCOL_MISMATCH",
+                )
+            }
+        } else {
+            item(key = "spaces-loading") {
+                Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
+            }
+        }
+        is PagesState.Loaded -> if (spacesState.items.isEmpty()) {
+            item(key = "spaces-empty") {
+                val context = LocalContext.current
+                SectionCard(Modifier.padding(top = 8.dp)) {
+                    Column(Modifier.padding(20.dp)) {
+                        Text(
+                            "Create your first space",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Spaces hold your notes—sealed to your devices or shared with others.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Primary("New space", { workspace.openOverlay(WorkspaceOverlay.NewSpace()) }, compact = true)
+                            TextButton(
+                                onClick = { scan(context, { text -> scanned(workspace, text) }) { workspace.showNotice(it) } },
+                            ) {
+                                Text("Scan to join")
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            item(key = "spaces-card") {
+                SectionCard(Modifier.padding(top = 4.dp)) {
+                    spacesState.items.forEachIndexed { index, entry ->
+                        if (index > 0) CardHairline()
+                        SpaceItem(workspace, entry, locked)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) {
+    val space = remember(entry.space.id) { workspace.space(entry.space.id) }
+    val pagesState by space.pages.state.collectAsStateWithLifecycle()
+    val sealedNameState = if (entry.space.isPrivate) {
+        space.sealedNameFlow().collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val shownName = entry.name?.shown ?: sealedNameState?.valueOrNull?.shown.orEmpty()
+    val count = if (pagesState.isExhausted) pagesState.items.count { it.trashedAt == null } else null
+    val sealedAway = entry.space.isPrivate && locked
+    val failure = pagesState.failureOrNull
+
+    ListItem(
+        headlineContent = {
+            Text(
+                shownName.ifEmpty { if (entry.space.isPrivate) "Sealed space" else "Untitled space" },
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        supportingContent = {
+            Text(
+                when {
+                    sealedAway -> "Sealed · add this phone to open"
+                    failure != null -> "Didn’t load · tap to retry"
+                    else -> listOfNotNull(
+                        if (entry.space.isPrivate) "Sealed" else "Shared",
+                        if (!entry.member.role.canEdit) "View only" else null,
+                        count?.let { counted(it, "note") },
+                    ).joinToString(" · ")
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        leadingContent = {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(
+                    if (entry.space.isPrivate) Icon.sealed else Icon.shared,
+                    size = Theme.iconLg,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        },
+        trailingContent = {
+            if (count == null && !sealedAway && failure == null) {
+                CircularProgressIndicator(
+                    Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Glyph(
+                    Icon.disclosure,
+                    size = 20.dp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.clickable { workspace.go(Route.Space(entry.space.id)) },
+    )
+}
+
+@Composable
+private fun PageItem(workspace: Workspace, page: PageRow) {
+    val spaceEntry = workspace.entry(page.space)
+    val spaceModel = remember(page.space) { workspace.space(page.space) }
+    val sealedName = if (spaceEntry?.space?.isPrivate == true) {
+        spaceModel.sealedNameFlow().collectAsStateWithLifecycle().value.valueOrNull?.shown
+    } else {
+        null
+    }
+    val spaceName = spaceEntry?.name?.shown ?: sealedName
+
+    ListItem(
+        headlineContent = {
+            Text(
+                page.name.ifEmpty { "Untitled" },
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        supportingContent = spaceName?.takeIf { it.isNotEmpty() }?.let {
+            { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        },
+        leadingContent = {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                PageIcon(page.icon, size = 22.dp, fallbackGlyph = true)
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.clickable { workspace.go(Route.Page(page.id, page.space)) },
+    )
+}
+
+@Composable
+fun NoticeCard(
+    title: String,
+    line: String,
+    action: Pair<String, () -> Unit>,
+    other: Pair<String, () -> Unit>? = null,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.height(4.dp))
+            Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Primary(action.first, action.second, compact = true)
+                other?.let { (label, run) ->
+                    TextButton(onClick = run) { Text(label) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NewNoteFab(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    FloatingActionButton(
+        onClick = onClick,
+        containerColor = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = modifier,
+    ) {
+        Glyph(R.drawable.ic_edit, description = "New note")
+    }
+}
+
+private fun scanned(workspace: Workspace, text: String) {
+    val link = Uri.parse(text.trim())
+    val fragment = link.encodedFragment
+    if (link.path?.trimEnd('/') == "/join" && !fragment.isNullOrEmpty()) {
+        workspace.openJoin(fragment)
+    } else {
+        workspace.showNotice(Notice("That isn’t an invite code."))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SpaceScreen(workspace: Workspace, id: SpaceId) {
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    var moreOpen by remember { mutableStateOf(false) }
+
+    val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
+    val space = remember(id) { workspace.space(id) }
+    val heldState by space.heldFlow().collectAsStateWithLifecycle()
+    val pagesState by space.pages.state.collectAsStateWithLifecycle()
+    val collapsed by space.collapsed.collectAsStateWithLifecycle()
+    val pinned by workspace.pinned.collectAsStateWithLifecycle()
+
+    val entry = remember(spacesState, heldState, id) {
+        spacesState.items.firstOrNull { it.space.id == id } ?: heldState.valueOrNull
+    }
+    val sealedName = if (entry?.space?.isPrivate == true) {
+        space.sealedNameFlow().collectAsStateWithLifecycle().value.valueOrNull?.shown
+    } else {
+        null
+    }
+    val spaceTitle = (entry?.name?.shown ?: sealedName)?.takeIf { it.isNotEmpty() }
+        ?: if (entry?.space?.isPrivate == true) "Sealed space" else "Space"
+    val editor = entry?.member?.role?.canEdit != false
+    val owner = entry?.member?.role?.isOwner == true
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = WindowInsets(0),
+        topBar = {
+            AppTopBar(
+                navigation = { Back(workspace) },
+                title = spaceTitle,
+                leadingTitleIcon = if (entry?.space?.isPrivate == true) Icon.sealed else null,
+                scrollBehavior = scrollBehavior,
                 actions = {
-                    IconButton(onClick = { workspace.go(Route.Search) }) { Glyph(Icon.search, description = "Search") }
+                    IconButton(onClick = { workspace.openOverlay(WorkspaceOverlay.ShareSpace(id)) }) {
+                        Glyph(Icon.shared, description = "Members")
+                    }
                     Box {
-                        IconButton(onClick = { adding = true }) { Glyph(Icon.new, description = "New") }
-                        DropdownMenu(expanded = adding, onDismissRequest = { adding = false }) {
+                        IconButton(onClick = { moreOpen = true }) {
+                            Glyph(Icon.more, description = "More")
+                        }
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text("New space") },
-                                leadingIcon = { Glyph(Icon.space, size = 20.dp) },
+                                text = { Text("Trash") },
+                                leadingIcon = { Glyph(Icon.trash, size = 20.dp) },
                                 onClick = {
-                                    adding = false
-                                    creating = true
+                                    moreOpen = false
+                                    workspace.openTrash()
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text("Scan to join") },
-                                leadingIcon = { Glyph(Icon.scanCode, size = 20.dp) },
-                                onClick = {
-                                    adding = false
-                                    scan(context, { text -> scanned(workspace, text) }) { workspace.notice = it }
-                                },
-                            )
+                            if (owner) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                DropdownMenuItem(
+                                    text = { Text("Delete space", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Glyph(
+                                            Icon.trash,
+                                            size = 20.dp,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    onClick = {
+                                        moreOpen = false
+                                        workspace.openOverlay(WorkspaceOverlay.ConfirmDeleteSpace(id, spaceTitle))
+                                    },
+                                )
+                            }
                         }
                     }
                 },
             )
         },
-    ) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 120.dp)) {
-            said?.let { line ->
-                item(key = "standing") {
-                    Text(
-                        line,
-                        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (workspace.locked) {
-                item(key = "locked") {
-                    Card(
-                        "Add this phone to open your sealed spaces",
-                        "Shared spaces work already. Sealed ones open once a phone you use adds this one.",
-                        "Add this phone" to { workspace.go(Route.Locked) },
-                    )
-                }
-            }
-            workspace.refusal?.let { refusal ->
-                item(key = "refusal") {
-                    Card(
-                        "Your edit to ${refusal.title} wasn’t saved",
-                        "${refusal.revision.reason()} It’s kept in the page’s history.",
-                        "Review" to { workspace.page(refusal.page, refusal.space)?.review(refusal.revision) },
-                        "Later" to { workspace.refusal = null },
-                    )
-                }
-            }
-            spaces(workspace) { creating = true }
-            val pins = workspace.pins.results.filter { it.trashedAt == null }
-            if (pins.isNotEmpty()) {
-                item(key = "favorites") { Subheader("Favorites") }
-                items(pins, key = { "pin:" + it.id }) { page -> PageItem(workspace, page) }
-            }
-            val recent = workspace.recent.results.filter { it.page.trashedAt == null }.take(5)
-            if (recent.isNotEmpty()) {
-                item(key = "recent") { Subheader("Recent") }
-                items(recent, key = { "recent:" + it.page.id }) { visit -> PageItem(workspace, visit.page) }
-            }
-        }
-    }
-    if (creating) {
-        NewSpace(workspace, close = { creating = false }) { private, title ->
-            scope.launch {
-                creating = false
-                workspace.createSpace(private, title)?.let { workspace.go(Route.Space(it)) }
-            }
-        }
-    }
-}
-
-private fun LazyListScope.spaces(workspace: Workspace, create: () -> Unit) {
-    val spaces = workspace.spaces
-    val failure = spaces.failure
-    when {
-        spaces.results.isEmpty() && failure != null -> item(key = "spaces-failed") {
-            Empty("Your spaces didn’t load", failure, action = "Try again" to spaces::reopen)
-        }
-        // A deployment of another wire contract answers no first page until the two match
-        // (docs/spec/sync/replication.yaml, Mismatch), so the wait shows why, with its code.
-        spaces.status == Pages.Status.LoadingFirstPage && workspace.app.connection.outdated -> item(key = "spaces-outdated") {
-            Empty(
-                "Needs an update",
-                "This app and its server are on different versions, so nothing can load yet. It carries on by itself once they match.",
-                failure = Failure.Unsaid("EMBEDDED_PROTOCOL_MISMATCH"),
-            )
-        }
-        spaces.status == Pages.Status.LoadingFirstPage -> item(key = "spaces-loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-        spaces.results.isEmpty() -> item(key = "spaces-empty") {
-            val context = LocalContext.current
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp)) {
-                Text("Make your first space", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "A space holds your pages. Seal it to your own devices, or share it with people you invite.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        floatingActionButton = {
+            if (editor) {
+                NewNoteFab(
+                    modifier = Modifier.navigationBarsPadding(),
+                    onClick = { scope.launch { workspace.createPage(id, null, replace = false) } },
                 )
-                Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Primary("New space", create, compact = true)
-                    TextButton(onClick = { scan(context, { text -> scanned(workspace, text) }) { workspace.notice = it } }) {
-                        Text("Scan to join", color = MaterialTheme.colorScheme.onSurface)
+            }
+        },
+    ) { padding ->
+        val tree = remember(entry, pagesState, collapsed) {
+            entry?.let { space.tree(it, collapsed) }
+        }
+        val rows = remember(tree) { tree?.rows?.filter { it.row != null }.orEmpty() }
+        val anyChildren = remember(rows) { rows.any { it.children } }
+
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = padding.calculateTopPadding() + 4.dp, bottom = 112.dp),
+        ) {
+            when {
+                entry == null || pagesState is PagesState.LoadingFirst -> item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
+                }
+                pagesState.failureOrNull != null && rows.isEmpty() -> item(key = "failed") {
+                    pagesState.failureOrNull?.let { err ->
+                        Empty("This space didn’t load", err, action = "Try again" to space::reopen)
+                    }
+                }
+                rows.isEmpty() -> item(key = "empty") {
+                    Empty("No notes yet", null)
+                }
+                else -> item(key = "tree-card") {
+                    SectionCard {
+                        rows.forEachIndexed { index, row ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    Modifier.padding(start = 16.dp + 16.dp * row.depth, end = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                )
+                            }
+                            TreeItem(
+                                workspace = workspace,
+                                entry = entry,
+                                space = space,
+                                tree = tree ?: space.tree(entry, collapsed),
+                                row = row,
+                                collapsed = row.page in collapsed,
+                                isPinned = row.page in pinned,
+                                showChevronSlot = anyChildren,
+                            )
+                        }
                     }
                 }
             }
         }
-        else -> items(spaces.results, key = { "space:" + it.space.id }) { entry -> SpaceItem(workspace, entry) }
     }
 }
 
-/**
- * A space as Home lists it: a glyph for sealed or shared, its name, and under it the same words,
- * whether this account only views it, and how many pages it holds once all have arrived.
- */
 @Composable
-private fun SpaceItem(workspace: Workspace, entry: SpaceEntry) {
-    val space = workspace.space(entry.space.id)
-    val name = workspace.name(entry)
-    val arrived = space.pages.status == Pages.Status.Exhausted
-    val count = if (arrived) space.pages.results.count { it.trashedAt == null } else null
-    val sealedAway = entry.space.private && workspace.locked
-    ListItem(
-        content = { Text(name.ifEmpty { if (entry.space.private) "Sealed space" else "Untitled space" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = {
-            Text(
-                when {
-                    sealedAway -> "Sealed · opens once this phone is added"
-                    space.pages.failure != null -> "Didn’t load. Open it to try again."
-                    else -> listOfNotNull(
-                        if (entry.space.private) "Sealed" else "Shared",
-                        if (entry.member.role == "viewer") "View only" else null,
-                        count?.takeIf { it > 0 }?.let { counted(it, "page") },
-                    ).joinToString(" · ")
-                },
-            )
-        },
-        leadingContent = {
-            Box(
-                Modifier.size(40.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Glyph(if (entry.space.private) Icon.sealed else Icon.shared, size = Theme.iconLg, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
-        },
-        trailingContent = if (count == null && !sealedAway && space.pages.failure == null) {
-            { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        } else {
-            null
-        },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.clickable { workspace.go(Route.Space(entry.space.id)) },
-    )
-}
-
-/** A page as Favorites and Recent list it: its name, and the space it is in. */
-@Composable
-private fun PageItem(workspace: Workspace, page: PageRow) {
-    val space = workspace.entry(page.space)?.let(workspace::name)
-    ListItem(
-        content = { Text(page.name.ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = space?.takeIf { it.isNotEmpty() }?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-        leadingContent = page.icon?.takeIf { it.isNotEmpty() }?.let { { PageIcon(it) } },
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier.clickable { workspace.go(Route.Page(page.id, page.space)) },
-    )
-}
-
-/** Material's filled card on porcelain: what needs this person, and its actions on it. */
-@Composable
-fun Card(title: String, line: String, action: Pair<String, () -> Unit>, other: Pair<String, () -> Unit>? = null) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(16.dp))
-            .padding(16.dp),
-    ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-        Spacer(Modifier.height(4.dp))
-        Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Primary(action.first, action.second, compact = true)
-            other?.let { (label, run) -> TextButton(onClick = run) { Text(label, color = MaterialTheme.colorScheme.onSurface) } }
-        }
-    }
-}
-
-/** The floating action button: the pen, as Material draws one. */
-@Composable
-fun Pen(modifier: Modifier, description: String, run: () -> Unit) {
-    FloatingActionButton(onClick = run, modifier = modifier) { Glyph(R.drawable.ic_edit, description = description) }
-}
-
-/**
- * A scanned invite link, `<origin>/join#<text>`, opened as the system opens one (`docs/spec/sync/keys.yaml`, Invited).
- */
-private fun scanned(workspace: Workspace, text: String) {
-    val link = Uri.parse(text.trim())
-    val fragment = link.encodedFragment
-    if (link.path?.trimEnd('/') == "/join" && !fragment.isNullOrEmpty()) {
-        workspace.app.join(fragment)
-    } else {
-        workspace.notice = Notice("That isn’t an invite code. Scan the one a member of the space shows you.")
-    }
-}
-
-/**
- * One space: its pages as their tree, a level 16 deeper each, a subtree folding at its chevron.
- * Share opens the members; the pen writes a new Untitled page.
- */
-@Composable
-fun SpaceScreen(workspace: Workspace, id: String) {
-    val scope = rememberCoroutineScope()
-    val entry = workspace.entry(id)
-    val space = workspace.space(id)
-    val editor = entry?.member?.role != "viewer"
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentWindowInsets = WindowInsets(0),
-        topBar = {
-            Bar(navigation = { Back(workspace) }) {
-                IconButton(onClick = { workspace.sharing = id }) { Glyph(Icon.shared, description = "Members") }
-            }
-        },
-        floatingActionButton = {
-            if (editor) Pen(Modifier.navigationBarsPadding(), "New page") { scope.launch { workspace.createPage(id, null, replace = false) } }
-        },
-    ) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 120.dp)) {
-            item(key = "title") {
-                LargeTitle(
-                    entry?.let(workspace::name)?.ifEmpty { null } ?: if (entry?.space?.private == true) "Sealed space" else "Untitled space",
-                    if (entry?.space?.private == true) "Sealed. Only members’ own devices can read it." else null,
-                )
-            }
-            val tree = entry?.let { space.tree(it) }
-            val rows = tree?.rows?.filter { it.row != null }.orEmpty()
-            when {
-                entry == null || space.pages.status == Pages.Status.LoadingFirstPage -> item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-                space.pages.failure != null && rows.isEmpty() -> item(key = "failed") {
-                    space.pages.failure?.let { Empty("This space didn’t load", it, action = "Try again" to space::reopen) }
-                }
-                rows.isEmpty() -> item(key = "empty") {
-                    Empty("No pages yet", null)
-                }
-                else -> items(rows, key = { "page:" + it.page }) { row -> TreeItem(workspace, entry, space, row) }
-            }
-        }
-    }
-    if (workspace.sharing == id) ShareDialog(workspace, id) { workspace.sharing = null }
-}
-
-/**
- * A page in its space's tree: indented 16 a level, a chevron that turns as its subtree opens, its
- * icon and name. A long press opens its menu: favorite, a subpage, a move, Trash.
- */
-@Composable
-private fun TreeItem(workspace: Workspace, entry: SpaceEntry, space: SpaceModel, row: TreeRow) {
+private fun TreeItem(
+    workspace: Workspace,
+    entry: SpaceEntry,
+    space: SpaceModel,
+    tree: PageTree,
+    row: TreeRow,
+    collapsed: Boolean,
+    isPinned: Boolean,
+    showChevronSlot: Boolean,
+) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
-    val turned by animateFloatAsState(if (row.page in space.collapsed) 0f else 90f, tween(Theme.motionQuick), label = "chevron")
-    val editable = entry.member.role != "viewer"
-    Box {
-        ListItem(
-            content = {
-                Text(
-                    row.row?.name?.ifEmpty { "Untitled" }.orEmpty(),
-                    color = if (row.row?.name.isNullOrEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            leadingContent = {
-                Row(Modifier.padding(start = 16.dp * row.depth), verticalAlignment = Alignment.CenterVertically) {
+    val turned by animateFloatAsState(if (collapsed) 0f else 90f, tween(Theme.motionQuick), label = "chevron")
+    val editable = entry.member.role.canEdit
+    val untitled = row.row?.name.isNullOrEmpty()
+
+    ListItem(
+        headlineContent = {
+            Text(
+                row.row?.name?.ifEmpty { "Untitled" }.orEmpty(),
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (untitled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        leadingContent = {
+            Row(
+                Modifier.padding(start = 16.dp * row.depth),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showChevronSlot) {
                     Box(
-                        Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).clickable(enabled = row.children) { space.toggle(row.page) },
+                        Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = row.children) { space.toggleCollapse(row.page) },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (row.children) {
                             Glyph(
                                 Icon.disclosure,
-                                size = 20.dp,
+                                size = 18.dp,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                description = if (row.page in space.collapsed) "Show subpages" else "Hide subpages",
+                                description = if (collapsed) "Show subpages" else "Hide subpages",
                                 modifier = Modifier.rotate(turned),
                             )
                         }
                     }
-                    row.row?.icon?.takeIf { it.isNotEmpty() }?.let {
-                        Spacer(Modifier.width(4.dp))
-                        PageIcon(it)
+                    Spacer(Modifier.width(4.dp))
+                }
+                PageIcon(row.row?.icon, size = 22.dp, fallbackGlyph = true)
+            }
+        },
+        trailingContent = {
+            Box {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) {
+                    Glyph(
+                        Icon.more,
+                        size = 18.dp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        description = "More",
+                    )
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (isPinned) "Remove from favorites" else "Add to favorites") },
+                        leadingIcon = { Glyph(if (isPinned) Icon.favorited else Icon.favorite, size = 20.dp) },
+                        onClick = {
+                            menu = false
+                            scope.launch { workspace.pin(row.page) }
+                        },
+                    )
+                    if (editable) {
+                        DropdownMenuItem(
+                            text = { Text("New subpage") },
+                            leadingIcon = { Glyph(Icon.new, size = 20.dp) },
+                            onClick = {
+                                menu = false
+                                space.expand(row.page)
+                                scope.launch { workspace.createPage(entry.space.id, row.page, replace = false) }
+                            },
+                        )
+                        for ((step, label) in listOf(
+                            PageTree.Step.Up to "Move up",
+                            PageTree.Step.Down to "Move down",
+                            PageTree.Step.In to "Move into page above",
+                            PageTree.Step.Out to "Move out a level",
+                        )) {
+                            if (tree.moved(row.page, step) == null) continue
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    menu = false
+                                    scope.launch { workspace.move(entry.space.id, row.page, step) }
+                                },
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        DropdownMenuItem(
+                            text = { Text("Move to Trash", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Glyph(Icon.trash, size = 20.dp, tint = MaterialTheme.colorScheme.error)
+                            },
+                            onClick = {
+                                menu = false
+                                scope.launch { workspace.trashPage(row.page) }
+                            },
+                        )
                     }
                 }
-            },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.combinedClickable(
-                onClick = { workspace.go(Route.Page(row.page, entry.space.id)) },
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    menu = true
-                },
-            ),
-        )
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            val pinned = row.page in workspace.pinned
-            DropdownMenuItem(text = { Text(if (pinned) "Remove from favorites" else "Add to favorites") }, onClick = {
-                menu = false
-                scope.launch { workspace.pin(row.page) }
-            })
-            if (editable) {
-                DropdownMenuItem(text = { Text("New subpage") }, onClick = {
-                    menu = false
-                    space.collapsed.remove(row.page)
-                    scope.launch { workspace.createPage(entry.space.id, row.page, replace = false) }
-                })
-                val tree = space.tree(entry)
-                for ((step, label) in listOf(PageTree.Step.Up to "Move up", PageTree.Step.Down to "Move down", PageTree.Step.In to "Move into the page above", PageTree.Step.Out to "Move out a level")) {
-                    if (tree.moved(row.page, step) == null) continue
-                    DropdownMenuItem(text = { Text(label) }, onClick = {
-                        menu = false
-                        scope.launch { workspace.move(entry.space.id, row.page, step) }
-                    })
-                }
-                DropdownMenuItem(text = { Text("Move to Trash") }, onClick = {
-                    menu = false
-                    scope.launch { workspace.trashPage(row.page) }
-                })
             }
-        }
-    }
+        },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.combinedClickable(
+            onClick = { workspace.go(Route.Page(row.page, entry.space.id)) },
+            onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                menu = true
+            },
+        ),
+    )
 }
 
-/** A new space: its name, and whether it is shared with the people invited or sealed to its members' devices. */
 @Composable
-private fun NewSpace(workspace: Workspace, close: () -> Unit, create: (Boolean, String) -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var private by remember { mutableStateOf(false) }
+fun NewSpaceDialog(workspace: Workspace, modal: WorkspaceOverlay.NewSpace) {
     AlertDialog(
-        onDismissRequest = close,
+        onDismissRequest = workspace::closeOverlay,
         title = { Text("New space") },
         text = {
             Column {
-                TextField(value = title, onValueChange = { title = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(20.dp))
+                OutlinedTextField(
+                    value = modal.name,
+                    onValueChange = { workspace.updateNewSpace(name = it) },
+                    placeholder = { Text("Name") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(16.dp))
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(selected = !private, onClick = { private = false }, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("Shared") }
-                    SegmentedButton(selected = private, onClick = { private = true }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("Sealed") }
+                    SegmentedButton(
+                        selected = modal.kind == SpaceKind.Shared,
+                        onClick = { workspace.updateNewSpace(kind = SpaceKind.Shared) },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    ) {
+                        Text("Shared")
+                    }
+                    SegmentedButton(
+                        selected = modal.kind == SpaceKind.Private,
+                        onClick = { workspace.updateNewSpace(kind = SpaceKind.Private) },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    ) {
+                        Text("Sealed")
+                    }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    if (private) "Only its members’ own devices can read its pages. The server holds them sealed." else "Members see each other’s edits as they’re made.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    if (modal.kind == SpaceKind.Private) {
+                        "End-to-end sealed on members’ own devices."
+                    } else {
+                        "Share with a link and search across pages."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { create(private, title.trim()) }, enabled = title.isNotBlank() && !workspace.creating) { Text("Create") } },
-        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(
+                onClick = workspace::submitNewSpace,
+                enabled = modal.name.isNotBlank() && !modal.creating,
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = workspace::closeOverlay, enabled = !modal.creating) {
+                Text("Cancel")
+            }
+        },
     )
 }

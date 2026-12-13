@@ -1,6 +1,5 @@
 package dev.convex.embedded.notes
 
-import androidx.compose.runtime.derivedStateOf
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -12,52 +11,48 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.ExpandPolicy
-import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.material3.Checkbox
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,8 +65,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -83,15 +81,14 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -103,8 +100,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -113,13 +115,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
-/**
- * How marks look: the keys and values BlockNote writes (`demos/notes/web/src/lib/blocks.ts`), the
- * theme's colors for `textColor` and `backgroundColor`, and a mark this editor has no look for kept
- * unshown.
- */
 data class Styles(val palette: Palette) {
-    /** The row's marks as runs of one combined style, in UTF-16 offsets of its text. */
     fun runs(rich: BlockRow.Rich): List<Triple<Int, Int, SpanStyle>> {
         val marks = marks(rich)
         if (marks.isEmpty()) return emptyList()
@@ -146,14 +142,23 @@ data class Styles(val palette: Palette) {
         var decorations = emptyList<TextDecoration>()
         var shown = false
         for (mark in marks) {
-            val on = (mark.value as? JsonPrimitive)?.booleanOrNull != false
-            val name = (mark.value as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val primitive = mark.value as? JsonPrimitive
+            val on = primitive?.booleanOrNull != false
+            val name = primitive?.takeIf { it.isString }?.content
             when (mark.key) {
                 "bold" -> if (on) style = style.merge(SpanStyle(fontWeight = FontWeight.Bold))
                 "italic" -> if (on) style = style.merge(SpanStyle(fontStyle = FontStyle.Italic))
                 "underline" -> if (on) decorations = decorations + TextDecoration.Underline
                 "strike" -> if (on) decorations = decorations + TextDecoration.LineThrough
-                "code" -> if (on) style = style.merge(SpanStyle(fontFamily = FontFamily.Monospace, background = palette.backgroundInset, fontSize = 0.92.em))
+                "code" -> if (on) {
+                    style = style.merge(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            background = palette.backgroundInset,
+                            fontSize = 0.92.em,
+                        ),
+                    )
+                }
                 "link" -> {
                     style = style.merge(SpanStyle(color = palette.contentAccent))
                     decorations = decorations + TextDecoration.Underline
@@ -165,7 +170,9 @@ data class Styles(val palette: Palette) {
             shown = true
         }
         if (!shown) return null
-        if (decorations.isNotEmpty()) style = style.merge(SpanStyle(textDecoration = TextDecoration.combine(decorations.distinct())))
+        if (decorations.isNotEmpty()) {
+            style = style.merge(SpanStyle(textDecoration = TextDecoration.combine(decorations.distinct())))
+        }
         return style
     }
 
@@ -184,8 +191,12 @@ data class Styles(val palette: Palette) {
         }
 }
 
-/** A slash menu entry: what it is called, its icon, and the block it makes. */
-data class Kind(val label: String, @param:DrawableRes val icon: Int, val type: String, val props: Map<String, Any?> = emptyMap())
+data class Kind(
+    val label: String,
+    @param:DrawableRes val icon: Int,
+    val type: String,
+    val props: Map<String, Any?> = emptyMap(),
+)
 
 val KINDS = listOf(
     Kind("Text", R.drawable.ic_notes, "paragraph"),
@@ -202,176 +213,273 @@ val KINDS = listOf(
     Kind("Callout", R.drawable.ic_lightbulb, "callout"),
 )
 
-private fun BlockRow.number(key: String): Int? = (props[key] as? JsonPrimitive)?.doubleOrNull?.toInt()
+private fun BlockRow.number(key: String): Int? =
+    (props[key] as? JsonPrimitive)?.doubleOrNull?.toInt()
 
-private fun BlockRow.flag(key: String): Boolean = (props[key] as? JsonPrimitive)?.booleanOrNull ?: false
+private fun BlockRow.flag(key: String): Boolean =
+    (props[key] as? JsonPrimitive)?.booleanOrNull ?: false
 
-private fun BlockRow.text(key: String): String? = (props[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+private fun BlockRow.text(key: String): String? =
+    (props[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-/** The text style a block of [row]'s type writes in. */
 @Composable
 fun proseOf(row: BlockRow?): TextStyle {
     val typography = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
-    val prose = typography.bodyLarge.copy(color = colors.onSurface, fontSize = Theme.sizeText, lineHeight = 26.sp)
+    val prose = typography.bodyLarge.copy(
+        color = colors.onSurface,
+        fontSize = Theme.sizeText,
+        lineHeight = 25.sp,
+    )
     return when (row?.type) {
         "heading" -> when (row.number("level") ?: 1) {
-            1 -> prose.copy(fontSize = Theme.sizeHeading1, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
-            2 -> prose.copy(fontSize = Theme.sizeHeading2, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
-            else -> prose.copy(fontSize = Theme.sizeHeading3, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
+            1 -> typography.headlineSmall.copy(
+                color = colors.onSurface,
+                fontSize = 22.sp,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            2 -> typography.titleLarge.copy(
+                color = colors.onSurface,
+                fontSize = 19.sp,
+                lineHeight = 25.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            else -> typography.titleMedium.copy(
+                color = colors.onSurface,
+                fontSize = 17.sp,
+                lineHeight = 23.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
         "codeBlock" -> prose.copy(fontFamily = FontFamily.Monospace, fontSize = Theme.sizeLabel, lineHeight = 21.sp)
-        "checkListItem" -> if (row.flag("checked")) prose.copy(color = colors.onSurfaceVariant, textDecoration = TextDecoration.LineThrough) else prose
-        "quote" -> prose.copy(fontStyle = FontStyle.Italic)
+        "checkListItem" -> if (row.flag("checked")) {
+            prose.copy(color = colors.onSurfaceVariant, textDecoration = TextDecoration.LineThrough)
+        } else {
+            prose
+        }
+        "quote" -> prose.copy(fontStyle = FontStyle.Italic, color = colors.onSurfaceVariant)
         else -> prose
     }
 }
 
-/**
- * One block in the list: its drag handle, its marker (bullet, number, checkbox, toggle), and its
- * text field or, for a table, a file or an image, what it holds shown in place.
- */
 @Composable
 fun BlockItem(
     body: Body,
     entry: Body.Entry,
-    lift: (id: String, first: Boolean, delta: Float) -> Unit,
-    drop: (id: String) -> Unit,
+    editable: Boolean,
+    lift: (id: BlockId, first: Boolean, delta: Float) -> Unit,
+    drop: (id: BlockId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val lifting by rememberUpdatedState(lift)
     val dropping by rememberUpdatedState(drop)
     val haptics = LocalHapticFeedback.current
     val block = body.block(entry.id) ?: return
-    val row = block.row ?: return
+    val row by block.rowState.collectAsStateWithLifecycle()
+    val currentRow = row ?: return
     val colors = MaterialTheme.colorScheme
-    // Each derived, so a change of focus, selection or drag recomposes the blocks it concerns,
-    // never every visible one.
-    val selected by remember(body, entry.id) { derivedStateOf { entry.id in body.selected } }
-    val focused by remember(body, entry.id) { derivedStateOf { body.focused == entry.id } }
-    val dragged by remember(body, entry.id) { derivedStateOf { body.dragging == entry.id } }
-    val target by remember(body, block) { derivedStateOf { body.focus?.takeIf { it.id == block.id } } }
+    val currentPalette = palette
+
+    val selected by remember(body, entry.id) {
+        body.selected.map { entry.id in it }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = entry.id in body.selected.value)
+
+    val focused by remember(body, entry.id) {
+        body.focusedBlock.map { it == entry.id }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = body.focusedBlock.value == entry.id)
+
+    val dragged by remember(body, entry.id) {
+        body.dragging.map { it == entry.id }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = body.dragging.value == entry.id)
+
+    val focusTarget by remember(body, block) {
+        body.focusTarget.map { (it as? FocusTarget.BlockAt)?.takeIf { target -> target.id == block.id } }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+
+    val heldFocus by remember(body, block) {
+        body.heldFocus.map { it == block.id }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+
     val requester = remember { FocusRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(target) {
-        val aimed = target ?: return@LaunchedEffect
+
+    LaunchedEffect(focusTarget) {
+        val aimed = focusTarget ?: return@LaunchedEffect
         val length = block.field.text.length
-        block.field.edit { selection = TextRange(minOf(aimed.selection.start, length), minOf(aimed.selection.end, length)) }
+        block.field.edit {
+            selection = TextRange(minOf(aimed.selection.start, length), minOf(aimed.selection.end, length))
+        }
         requester.requestFocus()
-        body.focus = null
+        body.consumeFocus(aimed)
     }
-    LaunchedEffect(row.type) {
-        if (body.held != block.id) return@LaunchedEffect
+
+    LaunchedEffect(currentRow.type, heldFocus) {
+        if (!heldFocus) return@LaunchedEffect
         requester.requestFocus()
-        body.held = null
+        body.consumeHeldFocus(block.id)
     }
+
+    val runs = remember(currentPalette, currentRow.content) {
+        Styles(currentPalette).runs(currentRow.content)
+    }
+    // A new OutputTransformation would restart the IME's input session and drop the keys it holds,
+    // so the one transformation reads the current runs.
+    val currentRuns by rememberUpdatedState(runs)
+    val richOutput = remember {
+        OutputTransformation {
+            val len = length
+            for ((from, to, spanStyle) in currentRuns) {
+                val s = from.coerceIn(0, len)
+                val e = to.coerceIn(s, len)
+                if (s < e) addStyle(spanStyle, s, e)
+            }
+        }
+    }
+
     Row(
         modifier
             .fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, RoundedCornerShape(Theme.radiusSmall))
-            .padding(start = 24.dp * entry.depth, end = 20.dp),
+            .background(
+                if (selected) colors.secondaryContainer.copy(alpha = 0.65f) else Color.Transparent,
+                RoundedCornerShape(Theme.radiusSmall),
+            )
+            .padding(end = 20.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
             Modifier
-                .size(width = 24.dp, height = 36.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .pointerInput(entry.id) {
-                    // One detector decides between a tap and a hold, by the events' own times: a
-                    // separate `clickable` also took a hold released in place as a tap, and on a
-                    // loaded device the long-press timer can run behind the events it times.
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val held = awaitLongPressOrCancellation(down.id)
-                        val last = currentEvent.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-                        val elapsed = last.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
-                        if (held == null && !(last.pressed && elapsed)) {
-                            if (last.changedToUp() && !last.isConsumed && !elapsed) {
-                                last.consume()
-                                body.select(entry.id)
+                .width(20.dp)
+                .height(32.dp)
+                .then(
+                    if (editable) {
+                        Modifier
+                            .pointerInput(entry.id) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val held = awaitLongPressOrCancellation(down.id)
+                                    val last = currentEvent.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                                    val elapsed = last.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+                                    if (held == null && !(last.pressed && elapsed)) {
+                                        if (last.changedToUp() && !last.isConsumed && !elapsed) {
+                                            last.consume()
+                                            body.toggleSelect(entry.id)
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    lifting(entry.id, true, if (held == null) (last.position - down.position).y else 0f)
+                                    drag((held ?: last).id) { change ->
+                                        lifting(entry.id, false, change.positionChange().y)
+                                        change.consume()
+                                    }
+                                    currentEvent.changes.forEach { it.consume() }
+                                    dropping(entry.id)
+                                }
                             }
-                            return@awaitEachGesture
-                        }
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        lifting(entry.id, true, if (held == null) (last.position - down.position).y else 0f)
-                        drag((held ?: last).id) { change ->
-                            lifting(entry.id, false, change.positionChange().y)
-                            change.consume()
-                        }
-                        currentEvent.changes.forEach { it.consume() }
-                        dropping(entry.id)
-                    }
-                }
-                .semantics {
-                    contentDescription = "Move or select block"
-                    onClick("Select block") {
-                        body.select(entry.id)
-                        true
-                    }
-                },
+                            .semantics {
+                                contentDescription = "Move or select block"
+                                onClick("Select block") {
+                                    body.toggleSelect(entry.id)
+                                    true
+                                }
+                            }
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                painterResource(R.drawable.ic_drag_indicator),
-                contentDescription = null,
-                tint = if (focused || selected || dragged) palette.contentTertiary else Color.Transparent,
-                modifier = Modifier.size(16.dp),
-            )
+            if (editable && (focused || selected || dragged)) {
+                Icon(
+                    painterResource(R.drawable.ic_drag_indicator),
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
-        Marker(body, row, entry)
+        if (entry.depth > 0) {
+            Spacer(Modifier.width(20.dp * entry.depth))
+        }
+        Marker(body, currentRow, entry, editable)
         val content = Modifier.weight(1f)
         when {
-            row.type == "divider" -> HorizontalDivider(content.padding(vertical = 18.dp), color = colors.outlineVariant)
-            row.table != null -> Table(row.table, content.padding(vertical = 6.dp))
-            row.type == "image" -> Picture(body, row, content.padding(vertical = 6.dp))
-            !row.line -> FileCard(body, row, content.padding(vertical = 6.dp))
+            currentRow.type == "divider" -> HorizontalDivider(content.padding(vertical = 14.dp), color = colors.outlineVariant)
+            currentRow.table != null -> Table(currentRow.table, content.padding(vertical = 6.dp))
+            currentRow.type == "image" -> Picture(body, currentRow, content.padding(vertical = 6.dp))
+            !currentRow.line -> FileCard(body, currentRow, content.padding(vertical = 6.dp))
             else -> {
-                val prose = proseOf(row)
+                val prose = proseOf(currentRow)
                 val field = @Composable { place: Modifier ->
                     BasicTextField(
                         state = block.field,
                         inputTransformation = block.input,
+                        outputTransformation = richOutput,
+                        readOnly = !editable,
                         textStyle = prose,
                         cursorBrush = SolidColor(colors.primary),
                         onTextLayout = { result -> layout = result() },
                         decorator = TextFieldDecorator { inner ->
                             Box {
-                                val hint = placeholder(row)
+                                val hint = placeholder(currentRow)
                                 if (hint != null && block.field.text.isEmpty() && focused) {
-                                    Text(hint, style = prose, color = colors.onSurfaceVariant.copy(alpha = 0.6f))
+                                    Text(hint, style = prose, color = colors.onSurfaceVariant.copy(alpha = 0.5f))
                                 }
                                 inner()
                             }
                         },
                         modifier = place
                             .focusRequester(requester)
-                            .onFocusChanged { state ->
-                                if (state.isFocused) body.focused = entry.id else if (body.focused == entry.id) body.focused = null
+                            .onFocusChanged { state -> body.onBlockFocus(entry.id, state.isFocused) }
+                            .onPreviewKeyEvent { event ->
+                                editable && event.type == KeyEventType.KeyDown && keyed(body, block, event, layout)
                             }
-                            .onPreviewKeyEvent { event -> event.type == KeyEventType.KeyDown && keyed(body, block, event, layout) }
-                            .semantics { contentDescription = "Block ${row.type}" },
+                            .semantics { contentDescription = "Block ${currentRow.type}" },
                     )
                 }
-                when (row.type) {
-                    "codeBlock" -> Surface(content.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(Theme.radiusSmall)) {
+                when (currentRow.type) {
+                    "codeBlock" -> Surface(
+                        content.padding(vertical = 4.dp),
+                        color = colors.surfaceContainerHigh,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
                         field(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp))
                     }
-                    "callout" -> Surface(content.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(Theme.radiusSmall)) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = palette.contentSecondary, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
+                    "callout" -> Surface(
+                        content.padding(vertical = 4.dp),
+                        color = colors.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Row(
+                            Modifier
+                                .border(1.dp, colors.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_lightbulb),
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(18.dp),
+                            )
                             field(Modifier.weight(1f))
                         }
                     }
                     "quote" -> {
-                        val rule = palette.contentPrimary
+                        val rule = colors.outline
                         field(
                             content
-                                .drawBehind { drawRect(rule, Offset.Zero, Size(3.dp.toPx(), size.height)) }
-                                .padding(start = 14.dp, top = 5.dp, bottom = 5.dp),
+                                .drawBehind { drawRect(rule, Offset(0f, 4.dp.toPx()), Size(2.5.dp.toPx(), (size.height - 8.dp.toPx()).coerceAtLeast(0f))) }
+                                .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
                         )
                     }
-                    "heading" -> field(content.padding(top = if ((row.number("level") ?: 1) == 1) 14.dp else 10.dp, bottom = 4.dp))
-                    else -> field(content.padding(vertical = 5.dp))
+                    "heading" -> field(
+                        content.padding(
+                            top = if ((currentRow.number("level") ?: 1) == 1) 14.dp else 10.dp,
+                            bottom = 3.dp,
+                        ),
+                    )
+                    else -> field(content.padding(vertical = 4.dp))
                 }
             }
         }
@@ -389,8 +497,12 @@ private fun placeholder(row: BlockRow): String? =
         else -> "List"
     }
 
-/** A key on a hardware keyboard: the keys that move between blocks, split, join, indent and format. */
-private fun keyed(body: Body, block: Body.Block, event: androidx.compose.ui.input.key.KeyEvent, layout: TextLayoutResult?): Boolean {
+private fun keyed(
+    body: Body,
+    block: Body.Block,
+    event: androidx.compose.ui.input.key.KeyEvent,
+    layout: TextLayoutResult?,
+): Boolean {
     val selection = block.field.selection
     val command = event.isCtrlPressed || event.isMetaPressed
     if (command) {
@@ -414,90 +526,127 @@ private fun keyed(body: Body, block: Body.Block, event: androidx.compose.ui.inpu
             if (event.isShiftPressed) body.outdentLater(block.id) else body.indent(block.id)
             return true
         }
-        Key.Escape -> if (body.slash != null) {
-            body.slash = null
+        Key.Escape -> if (body.slash.value != null) {
+            body.dismissSlash()
             return true
         }
         Key.DirectionUp -> {
             if (event.isShiftPressed) {
-                body.extend(block.id, down = false)
+                body.extendSelection(block.id, down = false)
                 return true
             }
             val first = layout?.let { it.getLineForOffset(selection.start) == 0 } ?: true
             val previous = body.previous(block.id)
-            if (first && previous != null) {
-                body.focus = Body.Focus(previous.id, TextRange(previous.field.text.length))
+            if (first) {
+                if (previous != null) {
+                    body.requestFocus(FocusTarget.BlockAt(previous.id, TextRange(previous.field.text.length)))
+                } else {
+                    body.requestFocus(FocusTarget.TitleAt(Int.MAX_VALUE))
+                }
                 return true
             }
         }
         Key.DirectionDown -> {
             if (event.isShiftPressed) {
-                body.extend(block.id, down = true)
+                body.extendSelection(block.id, down = true)
                 return true
             }
             val last = layout?.let { it.getLineForOffset(selection.end) == it.lineCount - 1 } ?: true
             val next = body.following(block.id)
             if (last && next != null) {
-                body.focus = Body.Focus(next.id, TextRange(0))
+                body.requestFocus(FocusTarget.BlockAt(next.id, TextRange(0)))
                 return true
             }
         }
         Key.DirectionLeft -> if (selection == TextRange(0)) {
-            body.previous(block.id)?.let { body.focus = Body.Focus(it.id, TextRange(it.field.text.length)) }
+            val previous = body.previous(block.id)
+            if (previous != null) {
+                body.requestFocus(FocusTarget.BlockAt(previous.id, TextRange(previous.field.text.length)))
+            } else {
+                body.requestFocus(FocusTarget.TitleAt(Int.MAX_VALUE))
+            }
             return true
         }
         Key.DirectionRight -> if (selection == TextRange(block.field.text.length)) {
-            body.following(block.id)?.let { body.focus = Body.Focus(it.id, TextRange(0)) }
-            return true
+            body.following(block.id)?.let {
+                body.requestFocus(FocusTarget.BlockAt(it.id, TextRange(0)))
+                return true
+            }
         }
-        else -> {}
+        else -> Unit
     }
     return false
 }
 
 @Composable
-private fun Marker(body: Body, row: BlockRow, entry: Body.Entry) {
+private fun Marker(body: Body, row: BlockRow, entry: Body.Entry, editable: Boolean) {
     val colors = MaterialTheme.colorScheme
     val prose = proseOf(row)
-    val marker = Modifier.widthIn(min = 22.dp).padding(top = 5.dp)
+    val collapsed by body.collapsed.collectAsStateWithLifecycle()
+    val marker = Modifier.widthIn(min = 22.dp).padding(top = 4.dp)
     when (row.type) {
-        "bulletListItem" -> Text(listOf("•", "◦", "▪")[entry.depth % 3], style = prose, color = palette.contentSecondary, modifier = marker)
-        "numberedListItem" -> Text("${entry.number}.", style = prose, color = palette.contentSecondary, modifier = marker)
-        "checkListItem" -> Checkbox(
-            checked = row.flag("checked"),
-            onCheckedChange = { body.check(row.id) },
-            modifier = Modifier.size(36.dp).semantics { contentDescription = "Done" },
+        "bulletListItem" -> Text(
+            listOf("•", "◦", "▪")[entry.depth % 3],
+            style = prose,
+            color = colors.onSurfaceVariant,
+            modifier = marker,
         )
-        "toggleListItem" -> Box(
-            Modifier.size(36.dp).clip(RoundedCornerShape(18.dp)).clickable { body.toggle(row.id) },
-            contentAlignment = Alignment.Center,
+        "numberedListItem" -> Text(
+            "${entry.number}.",
+            style = prose,
+            color = colors.onSurfaceVariant,
+            modifier = marker,
+        )
+        "checkListItem" -> Box(
+            Modifier.width(28.dp).height(33.dp).padding(end = 4.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Icon(
-                painterResource(R.drawable.ic_chevron_right),
-                contentDescription = if (row.id in body.collapsed) "Expand" else "Collapse",
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.rotate(if (row.id in body.collapsed || body.children(row.id).isEmpty()) 0f else 90f),
+            Checkbox(
+                checked = row.flag("checked"),
+                onCheckedChange = { if (editable) body.check(row.id) },
+                enabled = editable,
+                modifier = Modifier.size(22.dp).semantics { contentDescription = "Done" },
             )
         }
-        else -> Spacer(Modifier.width(4.dp))
+        "toggleListItem" -> {
+            val isCollapsed = row.id in collapsed
+            Box(
+                Modifier
+                    .width(26.dp)
+                    .height(33.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .clickable { body.toggleCollapse(row.id) },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = if (isCollapsed) "Expand" else "Collapse",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .rotate(if (isCollapsed || body.children(row.id).isEmpty()) 0f else 90f),
+                )
+            }
+        }
+        else -> Unit
     }
 }
 
-/**
- * The kinds a slash command's [query] names, as `demos/notes/lib/kinds.ts` matches them: those a
- * word of whose name it starts, in the menu's order.
- */
 fun slashKinds(query: String): List<Kind> {
     val wanted = query.trim().lowercase()
     if (wanted.isEmpty()) return KINDS
-    return KINDS.filter { kind -> kind.label.lowercase().let { label -> label.startsWith(wanted) || label.split(' ').any { it.startsWith(wanted) } } }
+    return KINDS.filter { kind ->
+        kind.label.lowercase().let { label ->
+            label.startsWith(wanted) || label.split(' ').any { it.startsWith(wanted) }
+        }
+    }
 }
 
-/** A table, read only: each cell's text in a grid that scrolls sideways. */
 @Composable
 private fun Table(table: JsonElement, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val rows = ((table as? JsonObject)?.get("rows") as? JsonArray).orEmpty()
+    val tableObj = table as? JsonObject
+    val rows = (tableObj?.get("rows") as? JsonArray).orEmpty()
     Column(
         modifier
             .horizontalScroll(rememberScrollState())
@@ -506,13 +655,24 @@ private fun Table(table: JsonElement, modifier: Modifier) {
     ) {
         rows.forEachIndexed { index, line ->
             val cells = ((line as? JsonObject)?.get("cells") as? JsonArray).orEmpty()
-            // Each cell fills the row's tallest, so a wrapped cell's neighbours draw their borders as tall.
-            Row(Modifier.height(IntrinsicSize.Min).background(if (index == 0) colors.surfaceContainerHigh else Color.Transparent)) {
+            Row(
+                Modifier
+                    .height(IntrinsicSize.Min)
+                    .background(if (index == 0) colors.surfaceContainerHigh else Color.Transparent),
+            ) {
                 for (cell in cells) {
                     Text(
                         cellText(cell),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.width(140.dp).fillMaxHeight().border(0.5.dp, colors.outlineVariant).padding(horizontal = 10.dp, vertical = 8.dp),
+                        style = if (index == 0) {
+                            MaterialTheme.typography.labelLarge
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                        modifier = Modifier
+                            .width(136.dp)
+                            .fillMaxHeight()
+                            .border(0.5.dp, colors.outlineVariant)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -520,10 +680,6 @@ private fun Table(table: JsonElement, modifier: Modifier) {
     }
 }
 
-/**
- * A block as a savepoint kept it, to read: the editor's look with nothing to press or type. A file
- * or picture shows nothing, since a savepoint keeps its token, not what the device can show.
- */
 @Composable
 fun KeptItem(saved: SavedBlock, number: Int) {
     val row = saved.row
@@ -531,93 +687,113 @@ fun KeptItem(saved: SavedBlock, number: Int) {
     val prose = proseOf(row)
     val depth = saved.depth.toInt()
     val styles = Styles(palette)
-    val words = AnnotatedString(row.content.text, styles.runs(row.content).map { (from, to, style) -> AnnotatedString.Range(style, from, to) })
-    val content = Modifier.padding(start = 24.dp * depth)
+    val words = AnnotatedString(
+        row.content.text,
+        styles.runs(row.content).map { (from, to, style) -> AnnotatedString.Range(style, from, to) },
+    )
+    val content = Modifier.padding(start = 20.dp * depth)
     when {
-        row.type == "divider" -> HorizontalDivider(content.padding(vertical = 18.dp), color = colors.outlineVariant)
+        row.type == "divider" -> HorizontalDivider(content.padding(vertical = 14.dp), color = colors.outlineVariant)
         row.table != null -> Table(row.table, content.padding(vertical = 6.dp))
-        !row.line -> {}
-        row.type == "codeBlock" -> Surface(content.fillMaxWidth().padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(Theme.radiusSmall)) {
+        !row.line -> Unit
+        row.type == "codeBlock" -> Surface(
+            content.fillMaxWidth().padding(vertical = 4.dp),
+            color = colors.surfaceContainerHigh,
+            shape = RoundedCornerShape(10.dp),
+        ) {
             Text(words, style = prose, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
         }
-        row.type == "callout" -> Surface(content.fillMaxWidth().padding(vertical = 4.dp), color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(Theme.radiusSmall)) {
+        row.type == "callout" -> Surface(
+            content.fillMaxWidth().padding(vertical = 4.dp),
+            color = colors.surfaceContainerLow,
+            shape = RoundedCornerShape(12.dp),
+        ) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Icon(painterResource(R.drawable.ic_lightbulb), contentDescription = null, tint = palette.contentSecondary, modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(20.dp))
-                Text(words, style = prose)
+                Icon(
+                    painterResource(R.drawable.ic_lightbulb),
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 10.dp, top = 2.dp).size(18.dp),
+                )
+                Text(words, style = prose, modifier = Modifier.weight(1f))
             }
         }
         row.type == "quote" -> {
-            val rule = palette.contentPrimary
+            val rule = colors.outline
             Text(
                 words,
                 style = prose,
                 modifier = content
-                    .drawBehind { drawRect(rule, Offset.Zero, Size(3.dp.toPx(), size.height)) }
-                    .padding(start = 14.dp, top = 5.dp, bottom = 5.dp),
+                    .fillMaxWidth()
+                    .drawBehind { drawRect(rule, Offset(0f, 4.dp.toPx()), Size(2.5.dp.toPx(), (size.height - 8.dp.toPx()).coerceAtLeast(0f))) }
+                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
             )
         }
         else -> Row(content.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            val marker = Modifier.widthIn(min = 22.dp).padding(top = 5.dp)
+            val marker = Modifier.widthIn(min = 22.dp).padding(top = 4.dp)
             when (row.type) {
-                "bulletListItem" -> Text(listOf("•", "◦", "▪")[depth % 3], style = prose, color = palette.contentSecondary, modifier = marker)
-                "numberedListItem" -> Text("$number.", style = prose, color = palette.contentSecondary, modifier = marker)
-                "checkListItem" -> Checkbox(checked = row.flag("checked"), onCheckedChange = null, enabled = false, modifier = Modifier.size(36.dp))
-                "toggleListItem" -> Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.rotate(90f))
-                }
-                else -> {}
+                "bulletListItem" -> Text(listOf("•", "◦", "▪")[depth % 3], style = prose, color = colors.onSurfaceVariant, modifier = marker)
+                "numberedListItem" -> Text("$number.", style = prose, color = colors.onSurfaceVariant, modifier = marker)
+                "checkListItem" -> Checkbox(checked = row.flag("checked"), onCheckedChange = null, modifier = Modifier.size(22.dp))
+                "toggleListItem" -> Icon(
+                    painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp, end = 4.dp).size(18.dp),
+                )
             }
-            val top = if (row.type == "heading") (if ((row.number("level") ?: 1) == 1) 14.dp else 10.dp) else 5.dp
-            Text(words, style = prose, modifier = Modifier.weight(1f).padding(top = top, bottom = if (row.type == "heading") 4.dp else 5.dp))
+            val top = if (row.type == "heading") (if ((row.number("level") ?: 1) == 1) 14.dp else 10.dp) else 4.dp
+            Text(words, style = prose, modifier = Modifier.weight(1f).padding(top = top, bottom = 4.dp))
         }
     }
 }
 
 private fun cellText(cell: JsonElement): String {
     val content = (cell as? JsonObject)?.get("content") ?: cell
-    fun text(item: JsonElement): String =
+    fun extract(item: JsonElement): String =
         when (item) {
-            is JsonArray -> item.joinToString("") { text(it) }
-            is JsonObject -> (item["text"] as? JsonPrimitive)?.content ?: item["content"]?.let(::text).orEmpty()
-            else -> ""
+            is JsonArray -> item.joinToString("") { extract(it) }
+            is JsonObject -> item.stringField("text") ?: item["content"]?.let(::extract).orEmpty()
+            is JsonPrimitive -> if (item.isString) item.content else ""
         }
-    return text(content)
+    return extract(content)
 }
 
-/** The address a file block names, resolved as the web resolves it: a device file's token through `files:resolve`. */
 @Composable
-private fun resolved(body: Body, row: BlockRow): String? {
+private fun resolvedAddress(body: Body, row: BlockRow): String? {
     val url = row.text("url").orEmpty()
-    var address by remember(url) { mutableStateOf<String?>(null) }
-    LaunchedEffect(url) { body.resolve(url).collect { address = it } }
+    val flow = remember(body, url) { body.resolve(url) }
+    val address by flow.collectAsStateWithLifecycle(initialValue = null)
     return address
 }
 
-/**
- * An image block: the picture this device stored shown at once, else the file storage answers,
- * in the frame its recorded size gives so the block never jumps; a tap opens it full screen.
- */
 @Composable
 private fun Picture(body: Body, row: BlockRow, modifier: Modifier) {
     val url = row.text("url").orEmpty()
     val held = body.previews[url]
-    val address = if (held == null) resolved(body, row) else null
-    var image by remember(url) { mutableStateOf(held) }
-    var viewing by remember { mutableStateOf(false) }
-    LaunchedEffect(address) {
-        if (image != null) return@LaunchedEffect
-        image = withContext(Dispatchers.IO) {
-            when {
-                address != null -> runCatching { URL(address).openStream().use { it.readBytes() } }.getOrNull()?.let(::decode)
-                else -> null
+    val address = if (held == null) resolvedAddress(body, row) else null
+    val image by produceState(initialValue = held, key1 = held, key2 = address) {
+        if (value == null && address != null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { URL(address).openStream().use { it.readBytes() } }.getOrNull()?.let(::decode)
             }
         }
     }
+    var viewing by remember { mutableStateOf(false) }
+
     val width = row.number("width") ?: image?.width
     val height = row.number("height") ?: image?.height
     Column(modifier) {
-        val frame = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
-            .then(if (width != null && height != null && width > 0 && height > 0) Modifier.aspectRatio(width.toFloat() / height) else Modifier.height(180.dp))
+        val frame = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .then(
+                if (width != null && height != null && width > 0 && height > 0) {
+                    Modifier.aspectRatio(width.toFloat() / height)
+                } else {
+                    Modifier.height(180.dp)
+                },
+            )
         val shown = image
         if (shown != null) {
             Image(
@@ -628,18 +804,26 @@ private fun Picture(body: Body, row: BlockRow, modifier: Modifier) {
             )
         } else {
             Box(frame.background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_image), contentDescription = row.text("name"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(
+                    painterResource(R.drawable.ic_image),
+                    contentDescription = row.text("name"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         row.text("caption")?.takeIf { it.isNotEmpty() }?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
     }
     val open = image
     if (viewing && open != null) Viewer(open, row.text("name").orEmpty(), address) { viewing = false }
 }
 
-/** An image's bytes decoded at most 1440 pixels wide, as the block shows it. */
 private fun decode(bytes: ByteArray): ImageBitmap? =
     runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -649,7 +833,6 @@ private fun decode(bytes: ByteArray): ImageBitmap? =
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
     }.getOrNull()
 
-/** The image full screen: pinch to zoom, drag to pan, share, close. */
 @Composable
 private fun Viewer(image: ImageBitmap, name: String, address: String?, close: () -> Unit) {
     val context = LocalContext.current
@@ -661,7 +844,8 @@ private fun Viewer(image: ImageBitmap, name: String, address: String?, close: ()
                 image,
                 contentDescription = name,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             scale = (scale * zoom).coerceIn(1f, 6f)
@@ -677,39 +861,58 @@ private fun Viewer(image: ImageBitmap, name: String, address: String?, close: ()
             )
             Row(Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(8.dp)) {
                 if (address != null && address.startsWith("http")) {
-                    IconButton(onClick = {
-                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, address)
-                        context.startActivity(Intent.createChooser(send, name))
-                    }) { Icon(painterResource(R.drawable.ic_share), contentDescription = "Share", tint = Color.White) }
+                    IconButton(
+                        onClick = {
+                            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, address)
+                            context.startActivity(Intent.createChooser(send, name))
+                        },
+                    ) {
+                        Icon(painterResource(R.drawable.ic_share), contentDescription = "Share", tint = Color.White)
+                    }
                 }
-                IconButton(onClick = close) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Close", tint = Color.White) }
+                IconButton(onClick = close) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close", tint = Color.White)
+                }
             }
         }
     }
 }
 
-/** An image being stored: its picture at once, a progress line while it stores, and its failure with a retry. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun UploadItem(upload: Body.Upload, depth: Int) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(start = 32.dp + 24.dp * depth, end = 20.dp, top = 6.dp, bottom = 6.dp)) {
+    val uploadState by upload.state.collectAsStateWithLifecycle()
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp + 20.dp * depth, end = 20.dp, top = 6.dp, bottom = 6.dp),
+    ) {
         Box {
             Image(
                 upload.preview,
                 contentDescription = upload.name,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().aspectRatio(upload.preview.width.toFloat() / upload.preview.height).clip(MaterialTheme.shapes.large),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(upload.preview.width.toFloat() / upload.preview.height)
+                    .clip(MaterialTheme.shapes.medium),
             )
-            if (upload.failure == null) {
+            if (uploadState is Body.UploadState.Underway) {
                 LinearWavyProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp))
             }
         }
-        upload.failure?.let { failure ->
+        val failed = uploadState as? Body.UploadState.Failed
+        if (failed != null) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_sync_problem), contentDescription = null, tint = colors.error)
                 Spacer(Modifier.width(8.dp))
-                Text(if (failure is Failure.Said) "Not saved: ${failure.message}" else "Not saved", style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.weight(1f))
+                Text(
+                    if (failed.failure is Failure.Said) "Not saved: ${failed.failure.message}" else "Not saved",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
+                    modifier = Modifier.weight(1f),
+                )
                 TextButton(onClick = upload::store) { Text("Retry") }
             }
         }
@@ -717,36 +920,40 @@ fun UploadItem(upload: Body.Upload, depth: Int) {
 }
 
 @Composable
-private fun FileCard(body: Body, row: BlockRow, modifier: Modifier, @DrawableRes icon: Int = R.drawable.ic_attach_file) {
+private fun FileCard(
+    body: Body,
+    row: BlockRow,
+    modifier: Modifier,
+    @DrawableRes icon: Int = R.drawable.ic_attach_file,
+) {
     val context = LocalContext.current
-    val address = resolved(body, row)
+    val address = resolvedAddress(body, row)
     OutlinedCard(
         onClick = { address?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) } },
         enabled = address != null,
-        shape = MaterialTheme.shapes.large,
+        shape = MaterialTheme.shapes.medium,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(row.text("name")?.ifEmpty { null } ?: row.type.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    row.text("name")?.ifEmpty { null } ?: row.type.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.titleSmall,
+                )
                 Text(row.type, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
-/** Lays the row's marks over the buffer's text as [styles] shows them, replacing the styles it held. */
-fun TextFieldBuffer.restyle(styles: Styles, rich: BlockRow.Rich) {
-    for (held in getSpanStyles(TextRange(0, length))) removeStyle(held)
-    for ((from, to, style) in styles.runs(rich)) {
-        if (from < to && to <= length) addStyle(style, TextRange(from, to), ExpandPolicy.InsideOnly)
-    }
-}
-
-/** Space below the last block: a tap there writes at the end of the body. */
 @Composable
 fun BodyEnd(body: Body) {
-    Box(Modifier.fillMaxWidth().height(120.dp).clickable(interactionSource = null, indication = null) { body.append() })
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(96.dp)
+            .clickable(interactionSource = null, indication = null) { body.append() },
+    )
 }

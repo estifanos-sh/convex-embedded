@@ -3,6 +3,7 @@ package dev.convex.android
 import android.content.Context
 import android.util.Log
 import dev.convex.embedded.wire.CallKind
+import dev.convex.embedded.wire.Paused
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -69,13 +70,14 @@ open class ConvexClient(
             timeOfOldestInflightRequest = null,
             hasEverConnected = false,
             connectionCount = 0,
-            connectionRetries = 0,
+            connectionRetries = if (deploymentUrl.isEmpty()) 1 else 0,
             inflightMutations = 0,
             inflightActions = 0,
         )
     )
     private val _protocolFlow = MutableStateFlow(ProtocolState.CURRENT)
     private val _failureFlow = MutableStateFlow<ClientException.EmbeddedException?>(null)
+    private val _pausedFlow = MutableStateFlow<Paused?>(null)
     private val webSocketStateSubscriber = object : ConnectionStateSubscriber {
         override fun onStateChange(state: WebSocketState) {
             _webSocketStateFlow.value = state
@@ -100,6 +102,10 @@ open class ConvexClient(
 
         override fun onFailureChange(failure: ClientException.EmbeddedException?) {
             _failureFlow.value = failure
+        }
+
+        override fun onPausedChange(paused: Paused?) {
+            _pausedFlow.value = paused
         }
     }
 
@@ -131,6 +137,9 @@ open class ConvexClient(
 
     /// docs/spec/sync/status.yaml, Hosts, Failed
     val failureFlow: StateFlow<ClientException.EmbeddedException?> = _failureFlow.asStateFlow()
+
+    /// docs/spec/sync/status.yaml, Paused
+    val pausedFlow: StateFlow<Paused?> = _pausedFlow.asStateFlow()
 
     /// docs/spec/runtime/kotlin.yaml, Session; docs/spec/sync/peers.yaml, Observed
     val peersFlow: Flow<List<PeerRoom>> = flow {

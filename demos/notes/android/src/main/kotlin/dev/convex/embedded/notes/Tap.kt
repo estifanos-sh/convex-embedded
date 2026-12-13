@@ -10,15 +10,13 @@ import java.io.IOException
 
 /**
  * Holding two phones together (`docs/spec/sync/keys.yaml`, Approved): the phone waiting to be
- * added answers an ISO-DEP read of this app's AID with its request text, and the phone already
- * added reads it in reader mode and opens the approval sheet, as a scanned code does. It answers
- * only while the Add this phone screen shows the same text as a code, on an unlocked screen, so
- * the field discloses nothing the screen does not.
+ * added answers an ISO-DEP read of this app's AID with its request text while the Add this phone
+ * screen shows it (`AppServices.nfcRequest`).
  */
 class Tap : HostApduService() {
     override fun processCommandApdu(command: ByteArray, extras: Bundle?): ByteArray {
-        val workspace = (application as NotesApplication).app.workspace
-        val request = workspace?.keys?.value?.request?.takeIf { workspace.route == Route.Locked }
+        val app = application
+        val request = if (app is NotesApplication) app.services.nfcRequest.value else null
         if (!command.contentEquals(SELECT) || request == null) return MISSING
         return request.toByteArray(Charsets.US_ASCII) + DONE
     }
@@ -26,7 +24,6 @@ class Tap : HostApduService() {
     override fun onDeactivated(reason: Int) = Unit
 
     companion object {
-        /** A proprietary AID: F0 then "NOTES". Its registration is `res/xml/tap.xml`. */
         private val AID = byteArrayOf(0xF0.toByte(), 0x4E, 0x4F, 0x54, 0x45, 0x53)
         val SELECT = byteArrayOf(0x00, 0xA4.toByte(), 0x04, 0x00, AID.size.toByte()) + AID + byteArrayOf(0x00)
         val DONE = byteArrayOf(0x90.toByte(), 0x00)
@@ -34,15 +31,16 @@ class Tap : HostApduService() {
     }
 }
 
-/**
- * The reading side, on while the activity is resumed and this phone holds the keys: a request
- * read from a phone held against it goes to [read] on the main thread.
- */
 class Reader(private val activity: Activity, private val read: (String) -> Unit) : NfcAdapter.ReaderCallback {
     private val adapter: NfcAdapter? = NfcAdapter.getDefaultAdapter(activity)
 
     fun open() {
-        adapter?.enableReaderMode(activity, this, NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null)
+        adapter?.enableReaderMode(
+            activity,
+            this,
+            NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK,
+            null,
+        )
     }
 
     fun close() {

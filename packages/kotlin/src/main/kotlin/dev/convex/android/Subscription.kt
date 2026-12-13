@@ -2,7 +2,6 @@ package dev.convex.android
 
 import android.util.Log
 import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -27,13 +26,14 @@ internal fun <T> subscription(
     }
 }
 
+/// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries/watches.yaml, Transition
 private class Results<T>(private val deserializer: DeserializationStrategy<T>) : QuerySubscriber, TypedSubscriber {
     private sealed interface Slot<out T> {
         object Idle : Slot<Nothing>
 
         class Held<T>(val result: Result<T>) : Slot<T>
 
-        class Parked<T>(val taker: CancellableContinuation<Result<T>>) : Slot<T>
+        class Parked(val taker: CancellableContinuation<Unit>) : Slot<Nothing>
 
         class Kept<T>(val last: Result<T>, val error: Throwable) : Slot<T>
 
@@ -42,91 +42,110 @@ private class Results<T>(private val deserializer: DeserializationStrategy<T>) :
 
     private var slot: Slot<T> = Slot.Idle
 
-    /// docs/spec/runtime/kotlin.yaml, Subscribed
-    private fun take(taker: CancellableContinuation<Result<T>>?): Slot<T> =
+    private fun take(taker: CancellableContinuation<Unit>?): Slot<T> =
         synchronized(this) {
-            when (val now = slot) {
-                is Slot.Held -> now.also { slot = Slot.Idle }
-                is Slot.Kept -> now.also { slot = Slot.Ended(now.error) }
-                is Slot.Ended -> now
-                is Slot.Idle, is Slot.Parked -> now.also { if (taker != null) slot = Slot.Parked(taker) }
+            if (taker == null) {
+                when (val now = slot) {
+                    is Slot.Held -> now.also { slot = Slot.Idle }
+                    is Slot.Kept -> now.also { slot = Slot.Ended(now.error) }
+                    is Slot.Ended, Slot.Idle, is Slot.Parked -> now
+                }
+            } else {
+                when (val now = slot) {
+                    is Slot.Held, is Slot.Kept, is Slot.Ended -> now
+                    Slot.Idle, is Slot.Parked -> now.also { slot = Slot.Parked(taker) }
+                }
             }
         }
 
     suspend fun next(): Result<T> {
-        when (val now = take(null)) {
-            is Slot.Held -> return now.result
-            is Slot.Kept -> return now.last
-            is Slot.Ended -> throw now.error
-            is Slot.Idle, is Slot.Parked -> Unit
-        }
-        return suspendCancellableCoroutine { taker ->
-            when (val now = take(taker)) {
-                is Slot.Held -> taker.resume(now.result)
-                is Slot.Kept -> taker.resume(now.last)
-                is Slot.Ended -> taker.resumeWithException(now.error)
-                is Slot.Idle, is Slot.Parked ->
-                    taker.invokeOnCancellation {
-                        synchronized(this) { if ((slot as? Slot.Parked)?.taker === taker) slot = Slot.Idle }
-                    }
+        while (true) {
+            when (val now = take(null)) {
+                is Slot.Held -> return now.result
+                is Slot.Kept -> return now.last
+                is Slot.Ended -> throw now.error
+                Slot.Idle, is Slot.Parked -> Unit
             }
-        }
-    }
-
-    private fun send(result: Result<T>) {
-        val taker = synchronized(this) {
-            when (val now = slot) {
-                is Slot.Kept, is Slot.Ended -> return
-                is Slot.Parked -> now.taker.also { slot = Slot.Idle }
-                is Slot.Idle, is Slot.Held -> {
-                    slot = Slot.Held(result)
-                    return
+            suspendCancellableCoroutine<Unit> { taker ->
+                when (take(taker)) {
+                    is Slot.Held, is Slot.Kept, is Slot.Ended -> taker.resume(Unit)
+                    Slot.Idle, is Slot.Parked ->
+                        taker.invokeOnCancellation {
+                            synchronized(this) { if ((slot as? Slot.Parked)?.taker === taker) slot = Slot.Idle }
+                        }
                 }
             }
         }
-        taker.resume(result)
     }
 
-    private fun end(error: Throwable) {
+    private fun deposit(result: Result<T>): (() -> Unit)? {
         val taker = synchronized(this) {
             when (val now = slot) {
-                is Slot.Kept, is Slot.Ended -> return
-                is Slot.Parked -> now.taker.also { slot = Slot.Ended(error) }
-                is Slot.Held -> null.also { slot = Slot.Kept(now.result, error) }
-                is Slot.Idle -> null.also { slot = Slot.Ended(error) }
+                is Slot.Kept, is Slot.Ended -> return null
+                is Slot.Parked -> {
+                    slot = Slot.Held(result)
+                    now.taker
+                }
+                Slot.Idle, is Slot.Held -> {
+                    slot = Slot.Held(result)
+                    return null
+                }
             }
         }
-        taker?.resumeWithException(error)
+        return { if (taker.isActive) taker.resume(Unit) }
+    }
+
+    private fun depositEnd(error: Throwable): (() -> Unit)? {
+        val taker = synchronized(this) {
+            when (val now = slot) {
+                is Slot.Kept, is Slot.Ended -> return null
+                is Slot.Parked -> {
+                    slot = Slot.Ended(error)
+                    now.taker
+                }
+                is Slot.Held -> {
+                    slot = Slot.Kept(now.result, error)
+                    return null
+                }
+                Slot.Idle -> {
+                    slot = Slot.Ended(error)
+                    return null
+                }
+            }
+        }
+        return { if (taker.isActive) taker.resume(Unit) }
     }
 
     override fun onUpdate(value: String) {
-        decoded { jsonApi.decodeFromString(deserializer, value) }()
+        prepareDecoded { jsonApi.decodeFromString(deserializer, value) }()?.invoke()
     }
 
-    override fun decoded(tree: JsonElement, memo: Memo): () -> Unit = decoded { memo.decode(deserializer, tree) }
+    override fun prepare(tree: JsonElement, memo: Memo): () -> (() -> Unit)? =
+        prepareDecoded { memo.decode(deserializer, tree) }
 
-    private fun decoded(decode: () -> T): () -> Unit {
+    private fun prepareDecoded(decode: () -> T): () -> (() -> Unit)? =
         try {
             val data = decode()
-            return { send(Result.success(data)) }
+            ({ deposit(Result.success(data)) })
         } catch (e: Throwable) {
             // docs/spec/runtime/kotlin.yaml, Subscribed
             val message = "error handling data from FFI"
             // docs/spec/runtime/kotlin.yaml, Subscribed
             Log.e("QuerySubscriber.onUpdate", "$message: ${e::class.java.name}")
-            return { end(CancellationException(message, e)) }
+            ({ depositEnd(CancellationException(message, e)) })
         }
-    }
 
-    override fun onEmbeddedError(error: ClientException.EmbeddedException) {
-        send(Result.failure(ServerError.from(error)))
-    }
+    override fun depositEmbeddedError(error: ClientException.EmbeddedException): (() -> Unit)? =
+        deposit(Result.failure(ServerError.from(error)))
+
+    override fun depositError(message: String, value: String?): (() -> Unit)? =
+        deposit(
+            Result.failure(
+                if (value == null) ServerError(message) else ConvexError(message, value),
+            ),
+        )
 
     override fun onError(message: String, value: String?) {
-        if (value == null) {
-            send(Result.failure(ServerError(message)))
-        } else {
-            send(Result.failure(ConvexError(message, value)))
-        }
+        depositError(message, value)?.invoke()
     }
 }

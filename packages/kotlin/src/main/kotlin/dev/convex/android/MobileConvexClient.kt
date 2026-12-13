@@ -13,6 +13,7 @@ import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
 import dev.convex.embedded.wire.KeysReport
+import dev.convex.embedded.wire.Paused
 import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.WireException
 import dev.convex.embedded.wire.WireFailure
@@ -96,6 +97,7 @@ class MobileConvexClient(
             var state: ConnectionState? = null
             var protocolState = ProtocolState.CURRENT
             var ended: Failure? = null
+            var paused: Paused? = null
             val connection = subscriber as? ConnectionStateSubscriber
             withContext(opened.host) {
                 opened.onStatus = { status ->
@@ -123,6 +125,10 @@ class MobileConvexClient(
                         if (status.ended != ended) {
                             ended = status.ended
                             connection.onFailureChange(status.ended?.let { coded(it.code ?: "EMBEDDED_REPLICATION", it.message, it.refusal) })
+                        }
+                        if (status.paused != paused) {
+                            paused = status.paused
+                            connection.onPausedChange(status.paused)
                         }
                     }
                     if (status.isWebSocketConnected != connected) {
@@ -274,30 +280,30 @@ class MobileConvexClient(
         }
     }
 
-    /// docs/spec/runtime/kotlin.yaml, Marshalled, Tree
+    /// docs/spec/runtime/kotlin.yaml, Marshalled, Tree, Main; docs/spec/mutations/settlement.yaml, Answered
     internal suspend fun run(kind: CallKind, name: String, args: Map<String, String>): JsonElement {
         val landed = if (kind == CallKind.Mutation) taken.make() else null
-        var opened = false
-        try {
-            return hosted { device ->
+        val (device, call, answered) = try {
+            hosted { device ->
                 val request = device.request(kind, name, encode(args), landed)
                 val (call, answered) = device.open { id -> CoreInput.Call(id, request) }
-                opened = true
-                val answer = try {
-                    answered.await()
-                } catch (error: CancellationException) {
-                    device.abandon(call)
-                    throw error
-                } catch (error: Exception) {
-                    throw failure(error)
-                } finally {
-                    device.settled(call)
-                }
-                value(answer)
+                Triple(device, call, answered)
             }
-        } finally {
-            if (kind == CallKind.Mutation && !opened) taken.unmake()
+        } catch (error: Throwable) {
+            if (kind == CallKind.Mutation) taken.unmake()
+            throw error
         }
+        val answer = try {
+            answered.await()
+        } catch (error: CancellationException) {
+            device.scope.launch { device.abandon(call) }
+            throw error
+        } catch (error: Exception) {
+            throw failure(error)
+        } finally {
+            device.scope.launch { device.settled(call) }
+        }
+        return value(answer)
     }
 
     private class Watcher(private val subscriber: QuerySubscriber) : Follower {
@@ -313,7 +319,7 @@ class MobileConvexClient(
         private var hold: Hold = Hold.None
         private var spelled = 16
 
-        override fun publish(publication: Publication, unheld: () -> Unit): (() -> Unit)? {
+        override fun publish(publication: Publication, unheld: () -> Unit): (() -> (() -> Unit)?)? {
             val was = hold
             hold = Hold.None
             val answer = publication.answer
@@ -341,22 +347,25 @@ class MobileConvexClient(
             }
         }
 
-        private fun landed(node: JsonElement, memo: Memo, publication: Publication): () -> Unit {
+        private fun landed(node: JsonElement, memo: Memo, publication: Publication): () -> (() -> Unit)? {
             hold = Hold.Held(node, memo)
-            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data(publication.json(node, spelled).also { spelled = it.length }))
-            return typed.decoded(node, memo)
+            val typed = subscriber as? TypedSubscriber
+                ?: return deliver(Held.Data(publication.json(node, spelled).also { spelled = it.length }))
+            return typed.prepare(node, memo)
         }
 
-        private fun deliver(held: Held): () -> Unit {
+        private fun deliver(held: Held): () -> (() -> Unit)? {
             val typed = subscriber as? TypedSubscriber
             return when (held) {
-                is Held.Data -> { { subscriber.onUpdate(held.json) } }
+                is Held.Data -> ({ ({ subscriber.onUpdate(held.json) }) })
                 is Held.Error -> {
                     if (held.data == null && held.code != null && typed != null) {
                         val error = coded(held.code, held.message, held.refusal)
-                        ({ typed.onEmbeddedError(error) })
+                        ({ typed.depositEmbeddedError(error) })
+                    } else if (typed != null) {
+                        ({ typed.depositError(held.message, held.data) })
                     } else {
-                        ({ subscriber.onError(held.message, held.data) })
+                        ({ ({ subscriber.onError(held.message, held.data) }) })
                     }
                 }
             }

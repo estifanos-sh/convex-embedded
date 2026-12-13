@@ -1,44 +1,55 @@
 package dev.convex.embedded.notes
 
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import dev.convex.android.ConvexClientWithAuth
 import dev.convex.android.Session
 import dev.convex.android.SessionState
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.plus
 
 class NotesActivity : ComponentActivity() {
+    private val viewModel: NotesViewModel by viewModels {
+        val app = application
+        val services = if (app is NotesApplication) app.services else AppServices(applicationContext)
+        NotesViewModel.factory(services)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { NotesScreen(app) }
+        setContent { NotesScreen(viewModel) }
         if (savedInstanceState == null) drill(intent)
         link(intent)
-        // Reader mode turns this phone's own card emulation off, so it is on only on a phone
-        // holding the keys, and never on one waiting to be added.
-        val reader = Reader(this) { request -> app.workspace?.approving = request }
+        val reader = Reader(this) { request -> viewModel.workspace?.requestApproval(request) }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 try {
-                    snapshotFlow { app.workspace?.let { !it.locked && it.keys.value != null } == true }.collect { holds ->
+                    viewModel.canReadNfc.collect { holds ->
                         if (holds) reader.open() else reader.close()
                     }
                 } finally {
@@ -54,164 +65,237 @@ class NotesActivity : ComponentActivity() {
         link(intent)
     }
 
-    private val app: AppModel
-        get() = (application as NotesApplication).app
-
     private fun drill(intent: Intent) {
-        intent.getStringExtra("drill")?.let { steps -> app.scope.launch { Drill.run(app, this@NotesActivity, steps) } }
+        intent.getStringExtra("drill")?.let { steps ->
+            viewModel.runDrill(this, steps)
+        }
     }
 
-    /**
-     * An invite link the system opened here, `<origin>/join#<text>`: its fragment, as the link
-     * carries it, is what `keys.unlock` reads (the web's `location.hash`).
-     */
     private fun link(intent: Intent) {
         if (intent.action != Intent.ACTION_VIEW) return
         val path = intent.data?.path?.trimEnd('/') ?: return
-        if (path == "/join") app.join(intent.data?.encodedFragment.orEmpty())
+        if (path == "/join") viewModel.join(intent.data?.encodedFragment.orEmpty())
     }
 }
 
-/** The process's one client and model: an activity recreated on rotation finds them as they were. */
-class NotesApplication : android.app.Application() {
-    val app by lazy { AppModel(this) }
+class NotesApplication : Application() {
+    val services by lazy { AppServices(this) }
 }
 
-/**
- * The app's one composition root: the client signed in with a passkey, the replication link, the peer
- * session with this user's other devices, and the signed-in [Workspace].
- */
-class AppModel(private val context: Context) {
-    val scope: CoroutineScope = MainScope() + Dispatchers.Main.immediate
-    private val signIn = SignIn(context.getSharedPreferences("notes", Context.MODE_PRIVATE), BuildConfig.DEPLOYMENT_URL)
-    private val telemetry = BuildConfig.SITE_URL.takeIf { it.isNotEmpty() }?.let { Telemetry(it, BuildConfig.DEPLOYMENT_URL, context) }
+class AppServices(val appContext: Context) {
+    val signIn = SignIn(
+        appContext.getSharedPreferences("notes", Context.MODE_PRIVATE),
+        BuildConfig.DEPLOYMENT_URL,
+    )
+    private val telemetry = BuildConfig.SITE_URL
+        .takeIf { it.isNotEmpty() }
+        ?.let { Telemetry(it, BuildConfig.DEPLOYMENT_URL, appContext) }
     val client = ConvexClientWithAuth(BuildConfig.DEPLOYMENT_URL, signIn, exporter = telemetry)
-    val connection = Connection(scope, client, deployed = BuildConfig.DEPLOYMENT_URL.isNotEmpty())
-    val perf = Perf()
+    val nfcRequest = MutableStateFlow<String?>(null)
+}
 
-    /**
-     * Where sign-in stands. [Restore] and [Entry] wait on a sign-in and end on its answer, only
-     * while still the current state; [Exit] waits on a sign-out, which a sign-in awaits before it
-     * starts, so it never signs out the user who signed in meanwhile.
-     */
-    sealed interface Auth {
-        /** Signing in again with the session this device holds. */
-        data object Restore : Auth
+sealed interface AuthPhase {
+    data class Remembered(val pendingInvite: String? = null) : AuthPhase
 
-        data object SignedOut : Auth
+    data class SignedOut(val draftName: String = "", val pendingInvite: String? = null) : AuthPhase
 
-        data class Failed(val failure: Failure) : Auth {
-            val message: String
-                get() = failure.message
+    data class SigningIn(val name: String, val pendingInvite: String? = null) : AuthPhase
+
+    data class SignInFailed(
+        val draftName: String,
+        val failure: Failure,
+        val pendingInvite: String? = null,
+    ) : AuthPhase
+
+    data class SignedIn(val workspace: Workspace) : AuthPhase
+
+    data class SigningOut(val done: Job, val pendingInvite: String? = null) : AuthPhase
+
+    val pendingInviteOrNull: String?
+        get() = when (this) {
+            is Remembered -> pendingInvite
+            is SignedOut -> pendingInvite
+            is SigningIn -> pendingInvite
+            is SignInFailed -> pendingInvite
+            is SigningOut -> pendingInvite
+            is SignedIn -> null
+        }
+}
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class NotesViewModel(val services: AppServices) : ViewModel() {
+    val client = services.client
+
+    private val _session = MutableStateFlow<SessionState>(SessionState.Closed)
+    val session: StateFlow<SessionState> = _session.asStateFlow()
+
+    val connection = Connection(
+        scope = viewModelScope,
+        client = client,
+        sessionFlow = _session,
+        onOnline = { workspace?.reopen() },
+    )
+
+    private val _auth = MutableStateFlow<AuthPhase>(
+        if (services.signIn.remembered) AuthPhase.Remembered() else AuthPhase.SignedOut(),
+    )
+    val auth: StateFlow<AuthPhase> = _auth.asStateFlow()
+
+    private val _themeOverride = MutableStateFlow<Boolean?>(null)
+    val themeOverride: StateFlow<Boolean?> = _themeOverride.asStateFlow()
+
+    val workspace: Workspace?
+        get() = when (val now = _auth.value) {
+            is AuthPhase.SignedIn -> now.workspace
+            else -> null
         }
 
-        /** Signing in or up as a username just given, with a passkey. */
-        class Entry : Auth
-
-        data class SignedIn(val workspace: Workspace) : Auth
-
-        /** Signing out: [done] ends once the client is logged out. */
-        data class Exit(val done: Job) : Auth
-    }
-
-    var auth by mutableStateOf<Auth>(if (signIn.remembered) Auth.Restore else Auth.SignedOut)
-        private set
-
-    /** The signed-in user's workspace; null while not signed in. */
-    val workspace: Workspace?
-        get() = (auth as? Auth.SignedIn)?.workspace
-
-    /**
-     * The peer session with this user's other devices, always open: it dials nothing while no
-     * member is reachable (`docs/spec/sync/peers.yaml`, Dialed).
-     */
-    var session by mutableStateOf<SessionState>(SessionState.Closed)
-        private set
-
-    /** An invite link opened while signed out, which the workspace opens once signed in. */
-    private var invited: String? = null
-
-    /** The theme a drill pins for a screenshot; null follows the system. */
-    var dark by mutableStateOf<Boolean?>(null)
+    val canReadNfc: StateFlow<Boolean> = _auth
+        .flatMapLatest { phase ->
+            when (phase) {
+                is AuthPhase.SignedIn -> phase.workspace.keys.state.combine(phase.workspace.route) { keys, route ->
+                    val unlocked = keys.valueOrNull?.let { !it.locked } == true
+                    unlocked && route != Route.Locked
+                }
+                else -> flowOf(false)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     init {
-        connection.opened = { workspace?.reopen() }
-        scope.launch {
+        viewModelScope.launch {
             try {
-                Session.open(client).stateFlow.collect { session = it }
+                Session.open(client).stateFlow.collect { _session.value = it }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
             }
         }
-        if (auth == Auth.Restore) scope.launch { start(Auth.Restore, client.loginFromCache()) }
+        val initial = _auth.value
+        if (initial is AuthPhase.Remembered) {
+            viewModelScope.launch {
+                finishSignIn(initial, "", client.loginFromCache())
+            }
+        }
     }
 
-    /** Signs in or up as [name] with a passkey, its sheet shown over [activity]. */
+    fun updateSignInName(next: String) {
+        when (val now = _auth.value) {
+            is AuthPhase.SignedOut -> _auth.value = now.copy(draftName = next)
+            is AuthPhase.SignInFailed -> _auth.value = AuthPhase.SignedOut(draftName = next, pendingInvite = now.pendingInvite)
+            else -> Unit
+        }
+    }
+
+    fun submitSignIn(activity: Context) {
+        val draft = when (val now = _auth.value) {
+            is AuthPhase.SignedOut -> now.draftName.trim()
+            is AuthPhase.SignInFailed -> now.draftName.trim()
+            else -> return
+        }
+        if (draft.isEmpty()) return
+        viewModelScope.launch { signIn(draft, activity) }
+    }
+
     suspend fun signIn(name: String, activity: Context) {
-        var now = auth
-        while (now is Auth.Exit) {
+        var now = _auth.value
+        while (now is AuthPhase.SigningOut) {
             now.done.join()
-            now = auth
+            now = _auth.value
         }
+        val invite = now.pendingInviteOrNull
         when (now) {
-            is Auth.Entry, is Auth.Exit -> return
-            is Auth.SignedIn -> now.workspace.close()
-            Auth.Restore, Auth.SignedOut, is Auth.Failed -> Unit
+            is AuthPhase.SigningIn, is AuthPhase.SigningOut -> return
+            is AuthPhase.SignedIn -> now.workspace.close()
+            is AuthPhase.Remembered, is AuthPhase.SignedOut, is AuthPhase.SignInFailed -> Unit
         }
-        val entry = Auth.Entry()
-        auth = entry
-        signIn.name = name
+        val entry = AuthPhase.SigningIn(name, invite)
+        _auth.value = entry
+        services.signIn.name = name
         val result = try {
             client.login(activity)
         } catch (error: CancellationException) {
-            if (auth === entry) auth = Auth.SignedOut
+            if (_auth.value === entry) _auth.value = AuthPhase.SignedOut(draftName = name, pendingInvite = invite)
             throw error
         }
-        start(entry, result)
+        finishSignIn(entry, name, result)
     }
 
-    private fun start(asked: Auth, result: Result<Account>) {
-        if (auth !== asked) return
-        auth = result.fold(
+    private fun finishSignIn(asked: AuthPhase, typedName: String, result: Result<Account>) {
+        if (_auth.value !== asked) return
+        val invite = asked.pendingInviteOrNull
+        _auth.value = result.fold(
             { account ->
-                Auth.SignedIn(
-                    Workspace(this, account.user, account.name).also { opened ->
-                        invited?.let { opened.go(Route.Join(it)) }
-                        invited = null
-                    },
+                val opened = Workspace(
+                    services = services,
+                    scope = viewModelScope,
+                    sync = connection.state,
+                    user = account.user,
+                    name = account.name,
+                    onSignOut = { viewModelScope.launch { signOut() } },
                 )
+                if (!invite.isNullOrEmpty()) opened.openJoin(invite)
+                AuthPhase.SignedIn(opened)
             },
-            {
-                if (asked == Auth.Restore) Auth.SignedOut
-                else Auth.Failed((it as? SignInRefused)?.let { refused -> Failure.Said(refused.message ?: "") } ?: explain(it))
+            { err ->
+                if (asked is AuthPhase.Remembered) {
+                    AuthPhase.SignedOut(pendingInvite = invite)
+                } else {
+                    val failure = when (err) {
+                        is SignInRefused -> Failure.Said(err.message.orEmpty())
+                        else -> explain(err)
+                    }
+                    AuthPhase.SignInFailed(draftName = typedName, failure = failure, pendingInvite = invite)
+                }
             },
         )
     }
 
-    /** Opens the invite link whose text is [text]: now, or once someone signs in. */
     fun join(text: String) {
-        val opened = workspace
-        if (opened == null) invited = text else opened.go(Route.Join(text))
+        when (val now = _auth.value) {
+            is AuthPhase.SignedIn -> now.workspace.openJoin(text)
+            is AuthPhase.Remembered -> _auth.value = now.copy(pendingInvite = text)
+            is AuthPhase.SignedOut -> _auth.value = now.copy(pendingInvite = text)
+            is AuthPhase.SigningIn -> _auth.value = now.copy(pendingInvite = text)
+            is AuthPhase.SignInFailed -> _auth.value = now.copy(pendingInvite = text)
+            is AuthPhase.SigningOut -> _auth.value = now.copy(pendingInvite = text)
+        }
     }
 
-    /** Signs out: the workspace closes, then the client logs out. A second call awaits the first. */
     suspend fun signOut() {
-        when (val now = auth) {
-            is Auth.Exit -> now.done.join()
-            is Auth.SignedIn -> {
-                val done = scope.launch(start = CoroutineStart.LAZY) {
+        when (val now = _auth.value) {
+            is AuthPhase.SigningOut -> now.done.join()
+            is AuthPhase.SignedIn -> {
+                val done = viewModelScope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        client.logout(context)
+                        client.logout(services.appContext)
                     } finally {
-                        auth = Auth.SignedOut
+                        val pending = _auth.value.pendingInviteOrNull
+                        _auth.value = AuthPhase.SignedOut(pendingInvite = pending)
                     }
                 }
-                auth = Auth.Exit(done)
+                _auth.value = AuthPhase.SigningOut(done)
                 now.workspace.close()
                 done.join()
             }
-            Auth.Restore, Auth.SignedOut, is Auth.Failed, is Auth.Entry -> Unit
+            is AuthPhase.Remembered, is AuthPhase.SignedOut, is AuthPhase.SignInFailed, is AuthPhase.SigningIn -> Unit
         }
+    }
+
+    fun setThemeOverride(dark: Boolean?) {
+        _themeOverride.value = dark
+    }
+
+    fun runDrill(activity: Context, steps: String) {
+        viewModelScope.launch {
+            Drill.run(this@NotesViewModel, activity, steps)
+        }
+    }
+
+    companion object {
+        fun factory(services: AppServices): ViewModelProvider.Factory =
+            viewModelFactory {
+                initializer { NotesViewModel(services) }
+            }
     }
 }

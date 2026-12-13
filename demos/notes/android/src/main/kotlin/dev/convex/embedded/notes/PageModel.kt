@@ -1,164 +1,314 @@
 package dev.convex.embedded.notes
 
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.text.TextRange
 import dev.convex.android.EmbeddedErrorCode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
-/** One opened page: its row, title, body, tags and lock, revisions and comments. */
-class PageModel(private val workspace: Workspace, val id: String, val space: String, val private: Boolean) {
+enum class SealedKind {
+    LockedDevice,
+    WaitingForKey,
+    Forged,
+}
 
+sealed interface PagePhase {
+    data object Asked : PagePhase
+
+    data class Sealed(val kind: SealedKind) : PagePhase
+
+    data class Unavailable(val failure: Failure) : PagePhase
+
+    data class Ready(
+        val page: PageRow,
+        val tags: List<String>,
+        val locked: Boolean,
+    ) : PagePhase
+}
+
+sealed interface PageOverlay {
+    data object None : PageOverlay
+
+    data class Comments(val list: Pages<CommentRow>, val draft: String = "") : PageOverlay
+
+    data object Share : PageOverlay
+
+    data object IconPicker : PageOverlay
+
+    data class AddTag(val draft: String = "") : PageOverlay
+
+    data object ConfirmTrash : PageOverlay
+}
+
+class PageModel(
+    private val workspace: Workspace,
+    val id: PageId,
+    val space: SpaceId,
+    val isPrivate: Boolean,
+) {
     private val client = workspace.client
     private val scope = workspace.scope
 
-    val entry = client.live<PageEntry?>(scope, "pages:get", mapOf("id" to id))
+    val entry = client.live<PageEntry?>(scope, "pages:get", mapOf("id" to id.raw))
+    val edited = client.live<Edited?>(scope, "pages:edited", mapOf("id" to id.raw))
 
-    /** When the page was last written and by whom, the later of its row's and its blocks' writes. */
-    val edited = client.live<Edited?>(scope, "pages:edited", mapOf("id" to id))
+    val titleField = TextFieldState()
+    private var titleInitialized = false
 
-    /**
-     * The title as typed: a shared page's each keystroke the edit from what the field showed,
-     * merged with every concurrent edit (`demos/notes/lib/title.ts`); a private page's sealed whole,
-     * the head run deciding between two.
-     */
     val title = Title(scope) { base, next ->
-        if (private) {
-            client.mutation("pages:sealTitle", mapOf("space" to space, "id" to id, "sealed" to next))
+        if (isPrivate) {
+            client.mutation("pages:sealTitle", mapOf("space" to space.raw, "id" to id.raw, "sealed" to next))
         } else {
-            client.mutation("pages:editTitle", mapOf("id" to id, "title" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
+            client.mutation("pages:editTitle", mapOf("id" to id.raw, "title" to next) + (base?.let { mapOf("base" to it) } ?: emptyMap()))
         }
     }
-    val body = Body(scope, client, id, space, private, title)
 
-    /** The page's revisions, held while it is open so a refused write is told as it lands. */
+    val body = Body(scope, client, id, space, isPrivate) { tail ->
+        mergeIntoTitle(tail)
+    }
+
+    val titleInput = InputTransformation {
+        val typed = asCharSequence()
+        val newline = typed.indexOf('\n')
+        if (newline >= 0) {
+            val raw = typed.toString()
+            val head = raw.substring(0, newline)
+            val tail = raw.substring(newline + 1).replace('\n', ' ')
+            replace(0, length, head)
+            selection = TextRange(head.length)
+            title.type(head)
+            body.splitFromTitle(tail)
+            return@InputTransformation
+        }
+        val next = typed.toString()
+        if (next == originalText.toString()) return@InputTransformation
+        title.type(next)
+    }
+
     val revisions = client.live<PageResult<Revision>>(
         scope,
         "rev:list",
-        mapOf("id" to id, "paginationOpts" to mapOf("numItems" to 64.0, "cursor" to null)),
+        mapOf("id" to id.raw, "paginationOpts" to mapOf("numItems" to 64.0, "cursor" to null)),
     )
-    var comments: Pages<CommentRow>? by mutableStateOf(null)
-        private set
-    var commenting by mutableStateOf(false)
-    var sharing by mutableStateOf(false)
 
-    /** The revision History shows, read only, until it is restored or History closes. */
-    var preview by mutableStateOf<Revision?>(null)
-    private var refused: Set<String>? = null
+    private val _phase = MutableStateFlow<PagePhase>(PagePhase.Asked)
+    val phase: StateFlow<PagePhase> = _phase.asStateFlow()
+
+    private val _overlay = MutableStateFlow<PageOverlay>(PageOverlay.None)
+    val overlay: StateFlow<PageOverlay> = _overlay.asStateFlow()
+
+    private val _failure = MutableStateFlow<Failure?>(null)
+    val failure: StateFlow<Failure?> = _failure.asStateFlow()
+
+    private var commentsQuery: Pages<CommentRow>? = null
+    private var seenRefused: Set<RevisionId>? = null
 
     init {
-        entry.changed = {
-            entry.value?.page?.let { title.read(it.name) }
-            body.titled()
+        entry.changed = { syncTitleFromEntry() }
+        revisions.changed = { checkRefusals() }
+        scope.launch {
+            combine(entry.state, body.phase, workspace.keys.state) { entryState, bodyPhase, keysState ->
+                val deviceLocked = keysState.valueOrNull?.locked == true
+                val entryCode = entryState.codeOrNull
+                val bodyCode = when (bodyPhase) {
+                    is BodyPhase.Failed -> bodyPhase.code
+                    else -> null
+                }
+                when {
+                    entryCode == EmbeddedErrorCode.SEALED || bodyCode == EmbeddedErrorCode.SEALED ->
+                        PagePhase.Sealed(SealedKind.Forged)
+                    entryCode == EmbeddedErrorCode.UNHELD || bodyCode == EmbeddedErrorCode.UNHELD ->
+                        PagePhase.Sealed(if (deviceLocked) SealedKind.LockedDevice else SealedKind.WaitingForKey)
+                    entryState is QueryState.Ready && entryState.value == null ->
+                        PagePhase.Unavailable(Failure.Said("This page is no longer available."))
+                    entryState is QueryState.Failed ->
+                        PagePhase.Unavailable(entryState.failure)
+                    bodyPhase is BodyPhase.Failed ->
+                        PagePhase.Unavailable(bodyPhase.failure)
+                    entryState is QueryState.Ready && entryState.value != null && bodyPhase is BodyPhase.Ready ->
+                        PagePhase.Ready(
+                            page = entryState.value.page,
+                            tags = entryState.value.meta?.tags.orEmpty(),
+                            locked = entryState.value.meta?.locked == true,
+                        )
+                    else -> PagePhase.Asked
+                }
+            }.collect { _phase.value = it }
         }
-        revisions.changed = { told() }
+        scope.launch {
+            combine(title.failure, body.failure) { titleErr, bodyErr ->
+                titleErr ?: bodyErr
+            }.collect { _failure.value = it }
+        }
     }
 
-    val row: PageRow?
-        get() = entry.value?.page
+    @OptIn(ExperimentalFoundationApi::class)
+    private fun syncTitleFromEntry() {
+        val next = entry.value?.page?.name ?: return
+        if (titleField.text.toString() != title.draft) return
+        title.read(next)
+        if (title.saving) return
+        val first = !titleInitialized
+        titleInitialized = true
+        val was = titleField.text.toString()
+        if (was != next) {
+            titleField.edit {
+                var prefix = 0
+                while (prefix < was.length && prefix < next.length && was[prefix] == next[prefix]) prefix++
+                var suffix = 0
+                while (
+                    suffix + prefix < was.length &&
+                    suffix + prefix < next.length &&
+                    was[was.length - 1 - suffix] == next[next.length - 1 - suffix]
+                ) {
+                    suffix++
+                }
+                val map = { at: Int ->
+                    when {
+                        at <= prefix -> at
+                        at >= was.length - suffix -> at + next.length - was.length
+                        else -> next.length - suffix
+                    }
+                }
+                val kept = selection
+                replace(prefix, was.length - suffix, next.substring(prefix, next.length - suffix))
+                selection = TextRange(map(kept.start), map(kept.end))
+            }
+        }
+        if (first) titleField.undoState.clearHistory()
+    }
 
-    val meta: MetaRow?
-        get() = entry.value?.meta
+    private fun mergeIntoTitle(tail: String): Int {
+        val current = titleField.text.toString()
+        if (tail.isEmpty()) return current.length
+        val combined = current + tail
+        titleField.edit {
+            replace(0, length, combined)
+            selection = TextRange(current.length)
+        }
+        title.type(combined)
+        return current.length
+    }
 
-    // Each derived: `pages:get` answers anew on each keystroke of the title, and the screen reads
-    // these to choose what it shows, so it is told only when one of them changes.
-    private val lockedState = derivedStateOf { meta?.locked == true }
-    private val loadedState = derivedStateOf { entry.value != null && body.loaded }
-    private val sealedState = derivedStateOf { entry.code == EmbeddedErrorCode.UNHELD || body.readCode == EmbeddedErrorCode.UNHELD }
-    private val forgedState = derivedStateOf { entry.code == EmbeddedErrorCode.SEALED || body.readCode == EmbeddedErrorCode.SEALED }
-    private val unavailableState = derivedStateOf {
-        when {
-            sealed || forged -> null
-            entry.state is Live.State.Ready && entry.value == null -> Failure.Said("This page is no longer available.")
-            else -> entry.failure ?: body.readFailure
+    fun typeTitle(next: String, cursor: Int) {
+        val newline = next.indexOf('\n')
+        if (newline >= 0) {
+            val head = next.substring(0, newline)
+            val tail = next.substring(newline + 1)
+            titleField.edit {
+                replace(0, length, head)
+                selection = TextRange(head.length)
+            }
+            title.type(head)
+            body.splitFromTitle(tail)
+        } else {
+            titleField.edit {
+                replace(0, length, next)
+                selection = TextRange(cursor.coerceIn(0, next.length))
+            }
+            title.type(next)
         }
     }
-    private val iconState = derivedStateOf { row?.icon }
 
-    val locked: Boolean
-        get() = lockedState.value
-
-    val loaded: Boolean
-        get() = loadedState.value
-
-    /** Whether the page's content waits on a key this device does not hold. */
-    val sealed: Boolean
-        get() = sealedState.value
-
-    /** Whether a sealed value would not open under any key: forged or of the wrong shape. */
-    val forged: Boolean
-        get() = forgedState.value
-
-    val unavailable: Failure?
-        get() = unavailableState.value
-
-    /** The page's icon, when it has one. */
-    val icon: String?
-        get() = iconState.value
-
-    val saving: Boolean
-        get() = title.saving || body.saving
-
-    val failure: Failure?
-        get() = title.failure ?: body.failure
-
-    /** Tells each refused write of this page as it lands: the first answer is what was already there. */
-    private fun told() {
+    private fun checkRefusals() {
         val page = revisions.value?.page ?: return
         val rejected = page.filter { it.origin == "rejected" }
         val ids = rejected.mapTo(HashSet()) { it.revId }
-        val before = refused
-        refused = ids
+        val before = seenRefused
+        seenRefused = ids
         if (before == null) return
         val fresh = rejected.firstOrNull { it.revId !in before } ?: return
         val named = title.draft.ifEmpty { "Untitled" }
-        workspace.refusal = Refusal(id, space, named, fresh)
-        workspace.notice = Notice("Your edit to $named wasn’t saved", action = "Review") { review(fresh) }
+        workspace.reportRefusal(Refusal(id, space, named, fresh))
     }
 
-    /** History, opened at [revision]. */
     fun review(revision: Revision) {
-        preview = revision
-        workspace.go(Route.History(id, space))
+        workspace.go(Route.History(id, space, revision.revId))
     }
 
     fun openComments() {
-        if (comments == null) {
-            comments = client.pages<CommentRow>(scope, "comments:list", mapOf("page" to id), 64.0) { it.id }.whole()
-        }
-        commenting = true
+        val list = commentsQuery ?: client.pages<CommentRow>(
+            scope,
+            "comments:list",
+            mapOf("page" to id.raw),
+            numItems = 64.0,
+            loadAll = true,
+        ) { it.id.raw }.also { commentsQuery = it }
+        _overlay.value = PageOverlay.Comments(list)
     }
 
-    suspend fun tag(tag: String, present: Boolean) = workspace.run("pages:tag", mapOf("id" to id, "tag" to tag, "present" to present))
+    fun openOverlay(next: PageOverlay) {
+        _overlay.value = next
+    }
 
-    suspend fun lock(locked: Boolean) = workspace.run("pages:lock", mapOf("id" to id, "locked" to locked))
+    fun closeOverlay() {
+        _overlay.value = PageOverlay.None
+    }
 
-    suspend fun icon(icon: String?) = workspace.run("pages:update", mapOf("id" to id, "icon" to icon))
+    fun updateCommentDraft(draft: String) {
+        val current = _overlay.value
+        if (current is PageOverlay.Comments) _overlay.value = current.copy(draft = draft)
+    }
+
+    fun updateTagDraft(draft: String) {
+        val current = _overlay.value
+        if (current is PageOverlay.AddTag) _overlay.value = current.copy(draft = draft)
+    }
+
+    suspend fun submitComment() {
+        val current = _overlay.value as? PageOverlay.Comments ?: return
+        val text = current.draft.trim()
+        if (text.isEmpty()) return
+        _overlay.value = current.copy(draft = "")
+        val args = mapOf("space" to space.raw, "page" to id.raw)
+        workspace.run(
+            "comments:create",
+            if (isPrivate) args + mapOf("body" to "", "sealed" to text) else args + ("body" to text),
+        )
+    }
+
+    suspend fun submitTag() {
+        val current = _overlay.value as? PageOverlay.AddTag ?: return
+        val trimmed = current.draft.trim()
+        _overlay.value = PageOverlay.None
+        if (trimmed.isNotEmpty()) tag(trimmed, true)
+    }
+
+    suspend fun tag(tag: String, present: Boolean) =
+        workspace.run("pages:tag", mapOf("id" to id.raw, "tag" to tag, "present" to present))
+
+    suspend fun lock(locked: Boolean) =
+        workspace.run("pages:lock", mapOf("id" to id.raw, "locked" to locked))
+
+    suspend fun setIcon(icon: String?) {
+        _overlay.value = PageOverlay.None
+        workspace.run("pages:update", mapOf("id" to id.raw, "icon" to icon))
+    }
 
     suspend fun savepoint() {
         settle()
-        workspace.run("rev:create", mapOf("id" to id))
+        if (workspace.run("rev:create", mapOf("id" to id.raw))) {
+            workspace.showNotice(Notice("Savepoint taken"))
+        }
     }
 
     suspend fun restore(revision: Revision) {
         settle()
-        if (workspace.run("rev:restore", mapOf("id" to id, "revId" to revision.revId))) {
-            preview = null
-            workspace.notice = Notice("Restored")
+        if (workspace.run("rev:restore", mapOf("id" to id.raw, "revId" to revision.revId.raw))) {
+            workspace.showNotice(Notice("Restored"))
         }
     }
 
-    /** A comment by the signed-in user: a private space's sealed by the call. */
-    suspend fun comment(text: String) {
-        val body = text.trim()
-        if (body.isEmpty()) return
-        val args = mapOf("space" to space, "page" to id)
-        workspace.run("comments:create", if (private) args + mapOf("body" to "", "sealed" to body) else args + ("body" to body))
-    }
+    suspend fun react(comment: CommentId) =
+        workspace.run("comments:react", mapOf("id" to comment.raw, "delta" to 1.0))
 
-    suspend fun react(comment: String) = workspace.run("comments:react", mapOf("id" to comment, "delta" to 1.0))
-
-    suspend fun removeComment(comment: String) = workspace.run("comments:remove", mapOf("id" to comment))
+    suspend fun removeComment(comment: CommentId) =
+        workspace.run("comments:remove", mapOf("id" to comment.raw))
 
     suspend fun settle() {
         title.settle()
@@ -169,7 +319,8 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
         entry.reopen()
         body.reopen()
         revisions.reopen()
-        comments?.reopen()
+        commentsQuery?.reopen()
+        title.retry()
     }
 
     suspend fun close() {
@@ -177,6 +328,6 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
         entry.close()
         body.close()
         revisions.close()
-        comments?.close()
+        commentsQuery?.close()
     }
 }

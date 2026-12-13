@@ -1,7 +1,5 @@
 package dev.convex.embedded.notes
 
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.heightIn
 import android.content.Context
 import android.icu.text.RelativeDateTimeFormatter
 import android.text.format.DateUtils
@@ -11,24 +9,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon as MaterialIcon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -60,10 +63,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.google.zxing.qrcode.encoder.Encoder
 import dev.convex.android.ClientException
-import dev.convex.android.SessionState
-import androidx.compose.material3.Icon as MaterialIcon
 
-/** The drawable of each meaning of the one icon map (`demos/notes/lib/icons.ts`): Material Symbols Rounded. */
 @get:DrawableRes
 val Icon.drawable: Int
     get() = when (this) {
@@ -130,64 +130,66 @@ val Icon.drawable: Int
         Icon.heading3 -> R.drawable.ic_format_h3
     }
 
-/** One meaning of the icon map, at one of the theme's icon sizes. */
 @Composable
-fun Glyph(icon: Icon, modifier: Modifier = Modifier, size: Dp = Theme.iconXl, tint: Color = LocalContentColor.current, description: String? = null) {
-    MaterialIcon(painterResource(icon.drawable), contentDescription = description, tint = tint, modifier = modifier.size(size))
+fun Glyph(
+    icon: Icon,
+    modifier: Modifier = Modifier,
+    size: Dp = Theme.iconXl,
+    tint: Color = LocalContentColor.current,
+    description: String? = null,
+) {
+    MaterialIcon(
+        painterResource(icon.drawable),
+        contentDescription = description,
+        tint = tint,
+        modifier = modifier.size(size),
+    )
 }
 
-/** A drawable glyph the map has no meaning for (the pen, the fingerprint, the menu). */
 @Composable
-fun Glyph(@DrawableRes drawable: Int, modifier: Modifier = Modifier, size: Dp = Theme.iconXl, tint: Color = LocalContentColor.current, description: String? = null) {
-    MaterialIcon(painterResource(drawable), contentDescription = description, tint = tint, modifier = modifier.size(size))
+fun Glyph(
+    @DrawableRes drawable: Int,
+    modifier: Modifier = Modifier,
+    size: Dp = Theme.iconXl,
+    tint: Color = LocalContentColor.current,
+    description: String? = null,
+) {
+    MaterialIcon(
+        painterResource(drawable),
+        contentDescription = description,
+        tint = tint,
+        modifier = modifier.size(size),
+    )
 }
 
-/** Where the device's writes stand, said in words: no status colour, no glyph (`system.md`, Tokens). */
-enum class Phase { Dialed, Synced, Unsettled, Offline, Outdated, Stopped }
-
-fun phase(connection: Connection): Phase =
-    when {
-        connection.outdated -> Phase.Outdated
-        connection.failure != null -> Phase.Stopped
-        connection.link == Connection.Link.Online && connection.pending -> Phase.Unsettled
-        connection.link == Connection.Link.Online -> Phase.Synced
-        connection.link == Connection.Link.Offline -> Phase.Offline
-        else -> Phase.Dialed
-    }
-
-/** The links the peer session holds, 0 while closed. */
-fun links(session: SessionState): Int = (session as? SessionState.Open)?.links ?: 0
-
-/** [count] [noun]s, as a person writes it: "1 edit", "3 edits". */
 fun counted(count: Int, noun: String): String = "$count $noun${if (count == 1) "" else "s"}"
 
-/**
- * The one line that says where this phone's writes stand, or null when there is nothing to say:
- * online and up to date, the screens stay quiet. What sync stopped by is [Stopped]'s, on a tap.
- */
-fun standing(connection: Connection, session: SessionState): String? {
-    val linked = links(session)
-    val saved = if (connection.unsent > 0) "${counted(connection.unsent, "edit")} wait on this phone." else "Your edits are saved on this phone."
-    val nearby = if (linked > 0) " ${if (linked == 1) "One of your devices is" else "$linked of your devices are"} connected directly." else ""
-    return when (phase(connection)) {
-        Phase.Outdated -> "Update to keep syncing. $saved"
-        Phase.Stopped -> "Syncing stopped. $saved"
-        Phase.Offline -> "Offline. $saved$nearby"
-        Phase.Synced, Phase.Unsettled, Phase.Dialed -> nearby.trim().ifEmpty { null }
+fun standing(sync: SyncState): String? {
+    val saved = if (sync.unsent > 0) "${counted(sync.unsent, "edit")} waiting to send." else "Saved on this phone."
+    val nearby = if (sync.peers > 0) {
+        " ${if (sync.peers == 1) "1 device" else "${sync.peers} devices"} linked directly."
+    } else {
+        ""
+    }
+    return when (sync) {
+        is SyncState.Outdated -> "Update required to sync. $saved"
+        is SyncState.Stopped -> "Syncing paused. $saved"
+        is SyncState.Offline -> "Offline. $saved$nearby"
+        is SyncState.Unsigned -> "Waiting to sign in. $saved"
+        is SyncState.Online, is SyncState.Dialed -> nearby.trim().ifEmpty { null }
     }
 }
 
-/** Why sync stopped, in Material's alert dialog: what it keeps meanwhile, and the device's code under Details. */
 @Composable
-fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -> Unit) {
+fun StoppedDialog(failure: ClientException.EmbeddedException, unsent: Int, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
-        title = { Text("Syncing stopped") },
+        title = { Text("Syncing paused") },
         text = {
             Column {
                 Text(
-                    (if (unsent > 0) "${counted(unsent, "edit")} ${if (unsent == 1) "is" else "are"} saved on this phone. " else "") +
-                        "You can keep writing. Sync starts again when the network returns or you reopen the app.",
+                    (if (unsent > 0) "${counted(unsent, "edit")} saved on this phone. " else "") +
+                        "You can keep writing. Sync resumes when the network returns or you reopen the app.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -198,62 +200,88 @@ fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -
     )
 }
 
-/** A region with nothing in it yet: what it holds, and the one action that fills it. */
 @Composable
-fun Empty(title: String, line: String?, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null, failure: Failure? = null) {
-    Column(modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp)) {
+fun Empty(
+    title: String,
+    line: String?,
+    modifier: Modifier = Modifier,
+    action: Pair<String, () -> Unit>? = null,
+    code: String? = null,
+) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         if (line != null) {
             Spacer(Modifier.height(4.dp))
             Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (failure is Failure.Unsaid) Details(failure.code)
+        if (code != null) Details(code)
         action?.let { (label, run) ->
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
             Primary(label, run, compact = true)
         }
     }
 }
 
-/** A region that failed to fill: what failed, and the code under Details when the demo has no words for it. */
 @Composable
-fun Empty(title: String, failure: Failure, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null) =
-    Empty(title, failure.message, modifier, action, failure)
+fun Empty(
+    title: String,
+    failure: Failure,
+    modifier: Modifier = Modifier,
+    action: Pair<String, () -> Unit>? = null,
+) = Empty(
+    title = title,
+    line = failure.message,
+    modifier = modifier,
+    action = action,
+    code = if (failure is Failure.Unsaid) failure.code else null,
+)
 
-/** A region waiting on its query: one small native indicator, never a skeleton. */
 @Composable
 fun Waiting(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        CircularProgressIndicator(
+            Modifier.size(24.dp),
+            strokeWidth = 2.5.dp,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 
-/** The screen's one primary action: Material's filled button, 56 tall in a sheet or form, 40 on a card. */
 @Composable
-fun Primary(label: String, run: () -> Unit, modifier: Modifier = Modifier, icon: Int? = null, enabled: Boolean = true, compact: Boolean = false) {
+fun Primary(
+    label: String,
+    run: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: Int? = null,
+    enabled: Boolean = true,
+    compact: Boolean = false,
+) {
     Button(
         onClick = run,
         enabled = enabled,
-        contentPadding = PaddingValues(horizontal = if (compact) 20.dp else 24.dp),
-        modifier = modifier.heightIn(min = if (compact) 40.dp else 56.dp),
+        shape = MaterialTheme.shapes.medium,
+        contentPadding = PaddingValues(horizontal = if (compact) 18.dp else 24.dp),
+        modifier = modifier.heightIn(min = if (compact) 40.dp else 52.dp),
     ) {
         icon?.let {
-            Glyph(it, size = 22.dp)
-            Spacer(Modifier.width(10.dp))
+            Glyph(it, size = 20.dp)
+            Spacer(Modifier.width(8.dp))
         }
-        Text(label, style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium)
+        Text(label, style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall)
     }
 }
 
-/** The way out beside a [Primary]: Material's outlined pill. */
 @Composable
 fun Secondary(label: String, run: () -> Unit, modifier: Modifier = Modifier) {
-    OutlinedButton(onClick = run, modifier = modifier.heightIn(min = 56.dp)) {
-        Text(label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+    OutlinedButton(
+        onClick = run,
+        shape = MaterialTheme.shapes.medium,
+        modifier = modifier.heightIn(min = 52.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
-/** A failure under what it is about: what happened and how to fix it, in the error colour. */
 @Composable
 fun ErrorText(failure: Failure, modifier: Modifier = Modifier) {
     Column(modifier) {
@@ -262,57 +290,68 @@ fun ErrorText(failure: Failure, modifier: Modifier = Modifier) {
     }
 }
 
-/** The code of a failure the demo has no words for, folded away until asked for. */
 @Composable
 fun Details(code: String?) {
     var open by remember { mutableStateOf(false) }
-    TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) { Text(if (open) "Hide details" else "Details") }
+    TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) {
+        Text(if (open) "Hide details" else "Details")
+    }
     if (open) {
-        Text(code ?: "No code", style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            code ?: "No code",
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
-/** Sealed content this device cannot open: why, in words, never a stand-in text. */
 @Composable
-fun SealedRow(locked: Boolean, forged: Boolean = false, modifier: Modifier = Modifier) {
+fun SealedRow(kind: SealedKind, modifier: Modifier = Modifier) {
     Text(
-        when {
-            forged -> "This page couldn’t be checked, so it isn’t shown. Whoever wrote it should write it again."
-            locked -> "This page is sealed. Add this phone from one you already use to open it."
-            else -> "This page is sealed, and its key hasn’t reached this phone yet. It opens when it arrives."
+        when (kind) {
+            SealedKind.Forged -> "This page couldn’t be verified, so it isn’t shown."
+            SealedKind.LockedDevice -> "This page is sealed. Add this phone from a device you already use."
+            SealedKind.WaitingForKey -> "This page is sealed. Its key hasn’t reached this phone yet."
         },
         style = MaterialTheme.typography.bodyLarge,
-        color = if (forged) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (kind == SealedKind.Forged) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier,
     )
 }
 
-/** A list's subheader in Material's style: sentence case, medium weight, graphite. */
 @Composable
-fun Subheader(label: String, modifier: Modifier = Modifier) {
+fun SectionLabel(label: String, modifier: Modifier = Modifier) {
     Text(
         label,
-        style = MaterialTheme.typography.titleSmall,
+        style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
     )
 }
 
-/**
- * A code as a QR in ink on paper, its finder patterns rounded; with [mark], that device's mark in
- * the middle, which the error correction of level H reads through. The text is carried as it is,
- * which `keys.unlock` reads back (`docs/spec/sync/keys.yaml`, Texts).
- */
+@Composable
+fun SectionCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(16.dp)),
+    ) {
+        Column(content = content)
+    }
+}
+
 @Composable
 fun Qr(text: String, modifier: Modifier = Modifier, size: Dp = 240.dp, mark: String? = null) {
     val level = if (mark != null) ErrorCorrectionLevel.H else ErrorCorrectionLevel.M
     val matrix = remember(text, level) {
         runCatching { Encoder.encode(text, level, mapOf(EncodeHintType.CHARACTER_SET to "UTF-8")).matrix }.getOrNull()
     }
-    // Ink on paper in either theme: many cameras fail to read a code with its contrast inverted.
     val ink = Theme.light.contentPrimary
     val paper = Theme.light.backgroundSecondary
-    Box(modifier.size(size).background(paper, RoundedCornerShape(16.dp)).padding(12.dp), contentAlignment = Alignment.Center) {
+    Box(
+        modifier.size(size).background(paper, RoundedCornerShape(16.dp)).padding(12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         if (matrix == null) return@Box
         Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Code to scan" }) {
             val count = matrix.width
@@ -326,7 +365,12 @@ fun Qr(text: String, modifier: Modifier = Modifier, size: Dp = 240.dp, mark: Str
             }
             for (y in 0 until count) for (x in 0 until count) {
                 if (matrix.get(x, y).toInt() != 1 || finder(x, y) || cleared(x, y)) continue
-                drawRoundRect(ink, topLeft = Offset(x * cell + cell * 0.06f, y * cell + cell * 0.06f), size = Size(cell * 0.88f, cell * 0.88f), cornerRadius = CornerRadius(cell * 0.2f))
+                drawRoundRect(
+                    ink,
+                    topLeft = Offset(x * cell + cell * 0.06f, y * cell + cell * 0.06f),
+                    size = Size(cell * 0.88f, cell * 0.88f),
+                    cornerRadius = CornerRadius(cell * 0.2f),
+                )
             }
             for ((fx, fy) in listOf(0 to 0, count - 7 to 0, 0 to count - 7)) {
                 drawRoundRect(
@@ -336,33 +380,31 @@ fun Qr(text: String, modifier: Modifier = Modifier, size: Dp = 240.dp, mark: Str
                     cornerRadius = CornerRadius(cell * 1.6f),
                     style = Stroke(cell),
                 )
-                drawRoundRect(ink, topLeft = Offset((fx + 2) * cell, (fy + 2) * cell), size = Size(3 * cell, 3 * cell), cornerRadius = CornerRadius(cell * 0.8f))
+                drawRoundRect(
+                    ink,
+                    topLeft = Offset((fx + 2) * cell, (fy + 2) * cell),
+                    size = Size(3 * cell, 3 * cell),
+                    cornerRadius = CornerRadius(cell * 0.8f),
+                )
             }
         }
         if (mark != null) {
-            Box(Modifier.size(size * 0.24f).background(paper, CircleShape).padding(6.dp)) { DeviceMark(mark, size * 0.24f - 12.dp) }
+            Box(Modifier.size(size * 0.24f).background(paper, CircleShape).padding(6.dp)) {
+                DeviceMark(mark, size * 0.24f - 12.dp)
+            }
         }
     }
 }
 
-/** A link or recovery code in its four groups (7, 7, 6, 6), as `lib/devices.ts` writes it. */
 fun codeGroups(code: String): String {
     val bare = code.filter { !it.isWhitespace() && it != '-' }.uppercase()
     if (bare.length != 26) return code
     return listOf(bare.substring(0, 7), bare.substring(7, 14), bare.substring(14, 20), bare.substring(20)).joinToString("-")
 }
 
-/** [text] cut into groups of [size], joined by [separator]: a fingerprint in fives. */
-fun grouped(text: String, size: Int, separator: String): String = text.filter { !it.isWhitespace() && it != '-' }.chunked(size).joinToString(separator)
+fun grouped(text: String, size: Int, separator: String): String =
+    text.filter { !it.isWhitespace() && it != '-' }.chunked(size).joinToString(separator)
 
-/**
- * Reads a code with the Google code scanner: no camera permission, the scan runs in Play
- * services' own screen. One scanner for every code: what the text is, the caller decides.
- *
- * Play services may download the scanner's module on first use, and its download sends no
- * failure while it waits; so the scan asks whether the module is installed, and if not, installs
- * it and says so in [told] until Play services' install ends it (null clears the notice).
- */
 fun scan(context: Context, read: (String) -> Unit, told: (Notice?) -> Unit) {
     val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
     val scanner = GmsBarcodeScanning.getClient(context, options)
@@ -382,7 +424,9 @@ fun scan(context: Context, read: (String) -> Unit, told: (Notice?) -> Unit) {
                         told(null)
                         start()
                     }
-                    ModuleInstallStatusUpdate.InstallState.STATE_FAILED, ModuleInstallStatusUpdate.InstallState.STATE_CANCELED -> {
+                    ModuleInstallStatusUpdate.InstallState.STATE_FAILED,
+                    ModuleInstallStatusUpdate.InstallState.STATE_CANCELED,
+                    -> {
                         installer.unregisterListener(this)
                         failed()
                     }
@@ -408,23 +452,31 @@ fun scan(context: Context, read: (String) -> Unit, told: (Notice?) -> Unit) {
         .addOnFailureListener { failed() }
 }
 
-/**
- * When [at] was, as a person says it: "now" under a minute, as on every client (DateUtils alone
- * says "0 minutes ago"), then "5 minutes ago", "Yesterday".
- */
 fun relative(at: Double): String {
     val now = System.currentTimeMillis()
     if (now - at < DateUtils.MINUTE_IN_MILLIS) {
-        return RelativeDateTimeFormatter.getInstance().format(RelativeDateTimeFormatter.Direction.PLAIN, RelativeDateTimeFormatter.AbsoluteUnit.NOW)
+        return RelativeDateTimeFormatter.getInstance().format(
+            RelativeDateTimeFormatter.Direction.PLAIN,
+            RelativeDateTimeFormatter.AbsoluteUnit.NOW,
+        )
     }
     return DateUtils.getRelativeTimeSpanString(at.toLong(), now, DateUtils.MINUTE_IN_MILLIS).toString()
 }
 
-/** A page's icon, when it has one: its emoji at [size]. */
 @Composable
-fun PageIcon(icon: String?, size: Dp = 24.dp) {
-    if (icon.isNullOrEmpty()) return
-    Box(Modifier.sizeIn(minWidth = size, minHeight = size), contentAlignment = Alignment.Center) {
-        Text(icon, style = MaterialTheme.typography.titleMedium.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize * (size.value / 24f)))
+fun PageIcon(icon: String?, size: Dp = 22.dp, fallbackGlyph: Boolean = false) {
+    if (!icon.isNullOrEmpty()) {
+        Box(Modifier.sizeIn(minWidth = size, minHeight = size), contentAlignment = Alignment.Center) {
+            Text(
+                icon,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = MaterialTheme.typography.titleMedium.fontSize * (size.value / 24f),
+                ),
+            )
+        }
+    } else if (fallbackGlyph) {
+        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+            Glyph(Icon.page, size = 18.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

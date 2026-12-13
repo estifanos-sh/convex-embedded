@@ -26,24 +26,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-/** A signed-in Convex Auth user: their id, the name they signed up with, and the session's access token. */
-data class Account(val user: String, val name: String, val token: String)
+data class Account(val user: UserId, val name: String, val token: String)
 
-/** A sign-in refused for a reason a person can act on. */
 class SignInRefused(message: String) : Exception(message)
 
-/**
- * Convex Auth's username and passkey sign-in (`convex/auth.ts`), its ceremonies Credential
- * Manager's: the deployment's `start` mutation says whether the name is new, the system's passkey
- * sheet makes or uses a passkey for the deployment's `RP_ID` (this app's asset links), and the
- * `finish` mutation answers the session. The session is kept on the device, so a launch, and a
- * launch offline, signs in again with no ceremony; a forced fetch refreshes it.
- */
 class SignIn(private val preferences: SharedPreferences, private val deployment: String) : AuthProvider<Account> {
-    /** The name the next sign-in signs in or up as; set before [dev.convex.android.ConvexClientWithAuth.login]. */
     var name: String? = null
 
-    /** Whether this device holds a session, until it signs out. */
     val remembered: Boolean
         get() = preferences.contains(SESSION)
 
@@ -59,8 +48,10 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
             } catch (_: CreateCredentialCancellationException) {
                 throw SignInRefused("The passkey was not made.")
             }
-            val response = (made as? CreatePublicKeyCredentialResponse)?.registrationResponseJson
-                ?: throw SignInRefused("The passkey was not made.")
+            val response = when (made) {
+                is CreatePublicKeyCredentialResponse -> made.registrationResponseJson
+                else -> throw SignInRefused("The passkey was not made.")
+            }
             call(
                 "auth:finishSignUpWithUsernamePasskey",
                 buildJsonObject {
@@ -74,8 +65,10 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
             } catch (_: GetCredentialCancellationException) {
                 throw SignInRefused("The passkey was not used.")
             }
-            val response = (used.credential as? PublicKeyCredential)?.authenticationResponseJson
-                ?: throw SignInRefused("The passkey was not used.")
+            val response = when (val credential = used.credential) {
+                is PublicKeyCredential -> credential.authenticationResponseJson
+                else -> throw SignInRefused("The passkey was not used.")
+            }
             call("auth:finishSignInWithUsernamePasskey", buildJsonObject { put("response", wire(response, AUTHENTICATION)) })
         }.jsonObject
         if (finished["status"]?.jsonPrimitive?.contentOrNull != "complete") throw SignInRefused(said(finished["userError"]))
@@ -84,11 +77,6 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
         session.account
     }
 
-    /**
-     * The session this device holds, refreshed: a rotated session replaces it, a session the
-     * deployment no longer has signs out, and a deployment out of reach keeps the one held, whose
-     * writes wait until a later refresh reaches it.
-     */
     override suspend fun loginFromCache(onIdToken: (String?) -> Unit): Result<Account> = attempt {
         val held = Session.read(preferences) ?: throw SignInRefused("Nobody is signed in on this device.")
         val answer = try {
@@ -119,12 +107,11 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
 
     override fun extractIdToken(authResult: Account): String = authResult.token
 
-    /**
-     * A public mutation through the deployment's HTTP API, as Convex Auth's own clients call its
-     * sign-in mutations: they answer before the client's socket holds a token.
-     */
     private suspend fun call(path: String, args: JsonObject): JsonElement = withContext(Dispatchers.IO) {
-        val connection = URL("${deployment.trimEnd('/')}/api/mutation").openConnection() as HttpURLConnection
+        val connection = when (val opened = URL("${deployment.trimEnd('/')}/api/mutation").openConnection()) {
+            is HttpURLConnection -> opened
+            else -> throw IOException("Expected HTTP deployment URL")
+        }
         try {
             connection.requestMethod = "POST"
             connection.doOutput = true
@@ -146,14 +133,13 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
         }
     }
 
-    /** The session Convex Auth minted, as the device keeps it. */
-    private class Session(val user: String, val name: String, val accessToken: String, val refreshToken: String) {
+    private class Session(val user: UserId, val name: String, val accessToken: String, val refreshToken: String) {
         val account: Account
             get() = Account(user, name, accessToken)
 
         fun write(preferences: SharedPreferences) {
             val stored = buildJsonObject {
-                put("user", user)
+                put("user", user.raw)
                 put("name", name)
                 put("accessToken", accessToken)
                 put("refreshToken", refreshToken)
@@ -163,41 +149,30 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
 
         companion object {
             fun decode(tokens: JsonElement?, name: String): Session? {
-                val fields = tokens as? JsonObject ?: return null
-                return Session(
-                    fields["userId"]?.jsonPrimitive?.contentOrNull ?: return null,
-                    name,
-                    fields["accessToken"]?.jsonPrimitive?.contentOrNull ?: return null,
-                    fields["refreshToken"]?.jsonPrimitive?.contentOrNull ?: return null,
-                )
+                val userId = tokens.stringField("userId") ?: return null
+                val accessToken = tokens.stringField("accessToken") ?: return null
+                val refreshToken = tokens.stringField("refreshToken") ?: return null
+                return Session(UserId(userId), name, accessToken, refreshToken)
             }
 
             fun read(preferences: SharedPreferences): Session? {
-                val fields = preferences.getString(SESSION, null)?.let { Json.parseToJsonElement(it) } as? JsonObject ?: return null
-                return Session(
-                    fields["user"]?.jsonPrimitive?.contentOrNull ?: return null,
-                    fields["name"]?.jsonPrimitive?.contentOrNull ?: return null,
-                    fields["accessToken"]?.jsonPrimitive?.contentOrNull ?: return null,
-                    fields["refreshToken"]?.jsonPrimitive?.contentOrNull ?: return null,
-                )
+                val parsed = preferences.getString(SESSION, null)?.let {
+                    runCatching { Json.parseToJsonElement(it) }.getOrNull()
+                } ?: return null
+                val user = parsed.stringField("user") ?: return null
+                val name = parsed.stringField("name") ?: return null
+                val accessToken = parsed.stringField("accessToken") ?: return null
+                val refreshToken = parsed.stringField("refreshToken") ?: return null
+                return Session(UserId(user), name, accessToken, refreshToken)
             }
         }
     }
 
     private companion object {
         const val SESSION = "session"
-
-        /** The fields of a registration response Convex Auth's `vRegistrationResponseJSON` takes. */
         val REGISTRATION = setOf("clientDataJSON", "attestationObject", "transports")
-
-        /** The fields of an assertion Convex Auth's `vAuthenticationResponseJSON` takes. */
         val AUTHENTICATION = setOf("clientDataJSON", "authenticatorData", "signature", "userHandle")
 
-        /**
-         * Credential Manager's response JSON with only the fields the finish mutation's validator
-         * names: it adds convenience fields (`authenticatorAttachment`, `publicKey`, ...) the exact
-         * validator refuses, and the options ask no extension.
-         */
         fun wire(json: String, kept: Set<String>): JsonObject {
             val whole = Json.parseToJsonElement(json).jsonObject
             val response = whole["response"]?.jsonObject.orEmpty().filterKeys { it in kept }
@@ -210,16 +185,14 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
             }
         }
 
-        /** What a `userError` says to a person. */
         fun said(error: JsonElement?): String =
-            when (val code = (error as? JsonObject)?.get("error")?.jsonPrimitive?.contentOrNull) {
+            when (val code = error.stringField("error")) {
                 "USERNAME_TAKEN" -> "That name is taken. Sign in with its passkey, or pick another."
                 "INVALID_NAME", "INVALID_USERNAME" -> "Names are letters, digits, dots, dashes and underscores."
                 null -> "Sign-in failed."
                 else -> "Sign-in failed: $code."
             }
 
-        /** [work]'s value, or its failure; a cancellation still cancels. */
         suspend fun <T> attempt(work: suspend () -> T): Result<T> =
             try {
                 Result.success(work())

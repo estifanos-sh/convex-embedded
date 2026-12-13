@@ -1,5 +1,7 @@
 package dev.convex.android
 
+import dev.convex.embedded.wire.Paused
+
 /// docs/spec/runtime/kotlin.yaml, Socket
 enum class WebSocketState {
     /// docs/spec/runtime/kotlin.yaml, Socket
@@ -37,6 +39,8 @@ internal interface ConnectionStateSubscriber : WebSocketStateSubscriber {
     fun onProtocolChange(state: ProtocolState)
 
     fun onFailureChange(failure: ClientException.EmbeddedException?)
+
+    fun onPausedChange(paused: Paused?)
 }
 
 /// docs/spec/runtime/kotlin.yaml, Signed
@@ -57,10 +61,12 @@ interface QuerySubscriber {
 /// docs/spec/runtime/kotlin.yaml, Subscribed
 @PublishedApi
 internal interface TypedSubscriber {
-    fun onEmbeddedError(error: ClientException.EmbeddedException)
+    fun depositEmbeddedError(error: ClientException.EmbeddedException): (() -> Unit)?
+
+    fun depositError(message: String, value: String?): (() -> Unit)?
 
     /// docs/spec/runtime/kotlin.yaml, Subscribed, Applied
-    fun decoded(tree: kotlinx.serialization.json.JsonElement, memo: Memo): () -> Unit
+    fun prepare(tree: kotlinx.serialization.json.JsonElement, memo: Memo): () -> (() -> Unit)?
 }
 
 /// docs/spec/runtime/kotlin.yaml, Shape

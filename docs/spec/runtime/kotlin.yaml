@@ -10,7 +10,7 @@ Shape:
     `Int64`, `Float64`, `Int32`, `Float32` and `ConvexNum` aliases of Convex's JSON numbers, and the
     `Convex-Client` header naming its version): an application written against it reads and calls
     the same. What Convex's client lacks is added beside it and named as added: `flush`, `clear`,
-    `close`, `connectionStateFlow`, `protocolFlow`, `failureFlow`, `peersFlow`, `Session`,
+    `close`, `connectionStateFlow`, `protocolFlow`, `failureFlow`, `pausedFlow`, `peersFlow`, `Session`,
     `EmbeddedStore`, `ServerError.code` and `refusal`, and `ClientException.EmbeddedException`.
   from: [principles.Convex]
   source:
@@ -37,7 +37,8 @@ First:
     included), as the deployment's client connects on its first: the open and the first call run
     off the caller's thread, so no step of them waits on the frames a main thread draws. Until the
     open, `webSocketStateFlow` reads `CONNECTING` and `connectionStateFlow` nothing connected and
-    nothing in flight; a client with no deployment never connects.
+    nothing in flight; a client with no deployment never connects and its `connectionStateFlow`
+    reports offline (`connectionRetries` 1) from the start.
   from: [Placed, principles.Events]
 
 Store:
@@ -92,7 +93,7 @@ Socket:
   rule: >-
     `webSocketStateFlow` reads `CONNECTED` while the replication session's socket is open and
     `CONNECTING` otherwise (connecting, on the reconnect backoff, or offline), each subscriber told
-    only on a change; `connectionStateFlow`, `protocolFlow` and `failureFlow` publish the core's
+    only on a change; `connectionStateFlow`, `protocolFlow`, `failureFlow` and `pausedFlow` publish the core's
     `status` (sync/status.yaml, Hosts), and a listener of it set on the core's thread hears the
     last report first, so none made before it is lost.
   from: [Shape, sync/status.Hosts, sync/status.Facts, principles.Events]
@@ -147,9 +148,9 @@ Subscribed:
     cancels it: a `ConvexError` the query threw or a `ServerError` carrying its code and refusal is
     a result, while a value that cannot be decoded as the type asked for is none and cancels the
     flow with that exception as its cause, as Convex's client does, logged by its class alone, since
-    its message quotes the answer. An answer is decoded off the main thread and sent from it; a
-    subscriber holds at most its latest unsent result, and an end that finds one held hands it
-    before the failure.
+    its message quotes the answer. An answer is decoded off the main thread, and a turn deposits
+    every watch's answer before resuming any collector; a subscriber holds at most its latest unsent
+    result, and an end that finds one held hands it before the failure.
   from: [Shape, queries/watches.Online, queries/watches.Transition, fields/sealed.Recorded]
 
 Thrown:
@@ -185,12 +186,20 @@ Jni:
 
 Main:
   rule: >-
-    A turn's answers reach their subscribers in one block queued where a coroutine resumed on
-    `Dispatchers.Main` is queued, ahead of a plain post while a frame's barrier stands, so no
-    main-thread work a later settlement resumes runs before it; the turn's settlements are told
-    once it is queued, and a main thread blocked on one is not needed to settle it. A block still
-    queued once the store stopped taking inputs hands nothing.
-  from: [queries/watches.Transition, queries/watches.Taken, fields/base.Device, principles.Events]
+    A turn's answers reach their subscribers on `Dispatchers.Main` in one ordering, every watch's
+    answer deposited before any collector resumes, ahead of a plain post while a frame's barrier
+    stands; the turn's call and commit settlements resolve on that same dispatcher after its
+    landings are delivered, while any other settlement is told once the block is queued so a main
+    thread blocked on one is not needed to settle it. A block still queued once the store stopped
+    taking inputs hands nothing.
+  from:
+    [
+      queries/watches.Transition,
+      queries/watches.Taken,
+      mutations/settlement.Answered,
+      fields/base.Device,
+      principles.Events,
+    ]
 
 Opened:
   rule: >-

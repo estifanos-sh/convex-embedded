@@ -2,26 +2,28 @@ package dev.convex.embedded.notes
 
 import android.os.SystemClock
 import android.util.Log
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.neverEqualPolicy
-import androidx.compose.runtime.setValue
 import dev.convex.android.ClientException
 import dev.convex.android.ConvexClient
 import dev.convex.android.ConvexError
 import dev.convex.android.EmbeddedErrorCode
-import dev.convex.android.Float64
 import dev.convex.android.InternalError
 import dev.convex.android.ProtocolState
 import dev.convex.android.ServerError
+import dev.convex.android.SessionState
 import dev.convex.android.toError
-import java.util.PriorityQueue
+import dev.convex.embedded.wire.Paused
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -32,7 +34,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 
-/** One page of a paginated query. */
 @Serializable
 data class PageResult<Item>(
     val page: List<Item>,
@@ -40,7 +41,6 @@ data class PageResult<Item>(
     val continueCursor: String,
 )
 
-/** A `v.any()` value as the client's arguments take it: maps, lists, strings, numbers, booleans and null. */
 fun JsonElement.plain(): Any? =
     when (this) {
         JsonNull -> null
@@ -49,7 +49,6 @@ fun JsonElement.plain(): Any? =
         is JsonPrimitive -> if (isString) content else booleanOrNull ?: doubleOrNull
     }
 
-/** The value as a person reads it: text as it is, anything else as its JSON. */
 val JsonElement.shown: String
     get() = when {
         this === JsonNull -> "—"
@@ -57,11 +56,6 @@ val JsonElement.shown: String
         else -> toString()
     }
 
-/**
- * A failure as a screen shows it: the demo's own sentence for a code it has copy for ([explain]),
- * else "That didn’t work" with the code under Details. The library's message is the drill's and
- * the log's ([describe]), never a screen's.
- */
 sealed interface Failure {
     val message: String
 
@@ -72,7 +66,6 @@ sealed interface Failure {
             get() = "That didn’t work"
     }
 
-    /** The line a snackbar shows, which has no room for Details: the sentence, else the code after it. */
     val told: String
         get() = when (this) {
             is Said -> message
@@ -80,25 +73,18 @@ sealed interface Failure {
         }
 }
 
-/**
- * A failure as the drill's log and the developer read it, the library's message included; a
- * screen shows [Failure] instead. A query's subscription that cannot start fails its flow with the
- * client's own exception, read as the error a call would throw for it.
- */
 fun describe(error: Throwable): String =
     when (error) {
         is ClientException -> describe(error.toError())
         is ServerError -> handlerMessage(error.message.orEmpty())
         is ConvexError -> {
             val decoded = runCatching { Json.parseToJsonElement(error.data) }.getOrNull()
-            val code = (decoded as? JsonObject)?.get("code")
-            if (code is JsonPrimitive && code.isString) code.content else decoded?.shown ?: error.data
+            decoded.stringField("code") ?: decoded?.shown ?: error.data
         }
         is InternalError -> handlerMessage(error.message.orEmpty())
         else -> error.message ?: error.javaClass.simpleName
     }
 
-/** The Convex Embedded code [error] carries, if any. */
 fun codeOf(error: Throwable): EmbeddedErrorCode? =
     when (error) {
         is ClientException.EmbeddedException -> error.code
@@ -106,40 +92,78 @@ fun codeOf(error: Throwable): EmbeddedErrorCode? =
         else -> null
     }
 
-/** A handler's `ConvexError` code (`{ code: "LOCKED" }`), if it threw one. */
 fun appCode(error: Throwable): String? {
-    val data = (error as? ConvexError)?.data ?: (error as? ClientException.ConvexException)?.data ?: return null
-    val decoded = runCatching { Json.parseToJsonElement(data) }.getOrNull()
-    return ((decoded as? JsonObject)?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val data = when (error) {
+        is ConvexError -> error.data
+        is ClientException.ConvexException -> error.data
+        else -> return null
+    }
+    return runCatching { Json.parseToJsonElement(data) }.getOrNull().stringField("code")
 }
 
-/** A handler's error message without the `Uncaught Error:` prefix and stack Convex adds to it. */
+fun explain(error: Throwable): Failure =
+    when (appCode(error)) {
+        "LOCKED" -> Failure.Said("This page is locked. Unlock it from its menu to edit it.")
+        "FORBIDDEN" -> Failure.Said("You can only read this space. Ask an owner to make you an editor.")
+        "NOT_FOUND" -> Failure.Said("This was deleted on another device.")
+        "ALREADY_MEMBER" -> Failure.Said("They’re already a member of this space.")
+        "LAST_OWNER" -> Failure.Said("A space needs an owner. Make someone else an owner first.")
+        "INVALID_TAG" -> Failure.Said("A tag is 1 to 32 characters. Shorten it and try again.")
+        "INVALID_NAME" -> Failure.Said("Type a name.")
+        "INVALID_CODE" -> Failure.Said("That link couldn’t be made. Try again.")
+        "UNAUTHENTICATED" -> Failure.Said("You’re signed out. Sign in again to continue.")
+        else -> when (codeOf(error)) {
+            EmbeddedErrorCode.UNHELD -> Failure.Said("This needs the internet. It works once you’re back online.")
+            EmbeddedErrorCode.OFFLINE -> Failure.Said("You’re offline. Try again once you’re back online.")
+            EmbeddedErrorCode.INVALID_ARGUMENT -> Failure.Said("That code isn’t for this account. Check it and try again.")
+            EmbeddedErrorCode.REJECTED -> Failure.Said("The server checked it again when it arrived and turned it down.")
+            EmbeddedErrorCode.INADMISSIBLE -> Failure.Said("It was larger than one save can hold.")
+            EmbeddedErrorCode.REPLAY_RECLAIMED -> Failure.Said("It waited offline longer than the server keeps its place.")
+            else -> Failure.Unsaid(appCode(error) ?: codeOf(error)?.code)
+        }
+    }
+
 private fun handlerMessage(message: String): String {
     var text = message
     for (prefix in listOf("Uncaught ConvexError: ", "Uncaught Error: ")) text = text.removePrefix(prefix)
     return text.lineSequence().first().trim()
 }
 
-/**
- * A query held for as long as this lives: loading until its first answer lands, then each answer
- * the device's store delivers.
- */
+sealed interface QueryState<out Value> {
+    data object Asked : QueryState<Nothing>
+
+    data class Ready<Value>(val value: Value) : QueryState<Value>
+
+    data class Failed(val failure: Failure, val code: EmbeddedErrorCode? = null) : QueryState<Nothing>
+
+    val valueOrNull: Value?
+        get() = when (this) {
+            is Ready -> value
+            Asked, is Failed -> null
+        }
+
+    val failureOrNull: Failure?
+        get() = when (this) {
+            is Failed -> failure
+            Asked, is Ready -> null
+        }
+
+    val codeOrNull: EmbeddedErrorCode?
+        get() = when (this) {
+            is Failed -> code
+            Asked, is Ready -> null
+        }
+}
+
 class Live<Value>(
     private val scope: CoroutineScope,
     private val name: String,
     private val results: () -> Flow<Result<Value>>,
 ) {
-    sealed interface State<out Value> {
-        data object Unloaded : State<Nothing>
+    private val _state = MutableStateFlow<QueryState<Value>>(QueryState.Asked)
+    val state: StateFlow<QueryState<Value>> = _state.asStateFlow()
 
-        data class Ready<Value>(val value: Value) : State<Value>
-
-        data class Failed(val failure: Failure, val code: EmbeddedErrorCode? = null) : State<Nothing>
-    }
-
-    var state: State<Value> by mutableStateOf<State<Value>>(State.Unloaded)
-        private set
-    var changed: (() -> Unit)? = null
+    internal var changed: (() -> Unit)? = null
     private var job: Job? = null
     private var watched: Long? = SystemClock.elapsedRealtimeNanos()
 
@@ -147,24 +171,15 @@ class Live<Value>(
         subscribe()
     }
 
+    val current: QueryState<Value>
+        get() = _state.value
+
     val value: Value?
-        get() = (state as? State.Ready)?.value
+        get() = _state.value.valueOrNull
 
-    val failure: Failure?
-        get() = (state as? State.Failed)?.failure
-
-    /** The typed code the query failed with, when it carries one. */
-    val code: EmbeddedErrorCode?
-        get() = (state as? State.Failed)?.code
-
-    /**
-     * Holds the query again after it failed: what made it fail (a field the device held only as a
-     * manifest while offline) may be gone once the link is back. A query still holding answers is
-     * left as it is.
-     */
     fun reopen() {
-        if (failure == null) return
-        state = State.Unloaded
+        if (_state.value !is QueryState.Failed) return
+        _state.value = QueryState.Asked
         watched = SystemClock.elapsedRealtimeNanos()
         subscribe()
     }
@@ -178,103 +193,116 @@ class Live<Value>(
         job?.cancel()
         job = scope.launch {
             results()
-                .catch { settle(State.Failed(explain(it), codeOf(it))) }
+                .catch { settle(QueryState.Failed(explain(it), codeOf(it))) }
                 .collect { result ->
-                    settle(result.fold({ State.Ready(it) }, { State.Failed(explain(it), codeOf(it)) }))
+                    settle(result.fold({ QueryState.Ready(it) }, { QueryState.Failed(explain(it), codeOf(it)) }))
                 }
         }
     }
 
-    private fun settle(next: State<Value>) {
+    private fun settle(next: QueryState<Value>) {
         watched?.let {
             watched = null
             Perf.watch(name, it)
         }
-        // An answer equal to the one held is not news: assigning it would recompose every reader.
-        if (next != state) state = next
+        _state.value = next
         changed?.invoke()
     }
 }
 
-/** Holds the query [name] with [args] for as long as the returned [Live] lives. */
 inline fun <reified Value> ConvexClient.live(
     scope: CoroutineScope,
     name: String,
     args: Map<String, Any?> = emptyMap(),
 ): Live<Value> = Live(scope, name) { subscribe<Value>(name, args) }
 
+sealed interface PagesState<out Item> {
+    data object LoadingFirst : PagesState<Nothing>
+
+    data class FailedFirst(val failure: Failure, val code: EmbeddedErrorCode? = null) : PagesState<Nothing>
+
+    data class Loaded<Item>(val rows: List<Item>, val tail: Tail) : PagesState<Item>
+
+    sealed interface Tail {
+        data object LoadingMore : Tail
+
+        data object CanLoadMore : Tail
+
+        data object Exhausted : Tail
+
+        data class FailedMore(val failure: Failure, val code: EmbeddedErrorCode? = null) : Tail
+    }
+
+    val items: List<Item>
+        get() = when (this) {
+            is Loaded -> rows
+            LoadingFirst, is FailedFirst -> emptyList()
+        }
+
+    val isExhausted: Boolean
+        get() = this is Loaded && tail == Tail.Exhausted
+
+    val failureOrNull: Failure?
+        get() = when (this) {
+            is FailedFirst -> failure
+            is Loaded -> when (val t = tail) {
+                is Tail.FailedMore -> t.failure
+                else -> null
+            }
+            LoadingFirst -> null
+        }
+
+    val codeOrNull: EmbeddedErrorCode?
+        get() = when (this) {
+            is FailedFirst -> code
+            is Loaded -> when (val t = tail) {
+                is Tail.FailedMore -> t.code
+                else -> null
+            }
+            LoadingFirst -> null
+        }
+
+    val broken: Boolean
+        get() = this is FailedFirst || (this is Loaded && tail is Tail.FailedMore)
+}
+
 /**
  * A paginated query read as Convex's `usePaginatedQuery` reads one: the first page from the start,
  * each later page from the cursor the one before it continued at, and the results the in-order
- * prefix of the pages that have answered.
+ * prefix of the pages that have answered (`docs/spec/principles.yaml, Deterministic`).
  */
 class Pages<Item>(
     private val key: (Item) -> String,
+    private val loadAll: Boolean = false,
     private val open: (cursor: String?) -> Live<PageResult<Item>>,
 ) {
-    enum class Status { LoadingFirstPage, CanLoadMore, LoadingMore, Exhausted }
+    private val _state = MutableStateFlow<PagesState<Item>>(PagesState.LoadingFirst)
+    val state: StateFlow<PagesState<Item>> = _state.asStateFlow()
 
-    /**
-     * `first`: the page not answered is the first. A failed page, its message and code together,
-     * or one held again after a failure until every page answered, stops [results] short of rows
-     * already taken (`docs/spec/principles.yaml, Deterministic`).
-     */
-    private sealed interface State {
-        data class Unanswered(val first: Boolean) : State
-
-        data class Failed(val failed: Live.State.Failed, val first: Boolean) : State
-
-        data class Reopened(val first: Boolean) : State
-
-        data object CanLoadMore : State
-
-        data object Exhausted : State
-    }
-
-    var results: List<Item> by mutableStateOf(emptyList())
-        private set
-    private var state: State by mutableStateOf(State.Unanswered(true))
-
-    val status: Status
-        get() = when (val now = state) {
-            is State.Unanswered -> if (now.first) Status.LoadingFirstPage else Status.LoadingMore
-            is State.Failed -> if (now.first) Status.LoadingFirstPage else Status.LoadingMore
-            is State.Reopened -> if (now.first) Status.LoadingFirstPage else Status.LoadingMore
-            State.CanLoadMore -> Status.CanLoadMore
-            State.Exhausted -> Status.Exhausted
-        }
-
-    /** The failure of the page the results stop at, its message and code together. */
-    val failed: Live.State.Failed?
-        get() = (state as? State.Failed)?.failed
-    val failure: Failure?
-        get() = failed?.failure
-    val code: EmbeddedErrorCode?
-        get() = failed?.code
-
-    /** A page that answered has failed or is being held again: [results] stop short of rows already taken. */
-    val broken: Boolean
-        get() = state is State.Failed || state is State.Reopened
-    var changed: (() -> Unit)? = null
+    internal var changed: (() -> Unit)? = null
     private val pages = mutableListOf<Live<PageResult<Item>>>()
-
-    /** Each page's answer as last taken, compared by identity: [Live] keeps the answer it holds when an equal one lands. */
     private val taken = ArrayList<PageResult<Item>>()
     private val given = ArrayList<Int>()
     private val seen = HashSet<String>()
+    private var reopened = false
 
     init {
         add(null)
     }
 
-    /** Asks for the page after the last one, once that one has answered and more remain. */
+    val current: PagesState<Item>
+        get() = _state.value
+
+    val results: List<Item>
+        get() = _state.value.items
+
     fun loadMore() {
         val last = pages.lastOrNull()?.value ?: return
-        if (!last.isDone) add(last.continueCursor)
+        if (!last.isDone && pages.all { it.value != null }) add(last.continueCursor)
     }
 
     fun reopen() {
-        (state as? State.Failed)?.let { state = State.Reopened(it.first) }
+        if (_state.value.broken) reopened = true
         pages.forEach { it.reopen() }
     }
 
@@ -291,23 +319,24 @@ class Pages<Item>(
     }
 
     private fun read() {
+        val previous = _state.value.items
         var first = 0
         var kept = 0
         while (first < taken.size && first < pages.size && pages[first].value === taken[first]) {
             kept += given[first]
             first++
         }
-        for (at in kept until results.size) seen.remove(key(results[at]))
+        for (at in kept until previous.size) seen.remove(key(previous[at]))
         while (taken.size > first) {
             taken.removeAt(taken.size - 1)
             given.removeAt(given.size - 1)
         }
         val tail = ArrayList<Item>()
-        var loading = false
+        var missingAt = -1
         for (at in first until pages.size) {
             val result = pages[at].value
             if (result == null) {
-                loading = true
+                missingAt = at
                 break
             }
             val before = tail.size
@@ -315,164 +344,136 @@ class Pages<Item>(
             taken.add(result)
             given.add(tail.size - before)
         }
-        val failed = pages.firstOrNull { it.value == null }?.state as? Live.State.Failed
-        val atStart = pages.firstOrNull()?.value == null
-        val next = when {
-            failed != null -> State.Failed(failed, atStart)
-            loading && state is State.Reopened -> State.Reopened(atStart)
-            loading -> State.Unanswered(atStart)
-            pages.lastOrNull()?.value?.isDone == true -> State.Exhausted
-            else -> State.CanLoadMore
+        if (missingAt < 0) reopened = false
+        val combined = if (tail == previous.subList(kept, previous.size)) previous else previous.subList(0, kept) + tail
+        val failed = if (missingAt >= 0) {
+            when (val s = pages[missingAt].current) {
+                is QueryState.Failed -> s
+                else -> null
+            }
+        } else {
+            null
         }
-        if (tail != results.subList(kept, results.size)) results = results.subList(0, kept) + tail
-        if (next != state) state = next
+        val next: PagesState<Item> = when {
+            missingAt == 0 && failed != null -> PagesState.FailedFirst(failed.failure, failed.code)
+            missingAt == 0 -> PagesState.LoadingFirst
+            failed != null -> PagesState.Loaded(combined, PagesState.Tail.FailedMore(failed.failure, failed.code))
+            missingAt > 0 || reopened -> PagesState.Loaded(combined, PagesState.Tail.LoadingMore)
+            pages.lastOrNull()?.value?.isDone == true -> PagesState.Loaded(combined, PagesState.Tail.Exhausted)
+            else -> PagesState.Loaded(combined, PagesState.Tail.CanLoadMore)
+        }
+        _state.value = next
+        if (loadAll && next is PagesState.Loaded && next.tail == PagesState.Tail.CanLoadMore) {
+            val last = pages.lastOrNull()?.value
+            if (last != null && !last.isDone) return add(last.continueCursor)
+        }
         changed?.invoke()
     }
 }
 
-/** Reads the paginated query [name] with [args], [numItems] a page. */
 inline fun <reified Item> ConvexClient.pages(
     scope: CoroutineScope,
     name: String,
     args: Map<String, Any?> = emptyMap(),
     numItems: Double,
+    loadAll: Boolean = false,
     noinline key: (Item) -> String,
 ): Pages<Item> =
-    Pages(key) { cursor ->
+    Pages(key, loadAll) { cursor ->
         live<PageResult<Item>>(scope, name, args + ("paginationOpts" to mapOf("numItems" to numItems, "cursor" to cursor)))
     }
 
-/**
- * Where the replication socket stands, never yet open, open, or closed after it was, and whether a
- * write is in flight, as the Expo demo reads Convex's `ConnectionState`. A client with no deployment
- * never connects, and no fact of that state says so: it is offline from the start.
- */
-class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean) {
-    enum class Link { Unopened, Online, Offline }
+sealed interface SyncState {
+    val unsent: Int
+    val peers: Int
 
-    var link: Link by mutableStateOf(if (deployed) Link.Unopened else Link.Offline)
-        private set
+    data class Dialed(override val unsent: Int, override val peers: Int) : SyncState
 
-    /** A write the deployment has not settled, sent or not. */
-    val pending: Boolean
-        get() = unsent > 0
+    data class Online(override val unsent: Int, override val peers: Int) : SyncState
 
-    /** How many writes the deployment has yet to settle. */
-    var unsent: Int by mutableStateOf(0)
-        private set
+    data class Offline(override val unsent: Int, override val peers: Int) : SyncState
 
-    /** The deployment is of another wire contract, so syncing waits for an update of this app. */
-    var outdated: Boolean by mutableStateOf(false)
-        private set
+    data class Unsigned(val paused: Paused, override val unsent: Int, override val peers: Int) : SyncState
 
-    /** What sync stopped by, until the network returns or the app starts again (`failureFlow`). */
-    var failure: ClientException.EmbeddedException? by mutableStateOf(null)
-        private set
+    data class Outdated(override val unsent: Int, override val peers: Int) : SyncState
 
-    /** Told each time the socket opens. */
-    var opened: (() -> Unit)? = null
+    data class Stopped(
+        val failure: ClientException.EmbeddedException,
+        override val unsent: Int,
+        override val peers: Int,
+    ) : SyncState
+
+    val isOffline: Boolean
+        get() = this is Offline
+
+    val isOnlineIdle: Boolean
+        get() = this is Online && unsent == 0
+}
+
+class Connection(
+    scope: CoroutineScope,
+    client: ConvexClient,
+    sessionFlow: StateFlow<SessionState>,
+    onOnline: () -> Unit,
+) {
+    private val _state = MutableStateFlow<SyncState>(
+        if (client.connectionStateFlow.value.connectionRetries > 0) SyncState.Offline(0, 0) else SyncState.Dialed(0, 0),
+    )
+    val state: StateFlow<SyncState> = _state.asStateFlow()
 
     init {
         scope.launch {
-            client.connectionStateFlow.collect { state ->
-                val next = when {
-                    state.isWebSocketConnected -> Link.Online
-                    !deployed || state.hasEverConnected || state.connectionRetries > 0 -> Link.Offline
-                    else -> Link.Unopened
+            combine(
+                client.connectionStateFlow,
+                client.protocolFlow,
+                client.failureFlow,
+                client.pausedFlow,
+                sessionFlow,
+            ) { conn, protocol, failure, paused, session ->
+                val peers = when (session) {
+                    is SessionState.Open -> session.links
+                    SessionState.Closed -> 0
                 }
-                val opening = next == Link.Online && link != Link.Online
-                link = next
-                unsent = state.inflightMutations.toInt()
-                if (opening) opened?.invoke()
-            }
+                val unsent = conn.inflightMutations.toInt()
+                when {
+                    protocol == ProtocolState.MISMATCHED -> SyncState.Outdated(unsent, peers)
+                    failure != null -> SyncState.Stopped(failure, unsent, peers)
+                    paused != null -> SyncState.Unsigned(paused, unsent, peers)
+                    conn.isWebSocketConnected -> SyncState.Online(unsent, peers)
+                    conn.hasEverConnected || conn.connectionRetries > 0 -> SyncState.Offline(unsent, peers)
+                    else -> SyncState.Dialed(unsent, peers)
+                }
+            }.collect { _state.value = it }
         }
         scope.launch {
-            client.protocolFlow.collect { outdated = it == ProtocolState.MISMATCHED }
-        }
-        scope.launch {
-            client.failureFlow.collect { failure = it }
+            client.connectionStateFlow
+                .map { it.isWebSocketConnected }
+                .distinctUntilChanged()
+                .filter { it }
+                .collect { onOnline() }
         }
     }
 }
 
-/** The latencies the demo shows: each a span between two events the app saw, never a timer. */
-class Perf {
-    enum class Kind(val label: String) {
-        List("list"),
-        Online("online"),
-        Open("open"),
-        Keystroke("key→commit"),
-        Search("search"),
-        Update("write→list"),
+object Perf {
+    private const val TAG = "perf"
+
+    fun bytes(name: String, args: Map<String, Any?>) {
+        Log.i(TAG, "write $name ${Json.encodeToString(JsonElement.serializer(), json(args)).encodeToByteArray().size} bytes")
     }
 
-    /**
-     * One kind's spans: every one for the summary, and the running median the readout shows each
-     * frame, held in two heaps so a span costs a logarithm, never a sort of all before it.
-     */
-    private class Samples {
-        val all = ArrayList<Double>()
-        private val lower = PriorityQueue<Double>(reverseOrder())
-        private val upper = PriorityQueue<Double>()
-        var last by mutableStateOf<Double?>(null, neverEqualPolicy())
-
-        val median: Double?
-            get() = last?.let { upper.peek() }
-
-        fun add(ms: Double) {
-            all.add(ms)
-            if (upper.isEmpty() || ms >= upper.peek()) upper.add(ms) else lower.add(ms)
-            if (upper.size > lower.size + 1) lower.add(upper.poll()) else if (lower.size > upper.size) upper.add(lower.poll())
-            last = ms
-        }
-    }
-
-    private val samples = Kind.entries.associateWith { Samples() }
-    val launched = SystemClock.elapsedRealtimeNanos()
-
-    fun record(kind: Kind, since: Long) {
-        val ms = (SystemClock.elapsedRealtimeNanos() - since) / 1e6
-        samples.getValue(kind).add(ms)
-        Log.i(TAG, "perf ${kind.label} ${"%.2f".format(ms)} ms")
-    }
-
-    fun last(kind: Kind): Double? = samples.getValue(kind).last
-
-    fun median(kind: Kind): Double? = samples.getValue(kind).median
-
-    fun summary(): String =
-        Kind.entries.mapNotNull { kind ->
-            val values = samples.getValue(kind).all.sorted().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val at = { fraction: Double -> values[minOf(values.size - 1, (values.size * fraction).toInt())] }
-            "%s n=%d median=%.2f p95=%.2f".format(kind.label, values.size, at(0.5), at(0.95))
-        }.joinToString("; ")
-
-    fun report() {
-        Log.i(TAG, "perf summary ${summary()}")
-    }
-
-    companion object {
-        private const val TAG = "perf"
-
-        /** A write's arguments as JSON, the size it crosses at: logged only, per function name. */
-        fun bytes(name: String, args: Map<String, Any?>) {
-            Log.i(TAG, "write $name ${Json.encodeToString(JsonElement.serializer(), json(args)).encodeToByteArray().size} bytes")
+    private fun json(value: Any?): JsonElement =
+        when (value) {
+            null -> JsonNull
+            is JsonElement -> value
+            is Map<*, *> -> JsonObject(value.entries.associate { it.key.toString() to json(it.value) })
+            is List<*> -> JsonArray(value.map(::json))
+            is Boolean -> JsonPrimitive(value)
+            is Number -> JsonPrimitive(value)
+            else -> JsonPrimitive(value.toString())
         }
 
-        private fun json(value: Any?): JsonElement =
-            when (value) {
-                null -> JsonNull
-                is JsonElement -> value
-                is Map<*, *> -> JsonObject(value.entries.associate { it.key.toString() to json(it.value) })
-                is List<*> -> JsonArray(value.map(::json))
-                is Boolean -> JsonPrimitive(value)
-                is Number -> JsonPrimitive(value)
-                else -> JsonPrimitive(value.toString())
-            }
-
-        /** A query's first answer, from its watch: logged only, per query name. */
-        fun watch(name: String, since: Long) {
-            Log.i(TAG, "watch $name ${"%.2f".format((SystemClock.elapsedRealtimeNanos() - since) / 1e6)} ms")
-        }
+    fun watch(name: String, since: Long) {
+        Log.i(TAG, "watch $name ${"%.2f".format((SystemClock.elapsedRealtimeNanos() - since) / 1e6)} ms")
     }
 }

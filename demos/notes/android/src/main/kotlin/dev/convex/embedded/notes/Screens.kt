@@ -22,10 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -43,10 +41,11 @@ import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.SheetValue
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,6 +55,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -66,317 +66,522 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.convex.android.EmbeddedErrorCode
 import kotlinx.coroutines.launch
 
-/** A list item on the screen's own paper. */
 @Composable
-private fun items() = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface)
+private fun cardItemColors() = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
 
-/**
- * Search: Material's search bar over every space, results as list items, pages first and then
- * the lines inside pages, the matched words in medium weight.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchScreen(workspace: Workspace) {
-    val search = workspace.search ?: return
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+fun SearchScreen(workspace: Workspace, search: SearchModel) {
+    val query by search.query.collectAsStateWithLifecycle()
+    val phase by search.phase.collectAsStateWithLifecycle()
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+    ) {
         SearchBar(
             inputField = {
                 SearchBarDefaults.InputField(
-                    query = search.query,
+                    query = query,
                     onQueryChange = search::type,
                     onSearch = {},
                     expanded = true,
                     onExpandedChange = { if (!it) workspace.back() },
-                    placeholder = { Text("Search your pages") },
+                    placeholder = { Text("Search") },
                     leadingIcon = { IconButton(onClick = workspace::back) { Glyph(Icon.back, description = "Back") } },
                     trailingIcon = {
-                        if (search.query.isNotEmpty()) IconButton(onClick = { search.type("") }) { Glyph(Icon.close, description = "Clear") }
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { search.type("") }) {
+                                Glyph(Icon.close, description = "Clear")
+                            }
+                        }
                     },
                 )
             },
             expanded = true,
             onExpandedChange = { if (!it) workspace.back() },
-            colors = SearchBarDefaults.colors(containerColor = MaterialTheme.colorScheme.surface, dividerColor = MaterialTheme.colorScheme.outlineVariant),
+            colors = SearchBarDefaults.colors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                dividerColor = MaterialTheme.colorScheme.outlineVariant,
+            ),
             windowInsets = WindowInsets(0),
         ) {
-            Results(workspace, search)
-        }
-    }
-}
-
-@Composable
-private fun Results(workspace: Workspace, search: SearchModel) {
-    val pages = search.pages
-    val texts = search.texts
-    when {
-        search.query.isBlank() -> Empty("Search every space", "Find a page by its title, or by any word written in it.")
-        search.loading -> Waiting()
-        pages.isEmpty() && texts.isEmpty() -> Empty("Nothing matches “${search.query.trim()}”", "Check the spelling, or try fewer words.")
-        else -> LazyColumn(Modifier.fillMaxSize()) {
-            if (pages.isNotEmpty()) {
-                item(key = "pages") { Subheader("Pages") }
-                items(pages, key = { "p:" + it.page.id }) { found ->
-                    ListItem(
-                        content = { Text(found.page.name.ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = workspace.entry(found.space)?.let(workspace::name)?.takeIf { it.isNotEmpty() }?.let { { Text(it) } },
-                        colors = items(),
-                        modifier = Modifier.clickable { workspace.go(Route.Page(found.page.id, found.space)) },
-                    )
-                }
-            }
-            if (texts.isNotEmpty()) {
-                item(key = "texts") { Subheader("Inside pages") }
-                items(texts, key = { "t:" + it.hit.id }) { found ->
-                    val snippet = found.snippet
-                    val line = buildAnnotatedString {
-                        append(snippet.text.substring(0, snippet.from))
-                        withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)) { append(snippet.text.substring(snippet.from, snippet.to)) }
-                        append(snippet.text.substring(snippet.to))
-                    }
-                    ListItem(
-                        content = { Text(search.title(found).ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(line, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        colors = items(),
-                        modifier = Modifier.clickable { workspace.go(Route.Page(found.hit.page, found.space)) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Trash: each trashed page with its space and when it went; Restore, and Delete forever, confirmed. */
-@Composable
-fun TrashScreen(workspace: Workspace) {
-    val trash = workspace.trash ?: return
-    val scope = rememberCoroutineScope()
-    var purging by remember { mutableStateOf<PageRow?>(null) }
-    Scaffold(containerColor = MaterialTheme.colorScheme.surface, contentWindowInsets = WindowInsets(0), topBar = { Bar(navigation = { Back(workspace) }) }) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 48.dp)) {
-            item(key = "title") { LargeTitle("Trash", "Pages stay here for 30 days, then they’re deleted for good.") }
-            when {
-                trash.loading || workspace.spaces.status == Pages.Status.LoadingFirstPage -> item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-                trash.rows.isEmpty() -> item(key = "empty") { Empty("Trash is empty", "Pages you move to Trash wait here until you restore them.") }
-                else -> items(trash.rows, key = { it.second.id }) { (entry, page) ->
-                    var menu by remember { mutableStateOf(false) }
-                    val from = workspace.name(entry).ifEmpty { "Untitled space" }
-                    ListItem(
-                        content = { Text(page.name.ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text("From $from, ${page.trashedAt?.let(::relative)?.replaceFirstChar { it.lowercase() }.orEmpty()}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { scope.launch { workspace.restore(page.id) } }) { Text("Restore") }
-                                Box {
-                                    IconButton(onClick = { menu = true }) { Glyph(Icon.more, description = "More") }
-                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                        DropdownMenuItem(text = { Text("Delete forever") }, onClick = {
-                                            menu = false
-                                            purging = page
-                                        })
-                                    }
-                                }
-                            }
-                        },
-                        colors = items(),
-                    )
-                }
-            }
-        }
-    }
-    purging?.let { page ->
-        AlertDialog(
-            onDismissRequest = { purging = null },
-            title = { Text("Delete forever?") },
-            text = { Text("${page.name.ifEmpty { "Untitled" }} and its subpages are deleted on every device. This can’t be undone.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    purging = null
-                    scope.launch { workspace.purge(page.id) }
-                }) { Text("Delete forever", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { purging = null }) { Text("Cancel") } },
-        )
-    }
-}
-
-/**
- * Devices: every device of this account under its mark, this one first with where its edits
- * stand; then adding a device and the recovery code. Another device's state, nearby or carrying
- * edits, is not observable, so its row says only its name.
- */
-@Composable
-fun DevicesScreen(workspace: Workspace) {
-    val scope = rememberCoroutineScope()
-    var recovering by remember { mutableStateOf(false) }
-    var removing by remember { mutableStateOf<DeviceRow?>(null) }
-    val app = workspace.app
-    val keys = workspace.keys.value
-    Scaffold(containerColor = MaterialTheme.colorScheme.surface, contentWindowInsets = WindowInsets(0), topBar = { Bar(navigation = { Back(workspace) }) }) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 48.dp)) {
-            item(key = "title") { LargeTitle("Devices", standing(app.connection, app.session)) }
-            when (val state = workspace.devices.state) {
-                Live.State.Unloaded -> item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-                is Live.State.Failed -> item(key = "failed") {
-                    Empty(
-                        "Your devices didn’t load",
-                        if (state.code == dev.convex.android.EmbeddedErrorCode.UNHELD) Failure.Said("They show here once this phone is back online.") else state.failure,
-                    )
-                }
-                is Live.State.Ready -> items(state.value.sortedWith(compareBy<DeviceRow>({ !it.current }, { it.name.lowercase() })), key = { it.device }) { device ->
-                    var menu by remember { mutableStateOf(false) }
-                    ListItem(
-                        content = { Text(if (device.current) "This phone" else device.name.ifEmpty { "A device with no name yet" }) },
-                        supportingContent = if (device.current) {
-                            { Text(if (app.connection.unsent > 0) "${counted(app.connection.unsent, "edit")} waiting to send" else "Up to date") }
-                        } else {
-                            null
-                        },
-                        leadingContent = { DeviceMark(device.device, 32.dp) },
-                        trailingContent = if (device.current) {
-                            null
-                        } else {
-                            {
-                                Box {
-                                    IconButton(onClick = { menu = true }) { Glyph(Icon.more, description = "More") }
-                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                        DropdownMenuItem(text = { Text("Remove") }, onClick = {
-                                            menu = false
-                                            removing = device
-                                        })
-                                    }
-                                }
-                            }
-                        },
-                        colors = items(),
-                    )
-                }
-            }
-            item(key = "actions") {
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                if (keys?.locked == true) {
-                    ListItem(content = { Text("Add this phone") }, colors = items(), modifier = Modifier.clickable { workspace.go(Route.Locked) })
+            when (val current = phase) {
+                SearchModel.Phase.Blank -> Empty("Search every space", "Find notes by title or text.")
+                SearchModel.Phase.Asked -> Waiting()
+                is SearchModel.Phase.Done -> if (current.pages.isEmpty() && current.texts.isEmpty()) {
+                    Empty("No matches for “${current.query}”", "Check spelling or try fewer words.")
                 } else {
-                    ListItem(content = { Text("Add a device") }, colors = items(), modifier = Modifier.clickable(enabled = keys != null) { workspace.adding = true })
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 32.dp),
+                    ) {
+                        if (current.pages.isNotEmpty()) {
+                            item(key = "pages-header") { SectionLabel("Notes") }
+                            item(key = "pages-card") {
+                                SectionCard {
+                                    current.pages.forEachIndexed { index, found ->
+                                        if (index > 0) SearchHairline()
+                                        val spaceName = workspace.entry(found.space)?.let(workspace::name)
+                                        ListItem(
+                                            headlineContent = {
+                                                Text(
+                                                    found.page.name.ifEmpty { "Untitled" },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            supportingContent = spaceName?.takeIf { it.isNotEmpty() }?.let {
+                                                { Text(it) }
+                                            },
+                                            leadingContent = {
+                                                PageIcon(found.page.icon, size = 22.dp, fallbackGlyph = true)
+                                            },
+                                            colors = cardItemColors(),
+                                            modifier = Modifier.clickable {
+                                                workspace.go(Route.Page(found.page.id, found.space))
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (current.texts.isNotEmpty()) {
+                            item(key = "texts-header") { SectionLabel("In notes") }
+                            item(key = "texts-card") {
+                                SectionCard {
+                                    current.texts.forEachIndexed { index, found ->
+                                        if (index > 0) SearchHairline()
+                                        val snippet = found.snippet
+                                        val line = buildAnnotatedString {
+                                            append(snippet.text.substring(0, snippet.from))
+                                            withStyle(
+                                                SpanStyle(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                ),
+                                            ) {
+                                                append(snippet.text.substring(snippet.from, snippet.to))
+                                            }
+                                            append(snippet.text.substring(snippet.to))
+                                        }
+                                        ListItem(
+                                            headlineContent = {
+                                                Text(
+                                                    found.title.ifEmpty { "Untitled" },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                            supportingContent = {
+                                                Text(line, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            },
+                                            colors = cardItemColors(),
+                                            modifier = Modifier.clickable {
+                                                workspace.go(Route.Page(found.hit.page, found.space))
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                ListItem(
-                    content = { Text("Recovery code") },
-                    supportingContent = keys?.let {
-                        { Text(if (it.recovery != null) "Write it down. It adds a device when you have no other." else "Written down and checked") }
-                    },
-                    colors = items(),
-                    modifier = Modifier.clickable(enabled = keys?.recovery != null) { recovering = true },
-                )
-                Text(
-                    "A device can read your sealed pages only after one of these adds it.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                )
             }
         }
-    }
-    if (workspace.adding) AddDeviceSheet(workspace) { workspace.adding = false }
-    if (recovering) keys?.recovery?.let { RecoveryDialog(workspace, it) { recovering = false } }
-    removing?.let { device ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove ${device.name.ifEmpty { "this device" }}?") },
-            text = { Text("It can no longer open your sealed pages. Add it again to give them back.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    removing = null
-                    scope.launch { workspace.removeDevice(device.device) }
-                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
-        )
     }
 }
 
-/** The recovery code, shown until it is typed back: then this phone knows it was written down. */
 @Composable
-private fun RecoveryDialog(workspace: Workspace, recovery: String, close: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var confirming by remember { mutableStateOf(false) }
-    if (confirming) {
-        CodeDialog(title = "Type your recovery code", hint = "Type it back from where you wrote it, so you know it’s right.", action = "Check", close = { confirming = false }) { text ->
-            scope.launch {
-                if (workspace.unlock(text)) {
-                    confirming = false
-                    close()
-                }
-            }
-        }
-        return
-    }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text("Your recovery code") },
-        text = {
-            Column {
-                Text(
-                    "Write this down and keep it somewhere safe. If you lose every device, it adds a new one.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(codeGroups(recovery), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurface)
-            }
-        },
-        confirmButton = { TextButton(onClick = { confirming = true }) { Text("I wrote it down") } },
-        dismissButton = { TextButton(onClick = close) { Text("Later") } },
+private fun SearchHairline() {
+    HorizontalDivider(
+        Modifier.padding(horizontal = 16.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
     )
 }
 
-/**
- * Adding a device, on a phone that already has the notes: hold the new one against it (NFC reads
- * its request while this phone is open) or scan the code it shows; either opens the approval
- * sheet. For a device with no camera to show its code, this phone's link code is the other way.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
+fun TrashScreen(workspace: Workspace, trash: TrashModel) {
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val phase by trash.phase.collectAsStateWithLifecycle()
+    val purging by trash.confirmPurge.collectAsStateWithLifecycle()
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = WindowInsets(0),
+        topBar = {
+            AppTopBar(
+                navigation = { Back(workspace) },
+                title = "Trash",
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = padding.calculateTopPadding() + 4.dp, bottom = 48.dp),
+        ) {
+            when (val current = phase) {
+                TrashModel.Phase.Asked -> item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
+                }
+                is TrashModel.Phase.Ready -> if (current.items.isEmpty()) {
+                    item(key = "empty") {
+                        Empty("Trash is empty", "Deleted notes stay here for 30 days.")
+                    }
+                } else {
+                    item(key = "trash-card") {
+                        SectionCard {
+                            current.items.forEachIndexed { index, item ->
+                                if (index > 0) SearchHairline()
+                                var menu by remember { mutableStateOf(false) }
+                                val from = workspace.name(item.entry).ifEmpty { "Untitled space" }
+                                val whenTrashed = item.page.trashedAt
+                                    ?.let(::relative)
+                                    ?.replaceFirstChar { it.lowercase() }
+                                    .orEmpty()
+                                ListItem(
+                                    headlineContent = {
+                                        Text(
+                                            item.page.name.ifEmpty { "Untitled" },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    supportingContent = {
+                                        Text(
+                                            "$from · $whenTrashed",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    trailingContent = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(onClick = { scope.launch { workspace.restore(item.page.id) } }) {
+                                                Text("Restore")
+                                            }
+                                            Box {
+                                                IconButton(onClick = { menu = true }) {
+                                                    Glyph(Icon.more, description = "More")
+                                                }
+                                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Delete forever", color = MaterialTheme.colorScheme.error) },
+                                                        leadingIcon = {
+                                                            Glyph(Icon.trash, size = 20.dp, tint = MaterialTheme.colorScheme.error)
+                                                        },
+                                                        onClick = {
+                                                            menu = false
+                                                            trash.askPurge(item.page)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
+                                    colors = cardItemColors(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    purging?.let { page ->
+        AlertDialog(
+            onDismissRequest = trash::cancelPurge,
+            title = { Text("Delete forever?") },
+            text = {
+                Text("${page.name.ifEmpty { "Untitled" }} and its subpages will be deleted on every device. This can’t be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        trash.cancelPurge()
+                        scope.launch { workspace.purge(page.id) }
+                    },
+                ) {
+                    Text("Delete forever", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = trash::cancelPurge) { Text("Cancel") } },
+        )
+    }
+}
+
+private sealed interface DevicesDialog {
+    data object None : DevicesDialog
+
+    data class ShowRecovery(val code: String) : DevicesDialog
+
+    data class ConfirmRecovery(val code: String) : DevicesDialog
+
+    data class ConfirmRemove(val device: DeviceRow) : DevicesDialog
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DevicesScreen(workspace: Workspace) {
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    var dialog by remember { mutableStateOf<DevicesDialog>(DevicesDialog.None) }
+
+    val sync by workspace.sync.collectAsStateWithLifecycle()
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    val devicesState by workspace.devices.state.collectAsStateWithLifecycle()
+    val keys = keysState.valueOrNull
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = WindowInsets(0),
+        topBar = {
+            AppTopBar(
+                navigation = { Back(workspace) },
+                title = "Devices",
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = padding.calculateTopPadding() + 4.dp, bottom = 48.dp),
+        ) {
+            when (val current = devicesState) {
+                QueryState.Asked -> item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
+                }
+                is QueryState.Failed -> item(key = "failed") {
+                    Empty(
+                        "Devices didn’t load",
+                        if (current.code == EmbeddedErrorCode.UNHELD) {
+                            Failure.Said("Available once this phone is back online.")
+                        } else {
+                            current.failure
+                        },
+                    )
+                }
+                is QueryState.Ready -> {
+                    val sorted = current.value.sortedWith(compareBy<DeviceRow>({ !it.current }, { it.name.lowercase() }))
+                    item(key = "devices-card") {
+                        SectionCard {
+                            sorted.forEachIndexed { index, device ->
+                                if (index > 0) SearchHairline()
+                                var menu by remember { mutableStateOf(false) }
+                                ListItem(
+                                    headlineContent = {
+                                        Text(if (device.current) "This phone" else device.name.ifEmpty { "Unnamed device" })
+                                    },
+                                    supportingContent = if (device.current) {
+                                        {
+                                            Text(
+                                                if (sync.unsent > 0) {
+                                                    "${counted(sync.unsent, "edit")} waiting to send"
+                                                } else {
+                                                    "Up to date"
+                                                },
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    leadingContent = { DeviceMark(device.device.raw, 32.dp) },
+                                    trailingContent = if (device.current) {
+                                        null
+                                    } else {
+                                        {
+                                            Box {
+                                                IconButton(onClick = { menu = true }) {
+                                                    Glyph(Icon.more, description = "More")
+                                                }
+                                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Remove", color = MaterialTheme.colorScheme.error) },
+                                                        onClick = {
+                                                            menu = false
+                                                            dialog = DevicesDialog.ConfirmRemove(device)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
+                                    colors = cardItemColors(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "actions-header") { SectionLabel("Access") }
+            item(key = "actions-card") {
+                SectionCard {
+                    if (keys?.locked == true) {
+                        ListItem(
+                            headlineContent = { Text("Add this phone") },
+                            trailingContent = { Glyph(Icon.disclosure, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            colors = cardItemColors(),
+                            modifier = Modifier.clickable { workspace.go(Route.Locked) },
+                        )
+                    } else {
+                        ListItem(
+                            headlineContent = { Text("Add a device") },
+                            trailingContent = { Glyph(Icon.disclosure, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            colors = cardItemColors(),
+                            modifier = Modifier.clickable(enabled = keys != null) {
+                                workspace.openOverlay(WorkspaceOverlay.AddDevice)
+                            },
+                        )
+                    }
+                    SearchHairline()
+                    val recovery = keys?.recovery
+                    ListItem(
+                        headlineContent = { Text("Recovery code") },
+                        supportingContent = keys?.let {
+                            { Text(if (recovery != null) "Save a backup code to add devices later" else "Saved and verified") }
+                        },
+                        colors = cardItemColors(),
+                        modifier = Modifier.clickable(enabled = recovery != null) {
+                            if (recovery != null) dialog = DevicesDialog.ShowRecovery(recovery)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    when (val current = dialog) {
+        DevicesDialog.None -> Unit
+        is DevicesDialog.ShowRecovery -> AlertDialog(
+            onDismissRequest = { dialog = DevicesDialog.None },
+            title = { Text("Recovery code") },
+            text = {
+                Column {
+                    Text(
+                        "Keep this somewhere safe. If you lose your devices, it unlocks a new one.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        codeGroups(current.code),
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { dialog = DevicesDialog.ConfirmRecovery(current.code) }) {
+                    Text("I saved it")
+                }
+            },
+            dismissButton = { TextButton(onClick = { dialog = DevicesDialog.None }) { Text("Later") } },
+        )
+        is DevicesDialog.ConfirmRecovery -> CodeDialog(
+            title = "Confirm recovery code",
+            hint = "Enter the code you wrote down to verify it.",
+            action = "Verify",
+            close = { dialog = DevicesDialog.ShowRecovery(current.code) },
+        ) { text ->
+            scope.launch {
+                if (workspace.unlock(text)) dialog = DevicesDialog.None
+            }
+        }
+        is DevicesDialog.ConfirmRemove -> AlertDialog(
+            onDismissRequest = { dialog = DevicesDialog.None },
+            title = { Text("Remove ${current.device.name.ifEmpty { "this device" }}?") },
+            text = { Text("It will no longer open your sealed spaces.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val key = current.device.device
+                        dialog = DevicesDialog.None
+                        scope.launch { workspace.removeDevice(key) }
+                    },
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { dialog = DevicesDialog.None }) { Text("Cancel") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var showing by remember { mutableStateOf(false) }
-    // The sheet's window covers the shell's snackbar, so while it is open its one line under Scan
-    // its code is where every message it has shows: the scan's, and Copy code's.
-    var said by remember { mutableStateOf<String?>(null) }
-    val link = workspace.keys.value?.link
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
+    var showingLink by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    val link = keysState.valueOrNull?.link
+
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 32.dp),
+        ) {
             Text("Add a device", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(8.dp))
             Text(
-                "On the new device, sign in as ${workspace.name}. Then hold the two phones back to back, or scan the code it shows.",
+                "Sign in as ${workspace.name} on the new device, then hold the phones together or scan its code.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(24.dp))
-            Primary("Scan its code", {
-                said = null
-                scan(context, { text ->
-                    if (Sigil.device(text) != null) {
-                        close()
-                        workspace.approving = text
-                    } else {
-                        said = "That isn’t a new device’s code. Scan the one its Add this phone screen shows."
-                    }
-                }) { said = it?.message }
-            }, Modifier.fillMaxWidth())
-            said?.let {
+            Primary(
+                "Scan its code",
+                {
+                    feedback = null
+                    scan(
+                        context,
+                        { text ->
+                            if (Sigil.device(text) != null) {
+                                workspace.requestApproval(text)
+                            } else {
+                                feedback = "That isn’t a new device’s code."
+                            }
+                        },
+                    ) { feedback = it?.message }
+                },
+                Modifier.fillMaxWidth(),
+            )
+            feedback?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (link != null) {
                 Spacer(Modifier.height(8.dp))
-                if (!showing) {
-                    TextButton(onClick = { showing = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Show a code for it to scan instead") }
+                if (!showingLink) {
+                    TextButton(
+                        onClick = { showingLink = true },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) {
+                        Text("Show a code instead")
+                    }
                 } else {
                     Spacer(Modifier.height(16.dp))
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Qr(link, size = 220.dp) }
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Qr(link, size = 220.dp)
+                    }
                     Spacer(Modifier.height(12.dp))
                     Text(
                         codeGroups(link),
@@ -385,28 +590,21 @@ private fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        "The new device scans this, or types it under Use a recovery code.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    )
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(codeGroups(link)))
-                        said = "Code copied"
-                    }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Copy code") }
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(codeGroups(link)))
+                            feedback = "Code copied"
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) {
+                        Text("Copy code")
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * The approval sheet (`docs/spec/sync/keys.yaml`, Approved): the new device's mark, read from the
- * request its camera or NFC field carried, to compare with the one on its screen; what adding it
- * gives it; and Add behind the system's own prompt, the one step a person takes.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
@@ -414,91 +612,130 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
     val context = LocalContext.current
     val add = {
         close()
-        scope.launch { if (workspace.unlock(request)) workspace.notice = Notice("Added") }
+        scope.launch {
+            if (workspace.unlock(request)) workspace.showNotice(Notice("Device added"))
+        }
         Unit
     }
-    val launcher = rememberAuthenticationLauncher { result -> if (result is AuthenticationResult.Success) add() }
-    val manager = remember { BiometricManager.from(context) }
-    val biometric = remember { manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS }
-    val credential = remember {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
+    val launcher = rememberAuthenticationLauncher { result ->
+        if (result is AuthenticationResult.Success) add()
     }
-    val spaces = workspace.spaces.results
-    val names = spaces.map { workspace.name(it).ifEmpty { if (it.space.private) "a sealed space" else "an untitled space" } }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
+    val manager = remember { BiometricManager.from(context) }
+    val biometric = remember {
+        manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+    val credential = remember {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+    val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
+    val spaces = spacesState.items
+    val names = spaces.map {
+        workspace.name(it).ifEmpty { if (it.space.isPrivate) "a sealed space" else "an untitled space" }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+    ) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Column(Modifier.padding(horizontal = 24.dp)) {
                 DeviceMark(request, 56.dp)
                 Spacer(Modifier.height(16.dp))
-                Text("Add the new phone?", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text("Add this device?", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(6.dp))
-                Text("Check that this mark matches the one on its screen.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Confirm this mark matches the one on its screen.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Spacer(Modifier.height(12.dp))
-            val sheet = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            val sheetColors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             if (spaces.isNotEmpty()) {
                 ListItem(
-                    content = { Text(if (spaces.size == 1) "Reads your space" else "Reads all ${spaces.size} spaces") },
+                    headlineContent = { Text(if (spaces.size == 1) "Reads your space" else "Reads all ${spaces.size} spaces") },
                     supportingContent = { Text(listed(names)) },
-                    colors = sheet,
-                    modifier = Modifier.padding(start = 8.dp),
+                    colors = sheetColors,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
             ListItem(
-                content = { Text("Opens sealed pages") },
-                supportingContent = { Text("The key stays on your devices") },
-                colors = sheet,
-                modifier = Modifier.padding(start = 8.dp),
+                headlineContent = { Text("Opens sealed notes") },
+                supportingContent = { Text("Keys stay on your devices") },
+                colors = sheetColors,
+                modifier = Modifier.padding(horizontal = 8.dp),
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(16.dp))
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Primary(
-                    when {
+                    label = when {
                         biometric -> "Add with fingerprint"
                         credential -> "Add with screen lock"
                         else -> "Add"
                     },
-                    {
+                    run = {
                         when {
-                            biometric -> launcher.launch(biometricRequest("Add the new phone", AuthenticationRequest.Biometric.Fallback.DeviceCredential) {})
-                            credential && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> launcher.launch(credentialRequest("Add the new phone") {})
+                            biometric -> launcher.launch(
+                                biometricRequest("Add device", AuthenticationRequest.Biometric.Fallback.DeviceCredential) {},
+                            )
+                            credential && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> launcher.launch(
+                                credentialRequest("Add device") {},
+                            )
                             else -> add()
                         }
                     },
-                    Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                     icon = if (biometric) R.drawable.ic_fingerprint else null,
                 )
-                Secondary("Not now", close, Modifier.fillMaxWidth())
+                Secondary("Cancel", close, Modifier.fillMaxWidth())
             }
         }
     }
 }
 
-/** Names as a sentence lists them: "Personal, Work and Journal". */
 fun listed(names: List<String>): String =
     if (names.size <= 1) names.joinToString() else names.dropLast(1).joinToString(", ") + " and " + names.last()
 
-/**
- * Checking codes in person: this account's fingerprint as a code with its 40 digits under it, and
- * the other person's read by the camera, which `keys.unlock` pins (`docs/spec/sync/keys.yaml`, Texts).
- */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Verify(workspace: Workspace, done: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var scanning by remember { mutableStateOf(false) }
-    val fingerprint = workspace.keys.value?.fingerprint
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    val fingerprint = keysState.valueOrNull?.fingerprint
+    val locked = keysState.valueOrNull?.locked == true
+
     Column(Modifier.fillMaxSize()) {
-        Bar(navigation = { Close(done) }, title = "Check codes")
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        AppTopBar(navigation = { Close(done) }, title = "Check codes")
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(selected = !scanning, onClick = { scanning = false }, shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("My code") }
-                SegmentedButton(selected = scanning, onClick = { scanning = true }, shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("Scan theirs") }
+                SegmentedButton(
+                    selected = !scanning,
+                    onClick = { scanning = false },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) {
+                    Text("My code")
+                }
+                SegmentedButton(
+                    selected = scanning,
+                    onClick = { scanning = true },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) {
+                    Text("Scan theirs")
+                }
             }
             Spacer(Modifier.height(32.dp))
             if (!scanning) {
                 if (fingerprint == null) {
-                    SealedRow(locked = workspace.locked)
+                    SealedRow(kind = if (locked) SealedKind.LockedDevice else SealedKind.WaitingForKey)
                 } else {
                     Qr(fingerprint)
                     Spacer(Modifier.height(16.dp))
@@ -508,19 +745,24 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(16.dp))
-                    Text("Ask them to scan this, then scan theirs.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 Text(
-                    "Scan the code on their phone. Once it matches, their devices get this space’s key.",
+                    "Scan the code on their phone to verify their key.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(24.dp))
-                Primary("Scan their code", {
-                    scan(context, { text -> scope.launch { if (workspace.unlock(text)) done() } }) { workspace.notice = it }
-                }, Modifier.fillMaxWidth())
+                Primary(
+                    "Scan their code",
+                    {
+                        scan(
+                            context,
+                            { text -> scope.launch { if (workspace.unlock(text)) done() } },
+                        ) { workspace.showNotice(it) }
+                    },
+                    Modifier.fillMaxWidth(),
+                )
             }
         }
     }

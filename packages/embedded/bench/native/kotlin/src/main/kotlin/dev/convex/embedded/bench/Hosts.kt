@@ -110,6 +110,8 @@ class Hosts : Activity() {
                 val typed = letter()
                 val answered = until((text ?: "") + typed)
                 client.mutation("notes:type", mapOf("id" to id, "text" to typed))
+                // docs/spec/mutations/settlement.yaml, Answered
+                check(answered.isCompleted) { "notes:type returned before notes:text delivered its landing" }
                 answered.await()
             }
         } finally {

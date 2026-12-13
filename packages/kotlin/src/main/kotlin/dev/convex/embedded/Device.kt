@@ -83,10 +83,10 @@ internal class StoreFailure(val failure: Failure) : Exception(failure.message) {
 /// docs/spec/runtime/kotlin.yaml, Placed
 internal class Deployment(val url: String, val clientId: String)
 
-/// docs/spec/queries/watches.yaml, Fan, Shared
+/// docs/spec/queries/watches.yaml, Fan, Shared, Transition
 internal interface Follower {
-  /// docs/spec/queries/watches.yaml, Shared, Unheld; docs/spec/runtime/kotlin.yaml, Main
-  fun publish(publication: Publication, unheld: () -> Unit): (() -> Unit)?
+  /// docs/spec/queries/watches.yaml, Shared, Unheld, Transition; docs/spec/runtime/kotlin.yaml, Main
+  fun publish(publication: Publication, unheld: () -> Unit): (() -> (() -> Unit)?)?
 }
 
 /// docs/spec/runtime/kotlin.yaml, Serial
@@ -106,8 +106,7 @@ internal class Device private constructor(
   override val host = executor.asCoroutineDispatcher()
   override val scope = CoroutineScope(SupervisorJob() + host)
 
-  private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
-  private val writes = HashSet<Long>()
+  private val answers = HashMap<Long, Awaited>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
   private val watches = HashMap<Long, Follower>()
   /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/calls.yaml, Landed
@@ -236,7 +235,7 @@ internal class Device private constructor(
         if (effects.any { it is CoreEffect.Fill }) reply.fill(0)
         for (effect in effects) perform(effect, turn)
         land(turn, stamp.takeIf { it != stood })
-        for (settle in turn.settled) settle()
+        for (settle in turn.hostSettled) settle()
       } catch (error: Exception) {
         fail(error)
       }
@@ -267,15 +266,20 @@ internal class Device private constructor(
       if (input is CoreInput.Call && input.request.kind == CallKind.Mutation) taken.unmake()
       answered.completeExceptionally(refusal)
     } else {
-      answers[call] = answered
-      if (input is CoreInput.Commit || (input is CoreInput.Call && input.request.kind == CallKind.Mutation)) writes.add(call)
+      answers[call] = Awaited(
+        answered,
+        when {
+          input is CoreInput.Commit || (input is CoreInput.Call && input.request.kind == CallKind.Mutation) -> Asker.Write
+          input is CoreInput.Call -> Asker.Read
+          else -> Asker.Host
+        },
+      )
     }
     return call to answered
   }
 
   fun settled(call: Long) {
     answers.remove(call)
-    writes.remove(call)
   }
 
   /// docs/spec/runtime/kotlin.yaml, Serial
@@ -284,7 +288,9 @@ internal class Device private constructor(
     if (state is State.Open) {
       watches[watch] = handler
     } else {
-      handler.publish(Publication(CoreAnswer.Failed(refusal.failure), null, null)) {}?.let { hand -> main { hand() } }
+      handler.publish(Publication(CoreAnswer.Failed(refusal.failure), null, null)) {}?.let { deposit ->
+        taken.turn { deposit()?.let(taken::resume) }
+      }
     }
     return watch
   }
@@ -304,37 +310,30 @@ internal class Device private constructor(
       landed = if (kind == CallKind.Mutation) landed else null,
     )
 
-  /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/fields/base.yaml, Device
+  /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/mutations/settlement.yaml, Answered; docs/spec/fields/base.yaml, Device
   private fun land(turn: Turn, stood: Long?) {
-    if (turn.landing.isEmpty() && stood == null && turn.took == 0) return
+    val lands = turn.landing.isNotEmpty() || stood != null || turn.took > 0
+    if (!lands && turn.callSettled.isEmpty()) return
     val at = stamp
-    main {
-      if (state is State.Open) {
-        taken.land(at, turn.landing, turn.took)
-      }
+    taken.turn(turn.callSettled) {
+      if (lands && state is State.Open) taken.land(at, turn.landing, turn.took)
     }
-  }
-
-  /// docs/spec/runtime/kotlin.yaml, Main
-  private fun main(block: () -> Unit) {
-    Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { block() })
   }
 
   /// docs/spec/runtime/kotlin.yaml, Main
   private fun perform(effect: CoreEffect, turn: Turn) {
     when (effect) {
       is CoreEffect.Settle -> {
-        val answered = answers.remove(effect.call) ?: return
-        writes.remove(effect.call)
+        val awaited = answers.remove(effect.call) ?: return
         val answer = effect.answer
         val settle = {
           if (answer is CoreAnswer.Failed) {
-            answered.completeExceptionally(StoreFailure(answer.failure))
+            awaited.answered.completeExceptionally(StoreFailure(answer.failure))
           } else {
-            answered.complete(answer)
+            awaited.answered.complete(answer)
           }
         }
-        turn.settled.add { settle() }
+        (if (awaited.asker == Asker.Host) turn.hostSettled else turn.callSettled).add { settle() }
       }
       is CoreEffect.Connect, is CoreEffect.Send, is CoreEffect.Cancel, is CoreEffect.Close, is CoreEffect.Auth,
       is CoreEffect.Upload, is CoreEffect.Download, is CoreEffect.Fetch, is CoreEffect.Slot, is CoreEffect.Fill,
@@ -360,10 +359,10 @@ internal class Device private constructor(
           effect.subscribers.forEach { subscriber ->
             watches[subscriber]
               ?.publish(publication) { give(CoreInput.Unheld(subscriber)) }
-              ?.let { hand ->
+              ?.let { deposit ->
                 // docs/spec/queries/watches.yaml, Urls
                 val shown = effect.owed?.let { owed -> { scope.launch { give(CoreInput.Shown(subscriber, owed)) }; Unit } }
-                turn.landing.add(Hand(subscriber, hand, shown))
+                turn.landing.add(Hand(subscriber, deposit, shown, taken::resume))
               }
           }
         }
@@ -414,9 +413,8 @@ internal class Device private constructor(
     val unknown = StoreFailure(Failure(code = "EMBEDDED_COMMIT_INDETERMINATE", message = ended.failure.message))
     state = State.Ended(handle, ended)
     taken.clear()
-    for ((call, answered) in answers) answered.completeExceptionally(if (call in writes) unknown else ended)
+    for (awaited in answers.values) awaited.answered.completeExceptionally(if (awaited.asker == Asker.Write) unknown else ended)
     answers.clear()
-    writes.clear()
   }
 
   /// docs/spec/storage/durability.md, Edges
@@ -485,9 +483,8 @@ internal class Device private constructor(
     platform?.close()
     scope.launch {
       val outcome = runCatching { if (handle != null) Native.closed(handle) else Unit }
-      for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
+      for (awaited in answers.values) awaited.answered.completeExceptionally(StoreFailure(ENDED))
       answers.clear()
-      writes.clear()
       state = State.Closed(outcome)
       done.completeWith(outcome)
       release()
@@ -512,6 +509,7 @@ internal class Device private constructor(
       val install = open { CoreInput.Install(it, app.root, emptyList(), key = key, cache = cache) }
       val arrive = open { CoreInput.Arrive(it, hosted = deployment != null) }
       give(CoreInput.Jobs(local = deployment != null))
+      if (deployment == null) give(CoreInput.Network(false))
       listOfNotNull(
         install,
         arrive,
@@ -615,25 +613,57 @@ internal class Device private constructor(
   }
 }
 
+/// docs/spec/runtime/kotlin.yaml, Main; docs/spec/storage/end.md, Unknown
+private enum class Asker { Host, Read, Write }
+
+private class Awaited(val answered: CompletableDeferred<CoreAnswer>, val asker: Asker)
+
 /// docs/spec/runtime/kotlin.yaml, Main
 private class Turn {
   val landing = ArrayList<Hand>()
-  val settled = ArrayList<() -> Unit>()
+  val callSettled = ArrayList<() -> Unit>()
+  val hostSettled = ArrayList<() -> Unit>()
   var took = 0
 }
 
-/** docs/spec/queries/watches.yaml, Urls */
-internal class Hand(val subscriber: Long, private val handed: () -> Unit, private val told: (() -> Unit)?) : Released {
-  override fun hand() = handed()
+/** docs/spec/queries/watches.yaml, Urls, Transition */
+internal class Hand(
+  val subscriber: Long,
+  private val deposit: () -> (() -> Unit)?,
+  private val told: (() -> Unit)?,
+  private val resume: (() -> Unit) -> Unit,
+) : Released {
+  override fun hand() {
+    deposit()?.let(resume)
+  }
 
   override fun shown() {
     told?.invoke()
   }
 }
 
-/** docs/spec/queries/watches.yaml, Taken */
+/** docs/spec/queries/watches.yaml, Taken, Transition */
 internal class Taken {
   private val hold = Native.holdOpen()
+  private val resumes = ArrayList<() -> Unit>()
+
+  /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/mutations/settlement.yaml, Answered
+  fun turn(settled: List<() -> Unit> = emptyList(), deposit: () -> Unit) {
+    Dispatchers.Main.dispatch(
+      EmptyCoroutineContext,
+      Runnable {
+        deposit()
+        val ready = resumes.toList()
+        resumes.clear()
+        for (resume in ready) resume()
+        if (settled.isNotEmpty()) Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { for (settle in settled) settle() })
+      },
+    )
+  }
+
+  fun resume(resume: () -> Unit) {
+    resumes.add(resume)
+  }
 
   fun make(): Long? {
     val landed = LongArray(1)
@@ -641,7 +671,7 @@ internal class Taken {
   }
 
   fun unmake() {
-    if (Native.holdUnmake(hold)) Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { Native.holdRelease(hold) })
+    if (Native.holdUnmake(hold)) turn { Native.holdRelease(hold) }
   }
 
   fun land(landed: Long?, hands: List<Hand>, took: Int) {

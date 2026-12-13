@@ -121,8 +121,8 @@ fun DeviceMark(key: String?, size: Dp, modifier: Modifier = Modifier) {
 
 /** A person's mark: their initial on a disc of the mark hues, keyed by their user id. */
 @Composable
-fun PersonMark(user: String, name: String, size: Dp, modifier: Modifier = Modifier) {
-    val hue = remember(user) { Sigil.decode(user, subject = Sigil.Subject.Person)?.hue ?: 0 }
+fun PersonMark(user: UserId, name: String, size: Dp, modifier: Modifier = Modifier) {
+    val hue = remember(user) { Sigil.decode(user.raw, subject = Sigil.Subject.Person)?.hue ?: 0 }
     Box(modifier.size(size).background(palette.deviceHues[hue], CircleShape).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         Text(
             name.trim().take(1).uppercase(),
