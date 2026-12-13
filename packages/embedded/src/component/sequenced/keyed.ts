@@ -87,7 +87,7 @@ export class Registers {
         writer: doc.writer,
         counter: doc.counter,
         index: doc.index,
-        value: doc.value as Value | undefined,
+        value: doc.value,
       };
       return best === undefined || order(best, stored) < 0 ? stored : best;
     }
@@ -165,7 +165,7 @@ export class Registers {
           writer: doc.writer,
           counter: doc.counter,
           index: doc.index,
-          value: doc.value as Value | undefined,
+          value: doc.value,
         });
         won = doc.key;
       }

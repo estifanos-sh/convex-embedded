@@ -1,4 +1,5 @@
 import { EmbeddedInvariantError } from "../lib/error";
+import { missing } from "./missing";
 
 const FAN = 64;
 
@@ -20,8 +21,8 @@ type Node<C> = Leaf<C> | Branch<C>;
 function child<C>(branch: Branch<C>, index: number): [number, number] {
   let at = 0;
   let under = index;
-  while (under >= (branch.counts[at] as number)) {
-    under -= branch.counts[at] as number;
+  while (under >= (branch.counts[at] ?? missing())) {
+    under -= branch.counts[at] ?? missing();
     at += 1;
   }
   return [at, under];
@@ -46,16 +47,17 @@ export class Dir<C> {
     let under = index;
     while (node.kind === "branch") {
       const [at, rest] = child(node, under);
-      node = node.children[at] as Node<C>;
+      node = node.children[at] ?? missing();
       under = rest;
     }
     return node.items[under];
   }
 
   at(index: number): C {
-    if (index < 0 || index >= this.#length)
+    const value = this.peek(index);
+    if (value === undefined)
       throw new EmbeddedInvariantError("sequence: an element past the directory");
-    return this.peek(index) as C;
+    return value;
   }
 
   #own(node: Node<C>): Node<C> {
@@ -78,7 +80,7 @@ export class Dir<C> {
     let under = index;
     while (node.kind === "branch") {
       const [at, rest] = child(node, under);
-      const owned = this.#own(node.children[at] as Node<C>);
+      const owned = this.#own(node.children[at] ?? missing());
       node.children[at] = owned;
       node = owned;
       under = rest;
@@ -114,16 +116,16 @@ export class Dir<C> {
     const last = node.children.length - 1;
     let at = 0;
     let under = index;
-    while (at < last && under > (node.counts[at] as number)) {
-      under -= node.counts[at] as number;
+    while (at < last && under > (node.counts[at] ?? missing())) {
+      under -= node.counts[at] ?? missing();
       at += 1;
     }
-    const owned = this.#own(node.children[at] as Node<C>);
+    const owned = this.#own(node.children[at] ?? missing());
     node.children[at] = owned;
-    node.counts[at] = (node.counts[at] as number) + 1;
+    node.counts[at] = (node.counts[at] ?? missing()) + 1;
     const split = this.#put(owned, under, value);
     if (split !== undefined) {
-      node.counts[at] = (node.counts[at] as number) - split[0];
+      node.counts[at] = (node.counts[at] ?? missing()) - split[0];
       node.counts.splice(at + 1, 0, split[0]);
       node.children.splice(at + 1, 0, split[1]);
     }
@@ -145,7 +147,7 @@ export class Dir<C> {
     this.#length -= 1;
     if (this.#length === 0) this.#root = { kind: "leaf", items: [], owner: this.#owner };
     while (this.#root.kind === "branch" && this.#root.children.length === 1)
-      this.#root = this.#root.children[0] as Node<C>;
+      this.#root = this.#root.children[0] ?? missing();
   }
 
   #take(node: Node<C>, index: number): void {
@@ -154,9 +156,9 @@ export class Dir<C> {
       return;
     }
     const [at, under] = child(node, index);
-    const owned = this.#own(node.children[at] as Node<C>);
+    const owned = this.#own(node.children[at] ?? missing());
     node.children[at] = owned;
-    node.counts[at] = (node.counts[at] as number) - 1;
+    node.counts[at] = (node.counts[at] ?? missing()) - 1;
     this.#take(owned, under);
     if (node.counts[at] === 0) {
       node.counts.splice(at, 1);
@@ -172,18 +174,18 @@ export class Dir<C> {
       let high = node.children.length;
       while (low < high) {
         const middle = (low + high) >> 1;
-        if (holds(Dir.#first(node.children[middle] as Node<C>))) low = middle + 1;
+        if (holds(Dir.#first(node.children[middle] ?? missing()))) low = middle + 1;
         else high = middle;
       }
       if (low === 0) return before;
-      for (let at = 0; at < low - 1; at++) before += node.counts[at] as number;
-      node = node.children[low - 1] as Node<C>;
+      for (let at = 0; at < low - 1; at++) before += node.counts[at] ?? missing();
+      node = node.children[low - 1] ?? missing();
     }
     let low = 0;
     let high = node.items.length;
     while (low < high) {
       const middle = (low + high) >> 1;
-      if (holds(node.items[middle] as C)) low = middle + 1;
+      if (holds(node.items[middle] ?? missing())) low = middle + 1;
       else high = middle;
     }
     return before + low;
@@ -191,8 +193,8 @@ export class Dir<C> {
 
   static #first<C>(this: void, node: Node<C>): C {
     let held = node;
-    while (held.kind === "branch") held = held.children[0] as Node<C>;
-    return held.items[0] as C;
+    while (held.kind === "branch") held = held.children[0] ?? missing();
+    return held.items[0] ?? missing();
   }
 
   *values(): Generator<C, void, undefined> {
@@ -203,7 +205,7 @@ export class Dir<C> {
       if (node.kind === "leaf") yield* node.items;
       else
         for (let at = node.children.length - 1; at >= 0; at--)
-          stack.push(node.children[at] as Node<C>);
+          stack.push(node.children[at] ?? missing());
     }
   }
 

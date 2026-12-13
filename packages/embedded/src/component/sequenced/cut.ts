@@ -1,6 +1,7 @@
 import { type Infer, v, type Value } from "convex/values";
 
 import { hostedError } from "../../lib/error";
+import { decodeKind } from "../chunked/kind";
 import { Key } from "../../sequence/key";
 import type { Path } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
@@ -154,11 +155,14 @@ export class Cuts {
       const path = group[0]?.path ?? [];
       out = Cuts.#at(out, path, (held) => Cuts.#text(held, group));
     }
-    for (const cut of cuts)
+    for (const cut of cuts) {
       if (cut.kind !== "presence") continue;
-      else if (cut.path.length === 0) out = Cuts.present(cut.field as Kind, out, cut.present);
+      const kind = decodeKind(cut.field);
+      if (kind === undefined) throw broken("a presence cut names no kind");
+      if (cut.path.length === 0) out = Cuts.present(kind, out, cut.present);
       else if (out !== undefined)
-        out = Cuts.#at(out, cut.path, (held) => Cuts.present(cut.field as Kind, held, cut.present));
+        out = Cuts.#at(out, cut.path, (held) => Cuts.present(kind, held, cut.present));
+    }
     return out;
   }
 
@@ -222,7 +226,7 @@ export class Cuts {
     offset: number,
     removed: number,
     added: number,
-    fresh: readonly { from: number; to: number; key: string; value: unknown }[],
+    fresh: readonly { from: number; to: number; key: string; value: Value }[],
   ): Value[] {
     const end = offset + removed;
     const delta = added - removed;
@@ -266,7 +270,7 @@ export class Cuts {
         from: from + offset,
         to: to + offset,
         key,
-        value: value as Value,
+        value,
       })),
     ].sort((a, b) => a.from - b.from || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     for (const { from, to, key, value } of pieces) add(from, to, key, value);

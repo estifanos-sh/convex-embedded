@@ -1,5 +1,6 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { Dir } from "./dir";
+import { missing } from "./missing";
 
 const CHUNK = 64;
 
@@ -19,7 +20,7 @@ export class Slots<T> {
 
   get(at: number): T {
     if (at >= this.#length) throw new EmbeddedInvariantError("sequence: a slot past the table");
-    return this.#chunks.at(Math.floor(at / CHUNK)).items[at % CHUNK] as T;
+    return this.#chunks.at(Math.floor(at / CHUNK)).items[at % CHUNK] ?? missing();
   }
 
   peek(at: number): T | undefined {

@@ -57,7 +57,7 @@ interface Count {
   shown: number;
 }
 
-const RUNS: Kind<Run, Count, undefined, number> = {
+const RUNS: Kind<Run, Count, false, number> = {
   cap: 16,
   tagged: false,
   key: (run) => run.first,
@@ -89,8 +89,8 @@ const RUNS: Kind<Run, Count, undefined, number> = {
     into.shown += other.shown;
   },
   items: (sum) => sum.items,
-  none: () => undefined,
-  copyTag: () => undefined,
+  none: () => false,
+  copyTag: () => false,
   empty: () => true,
   absorbTag() {},
   apply() {},
@@ -104,7 +104,7 @@ const missing = (): never => {
 
 /** {@link Origins} */
 export class Positions {
-  static runs(): Tree<Run, Count, undefined, number> {
+  static runs(): Tree<Run, Count, false, number> {
     return new Tree(RUNS);
   }
 

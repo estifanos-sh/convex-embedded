@@ -641,7 +641,7 @@ export class Placer {
     const ids = this.#ids;
     if (ids === undefined) throw broken("a whole placing persisted");
     for (const group of this.groups) {
-      const pages = group.hits.map(() => [] as Run[]);
+      const pages = group.hits.map((): Run[] => []);
       let page = 0;
       for (const run of group.fragment.runs) {
         if (run.page >= 0) page = run.page;

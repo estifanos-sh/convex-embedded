@@ -152,7 +152,7 @@ export class Fragment {
   static load(this: void, bodies: readonly string[]): Fragment {
     const fragment = new Fragment();
     for (const [page, body] of bodies.entries()) {
-      const stored = JSON.parse(body) as Stored;
+      const stored: Stored = JSON.parse(body);
       const writers = stored.w.map((hex) => {
         const bytes = Hex.decode(hex);
         if (bytes === undefined) throw broken("a page names a writer that is not hex");

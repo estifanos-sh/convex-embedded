@@ -1,4 +1,5 @@
 import { Dir } from "./dir";
+import { missing } from "./missing";
 
 const BUCKET = 128;
 
@@ -13,7 +14,7 @@ function above(sorted: readonly number[], value: number): number {
   let high = sorted.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if ((sorted[middle] as number) <= value) low = middle + 1;
+    if ((sorted[middle] ?? missing()) <= value) low = middle + 1;
     else high = middle;
   }
   return low;
@@ -32,7 +33,10 @@ export class Starts {
   }
 
   #bucket(key: number): number {
-    return Math.max(0, this.#buckets.partition((bucket) => (bucket.keys[0] as number) <= key) - 1);
+    return Math.max(
+      0,
+      this.#buckets.partition((bucket) => (bucket.keys[0] ?? missing()) <= key) - 1,
+    );
   }
 
   set(key: number, leaf: number): void {
@@ -62,7 +66,7 @@ export class Starts {
   refile(from: number, last: number, leaf: number): void {
     for (let at = this.#bucket(from); at < this.#buckets.length; at++) {
       const held = this.#buckets.at(at);
-      if ((held.keys[0] as number) > last) break;
+      if ((held.keys[0] ?? missing()) > last) break;
       const low = above(held.keys, from - 1);
       const high = above(held.keys, last);
       let moves = false;
@@ -78,7 +82,7 @@ export class Starts {
     let at = this.#bucket(from);
     while (at < this.#buckets.length) {
       const held = this.#buckets.at(at);
-      if ((held.keys[0] as number) > last) break;
+      if ((held.keys[0] ?? missing()) > last) break;
       const low = above(held.keys, from - 1);
       const high = above(held.keys, last);
       if (high <= low) {
