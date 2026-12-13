@@ -343,9 +343,7 @@ struct SelectionBar: ToolbarContent {
         Button("Copy", systemImage: "doc.on.doc") { selection.act(.copy) }
         Button("Cut", systemImage: "scissors") { selection.act(.cut) }
         Button("Paste", systemImage: "doc.on.clipboard") { selection.act(.paste) }
-        Menu("More", systemImage: Icon.more.symbol) {
-          Button("Delete blocks", systemImage: "trash", role: .destructive) { selection.act(.delete) }
-        }
+        Button("Delete", systemImage: Icon.trash.symbol, role: .destructive) { selection.act(.delete) }
       }
       .disabled(count == 0)
     }

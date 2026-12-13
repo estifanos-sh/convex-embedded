@@ -1,7 +1,7 @@
 import ConvexMobile
 import SwiftUI
 
-/// Settings: the account, sync as words, devices, Trash and sign out.
+/// Settings: the account, which opens its devices; Trash, sync as words and sign out.
 struct SettingsScreen: View {
   let app: AppModel
   let workspace: Workspace
@@ -10,18 +10,27 @@ struct SettingsScreen: View {
     let connection = app.connection
     List {
       Section {
-        HStack(spacing: Theme.spaceMd) {
-          PersonMark(user: workspace.user, name: workspace.name, size: 44)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(workspace.name).font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
-            Text("Signed in on this \(Device.model)").font(.subheadline).foregroundStyle(Theme.contentSecondary)
+        Button {
+          workspace.push(.devices)
+        } label: {
+          HStack(spacing: Theme.spaceMd) {
+            PersonMark(user: workspace.user, name: workspace.name, size: 44)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(workspace.name).font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+              Text(workspace.lock == .locked ? "This \(Device.model) isn't added yet" : "Signed in on this \(Device.model)")
+                .font(.subheadline).foregroundStyle(Theme.contentSecondary)
+            }
+            Spacer()
+            Chevron()
           }
+          .padding(.vertical, Theme.spaceXs)
+          .contentShape(.rect)
         }
-        .padding(.vertical, Theme.spaceXs)
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows this account's devices")
       }
       .paper()
       Section {
-        Row(title: "Devices", value: workspace.lock == .locked ? "Not added yet" : nil) { workspace.push(.devices) }
         Row(title: "Trash") { workspace.push(.trash) }
       }
       .paper()

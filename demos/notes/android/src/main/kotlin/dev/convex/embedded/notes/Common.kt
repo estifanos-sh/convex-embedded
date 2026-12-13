@@ -125,6 +125,7 @@ val Icon.drawable: Int
         Icon.signOut -> R.drawable.ic_logout
         Icon.reaction -> R.drawable.ic_add_reaction
         Icon.keyboard -> R.drawable.ic_keyboard
+        Icon.tag -> R.drawable.ic_sell
         Icon.heading1 -> R.drawable.ic_format_h1
         Icon.heading2 -> R.drawable.ic_format_h2
         Icon.heading3 -> R.drawable.ic_format_h3

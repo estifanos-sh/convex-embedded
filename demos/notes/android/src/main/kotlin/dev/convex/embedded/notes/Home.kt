@@ -176,14 +176,6 @@ fun HomeScreen(workspace: Workspace) {
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         DropdownMenuItem(
-                            text = { Text("Devices") },
-                            leadingIcon = { Glyph(Icon.devices, size = 20.dp) },
-                            onClick = {
-                                menu = HomeMenu.None
-                                workspace.go(Route.Devices)
-                            },
-                        )
-                        DropdownMenuItem(
                             text = { Text("Trash") },
                             leadingIcon = { Glyph(Icon.trash, size = 20.dp) },
                             onClick = {
@@ -570,21 +562,12 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                     IconButton(onClick = { workspace.openOverlay(WorkspaceOverlay.ShareSpace(id)) }) {
                         Glyph(Icon.shared, description = "Members")
                     }
-                    Box {
-                        IconButton(onClick = { moreOpen = true }) {
-                            Glyph(Icon.more, description = "More")
-                        }
-                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Trash") },
-                                leadingIcon = { Glyph(Icon.trash, size = 20.dp) },
-                                onClick = {
-                                    moreOpen = false
-                                    workspace.openTrash()
-                                },
-                            )
-                            if (owner) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (owner) {
+                        Box {
+                            IconButton(onClick = { moreOpen = true }) {
+                                Glyph(Icon.more, description = "More")
+                            }
+                            DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                                 DropdownMenuItem(
                                     text = { Text("Delete space", color = MaterialTheme.colorScheme.error) },
                                     leadingIcon = {

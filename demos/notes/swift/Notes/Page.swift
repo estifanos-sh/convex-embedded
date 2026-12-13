@@ -53,8 +53,12 @@ struct PageScreen: View {
         SelectionBar(selection: page.selection, count: count)
       }
     }
-    .sheet(isPresented: $page.discussing) {
-      CommentsSheet(workspace: workspace, page: page)
+    .sheet(item: $page.sheet) { sheet in
+      switch sheet {
+      case .comments: CommentsSheet(workspace: workspace, page: page)
+      case .icon: IconSheet(page: page)
+      case .tags: TagsSheet(page: page)
+      }
     }
   }
 
@@ -163,13 +167,12 @@ private struct PageNotice: View {
   }
 }
 
-/// Share, History, and the rest under `…`, Trash last: it asks first, says why where this account
-/// can't trash the page, and restores a page already in Trash.
+/// Share and History in the bar, the page's own actions under `…`: Favorite, Comments, Icon…,
+/// Tags…, Lock, then Move to Trash last, which asks first, says why where this account can't trash
+/// the page, and restores a page already in Trash.
 private struct PageActions: View {
   let workspace: Workspace
   let page: PageModel
-  @State private var tagging = false
-  @State private var tag = ""
   @State private var trash = Trash.idle
 
   /// What Move to Trash shows: nothing, its confirmation, or why this account can't.
@@ -178,8 +181,6 @@ private struct PageActions: View {
     case asked
     case refused(String)
   }
-
-  private static let icons = ["📄", "📝", "📌", "💡", "🚀", "📚", "✅", "🗂️", "🎯", "🧭", "🌱", "🏠"]
 
   var body: some View {
     let favorite = workspace.pinned.contains(page.id)
@@ -193,25 +194,13 @@ private struct PageActions: View {
       ) {
         Task { await workspace.toggleFavorite(page.id) }
       }
-      Button("Comments", systemImage: Icon.comment.symbol) { page.discussing = true }
+      Button("Comments", systemImage: Icon.comment.symbol) { page.sheet = .comments }
       if page.editable {
-        Menu("Icon", systemImage: "face.smiling") {
-          ForEach(Self.icons, id: \.self) { choice in
-            Button(choice) { Task { await page.icon(choice) } }
-          }
-          if page.row?.icon != nil {
-            Button("Remove icon", role: .destructive) { Task { await page.icon(nil) } }
-          }
-        }
-        Menu("Tags", systemImage: "tag") {
-          Button("Add a tag", systemImage: "plus") { tagging = true }
-          ForEach((page.meta?.tags ?? []).sorted(), id: \.self) { held in
-            Button("Remove \(held)", role: .destructive) { Task { await page.tag(held, present: false) } }
-          }
-        }
+        Button("Icon…", systemImage: Icon.reaction.symbol) { page.sheet = .icon }
+        Button("Tags…", systemImage: Icon.tag.symbol) { page.sheet = .tags }
       }
       if page.space.editable {
-        Button(page.locked ? "Unlock page" : "Lock page", systemImage: page.locked ? "lock.open" : Icon.locked.symbol) {
+        Button(page.locked ? "Unlock" : "Lock", systemImage: page.locked ? "lock.open" : Icon.locked.symbol) {
           Task { await page.lock(!page.locked) }
         }
         .keyboardShortcut("l", modifiers: [.command, .shift])
@@ -244,15 +233,102 @@ private struct PageActions: View {
     } message: {
       if case .refused(let why) = trash { Text(why) }
     }
-    .alert("Add a tag", isPresented: $tagging) {
-      TextField("Tag", text: $tag).textInputAutocapitalization(.never)
-      Button("Cancel", role: .cancel) { tag = "" }
-      Button("Add") {
-        let held = tag.trimmingCharacters(in: .whitespaces)
-        tag = ""
-        if !held.isEmpty { Task { await page.tag(held, present: true) } }
+  }
+}
+
+/// The page's icon: a grid of emoji, the chosen one marked, and Remove once it has one.
+private struct IconSheet: View {
+  let page: PageModel
+  @Environment(\.dismiss) private var dismiss
+
+  private static let icons = [
+    "📄", "📝", "📌", "💡", "🚀", "📚", "✅", "🗂️", "🎯", "🧭", "🌱", "🏠",
+    "🛠️", "🎨", "📈", "🧪", "✈️", "🍳", "🔖", "⭐️",
+  ]
+
+  var body: some View {
+    let current = page.row?.icon
+    NavigationStack {
+      ScrollView {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: Theme.spaceSm)], spacing: Theme.spaceSm) {
+          ForEach(Self.icons, id: \.self) { choice in
+            Button {
+              Task { await page.icon(choice) }
+              dismiss()
+            } label: {
+              Text(choice)
+                .font(.largeTitle)
+                .frame(width: 56, height: 56)
+                .background(
+                  choice == current ? Theme.backgroundTertiary : .clear,
+                  in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(choice == current ? .isSelected : [])
+          }
+        }
+        .padding(Theme.spaceLg)
+      }
+      .navigationTitle("Icon")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        if current?.isEmpty == false {
+          ToolbarItem(placement: .topBarLeading) {
+            Button("Remove", role: .destructive) {
+              Task { await page.icon(nil) }
+              dismiss()
+            }
+          }
+        }
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
       }
     }
+    .presentationDetents([.medium, .large])
+  }
+}
+
+/// The page's tags as a list, each removed by a swipe, and a field at its end that adds one and
+/// stays focused for the next, as Reminders edits tags.
+private struct TagsSheet: View {
+  let page: PageModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var draft = ""
+  @FocusState private var adding: Bool
+
+  var body: some View {
+    NavigationStack {
+      List {
+        Section {
+          ForEach((page.meta?.tags ?? []).sorted(), id: \.self) { held in
+            Label(held, systemImage: Icon.tag.symbol)
+              .swipeActions {
+                Button("Remove", systemImage: Icon.trash.symbol, role: .destructive) {
+                  Task { await page.tag(held, present: false) }
+                }
+              }
+          }
+          TextField("Add a tag", text: $draft)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.done)
+            .focused($adding)
+            .onSubmit {
+              let held = draft.trimmingCharacters(in: .whitespaces)
+              draft = ""
+              if !held.isEmpty {
+                Task { await page.tag(held, present: true) }
+                adding = true
+              }
+            }
+        }
+      }
+      .navigationTitle("Tags")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+      }
+    }
+    .presentationDetents([.medium, .large])
   }
 }
 

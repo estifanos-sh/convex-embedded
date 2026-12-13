@@ -93,4 +93,5 @@ export const icons = {
   signOut: { sf: "rectangle.portrait.and.arrow.right", material: "logout" },
   reaction: { sf: "face.smiling", material: "add_reaction" },
   keyboard: { sf: "keyboard", material: "keyboard" },
+  tag: { sf: "tag", material: "sell" },
 } as const satisfies Record<string, Glyph | Drawn>;

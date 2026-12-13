@@ -26,7 +26,7 @@ import { decodeRequest, state as keysState } from "./keys";
 import { Links } from "./links";
 import { LockedScreen } from "./locked";
 import type { Screen } from "./navigator";
-import { IconSheet, PageScreen } from "./page";
+import { IconSheet, PageScreen, TagsSheet } from "./page";
 import { SearchScreen } from "./search";
 import { AddScreen, ApproveSheet, DevicesScreen, RecoveryScreen, SettingsScreen } from "./settings";
 import { ShareSheet } from "./share";
@@ -266,6 +266,8 @@ function Routed({ screen }: { screen: Screen }) {
       return <CommentsSheet page={route.page} screen={key} space={route.space} />;
     case "icon":
       return <IconSheet page={route.page} screen={key} />;
+    case "tags":
+      return <TagsSheet page={route.page} screen={key} />;
   }
 }
 

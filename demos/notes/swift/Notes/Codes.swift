@@ -235,9 +235,9 @@ struct ScanSheet: View {
   private var prompt: String {
     switch (scanning, typing) {
     case (.unlock, false):
-      "On a device that already opens your sealed spaces, open Devices and choose Show a code to scan. Scan that code here."
+      "On a device that already opens your sealed spaces, open Settings, tap your name and choose Show a code to scan. Scan that code here."
     case (.unlock, true):
-      "On a device that already opens your sealed spaces, open Devices and choose Show a code to scan. Type that code here, or your recovery code."
+      "On a device that already opens your sealed spaces, open Settings, tap your name and choose Show a code to scan. Type that code here, or your recovery code."
     case (.add, false): "On the new device, sign in as \(workspace.name). It shows a code: scan it here."
     case (.add, true) where shown == nil:
       "On the new device, sign in as \(workspace.name). Type the code it shows here."

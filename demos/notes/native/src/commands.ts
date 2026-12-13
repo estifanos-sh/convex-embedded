@@ -67,8 +67,8 @@ function askName(kind: "shared" | "private"): void {
 }
 
 /**
- * The account's menu: its name and where its writes stand, then Settings, Trash, a new space and
- * Sign out, and once sync stopped, why.
+ * The account's menu: its name and where its writes stand, then Settings, Trash, a new space of
+ * either kind in one step, joining one, and Sign out, and once sync stopped, why.
  */
 export function openMenu(name: string, state: Stance): void {
   menus.show(
@@ -79,7 +79,8 @@ export function openMenu(name: string, state: Stance): void {
         : []),
       { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
       { label: "Trash", glyph: "trash", run: () => navigator.push({ kind: "trash" }) },
-      { label: "New space", glyph: "new", run: createSpace },
+      { label: "New shared space", glyph: "shared", run: () => askName("shared") },
+      { label: "New sealed space", glyph: "sealed", run: () => askName("private") },
       {
         label: "Scan to join",
         glyph: "scanCode" as const,

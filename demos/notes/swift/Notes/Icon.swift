@@ -63,6 +63,7 @@ enum Icon: String {
   case signOut
   case reaction
   case keyboard
+  case tag
 
   var symbol: String {
     switch self {
@@ -126,6 +127,7 @@ enum Icon: String {
     case .signOut: "rectangle.portrait.and.arrow.right"
     case .reaction: "face.smiling"
     case .keyboard: "keyboard"
+    case .tag: "tag"
     }
   }
 }

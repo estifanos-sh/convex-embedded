@@ -101,6 +101,8 @@ object Drill {
                 workspace.go(Route.History(page.id, page.space, chosen))
             }
             "comments" -> currentPage(workspace)?.openComments()
+            "icon" -> currentPage(workspace)?.openOverlay(PageOverlay.IconPicker)
+            "tags" -> currentPage(workspace)?.openOverlay(PageOverlay.Tags())
             "search" -> {
                 workspace.spaces.state.first { it !is PagesState.LoadingFirst }
                 val model = SearchModel(workspace)

@@ -10,7 +10,7 @@ import SwiftUI
 /// screenshot workspace once `convex run seed:run` wrote the rest: a private space, sealed here, and
 /// the favorites; `-drill open:<title>` opens the page
 /// of that title; `-drill space:<name>` shows that space's pages; `-drill screen:<screen>` then
-/// shows `home`, `new`, `share`, `devices`, `history`, `comments`, `trash`, `settings`, `add`,
+/// shows `home`, `new`, `share`, `devices`, `history`, `comments`, `icon`, `tags`, `trash`, `settings`, `add`,
 /// `approve:<request>`, `search:<words>` or `slash`; `-drill made:<kind>|<name>` makes a space of that kind and name, and
 /// `-drill page:<space>|<title>|<text>` a page in it with one block, typed whole, and holds the page's reads for the app's life; `-drill measure` types into the
 /// first page's title and body and logs the latencies `Perf` saw; `-drill write:<title>|<text>` makes a
@@ -148,7 +148,9 @@ final class Drill {
     switch name {
     case "share": if let shown { workspace.sheet = .share(shown.space.id) }
     case "history": shown?.history = true
-    case "comments": shown?.discussing = true
+    case "comments": shown?.sheet = .comments
+    case "icon": shown?.sheet = .icon
+    case "tags": shown?.sheet = .tags
     case "devices": workspace.show(.devices)
     case "trash": workspace.show(.trash)
     case "settings": workspace.show(.settings)

@@ -63,5 +63,6 @@ enum class Icon(val symbol: String, val fill: Boolean) {
     `sidebar`("left_panel_close", false),
     `signOut`("logout", false),
     `reaction`("add_reaction", false),
-    `keyboard`("keyboard", false);
+    `keyboard`("keyboard", false),
+    `tag`("sell", false);
 }

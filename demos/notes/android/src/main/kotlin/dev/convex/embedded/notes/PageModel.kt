@@ -40,7 +40,7 @@ sealed interface PageOverlay {
 
     data object IconPicker : PageOverlay
 
-    data class AddTag(val draft: String = "") : PageOverlay
+    data class Tags(val draft: String = "") : PageOverlay
 
     data object ConfirmTrash : PageOverlay
 }
@@ -257,7 +257,7 @@ class PageModel(
 
     fun updateTagDraft(draft: String) {
         val current = _overlay.value
-        if (current is PageOverlay.AddTag) _overlay.value = current.copy(draft = draft)
+        if (current is PageOverlay.Tags) _overlay.value = current.copy(draft = draft)
     }
 
     suspend fun submitComment() {
@@ -273,9 +273,9 @@ class PageModel(
     }
 
     suspend fun submitTag() {
-        val current = _overlay.value as? PageOverlay.AddTag ?: return
+        val current = _overlay.value as? PageOverlay.Tags ?: return
         val trimmed = current.draft.trim()
-        _overlay.value = PageOverlay.None
+        _overlay.value = current.copy(draft = "")
         if (trimmed.isNotEmpty()) tag(trimmed, true)
     }
 

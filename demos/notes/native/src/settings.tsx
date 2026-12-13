@@ -47,7 +47,7 @@ function standingWord(state: Stance): string {
   }
 }
 
-/** Settings: who this device is signed in as, its devices and Trash, where its writes stand. */
+/** Settings: who this device is signed in as, which opens the account's devices; Trash; where its writes stand. */
 export function SettingsScreen({ screen }: { screen: string }) {
   const name = useName();
   const state = useStanding();
@@ -56,14 +56,15 @@ export function SettingsScreen({ screen }: { screen: string }) {
     <Pushed screen={screen} title="Settings">
       <Group inset={44}>
         <Row
+          chevron
           detail="Signed in on this device"
           leading={<Person name={name} size={32} />}
+          onPress={() => navigator.push({ kind: "devices" })}
           title={name}
         />
       </Group>
       <Gap />
       <Group>
-        <Row chevron onPress={() => navigator.push({ kind: "devices" })} title="Devices" />
         <Row chevron onPress={() => navigator.push({ kind: "trash" })} title="Trash" />
       </Group>
       <Gap />

@@ -17,11 +17,20 @@ final class PageModel {
   let selection = Selection()
   var failure: Failure?
   /// The one panel over the page: its history (the inspector on a wide screen, a sheet on a
-  /// phone) or its comments.
+  /// phone), or a sheet: its comments, its icon or its tags.
   private enum Panel {
     case none
     case history(Live<PageResult<Revision>>)
     case comments(Pages<CommentRow>)
+    case icon
+    case tags
+  }
+  /// The sheet over the page, which the page's More menu opens.
+  enum Sheet: Identifiable {
+    case comments
+    case icon
+    case tags
+    var id: Self { self }
   }
   private var panel: Panel = .none
   var revisions: Live<PageResult<Revision>>? {
@@ -38,11 +47,23 @@ final class PageModel {
       panel = newValue ? .history(Live(client, "rev:list", ["id": id, "paginationOpts": options])) : .none
     }
   }
-  var discussing: Bool {
-    get { comments != nil }
+  var sheet: Sheet? {
+    get {
+      switch panel {
+      case .comments: .comments
+      case .icon: .icon
+      case .tags: .tags
+      case .none, .history: nil
+      }
+    }
     set {
-      guard newValue != discussing else { return }
-      panel = newValue ? .comments(Pages(client, "comments:list", ["page": id], numItems: 64)) : .none
+      guard newValue != sheet else { return }
+      switch newValue {
+      case .comments?: panel = .comments(Pages(client, "comments:list", ["page": id], numItems: 64))
+      case .icon?: panel = .icon
+      case .tags?: panel = .tags
+      case nil: panel = .none
+      }
     }
   }
   @ObservationIgnored private let client: ConvexClient

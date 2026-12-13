@@ -46,7 +46,7 @@ import {
   useScheme,
   type Palette,
 } from "./theme";
-import { Banner, Button, Empty, IconButton, Loading } from "./ui";
+import { Banner, Button, Empty, Field, Group, IconButton, Loading, Row } from "./ui";
 import { Together } from "./together";
 import { ago } from "./when";
 
@@ -102,6 +102,57 @@ export function IconSheet({ screen, page }: { screen: string; page: Id<"pages"> 
           <Button kind="plain" label="Remove icon" onPress={() => choose(null)} />
         </View>
       )}
+    </Sheet>
+  );
+}
+
+/** The page's tags, each removable, and a field that adds one and keeps the sheet open. */
+export function TagsSheet({ screen, page }: { screen: string; page: Id<"pages"> }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const read = useQuery(api.pages.get, { id: page });
+  const [draft, setDraft] = useState("");
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const fail = (error: unknown) => setFailure(decodeFailure(error));
+  const tag = (name: string, present: boolean) =>
+    void client.mutation(api.pages.tag, { id: page, tag: name, present }).catch(fail);
+  const add = () => {
+    const name = draft.trim();
+    setDraft("");
+    if (name !== "") tag(name, true);
+  };
+  const held = [...(read?.meta?.tags ?? [])].sort();
+  return (
+    <Sheet detents={[0.4, 1]} done screen={screen} title="Tags">
+      {failure === null ? null : <Banner failure={failure} />}
+      <View style={styles.tags}>
+        <Group>
+          {held.map((name) => (
+            <Row
+              key={name}
+              title={name}
+              trailing={
+                <IconButton
+                  color={colors.content.secondary}
+                  glyph="close"
+                  label={`Remove ${name}`}
+                  onPress={() => tag(name, false)}
+                />
+              }
+            />
+          ))}
+          <Field
+            autoCapitalize="none"
+            onChangeText={setDraft}
+            onSubmitEditing={add}
+            placeholder="Add a tag"
+            returnKeyType="done"
+            style={ios ? styles.tagField : undefined}
+            submitBehavior="submit"
+            value={draft}
+          />
+        </Group>
+      </View>
     </Sheet>
   );
 }
@@ -225,7 +276,7 @@ function CrumbName({ space }: { space: Parameters<typeof useSpaceName>[0] }) {
   );
 }
 
-/** The page's more menu: favorite, comments, the icon, a version, a tag, the lock and the trash. */
+/** The page's more menu, actions on this page alone: favorite, comments, icon, tags, the lock, then Trash. */
 function More({ held, favorite }: { held: Held; favorite: boolean }) {
   const { read, space } = held;
   if (read === null) return null;
@@ -248,26 +299,14 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
       ...(editor
         ? [
             {
-              label: "Change icon",
+              label: ios ? "Icon…" : "Icon",
+              glyph: "reaction" as const,
               run: () => navigator.push({ kind: "icon", page: page._id }),
             },
             {
-              label: "Save a version",
-              glyph: "history" as const,
-              run: () => void client.mutation(api.rev.create, { id: page._id }).catch(fail),
-            },
-            {
-              label: "Add a tag",
-              run: () =>
-                menus.ask({
-                  title: "Add a tag",
-                  placeholder: "Tag",
-                  action: "Add",
-                  answer: (tag) =>
-                    void client
-                      .mutation(api.pages.tag, { id: page._id, tag, present: true })
-                      .catch(fail),
-                }),
+              label: ios ? "Tags…" : "Tags",
+              glyph: "tag" as const,
+              run: () => navigator.push({ kind: "tags", page: page._id }),
             },
             {
               label: meta?.locked === true ? "Unlock page" : "Lock page",
@@ -278,7 +317,7 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
                   .catch(fail),
             },
             {
-              label: "Move to trash",
+              label: "Move to Trash",
               glyph: "trash" as const,
               destructive: true,
               run: () =>
@@ -484,6 +523,9 @@ function sheet(colors: Palette) {
     iconPressed: { backgroundColor: colors.background.hover },
     iconEmoji: { fontSize: 30 },
     iconNone: { alignItems: "center", paddingTop: space.md },
+    tags: { paddingTop: space.md },
+    /** The add field as the group's last row on iOS, as Reminders' tag list ends. */
+    tagField: { backgroundColor: "transparent", borderRadius: 0 },
     ink: { color: colors.content.primary },
     /** The line under the title, which would take the title's weight and tracking from the field. */
     lead: { fontWeight: "400", letterSpacing: 0 },

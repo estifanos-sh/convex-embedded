@@ -50,6 +50,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.verticalScroll
@@ -61,6 +62,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -222,29 +224,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
         is PageOverlay.Comments -> CommentsSheet(workspace, page, sheet)
         PageOverlay.Share -> ShareDialog(workspace, page.space, close = page::closeOverlay)
         PageOverlay.IconPicker -> IconSheet(page, currentIcon = readyPhase?.page?.icon, close = page::closeOverlay)
-        is PageOverlay.AddTag -> AlertDialog(
-            onDismissRequest = page::closeOverlay,
-            title = { Text("Add tag") },
-            text = {
-                OutlinedTextField(
-                    value = sheet.draft,
-                    onValueChange = page::updateTagDraft,
-                    placeholder = { Text("Tag") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { scope.launch { page.submitTag() } },
-                    enabled = sheet.draft.isNotBlank(),
-                ) {
-                    Text("Add")
-                }
-            },
-            dismissButton = { TextButton(onClick = page::closeOverlay) { Text("Cancel") } },
-        )
+        is PageOverlay.Tags -> TagsSheet(page, tags = readyPhase?.tags.orEmpty(), draft = sheet.draft)
         PageOverlay.ConfirmTrash -> AlertDialog(
             onDismissRequest = page::closeOverlay,
             title = { Text("Move to Trash?") },
@@ -290,7 +270,6 @@ private fun PageBar(
     val pinnedSet by workspace.pinned.collectAsStateWithLifecycle()
     val isPinned = page.id in pinnedSet
     val locked = ready?.locked == true
-    val hasIcon = !ready?.page?.icon.isNullOrEmpty()
 
     AppTopBar(
         navigation = { Back(workspace) },
@@ -321,17 +300,9 @@ private fun PageBar(
                             page.openComments()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Take a savepoint") },
-                        leadingIcon = { Glyph(Icon.history, size = 20.dp) },
-                        onClick = {
-                            menu = false
-                            scope.launch { page.savepoint() }
-                        },
-                    )
                     if (memberCanEdit) {
                         DropdownMenuItem(
-                            text = { Text(if (hasIcon) "Change icon" else "Add icon") },
+                            text = { Text("Icon") },
                             leadingIcon = { Glyph(Icon.reaction, size = 20.dp) },
                             onClick = {
                                 menu = false
@@ -339,11 +310,11 @@ private fun PageBar(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Add tag") },
-                            leadingIcon = { Glyph(Icon.new, size = 20.dp) },
+                            text = { Text("Tags") },
+                            leadingIcon = { Glyph(Icon.tag, size = 20.dp) },
                             onClick = {
                                 menu = false
-                                page.openOverlay(PageOverlay.AddTag())
+                                page.openOverlay(PageOverlay.Tags())
                             },
                         )
                         DropdownMenuItem(
@@ -404,6 +375,48 @@ private fun IconSheet(page: PageModel, currentIcon: String?, close: () -> Unit) 
                     Text("Remove icon")
                 }
             }
+        }
+    }
+}
+
+/** The page's tags as input chips, each removable, and a field that adds one and stays open. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun TagsSheet(page: PageModel, tags: List<String>, draft: String) {
+    val scope = rememberCoroutineScope()
+    val submit = { scope.launch { page.submitTag() } }
+    ModalBottomSheet(onDismissRequest = page::closeOverlay) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text("Tags", style = MaterialTheme.typography.titleLarge)
+            if (tags.isNotEmpty()) {
+                FlowRow(
+                    Modifier.padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (tag in tags.sorted()) {
+                        InputChip(
+                            selected = false,
+                            onClick = { scope.launch { page.tag(tag, false) } },
+                            label = { Text(tag) },
+                            trailingIcon = { Glyph(Icon.close, size = 18.dp, description = "Remove $tag") },
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = draft,
+                onValueChange = page::updateTagDraft,
+                placeholder = { Text("Add a tag") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                trailingIcon = {
+                    IconButton(onClick = { submit() }, enabled = draft.isNotBlank()) {
+                        Glyph(Icon.new, description = "Add")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            )
         }
     }
 }

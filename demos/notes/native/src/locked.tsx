@@ -78,7 +78,7 @@ export function LockedScreen({
         </Text>
         <Text style={[text.prose, styles.lede]}>
           {request === null
-            ? "On a device that already opens your sealed spaces, open Settings, Devices, Add a device and choose Show a code instead. Scan that code here."
+            ? "On a device that already opens your sealed spaces, open Settings, tap your name, then Add a device and choose Show a code instead. Scan that code here."
             : `Scan this with a ${ios ? "phone or Mac" : "phone"} that already opens your sealed spaces.`}
         </Text>
         {request === null ? null : (
@@ -119,7 +119,7 @@ export function LockedScreen({
       </ScrollView>
       {step.kind === "scanning" ? (
         <Scanner
-          hint="On a device that already opens your sealed spaces, open Settings, Devices, Add a device and choose Show a code instead."
+          hint="On a device that already opens your sealed spaces, open Settings, tap your name, then Add a device and choose Show a code instead."
           onClose={() => setStep({ kind: "idle" })}
           onScanned={tried}
           title="Scan its code"
