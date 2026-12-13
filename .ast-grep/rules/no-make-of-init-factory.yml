@@ -12,7 +12,6 @@ ignores:
   - packages/embedded/src/runtime/**
   # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
   - packages/embedded/src/browser/runtime.ts # 1 hit
-  - packages/embedded/src/component/sequenced/bytes.ts # 1 hit
   - packages/embedded/src/component/sequenced/claim.ts # 1 hit
   - packages/embedded/src/component/sequenced/route.ts # 1 hit
   - packages/embedded/src/component/sequenced/secret.ts # 1 hit

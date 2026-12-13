@@ -22,7 +22,6 @@ import { LETTER } from "./judged";
 import { Paged } from "../../server/paged";
 import { Hex } from "../../lib/digest";
 import { Ancestry } from "./ancestry";
-import { Bytes } from "./bytes";
 import { Claim, type Envelope } from "./claim";
 import { Receipts } from "./receipts";
 import type { Admissions } from "./admissions";
@@ -99,7 +98,7 @@ export class Replicas {
       claimed.identity !== held.identity ||
       claimed.epoch !== held.epoch ||
       claimed.envelope.replicaId !== held.envelope.replicaId ||
-      Bytes.hex(Bytes.of(claimed.writer)) !== this.writer.hex ||
+      Hex.encode(new Uint8Array(claimed.writer)) !== this.writer.hex ||
       claimed.envelope.mutationId !== settled.readyThrough + 1
     )
       return undefined;
@@ -196,7 +195,7 @@ export class Replicas {
           readyThrough,
           receipt,
           (held) =>
-            Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed))
+            Hex.encode(new Uint8Array(held.seed)) === Hex.encode(new TextEncoder().encode(seed))
               ? "receipted"
               : "taken",
           { sealed: row?.sealed === true },
@@ -323,7 +322,7 @@ export class Replicas {
   ): Promise<Replicas> {
     const { db } = ctx;
     const { envelope } = claimed;
-    const writer = new Writer(Bytes.of(claimed.writer));
+    const writer = new Writer(new Uint8Array(claimed.writer));
     if (Writer.replica(envelope.replicaId).hex !== writer.hex)
       throw new ConvexError({
         code: "EMBEDDED_INVALID_ARGUMENT",
@@ -372,7 +371,8 @@ export class Replicas {
       (receipt) =>
         receipt.claim === Claim.of(envelope, rows)
           ? "receipted"
-          : Bytes.hex(Bytes.of(receipt.seed)) === Bytes.hex(Bytes.of(envelope.randomSeed))
+          : Hex.encode(new Uint8Array(receipt.seed)) ===
+              Hex.encode(new Uint8Array(envelope.randomSeed))
             ? "other"
             : "taken",
       {

@@ -1,6 +1,5 @@
 import { Row } from "../../sequence/fold/row";
 import { Absorbed } from "./absorbed";
-import { Bytes } from "./bytes";
 import { Routes } from "./route";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
@@ -72,7 +71,7 @@ export class Handed {
   #dot(listed: Listed): Dot | undefined {
     const key = Tail.key(listed);
     if (this.#dots.has(key)) return this.#dots.get(key);
-    const row = Row.decode(Bytes.of(listed.row));
+    const row = Row.decode(new Uint8Array(listed.row));
     const dot =
       listed.refused === true || row.ops.length === 0
         ? undefined

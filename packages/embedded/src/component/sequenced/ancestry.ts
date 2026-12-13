@@ -1,7 +1,7 @@
 import { Writer } from "../../sequence/id";
 import { Hex } from "../../lib/digest";
 import type { MutationCtx, QueryCtx } from "../server";
-import { Bytes } from "./bytes";
+import { arrayBuffer } from "./bytes";
 import type { Bound } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Moved } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
@@ -30,7 +30,7 @@ export class Ancestry {
       .first();
     await this.db.insert("ancestry", {
       root,
-      writer: Bytes.buffer(writer.bytes),
+      writer: arrayBuffer(writer.bytes),
       hex: writer.hex,
       ...(last === null ? {} : { prior: last.writer }),
       ...(identity === undefined ? {} : { identity }),
@@ -53,9 +53,9 @@ export class Ancestry {
     if (prior === undefined) return undefined;
     const row = await db
       .query("ancestry")
-      .withIndex("by_prior", (q) => q.eq("prior", Bytes.buffer(prior)))
+      .withIndex("by_prior", (q) => q.eq("prior", arrayBuffer(prior)))
       .first();
     if (row?.from === undefined) return undefined;
-    return { writer: new Writer(Bytes.of(row.writer)), from: row.from };
+    return { writer: new Writer(new Uint8Array(row.writer)), from: row.from };
   }
 }

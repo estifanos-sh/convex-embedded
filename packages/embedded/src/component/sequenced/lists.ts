@@ -7,7 +7,7 @@ import type { Kind } from "../../sequence/schema";
 import { Fold } from "../../sequence/fold/field";
 import { type Frontier, type Op, Row } from "../../sequence/fold/row";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import { Bytes } from "./bytes";
+import { arrayBuffer } from "./bytes";
 import { Log, type Logged } from "./log";
 import { Marks } from "./marks";
 import { type Listed as Carried, Tail } from "./tail";
@@ -67,7 +67,7 @@ export class Lists {
     const closing = new View(fold.frontier());
     Lists.#stood(
       fold,
-      tail.map((doc) => Row.decode(Bytes.of(doc.row))),
+      tail.map((doc) => Row.decode(new Uint8Array(doc.row))),
       closing,
     );
     Lists.#later(fold, held, closing);
@@ -89,7 +89,7 @@ export class Lists {
     const { fold, mark, bytes, tail, undercut } = await Lists.#load(db, field, path, kind, held);
     await Promise.all(undercut.map((gone) => Lists.#drop(db, gone)));
     const seeded = new View(fold.frontier());
-    const stored = tail.map((doc) => Row.decode(Bytes.of(doc.row)));
+    const stored = tail.map((doc) => Row.decode(new Uint8Array(doc.row)));
     Lists.#stood(fold, stored, seeded);
     Lists.#later(fold, held, seeded);
     for (const logged of slice) await Lists.store(db, field, path, logged);
@@ -105,7 +105,7 @@ export class Lists {
       parts.push(
         await db.insert("fieldSeeds", {
           field,
-          bytes: Bytes.buffer(encoded.subarray(part * PART, (part + 1) * PART)),
+          bytes: arrayBuffer(encoded.subarray(part * PART, (part + 1) * PART)),
         }),
       );
     const floor = new View(seed.frontier());
@@ -322,7 +322,7 @@ export class Lists {
     const out = new Uint8Array(held.reduce((sum, bytes) => sum + bytes.byteLength, 0));
     let at = 0;
     for (const bytes of held) {
-      out.set(Bytes.of(bytes), at);
+      out.set(new Uint8Array(bytes), at);
       at += bytes.byteLength;
     }
     return out;

@@ -3,7 +3,7 @@ import { type Infer, v } from "convex/values";
 import { EmbeddedInvariantError, hostedError } from "../../lib/error";
 import { Id } from "../../sequence/id";
 import { Row } from "../../sequence/fold/row";
-import { Bytes } from "./bytes";
+import { arrayBuffer } from "./bytes";
 import { Fragment, type Known, type Run } from "./fragment";
 import type { Past } from "./log";
 import type { Unit } from "./placed";
@@ -73,7 +73,7 @@ export class Absorbed {
       };
     });
     const units = wire.units.map(({ row: bytes, index, ts, seq }): Unit => {
-      const row = Row.decode(Bytes.of(bytes));
+      const row = Row.decode(new Uint8Array(bytes));
       const [op] = row.ops;
       if (op === undefined) throw broken("an absorbed range holds no op");
       return { op, row, index, at: { ts, seq } };
@@ -99,7 +99,7 @@ export class Absorbed {
         seq: at.seq,
       })),
       units: this.units.map(({ row, index, at }) => ({
-        row: Bytes.buffer(row.encode()),
+        row: arrayBuffer(row.encode()),
         index,
         ts: at.ts,
         seq: at.seq,

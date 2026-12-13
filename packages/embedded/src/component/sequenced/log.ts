@@ -1,7 +1,7 @@
 import { Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import { Bytes } from "./bytes";
+import { arrayBuffer } from "./bytes";
 import { Lineage } from "./lineage";
 import type { Display } from "./display";
 import { View } from "./view";
@@ -83,7 +83,7 @@ export class Log {
 
   static decode(this: void, doc: Doc<"fieldLog">): Logged {
     return {
-      row: Row.decode(Bytes.of(doc.row)),
+      row: Row.decode(new Uint8Array(doc.row)),
       ts: typeof doc.ts === "bigint" ? doc.ts : OWN,
       seq: doc.seq,
       refused: doc.verdict === "refused",
@@ -136,14 +136,14 @@ export class Log {
       )
       .order("desc")
       .first();
-    const base = doc === null ? undefined : Row.decode(Bytes.of(doc.row));
+    const base = doc === null ? undefined : Row.decode(new Uint8Array(doc.row));
     const closed = Log.closed(row, base);
-    return { row: Bytes.buffer(closed.encode()), lead: Bytes.buffer(closed.lead(base)) };
+    return { row: arrayBuffer(closed.encode()), lead: arrayBuffer(closed.lead(base)) };
   }
 
   /** {@link Spelled} */
   static spelling(this: void, doc: Doc<"fieldLog">): ArrayBuffer {
-    return Bytes.buffer(Row.spelled(Bytes.of(doc.lead), Bytes.of(doc.row)));
+    return arrayBuffer(Row.spelled(new Uint8Array(doc.lead), new Uint8Array(doc.row)));
   }
 
   /** {@link Shown} */
@@ -440,7 +440,7 @@ export class Log {
         return true;
       }
       const carried: unknown[] = [];
-      for (const { form } of Row.decode(Bytes.of(doc.row)).ops)
+      for (const { form } of Row.decode(new Uint8Array(doc.row)).ops)
         if ("value" in form) carried.push(form.value);
         else if ("values" in form) carried.push(...form.values);
       const ids = new Set([...named, ...Lineage.minting(carried).keys()]);
@@ -600,7 +600,7 @@ export class Log {
       )
       .order("desc")
       .first();
-    return doc === null ? batched : Row.decode(Bytes.of(doc.row));
+    return doc === null ? batched : Row.decode(new Uint8Array(doc.row));
   }
 
   /** {@link Listed} */

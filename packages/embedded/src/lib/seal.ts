@@ -1,4 +1,4 @@
-import { Bytes } from "../component/sequenced/bytes";
+import { u64 } from "../component/sequenced/bytes";
 import { Hasher, Hex } from "./digest";
 import { Keyed } from "./domain";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
@@ -20,7 +20,7 @@ export class Seal {
         .copy()
         .text(identity ?? "")
         .text(field)
-        .fixed(Bytes.u64(upTo))
+        .fixed(u64(upTo))
         .finish()
         .subarray(0, Seal.BYTES),
     );

@@ -9,7 +9,7 @@ import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { record } from "../../lib/record";
 import type { Absorbed } from "./absorbed";
-import { Bytes } from "./bytes";
+import { arrayBuffer } from "./bytes";
 import { Controls } from "./controls";
 import { type Cut, Cuts } from "./cut";
 import { Ids } from "./ids";
@@ -377,7 +377,7 @@ export class Field {
         .order(counter === 0 ? "asc" : "desc")
         .first();
       if (doc === null) continue;
-      const authored = View.authored(Row.decode(Bytes.of(doc.row)));
+      const authored = View.authored(Row.decode(new Uint8Array(doc.row)));
       latest.set(writer, authored);
       floor =
         floor === undefined
@@ -1072,7 +1072,7 @@ export class Field {
       const carried = this.tail.carried(key(range));
       const rows =
         carried?.map(({ row, ts, seq }) => ({
-          row: Row.decode(Bytes.of(row)),
+          row: Row.decode(new Uint8Array(row)),
           ts,
           seq,
           refused: false,
@@ -1084,7 +1084,7 @@ export class Field {
       if (carried === undefined)
         this.tail.carry(
           key(range),
-          rows.map(({ row, ts, seq }) => ({ row: Bytes.buffer(row.encode()), ts, seq })),
+          rows.map(({ row, ts, seq }) => ({ row: arrayBuffer(row.encode()), ts, seq })),
         );
       this.#read.set(key(range), rows);
     }

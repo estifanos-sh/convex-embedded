@@ -3,7 +3,6 @@ import { ConvexError } from "convex/values";
 import { viewed } from "../../src/component/fields";
 import { Meter } from "../../src/component/meter";
 import type { QueryCtx } from "../../src/component/server";
-import { Bytes } from "../../src/component/sequenced/bytes";
 import { Handed } from "../../src/component/sequenced/handed";
 import { Log } from "../../src/component/sequenced/log";
 import { Tail } from "../../src/component/sequenced/tail";
@@ -39,7 +38,7 @@ export class Ran {
     };
     const seen: Seen[] = [];
     let ended: string | undefined;
-    const author = new Writer(Bytes.of(writer));
+    const author = new Writer(new Uint8Array(writer));
     const handed = new Map<string, Handed>();
     const current = ctx.meta.getSnapshotTs() === at;
     let before = Meter.UNREAD;

@@ -12,7 +12,7 @@ import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { DocumentSize } from "../lib/size";
-import { Bytes } from "../component/sequenced/bytes";
+import { arrayBuffer } from "../component/sequenced/bytes";
 import { type Cut, Cuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
@@ -697,7 +697,7 @@ export class Bases {
     const first = this.fields[0];
     if (first === undefined) return undefined;
     const { writer, counter } = Bases.#decode(first.row);
-    return { writer: Bytes.buffer(writer.bytes), counter };
+    return { writer: arrayBuffer(writer.bytes), counter };
   }
 
   /** {@link Walk} */

@@ -32,7 +32,7 @@ import { type Answer, Folder } from "../../src/component/chunked/fold";
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Answers } from "../../src/component/chunked/answer";
-import { Bytes } from "../../src/component/sequenced/bytes";
+import { sameBytes } from "../../src/component/sequenced/bytes";
 import { Records, writerTie } from "../../src/component/chunked/records";
 import { ConvexStore } from "../../src/component/chunked/store";
 import {
@@ -1534,7 +1534,7 @@ export class System {
       return [...now]
         .filter(([inc, chunk]) =>
           [held.chunks.get(inc), carried.get(inc)].every(
-            (has) => has === undefined || !Bytes.equal(has, chunk),
+            (has) => has === undefined || !sameBytes(has, chunk),
           ),
         )
         .map(([inc]) => inc);

@@ -12,7 +12,7 @@ import type { Value } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { fold, view } from "../../src/component/fields";
 import schema from "../../src/component/schema";
-import { Bytes } from "../../src/component/sequenced/bytes";
+import { arrayBuffer } from "../../src/component/sequenced/bytes";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
 import { stamp, Author } from "../../src/component/sequenced/author";
@@ -326,7 +326,7 @@ export class Keystrokes {
                 field: FIELD,
                 kind: this.kind,
                 after: new View(frontier).bytes,
-                row: Bytes.buffer(authored.encode()),
+                row: arrayBuffer(authored.encode()),
               },
             ],
           },

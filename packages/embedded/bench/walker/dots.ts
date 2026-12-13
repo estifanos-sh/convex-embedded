@@ -13,7 +13,6 @@ import { Frontier, Ops, Row } from "../../src/sequence/fold/row";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { compile, fold, hosted, view } from "../../src/component/fields";
 import schema from "../../src/component/schema";
-import { Bytes } from "../../src/component/sequenced/bytes";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Field } from "../../src/component/sequenced/field";
 import { Handed } from "../../src/component/sequenced/handed";
@@ -197,7 +196,7 @@ export class DotReuse {
       const dot = `${String(doc.writer)}:${String(doc.counter)}`;
       if (dots.has(dot)) reused += 1;
       dots.add(dot);
-      for (const op of Row.decode(Bytes.of(doc.row)).ops) {
+      for (const op of Row.decode(new Uint8Array(doc.row)).ops) {
         if (op.form.kind === "insert") inserted += Ops.minted(op);
         Ops.mints(op, (id) => {
           const key = `${id.writer.hex}:${id.clock}`;

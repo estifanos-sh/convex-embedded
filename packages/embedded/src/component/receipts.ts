@@ -2,7 +2,6 @@ import { v } from "convex/values";
 
 import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
-import { Bytes } from "./sequenced/bytes";
 import { Writer } from "../sequence/id";
 import { query } from "./server";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
@@ -19,7 +18,7 @@ export const below = query({
     return v.boolean();
   },
   handler: async (ctx, { writer, through }) => {
-    const { hex } = new Writer(Bytes.of(writer));
+    const { hex } = new Writer(new Uint8Array(writer));
     return !(await Ancestry.filed(ctx.db, hex)) || (await Replicas.below(ctx.db, hex, through));
   },
 });

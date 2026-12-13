@@ -1,23 +1,13 @@
-export class Bytes {
-  static buffer(this: void, bytes: Uint8Array): ArrayBuffer {
-    return bytes.slice().buffer;
-  }
+export function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.slice().buffer;
+}
 
-  static of(this: void, value: ArrayBuffer): Uint8Array {
-    return new Uint8Array(value);
-  }
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, at) => byte === b[at]);
+}
 
-  static equal(this: void, a: Uint8Array, b: Uint8Array): boolean {
-    return a.length === b.length && a.every((byte, at) => byte === b[at]);
-  }
-
-  static hex(this: void, bytes: Uint8Array): string {
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  }
-
-  static u64(this: void, value: number | bigint): Uint8Array {
-    const out = new Uint8Array(8);
-    new DataView(out.buffer).setBigUint64(0, BigInt(value));
-    return out;
-  }
+export function u64(value: number | bigint): Uint8Array {
+  const out = new Uint8Array(8);
+  new DataView(out.buffer).setBigUint64(0, BigInt(value));
+  return out;
 }

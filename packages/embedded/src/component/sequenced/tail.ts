@@ -4,7 +4,7 @@ import { Hex } from "../../lib/digest";
 import { LIMITS } from "../../lib/limits";
 import { Row } from "../../sequence/fold/row";
 import { Absorbed, absorbedValidator } from "./absorbed";
-import { Bytes } from "./bytes";
+import { arrayBuffer } from "./bytes";
 import { Log, type Logged } from "./log";
 import { Routes } from "./route";
 import { View } from "./view";
@@ -48,7 +48,7 @@ export type Tailed = Infer<ReturnType<typeof tailValidator>>;
 const at = ({ ts, seq }: { readonly ts: bigint; readonly seq: number }): string => `${ts}:${seq}`;
 
 const encoded = ({ row, ts, seq, refused }: Logged): Tailed["rows"][number] => ({
-  row: Bytes.buffer(row.encode()),
+  row: arrayBuffer(row.encode()),
   ts,
   seq,
   ...(refused ? { refused: true as const } : {}),
@@ -157,7 +157,7 @@ export class Tail {
       View.decode(wire.covered),
       View.decode(wire.fixed),
       wire.rows.map(({ row, ts, seq, refused }) => ({
-        row: Row.decode(Bytes.of(row)),
+        row: Row.decode(new Uint8Array(row)),
         ts,
         seq,
         refused: refused === true,
@@ -290,7 +290,7 @@ export class Tail {
     const mine = Hex.decode(writer);
     let last: Tailed["rows"][number] | undefined;
     for (const candidate of rows) {
-      const bytes = Bytes.of(candidate.row);
+      const bytes = new Uint8Array(candidate.row);
       if (mine === undefined || mine.some((byte, index) => bytes[index] !== byte)) continue;
       if (last === undefined || Log.order(last, candidate) < 0) last = candidate;
     }

@@ -8,7 +8,7 @@ import { Ops, Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Kind } from "../../sequence/schema";
 import type { Id, MutationCtx, QueryCtx } from "../server";
-import { Bytes } from "./bytes";
+import { arrayBuffer } from "./bytes";
 import { Compile } from "./compile";
 import { type Cut, Cuts } from "./cut";
 import { Field, type Owner } from "./field";
@@ -116,7 +116,7 @@ export class Author {
     minted: number,
     now: number,
   ): Row {
-    const row = Row.decode(Bytes.of(bytes));
+    const row = Row.decode(new Uint8Array(bytes));
     if (row.writer.hex !== writer.hex || row.counter !== counter)
       throw refused("a pushed row names another writer or counter than its record");
     if (row.frontier.entries.some(([named, at]) => named.hex === writer.hex && at >= counter))
@@ -371,7 +371,7 @@ export class Author {
     after.raise(writer.hex, counter);
     return {
       ...stepped,
-      written: { digest, row: Bytes.buffer(row.encode()) },
+      written: { digest, row: arrayBuffer(row.encode()) },
       cuts: await field.view(after, row),
     };
   }
@@ -426,14 +426,14 @@ export class Author {
     field.tail.rendered(digest);
     if (row.ops.length === 0) return { digest };
     field.tail.logged(row, HOSTED_SEQ + counter, false, true);
-    return { digest, row: Bytes.buffer(row.encode()) };
+    return { digest, row: arrayBuffer(row.encode()) };
   }
 
   /** {@link Adopted}, {@link Snapshot} */
   async apply(named: Named, { digest, row }: Step): Promise<void> {
     await this.#started(named);
     if (row === undefined) await this.shown(named.field, digest, this.snapshot);
-    else await this.hosted(named.field, named.owner, Row.decode(Bytes.of(row)), digest);
+    else await this.hosted(named.field, named.owner, Row.decode(new Uint8Array(row)), digest);
   }
 
   /** {@link Hosted}, {@link Root} */

@@ -38,7 +38,6 @@ import {
   type Committed,
 } from "./sequenced/answers";
 import { envelopeValidator } from "./sequenced/claim";
-import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect, droppedValidator } from "./sequenced/collect";
 import { type Begun, Controls, type Key } from "./sequenced/controls";
@@ -212,7 +211,7 @@ export const viewed = async (
     (await new Controls(ctx.db).shows(
       started,
       field,
-      new Writer(Bytes.of(dot.writer)).hex,
+      new Writer(new Uint8Array(dot.writer)).hex,
       dot.counter,
     ));
   const opened = await Field.open(
@@ -281,7 +280,7 @@ export const viewed = async (
     adopted === undefined
       ? opened
       : await Field.open(ctx.db, field, kind, snapshot, opened.tail, entered);
-  const decoded = row === undefined ? undefined : Row.decode(Bytes.of(row));
+  const decoded = row === undefined ? undefined : Row.decode(new Uint8Array(row));
   const prior =
     decoded === undefined ? undefined : await Log.prior(ctx.db, field, decoded, held.tail.rows);
   const lagged =
@@ -322,7 +321,7 @@ export const viewed = async (
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: "a field view names neither a row nor a record",
       });
-    const head = await held.head(new Writer(Bytes.of(dot.writer)).hex, dot.counter);
+    const head = await held.head(new Writer(new Uint8Array(dot.writer)).hex, dot.counter);
     return head === undefined ? answer([], { below: true }) : answer(head.cuts);
   }
   const pushed = Log.closed(decoded, prior);
@@ -394,7 +393,7 @@ export const walk = query({
   },
   handler: async (ctx, { writer, at, inserting, fields, records }) => {
     const snapshot = ctx.meta.getSnapshotTs();
-    const author = new Writer(Bytes.of(writer));
+    const author = new Writer(new Uint8Array(writer));
     const own = new Set(inserting);
     const begun = await Meter.read(ctx.meta);
     const rows = records.map((record) =>
@@ -749,7 +748,7 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
   if (pushed === undefined) return { frames: [], at: () => undefined, arrives: () => false };
   await room.moved(pushed.sealed ?? []);
   const frames = await room.admit(
-    new Writer(Bytes.of(record.writer)).hex,
+    new Writer(new Uint8Array(record.writer)).hex,
     record.envelope.mutationId,
     pushed.frames ?? [],
   );
@@ -796,7 +795,7 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
 const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Promise<void> => {
   const pushed = record.room;
   if (pushed === undefined) return;
-  const writer = new Writer(Bytes.of(record.writer)).hex;
+  const writer = new Writer(new Uint8Array(record.writer)).hex;
   if (record.outcome === "rejected" || record.outcome === "limitExceeded") {
     await room.pass(writer, pushed.claims ?? []);
     return;
@@ -887,7 +886,7 @@ const logged = async (
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
   const writing = new Author(ctx.db, snapshot);
-  const writer = new Writer(Bytes.of(args.writer));
+  const writer = new Writer(new Uint8Array(args.writer));
   const committed: Committed[] = [];
   const rendered: {
     field: string;
@@ -941,7 +940,7 @@ const logged = async (
     const { field, owner, kind } = start;
     const begun = await writing.start({ field, owner, kind, started: false }, start);
     if (begun?.written?.row === undefined) continue;
-    const row = Row.decode(Bytes.of(begun.written.row));
+    const row = Row.decode(new Uint8Array(begun.written.row));
     const log = await writing.hosted(field, owner, row, begun.written.digest);
     await stamped(field, begun.cuts, log, false, { value: undefined });
   }
@@ -1084,7 +1083,7 @@ export const refuse = mutation({
     const outcome = Outcome.ran(Outcome.thrown(args.error));
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
     const rooms = new Rooms(ctx);
-    const writer = new Writer(Bytes.of(args.writer)).hex;
+    const writer = new Writer(new Uint8Array(args.writer)).hex;
     await rooms.release(writer, args.envelope.mutationId);
     await rooms.pass(writer, claims ?? []);
     await admissions.close();
@@ -1350,14 +1349,24 @@ export const hosted = mutation({
         return named;
       };
       if (adopted?.row !== undefined)
-        await writing.hosted(field, owner(), Row.decode(Bytes.of(adopted.row)), adopted.digest);
+        await writing.hosted(
+          field,
+          owner(),
+          Row.decode(new Uint8Array(adopted.row)),
+          adopted.digest,
+        );
       else if (adopted !== undefined) await writing.shown(field, adopted.digest, snapshot);
       if (written?.row !== undefined) {
         const digest = hashValue(
           Domain.PLAIN,
           Lineage.hosting(Cuts.apply(based.get(field), cuts), hostedOf) ?? null,
         );
-        const log = await writing.hosted(field, owner(), Row.decode(Bytes.of(written.row)), digest);
+        const log = await writing.hosted(
+          field,
+          owner(),
+          Row.decode(new Uint8Array(written.row)),
+          digest,
+        );
         logged.push({ field, log, digest, cuts });
       } else if (written !== undefined) await writing.shown(field, written.digest);
       if (adopted?.row !== undefined || written?.row !== undefined) woken.add(field);
@@ -2155,7 +2164,7 @@ export const flip = mutation({
     for (const { field, opened, doc } of next) {
       if (doc.verdict === "refused" || opened.shown.knows(doc.writer, doc.counter)) continue;
       await Log.above(ctx.db, field, doc.writer, doc.counter);
-      const { writer, counter, stamp, frontier } = Row.decode(Bytes.of(doc.row));
+      const { writer, counter, stamp, frontier } = Row.decode(new Uint8Array(doc.row));
       await ctx.db.patch("fieldLog", doc._id, {
         ...(await Log.spelled(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
         verdict: "refused",

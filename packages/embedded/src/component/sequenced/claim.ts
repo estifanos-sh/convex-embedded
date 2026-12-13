@@ -3,7 +3,7 @@ import { type Infer, v } from "convex/values";
 import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { Writer } from "../../lib/writer";
-import { Bytes } from "./bytes";
+import { u64 } from "./bytes";
 import { Paged } from "../../server/paged";
 import type { Keyed } from "./answers";
 import type {
@@ -71,19 +71,19 @@ export class Claim {
     const value = (part: unknown) => Writer.encode((out) => out.value(part));
     const hasher = new Hasher(Domain.RECORD_CLAIM)
       .bytes(text(push.replicaId))
-      .fixed(Bytes.u64(push.mutationId))
+      .fixed(u64(push.mutationId))
       .bytes(text(push.logicalFingerprint))
       .bytes(text(push.runtime))
       .bytes(text(push.functionName))
       .bytes(value(push.args))
       .bytes(value(push.idPaths))
-      .fixed(Bytes.u64(push.mutationTime))
-      .bytes(Bytes.of(push.randomSeed))
+      .fixed(u64(push.mutationTime))
+      .bytes(new Uint8Array(push.randomSeed))
       .bytes(value(push.localSchedules))
       .bytes(value(push.uploads))
       .bytes(value(push.revisionCheckpoints))
       .bytes(value(push.inserts));
-    for (const row of rows) hasher.bytes(Bytes.of(row));
+    for (const row of rows) hasher.bytes(new Uint8Array(row));
     return Hex.encode(hasher.finish());
   }
 }
