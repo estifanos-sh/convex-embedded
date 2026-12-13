@@ -279,6 +279,8 @@ Recorded:
     moved to another audience again to the destination (sync/peers.yaml, Departed). A run that pushes
     a record holds to its replay's predicted spend (runtime/limits/transactions.yaml, Replay), and a
     replay its store already settled is answered from it (runtime/tabs.yaml, Receipt). A mutation's
+    run that a read the platform failed reached commits nothing, though its handler caught the
+    failure and returned: it ends as that failure. A mutation's
     run that committed nothing reports the first read the platform failed it (storage/end.md,
     Failed), a fact written only where the run's own store error becomes its failure and never read
     off the failure's code, which a handler can throw itself.

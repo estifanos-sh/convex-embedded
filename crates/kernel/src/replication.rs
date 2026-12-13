@@ -198,6 +198,22 @@ impl Replication {
     }
 }
 
+/// docs/spec/sync/status.yaml, States
+#[cfg(feature = "counters")]
+pub static UNOPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// docs/spec/sync/status.yaml, States
+#[cfg(feature = "counters")]
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unopened(client: Client, operations: &mut remote::Operations) -> Failure {
+    *operations = client.retire();
+    Failure::from(RemoteError::Transport(
+        "the bench failed this client's open".to_owned(),
+    ))
+}
+
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     #[inline(never)]
@@ -381,14 +397,27 @@ impl Core {
             .replication
             .holder
             .filter(|&holder| !self.identity.refuses(holder));
-        match Client::open(
+        let opened = Client::open(
             options,
             holder,
             Arc::clone(&self.store),
             entropy,
             now,
             operations,
-        ) {
+        );
+        #[cfg(feature = "counters")]
+        let opened = opened.and_then(|client| {
+            let failing = UNOPENED.try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |left| left.checked_sub(1),
+            );
+            match failing {
+                Ok(_) => Err(unopened(client, operations)),
+                Err(_) => Ok(client),
+            }
+        });
+        match opened {
             Ok(mut client) => {
                 for input in self.posted.drain(..) {
                     client.give(input);
@@ -755,44 +784,27 @@ impl Core {
         let reopen = replication.options.is_some() && !self.is_open() && self.reopening();
         let closed = (replication.options.is_none() || !self.is_open()) && !reopen;
         let unreached = self.unreached(attached);
-        // docs/spec/sync/status.yaml, States
-        let (phase, failure) = if reopen {
-            (ReplicationPhase::Offline, None)
+        // docs/spec/sync/status.yaml, States; docs/spec/queries/watches.yaml, Connected
+        let (phase, failure, link) = if reopen {
+            (ReplicationPhase::Offline, None, Link::Offline)
         } else if closed {
-            (ReplicationPhase::Closed, None)
+            (ReplicationPhase::Closed, None, Link::Failed)
         } else if let Some(ended) = replication.ended() {
-            (ReplicationPhase::Error, Some(ended))
+            (ReplicationPhase::Error, Some(ended), Link::Failed)
         } else if !online {
-            (ReplicationPhase::Offline, None)
+            (ReplicationPhase::Offline, None, Link::Offline)
         } else if let Some(held) = replication.held() {
-            (ReplicationPhase::Error, Some(held))
+            (ReplicationPhase::Error, Some(held), Link::Failed)
         } else if attached && connected {
-            (ReplicationPhase::Online, None)
+            (ReplicationPhase::Online, None, Link::Reachable)
         } else if attached {
-            (ReplicationPhase::Offline, None)
-        } else if replication.repeated() || unreached.is_some() {
-            (
-                ReplicationPhase::Error,
-                replication.fault().or(unreached.as_ref()),
-            )
+            (ReplicationPhase::Offline, None, Link::Lost)
+        } else if let Some(fault) = replication.fault().filter(|_| replication.repeated()) {
+            (ReplicationPhase::Error, Some(fault), Link::Failed)
+        } else if let Some(unreached) = &unreached {
+            (ReplicationPhase::Error, Some(unreached), Link::Lost)
         } else {
-            (ReplicationPhase::Unopened, None)
-        };
-        // docs/spec/queries/watches.yaml, Connected
-        let link = if reopen {
-            Link::Offline
-        } else if closed
-            || replication.ended().is_some()
-            || replication.held().is_some()
-            || replication.fault.is_some()
-        {
-            Link::Failed
-        } else if !online {
-            Link::Offline
-        } else if !connected && (attached || phase == ReplicationPhase::Error) {
-            Link::Lost
-        } else {
-            Link::Reachable
+            (ReplicationPhase::Unopened, None, Link::Reachable)
         };
         let status = Status {
             phase,

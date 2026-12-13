@@ -62,6 +62,8 @@ use crate::peers::Peers;
 use crate::reads::Tally;
 use crate::replication::Replication;
 #[cfg(feature = "counters")]
+pub use crate::replication::UNOPENED;
+#[cfg(feature = "counters")]
 pub use crate::rooms::Bench as Rooms;
 #[cfg(feature = "counters")]
 pub use crate::rooms::REPORTS;

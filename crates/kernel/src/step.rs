@@ -97,11 +97,11 @@ impl Core {
         self.broken.broke() && !self.spared()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/end.md, Unknown
+    /// docs/spec/runtime/kernel.yaml, Broken, Freed; docs/spec/storage/end.md, Unknown
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn refuse_calls(&mut self) {
+    pub(super) fn refuse_calls(&mut self) {
         let refused = failed(&self.refused().into());
         for ready in self.calls.serve(Some(&refused), &mut self.outbox) {
             self.outbox.settle(ready.call, refused.clone());

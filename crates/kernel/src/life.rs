@@ -35,6 +35,13 @@ impl Core {
         Ok(())
     }
 
+    /// docs/spec/queries/watches.yaml, Connected
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn connected(&self) -> bool {
+        self.watches.online()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub fn crash(&self) {
@@ -92,7 +99,8 @@ impl Core {
             self.closes();
         }
         self.client = ClientState::default();
-        self.calls.clear();
+        self.refuse_calls();
+        self.send_hosted(now);
         self.fence();
         while matches!(self.phase, Phase::Fenced(_)) {
             self.advance(now)?;

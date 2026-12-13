@@ -513,16 +513,14 @@ impl Core {
         let low = match self.store.remote().envelope().span() {
             Ok((low, _)) => low,
             Err(error) => {
-                let failure = Failure::from(error);
-                for (asked, _) in std::mem::take(&mut self.hosted.deferred) {
-                    self.outbox.settle(
-                        asked.call,
-                        CoreAnswer::Failed {
-                            failure: failure.clone(),
-                        },
-                    );
-                }
-                return;
+                let answer = CoreAnswer::Failed {
+                    failure: Failure::from(error),
+                };
+                let calls: Vec<u32> = std::mem::take(&mut self.hosted.deferred)
+                    .into_iter()
+                    .map(|(asked, _)| asked.call)
+                    .collect();
+                return self.refuse_unsent(&calls, &answer);
             }
         };
         let ready = self

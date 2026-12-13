@@ -325,14 +325,6 @@ impl Calls {
         self.stands.key.as_str()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Gated
-    pub(crate) fn clear(&mut self) {
-        self.blocked = Blocked::default();
-        self.ready.clear();
-        self.loading.clear();
-        self.deferred.clear();
-    }
-
     pub(crate) fn serves(&self, stand: &Stand) -> bool {
         matches!(self.verdict(stand), Verdict::Serve)
     }

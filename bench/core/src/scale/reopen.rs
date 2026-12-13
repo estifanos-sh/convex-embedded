@@ -1409,6 +1409,11 @@ fn closed_gate(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         replayed(pack, dir, n, Next::Freed)?.unmet,
         replayed(pack, dir, 10 * n, Next::Freed)?.unmet,
     );
+    let waiting = (blocked(pack, dir, n)?, blocked(pack, dir, 10 * n)?);
+    println!(
+        "R12 calls waiting on a provider's token when the host frees the core: n={n} answered {}, 10n answered {}",
+        waiting.0.1, waiting.1.1
+    );
     Ok(super::none(
         "R12",
         "replays waiting when the host frees the core",
@@ -1416,5 +1421,79 @@ fn closed_gate(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         u64::from(n),
         freed.0,
         freed.1,
+    ) && super::none(
+        "R12",
+        "calls waiting when the host frees the core",
+        "calls waiting on a provider's token at a freed core's close answered other than EMBEDDED_CLOSED",
+        u64::from(n),
+        waiting.0.0,
+        waiting.1.0,
     ) && pass)
+}
+
+/// docs/spec/runtime/kernel.yaml, Freed: `n` calls waiting on a provider whose token the host has
+/// not answered, the core freed by `Core::close` with no `Close`: each is answered as a close
+/// answers it, `EMBEDDED_CLOSED`. The count answered otherwise, and what each was answered.
+fn blocked(pack: &str, dir: &Path, n: u32) -> Result<(u64, String), String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("blocked-{n}")))?;
+    let arrive = driven.next_call();
+    driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: false,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
+        return Err("the arrival numbered no provider".to_owned());
+    };
+    let auth = driven.next_call();
+    driven.drive(vec![CoreInput::Auth {
+        call: auth,
+        provider,
+        source: true,
+        fresh: true,
+    }])?;
+    let mut calls = Vec::new();
+    let mut inputs = Vec::new();
+    for at in 0..n {
+        let call = driven.next_call();
+        let mut asked = request(
+            CallKind::Mutation,
+            "local/shapes:insert",
+            &watch_args(
+                "blocked",
+                &[("from", f64::from(at)), ("count", 1.0), ("bytes", 8.0)],
+            ),
+        );
+        asked.stand = binding::Stand::Provider { provider };
+        calls.push(call);
+        inputs.push(CoreInput::Call {
+            call,
+            request: asked,
+        });
+    }
+    driven.drive(inputs)?;
+    for call in &calls {
+        if let Some(answer) = driven.settled(*call) {
+            return Err(format!(
+                "call {call} settled {} before its provider's token",
+                coded(Some(answer))
+            ));
+        }
+    }
+    driven
+        .core
+        .close(now(driven.step + 1))
+        .map_err(|error| error.to_string())?;
+    driven.drive(Vec::new())?;
+    let codes: Vec<String> = calls
+        .into_iter()
+        .map(|call| coded(driven.settled(call)))
+        .collect();
+    let wrong = codes
+        .iter()
+        .filter(|code| *code != "EMBEDDED_CLOSED")
+        .count();
+    let mut seen: Vec<&str> = codes.iter().map(String::as_str).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    Ok((count(wrong), seen.join(" ")))
 }

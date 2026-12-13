@@ -33,6 +33,10 @@
 //!   once it is answered (`cleared.rs`, the `device` feature).
 //! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
+//! - `connected <pack> [dir]`: a session unopened after its first failed open stays
+//!   connected (`connected.rs`, the `device` feature).
+//! - `caught <pack> [dir]`: a mutation whose handler caught a failed read commits nothing
+//!   (`caught.rs`, the `device` feature).
 //! - `owed <pack> [dir]`: a throwing scheduled job's turns with each of their transactions failed
 //!   once: the store stands and the job is settled (`owed.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,
@@ -173,12 +177,14 @@ mod bounded;
 mod burst;
 mod carried;
 mod carry;
+mod caught;
 mod ceiling;
 mod checked;
 mod child;
 mod cleared;
 mod closed;
 mod collected;
+mod connected;
 mod decided;
 mod deleted;
 mod denied;
@@ -380,6 +386,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("layouts") => sealer::layouts::run(&args[1..]),
         Some("members") => members::run(&args[1..]),
         Some("owed") => owed::run(&args[1..]),
+        Some("connected") => connected::run(&args[1..]),
+        Some("caught") => caught::run(&args[1..]),
+        Some("checked-span") => checked::span_run(&args[1..]),
         Some("owned") => owned::run(&args[1..]),
         Some("paired") => paired::run(&args[1..]),
         Some("spaced") => paired::spaced::run(&args[1..]),
@@ -449,7 +458,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | retained | deleted | dormant | unheld | withheld | checked | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owed | owned | paired | spaced | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | agreed | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | retained | deleted | dormant | unheld | withheld | checked | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | handled | layouts | members | owed | connected | caught | checked-span | owned | paired | spaced | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | agreed | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

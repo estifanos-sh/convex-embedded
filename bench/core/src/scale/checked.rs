@@ -415,3 +415,142 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         ExitCode::FAILURE
     }
 }
+
+/// What one device's deferred call came to, a transaction of its turn failed once.
+struct Spanned {
+    began: u64,
+    taken: bool,
+    /// The deferred call's answer, its code where it failed.
+    answer: Option<String>,
+    /// The answers the call was given past its first, the close's included.
+    again: usize,
+    /// Whether the host's close, asked once the call is answered, is answered.
+    closed: bool,
+}
+
+/// One `indexed` call deferred offline behind its barrier, the transaction `armed` skips to failed
+/// once in the turn that defers it, then the reconnect that sends it.
+fn spanned(pack: &str, program: &str, dir: &Path, armed: Option<u64>) -> Result<Spanned, String> {
+    let case = Case::Indexed;
+    let mut driven = device(pack, &dir.join("spanned"), case)?;
+    let mut socket = Socket::open(program)?;
+    let ran = (|| -> Result<Spanned, String> {
+        let stood = stood(&mut socket, case, "c:spanned", 1)?;
+        held(&mut driven, &mut socket, case, &stood)?;
+        let (name, args) = stood.first().ok_or("no run stood")?.call(case);
+        let call = driven.next_call();
+        let before = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed);
+        arm(armed.map(|skip| (skip, 1)));
+        let deferred = driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, name, &args),
+        }]);
+        let began = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed) - before;
+        let taken = arm(None).is_none();
+        deferred?;
+        driven.drive(vec![CoreInput::Network { online: true }])?;
+        socket.answer(&mut driven)?;
+        let said = |answer: CoreAnswer| match answer {
+            CoreAnswer::Returned { .. } => "returned".to_owned(),
+            CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } => {
+                failure.code.unwrap_or_else(|| "uncoded".to_owned())
+            }
+            _ => "answered".to_owned(),
+        };
+        let answer = driven.settled(call).map(said);
+        let close = driven.next_call();
+        driven.drive(vec![CoreInput::Close { call: close }])?;
+        let mut again = 0;
+        while driven.settled(call).is_some() {
+            again += 1;
+        }
+        Ok(Spanned {
+            began,
+            taken,
+            answer,
+            again,
+            closed: driven.settled(close).is_some(),
+        })
+    })();
+    socket.close();
+    ran
+}
+
+fn arm(armed: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    std::mem::replace(
+        &mut *storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        armed,
+    )
+}
+
+/// `checked-span <pack> <socket> [dir]` (docs/spec/runtime/kernel.yaml, Barred): an offline call
+/// deferred behind its barrier, each transaction of the turn that defers it failed once, a fresh
+/// device a transaction, then the reconnect that sends it and the host's close: wherever the call
+/// is answered, it is answered once and the close is answered, so a read failed while the
+/// barrier's span was read leaves nothing of the call it answers waiting to be answered again.
+pub(crate) fn span_run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale checked-span <pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("checked-span"),
+        std::path::PathBuf::from,
+    );
+    let measured = (|| -> Result<bool, String> {
+        let clean = spanned(pack, program, &dir, None)?;
+        if clean.answer.as_deref() != Some("returned") || clean.again > 0 || !clean.closed {
+            return Err(
+                "the call no failure touched did not land once, its close answered".to_owned(),
+            );
+        }
+        let (mut answered, mut held) = (0u64, 0u64);
+        for skip in 0..clean.began {
+            let one = match spanned(pack, program, &dir, Some(skip)) {
+                Ok(one) => one,
+                Err(error) => {
+                    println!(
+                        "checked-span: transaction {skip} of {}: {error}",
+                        clean.began
+                    );
+                    continue;
+                }
+            };
+            let wrong = one.answer.is_some() && (one.again > 0 || !one.closed);
+            println!(
+                "checked-span: transaction {skip} of {} of the call's turn failed once: taken {}, answered {}, again {}, closed {}, held past its answer {wrong}",
+                clean.began,
+                one.taken,
+                one.answer.as_deref().unwrap_or("not"),
+                one.again,
+                one.closed
+            );
+            answered += u64::from(one.taken && one.answer.is_some());
+            held += u64::from(wrong);
+        }
+        println!(
+            "{}",
+            super::gate(
+                "checked-span: a deferred call's turn, a transaction failed".to_owned(),
+                "held past its answer",
+                "devices",
+                (answered, answered),
+                (held, held),
+                "= 0",
+                held == 0
+            )
+        );
+        Ok(held == 0)
+    })();
+    std::fs::remove_dir_all(&dir).ok();
+    match measured {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("checked-span: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

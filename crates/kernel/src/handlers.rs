@@ -1413,6 +1413,14 @@ impl Handlers {
                     state.members,
                 );
             }
+            // docs/spec/runtime/kernel.yaml, Recorded
+            Some(Finished::Returned(_)) if let Some(unread) = state.reread.take() => {
+                failure(cx);
+                return Ran {
+                    reread: Some(unread.clone()),
+                    ..Ran::threw(Box::new(unread), state.members)
+                };
+            }
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed))
                 if loading(cx.store, loads, &failed)
