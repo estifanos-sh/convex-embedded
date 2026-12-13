@@ -22,7 +22,7 @@ import type { Bound, Chunks, Next } from "../../src/sequence/chunk/fold";
 import { Fold } from "../../src/sequence/chunk/fold";
 import type { Inc } from "../../src/sequence/chunk/key";
 import { Keyeds } from "../../src/sequence/chunk/keyed";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import type { Op } from "../../src/sequence/chunk/op";
 import { PRINCIPAL, Rank } from "../../src/sequence/chunk/rank";
 import { Rank as Order } from "../../src/sequence/room/rank";

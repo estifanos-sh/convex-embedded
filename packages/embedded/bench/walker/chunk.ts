@@ -30,10 +30,11 @@ import {
   sameRun,
 } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import { Marks, type Stretch } from "../../src/sequence/chunk/marks";
-import { type Counter, Mint } from "../../src/sequence/chunk/mint";
-import { Answer, type Op, Row } from "../../src/sequence/chunk/op";
+import { type Counter, mintRun } from "../../src/sequence/chunk/mint";
+import { type Op, Row } from "../../src/sequence/chunk/op";
+import { Answer } from "../../src/sequence/chunk/answer";
 import { type Entry, Router } from "../../src/sequence/chunk/router";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Tie } from "../../src/sequence/chunk/tie";
@@ -519,7 +520,7 @@ class Dev {
       text += idChar(world.nextId);
       world.nextId += 1;
     }
-    const made = Mint.run(
+    const made = mintRun(
       keyOf(left),
       keyOf(right),
       len,
@@ -672,7 +673,7 @@ class Dev {
         const len = countScalars(text);
         const left = at > 0 ? fresh.text.at(at - 1) : undefined;
         const right = fresh.text.at(at);
-        const made = Mint.run(
+        const made = mintRun(
           keyOf(left),
           keyOf(right),
           len,
@@ -1024,7 +1025,7 @@ const typed = (r: Random, router: Router): Text => {
     const len = 1 + r.below(3);
     const left = pos > 0 ? text.at(pos - 1) : undefined;
     const tie = new Tie(TIE.hi, (TIE.lo ^ (who + 1)) >>> 0);
-    const made = Mint.run(keyOf(left), keyOf(text.at(pos)), len, author, tie, counter, router);
+    const made = mintRun(keyOf(left), keyOf(text.at(pos)), len, author, tie, counter, router);
     let letters = "";
     for (let at = 0; at < len; at++) letters += String.fromCharCode(97 + ((pos + at) % 26));
     text.place(router, textSeg(made.run, made.off, letters));
@@ -1092,7 +1093,7 @@ const codecLine = (seed: number): Record<string, unknown> => {
   const at = r.below(text.chars + 1);
   const len = 1 + r.below(3);
   const left = at > 0 ? text.at(at - 1) : undefined;
-  const made = Mint.run(
+  const made = mintRun(
     keyOf(left),
     keyOf(text.at(at)),
     len,

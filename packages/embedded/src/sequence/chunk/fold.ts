@@ -13,7 +13,7 @@ import { type Hung, type Item, ItemId, type Kept, type Then } from "./items";
 import { Index } from "./index";
 import { Ids } from "./ids";
 import { Node } from "./node";
-import { type Identity, List } from "./list";
+import { type Identity, diffList, renderList } from "./list";
 import {
   DICTIONARY,
   type Inc,
@@ -31,16 +31,17 @@ import { Keyeds, type Plan } from "./keyed";
 import type { Rank } from "./rank";
 import { Directory } from "./shelves";
 import { Slots } from "./slots";
-import { KeyMap, KeyMaps, type Moved } from "./map";
+import { KeyMap, type Moved } from "./map";
+import { KeyMaps } from "./keymaps";
 import { type Frame, Marks, type Stretch } from "./marks";
-import { type Counter, Mint } from "./mint";
+import { type Counter, mintRun } from "./mint";
 import type { Op } from "./op";
 import { type Entry, Router } from "./router";
 import { Seats } from "./seats";
 import { type Span, Text } from "./text";
 import { scalarUnit } from "./scalars";
 import { Seg, textSeg } from "./seg";
-import { Tree } from "./tree";
+import { diffTree, renderTree } from "./tree";
 import { Counts } from "./counts";
 import { Valued } from "./valued";
 import type { Values as MarkValues } from "./values";
@@ -1517,7 +1518,7 @@ export class Fold {
     if (kind.kind !== "list")
       throw new EmbeddedInvariantError("sequence: a list's items of no list");
     const identity = Fold.#identity(kind.item);
-    return List.render(chunks).map((item) =>
+    return renderList(chunks).map((item) =>
       identity === "value" ? item.value : Fold.#shown(item, undefined, kind.item),
     );
   }
@@ -1580,14 +1581,14 @@ export class Fold {
         if (at === undefined) return Fold.listed(kind, view.chunks);
         const identity = Fold.#identity(kind.item);
         const inner = new Inner(kind.item, at[0]);
-        return List.render(view.chunks).map((item) =>
+        return renderList(view.chunks).map((item) =>
           identity === "value" ? item.value : inner.shown(item, undefined, at[1]),
         );
       }
       case "tree": {
         Fold.#identity(kind.item);
         const inner = at === undefined ? undefined : new Inner(kind.item, at[0]);
-        return Tree.render(view.chunks, view.ids).map((node) =>
+        return renderTree(view.chunks, view.ids).map((node) =>
           inner === undefined || at === undefined
             ? Fold.#shown(node.item, node.parent, kind.item)
             : inner.shown(node.item, node.parent, at[1]),
@@ -1727,7 +1728,7 @@ export class Fold {
       case "list": {
         const identity = Fold.#identity(kind.item);
         const items = Fold.#items(written, "a list's value is an array");
-        return List.diff(
+        return diffList(
           view.chunks,
           items,
           identity,
@@ -1743,7 +1744,7 @@ export class Fold {
       case "tree": {
         Fold.#identity(kind.item);
         const items = Fold.#items(written, "a tree's value is an array");
-        return Tree.diff(view, items, author, tie, counter, born, kind.item, news);
+        return diffTree(view, items, author, tie, counter, born, kind.item, news);
       }
       case "map":
       case "set":
@@ -1787,7 +1788,7 @@ export class Fold {
       const left = prefix > 0 ? view.at(prefix - 1) : undefined;
       const right = view.at(old - suffix);
       const len = now - suffix - prefix;
-      const { run, off } = Mint.run(
+      const { run, off } = mintRun(
         left === undefined ? undefined : Key.char(left.run, left.off),
         right === undefined ? undefined : Key.char(right.run, right.off),
         len,

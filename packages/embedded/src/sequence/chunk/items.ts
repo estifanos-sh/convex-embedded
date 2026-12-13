@@ -4,7 +4,7 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Glossary } from "./codec";
+import { readSlot, writeSlot } from "./codec";
 import { type Names } from "./names";
 import { type Run } from "./key";
 import { Author } from "./author";
@@ -57,12 +57,12 @@ export class ItemId {
   }
 
   write(out: Bytes, names: Names): void {
-    Glossary.slot(out, this.author, names);
+    writeSlot(out, this.author, names);
     out.i64(this.counter);
   }
 
   static read(reader: Reader, names: Names): ItemId {
-    const author = Glossary.readSlot(reader, names);
+    const author = readSlot(reader, names);
     return new ItemId(author, reader.i64());
   }
 }

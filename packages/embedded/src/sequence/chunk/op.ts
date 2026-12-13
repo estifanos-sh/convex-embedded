@@ -4,12 +4,11 @@ import type { Value } from "convex/values";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { readOptValue, writeOptValue } from "../codec";
-import { Glossary } from "./codec";
+import { nameTable, readSpans, writeSpans } from "./codec";
 import type { Names } from "./names";
 import type { Tie } from "./tie";
 import { type Item, ItemId, readItem, writeItem } from "./items";
 import { type Edit, Edits } from "./edits";
-import { type Entry, Router } from "./router";
 import { type Span } from "./text";
 import { countScalars } from "./scalars";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
@@ -73,7 +72,7 @@ const readParent = (reader: Reader, names: Names): ItemId | undefined =>
   reader.bool() ? ItemId.read(reader, names) : undefined;
 
 const readPut = (reader: Reader, names: Names): [Span[], Item[]] => {
-  const spans = Glossary.readSpans(reader, names);
+  const spans = readSpans(reader, names);
   let n = 0;
   for (const span of spans) n += span.len;
   const items: Item[] = [];
@@ -82,12 +81,12 @@ const readPut = (reader: Reader, names: Names): [Span[], Item[]] => {
 };
 
 const readOne = (reader: Reader, names: Names): Span => {
-  const [span, ...rest] = Glossary.readSpans(reader, names);
+  const [span, ...rest] = readSpans(reader, names);
   if (span?.len !== 1 || rest.length > 0) reader.refuse("a move's one key");
   return span;
 };
 
-const write = (out: Bytes, ops: readonly Op[], names: Names): void => {
+export const writeOps = (out: Bytes, ops: readonly Op[], names: Names): void => {
   out.count(ops.length);
   for (const op of ops) writeOp(out, op, names);
 };
@@ -96,22 +95,22 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
   switch (op.kind) {
     case "insert":
       out.u32(0);
-      Glossary.spans(out, op.spans, names);
+      writeSpans(out, op.spans, names);
       out.str(op.text);
       break;
     case "delete":
       out.u32(1);
-      Glossary.spans(out, op.spans, names);
+      writeSpans(out, op.spans, names);
       break;
     case "mark":
       out.u32(2);
       out.str(op.key);
       writeOptValue(out, op.value);
-      Glossary.spans(out, op.spans, names);
+      writeSpans(out, op.spans, names);
       break;
     case "put":
       out.u32(3);
-      Glossary.spans(out, op.spans, names);
+      writeSpans(out, op.spans, names);
       for (const item of op.items) writeItem(out, item, names);
       break;
     case "drop":
@@ -121,7 +120,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
     case "move":
       out.u32(5);
       op.id.write(out, names);
-      Glossary.spans(out, op.spans, names);
+      writeSpans(out, op.spans, names);
       break;
     case "set":
       out.u32(6);
@@ -132,14 +131,14 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
     case "nest":
       out.u32(7);
       writeParent(out, op.parent, names);
-      Glossary.spans(out, op.spans, names);
+      writeSpans(out, op.spans, names);
       for (const item of op.items) writeItem(out, item, names);
       break;
     case "hang":
       out.u32(8);
       op.id.write(out, names);
       writeParent(out, op.parent, names);
-      Glossary.spans(out, op.spans, names);
+      writeSpans(out, op.spans, names);
       break;
     case "keyed":
       out.u32(9);
@@ -154,7 +153,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
   }
 };
 
-const read = (reader: Reader, names: Names): Op[] => {
+export const readOps = (reader: Reader, names: Names): Op[] => {
   const n = reader.count();
   const ops: Op[] = [];
   for (let at = 0; at < n; at++) ops.push(readOp(reader, names));
@@ -165,18 +164,18 @@ const read = (reader: Reader, names: Names): Op[] => {
 const readOp = (reader: Reader, names: Names): Op => {
   const tag = reader.tag(11);
   if (tag === 0) {
-    const spans = Glossary.readSpans(reader, names);
+    const spans = readSpans(reader, names);
     const text = reader.str();
     let len = 0;
     for (const span of spans) len += span.len;
     if (countScalars(text) !== len) reader.refuse("an insert's text as long as its spans");
     return { kind: "insert", spans, text };
   }
-  if (tag === 1) return { kind: "delete", spans: Glossary.readSpans(reader, names) };
+  if (tag === 1) return { kind: "delete", spans: readSpans(reader, names) };
   if (tag === 2) {
     const key = reader.str();
     const value = readOptValue(reader);
-    return { kind: "mark", key, value, spans: Glossary.readSpans(reader, names) };
+    return { kind: "mark", key, value, spans: readSpans(reader, names) };
   }
   if (tag === 3) {
     const [spans, items] = readPut(reader, names);
@@ -225,47 +224,14 @@ export class Row {
 
   encode(places: number, own: Tie): Uint8Array {
     const out = new Bytes();
-    write(out, this.ops, Glossary.table(places, own));
+    writeOps(out, this.ops, nameTable(places, own));
     return out.finish();
   }
 
   static decode(this: void, bytes: Uint8Array, places: number, own: Tie): Row {
     const reader = new Reader(bytes);
-    const ops = read(reader, Glossary.table(places, own));
+    const ops = readOps(reader, nameTable(places, own));
     reader.finish();
     return new Row(ops);
-  }
-}
-
-export class Answer {
-  constructor(
-    readonly logged: readonly Logged[],
-    readonly router: readonly Entry[],
-  ) {}
-
-  encode(own: Tie): Uint8Array {
-    const out = new Bytes();
-    out.count(this.logged.length);
-    const names = Glossary.table(Row.OWN, own);
-    for (const logged of this.logged) {
-      out.i64(logged.counter);
-      write(out, logged.ops, names);
-    }
-    new Router(this.router).write(out);
-    return out.finish();
-  }
-
-  static decode(this: void, bytes: Uint8Array, own: Tie): Answer {
-    const reader = new Reader(bytes);
-    const n = reader.count();
-    const logged: Logged[] = [];
-    const names = Glossary.table(Row.OWN, own);
-    for (let at = 0; at < n; at++) {
-      const counter = reader.i64();
-      logged.push({ counter, ops: read(reader, names) });
-    }
-    const router = Router.read(reader).entries;
-    reader.finish();
-    return new Answer(logged, router);
   }
 }

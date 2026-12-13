@@ -3,7 +3,7 @@ import { type Assigned, type Hung, type Kept, type Placed, type Then } from "./i
 import { ItemId } from "./items";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Glossary } from "./codec";
+import { readRun, writeRun } from "./codec";
 import { indexed, type Names } from "./names";
 import { type Inc } from "./key";
 import { Rank } from "./rank";
@@ -121,7 +121,7 @@ export class Ids {
       if (then.kind === "drop") out.u32(0);
       if (then.kind === "move") {
         out.u32(then.parent.kind === "list" ? 1 : 2);
-        Glossary.run(out, then.run, undefined, 0, moved);
+        writeRun(out, then.run, undefined, 0, moved);
         out.i64(then.off);
         if (then.parent.kind !== "list") {
           out.bool(then.parent.kind === "under");
@@ -146,7 +146,7 @@ export class Ids {
     names: Names,
   ): void {
     entry.id.write(out, names);
-    Glossary.run(out, entry.run, prev?.run, 0, names);
+    writeRun(out, entry.run, prev?.run, 0, names);
     out.i64(entry.off);
     entry.node?.write(out);
     Ids.#floor(out, entry.floor);
@@ -185,7 +185,7 @@ export class Ids {
     const placed = indexed();
     for (let at = 0; at < n; at++) {
       const id = ItemId.read(reader, placed);
-      const [run] = Glossary.readRun(reader, entries[entries.length - 1]?.run, [], placed);
+      const [run] = readRun(reader, entries[entries.length - 1]?.run, [], placed);
       const off = reader.i64();
       const node = tree ? Node.read(reader) : undefined;
       const floor = Ids.#floored(reader);
@@ -206,7 +206,7 @@ export class Ids {
         );
         continue;
       }
-      const [run] = Glossary.readRun(reader, undefined, [], moved);
+      const [run] = readRun(reader, undefined, [], moved);
       const off = reader.i64();
       const parent: Hung =
         tag !== 2

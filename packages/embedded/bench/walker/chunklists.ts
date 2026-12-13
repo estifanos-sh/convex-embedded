@@ -27,8 +27,14 @@ import {
   sameRun,
 } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
-import { type Identity, List } from "../../src/sequence/chunk/list";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import {
+  type Identity,
+  diffList,
+  keyedSpans,
+  remintList,
+  renderList,
+} from "../../src/sequence/chunk/list";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
@@ -164,7 +170,7 @@ class Field {
     }
     if (chunks.length === 0) chunks.push(Chunk.list(1, new Text(), []));
     this.next = { inc: chunks.length };
-    const [index, ids] = List.remint(chunks, DEPLOYMENT, this.reminted, bound, this.next, 0);
+    const [index, ids] = remintList(chunks, DEPLOYMENT, this.reminted, bound, this.next, 0);
     this.index = index;
     this.router = new Router(
       chunks.map((chunk) => ({ inc: chunk.inc, version: 0, chars: chunk.text.chars })),
@@ -219,7 +225,7 @@ class Field {
   /** docs/spec/sync/reset.md, Ids */
   reset(): void {
     const chunks = this.chunks().map((chunk) => chunk.clone());
-    const [index, ids] = List.remint(
+    const [index, ids] = remintList(
       chunks,
       DEPLOYMENT,
       this.reminted,
@@ -302,7 +308,7 @@ class Oracle {
   absent = 0;
 
   seed(field: Field): void {
-    for (const [key, item] of List.keyed([field.head()]))
+    for (const [key, item] of keyedSpans([field.head()]))
       this.alive.set(item.id.name, [key.run, key.off, item.value]);
   }
 
@@ -353,7 +359,7 @@ class Oracle {
     const faults = faultless();
     const seen = new Set<string>();
     const identities = new Set<number>();
-    for (const [key, item] of List.keyed([field.head()])) {
+    for (const [key, item] of keyedSpans([field.head()])) {
       if (seen.has(item.id.name)) {
         faults.dup += 1;
         continue;
@@ -385,7 +391,7 @@ class Oracle {
 
   /** After a reset: the head's ids are new, minted in key order, its keys and values unchanged. */
   reseat(before: readonly ItemId[], field: Field): void {
-    List.render([field.head()]).forEach((item, at) => {
+    renderList([field.head()]).forEach((item, at) => {
       const old = before[at];
       if (old === undefined) return;
       const entry = this.alive.get(old.name);
@@ -398,7 +404,7 @@ class Oracle {
 
 /** The keys a write changed on the items it read, by their bytes against the view. */
 const intended = (view: Chunk, written: readonly Written[]): Intent[] => {
-  const held = new Map(List.render([view]).map((item) => [item.id.name, item.value] as const));
+  const held = new Map(renderList([view]).map((item) => [item.id.name, item.value] as const));
   const out: Intent[] = [];
   for (const each of written) {
     const now = objectOf(each.value);
@@ -428,7 +434,7 @@ const apply = (
   const idOf = (id: ItemId): ItemId => (own === undefined ? id : id.resolved([own]));
   const read = new Set<Inc>();
   const find = (id: ItemId): Span | undefined =>
-    List.keyed([view]).find(([, item]) => item.id.name === id.name)?.[0];
+    keyedSpans([view]).find(([, item]) => item.id.name === id.name)?.[0];
   switch (op.kind) {
     case "put": {
       let next = 0;
@@ -549,7 +555,7 @@ class World {
    * before. A stale row dropping an id read before the reset is then folded, and must be no work. */
   reset(devices: readonly Dev[]): void {
     this.fold();
-    const ids = List.render([this.field.head()]).map((item) => item.id);
+    const ids = renderList([this.field.head()]).map((item) => item.id);
     const old = ids[0];
     this.field.reset();
     this.oracle.reseat(ids, this.field);
@@ -562,7 +568,7 @@ class World {
         const view = d.view(this);
         let ops: Op[];
         try {
-          ops = List.diff(
+          ops = diffList(
             [view],
             lent(rec.written, this.identity),
             this.identity,
@@ -627,7 +633,7 @@ class Dev {
    * sets take the view's first item. */
   write(world: World, edits: number, hot: boolean, sets: number): void {
     const view = this.view(world);
-    const written: Written[] = List.render([view]).map((item) => ({
+    const written: Written[] = renderList([view]).map((item) => ({
       id: item.id,
       value: item.value,
     }));
@@ -662,7 +668,7 @@ class Dev {
       }
     }
     const intent = intended(view, written);
-    const ops = List.diff(
+    const ops = diffList(
       [view],
       lent(written, world.identity),
       world.identity,

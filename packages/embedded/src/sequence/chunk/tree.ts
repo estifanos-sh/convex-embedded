@@ -12,10 +12,19 @@ import { type Ids } from "./ids";
 import type { View } from "./fold";
 import { Key, sameRun } from "./key";
 import { type Author } from "./author";
-import type { KeyMaps } from "./map";
+import type { KeyMaps } from "./keymaps";
 import type { Tie } from "./tie";
-import { List, PLAIN } from "./list";
-import { type Counter, Mint } from "./mint";
+import {
+  PLAIN,
+  assignedItems,
+  increasingIndices,
+  keptItemId,
+  keyedSpans,
+  nestedList,
+  unheldItem,
+  forwardItems,
+} from "./list";
+import { type Counter, mintRun } from "./mint";
 import type { Op } from "./op";
 import type { Router } from "./router";
 import type { Span } from "./text";
@@ -209,7 +218,7 @@ class Viewed implements Standings {
     const chunk = this.#chunk(place);
     const held = chunk === undefined ? undefined : this.chunks[chunk];
     if (chunk === undefined || held === undefined) return undefined;
-    for (const each of List.forward([held], place - (this.#starts[chunk] ?? 0))) return each;
+    for (const each of forwardItems([held], place - (this.#starts[chunk] ?? 0))) return each;
     return undefined;
   }
 
@@ -358,7 +367,7 @@ class Order {
     readonly sorted?: readonly Ordered[],
   ) {}
 
-  static decode(this: void, written: readonly Value[]): Order | undefined {
+  static decode(written: readonly Value[]): Order | undefined {
     const order = new Order(written);
     const walk = new Walk(order, undefined);
     while (walk.next() !== undefined) walk.push(undefined);
@@ -552,7 +561,7 @@ class Placer {
       if (stays !== undefined) seq.push(stays);
     }
     const middle: boolean[] = seq.map(() => false);
-    for (const index of List.increasing(seq)) middle[index] = true;
+    for (const index of increasingIndices(seq)) middle[index] = true;
     const stretch = this.#stretch;
     stretch.length = 0;
     let left: Span | undefined;
@@ -576,7 +585,7 @@ class Placer {
   #flush(parent: ItemId | undefined, left: Span | undefined, right: Span | undefined): void {
     const stretch = this.#stretch;
     if (stretch.length === 0) return;
-    const made = Mint.run(
+    const made = mintRun(
       left === undefined ? undefined : Key.char(left.run, left.off),
       right === undefined ? undefined : Key.char(right.run, right.off),
       stretch.length,
@@ -613,234 +622,228 @@ class Placer {
     }
     if (items.length > 0) {
       this.ops.push({ kind: "nest", parent, spans, items });
-      for (const [id, node] of nodes) List.nested(id, undefined, this.declared, node, this.ops);
+      for (const [id, node] of nodes) nestedList(id, undefined, this.declared, node, this.ops);
     }
     stretch.length = 0;
   }
 }
 
-export class Tree {
-  static render(this: void, chunks: readonly Chunk[], ids: readonly Ids[]): Vertex[] {
-    const parents = new Map<string, ItemId | undefined>();
-    for (const each of ids)
-      for (const entry of each.entries)
-        parents.set(entry.id.name, (entry.node ?? unentered()).parent);
-    const keyed = List.keyed(chunks);
-    const children = new Map<string, number[]>();
-    keyed.forEach(([, item], at) => {
-      if (!parents.has(item.id.name)) unentered();
-      const name = parents.get(item.id.name)?.name ?? ROOT;
-      const kids = children.get(name);
-      if (kids === undefined) children.set(name, [at]);
-      else kids.push(at);
-    });
-    const out: Vertex[] = [];
-    const stack: number[] = [];
-    const push = (parent: string): void => {
-      const kids = children.get(parent) ?? [];
-      for (let at = kids.length - 1; at >= 0; at--) stack.push(kids[at] ?? 0);
-    };
-    push(ROOT);
-    for (let at = stack.pop(); at !== undefined; at = stack.pop()) {
-      const entry = keyed[at];
-      if (entry === undefined) continue;
-      const [key, item] = entry;
-      out.push({ key, item, parent: parents.get(item.id.name) });
-      push(item.id.name);
-    }
-    return out;
+export function renderTree(chunks: readonly Chunk[], ids: readonly Ids[]): Vertex[] {
+  const parents = new Map<string, ItemId | undefined>();
+  for (const each of ids)
+    for (const entry of each.entries)
+      parents.set(entry.id.name, (entry.node ?? unentered()).parent);
+  const keyed = keyedSpans(chunks);
+  const children = new Map<string, number[]>();
+  keyed.forEach(([, item], at) => {
+    if (!parents.has(item.id.name)) unentered();
+    const name = parents.get(item.id.name)?.name ?? ROOT;
+    const kids = children.get(name);
+    if (kids === undefined) children.set(name, [at]);
+    else kids.push(at);
+  });
+  const out: Vertex[] = [];
+  const stack: number[] = [];
+  const push = (parent: string): void => {
+    const kids = children.get(parent) ?? [];
+    for (let at = kids.length - 1; at >= 0; at--) stack.push(kids[at] ?? 0);
+  };
+  push(ROOT);
+  for (let at = stack.pop(); at !== undefined; at = stack.pop()) {
+    const entry = keyed[at];
+    if (entry === undefined) continue;
+    const [key, item] = entry;
+    out.push({ key, item, parent: parents.get(item.id.name) });
+    push(item.id.name);
   }
+  return out;
+}
 
-  /** {@link Diff} {@link Born} */
-  static diff(
-    this: void,
-    view: View,
-    written: readonly Value[],
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    born = false,
-    declared: Kind = PLAIN,
-    news: [ItemId, Value][] = [],
-  ): Op[] {
-    return Tree.#diff(
-      new Viewed(view),
-      written,
-      author,
-      tie,
-      counter,
-      view.router,
-      born,
-      declared,
-      news,
-    );
+/** {@link Diff} {@link Born} */
+export function diffTree(
+  view: View,
+  written: readonly Value[],
+  author: Author,
+  tie: Tie,
+  counter: Counter,
+  born = false,
+  declared: Kind = PLAIN,
+  news: [ItemId, Value][] = [],
+): Op[] {
+  return treeDiff(
+    new Viewed(view),
+    written,
+    author,
+    tie,
+    counter,
+    view.router,
+    born,
+    declared,
+    news,
+  );
+}
+
+export function correctedTree(
+  view: readonly Vertex[],
+  written: readonly Value[],
+  author: Author,
+  tie: Tie,
+  counter: Counter,
+  router: Router,
+  declared: Kind = PLAIN,
+): Op[] {
+  return treeDiff(new Reduced(view), written, author, tie, counter, router, false, declared);
+}
+
+function treeDiff(
+  view: Standings,
+  written: readonly Value[],
+  author: Author,
+  tie: Tie,
+  counter: Counter,
+  router: Router,
+  born: boolean,
+  declared: Kind,
+  news: [ItemId, Value][] = [],
+): Op[] {
+  const order = Order.decode(written) ?? new Order(written, Flat.decode(written));
+  const keeps = born ? author : undefined;
+  let matched: Matched;
+  try {
+    matched = treeMatched(order, view, keeps, declared);
+  } catch (error) {
+    throw treeRefused(written, view, keeps, declared) ?? error;
   }
-
-  static corrected(
-    this: void,
-    view: readonly Vertex[],
-    written: readonly Value[],
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    router: Router,
-    declared: Kind = PLAIN,
-  ): Op[] {
-    return Tree.#diff(new Reduced(view), written, author, tie, counter, router, false, declared);
+  const placing = new Placer(
+    view,
+    order,
+    author,
+    tie,
+    counter,
+    router,
+    matched.kept,
+    declared,
+    news,
+  );
+  const arrays = treeArrays(order, view, matched.dirty);
+  for (let from = 0; from < arrays.length;) {
+    const slot = arrays[from]?.[0];
+    let to = from + 1;
+    while (to < arrays.length && arrays[to]?.[0] === slot) to++;
+    placing.array(arrays.slice(from, to));
+    from = to;
   }
+  const ops = placing.ops;
+  view.drops(matched.marked, ops);
+  if (matched.refusal !== undefined) throw matched.refusal.error;
+  for (const set of matched.sets) ops.push(set);
+  return ops;
+}
 
-  static #diff(
-    view: Standings,
-    written: readonly Value[],
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    router: Router,
-    born: boolean,
-    declared: Kind,
-    news: [ItemId, Value][] = [],
-  ): Op[] {
-    const order = Order.decode(written) ?? new Order(written, Flat.decode(written));
-    const keeps = born ? author : undefined;
-    let matched: Matched;
-    try {
-      matched = Tree.#matched(order, view, keeps, declared);
-    } catch (error) {
-      throw Tree.#refused(written, view, keeps, declared) ?? error;
-    }
-    const placing = new Placer(
-      view,
-      order,
-      author,
-      tie,
-      counter,
-      router,
-      matched.kept,
-      declared,
-      news,
-    );
-    const arrays = Tree.#arrays(order, view, matched.dirty);
-    for (let from = 0; from < arrays.length;) {
-      const slot = arrays[from]?.[0];
-      let to = from + 1;
-      while (to < arrays.length && arrays[to]?.[0] === slot) to++;
-      placing.array(arrays.slice(from, to));
-      from = to;
-    }
-    const ops = placing.ops;
-    view.drops(matched.marked, ops);
-    if (matched.refusal !== undefined) throw matched.refusal.error;
-    for (const set of matched.sets) ops.push(set);
-    return ops;
-  }
-
-  static #matched(
-    order: Order,
-    view: Standings,
-    born: Author | undefined,
-    declared: Kind,
-  ): Matched {
-    const marked = new Bits(view.length);
-    const kept = new Set<string>();
-    let twice: ItemId | undefined;
-    const dirty: [number, Ends][] = [];
-    const sets: Op[] = [];
-    let refusal: { readonly error: unknown } | undefined;
-    const walk = new Walk<Array>(order, {
-      under: "root",
-      last: undefined,
-      stays: 0,
-      dirty: undefined,
-    });
-    for (let at = walk.next(); at !== undefined; at = walk.next()) {
-      const node = order.node(at) ?? null;
-      const id = listed(node, true);
-      let entry: number | undefined;
-      let place: number | undefined;
-      if (id !== undefined) {
-        entry = view.find(id);
-        if (entry === undefined && born !== undefined && List.keeps(id.text, born) !== undefined) {
-          if (kept.has(id.name) && twice === undefined) twice = id;
-          kept.add(id.name);
-        } else {
-          place = entry === undefined ? undefined : view.stands(entry);
-          if (entry === undefined || place === undefined) {
-            listed(node, false);
-            throw List.unheld(id);
-          }
-          if (marked.set(entry) && twice === undefined) twice = id;
+function treeMatched(
+  order: Order,
+  view: Standings,
+  born: Author | undefined,
+  declared: Kind,
+): Matched {
+  const marked = new Bits(view.length);
+  const kept = new Set<string>();
+  let twice: ItemId | undefined;
+  const dirty: [number, Ends][] = [];
+  const sets: Op[] = [];
+  let refusal: { readonly error: unknown } | undefined;
+  const walk = new Walk<Array>(order, {
+    under: "root",
+    last: undefined,
+    stays: 0,
+    dirty: undefined,
+  });
+  for (let at = walk.next(); at !== undefined; at = walk.next()) {
+    const node = order.node(at) ?? null;
+    const id = listed(node, true);
+    let entry: number | undefined;
+    let place: number | undefined;
+    if (id !== undefined) {
+      entry = view.find(id);
+      if (entry === undefined && born !== undefined && keptItemId(id.text, born) !== undefined) {
+        if (kept.has(id.name) && twice === undefined) twice = id;
+        kept.add(id.name);
+      } else {
+        place = entry === undefined ? undefined : view.stands(entry);
+        if (entry === undefined || place === undefined) {
+          listed(node, false);
+          throw unheldItem(id);
         }
+        if (marked.set(entry) && twice === undefined) twice = id;
       }
-      const slot = walk.parent === undefined ? 0 : walk.parent + 1;
-      const array = walk.frame;
-      const stays =
-        entry !== undefined && place !== undefined && view.sits(entry, array.under)
-          ? place
-          : undefined;
-      if (stays !== undefined && (array.last === undefined || array.last < stays)) {
-        if (array.dirty === undefined) array.stays += 1;
-        array.last = stays;
-      } else if (array.dirty === undefined) {
-        array.dirty = dirty.length;
-        dirty.push([slot, new Ends(array.stays, array.last)]);
-      }
-      if (array.dirty !== undefined && stays !== undefined) dirty[array.dirty]?.[1].stay(stays);
-      const item = place === undefined || refusal !== undefined ? undefined : view.item(place);
-      if (item !== undefined)
-        try {
-          List.assigned(item, node, NODE, sets, declared);
-        } catch (error) {
-          refusal = { error };
-        }
-      walk.push({ under: id ?? "new", last: undefined, stays: 0, dirty: undefined });
     }
-    if (twice !== undefined) throw List.unheld(twice);
-    return { marked, dirty: dirty.sort((a, b) => a[0] - b[0]), sets, refusal, kept };
+    const slot = walk.parent === undefined ? 0 : walk.parent + 1;
+    const array = walk.frame;
+    const stays =
+      entry !== undefined && place !== undefined && view.sits(entry, array.under)
+        ? place
+        : undefined;
+    if (stays !== undefined && (array.last === undefined || array.last < stays)) {
+      if (array.dirty === undefined) array.stays += 1;
+      array.last = stays;
+    } else if (array.dirty === undefined) {
+      array.dirty = dirty.length;
+      dirty.push([slot, new Ends(array.stays, array.last)]);
+    }
+    if (array.dirty !== undefined && stays !== undefined) dirty[array.dirty]?.[1].stay(stays);
+    const item = place === undefined || refusal !== undefined ? undefined : view.item(place);
+    if (item !== undefined)
+      try {
+        assignedItems(item, node, NODE, sets, declared);
+      } catch (error) {
+        refusal = { error };
+      }
+    walk.push({ under: id ?? "new", last: undefined, stays: 0, dirty: undefined });
   }
+  if (twice !== undefined) throw unheldItem(twice);
+  return { marked, dirty: dirty.sort((a, b) => a[0] - b[0]), sets, refusal, kept };
+}
 
-  static #refused(
-    written: readonly Value[],
-    view: Standings,
-    born: Author | undefined,
-    declared: Kind,
-  ): unknown {
-    try {
-      Tree.#matched(new Order(written, Flat.decode(written)), view, born, declared);
-    } catch (error) {
-      return error;
-    }
-    return undefined;
+function treeRefused(
+  written: readonly Value[],
+  view: Standings,
+  born: Author | undefined,
+  declared: Kind,
+): unknown {
+  try {
+    treeMatched(new Order(written, Flat.decode(written)), view, born, declared);
+  } catch (error) {
+    return error;
   }
+  return undefined;
+}
 
-  static #arrays(
-    order: Order,
-    view: Standings,
-    dirty: readonly (readonly [number, Ends])[],
-  ): Member[] {
-    const changed = (slot: number): number | undefined => {
-      const at = partition(0, dirty.length, (index) => (dirty[index]?.[0] ?? 0) < slot);
-      return dirty[at]?.[0] === slot ? at : undefined;
-    };
-    const gathered = dirty.map(() => new Gathered());
-    const out: Member[] = [];
-    const walk = new Walk<number | undefined>(order, changed(0));
-    for (let at = walk.next(); at !== undefined; at = walk.next()) {
-      const index = walk.frame;
-      const parent = walk.parent;
-      const slot = parent === undefined ? 0 : parent + 1;
-      const ends = index === undefined ? undefined : dirty[index]?.[1];
-      const gathering = index === undefined ? undefined : gathered[index];
-      const node = order.node(at);
-      if (ends !== undefined && gathering !== undefined && node !== undefined) {
-        const above = parent === undefined ? undefined : order.node(parent);
-        const under: Under =
-          parent === undefined
-            ? "root"
-            : ((above === undefined ? undefined : named(above)) ?? "new");
-        gathering.gather(ends, view.stays(node, under), slot, at, out);
-      }
-      walk.push(changed(at + 1));
+function treeArrays(
+  order: Order,
+  view: Standings,
+  dirty: readonly (readonly [number, Ends])[],
+): Member[] {
+  const changed = (slot: number): number | undefined => {
+    const at = partition(0, dirty.length, (index) => (dirty[index]?.[0] ?? 0) < slot);
+    return dirty[at]?.[0] === slot ? at : undefined;
+  };
+  const gathered = dirty.map(() => new Gathered());
+  const out: Member[] = [];
+  const walk = new Walk<number | undefined>(order, changed(0));
+  for (let at = walk.next(); at !== undefined; at = walk.next()) {
+    const index = walk.frame;
+    const parent = walk.parent;
+    const slot = parent === undefined ? 0 : parent + 1;
+    const ends = index === undefined ? undefined : dirty[index]?.[1];
+    const gathering = index === undefined ? undefined : gathered[index];
+    const node = order.node(at);
+    if (ends !== undefined && gathering !== undefined && node !== undefined) {
+      const above = parent === undefined ? undefined : order.node(parent);
+      const under: Under =
+        parent === undefined ? "root" : ((above === undefined ? undefined : named(above)) ?? "new");
+      gathering.gather(ends, view.stays(node, under), slot, at, out);
     }
-    return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    walk.push(changed(at + 1));
   }
+  return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }

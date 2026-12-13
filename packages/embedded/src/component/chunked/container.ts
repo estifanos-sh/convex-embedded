@@ -14,7 +14,7 @@ import { Directory } from "../../sequence/chunk/shelves";
 import { Slots } from "../../sequence/chunk/slots";
 import { type Inc } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
-import { List } from "../../sequence/chunk/list";
+import { listIndex } from "../../sequence/chunk/list";
 import { Router } from "../../sequence/chunk/router";
 import { Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
@@ -133,7 +133,7 @@ export class Container {
         directory: new Directory(),
         chunk: new Chunk(number, new Text()),
       };
-    const [index, made] = List.index([], BOUND, next, 0, new ItemId(Author.deployment(0), 0));
+    const [index, made] = listIndex([], BOUND, next, 0, new ItemId(Author.deployment(0), 0));
     const [ids] = made;
     return {
       router,

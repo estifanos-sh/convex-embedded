@@ -28,12 +28,12 @@ import { Ids } from "../../src/sequence/chunk/ids";
 import { Node } from "../../src/sequence/chunk/node";
 import { type Run, incElement, resolveRun, sameRun } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
-import { List } from "../../src/sequence/chunk/list";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import { listIndex } from "../../src/sequence/chunk/list";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
-import { type Vertex, Tree } from "../../src/sequence/chunk/tree";
+import { type Vertex, diffTree, renderTree } from "../../src/sequence/chunk/tree";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { type Span, Text } from "../../src/sequence/chunk/text";
 import { Seg } from "../../src/sequence/chunk/seg";
@@ -99,7 +99,7 @@ const seeded = (n: number, per: number, bound: Bound, levels: number, random: Ra
   }
   if (chunks.length === 0) chunks.push(Chunk.list(1, new Text(), []));
   const next = { inc: chunks.length };
-  const [index, ids] = List.index(entries, bound, next, 0, new ItemId(DEPLOYMENT, 0));
+  const [index, ids] = listIndex(entries, bound, next, 0, new ItemId(DEPLOYMENT, 0));
   const store = new Store();
   for (const chunk of chunks) store.chunks.set(chunk.inc, chunk);
   for (const each of ids) store.shelves.set(each.number, each);
@@ -207,7 +207,7 @@ class Field {
   }
 
   render(): Vertex[] {
-    return Tree.render(this.chunks(), this.shelves());
+    return renderTree(this.chunks(), this.shelves());
   }
 
   /** Every chunk and index chunk read back from their bytes to the same bytes. */
@@ -692,7 +692,7 @@ class Dev {
     world.writes += 1;
     let ops: Op[];
     try {
-      ops = Tree.diff(
+      ops = diffTree(
         {
           router: view.router,
           maps: view.maps,

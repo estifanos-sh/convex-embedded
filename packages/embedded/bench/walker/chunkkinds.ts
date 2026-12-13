@@ -31,8 +31,8 @@ import { Index } from "../../src/sequence/chunk/index";
 import { Ids } from "../../src/sequence/chunk/ids";
 import { type Inc } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
-import { List } from "../../src/sequence/chunk/list";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import { listIndex } from "../../src/sequence/chunk/list";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";
@@ -229,7 +229,7 @@ class Container {
       this.store.valued.set(this.next.inc, new MarkValues(this.next.inc));
     } else if (content === "list" || content === "tree") {
       this.store.chunks.set(1, Chunk.list(1, new Text(), []));
-      const [index, ids] = List.index([], BOUND, this.next, 0, new ItemId(DEPLOYMENT, 0));
+      const [index, ids] = listIndex([], BOUND, this.next, 0, new ItemId(DEPLOYMENT, 0));
       this.index = index;
       for (const each of ids) this.store.shelves.set(each.number, each);
     } else this.store.slotted.set(1, new Slots(1, []));

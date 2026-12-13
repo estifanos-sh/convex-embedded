@@ -16,9 +16,6 @@ ignores:
   # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
   - packages/embedded/src/lib/digest.ts # Hex; Hasher and Hex: src/sequence imports Hex from here
   - packages/embedded/src/node/client.ts # ConvexEmbeddedClient
-  - packages/embedded/src/sequence/chunk/codec.ts # Chunk
-  - packages/embedded/src/sequence/chunk/map.ts # KeyMaps
-  - packages/embedded/src/sequence/chunk/op.ts # Answer
   - packages/embedded/src/sequence/fold/keyed.ts # Mapping, Members, Count
   - packages/embedded/src/sequence/fold/row.ts # Ops, Row
   - packages/embedded/src/sequence/fold/rows.ts # Rows

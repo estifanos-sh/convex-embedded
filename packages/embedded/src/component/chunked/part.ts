@@ -7,8 +7,8 @@ import { type Address, Fold, type Next, type Folded, type View } from "../../seq
 import { type Item, ItemId } from "../../sequence/chunk/items";
 import { type Inc, Key, sameRun } from "../../sequence/chunk/key";
 import { Keyeds } from "../../sequence/chunk/keyed";
-import { List, PLAIN } from "../../sequence/chunk/list";
-import type { KeyMaps } from "../../sequence/chunk/map";
+import { PLAIN, keyedSpans } from "../../sequence/chunk/list";
+import type { KeyMaps } from "../../sequence/chunk/keymaps";
 import { Marks, type Stretches } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
@@ -293,8 +293,8 @@ export class Part {
       if (!this.#fold.holds(entry.inc)) continue;
       const now = this.container.chunk(entry.inc) ?? unread();
       const was = Chunk.decodeList(this.container.bytes(entry.inc), entry.inc);
-      for (const [key, item] of List.keyed([was])) before.set(item.id.text, { key, item });
-      for (const [key, item] of List.keyed([now])) after.set(item.id.text, { key, item });
+      for (const [key, item] of keyedSpans([was])) before.set(item.id.text, { key, item });
+      for (const [key, item] of keyedSpans([now])) after.set(item.id.text, { key, item });
     }
     const detach = (id: string): void => {
       const branch = branches.get(id);

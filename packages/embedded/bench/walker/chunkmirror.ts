@@ -24,7 +24,7 @@ import { Index } from "../../src/sequence/chunk/index";
 import { Ids } from "../../src/sequence/chunk/ids";
 import { type Inc } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";

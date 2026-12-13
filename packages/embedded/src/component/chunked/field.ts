@@ -16,11 +16,12 @@ import {
 } from "../../sequence/chunk/fold";
 import { type Item, ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
-import { Tree } from "../../sequence/chunk/tree";
+import { correctedTree } from "../../sequence/chunk/tree";
 import { type Applied as Wrote, Valued } from "../../sequence/chunk/valued";
 import { type El, type Inc, Key, OWN, type Run, sameRun } from "../../sequence/chunk/key";
 import { Author } from "../../sequence/chunk/author";
-import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
+import { KeyMap } from "../../sequence/chunk/map";
+import { KeyMaps } from "../../sequence/chunk/keymaps";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
@@ -1010,7 +1011,7 @@ export class Field {
       const wanted = new Map<Inc, Payload>();
       for (const node of standing) wanted.set(incOf(node.key.run), "chunk");
       await this.#read(container, wanted);
-      return Tree.corrected(
+      return correctedTree(
         standing,
         subtrees.written,
         author,

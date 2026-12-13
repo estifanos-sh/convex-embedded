@@ -18,7 +18,7 @@ import { Fold } from "../../src/sequence/chunk/fold";
 import type { Inc } from "../../src/sequence/chunk/key";
 import { type Edit, Edits } from "../../src/sequence/chunk/edits";
 import { Keyeds } from "../../src/sequence/chunk/keyed";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import { Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";

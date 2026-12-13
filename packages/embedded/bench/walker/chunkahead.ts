@@ -12,14 +12,14 @@ import { Index } from "../../src/sequence/chunk/index";
 import { Node } from "../../src/sequence/chunk/node";
 import { type Run, incElement, offElement } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
-import { List } from "../../src/sequence/chunk/list";
-import { KeyMaps } from "../../src/sequence/chunk/map";
+import { listIndex, renderList } from "../../src/sequence/chunk/list";
+import { KeyMaps } from "../../src/sequence/chunk/keymaps";
 import type { Op } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Tie } from "../../src/sequence/chunk/tie";
 import { type Span, Text } from "../../src/sequence/chunk/text";
 import { Seg, textSeg } from "../../src/sequence/chunk/seg";
-import { Tree } from "../../src/sequence/chunk/tree";
+import { renderTree } from "../../src/sequence/chunk/tree";
 import type { Ahead } from "../../../../docs/spec/sync/peers.yaml";
 import { fnv, hex, Store } from "./chunklists";
 
@@ -84,7 +84,7 @@ class Field {
         off: at,
         node: content === "tree" ? new Node(undefined) : undefined,
       }));
-      const [made, ids] = List.index(entries, this.bound, this.next, 0, seeded(0));
+      const [made, ids] = listIndex(entries, this.bound, this.next, 0, seeded(0));
       this.index = made;
       for (const each of ids) this.store.shelves.set(each.number, each);
       chunk = Chunk.list(
@@ -135,12 +135,12 @@ class Field {
   view(): string[] {
     const chunks = this.chunks();
     if (this.content === "text") return [chunks.map((chunk) => chunk.text.render()).join("")];
-    if (this.content === "list") return List.render(chunks).map((each) => label(each.id));
+    if (this.content === "list") return renderList(chunks).map((each) => label(each.id));
     const shelves = this.index.shelves.flatMap((shelf) => {
       const ids = this.store.shelves.get(shelf.number);
       return ids === undefined ? [] : [ids];
     });
-    return Tree.render(chunks, shelves).map(
+    return renderTree(chunks, shelves).map(
       (node) => `${label(node.item.id)}>${node.parent === undefined ? "" : label(node.parent)}`,
     );
   }
