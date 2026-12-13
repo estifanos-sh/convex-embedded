@@ -540,7 +540,7 @@ pub(super) struct Kept {
     pub(in super::super) unheld: Vec<u32>,
 }
 
-/// docs/spec/queries/watches.yaml, Upgraded
+/// docs/spec/queries/watches.yaml, Upgraded, Unreturned
 pub(super) fn upgraded(pack: &str, dir: &Path, count: u32, ends: Ends) -> Result<Withheld, String> {
     let reversed = ends.items == Items::Reversed;
     let Kept {
@@ -556,13 +556,6 @@ pub(super) fn upgraded(pack: &str, dir: &Path, count: u32, ends: Ends) -> Result
         .ok_or("no page ended on a withheld row")?;
     let mut shown = shown(count);
     let online = checked(&ordered(&driven, pages, reversed)?.0, &shown);
-    let copies = (1..=pages)
-        .map(|page| {
-            answered(&driven, page)
-                .map(|answer| rows(&answer))
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, String>>()?;
     driven.drive(vec![CoreInput::Network { online: false }])?;
     deployment.answer(&mut driven)?;
     let inserted = f64::from(first) + 0.5;
@@ -576,25 +569,13 @@ pub(super) fn upgraded(pack: &str, dir: &Path, count: u32, ends: Ends) -> Result
             ("from", Value::Float64(inserted)),
         ]),
     )?;
-    shown.push(inserted);
-    shown.sort_by(f64::total_cmp);
-    shown.retain(|n| {
-        !unheld
-            .iter()
-            .any(|at| f64::from(*at).to_bits() == n.to_bits())
-    });
-    let (offline, refused) = ordered(&driven, pages, reversed)?;
-    if !unheld.is_empty() {
-        for (page, copy) in (1..).zip(copies) {
-            let copy = copy.unwrap_or_default();
-            if answered(&driven, page).is_none() {
-                shown.retain(|n| {
-                    n.to_bits() != inserted.to_bits()
-                        && copy.iter().all(|row| row.to_bits() != n.to_bits())
-                });
-            }
-        }
+    // docs/spec/queries/watches.yaml, Unreturned: a page whose withheld row is unheld keeps the
+    // deployment's last answer offline rather than running over the device's pending insert.
+    if unheld.is_empty() {
+        shown.push(inserted);
+        shown.sort_by(f64::total_cmp);
     }
+    let (offline, refused) = ordered(&driven, pages, reversed)?;
     Ok(Withheld {
         online,
         offline: checked(&offline, &shown),

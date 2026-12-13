@@ -351,10 +351,11 @@ impl Core {
         self.pack_close();
         self.setup_close();
         let open = self.phase == Phase::Open;
+        self.notice();
         self.moves(Phased::Close);
         self.receipts(Receipt::Flush);
         self.hosted.stir();
-        if open {
+        if open && !self.ending() {
             self.end_firsts();
             self.close_client();
         }

@@ -67,6 +67,8 @@ pub(crate) struct Watches {
     runs: u64,
     /// docs/spec/queries/watches.yaml, Late
     behind: BTreeMap<RowKey, Vec<String>>,
+    /// docs/spec/queries/watches.yaml, Late
+    late: BTreeSet<Watch>,
     #[cfg(feature = "counters")]
     kept_visits: u64,
     #[cfg(feature = "counters")]
@@ -111,6 +113,7 @@ impl Watches {
             sealing: BTreeSet::new(),
             runs: 0,
             behind: BTreeMap::new(),
+            late: BTreeSet::new(),
             #[cfg(feature = "counters")]
             kept_visits: 0,
             #[cfg(feature = "counters")]
@@ -177,6 +180,7 @@ impl Watches {
         gone.view.unhear(watch, &mut self.heard);
         unrange(&mut self.ranged, watch, gone.view.ranging());
         self.queued.remove(&watch);
+        self.late.remove(&watch);
         self.readers.delete(watch, &gone.reads);
         outbox.pay(watch);
     }
@@ -221,6 +225,7 @@ impl Watches {
     }
 
     fn again_all(&mut self) {
+        self.late.clear();
         self.queued.extend(self.watched.keys().copied());
     }
 
@@ -271,26 +276,39 @@ impl Watches {
 
     /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn next(&mut self) -> Option<Due> {
-        let watch = self.queued.pop_first()?;
-        let pins = self.pins(watch)?;
-        #[cfg(feature = "counters")]
-        self.closing(&pins);
-        let entry = self.watched.get_mut(&watch)?;
-        entry.run = entry.run.wrapping_add(1);
-        entry.kept = None;
-        self.runs += 1;
-        #[cfg(feature = "counters")]
-        {
-            let cause = self.why.remove(&watch).unwrap_or(Queued::Other);
-            self.causes.push((watch, cause));
+        while let Some(watch) = self.queued.pop_first() {
+            if self.stalled(watch) {
+                self.late.insert(watch);
+                #[cfg(feature = "counters")]
+                self.why.remove(&watch);
+                continue;
+            }
+            self.late.remove(&watch);
+            let Some(pins) = self.pins(watch) else {
+                continue;
+            };
+            #[cfg(feature = "counters")]
+            self.closing(&pins);
+            let Some(entry) = self.watched.get_mut(&watch) else {
+                continue;
+            };
+            entry.run = entry.run.wrapping_add(1);
+            entry.kept = None;
+            self.runs += 1;
+            #[cfg(feature = "counters")]
+            {
+                let cause = self.why.remove(&watch).unwrap_or(Queued::Other);
+                self.causes.push((watch, cause));
+            }
+            return Some(Due {
+                watch,
+                run: entry.run,
+                request: entry.request.clone(),
+                args: entry.args.take(),
+                pins,
+            });
         }
-        Some(Due {
-            watch,
-            run: entry.run,
-            request: entry.request.clone(),
-            args: entry.args.take(),
-            pins,
-        })
+        None
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Holds
@@ -386,9 +404,13 @@ impl Watches {
         drop(hearing);
         let holds = awaits && self.holds(watch, &shown);
         self.hold(watch, holds);
-        if !holds && !self.stalled(watch) {
-            let publication = self.publication(watch, signed(self.version), shown);
-            outbox.answer(watch, publication);
+        if !holds {
+            if self.stalled(watch) {
+                self.late.insert(watch);
+            } else {
+                let publication = self.publication(watch, signed(self.version), shown);
+                outbox.answer(watch, publication);
+            }
         }
         self.report(outbox);
     }
@@ -566,8 +588,11 @@ impl Watches {
     /// docs/spec/queries/watches.yaml, Late
     fn followed(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
         if tick.reconnected {
-            let behind = std::mem::take(&mut self.behind);
-            self.caught(&behind, outbox);
+            self.behind.clear();
+            let late = std::mem::take(&mut self.late);
+            if !late.is_empty() {
+                self.owe(late, outbox);
+            }
         }
         let mut caught = BTreeMap::new();
         for event in &tick.events {
@@ -589,11 +614,15 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Late
     fn caught(&mut self, rows: &BTreeMap<RowKey, Vec<String>>, outbox: &mut Outbox) {
-        if rows.is_empty() {
+        if rows.is_empty() || self.late.is_empty() {
             return;
         }
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
         self.readers.reach(&fielded(rows.iter()), &mut hit);
+        hit.retain(|watch| self.late.contains(watch) && !self.stalled(*watch));
+        for watch in &hit {
+            self.late.remove(watch);
+        }
         if !hit.is_empty() {
             self.owe(hit, outbox);
         }

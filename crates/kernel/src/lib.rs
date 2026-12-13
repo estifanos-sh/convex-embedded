@@ -544,8 +544,8 @@ impl Core {
 
     pub(crate) const fn ending(&self) -> bool {
         match self.phase {
-            Phase::Halted(stop) | Phase::Fenced(stop) => stop.ended(),
-            Phase::Open | Phase::Closed(_) => false,
+            Phase::Halted(stop) | Phase::Fenced(stop) | Phase::Closed(stop) => stop.ended(),
+            Phase::Open => false,
         }
     }
 

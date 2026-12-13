@@ -3933,6 +3933,10 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Index
     pub(crate) fn release(&mut self) {
+        if let Compaction::Region(region) = &mut self.compaction {
+            region.held = false;
+            return;
+        }
         self.index.rows = Looked::Unread;
     }
 
@@ -3980,6 +3984,9 @@ impl Outbox {
     fn compact(&mut self, retry: bool) -> Result<(), StorageError> {
         if let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
             self.forget(&region);
+        }
+        if self.index.rows.rows().is_none() {
+            self.look()?;
         }
         self.region_begin(retry, Pace::new(0, 0))?;
         while let Compaction::Region(region) = std::mem::take(&mut self.compaction) {

@@ -345,29 +345,29 @@ export class Push {
   async #faithful(
     holding: Held,
     ops: readonly Edited[],
+    current: Value,
     written: Value,
     spelling: Names,
   ): Promise<boolean> {
     const parts = await this.source.kept(
       holding.place.field,
       holding.pair?.control ?? FIRST,
-      holding.pair?.control === undefined ? undefined : holding.pair.seed,
+      holding.pair?.seed,
     );
     const undone = parts === undefined ? undefined : Chunked.undone(parts, this.call.writer);
     if (undone === undefined) return false;
-    const head = await this.#reopened(holding);
-    const read = await head.render();
+    const head = await this.#reopened(holding, false);
     if ((await Push.#applied(head, ops)) !== undefined) return false;
     for (const { index, edits } of undone)
       if ((await Push.#applied(head, edits, index)) !== undefined) return false;
     const rendered = await head.render();
     return (
       equalValues(spelling.written(rendered), written) ||
-      equalValues(new Unminted(holding.kind, read).written(rendered), written)
+      equalValues(new Unminted(holding.kind, current).written(rendered), written)
     );
   }
 
-  async #reopened(holding: Held): Promise<Head> {
+  async #reopened(holding: Held, corrected = true): Promise<Head> {
     const { checked, place, kind, base } = holding;
     const head = await Head.open(
       checked.snap,
@@ -382,11 +382,11 @@ export class Push {
       kind,
       checked.value,
       this.#further,
-      base?.kept,
+      corrected ? base?.kept : undefined,
     );
     head.carry(holding.head.counter);
-    for (const logged of holding.logged.slice(base?.logged ?? 0))
-      await Push.#applied(head, Records.folded(logged));
+    for (const logged of corrected ? holding.logged.slice(base?.logged ?? 0) : holding.logged)
+      await Push.#applied(head, corrected ? Records.folded(logged) : logged.ops);
     return head;
   }
 
@@ -792,7 +792,13 @@ export class Push {
       const restored =
         left?.restored === true &&
         left.written !== undefined &&
-        (await this.#faithful(holding, prepared.ops, left.written, spelling));
+        (await this.#faithful(
+          holding,
+          prepared.ops,
+          prepared.prepared.read ?? holding.checked.value,
+          left.written,
+          spelling,
+        ));
       const spelled =
         !restored &&
         (rewritten !== undefined ||

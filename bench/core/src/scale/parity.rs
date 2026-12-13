@@ -133,12 +133,13 @@ fn object(entries: &[(&str, Value)]) -> Value {
 }
 
 /// The rows the pushes' answers named by their digest's place, what the hosted watch was handed,
-/// and what a call answered offline with the watch held and once it was dropped.
+/// and what a call answered offline with the watch held and once unsubscribed (dormant:
+/// `docs/spec/sync/pages.yaml, Held, Closed`).
 struct Counted {
     placed: usize,
     online: Option<Value>,
     held: Option<Value>,
-    dropped: Option<Value>,
+    dormant: Option<Value>,
 }
 
 /// The rows an answer names by their digests' places: each its `same` runs take, and each it
@@ -211,12 +212,12 @@ fn counted(pack: &str, program: &str, dir: &Path, rows: u32) -> Result<Counted, 
         let held = driven.call(CallKind::Query, "ceilings:all", &args)?;
         driven.drive(vec![CoreInput::Unwatch { watch: 1 }])?;
         socket.answer(&mut driven)?;
-        let dropped = driven.call(CallKind::Query, "ceilings:all", &args)?;
+        let dormant = driven.call(CallKind::Query, "ceilings:all", &args)?;
         Ok(Counted {
             placed,
             online,
             held,
-            dropped,
+            dormant,
         })
     })();
     socket.close();
@@ -801,20 +802,20 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 let whole = Some(Value::Float64(f64::from(rows)));
                 let kept = counted.placed == rows as usize
                     && counted.online == whole
-                    && counted.held == whole;
-                let released = counted.dropped == Some(Value::Float64(0.0));
-                pass &= kept && released;
+                    && counted.held == whole
+                    && counted.dormant == whole;
+                pass &= kept;
                 println!(
                     "gate {}",
                     serde_json::json!({
                         "gate": format!(
-                            "a collect of {rows} rows the device wrote, each answered by its digest's place, whole online and offline while held, none once dropped"
+                            "a collect of {rows} rows the device wrote, each answered by its digest's place, whole online, offline while held, and once unsubscribed dormant (docs/spec/sync/pages.yaml, Held, Closed)"
                         ),
                         "placed": counted.placed,
                         "online": counted.online.map(|value| format!("{value:?}")),
                         "held": counted.held.map(|value| format!("{value:?}")),
-                        "dropped": counted.dropped.map(|value| format!("{value:?}")),
-                        "pass": kept && released,
+                        "dormant": counted.dormant.map(|value| format!("{value:?}")),
+                        "pass": kept,
                     })
                 );
             }

@@ -401,7 +401,7 @@ export class Folder {
             const rank = rooms?.get(record.counter);
             const refused = await field.apply(ops, own, judged, rank);
             if (refused !== undefined) flip = "limit";
-            else
+            else if (ops.length > 0)
               this.#landed.push({
                 writer: row.writer,
                 index: own,
@@ -473,12 +473,17 @@ export class Folder {
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
     const state = bodies.state(placed.encode(), control.parts);
     const folds = new Folds(this.store);
-    const followed =
-      stored !== null && chain.length === 0 && !field.raw && field.next === control.next;
+    const starting = sameVersion(control.version, FIRST);
+    const followed = (starting || chain.length === 0) && !field.raw && field.next === control.next;
     const kept = followed
       ? await folds.write(
           asked.field,
-          { from: control.version, version, next: control.next, digest: control.digest },
+          {
+            from: control.version,
+            version,
+            next: control.next,
+            digest: starting ? field.digest(from) : control.digest,
+          },
           this.#landed,
           { kept: control.kept ?? 0, bytes: field.bytes },
         )
@@ -558,13 +563,14 @@ export class Folder {
       const rank = rooms?.get(record.counter);
       const refused = await field.apply(ops, own, judged, rank);
       if (refused !== undefined) throw new ConvexError({ code: FLIPS.limit });
-      this.#landed.push({
-        writer: row.writer,
-        index: own,
-        counter: record.counter,
-        ops,
-        ...(rank === undefined ? {} : { rank }),
-      });
+      if (ops.length > 0)
+        this.#landed.push({
+          writer: row.writer,
+          index: own,
+          counter: record.counter,
+          ops,
+          ...(rank === undefined ? {} : { rank }),
+        });
     }
   }
 

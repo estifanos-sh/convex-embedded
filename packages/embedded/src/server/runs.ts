@@ -27,6 +27,7 @@ import { type LogEntry, type Logs, Replays } from "./replays";
 import { Transport } from "./transport";
 import { Push } from "../component/chunked/push";
 import { Unpushed } from "../component/chunked/unpushed";
+import type { Counter } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Cut, Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
@@ -353,7 +354,12 @@ export class Runs {
         }
       } catch (error) {
         if (Overtaken.decode(error) !== undefined) throw Overtaken.encode(at);
-        if (Unpushed.decode(error) !== undefined || Push.rekeyed(error) || Push.unread(error))
+        if (
+          Unpushed.decode(error) !== undefined ||
+          Push.rekeyed(error) ||
+          Push.unread(error) ||
+          Runs.unadmitted(error) !== undefined
+        )
           throw error;
         const limit = await Runs.limit(meter, error);
         const refusal = await Runs.refusal(this.ctx, error, limit);
@@ -543,6 +549,14 @@ export class Runs {
 
   static bounded(this: void, reason: string): string {
     return Array.from(reason).slice(0, WIRE_REASON_CHARS).join("");
+  }
+
+  /** {@link Counter} */
+  static unadmitted(this: void, error: unknown): number | undefined {
+    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    return data?.code === "EMBEDDED_INVALID_ARGUMENT" && typeof data.unadmitted === "number"
+      ? data.unadmitted
+      : undefined;
   }
 
   static #fewer(this: void): never {

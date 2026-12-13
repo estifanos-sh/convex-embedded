@@ -660,9 +660,10 @@ fn reopened(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Counted, S
     })
 }
 
-/// How many of `n` body watches answer the deployment's body offline once each withheld row's
-/// insert settles to its hosted id while a move of it out of the run's reads is pending
-/// (docs/spec/queries/watches.yaml, Unreturned).
+/// How many of `n` body watches drop the deployment's body offline once each withheld row's insert
+/// settles to its hosted id while a move of it out of the run's reads is pending: a withheld watch
+/// keeps answering the deployment's last answer offline rather than refusing
+/// (docs/spec/queries/watches.yaml, Unreturned, Holds).
 fn rekeyed(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
     let path = dir.join(format!("rekeyed-{n}"));
     std::fs::remove_dir_all(&path).ok();
@@ -706,16 +707,16 @@ fn rekeyed(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
         .collect();
     device.drive(inputs, &mut deployment)?;
     device.drive(vec![CoreInput::Network { online: false }], &mut deployment)?;
-    let standing = (0..n)
+    let dropped = (0..n)
         .filter(|at| {
             device
                 .shown
                 .get(&body_watch(*at))
                 .and_then(|shown| shown.last().cloned().flatten())
-                == Some(format!("{at}:old"))
+                != Some(format!("{at}:old"))
         })
         .count();
-    Ok(u64::try_from(standing).unwrap_or(u64::MAX))
+    Ok(u64::try_from(dropped).unwrap_or(u64::MAX))
 }
 
 /// Whether the last of `n` body watches, each a withheld page no other page returns, never answers
@@ -875,7 +876,7 @@ fn rekeyed_gate(pack: &str, dir: &Path) -> bool {
         (Ok(small), Ok(large)) => super::none(
             "Unreturned",
             "dormant rekeyed rows offline",
-            "body watches still answering the deployment's body",
+            "body watches dropping the deployment's body",
             2,
             small,
             large,

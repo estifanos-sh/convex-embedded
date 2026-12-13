@@ -22,7 +22,7 @@ import { type Folded, Folds } from "./folds";
 import type { ConvexReads } from "./reads";
 import { Records } from "./records";
 import { sameAddress } from "./store";
-import { type Version, sameVersion, unseeded } from "./version";
+import { FIRST, type Version, sameVersion, unseeded } from "./version";
 
 interface Named {
   readonly control: Version;
@@ -103,7 +103,12 @@ export class Answers {
     const raw = held.raw;
     const replaced = unseeded(version, control.seeded);
     const folds =
-      version === undefined || raw || adopted || replaced || sameVersion(version, control.version)
+      version === undefined ||
+      sameVersion(version, FIRST) ||
+      raw ||
+      adopted ||
+      replaced ||
+      sameVersion(version, control.version)
         ? undefined
         : Folds.reached(await this.reads.folds(field, version.counter), version, control.version);
     if (folds !== undefined)

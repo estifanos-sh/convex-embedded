@@ -746,7 +746,7 @@ export class Call {
     }
     Transport.why("error", at, shared && failing === undefined ? "shared" : "record");
     this.#plan.prepared.clear();
-    const unadmitted = shared && failing === undefined ? Call.#unadmitted(error) : undefined;
+    const unadmitted = failing === undefined ? Runs.unadmitted(error) : undefined;
     if (unadmitted !== undefined && unadmitted > pushed.counter) {
       this.#bound = at + unadmitted - pushed.counter;
       return -1;
@@ -760,10 +760,6 @@ export class Call {
     // docs/spec/mutations/replay.yaml, Budget
     if (limit !== undefined && at > 0) return "cut";
     const refusal = failing?.error ?? (await Runs.refusal(this.ctx, error, limit));
-    if (failing === undefined && Call.#unadmitted(error) === pushed.counter) {
-      await this.#refuse(pushed, refusal, await this.#gone(fields));
-      return 0;
-    }
     return await this.#unfiled(pushed, refusal, fields);
   }
 
@@ -1018,6 +1014,7 @@ export class Call {
     const admission = this.#admission;
     if (admission === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a resent record its call read no admission row for");
+    this.#lineages.clear();
     const records = [];
     for (const pushed of resent) records.push(await this.#claimed(pushed));
     const answers = await this.#guarded.runMutation(this.installation.component.fields.resent, {
@@ -1353,14 +1350,6 @@ export class Call {
       }, 0),
       pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
     );
-  }
-
-  /** The counter of a shared run's record its replica's admission row answered ({@link Admitted}). */
-  static #unadmitted(this: void, error: unknown): number | undefined {
-    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
-    return data?.code === "EMBEDDED_INVALID_ARGUMENT" && typeof data.unadmitted === "number"
-      ? data.unadmitted
-      : undefined;
   }
 
   /** {@link Tail} */
