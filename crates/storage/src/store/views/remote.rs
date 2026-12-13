@@ -558,14 +558,14 @@ impl Txn<'_> {
         let reads = self.queued_reads(&mutation_id)?;
         let unfolded = self.held_unfolded(&reads)?;
         let frames = self.queued_frames(&mutation_id)?;
-        let swaps = self.queued_swaps(&mutation_id)?;
+        let sealed = self.queued_sealed(&mutation_id)?;
         push(self, &mutation_id)?
             .map(|push| crate::types::QueuedPush {
                 push,
                 reads,
                 unfolded,
                 frames,
-                swaps,
+                sealed,
             })
             .ok_or_else(missing_envelope)
             .map(Some)

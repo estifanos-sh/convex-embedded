@@ -938,7 +938,8 @@ Carried:
     log names (Scope), so a record never crosses principals (`lean/Embedded/RoomStore.lean`,
     `carry_principal`, `audience_carries_none`), and only by custody: while an end's lane to the
     deployment is down, each record it queued, in counter order up to the first with files,
-    uploads or held fields, whose call and fence are its author's device's
+    uploads, held fields or sealed after-images (fields/sealed.yaml, Image), whose call and fence
+    are its author's device's
     (mutations/admission.yaml, Carried), goes once to one linked device of its account that takes
     records, the one it already hands them to or else the least author. An end takes them while
     its own lane is up, telling each link so (`lane`) as it opens and on each change; a later link

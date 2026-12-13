@@ -109,8 +109,8 @@ pub struct RunEffects {
 pub struct RunPushed {
     pub checkpoints: Vec<crate::push::Checkpoint>,
     pub files: Vec<crate::push::File>,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub swaps: Vec<super::Swap>,
+    /// docs/spec/fields/sealed.yaml, Image
+    pub sealed: Vec<super::SealedImage>,
 }
 
 #[derive(Debug, Clone)]

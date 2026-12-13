@@ -52,6 +52,7 @@ pub(crate) fn meter_bound(ids: usize, step: u64) -> Result<[u64; 3], storage::St
     meter::Meter::binding(ids, step)
 }
 mod nest;
+mod open;
 mod query;
 pub(crate) mod registry;
 mod revision;
@@ -1345,18 +1346,71 @@ impl Handlers {
         Ok(decoded)
     }
 
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/sync/peers.yaml, Departed
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Image; docs/spec/sync/peers.yaml, Departed
     #[inline(never)]
-    fn swapped(
+    fn sealed(
         cx: &mut Context<'_>,
         state: &mut State,
-    ) -> Result<Vec<storage::Swap>, crate::sealer::Unsealed> {
+    ) -> Result<Vec<storage::SealedImage>, crate::sealer::Unsealed> {
         let audienced = std::mem::take(&mut state.audienced);
-        if state.replay.is_none() || audienced.is_empty() {
+        let kept = std::mem::take(&mut state.kept);
+        if state.replay.is_none() || (audienced.is_empty() && kept.written.is_empty()) {
             return Ok(Vec::new());
         }
         let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
-        let mut swaps = Vec::new();
+        let mut images = Vec::new();
+        let patch = |cx: &mut Context<'_>,
+                     (table, id, root): (&str, &str, bool),
+                     field: &str,
+                     envelope: &[u8]|
+         -> Result<(), crate::sealer::Unsealed> {
+            let mut fields = Object::with_capacity(1);
+            fields.insert(field, Value::Bytes(envelope.to_vec()));
+            cx.store
+                .run()
+                .write(
+                    &RunWrite::Patch {
+                        table: table.to_owned(),
+                        id: id.to_owned(),
+                        unset: Vec::new(),
+                        time: None,
+                        root,
+                    },
+                    RunRoom {
+                        read: usize::MAX,
+                        written: usize::MAX,
+                    },
+                    &Value::Object(fields).encode(),
+                )
+                .map(drop)
+                .map_err(staged)
+        };
+        for (table, id, field) in &kept.written {
+            let Some(row) = cx.store.run().read(table, id).map_err(staged)? else {
+                continue;
+            };
+            let Ok(after) = Value::decode(&row.row) else {
+                continue;
+            };
+            let Some(Value::Bytes(held)) = after.get(field) else {
+                continue;
+            };
+            let Some((plain, reads)) = crate::sealer::marked(held).and_then(|n| kept.plain(n))
+            else {
+                continue;
+            };
+            let envelope =
+                cx.sealer
+                    .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?;
+            patch(cx, (table, id, true), field, &envelope)?;
+            images.push(storage::SealedImage {
+                table: table.clone(),
+                row: id.clone(),
+                field: field.clone(),
+                reads: reads.to_vec(),
+                envelope,
+            });
+        }
         for (table, id, before, root) in audienced {
             let Some(row) = cx.store.run().read(&table, &id).map_err(staged)? else {
                 continue;
@@ -1364,39 +1418,21 @@ impl Handlers {
             let Ok(after) = Value::decode(&row.row) else {
                 continue;
             };
-            for (field, met, sealed) in cx
+            for (field, met, envelope) in cx
                 .sealer
                 .reseal(cx.store, cx.sealing, &table, &before, &after)?
             {
-                let mut patch = Object::with_capacity(1);
-                patch.insert(field.as_str(), Value::Bytes(sealed.clone()));
-                cx.store
-                    .run()
-                    .write(
-                        &RunWrite::Patch {
-                            table: table.clone(),
-                            id: id.clone(),
-                            unset: Vec::new(),
-                            time: None,
-                            root,
-                        },
-                        RunRoom {
-                            read: usize::MAX,
-                            written: usize::MAX,
-                        },
-                        &Value::Object(patch).encode(),
-                    )
-                    .map_err(staged)?;
-                swaps.push(storage::Swap {
+                patch(cx, (&table, &id, root), &field, &envelope)?;
+                images.push(storage::SealedImage {
                     table: table.clone(),
                     row: id.clone(),
                     field,
-                    digest: value::Domain::VALUE.hash(&met),
-                    envelope: sealed,
+                    reads: vec![value::Domain::VALUE.hash(&met)],
+                    envelope,
                 });
             }
         }
-        Ok(swaps)
+        Ok(images)
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded
@@ -1466,8 +1502,8 @@ impl Handlers {
                 return Ran::done(other);
             }
         };
-        let swaps = match Self::swapped(cx, &mut state) {
-            Ok(swaps) => swaps,
+        let sealed = match Self::sealed(cx, &mut state) {
+            Ok(sealed) => sealed,
             Err(unsealed) => {
                 failure(cx);
                 return Ran {
@@ -1479,7 +1515,7 @@ impl Handlers {
         let now_ms = cx.now.now_ms();
         let (pushed, mut carried) = state.pushed();
         if let Some(carried) = carried.as_mut() {
-            carried.swaps = swaps;
+            carried.sealed = sealed;
         }
         let (files, file_deletes) = state.effects.files_kept();
         let effects = RunEffects {

@@ -691,6 +691,7 @@ impl Session<'_, '_> {
         }
         let mut rows = Buffer::adopt(rows);
         Self::hand(def, &mut rows)?;
+        self.place(&def.name, &rows)?;
         Ok(rows)
     }
 
@@ -801,6 +802,7 @@ impl Session<'_, '_> {
             }
         }
         Self::hand(&stream.def, &mut kept)?;
+        self.place(&stream.def.name, &kept)?;
         stream.emitted += kept.len();
         stream.buffer.append(kept);
         let ended = ranked.hits.len() <= want;

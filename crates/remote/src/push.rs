@@ -84,8 +84,8 @@ pub struct PushEnvelope {
     pub unfolded: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Ranked
     pub frames: Vec<storage::room::Pushed>,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub swaps: Vec<storage::Swap>,
+    /// docs/spec/fields/sealed.yaml, Image
+    pub sealed: Vec<storage::SealedImage>,
 }
 
 /// docs/spec/fields/log.yaml, Prepared
@@ -184,7 +184,7 @@ impl PushEnvelope {
             reads: queued.reads,
             unfolded,
             frames: queued.frames,
-            swaps: queued.swaps,
+            sealed: queued.sealed,
             mutation_id: push.mutation_id,
             logical_fingerprint,
             commit_seq: push.commit_seq,
@@ -253,7 +253,7 @@ impl PushEnvelope {
         if let Some(inserts) = self.inserted() {
             entry.push(("i", inserts));
         }
-        self.swapped(&mut entry);
+        self.sealed(&mut entry);
         self.named(&mut entry, true);
         if let Some(read) = self.read() {
             entry.push(("q", read));
@@ -278,20 +278,32 @@ impl PushEnvelope {
         Json::Object(entry)
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
-    fn swapped<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
+    /// docs/spec/fields/sealed.yaml, Image
+    fn sealed<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
         listed(
             entry,
             "j",
-            self.swaps
+            self.sealed
                 .iter()
-                .map(|swap| {
+                .map(|image| {
                     Json::Object(vec![
-                        ("digest", Json::Owned(Value::Bytes(swap.digest.to_vec()))),
-                        ("envelope", Json::Owned(Value::Bytes(swap.envelope.clone()))),
-                        ("field", Json::Text(&swap.field)),
-                        ("rowId", Json::Text(&swap.row)),
-                        ("table", Json::Text(&swap.table)),
+                        (
+                            "envelope",
+                            Json::Owned(Value::Bytes(image.envelope.clone())),
+                        ),
+                        ("field", Json::Text(&image.field)),
+                        (
+                            "reads",
+                            Json::Owned(Value::Array(
+                                image
+                                    .reads
+                                    .iter()
+                                    .map(|read| Value::Bytes(read.to_vec()))
+                                    .collect(),
+                            )),
+                        ),
+                        ("rowId", Json::Text(&image.row)),
+                        ("table", Json::Text(&image.table)),
                     ])
                 })
                 .collect(),

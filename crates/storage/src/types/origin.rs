@@ -120,7 +120,7 @@ pub(crate) enum Origin {
     PushReads(Vec<(String, String)>),
     PushFrames(Vec<crate::room::Pushed>),
     PushWritten(super::Writes),
-    PushSwaps(Vec<super::Swap>),
+    PushSealed(Vec<super::SealedImage>),
 }
 
 impl Origin {
@@ -135,7 +135,7 @@ impl Origin {
             Self::PushReads(_) => OriginKind::PushReads,
             Self::PushFrames(_) => OriginKind::PushFrames,
             Self::PushWritten(_) => OriginKind::PushWritten,
-            Self::PushSwaps(_) => OriginKind::PushSwaps,
+            Self::PushSealed(_) => OriginKind::PushSealed,
         }
     }
 
@@ -168,16 +168,22 @@ impl Origin {
             Self::QueuedBase(image) => record.value(image),
             Self::PushAuthor(worker) => record.text(worker),
             Self::PushWritten(written) => record.bytes(&written.encode()),
-            Self::PushSwaps(swaps) => {
-                swaps
+            Self::PushSealed(sealed) => {
+                sealed
                     .iter()
-                    .fold(record.count(swaps.len()), |record, swap| {
-                        record
-                            .text(&swap.table)
-                            .text(&swap.row)
-                            .text(&swap.field)
-                            .bytes(&swap.digest)
-                            .bytes(&swap.envelope)
+                    .fold(record.count(sealed.len()), |record, image| {
+                        image
+                            .reads
+                            .iter()
+                            .fold(
+                                record
+                                    .text(&image.table)
+                                    .text(&image.row)
+                                    .text(&image.field)
+                                    .count(image.reads.len()),
+                                |record, read| record.bytes(read),
+                            )
+                            .bytes(&image.envelope)
                     })
             }
             Self::PushReads(rows) => rows
@@ -325,20 +331,7 @@ impl Origin {
             OriginKind::PushWritten => {
                 Self::PushWritten(super::Writes::decode(values.bytes()?).map_err(|_| unwritten())?)
             }
-            OriginKind::PushSwaps => {
-                let count = values.count()?;
-                let mut swaps = Vec::with_capacity(count.min(values.remaining()));
-                for _ in 0..count {
-                    swaps.push(super::Swap {
-                        table: values.text()?,
-                        row: values.text()?,
-                        field: values.text()?,
-                        digest: <[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?,
-                        envelope: values.bytes()?.to_vec(),
-                    });
-                }
-                Self::PushSwaps(swaps)
-            }
+            OriginKind::PushSealed => Self::PushSealed(sealed_images(&mut values)?),
             OriginKind::PushReads => {
                 let count = values.count()?;
                 let mut rows = Vec::with_capacity(count.min(values.remaining()));
@@ -479,4 +472,26 @@ fn unwritten() -> StorageError {
 #[inline(never)]
 fn unframed() -> StorageError {
     StorageError::IncompatibleStore("a queued push's room frame holds a partial key".to_owned())
+}
+
+/// docs/spec/fields/sealed.yaml, Image
+fn sealed_images(values: &mut Values<'_>) -> Result<Vec<super::SealedImage>, StorageError> {
+    let count = values.count()?;
+    let mut sealed = Vec::with_capacity(count.min(values.remaining()));
+    for _ in 0..count {
+        let (table, row, field) = (values.text()?, values.text()?, values.text()?);
+        let read = values.count()?;
+        let mut reads = Vec::with_capacity(read.min(values.remaining()));
+        for _ in 0..read {
+            reads.push(<[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?);
+        }
+        sealed.push(super::SealedImage {
+            table,
+            row,
+            field,
+            reads,
+            envelope: values.bytes()?.to_vec(),
+        });
+    }
+    Ok(sealed)
 }

@@ -1,6 +1,7 @@
 //! docs/spec/fields/sealed.yaml, Call, Delivered, Unkeyed; docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Declared
 
 mod files;
+mod kept;
 mod keys;
 mod unsent;
 
@@ -13,6 +14,7 @@ use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSp
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
+pub(crate) use kept::{Kept, Place, marked};
 #[cfg(feature = "counters")]
 pub use keys::Bench;
 pub use keys::Share;
@@ -86,6 +88,13 @@ impl From<Failure> for Unsealed {
             loading: false,
         }
     }
+}
+
+/// docs/spec/sync/sealer.yaml, Walked; docs/spec/fields/sealed.yaml, Delivered
+#[derive(Default)]
+struct Walked {
+    loading: bool,
+    unopened: u64,
 }
 
 /// docs/spec/sync/peers.yaml, Departed
@@ -730,14 +739,16 @@ impl Sealer {
         let Ok(mut decoded) = Value::decode(value) else {
             return Opened::Same;
         };
-        let mut loading = false;
+        let mut walked = Walked::default();
         self.numbers = None;
-        let pending = self.pending;
-        let walked = self.walk(&store, &mut decoded, 0, &mut loading);
-        let kept = self.pending != pending;
-        match walked {
+        let moved = self.walk(&store, &mut decoded, 0, &mut walked);
+        let kept = walked.unopened > 0;
+        if !walked.loading && moved.is_ok() {
+            self.pending = self.pending.saturating_add(walked.unopened);
+        }
+        match moved {
             Err(failure) => Opened::Changed(CoreAnswer::Failed { failure }),
-            Ok(_) if loading => Opened::Unloaded,
+            Ok(_) if walked.loading => Opened::Unloaded,
             Ok(false) if kept => Opened::Kept(answer.clone()),
             Ok(false) => Opened::Same,
             Ok(true) if kept => Opened::Kept(CoreAnswer::Returned {
@@ -757,14 +768,15 @@ impl Sealer {
         let Some(store) = self.store.clone() else {
             return Ok(());
         };
-        let mut loading = false;
+        let mut walked = Walked::default();
         self.numbers = None;
-        self.walk(&store, value, 0, &mut loading)?;
-        if loading {
+        self.walk(&store, value, 0, &mut walked)?;
+        if walked.loading {
             return Err(unheld(
                 "a sealed value this action read waits on a key the deployment has not answered",
             ));
         }
+        self.pending = self.pending.saturating_add(walked.unopened);
         Ok(())
     }
 
@@ -924,7 +936,7 @@ impl Sealer {
         store: &EmbeddedStore,
         value: &mut Value,
         depth: usize,
-        loading: &mut bool,
+        walked: &mut Walked,
     ) -> Result<bool, Failure> {
         if depth > Limits::VALUE_NESTING {
             return Ok(false);
@@ -933,7 +945,7 @@ impl Sealer {
         match value {
             Value::Array(items) => {
                 for item in items {
-                    moved |= self.walk(store, item, depth + 1, loading)?;
+                    moved |= self.walk(store, item, depth + 1, walked)?;
                 }
             }
             Value::Object(object) => {
@@ -954,10 +966,10 @@ impl Sealer {
                 if let Some(table) = table
                     && self.fields.contains_key(&table)
                 {
-                    return self.document(store, &table, object, loading);
+                    return self.document(store, &table, object, walked);
                 }
                 for (_, field) in object.iter_mut() {
-                    moved |= self.walk(store, field, depth + 1, loading)?;
+                    moved |= self.walk(store, field, depth + 1, walked)?;
                 }
             }
             _ => {}
@@ -997,7 +1009,7 @@ impl Sealer {
         store: &EmbeddedStore,
         table: &str,
         object: &mut value::Object,
-        loading: &mut bool,
+        walked: &mut Walked,
     ) -> Result<bool, Failure> {
         let Some(fields) = self.fields.get(table) else {
             return Ok(false);
@@ -1014,11 +1026,11 @@ impl Sealer {
             let named = row.is_some();
             let (Some(keys), Some(row)) = (self.held.keys_mut(), row) else {
                 if self.keying && named {
-                    *loading = true;
+                    walked.loading = true;
                     continue;
                 }
                 // docs/spec/fields/sealed.yaml, Delivered
-                self.pending = self.pending.saturating_add(1);
+                walked.unopened = walked.unopened.saturating_add(1);
                 continue;
             };
             let plain = match keys.open(
@@ -1029,11 +1041,11 @@ impl Sealer {
             ) {
                 Ok(plain) => plain,
                 Err(Unopened::Unloaded) => {
-                    *loading = true;
+                    walked.loading = true;
                     continue;
                 }
                 Err(Unopened::Unheld(_)) => {
-                    self.pending = self.pending.saturating_add(1);
+                    walked.unopened = walked.unopened.saturating_add(1);
                     continue;
                 }
                 Err(Unopened::Forged) => {
@@ -1078,6 +1090,151 @@ impl Sealer {
             moved = true;
         }
         Ok(moved)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened
+    pub(crate) fn places(&self, table: &str, row: &Value) -> Vec<(Vec<u8>, Place)> {
+        self.fields
+            .get(table)
+            .into_iter()
+            .flatten()
+            .filter(|field| !field.file)
+            .filter_map(|field| {
+                let Some(Value::Bytes(envelope)) = row.get(&field.name) else {
+                    return None;
+                };
+                let audience = row.get(&field.audience).and_then(Value::as_str)?;
+                Some((
+                    envelope.clone(),
+                    Place {
+                        audience: (field.table.clone(), audience.to_owned()),
+                        table: table.to_owned(),
+                        field: field.name.clone(),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened
+    pub(crate) fn sealed_field(&self, table: &str, field: &str) -> bool {
+        self.fields
+            .get(table)
+            .is_some_and(|fields| fields.iter().any(|held| held.name == field && !held.file))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened, Unkeyed
+    pub(crate) fn open_placed(
+        &mut self,
+        store: &EmbeddedStore,
+        place: &Place,
+        envelope: &[u8],
+    ) -> Result<Value, Unsealed> {
+        let (audience, row) = (&place.audience.0, &place.audience.1);
+        let Some(hosted) = hosted(store, audience, row) else {
+            return Err(Unsealed {
+                failure: Box::new(unheld(&format!(
+                    "{}.{} names an audience row of {audience} the deployment has not filed",
+                    place.table, place.field
+                ))),
+                loading: self.online,
+            });
+        };
+        let asking = self.online;
+        let Some(keys) = self.held.keys_mut() else {
+            return Err(match self.unloaded() {
+                Ok(()) => Unsealed {
+                    failure: Box::new(unheld(
+                        "this device holds no key of the signed-in user's account",
+                    )),
+                    loading: true,
+                },
+                Err(failure) => failure.into(),
+            });
+        };
+        let plain = keys
+            .open(
+                (audience, &hosted),
+                (&place.table, &place.field),
+                envelope,
+                asking,
+            )
+            .map_err(|unopened| unsealed_of(&unopened, audience, &hosted))?;
+        Value::read(&mut Reader::new(&plain)).map_err(|_| {
+            self.shape = self.shape.saturating_add(1);
+            Unsealed::from(sealed(
+                "shape",
+                &format!("{}.{} holds no value", place.table, place.field),
+            ))
+        })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Image, Unkeyed
+    pub(crate) fn seal_written(
+        &mut self,
+        store: &EmbeddedStore,
+        entropy: &mut Entropy,
+        (table, field): (&str, &str),
+        row: &Value,
+        plain: &Value,
+    ) -> Result<Vec<u8>, Unsealed> {
+        let Some(declared) = self
+            .fields
+            .get(table)
+            .and_then(|fields| fields.iter().find(|held| held.name == field))
+        else {
+            return Err(refused(
+                "EMBEDDED_DEFINITION",
+                &format!("{table}.{field} is no sealed field of the schema"),
+            )
+            .into());
+        };
+        if declared
+            .validator
+            .refusal(plain, field, &|table| store.id().hosted().number(table))
+            .map_err(Failure::from)?
+            .is_some()
+        {
+            return Err(refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("ctx.open's result written to {table}.{field} is not what its validator declares"),
+            )
+            .into());
+        }
+        let audience = declared.table.clone();
+        let Some(row) = row
+            .get(&declared.audience)
+            .and_then(Value::as_str)
+            .and_then(|row| hosted(store, &audience, row))
+        else {
+            return Err(Unsealed {
+                failure: Box::new(unheld(&format!(
+                    "{table}.{field} names an audience row of {audience} the deployment has not filed"
+                ))),
+                loading: self.online,
+            });
+        };
+        let asking = self.online;
+        let Some(keys) = self.held.keys_mut() else {
+            return Err(match self.unloaded() {
+                Ok(()) => Unsealed {
+                    failure: Box::new(unheld(
+                        "this device holds no key of the signed-in user's account",
+                    )),
+                    loading: true,
+                },
+                Err(failure) => failure.into(),
+            });
+        };
+        keys.seal(
+            entropy,
+            (&audience, &row),
+            (table, field),
+            &plain.encode(),
+            &|table, row| hosted(store, table, row),
+            asking,
+        )
+        .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/keys.yaml, Gone

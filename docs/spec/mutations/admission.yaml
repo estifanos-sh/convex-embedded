@@ -37,7 +37,11 @@ Superseded:
     stays on a row of the new one; and so is a move whose envelope swap names, for a sealed field,
     the digest of an old envelope the row no longer holds at its admission, an edit sealed to the
     old audience having committed after the mover read the row, so no swap reverts that edit
-    blindly, as Convex keeps it (fields/sealed.yaml, Audience; sync/peers.yaml, Departed).
+    blindly, as Convex keeps it (fields/sealed.yaml, Audience; sync/peers.yaml, Departed). A
+    record whose sealed after-image of a `ctx.open` result names other envelopes than the ones its
+    replay's `ctx.open` met is refused likewise, `EMBEDDED_REJECTED` with `data.reason`
+    `superseded`, whole, kept as a `rejected` revision, so no value computed over a superseded
+    envelope overwrites the edit after it (fields/sealed.yaml, Image).
   from:
     [
       Verdict,

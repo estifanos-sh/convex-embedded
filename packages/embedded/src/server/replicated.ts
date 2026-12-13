@@ -28,7 +28,8 @@ import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Installation } from "./installation";
 import type { MutationDefinition } from "./mutation";
 import type { QueryDefinition } from "./query";
-import type { Opened, Plain } from "../schema/sealed";
+import type { Opened, Plain, Sealed } from "../schema/sealed";
+import type { Opened as OpenedLaw } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Mutated, Queried } from "../../../../docs/spec/runtime/client.yaml";
 import type { Truth } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -61,6 +62,17 @@ type Writer<DataModel extends GenericDataModel> = Omit<
   Bound<DataModel> &
   Inserts<DataModel>;
 
+/** {@link OpenedLaw} */
+export type Open = <const Inputs extends readonly unknown[], Result>(
+  inputs: Inputs,
+  compute: (opened: { -readonly [Key in keyof Inputs]: Plain<Inputs[Key]> }) => Result,
+) => Promise<Sealed<Result>>;
+
+/** {@link OpenedLaw} */
+export interface Opener {
+  open: Open;
+}
+
 export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
   "db"
@@ -77,6 +89,7 @@ export type EmbeddedQueryCtx<DataModel extends GenericDataModel> = Omit<
 
 export type MutationCtx = Omit<GenericMutationCtx<GenericDataModel>, "db"> & {
   db: GenericDatabaseWriter<GenericDataModel>;
+  open: (inputs: unknown, compute?: unknown) => Promise<ArrayBuffer>;
 };
 
 type ArgsValidator = PropertyValidators | void | GenericValidator;
@@ -165,7 +178,7 @@ export class Replicated<
     this.registrar.query(internalQueryGeneric, this.installation, Replicated.define(definition));
   /** {@link Mutated}, {@link Truth} */
   readonly mutation: Builder<
-    EmbeddedMutationCtx<Reached>,
+    EmbeddedMutationCtx<Reached> & Opener,
     GenericMutationCtx<Reached>,
     "mutation",
     "public"
@@ -173,7 +186,7 @@ export class Replicated<
     this.registrar.mutation(mutationGeneric, this.installation, Replicated.define(definition));
   /** {@link Internal} */
   readonly internalMutation: Builder<
-    EmbeddedMutationCtx<Reached>,
+    EmbeddedMutationCtx<Reached> & Opener,
     GenericMutationCtx<Reached>,
     "mutation",
     "internal"

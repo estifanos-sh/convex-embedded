@@ -89,6 +89,8 @@ pub(crate) mod op {
     pub(crate) const FILE_GET: u32 = 34;
     pub(crate) const SIGN_JWT: u32 = 35;
     pub(crate) const KEYS: u32 = 36;
+    pub(crate) const OPEN: u32 = 37;
+    pub(crate) const OPENED: u32 = 38;
 }
 
 /// docs/spec/runtime/dispatch.yaml, Unpacked
@@ -114,9 +116,9 @@ enum Reply {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Port
-struct Document<'a> {
+pub(super) struct Document<'a> {
     bytes: &'a [u8],
-    fields: Vec<(&'a str, &'a [u8])>,
+    pub(super) fields: Vec<(&'a str, &'a [u8])>,
     removed: bool,
 }
 
@@ -482,6 +484,8 @@ impl<'a, 'e> Session<'a, 'e> {
             op::FILE_STORE => self.file_store(argument)?,
             op::FILE_GET => self.file_get(argument)?,
             op::KEYS => self.keys(argument)?,
+            op::OPEN => self.open(argument)?,
+            op::OPENED => self.opened(argument)?,
             op::SIGN_JWT => return Err(self.deployment("ctx.auth.signJwt(), the deployment's key")),
             _ => {
                 return Err(fault(
@@ -616,6 +620,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     let end = row.len();
                     handed.replace(row, vec![end]);
                     Self::hand(&def, &mut handed)?;
+                    self.place(&def.name, &handed)?;
                     (None, Some(def))
                 }
                 None => (Some(vec![Tag::NULL]), Some(def)),
@@ -1343,6 +1348,7 @@ impl<'a, 'e> Session<'a, 'e> {
             self.owing(table, "an insert into")?;
         }
         let id = self.env.ids.fresh(table);
+        self.sealed_writes(&def.name, &id, &fields)?;
         let write = RunWrite::Insert {
             table: def.name.clone(),
             id: id.clone(),
@@ -1499,6 +1505,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.state.meter.point(&def.name, &id).map_err(authored)?;
         self.moving(&def, &id, &fields, Some(&unset))?;
         self.audienced(&def, &id, Some((&fields, &unset)))?;
+        self.sealed_writes(&def.name, &id, &fields)?;
         let deferred = fields
             .fields
             .iter()
@@ -1549,6 +1556,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.state.meter.point(&def.name, &id).map_err(authored)?;
         self.moving(&def, &id, &fields, None)?;
         self.audienced(&def, &id, None)?;
+        self.sealed_writes(&def.name, &id, &fields)?;
         let write = RunWrite::Replace {
             table: def.name.clone(),
             id,

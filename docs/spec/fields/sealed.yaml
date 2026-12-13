@@ -303,9 +303,39 @@ Blind:
   rule: >-
     Every replicated handler, on the device and on the deployment alike, sees a sealed value as
     the same opaque `Sealed<T>`, its envelope's bytes, which it stores, copies into a sealed field
-    of the same audience, or returns; the application passes `T` at the call and reads `T` in each
+    of the same audience, returns, or computes over with `ctx.open` alone (Opened); the application passes `T` at the call and reads `T` in each
     answer, so the deployment's run of a record decides as the device's did.
   from: [principles.Deterministic, principles.Convex]
+
+Opened:
+  rule: >-
+    A replicated mutation computes over sealed values with one call, `ctx.open(inputs, compute)`:
+    on the device it opens each input that is an envelope the run read from a row, under the
+    keyring its audience field's row roots, hands `compute` the plaintexts with every other input as
+    it is, and answers a `Sealed<T>` naming the result; on the deployment, which holds no key, it
+    runs nothing and answers the `Sealed<T>` naming the same result, the `n`th of the run's
+    `ctx.open`s on both sides, so one handler body decides alike on each (Blind, principles.Convex).
+    Plaintext exists only inside `compute`. Each call keeps the digests of the envelopes it was
+    handed, every bytes input in order. An input whose key the device does not hold waits or refuses
+    as a call's sealed argument does (Unkeyed). A result written to a sealed field is sealed at the
+    run's commit (Image); a call the deployment runs with no device's record before it, which no
+    device sealed, is refused `EMBEDDED_UNHELD`, writing nothing.
+  from: [Blind, Unkeyed, principles.Convex, principles.Deterministic]
+
+Image:
+  rule: >-
+    The device seals each sealed value its run wrote from `ctx.open` (Opened) at the run's commit,
+    to the audience the written row names then, under its newest generation, the value checked
+    against the field's inner validator first, and writes the envelope in the row; a row's move
+    seals its sealed fields again so (Audience). The record carries those envelopes as its sealed
+    after-images (`j`), each naming its row, field and the digests it was computed from, and the
+    deployment's replay stores each where its run wrote the device's result. Where the row holds
+    the result of a `ctx.open` that met other envelopes than the after-image names, an edit having
+    committed after the device read them, admission refuses the record `EMBEDDED_REJECTED` with
+    `data.reason` `superseded`, writing nothing, its device keeping it as a `rejected` revision
+    (mutations/admission.yaml, Superseded); a computation over plain inputs alone names none and is
+    a blind write.
+  from: [Opened, Audience, mutations/admission.Superseded, principles.NoLoss, principles.Typed]
 
 Delivered:
   rule: >-

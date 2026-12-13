@@ -42,12 +42,14 @@ import { type MutationRef, RevisionCapture } from "./revision";
 import { Checkpoints } from "./checkpoints";
 import { Frames } from "./frames";
 import { Stored } from "./stored";
+import { Opens } from "./opens";
 import { Transport } from "./transport";
 import type { Collected, Deferred, Fence, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Opened as OpenedLaw } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members, Nested } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -88,6 +90,8 @@ export class Run {
   /** {@link Framed} */
   readonly #counted = new Map<string, number>();
   #removed = 0;
+  /** {@link OpenedLaw} */
+  readonly opens = new Opens();
   /** {@link Carried}, {@link Members} */
   readonly #carried: boolean;
 
@@ -391,6 +395,7 @@ export class Run {
           return turn.after(() => ctx.scheduler.cancel(id));
         },
       },
+      open: (inputs: unknown) => turn.after(() => this.opens.open(inputs)),
       storage: {
         generateUploadUrl: () =>
           this.uploads.noted(turn.after(() => ctx.storage.generateUploadUrl())),

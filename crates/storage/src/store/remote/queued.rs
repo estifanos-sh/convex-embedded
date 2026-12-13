@@ -49,7 +49,7 @@ impl Txn<'_> {
             author,
             reads,
             written,
-            swaps,
+            sealed,
             ..
         } = push;
         if record.mutation_id != mutation_id {
@@ -108,10 +108,10 @@ impl Txn<'_> {
                 &crate::types::Origin::PushWritten(written),
             )?;
         }
-        if !swaps.is_empty() {
+        if !sealed.is_empty() {
             self.origin_record_put(
                 mutation_id.as_bytes(),
-                &crate::types::Origin::PushSwaps(swaps),
+                &crate::types::Origin::PushSealed(sealed),
             )?;
         }
         self.origin_put(
@@ -401,16 +401,16 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Departed
-    pub(in super::super) fn queued_swaps(
+    pub(in super::super) fn queued_sealed(
         &self,
         mutation_id: &str,
-    ) -> Result<Vec<crate::types::Swap>, StorageError> {
+    ) -> Result<Vec<crate::types::SealedImage>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(
                 keys.generation,
                 &identity,
-                OriginKind::PushSwaps as i64,
+                OriginKind::PushSealed as i64,
                 mutation_id.as_bytes(),
             )
         })?;
@@ -418,7 +418,7 @@ impl Txn<'_> {
             .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
             .transpose()?
         {
-            Some(crate::types::Origin::PushSwaps(swaps)) => Ok(swaps),
+            Some(crate::types::Origin::PushSealed(sealed)) => Ok(sealed),
             _ => Ok(Vec::new()),
         }
     }

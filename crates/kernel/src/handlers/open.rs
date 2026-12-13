@@ -1,0 +1,101 @@
+//! docs/spec/fields/sealed.yaml, Opened, Image
+
+use value::{Domain, Value};
+
+use super::session::{Document, Fault, Session, fault, page_fault};
+use super::state::Buffer;
+use crate::sealer::marked;
+
+impl Session<'_, '_> {
+    /// docs/spec/fields/sealed.yaml, Opened
+    pub(super) fn place(&mut self, table: &str, rows: &Buffer) -> Result<(), Fault> {
+        if !self.state.mutation || !self.env.sealer.sealing() {
+            return Ok(());
+        }
+        for row in rows.rows() {
+            let row = Value::decode(row).map_err(|refusal| page_fault(&refusal))?;
+            for (envelope, place) in self.env.sealer.places(table, &row) {
+                self.state.kept.place(&envelope, place);
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened
+    #[inline(never)]
+    pub(super) fn open(&mut self, argument: &Value) -> Result<Value, Fault> {
+        if !self.state.mutation {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "ctx.open computes over sealed values in a mutation alone",
+            ));
+        }
+        let inputs = argument
+            .get("inputs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| fault("EMBEDDED_INVALID_ARGUMENT", "ctx.open takes an array"))?;
+        let mut reads = Vec::new();
+        let mut opened = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let Value::Bytes(envelope) = input else {
+                opened.push(input.clone());
+                continue;
+            };
+            reads.push(Domain::VALUE.hash(envelope));
+            let Some(place) = self.state.kept.placed(envelope).cloned() else {
+                opened.push(input.clone());
+                continue;
+            };
+            match self
+                .env
+                .sealer
+                .open_placed(self.env.store, &place, envelope)
+            {
+                Ok(plain) => opened.push(plain),
+                Err(unsealed) => {
+                    self.state.keyed |= unsealed.loading;
+                    return Err(unsealed.failure);
+                }
+            }
+        }
+        self.state.kept.read(reads);
+        Ok(Value::Array(opened))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened
+    #[inline(never)]
+    pub(super) fn opened(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let value = argument.get("value").cloned().unwrap_or(Value::Null);
+        self.state
+            .kept
+            .opened(value)
+            .map(Value::Bytes)
+            .ok_or_else(|| {
+                fault(
+                    "EMBEDDED_INVARIANT",
+                    "ctx.open's result arrived with no read before it",
+                )
+            })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Image
+    pub(super) fn sealed_writes(
+        &mut self,
+        table: &str,
+        id: &str,
+        fields: &Document<'_>,
+    ) -> Result<(), Fault> {
+        for (name, bytes) in &fields.fields {
+            if !self.env.sealer.sealed_field(table, name) {
+                continue;
+            }
+            if let Value::Bytes(held) =
+                Value::decode(bytes).map_err(|refusal| page_fault(&refusal))?
+                && marked(&held).is_some()
+            {
+                self.state.kept.wrote(table, id, name);
+            }
+        }
+        Ok(())
+    }
+}

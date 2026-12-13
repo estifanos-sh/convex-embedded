@@ -16,6 +16,8 @@ import { Kept } from "./blocks";
 import { Banner, Button, Empty, Loading } from "./ui";
 import { ago, dayOf, opening } from "./when";
 
+import { readable } from "../../lib/workspace";
+
 type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
 
 /** The title a revision kept, when its value names one in words. */
@@ -23,9 +25,13 @@ function titled(revision: Revision): string | undefined {
   const value: unknown = revision.value;
   if (typeof value !== "object" || value === null) return undefined;
   const sealed = "sealed" in value ? value.sealed : undefined;
-  if (typeof sealed === "string" && sealed !== "") return sealed;
-  const title = "title" in value ? value.title : undefined;
-  return typeof title === "string" && title !== "" ? title : undefined;
+  const title = "title" in value && typeof value.title === "string" ? value.title : "";
+  return (
+    readable(
+      title,
+      typeof sealed === "string" || sealed instanceof ArrayBuffer ? sealed : undefined,
+    ) || undefined
+  );
 }
 
 /**

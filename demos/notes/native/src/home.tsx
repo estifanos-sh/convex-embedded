@@ -30,7 +30,7 @@ import {
 import { Button, Empty, Group, IconButton, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
 
-import type { Space } from "../../lib/workspace";
+import type { Page, Space } from "../../lib/workspace";
 
 /** Spaces a page of the list asks for; the deployment serves 64. */
 const PAGE = 32;
@@ -110,14 +110,7 @@ function StandingLine() {
 function PageRow({
   page,
 }: {
-  page: {
-    readonly _id: Id<"pages">;
-    readonly space: Id<"spaces">;
-    readonly title: string;
-    readonly sealed?: unknown;
-    readonly icon?: string;
-    readonly updatedAt: number;
-  };
+  page: Pick<Page, "_id" | "space" | "title" | "sealed" | "icon" | "updatedAt">;
 }) {
   const wide = useWide();
   return (

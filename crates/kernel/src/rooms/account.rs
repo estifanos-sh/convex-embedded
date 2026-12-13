@@ -103,6 +103,7 @@ impl super::Rooms {
             )? {
                 let push = queued.push;
                 if !push.held.is_empty()
+                    || !queued.sealed.is_empty()
                     || !push.files.is_empty()
                     || push.uploads > 0
                     || !room.stream.hand(replica, &push)

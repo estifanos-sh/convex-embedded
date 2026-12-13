@@ -28,8 +28,8 @@ function unsealed<T>(value: T | Sealed<T>): T | undefined {
 }
 
 /** A text a private row seals: the plain one where it holds none, {@link LOCKED} where it is unopened. */
-export function readable(plain: string, sealed: string | Sealed<string> | undefined): string {
-  return sealed === undefined ? plain : (unsealed(sealed) ?? LOCKED);
+export function readable(plain: string, sealed: string | ArrayBuffer | undefined): string {
+  return sealed === undefined ? plain : sealed instanceof ArrayBuffer ? LOCKED : sealed;
 }
 
 /** A block's text and props. */

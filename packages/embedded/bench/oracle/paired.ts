@@ -11,6 +11,7 @@
 import { v } from "convex/values";
 
 import { replicated } from "../linear/convex/_embedded/vaults";
+import { pay } from "../linear/convex/schema";
 
 /** The secret `id`'s vault written again as it stands. */
 export const touch = replicated.mutation({
@@ -28,6 +29,16 @@ export const rename = replicated.mutation({
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get("vaults", id);
     if (row !== null) await ctx.db.patch("vaults", id, { run: row.run });
+    return null;
+  },
+});
+
+/** The secret `id`'s pay set back to `pay`, an envelope it held before, so a device's queued
+ * computation over the pay it replaced is superseded at its replay. */
+export const repay = replicated.mutation({
+  args: { id: v.id("secrets"), vault: v.id("vaults"), pay },
+  handler: async (ctx, { id, pay }) => {
+    await ctx.db.patch("secrets", id, { pay });
     return null;
   },
 });

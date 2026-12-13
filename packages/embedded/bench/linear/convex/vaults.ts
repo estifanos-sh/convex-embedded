@@ -160,6 +160,18 @@ export const relocate = replicated.mutation({
   },
 });
 
+/** Raises `secret`'s salary by `by`, computed over its sealed pay on the device: one call. */
+export const raise = replicated.mutation({
+  args: { secret: v.id("secrets"), by: v.number() },
+  handler: async (ctx, { secret, by }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    const pay = await ctx.open([row.pay], ([held]) => ({ ...held, salary: held.salary + by }));
+    await ctx.db.patch("secrets", secret, { pay });
+    return null;
+  },
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {

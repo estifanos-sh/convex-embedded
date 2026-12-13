@@ -115,6 +115,7 @@ export class Mutation {
     const run = new Run(ctx, this.installation, undefined);
     try {
       const result = await run.handle(this.handler, authored);
+      run.opens.unsealed();
       await run.settle();
       const author = new Writes(run.capture, this.installation);
       const writes = await author.entries();

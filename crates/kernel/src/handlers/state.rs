@@ -356,6 +356,8 @@ pub(crate) struct State {
     pub(crate) moved: Vec<(String, String, Value)>,
     /// docs/spec/sync/peers.yaml, Departed
     pub(crate) audienced: Vec<(String, String, Value, bool)>,
+    /// docs/spec/fields/sealed.yaml, Opened, Image
+    pub(crate) kept: crate::sealer::Kept,
     /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) device: bool,
     /// docs/spec/runtime/dispatch.yaml, Run
@@ -411,6 +413,7 @@ impl State {
             removed: Vec::new(),
             moved: Vec::new(),
             audienced: Vec::new(),
+            kept: crate::sealer::Kept::default(),
             device: placement == Placement::Local,
             keyed: false,
             meter: Meter::new(placement == Placement::Replicated),
@@ -453,7 +456,7 @@ impl State {
         let pushed = RunPushed {
             checkpoints: replay.checkpoints,
             files,
-            swaps: Vec::new(),
+            sealed: Vec::new(),
         };
         (Some(replay.mutation_id), Some(Box::new(pushed)))
     }

@@ -320,7 +320,7 @@ impl Outbox<'_> {
                         declared: Vec::new(),
                         reads: Vec::new(),
                         written,
-                        swaps: Vec::new(),
+                        sealed: Vec::new(),
                     }),
                     changes: CommitChanges::Omit,
                     commit_ts: false,

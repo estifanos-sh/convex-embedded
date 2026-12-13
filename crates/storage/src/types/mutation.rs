@@ -9,17 +9,17 @@ pub struct QueuedPush {
     pub unfolded: Vec<(String, String, String)>,
     /// docs/spec/sync/peers.yaml, Ranked
     pub frames: Vec<crate::room::Pushed>,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub swaps: Vec<Swap>,
+    /// docs/spec/fields/sealed.yaml, Image
+    pub sealed: Vec<SealedImage>,
 }
 
-/// docs/spec/sync/peers.yaml, Departed
+/// docs/spec/fields/sealed.yaml, Image
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Swap {
+pub struct SealedImage {
     pub table: String,
     pub row: String,
     pub field: String,
-    pub digest: [u8; 32],
+    pub reads: Vec<[u8; 32]>,
     pub envelope: Vec<u8>,
 }
 
@@ -99,8 +99,8 @@ pub struct CommitPush {
     /// docs/spec/fields/log.yaml, Reads
     pub(crate) reads: Vec<(String, String)>,
     pub(crate) written: Writes,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(crate) swaps: Vec<Swap>,
+    /// docs/spec/fields/sealed.yaml, Image
+    pub(crate) sealed: Vec<SealedImage>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

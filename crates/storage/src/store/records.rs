@@ -362,13 +362,13 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 }],
             }),
         ],
-        OriginKind::PushSwaps => vec![
-            Origin::PushSwaps(Vec::new()),
-            Origin::PushSwaps(vec![crate::types::Swap {
+        OriginKind::PushSealed => vec![
+            Origin::PushSealed(Vec::new()),
+            Origin::PushSealed(vec![crate::types::SealedImage {
                 table: "notes".to_owned(),
                 row: "notes:1".to_owned(),
                 field: "secret".to_owned(),
-                digest: [3; 32],
+                reads: vec![[3; 32]],
                 envelope: vec![1, 2, 3],
             }]),
         ],

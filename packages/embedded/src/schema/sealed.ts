@@ -19,14 +19,12 @@ export type Unsealed<T> = T extends Sealed<infer Value> ? Value | Sealed<Value> 
 /** {@link Delivered} */
 export type Opened<T> = Value extends T
   ? T
-  : T extends Sealed<infer Plaintext>
-    ? Plaintext
-    : T extends Promise<infer Inner>
-      ? Promise<Opened<Inner>>
-      : T extends { readonly _id: GenericId<string> }
-        ? { [Key in keyof T]: Unsealed<T[Key]> }
-        : T extends ArrayBuffer | string | number | bigint | boolean | null | undefined
-          ? T
-          : T extends object
-            ? { [Key in keyof T]: Opened<T[Key]> }
-            : T;
+  : T extends Promise<infer Inner>
+    ? Promise<Opened<Inner>>
+    : T extends { readonly _id: GenericId<string> }
+      ? { [Key in keyof T]: Unsealed<T[Key]> }
+      : T extends ArrayBuffer | string | number | bigint | boolean | null | undefined
+        ? T
+        : T extends object
+          ? { [Key in keyof T]: Opened<T[Key]> }
+          : T;

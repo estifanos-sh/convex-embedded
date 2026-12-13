@@ -87,7 +87,10 @@ Kinds:
     `e.audience` (a table's audience, sealing nothing), `e.sealed` (a value only its audience reads,
     `Sealed<T>` to a handler), `e.readers` (a membership table's principal), `e.sealers` (a
     sealers table's principal) and `e.keyed` (the audience table's field whose value makes a row's
-    audience keyed); "document" means a row, as in Convex, never a field's value.
+    audience keyed); "document" means a row, as in Convex, never a field's value. A mutation's
+    `ctx.open(inputs, compute)` computes over sealed values on the device, as Convex's `ctx` names a
+    capability by what it does (`ctx.db`, `ctx.storage`), the client's own lifecycle `open` being
+    another receiver's (fields/sealed.yaml, Opened).
   from: [principles.Convex]
 
 Nouns:

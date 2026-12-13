@@ -5,11 +5,11 @@ import { decodeFailure, detail } from "./failure";
 import { explain, spoken, type Stance } from "./stance";
 
 import { sealName } from "../../lib/name";
-import type { Space } from "../../lib/workspace";
+import { title, type Page, type Space } from "../../lib/workspace";
 
-/** A page's name as every list shows it. */
-export function named(page: { readonly title: string; readonly sealed?: unknown }): string {
-  return (typeof page.sealed === "string" ? page.sealed : page.title) || "Untitled";
+/** A page's name as every list shows it: {@link title}, locked where this device cannot open it. */
+export function named(page: Pick<Page, "title" | "sealed">): string {
+  return title(page) || "Untitled";
 }
 
 /** Opens a new page in `space` under `parent`, a private space's name sealed by the call. */

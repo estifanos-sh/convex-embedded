@@ -430,12 +430,12 @@ export class Replays {
         throw error;
       }
       Replays.#unmissed(run.capture, opened);
+      await new Swaps(run.capture).apply(pushed.sealed ?? [], run.opens);
       marks?.add("handler", began);
       const settling = marks?.now() ?? 0;
       await run.settle();
       marks?.add("settle", settling);
     });
-    await new Swaps(run.capture).apply(pushed.swaps ?? []);
     run.schedules.finish();
     run.uploads.finish();
     const capture = run.capture;

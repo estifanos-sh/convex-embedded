@@ -12,6 +12,7 @@ import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.y
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Accessors, Unbuilt } from "../../../../../docs/spec/fields/disclosure.yaml";
+import type { Opened } from "../../../../../docs/spec/fields/sealed.yaml";
 
 type Visibility = "public" | "internal";
 
@@ -137,6 +138,7 @@ export class Context {
       runQuery,
       runMutation: (reference: unknown, args?: unknown, options?: NestedOptions) =>
         this.nested(turn, "mutation", reference, args, options),
+      open: async (inputs: unknown, compute: unknown) => await open(turn, inputs, compute),
     };
   }
 
@@ -231,6 +233,15 @@ export class Context {
     if (retain !== null)
       await this.call("mutation", { reference: `${EMBEDDED}/retain` }, retain, undefined, depth);
   }
+}
+
+/** {@link Opened} */
+async function open(port: Port, inputs: unknown, compute: unknown): Promise<unknown> {
+  if (!Array.isArray(inputs) || typeof compute !== "function")
+    throw new TypeError("ctx.open takes an array of values and a function over them.");
+  const opened: unknown = port.sync(Op.open, { inputs });
+  const value: unknown = Reflect.apply(compute, undefined, [opened]);
+  return port.sync(Op.opened, { value: value === undefined ? null : value });
 }
 
 /** {@link Serial} */

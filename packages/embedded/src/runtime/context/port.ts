@@ -75,6 +75,10 @@ export const Op = {
   signJwt: 35,
   // docs/spec/runtime/shim.yaml, Asked, Own
   keys: 36,
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/sealed.yaml, Opened
+  open: 37,
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/sealed.yaml, Opened
+  opened: 38,
 } as const;
 
 /** {@link Asked} */

@@ -192,7 +192,7 @@ impl Carries {
                         reads: Vec::new(),
                         unfolded: Vec::new(),
                         frames: record.frames.clone(),
-                        swaps: Vec::new(),
+                        sealed: Vec::new(),
                     },
                 )?;
                 let bound = bind(store, &mut envelope)?;

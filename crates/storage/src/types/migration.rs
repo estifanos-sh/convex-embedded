@@ -18,8 +18,8 @@ pub(crate) enum OriginKind {
     PushFrames = 20,
     /// docs/spec/sync/peers.yaml, Effects
     PushWritten = 21,
-    /// docs/spec/sync/peers.yaml, Departed
-    PushSwaps = 22,
+    /// docs/spec/fields/sealed.yaml, Image
+    PushSealed = 22,
 }
 
 impl OriginKind {
@@ -33,7 +33,7 @@ impl OriginKind {
         Self::PushReads,
         Self::PushFrames,
         Self::PushWritten,
-        Self::PushSwaps,
+        Self::PushSealed,
     ];
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
@@ -47,7 +47,7 @@ impl OriginKind {
             19 => Ok(Self::PushReads),
             20 => Ok(Self::PushFrames),
             21 => Ok(Self::PushWritten),
-            22 => Ok(Self::PushSwaps),
+            22 => Ok(Self::PushSealed),
             _ => Err(StorageError::IncompatibleStore(format!(
                 "unknown originated record kind {value}"
             ))),
@@ -207,7 +207,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::PushReads => "push-reads-record",
         OriginKind::PushFrames => "push-frames-record",
         OriginKind::PushWritten => "push-written-record",
-        OriginKind::PushSwaps => "push-swaps-record",
+        OriginKind::PushSealed => "push-sealed-record",
     }
 }
 

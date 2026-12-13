@@ -1611,6 +1611,8 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     learns(&mut world, &vault, &unsent.map(drop), judged)?;
     relocated(&mut world, &vault, judged)?;
     unopened(&mut world, &vault, judged);
+    let raised = computed(&mut world, judged)?;
+    superseded(&mut world, &raised, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -2605,6 +2607,180 @@ fn unopened(world: &mut World, vault: &Value, judged: &mut Judged) {
             }
         ),
     );
+}
+
+/// The second vault and its secret 1, by their hosted ids, and the envelope the deployment holds
+/// as that secret's pay, as Convex's JSON spells it.
+fn second(world: &mut World) -> Result<(Value, Value, serde_json::Value), String> {
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(&format!("{RUN}-second")))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or("the deployment holds no second vault")?;
+    let secret = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["n"].as_f64() == Some(1.0) && row["vault"].as_str() == vault.as_str())
+        .ok_or("the second vault holds no secret 1")?;
+    let id = secret["_id"]
+        .as_str()
+        .map(|id| Value::String(id.to_owned()))
+        .ok_or("secret 1 has no id")?;
+    Ok((vault, id, secret["pay"].clone()))
+}
+
+/// The salary of secret 1 as device `at`'s list of `vault` opens it.
+fn salary(world: &mut World, at: usize, vault: &Value) -> Result<Option<f64>, String> {
+    let listed = world.call(
+        at,
+        CallKind::Query,
+        "vaults:list",
+        &object(&[("vault", vault.clone())]),
+    )?;
+    let Value::Array(rows) = listed else {
+        return Ok(None);
+    };
+    Ok(rows
+        .iter()
+        .find(|row| row.get("n") == Some(&Value::Float64(1.0)))
+        .and_then(|row| row.get("pay"))
+        .and_then(|pay| pay.get("salary"))
+        .and_then(|salary| match salary {
+            Value::Float64(salary) => Some(*salary),
+            _ => None,
+        }))
+}
+
+/// `computed`: Alice, online, raises secret 1's salary in one call (`vaults:raise`), whose handler
+/// computes the new pay over the sealed one with `ctx.open`: her device seals the result at the
+/// commit to the vault the row names and pushes it as the record's one after-image (`j`), the
+/// deployment stores that envelope where its replay wrote the device's result, and her list opens
+/// the raised salary from the deployment's copy (docs/spec/fields/sealed.yaml, Opened, Call).
+fn computed(world: &mut World, judged: &mut Judged) -> Result<serde_json::Value, String> {
+    world.network(0, true)?;
+    let (vault, secret, before) = second(world)?;
+    let was = salary(world, 0, &vault)?;
+    let failed = world.socket.failed.len();
+    world.socket.heard = Some(Vec::new());
+    let raised = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:raise",
+        &object(&[("secret", secret), ("by", Value::Float64(1000.0))]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let images = after_images(&heard);
+    let failed: Vec<String> = world.socket.failed[failed..].to_vec();
+    let (_, _, after) = second(world)?;
+    let now = salary(world, 0, &vault)?;
+    let envelope = after["$bytes"]
+        .as_str()
+        .is_some_and(|bytes| bytes.len() > 64);
+    judged.check(
+        "computed",
+        raised.is_ok()
+            && settled.is_ok()
+            && images == 1
+            && rejected.is_empty()
+            && failed.is_empty()
+            && after != before
+            && envelope
+            && was.zip(now).is_some_and(|(was, now)| (now - was - 1000.0).abs() < 0.5),
+        format!(
+            "alice raised secret 1 by 1000: {}; {images} after-image(s) pushed as j; rejected {rejected:?}, failed pushes {failed:?}; the deployment's pay {} and {}; her list's salary {was:?} then {now:?}",
+            raised.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            if after == before { "unchanged" } else { "replaced" },
+            if envelope { "an envelope" } else { "no envelope" },
+        ),
+    );
+    Ok(before)
+}
+
+/// `superseded`: Alice raises secret 1 offline; meanwhile the deployment's own write sets its pay
+/// back to `older`, the envelope it held before `computed`. As she returns, her record's replay computes over that
+/// other envelope, so the value her device sealed names another computation: the record is
+/// rejected `EMBEDDED_REJECTED` with reason `superseded`, kept as her `rejected` revision, and her
+/// list shows the deployment's pay (docs/spec/mutations/admission.yaml, Superseded).
+fn superseded(
+    world: &mut World,
+    older: &serde_json::Value,
+    judged: &mut Judged,
+) -> Result<(), String> {
+    let (vault, secret, _) = second(world)?;
+    let was = salary(world, 0, &vault)?;
+    world.network(0, false)?;
+    let raised = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:raise",
+        &object(&[("secret", secret.clone()), ("by", Value::Float64(1.0))]),
+    );
+    let offline = salary(world, 0, &vault)?;
+    let (Value::String(id), Value::String(room)) = (&secret, &vault) else {
+        return Err("the secret's or vault's id is no string".to_owned());
+    };
+    world.socket.write(
+        "paired:repay",
+        &serde_json::json!({ "id": id, "vault": room, "pay": older }),
+    )?;
+    world.socket.heard = Some(Vec::new());
+    world.network(0, true)?;
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let reasons: Vec<String> = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| frame["type"] == "MutationResponse")
+        .flat_map(|frame| {
+            frame["result"]["answers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|answer| answer["outcome"] == "rejected")
+        .map(|answer| {
+            format!(
+                "{} {}",
+                answer["error"]["code"].as_str().unwrap_or("uncoded"),
+                answer["error"]["data"]["reason"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let now = salary(world, 0, &vault)?;
+    judged.check(
+        "superseded",
+        raised.is_ok()
+            && settled.is_ok()
+            && offline.zip(was).is_some_and(|(offline, was)| (offline - was - 1.0).abs() < 0.5)
+            && reasons == ["EMBEDDED_REJECTED superseded"]
+            && now.zip(was).is_some_and(|(now, was)| (now - was + 1000.0).abs() < 0.5),
+        format!(
+            "alice raised secret 1 by 1 offline: {}, her list {offline:?} (was {was:?}); the deployment set the pay back; rejected {reasons:?}; her list after {now:?}",
+            raised.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// The after-images every push `heard` carried (`j`).
+fn after_images(heard: &[String]) -> usize {
+    heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| frame["type"] == "Mutation" && frame["udfPath"] == "embedded:push")
+        .flat_map(|frame| {
+            frame["args"][0]["request"]["records"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|record| record["j"].as_array().map_or(0, Vec::len))
+        .sum()
 }
 
 /// A vault device `at` creates for `run`, by its hosted id, and the text of an invite link to it

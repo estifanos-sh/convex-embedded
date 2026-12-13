@@ -2115,9 +2115,9 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
             *row_id = hosted;
         }
     }
-    for swap in &mut envelope.swaps {
-        if let Some(hosted) = hosted_id_of(store, &swap.table, &swap.row)? {
-            swap.row = hosted;
+    for image in &mut envelope.sealed {
+        if let Some(hosted) = hosted_id_of(store, &image.table, &image.row)? {
+            image.row = hosted;
         }
     }
     for file in &mut envelope.files {
