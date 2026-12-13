@@ -1617,7 +1617,7 @@ fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(Value::as_str)
 }
 
-/// docs/spec/runtime/tabs.yaml, Receipt
+/// docs/spec/runtime/tabs.yaml, Receipt; docs/spec/sync/hosted.yaml, Handoff
 pub(crate) fn answered(receipt: storage::MutationRecord) -> Done {
     match receipt.status {
         MutationStatus::Committed => Done::Returned(receipt.result.unwrap_or(Value::Null).encode()),

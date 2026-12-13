@@ -577,13 +577,3 @@ Urls:
     handed or keeps showing a URL already given up, and none stays held that no open
     subscriber's answer names once every subscriber told the core what it owed.
   from: [Publish, Fan, Unheld]
-
-Race:
-  rule: A watch reads at a snapshot and never loses an OCC race to a writer.
-  from: [principles.Convex]
-
-Converge:
-  rule: >-
-    Once writes stop, every watched page lists exactly its span's rows as the deployment holds them,
-    however writers and devices interleave.
-  from: [principles.Deterministic, mutations/replay.Truth]

@@ -295,6 +295,7 @@ impl SyncClient {
         removed
     }
 
+    /// docs/spec/sync/driver.yaml, Modified
     fn modify(&mut self, modification: QuerySetModification) {
         let base_version = self.query_set_version;
         self.query_set_version += 1;

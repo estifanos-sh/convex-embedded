@@ -84,7 +84,7 @@ impl Room {
         self.log.entry(root, at)
     }
 
-    /// docs/spec/sync/peers.yaml, Checked
+    /// docs/spec/sync/peers.yaml, Checked, Disclosed
     pub fn take(&mut self, frame: &Frame, landings: &mut dyn Snapshots) -> Taken {
         self.admit(frame, Some(landings))
     }

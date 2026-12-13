@@ -53,6 +53,7 @@ export class QueryWatch {
     }).stop;
   }
 
+  /** docs/spec/queries/pagination.yaml, Thrown */
   localQueryResult(): unknown {
     if (this.error !== undefined) throw this.error;
     return this.value;

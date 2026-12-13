@@ -263,6 +263,7 @@ export class QueryRun {
         transport === undefined
           ? undefined
           : async (reference, args, options) => {
+              // docs/spec/sync/pages.yaml, Nested
               const name = getFunctionName(reference);
               const nested = transported(
                 await runQuery(

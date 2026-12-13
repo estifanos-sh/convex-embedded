@@ -1052,6 +1052,7 @@ impl RemoteDriver {
                 if !self.session.ops.socket(socket)? {
                     return Ok(());
                 }
+                // docs/spec/sync/auth/switch.yaml, Dropped
                 if self.session.closed(socket, reason, code) {
                     tick.connected = Some(false);
                 }

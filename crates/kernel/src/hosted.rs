@@ -844,7 +844,7 @@ enum Deployed {
     Refused,
 }
 
-/// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/sync/hosted.yaml, Indeterminate
+/// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/sync/hosted.yaml, Indeterminate, Wait
 pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: bool) -> CoreAnswer {
     match end {
         Ok(ActionEnd::Answered(result)) => answered(path, &result),

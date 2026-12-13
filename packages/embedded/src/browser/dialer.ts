@@ -20,6 +20,7 @@ export class BrowserDialer implements Dialer {
         code,
       );
     };
+    // docs/spec/sync/frames.yaml, Browser
     socket.onmessage = (event) => {
       if (typeof event.data === "string") void events.message(event.data);
     };

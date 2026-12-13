@@ -363,7 +363,7 @@ impl Driver {
         Self::erase(path, Self::slots(path).chain(crate::outbox::names(path)))
     }
 
-    /// docs/spec/storage/opfs.md, Reset
+    /// docs/spec/storage/opfs.md, Reset; docs/spec/sync/reset.md, Emptied
     fn erase(path: &str, files: impl Iterator<Item = String>) -> Result<(), StorageError> {
         cfg_select! {
             target_arch = "wasm32" => {

@@ -924,6 +924,7 @@ impl Session {
             }
             Link::Down(_) | Link::Open { .. } | Link::Ended => {}
         }
+        // docs/spec/sync/auth/claims.yaml, None
         if provider.is_none() {
             self.base.authenticate(AuthenticationToken::None);
         }
@@ -1218,7 +1219,7 @@ impl Session {
         }
     }
 
-    /// docs/spec/sync/remote.yaml, Identified
+    /// docs/spec/sync/remote.yaml, Identified; docs/spec/sync/reset.md, Accepted
     pub(crate) fn identity_answer(
         result: &FunctionResult,
     ) -> RemoteResult<(AcceptedIdentity, Value)> {

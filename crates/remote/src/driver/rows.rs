@@ -4329,6 +4329,7 @@ impl RowsLane {
                     if let Some(seam) = seam {
                         held.seam = Some(seam);
                     }
+                    // docs/spec/sync/reset.md, Late
                     if code.as_deref() == Some("EMBEDDED_PROTOCOL_MISMATCH") {
                         self.hold_reset(&page_id, held);
                         continue;

@@ -27,6 +27,7 @@ export const pass = internalMutation({
   },
   handler: async (ctx, { marker }) => {
     const reset = await Reset.waiting(ctx.db);
+    // docs/spec/sync/reset.md, Passes
     if (!reset.folds) return null;
     await new Pass(ctx).run(marker, async (taken) => {
       const work = await new Reaper(ctx).pass(taken);

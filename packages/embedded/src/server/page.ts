@@ -489,6 +489,7 @@ export class Page {
       };
     }
     const asked = record(span.args.paginationOpts)?.numItems;
+    // docs/spec/queries/pagination.yaml, Asked
     const numItems =
       typeof asked === "number" ? Math.min(asked, Math.max(rows ?? asked, 1)) : undefined;
     const run = await this.run(ctx, bounds, span, numItems, ask, pin);

@@ -416,13 +416,6 @@ At the end the stamp is current under the state's next epoch (Epoch), every coll
 log empty until its next write (Kept); every plain column is as the last write left it and every
 revision kept.
 
-## Replayed
-
-A device reads that state from its emptied store's first pages; a replayed write is a push like any
-other, its record's `B` the restored value it read, an item it names by an `_id` read before the reset
-found nowhere (Ids), and a record reading a field never started reads its `B` as the empty value on
-no version, as for a field no head ever held.
-
 ## Namespaced
 
 A job of the reset is read in the component's own namespace, the application's step and settle

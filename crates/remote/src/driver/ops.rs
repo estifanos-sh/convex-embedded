@@ -430,7 +430,7 @@ impl Operations {
         self.parked.push((subscriber, waiter, stamp));
     }
 
-    /// docs/spec/sync/remote.yaml, Resets
+    /// docs/spec/sync/remote.yaml, Resets; docs/spec/sync/reset.md, Held
     pub(crate) fn hold(&mut self, waiter: Waiter, path: UdfPath, args: SerializedArgs) {
         self.held.push((waiter, path, args));
     }
