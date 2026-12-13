@@ -24,7 +24,7 @@ public final class DeviceModule: Module {
       configuration.filter = .images
       configuration.selectionLimit = 1
       let picker = PHPickerViewController(configuration: configuration)
-      let picking = Chooser(promise: promise) { [weak self] in self?.picking = nil }
+      let picking = Chooser(promise: promise) { self.picking = nil }
       self.picking = picking
       picker.delegate = picking
       presenter.present(picker, animated: true)
@@ -45,8 +45,8 @@ public final class DeviceModule: Module {
         return
       }
       let autofill = AutoFill(promise: promise, window: window)
-      autofill.done = { [weak self, weak autofill] in
-        if self?.autofilling === autofill { self?.autofilling = nil }
+      autofill.done = { [weak autofill] in
+        if self.autofilling === autofill { self.autofilling = nil }
       }
       self.autofilling = autofill
       autofill.perform(rp: rp, challenge: challenge)
