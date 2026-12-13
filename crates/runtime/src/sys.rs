@@ -23,6 +23,7 @@ pub(crate) const JS_TAG_FLOAT64: i64 = 8;
 
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE: c_int = 0b011;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE: c_int = 0b111;
+pub(crate) const JS_PROP_CONFIGURABLE_ENUMERABLE: c_int = 0b101;
 pub(crate) const JS_GPN_STRING_MASK: c_int = 1;
 pub(crate) const JS_GPN_ENUM_ONLY: c_int = 1 << 4;
 pub(crate) const JS_CFUNC_GENERIC: c_int = 0;
@@ -361,6 +362,14 @@ unsafe extern "C" {
         v: JSValue,
         atom: JSAtom,
         value: JSValue,
+        flags: c_int,
+    ) -> c_int;
+    pub(crate) fn JS_DefinePropertyGetSet(
+        ctx: *mut JSContext,
+        v: JSValue,
+        atom: JSAtom,
+        getter: JSValue,
+        setter: JSValue,
         flags: c_int,
     ) -> c_int;
     pub(crate) fn JS_DefinePropertyValueStr(

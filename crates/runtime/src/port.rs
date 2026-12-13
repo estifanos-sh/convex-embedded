@@ -70,6 +70,37 @@ pub type Answer<'a> = Result<Answered<'a>, Rejected<'a>>;
 pub struct Answered<'a> {
     pub value: &'a [u8],
     pub row: Option<&'a [u8]>,
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    pub handed: Option<(&'a Handed, &'static str)>,
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
+#[derive(Clone, Debug, Default)]
+pub struct Handed {
+    pub table: String,
+    pub roots: Vec<Root>,
+    pub stands: Vec<Stands>,
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    Absent,
+    Held,
+    Unbuilt,
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors
+#[derive(Clone, Debug)]
+pub struct Root {
+    pub key: String,
+    pub names: Vec<String>,
+}
+
+/// docs/spec/fields/disclosure.yaml, Unbuilt
+pub mod asked {
+    pub const BUILT: u32 = 30;
+    pub const DISCLOSE: u32 = 31;
 }
 
 /// docs/spec/runtime/engine.yaml, Port

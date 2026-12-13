@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use binding::Failure;
-use runtime::{Answer, Answered, Effect, Outcome, Port, Rejected, RunId, Thrown};
+use runtime::{Answer, Answered, Effect, Handed, Outcome, Port, Rejected, RunId, Stands, Thrown};
 use storage::{
     Built, JobCompletion, Locus, RunWrite, ScheduledFunctionKind, ScheduledJob, StorageError,
     TableDef, TablePlacement,
@@ -48,6 +48,8 @@ pub(crate) struct Session<'a, 'e> {
     pub(crate) requests: Vec<Requested>,
     answer: Vec<u8>,
     row: Vec<u8>,
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    handed: Option<(Handed, &'static str)>,
     failure: Option<Fault>,
 }
 
@@ -81,9 +83,8 @@ pub(crate) mod op {
     pub(crate) const UNNEST: u32 = 25;
     pub(crate) const REWIND: u32 = 26;
     pub(crate) const LOG: u32 = 27;
-    pub(crate) const TABLES: u32 = 28;
-    pub(crate) const BUILT: u32 = 30;
-    pub(crate) const DISCLOSE: u32 = 31;
+    pub(crate) const BUILT: u32 = runtime::asked::BUILT;
+    pub(crate) const DISCLOSE: u32 = runtime::asked::DISCLOSE;
     pub(crate) const REVISION: u32 = 32;
     pub(crate) const FILE_STORE: u32 = 33;
     pub(crate) const FILE_GET: u32 = 34;
@@ -110,9 +111,10 @@ pub(crate) fn page_fault(refusal: &value::Refusal) -> Fault {
 /// docs/spec/runtime/dispatch.yaml, Port
 enum Reply {
     Value(Value),
-    Encoded(Vec<u8>),
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    Encoded(Vec<u8>, Option<(Handed, &'static str)>),
     /// docs/spec/runtime/dispatch.yaml, Port
-    Row(Vec<u8>, Vec<u8>),
+    Row(Vec<u8>, Option<Handed>),
 }
 
 /// docs/spec/runtime/dispatch.yaml, Port
@@ -292,6 +294,7 @@ impl<'a, 'e> Session<'a, 'e> {
             requests: Vec::new(),
             answer: Vec::new(),
             row: Vec::new(),
+            handed: None,
             failure: None,
         }
     }
@@ -442,10 +445,18 @@ impl<'a, 'e> Session<'a, 'e> {
             op::GET => {
                 return self
                     .got(argument)
-                    .map(|(answer, row)| Reply::Row(answer, row));
+                    .map(|(row, handed)| Reply::Row(row, handed));
             }
-            op::NEXT => return self.next(argument).map(Reply::Encoded),
-            op::PAGE => return self.page(argument).map(Reply::Encoded),
+            op::NEXT => {
+                return self
+                    .next(argument)
+                    .map(|(answer, handed)| Reply::Encoded(answer, handed.map(|h| (h, "rows"))));
+            }
+            op::PAGE => {
+                return self
+                    .page(argument)
+                    .map(|(answer, handed)| Reply::Encoded(answer, handed.map(|h| (h, "page"))));
+            }
             _ => {}
         }
         Ok(Reply::Value(match op {
@@ -477,7 +488,6 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.state.logs += 1;
                 Value::Null
             }
-            op::TABLES => self.tables(),
             op::BUILT => self.built(argument)?,
             op::DISCLOSE => self.disclose(argument),
             op::REVISION => self.revision(argument)?,
@@ -549,21 +559,26 @@ impl<'a, 'e> Session<'a, 'e> {
                 Ok(Answered {
                     value: &self.answer,
                     row: None,
+                    handed: None,
                 })
             }
-            Ok(Reply::Encoded(answer)) => {
+            Ok(Reply::Encoded(answer, handed)) => {
                 self.answer = answer;
+                self.handed = handed;
                 Ok(Answered {
                     value: &self.answer,
                     row: None,
+                    handed: self.handed.as_ref().map(|(handed, under)| (handed, *under)),
                 })
             }
-            Ok(Reply::Row(answer, row)) => {
-                self.answer = answer;
+            Ok(Reply::Row(row, handed)) => {
+                self.answer = Value::Object(Object::new()).encode();
                 self.row = row;
+                self.handed = handed.map(|handed| (handed, "row"));
                 Ok(Answered {
                     value: &self.answer,
                     row: Some(&self.row),
+                    handed: self.handed.as_ref().map(|(handed, under)| (handed, *under)),
                 })
             }
             Err(failure) => Err(rejected(self.failure.insert(failure))),
@@ -610,44 +625,24 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/runtime/dispatch.yaml, Handed
     #[inline(never)]
-    fn got(&mut self, argument: &Value) -> Result<(Vec<u8>, Vec<u8>), Fault> {
+    fn got(&mut self, argument: &Value) -> Result<(Vec<u8>, Option<Handed>), Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("get");
-        let mut handed = Buffer::default();
-        let (row, table) = match self.locate(argument)? {
+        match self.locate(argument)? {
             Located::Row(def, local) => match self.row_of(&def, &local)? {
                 Some(row) => {
+                    let mut handed = Buffer::default();
                     let end = row.len();
                     handed.replace(row, vec![end]);
                     Self::hand(&def, &mut handed)?;
                     self.place(&def.name, &handed)?;
-                    (None, Some(def))
+                    let held = handed.handing();
+                    Ok((handed.bytes(), held))
                 }
-                None => (Some(vec![Tag::NULL]), Some(def)),
+                None => Ok((vec![Tag::NULL], None)),
             },
-            Located::Answered(row) => (Some(row), None),
-        };
-        #[cfg(feature = "counters")]
-        let _answer = storage::Phase::enter("get answer");
-        let write = |out: &mut Writer| {
-            out.byte(Tag::OBJECT);
-            out.count(2);
-            out.str("table");
-            match &table {
-                Some(def) => {
-                    out.byte(Tag::STRING);
-                    out.str(&def.name);
-                }
-                None => out.byte(Tag::NULL),
-            }
-            out.str("unbuilt");
-            handed.write_unbuilt(out);
-        };
-        let mut measured = Writer::measure();
-        write(&mut measured);
-        let mut out = Writer::with_capacity(measured.size());
-        write(&mut out);
-        Ok((out.finish(), row.unwrap_or_else(|| handed.bytes())))
+            Located::Answered(row) => Ok((row, None)),
+        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located
@@ -1035,31 +1030,10 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    fn tables(&self) -> Value {
-        let mut out = Object::new();
-        for def in self.env.store.tables() {
-            if def.merge_fields.is_empty() || def.name.starts_with('_') {
-                continue;
-            }
-            let fields = def
-                .merge_fields
-                .iter()
-                .map(|field| {
-                    let mut entry = Object::new();
-                    entry.insert("field", Value::String(field.field.clone()));
-                    entry.insert("optional", Value::Boolean(field.optional));
-                    Value::Object(entry)
-                })
-                .collect();
-            out.insert(def.name.as_str(), Value::Array(fields));
-        }
-        Value::Object(out)
-    }
-
     /// docs/spec/runtime/dispatch.yaml, Handed; docs/spec/fields/disclosure.yaml, Absent
     pub(crate) fn hand(def: &TableDef, rows: &mut Buffer) -> Result<(), Fault> {
-        rows.width = 0;
+        rows.handed.stands.clear();
+        rows.handed.roots.clear();
         if def.merge_fields.is_empty() || def.name.starts_with('_') {
             return Ok(());
         }
@@ -1077,7 +1051,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let width = roots.len();
         let count = rows.len();
         let mut holds = vec![false; count * width];
-        let mut unbuilt = vec![false; count * width];
+        let mut stands = vec![Stands::Absent; count * width];
         for (index, row) in rows.rows().enumerate() {
             if row.first() != Some(&Tag::OBJECT) {
                 continue;
@@ -1085,24 +1059,31 @@ impl<'a, 'e> Session<'a, 'e> {
             Self::held_keys(row, &roots, &mut holds[index * width..])
                 .map_err(|refusal| page_fault(&refusal))?;
             for (place, (_, _, optional)) in roots.iter().enumerate() {
-                unbuilt[index * width + place] = !*optional && !holds[index * width + place];
+                stands[index * width + place] = match (holds[index * width + place], optional) {
+                    (true, _) => Stands::Held,
+                    (false, false) => Stands::Unbuilt,
+                    (false, true) => Stands::Absent,
+                };
             }
         }
-        if unbuilt.contains(&true) {
+        if stands.contains(&Stands::Unbuilt) {
             // docs/spec/runtime/dispatch.yaml, Handed
-            let nulls: usize = unbuilt
+            let nulls: usize = stands
                 .iter()
                 .zip(roots.iter().cycle())
-                .filter(|(flag, _)| **flag)
+                .filter(|(stands, _)| **stands == Stands::Unbuilt)
                 .map(|(_, (root, _, _))| Writer::width(root.len() as u64) + root.len() + 2)
                 .sum();
             let held: usize = rows.rows().map(<[u8]>::len).sum();
             let mut bytes = Vec::with_capacity(held + nulls);
             let mut ends = Vec::with_capacity(count);
             for (index, row) in rows.rows().enumerate() {
-                let flags = &unbuilt[index * width..(index + 1) * width];
+                let flags: Vec<bool> = stands[index * width..(index + 1) * width]
+                    .iter()
+                    .map(|stands| *stands == Stands::Unbuilt)
+                    .collect();
                 if flags.contains(&true) {
-                    Self::with_nulls(row, &roots, flags, &mut bytes)
+                    Self::with_nulls(row, &roots, &flags, &mut bytes)
                         .map_err(|refusal| page_fault(&refusal))?;
                 } else {
                     bytes.extend_from_slice(row);
@@ -1111,8 +1092,15 @@ impl<'a, 'e> Session<'a, 'e> {
             }
             rows.replace(bytes, ends);
         }
-        rows.width = width;
-        rows.unbuilt = unbuilt;
+        rows.handed.table.clone_from(&def.name);
+        rows.handed.roots = roots
+            .iter()
+            .map(|(key, names, _)| runtime::Root {
+                key: (*key).to_owned(),
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+            })
+            .collect();
+        rows.handed.stands = stands;
         Ok(())
     }
 

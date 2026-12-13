@@ -510,7 +510,10 @@ impl Session<'_, '_> {
 
     /// docs/spec/runtime/dispatch.yaml, Streamed
     #[inline(never)]
-    pub(super) fn next(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
+    pub(super) fn next(
+        &mut self,
+        argument: &Value,
+    ) -> Result<(Vec<u8>, Option<runtime::Handed>), Fault> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
         let mut stream = self
             .state
@@ -526,20 +529,19 @@ impl Session<'_, '_> {
             let rows = &stream.buffer;
             let write = |out: &mut Writer| {
                 out.byte(Tag::OBJECT);
-                out.count(3);
+                out.count(2);
                 out.str("done");
                 out.byte(if done { Tag::TRUE } else { Tag::FALSE });
                 out.str("rows");
                 rows.write_rows(out);
-                out.str("unbuilt");
-                rows.write_unbuilt(out);
             };
             let mut measure = Writer::measure();
             write(&mut measure);
             let mut out = Writer::with_capacity(measure.size());
             write(&mut out);
+            let handed = rows.handing();
             stream.buffer.clear();
-            out.finish()
+            (out.finish(), handed)
         });
         if done {
             self.finish_stream(&stream)?;
@@ -909,7 +911,10 @@ impl Session<'_, '_> {
         reason = "one pass from cursor to answer, its steps in Convex's order"
     )]
     #[inline(never)]
-    pub(super) fn page(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
+    pub(super) fn page(
+        &mut self,
+        argument: &Value,
+    ) -> Result<(Vec<u8>, Option<runtime::Handed>), Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page");
         let arguments =
@@ -1284,7 +1289,7 @@ impl Session<'_, '_> {
         argument: &Value,
         size: usize,
         options: Options,
-    ) -> Result<Vec<u8>, Fault> {
+    ) -> Result<(Vec<u8>, Option<runtime::Handed>), Fault> {
         let scope = cursor::scope("query", &signature(stream));
         let pins = self.state.pins.clone();
         let journal = Pinned { pins: &pins };
@@ -1801,7 +1806,7 @@ fn page_answer(
     continue_cursor: &str,
     split: Option<&str>,
     status: Option<&'static str>,
-) -> Vec<u8> {
+) -> (Vec<u8>, Option<runtime::Handed>) {
     let text = |out: &mut Writer, text: Option<&str>| match text {
         Some(text) => {
             out.byte(Tag::STRING);
@@ -1811,7 +1816,7 @@ fn page_answer(
     };
     let write = |out: &mut Writer| {
         out.byte(Tag::OBJECT);
-        out.count(6);
+        out.count(5);
         out.str("continueCursor");
         text(out, Some(continue_cursor));
         out.str("isDone");
@@ -1822,14 +1827,12 @@ fn page_answer(
         text(out, status);
         out.str("splitCursor");
         text(out, split);
-        out.str("unbuilt");
-        rows.write_unbuilt(out);
     };
     let mut measure = Writer::measure();
     write(&mut measure);
     let mut out = Writer::with_capacity(measure.size());
     write(&mut out);
-    out.finish()
+    (out.finish(), rows.handing())
 }
 
 /// docs/spec/runtime/dispatch.yaml, Tracked, Ends

@@ -210,8 +210,8 @@ pub(crate) struct SystemRead {
 pub(crate) struct Buffer {
     bytes: Vec<u8>,
     ends: Vec<usize>,
-    pub(crate) unbuilt: Vec<bool>,
-    pub(crate) width: usize,
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    pub(crate) handed: runtime::Handed,
 }
 
 impl Buffer {
@@ -221,8 +221,7 @@ impl Buffer {
         Self {
             bytes,
             ends,
-            unbuilt: Vec::new(),
-            width: 0,
+            handed: runtime::Handed::default(),
         }
     }
 
@@ -235,8 +234,9 @@ impl Buffer {
         let base = self.bytes.len();
         self.bytes.extend_from_slice(&rows.bytes);
         self.ends.extend(rows.ends.iter().map(|end| base + end));
-        self.unbuilt.extend_from_slice(&rows.unbuilt);
-        self.width = rows.width;
+        self.handed.stands.extend_from_slice(&rows.handed.stands);
+        self.handed.table = rows.handed.table;
+        self.handed.roots = rows.handed.roots;
     }
 
     /// docs/spec/runtime/dispatch.yaml, Handed
@@ -281,19 +281,15 @@ impl Buffer {
         out.raw(&self.bytes);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn write_unbuilt(&self, out: &mut Writer) {
-        out.byte(Tag::ARRAY);
-        out.count(self.unbuilt.len());
-        for flag in &self.unbuilt {
-            out.byte(if *flag { Tag::TRUE } else { Tag::FALSE });
-        }
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    pub(crate) fn handing(&self) -> Option<runtime::Handed> {
+        (!self.handed.roots.is_empty()).then(|| self.handed.clone())
     }
 
     pub(crate) fn clear(&mut self) {
         self.bytes.clear();
         self.ends.clear();
-        self.unbuilt.clear();
+        self.handed.stands.clear();
     }
 }
 

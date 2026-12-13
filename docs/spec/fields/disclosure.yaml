@@ -6,7 +6,10 @@ Accessors:
     A handler's row holds collaborative fields as accessors until first read, then data properties:
     a property read, spread, `JSON.stringify`, `structuredClone` or the returned row reads what it
     touches, the first read recording the field; a page's run on the deployment leaves unread what its
-    result alone would read (Returned).
+    result alone would read (Returned). On a device the engine builds each handed row once, its
+    collaborative keys installed as accessors as the read's answer is built, one getter and setter
+    shared by every row of that read and key, so the row a handler sees is never rebuilt or
+    redefined before its first read, and its keys, their order and their values are the row's.
   from: [principles.Authorization]
 
 Failed:
@@ -44,7 +47,8 @@ Unbuilt:
     from the store at the handler's first read of it, on the calling thread, together with that key
     of every row of the same read not yet read: only the row the handler read refuses a field the
     store lacks, and each other row it lacks is left pending, asked for again only when read. A
-    value the handler assigned to a key before reading it is its own.
+    value the handler assigned to a key before reading it is its own. The engine asks the store
+    for those values itself, in the same run, and records the read once a field.
   from: [Accessors, Failed, Absent]
 
 Released:

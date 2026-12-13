@@ -30,7 +30,6 @@ export class Script {
     globalThis.__script = {
       run: (name, args) => {
         const registered = registry.resolve(name);
-        context.begin(registered);
         return registered.handler(context.for(registered), args);
       },
       describe: () => registry.describe(),

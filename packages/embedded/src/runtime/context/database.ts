@@ -2,10 +2,8 @@ import { record } from "../../lib/record";
 import { required } from "./expression";
 import { checked } from "./values";
 import { Op, type Port } from "./port";
-import type { Disclosed } from "./disclosed";
 import { QueryInitializer } from "./query";
 import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
-import type { Accessors } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** {@link Surfaced} */
 export class Database {
@@ -16,18 +14,17 @@ export class Database {
   constructor(
     protected readonly port: Port,
     protected readonly isSystem = false,
-    protected readonly disclosing: () => Disclosed | undefined = undisclosed,
   ) {
     this.system = isSystem ? undefined : new Database(port, true);
   }
 
   async get(first: unknown, second?: unknown): Promise<unknown> {
     const [table, id] = second !== undefined ? [first, second] : [undefined, first];
-    return await read(this.port, this.isSystem, this.disclosing(), table, id);
+    return await read(this.port, this.isSystem, table, id);
   }
 
   query(tableName: string): QueryInitializer {
-    return new Table(this.port, tableName, this.isSystem, this.disclosing()).query();
+    return new Table(this.port, tableName, this.isSystem).query();
   }
 
   normalizeId(tableName: string, id: string): unknown {
@@ -45,7 +42,7 @@ export class Database {
   }
 
   table(tableName: string): Table {
-    return new Table(this.port, tableName, this.isSystem, this.disclosing());
+    return new Table(this.port, tableName, this.isSystem);
   }
 
   /** {@link Surfaced} */
@@ -65,16 +62,8 @@ export class Database {
   }
 }
 
-const undisclosed = (): Disclosed | undefined => undefined;
-
-/** {@link Surfaced} {@link Accessors} */
-async function read(
-  port: Port,
-  system: boolean,
-  disclosing: Disclosed | undefined,
-  table: unknown,
-  id: unknown,
-): Promise<unknown> {
+/** {@link Surfaced} */
+async function read(port: Port, system: boolean, table: unknown, id: unknown): Promise<unknown> {
   required(id, 1, "get", "id");
   if (typeof id !== "string") {
     throw new Error(
@@ -82,18 +71,15 @@ async function read(
     );
   }
   const answer = record(await port.read(Op.get, { id, table, system }));
-  const row = answer?.row ?? null;
-  const disclosed = answer?.table;
-  if (disclosing === undefined || row === null || typeof disclosed !== "string") return row;
-  return disclosing.rows(disclosed, [row], answer?.unbuilt)[0];
+  return answer?.row ?? null;
 }
 
 /** {@link Surfaced} */
 export class Writer extends Database {
   readonly vars: { commitTs: unknown };
 
-  constructor(port: Port, commitTs: unknown, disclosing: () => Disclosed | undefined) {
-    super(port, false, disclosing);
+  constructor(port: Port, commitTs: unknown) {
+    super(port, false);
     this.vars = { commitTs };
   }
 
@@ -117,7 +103,7 @@ export class Writer extends Database {
   }
 
   override table(tableName: string): TableWriter {
-    return new TableWriter(this.port, tableName, false, this.disclosing());
+    return new TableWriter(this.port, tableName, false);
   }
 
   private readonly writes = {
@@ -154,11 +140,10 @@ export class Table {
     protected readonly port: Port,
     protected readonly tableName: string,
     protected readonly isSystem: boolean,
-    protected readonly disclosing?: Disclosed,
   ) {}
 
   async get(id: unknown): Promise<unknown> {
-    return await read(this.port, this.isSystem, this.disclosing, this.tableName, id);
+    return await read(this.port, this.isSystem, this.tableName, id);
   }
 
   query(): QueryInitializer {
@@ -170,7 +155,7 @@ export class Table {
         }query().`,
       );
     }
-    return new QueryInitializer(this.port, this.tableName, this.disclosing);
+    return new QueryInitializer(this.port, this.tableName);
   }
 }
 

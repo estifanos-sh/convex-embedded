@@ -4,6 +4,7 @@ mod budget;
 #[cfg(feature = "compile")]
 mod compile;
 mod contract;
+mod disclosure;
 mod engine;
 mod error;
 mod modules;
@@ -22,6 +23,9 @@ pub use engine::Engine;
 pub use error::ScriptError;
 pub use icu::DATA as ICU;
 pub use modules::{APP, ENGINE, SHIM, functions, validator};
-pub use port::{Answer, Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
+pub use port::{
+    Answer, Answered, Effect, Handed, Kind, Now, Outcome, Port, Rejected, Root, Run, RunId, Stands,
+    Thrown, asked,
+};
 #[cfg(feature = "counters")]
 pub use sys::Memory;

@@ -47,8 +47,10 @@ Handed:
     Rows reach a handler as the value encoding of their documents, a query's as the store read
     them, building no document, a mutation's through what it staged with every collaborative field
     built, each charged as read. A key a row lacks of a required collaborative field stands in it
-    as `null`, in name order among its fields, and the rows carry row by row flags of which keys
-    stand so (`Session::hand`); the store's own tables declare none. `db.get` answers the table the
+    as `null`, in name order among its fields, and the answer hands the engine, beside its bytes,
+    each row's state of each collaborative root (held, unbuilt or absent) with the roots' fields
+    (`Session::hand`), never a flag in the value the handler sees; the store's own tables declare
+    none. `db.get` answers the table the
     core found the row in, which a hosted id does not spell, beside the row as the store read it,
     never written again.
   from: [fields/disclosure.Absent, fields/disclosure.Unbuilt, principles.Cost]

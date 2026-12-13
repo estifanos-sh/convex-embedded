@@ -2,7 +2,6 @@ import { ConvexError } from "convex/values";
 import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
-import { Disclosed } from "./disclosed";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
@@ -11,7 +10,6 @@ import { decodeValue } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
-import type { Accessors, Unbuilt } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Opened } from "../../../../../docs/spec/fields/sealed.yaml";
 
 type Visibility = "public" | "internal";
@@ -50,11 +48,6 @@ interface Parts {
 /** {@link Surfaced} */
 export class Context {
   private readonly parts: Parts;
-  /** {@link Accessors} {@link Unbuilt} */
-  private declared: ReturnType<typeof Disclosed.declared> | undefined;
-  /** {@link Accessors} {@link Unbuilt} */
-  disclosing: Disclosed | undefined;
-  private readonly disclosed = (): Disclosed | undefined => this.disclosing;
 
   constructor(
     private readonly port: Port,
@@ -85,16 +78,6 @@ export class Context {
     };
   }
 
-  /** {@link Accessors} {@link Unbuilt} */
-  begin(registered: Registered): void {
-    this.disclosing?.close();
-    this.disclosing = undefined;
-    if (registered.kind === "action") return;
-    this.declared ??= Disclosed.declared(this.port);
-    if (this.declared.size === 0) return;
-    this.disclosing = new Disclosed(this.port, this.declared, registered.kind === "mutation");
-  }
-
   for(registered: Registered, depth = 0): object {
     const { kind, internal } = registered;
     const parts = this.parts;
@@ -117,7 +100,7 @@ export class Context {
       this.nested(turn, "query", reference, args, options);
     if (kind === "query") {
       return {
-        db: new Database(turn, false, this.disclosed).surface(),
+        db: new Database(turn, false).surface(),
         auth,
         storage: new Storage(turn).surface(),
         meta: meta(turn, kind, visibility),
@@ -130,7 +113,7 @@ export class Context {
       };
     }
     return {
-      db: new Writer(turn, this.commitTs, this.disclosed).surface(),
+      db: new Writer(turn, this.commitTs).surface(),
       auth: { getUserIdentity: parts.getUserIdentity, signJwt: parts.signJwt },
       storage: new StorageWriter(turn).surface(),
       scheduler: new Scheduler(turn, false).surface(),

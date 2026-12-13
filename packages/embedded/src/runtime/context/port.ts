@@ -60,12 +60,6 @@ export const Op = {
   // docs/spec/runtime/shim.yaml, Asked
   log: 27,
   // docs/spec/runtime/shim.yaml, Asked
-  tables: 28,
-  // docs/spec/runtime/shim.yaml, Asked
-  built: 30,
-  // docs/spec/runtime/shim.yaml, Asked
-  disclose: 31,
-  // docs/spec/runtime/shim.yaml, Asked
   revision: 32,
   // docs/spec/runtime/shim.yaml, Asked
   fileStore: 33,

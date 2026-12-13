@@ -7,6 +7,7 @@ use rustc_hash::FxHashMap;
 
 use crate::ScriptError;
 use crate::budget;
+use crate::disclosure::Disclosure;
 use crate::modules;
 use crate::native::{self, Natives, Text};
 use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
@@ -62,6 +63,8 @@ pub(crate) struct State {
     pub(crate) origin: f64,
     pub(crate) segment: Segment,
     pub(crate) builder: Builder,
+    /// docs/spec/fields/disclosure.yaml, Accessors
+    pub(crate) disclosure: Disclosure,
     encoder: Encoder,
     placeholder: JSValue,
     object_prototype: JSValue,
@@ -366,6 +369,7 @@ impl Engine {
                 importing: false,
             },
             builder: Builder::default(),
+            disclosure: Disclosure::default(),
             encoder: Encoder::default(),
             placeholder: JSValue::UNDEFINED,
             object_prototype: JSValue::UNDEFINED,
@@ -598,6 +602,7 @@ impl Engine {
             0,
             (run.bounded && run.kind != Kind::Action).then_some(budget::CALLS),
         );
+        Disclosure::open(ctx, run.kind);
         let held = state(ctx);
         held.random = Random::seeded(run.seed);
         held.now = run.now;
@@ -1276,6 +1281,7 @@ impl Drop for Engine {
                     sys::JS_FreeValue(ctx, reason);
                 }
             }
+            Disclosure::close(ctx);
             state.natives.shim.close(ctx);
             sys::JS_FreeContext(ctx);
             sys::JS_FreeRuntime(self.rt());
@@ -1627,7 +1633,7 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
     let (reject, value) = match answer {
         Ok(answered) => match built(ctx, state, &answered) {
             Ok(value) => (false, value),
-            Err(_) => (
+            Err(()) => (
                 true,
                 error(ctx, "the port answered bytes that are not a value"),
             ),
@@ -1667,36 +1673,61 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
     promise
 }
 
-/// docs/spec/runtime/engine.yaml, Port, Built
-fn built(
-    ctx: *mut JSContext,
-    state: &mut State,
-    answered: &Answered<'_>,
-) -> Result<JSValue, value::Refusal> {
+/// docs/spec/runtime/engine.yaml, Port, Built; docs/spec/fields/disclosure.yaml, Accessors
+fn built(ctx: *mut JSContext, state: &mut State, answered: &Answered<'_>) -> Result<JSValue, ()> {
     let value = state
         .builder
-        .build(ctx, answered.value, state.placeholder)?;
-    let Some(row) = answered.row else {
-        return Ok(value);
-    };
-    match state.builder.build(ctx, row, state.placeholder) {
-        Ok(row) => {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_DefinePropertyValueStr(
-                    ctx,
-                    value,
-                    c"row".as_ptr(),
-                    row,
-                    sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
-                );
-            }
-            Ok(value)
-        }
-        Err(refusal) => {
+        .build(ctx, answered.value, state.placeholder)
+        .map_err(drop)?;
+    if let Some(row) = answered.row {
+        let Ok(row) = state.builder.build(ctx, row, state.placeholder) else {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(ctx, value) };
-            Err(refusal)
+            return Err(());
+        };
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe {
+            sys::JS_DefinePropertyValueStr(
+                ctx,
+                value,
+                c"row".as_ptr(),
+                row,
+                sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
+            );
+        }
+    }
+    if let Some((handed, under)) = answered.handed
+        && Disclosure::hand(ctx, value, handed, under).is_err()
+    {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, value) };
+        return Err(());
+    }
+    Ok(value)
+}
+
+/// docs/spec/fields/disclosure.yaml, Unbuilt
+pub(crate) fn asked(ctx: *mut JSContext, op: u32, args: &[u8]) -> Result<JSValue, ()> {
+    let Some(port) = live(ctx) else {
+        throw(ctx, "the port is called outside a run");
+        return Err(());
+    };
+    // SAFETY: docs/spec/runtime/engine.yaml, Entered
+    let port = unsafe { &mut *port.as_ptr() };
+    match port.read(op, args) {
+        Ok(answered) => {
+            let state = state(ctx);
+            state
+                .builder
+                .build(ctx, answered.value, state.placeholder)
+                .map_err(|_| {
+                    throw(ctx, "the port answered bytes that are not a value");
+                })
+        }
+        Err(rejected) => {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_Throw(ctx, refused(ctx, &rejected)) };
+            Err(())
         }
     }
 }

@@ -9,10 +9,8 @@ import {
   type SearchFilter,
 } from "./expression";
 import { record } from "../../lib/record";
-import type { Disclosed } from "./disclosed";
 import { Op, type Port } from "./port";
 import type { Ahead, Built } from "../../../../../docs/spec/runtime/shim.yaml";
-import type { Accessors } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 /** {@link Built} {@link Ahead} */
 
@@ -57,14 +55,13 @@ export class QueryInitializer {
   constructor(
     private readonly port: Port,
     private readonly table: string,
-    private readonly disclosing?: Disclosed,
   ) {}
 
   withIndex(indexName: string, range?: (q: RangeBuilder) => RangeBuilder): Query {
     required(indexName, 1, "withIndex", "indexName");
     let builder = new RangeBuilder();
     if (range !== undefined) builder = range(builder);
-    return new Query(this.port, this.disclosing, {
+    return new Query(this.port, {
       source: {
         type: "IndexRange",
         indexName: `${this.table}.${indexName}`,
@@ -78,7 +75,7 @@ export class QueryInitializer {
   withSearchIndex(indexName: string, filter: (q: SearchBuilder) => SearchBuilder): Query {
     required(indexName, 1, "withSearchIndex", "indexName");
     required(filter, 2, "withSearchIndex", "searchFilter");
-    return new Query(this.port, this.disclosing, {
+    return new Query(this.port, {
       source: {
         type: "Search",
         indexName: `${this.table}.${indexName}`,
@@ -89,7 +86,7 @@ export class QueryInitializer {
   }
 
   fullTableScan(): Query {
-    return new Query(this.port, this.disclosing, {
+    return new Query(this.port, {
       source: { type: "FullTableScan", tableName: this.table, order: null },
       operators: [],
     });
@@ -143,7 +140,6 @@ export class Query implements AsyncIterableIterator<unknown> {
 
   constructor(
     private readonly port: Port,
-    private readonly disclosing: Disclosed | undefined,
     query: Serialized,
   ) {
     this.state = { kind: "planned", query };
@@ -165,7 +161,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       throw new Error("Queries may only specify order at most once");
     }
     query.source.order = order;
-    return new Query(this.port, this.disclosing, query);
+    return new Query(this.port, query);
   }
 
   filter(predicate: (q: FilterBuilder) => unknown): Query {
@@ -175,14 +171,14 @@ export class Query implements AsyncIterableIterator<unknown> {
       throw new Error(`Can't construct query with more than ${MAX_QUERY_OPERATORS} operators`);
     }
     query.operators.push({ filter: Expression.serialize(predicate(FILTERS)) });
-    return new Query(this.port, this.disclosing, query);
+    return new Query(this.port, query);
   }
 
   limit(n: unknown): Query {
     required(n, 1, "limit", "n");
     const query = this.take_();
     query.operators.push({ limit: n });
-    return new Query(this.port, this.disclosing, query);
+    return new Query(this.port, query);
   }
 
   [Symbol.asyncIterator](): AsyncIterableIterator<unknown> {
@@ -234,9 +230,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       maximumRowsRead: fields.maximumRowsRead ?? null,
       maximumBytesRead: fields.maximumBytesRead,
     });
-    const { unbuilt, ...held } = record(page) ?? {};
-    if (this.disclosing === undefined || !Array.isArray(held.page)) return held;
-    return { ...held, page: this.disclosing.rows(this.table, held.page, unbuilt) };
+    return page;
   }
 
   async collect(): Promise<unknown[]> {
@@ -274,14 +268,10 @@ export class Query implements AsyncIterableIterator<unknown> {
     return first;
   }
 
-  /** {@link Ahead} {@link Accessors} */
+  /** {@link Ahead} */
   private async read(executing: Streamed, all: boolean): Promise<void> {
     const answer = record(await this.port.read(Op.next, { stream: executing.stream, all }));
-    const rows = Array.isArray(answer?.rows) ? answer.rows : [];
-    executing.rows =
-      this.disclosing === undefined
-        ? rows
-        : this.disclosing.rows(this.table, rows, answer?.unbuilt);
+    executing.rows = Array.isArray(answer?.rows) ? answer.rows : [];
     executing.at = 0;
     executing.ended = answer?.done === true;
   }
