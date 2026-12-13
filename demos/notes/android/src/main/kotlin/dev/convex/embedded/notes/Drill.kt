@@ -106,8 +106,8 @@ object Drill {
             "search" -> {
                 workspace.spaces.state.first { it !is PagesState.LoadingFirst }
                 val model = SearchModel(workspace)
-                workspace.go(Route.Search(model))
                 model.type(rest)
+                workspace.go(Route.Search(model))
             }
             "trash" -> workspace.openTrash(replace = true)
             "devices" -> workspace.go(Route.Devices, replace = true)

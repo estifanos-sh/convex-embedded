@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import android.content.ClipData
 import android.content.Context
 import android.icu.text.RelativeDateTimeFormatter
 import android.text.format.DateUtils
@@ -46,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -290,6 +292,9 @@ fun ErrorText(failure: Failure, modifier: Modifier = Modifier) {
         if (failure is Failure.Unsaid) Details(failure.code)
     }
 }
+
+/** `text` as the clipboard holds plain text. */
+fun plainClip(text: String): ClipEntry = ClipEntry(ClipData.newPlainText(null, text))
 
 @Composable
 fun Details(code: String?) {

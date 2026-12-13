@@ -289,8 +289,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     private inline fun ended(end: () -> Unit) {
       try {
         end()
-      } catch (error: IllegalArgumentException) {
-        Unit
+      } catch (_: IllegalArgumentException) {
       }
     }
   }

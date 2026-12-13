@@ -102,12 +102,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -994,7 +993,8 @@ private sealed interface ToolbarPopover {
 @Composable
 private fun EditorToolbar(body: Body, images: Images) {
     val focusManager = LocalFocusManager.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     val focusedId by body.focusedBlock.collectAsStateWithLifecycle()
     val selected by body.selected.collectAsStateWithLifecycle()
     val slash by body.slash.collectAsStateWithLifecycle()
@@ -1056,13 +1056,14 @@ private fun EditorToolbar(body: Body, images: Images) {
                                     close = { popover = ToolbarPopover.None },
                                 ) { kind -> body.turnSelected(kind.type, kind.props) }
                             }
-                            IconButton(onClick = { clipboard.setText(AnnotatedString(body.copy())) }) {
+                            IconButton(onClick = { scope.launch { clipboard.setClipEntry(plainClip(body.copy())) } }) {
                                 Glyph(Icon.copy, description = "Copy")
                             }
                             IconButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(body.copy()))
+                                    val cut = body.copy()
                                     body.removeSelected()
+                                    scope.launch { clipboard.setClipEntry(plainClip(cut)) }
                                 },
                             ) {
                                 Glyph(R.drawable.ic_content_cut, description = "Cut")
@@ -1071,7 +1072,9 @@ private fun EditorToolbar(body: Body, images: Images) {
                                 onClick = {
                                     val after = entries.lastOrNull { it.id in selected }?.id
                                     body.clearSelection()
-                                    body.paste(after, clipboard.getText()?.text)
+                                    scope.launch {
+                                        body.paste(after, clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString())
+                                    }
                                 },
                             ) {
                                 Glyph(R.drawable.ic_content_paste, description = "Paste after")

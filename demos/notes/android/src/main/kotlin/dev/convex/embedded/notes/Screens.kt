@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -37,8 +39,8 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SheetValue
@@ -47,18 +49,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -76,41 +80,35 @@ private fun cardItemColors() = ListItemDefaults.colors(containerColor = Material
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(workspace: Workspace, search: SearchModel) {
-    val query by search.query.collectAsStateWithLifecycle()
+    val field = rememberTextFieldState(search.query.value)
+    val bar = rememberSearchBarState(initialValue = SearchBarValue.Expanded)
     val phase by search.phase.collectAsStateWithLifecycle()
+    LaunchedEffect(field) {
+        snapshotFlow { field.text.toString() }.collect(search::type)
+    }
 
     Column(
         Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
     ) {
-        SearchBar(
-            inputField = {
-                SearchBarDefaults.InputField(
-                    query = query,
-                    onQueryChange = search::type,
-                    onSearch = {},
-                    expanded = true,
-                    onExpandedChange = { if (!it) workspace.back() },
-                    placeholder = { Text("Search") },
-                    leadingIcon = { IconButton(onClick = workspace::back) { Glyph(Icon.back, description = "Back") } },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { search.type("") }) {
-                                Glyph(Icon.close, description = "Clear")
-                            }
-                        }
-                    },
-                )
+        SearchBarDefaults.InputField(
+            textFieldState = field,
+            searchBarState = bar,
+            onSearch = {},
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Search") },
+            leadingIcon = { IconButton(onClick = workspace::back) { Glyph(Icon.back, description = "Back") } },
+            trailingIcon = {
+                if (field.text.isNotEmpty()) {
+                    IconButton(onClick = { field.clearText() }) {
+                        Glyph(Icon.close, description = "Clear")
+                    }
+                }
             },
-            expanded = true,
-            onExpandedChange = { if (!it) workspace.back() },
-            colors = SearchBarDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                dividerColor = MaterialTheme.colorScheme.outlineVariant,
-            ),
-            windowInsets = WindowInsets(0),
-        ) {
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Box(Modifier.fillMaxSize()) {
             when (val current = phase) {
                 SearchModel.Phase.Blank -> Empty("Search every space", "Find notes by title or text.")
                 SearchModel.Phase.Asked -> Waiting()
@@ -129,7 +127,7 @@ fun SearchScreen(workspace: Workspace, search: SearchModel) {
                                         if (index > 0) SearchHairline()
                                         val spaceName = workspace.entry(found.space)?.let(workspace::name)
                                         ListItem(
-                                            headlineContent = {
+                                            content = {
                                                 Text(
                                                     found.page.name.ifEmpty { "Untitled" },
                                                     maxLines = 1,
@@ -171,7 +169,7 @@ fun SearchScreen(workspace: Workspace, search: SearchModel) {
                                             append(snippet.text.substring(snippet.to))
                                         }
                                         ListItem(
-                                            headlineContent = {
+                                            content = {
                                                 Text(
                                                     found.title.ifEmpty { "Untitled" },
                                                     maxLines = 1,
@@ -250,7 +248,7 @@ fun TrashScreen(workspace: Workspace, trash: TrashModel) {
                                     ?.replaceFirstChar { it.lowercase() }
                                     .orEmpty()
                                 ListItem(
-                                    headlineContent = {
+                                    content = {
                                         Text(
                                             item.page.name.ifEmpty { "Untitled" },
                                             maxLines = 1,
@@ -380,7 +378,7 @@ fun DevicesScreen(workspace: Workspace) {
                                 if (index > 0) SearchHairline()
                                 var menu by remember { mutableStateOf(false) }
                                 ListItem(
-                                    headlineContent = {
+                                    content = {
                                         Text(if (device.current) "This phone" else device.name.ifEmpty { "Unnamed device" })
                                     },
                                     supportingContent = if (device.current) {
@@ -429,14 +427,14 @@ fun DevicesScreen(workspace: Workspace) {
                 SectionCard {
                     if (keys?.locked == true) {
                         ListItem(
-                            headlineContent = { Text("Add this phone") },
+                            content = { Text("Add this phone") },
                             trailingContent = { Glyph(Icon.disclosure, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                             colors = cardItemColors(),
                             modifier = Modifier.clickable { workspace.go(Route.Locked) },
                         )
                     } else {
                         ListItem(
-                            headlineContent = { Text("Add a device") },
+                            content = { Text("Add a device") },
                             trailingContent = { Glyph(Icon.disclosure, size = 20.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                             colors = cardItemColors(),
                             modifier = Modifier.clickable(enabled = keys != null) {
@@ -447,7 +445,7 @@ fun DevicesScreen(workspace: Workspace) {
                     SearchHairline()
                     val recovery = keys?.recovery
                     ListItem(
-                        headlineContent = { Text("Recovery code") },
+                        content = { Text("Recovery code") },
                         supportingContent = keys?.let {
                             { Text(if (recovery != null) "Save a backup code to add devices later" else "Saved and verified") }
                         },
@@ -522,7 +520,8 @@ fun DevicesScreen(workspace: Workspace) {
 @Composable
 fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     var showingLink by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
@@ -592,7 +591,7 @@ fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
                     )
                     TextButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString(codeGroups(link)))
+                            scope.launch { clipboard.setClipEntry(plainClip(codeGroups(link))) }
                             feedback = "Code copied"
                         },
                         modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -654,14 +653,14 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
             val sheetColors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
             if (spaces.isNotEmpty()) {
                 ListItem(
-                    headlineContent = { Text(if (spaces.size == 1) "Reads your space" else "Reads all ${spaces.size} spaces") },
+                    content = { Text(if (spaces.size == 1) "Reads your space" else "Reads all ${spaces.size} spaces") },
                     supportingContent = { Text(listed(names)) },
                     colors = sheetColors,
                     modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
             ListItem(
-                headlineContent = { Text("Opens sealed notes") },
+                content = { Text("Opens sealed notes") },
                 supportingContent = { Text("Keys stay on your devices") },
                 colors = sheetColors,
                 modifier = Modifier.padding(horizontal = 8.dp),

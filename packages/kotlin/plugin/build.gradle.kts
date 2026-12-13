@@ -4,5 +4,5 @@ plugins {
 }
 
 dependencies {
-    compileOnly("com.android.tools.build:gradle-api:9.4.1")
+    compileOnly("com.android.tools.build:gradle-api:9.5.3")
 }

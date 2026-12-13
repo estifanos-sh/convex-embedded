@@ -382,7 +382,7 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
     val failure = pagesState.failureOrNull
 
     ListItem(
-        headlineContent = {
+        content = {
             Text(
                 shownName.ifEmpty { if (entry.space.isPrivate) "Sealed space" else "Untitled space" },
                 style = MaterialTheme.typography.bodyLarge,
@@ -451,7 +451,7 @@ private fun PageItem(workspace: Workspace, page: PageRow) {
     val spaceName = spaceEntry?.name?.shown ?: sealedName
 
     ListItem(
-        headlineContent = {
+        content = {
             Text(
                 page.name.ifEmpty { "Untitled" },
                 style = MaterialTheme.typography.bodyLarge,
@@ -666,7 +666,7 @@ private fun TreeItem(
     val untitled = row.row?.name.isNullOrEmpty()
 
     ListItem(
-        headlineContent = {
+        content = {
             Text(
                 row.row?.name?.ifEmpty { "Untitled" }.orEmpty(),
                 style = MaterialTheme.typography.bodyLarge,

@@ -198,7 +198,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                     val you = member.user == workspace.user
                                     val keyChanged = isPrivate && !you && member.user in unverified
                                     ListItem(
-                                        headlineContent = {
+                                        content = {
                                             Text(
                                                 if (you) "${member.name} (you)" else member.name,
                                                 maxLines = 1,
@@ -252,7 +252,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                         item(key = "invite-card") {
                             SectionCard {
                                 ListItem(
-                                    headlineContent = { Text("Joins as") },
+                                    content = { Text("Joins as") },
                                     supportingContent = if (LINK.isEmpty()) null else ({ Text("$LINK/join", maxLines = 1, overflow = TextOverflow.Ellipsis) }),
                                     trailingContent = {
                                         RoleMenu(current.role, MemberRole.inviteRoles) { chosen ->
@@ -298,7 +298,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                             )
                                         }
                                         ListItem(
-                                            headlineContent = { Text("${link.role.label} link") },
+                                            content = { Text("${link.role.label} link") },
                                             supportingContent = { Text("Created ${relative(link.created)}") },
                                             trailingContent = {
                                                 TextButton(
