@@ -381,7 +381,7 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
     let engine = Arc::new(Engine::spooled(io, "scanned", options)?);
     host(&engine, Wake::Idle)?;
     let mut out = Vec::new();
-    let mut scratch = lsm::Scratch::default();
+    let mut scratch: Option<Box<lsm::Scratch>> = None;
     for &limit in limits {
         let before = engine.counters().decoded;
         let (mut returned, mut allocations) = (0u64, 0u64);
@@ -464,7 +464,7 @@ fn reads(n: u32) -> Result<[Read; 5], Error> {
         allocated: usage.allocated,
         held: segments * lsm::FOOTER as u64 + tables,
     };
-    let mut scratch = lsm::Scratch::default();
+    let mut scratch: Option<Box<lsm::Scratch>> = None;
     for (slot, cold, limit) in [(1, true, 0), (2, false, 0), (3, true, 16), (4, false, 16)] {
         let mut total = Read::default();
         for probe in 0..100 {

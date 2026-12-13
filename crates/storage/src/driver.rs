@@ -164,7 +164,7 @@ pub(crate) const FRAME: u64 = 2048;
 #[derive(Default)]
 struct Spare {
     keys: Vec<Vec<u8>>,
-    scans: lsm::Scratch,
+    scans: Option<Box<lsm::Scratch>>,
 }
 
 /// docs/spec/storage/lifecycle.yaml, Stepped
@@ -257,13 +257,6 @@ impl lsm::Journal for Journal {
     }
 }
 
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::large_enum_variant,
-        reason = "on 64-bit targets the transaction outweighs the idle frames; boxing adds an allocation on every begin"
-    )
-)]
 enum Open {
     Idle {
         frames: Vec<Frame>,

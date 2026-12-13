@@ -844,7 +844,7 @@ pub struct Transaction {
     /// docs/spec/storage/lsm.yaml, Transacted
     pinned: Option<Arc<Version>>,
     /// docs/spec/storage/lsm.yaml, Scanned
-    scratch: std::cell::Cell<Scratch>,
+    scratch: std::cell::Cell<Option<Box<Scratch>>>,
     /// docs/spec/storage/segments.md, Admission
     admit: Admit,
 }
@@ -969,7 +969,7 @@ impl Transaction {
             },
         );
         let version = self.version()?;
-        let mut scratch = self.scratch.take();
+        let mut scratch = self.scratch.take().unwrap_or_default();
         let walk = version.visit_over(
             (&self.overlay, &mut scratch),
             (lower, upper),
@@ -991,7 +991,7 @@ impl Transaction {
             }
             Ok(walk)
         });
-        self.scratch.set(scratch);
+        self.scratch.set(Some(scratch));
         let walk = walk?;
         self.engine.steps.fetch_add(walk.stepped, Ordering::Relaxed);
         self.engine.mark(walk)
@@ -1049,14 +1049,16 @@ impl Transaction {
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
-    pub fn lend(&self, scratch: Scratch) {
+    pub fn lend(&self, scratch: Option<Box<Scratch>>) {
         self.scratch.set(scratch);
     }
 
     /// docs/spec/storage/lsm.yaml, Scanned
-    pub fn scratch(&self) -> Scratch {
+    pub fn scratch(&self) -> Option<Box<Scratch>> {
         let mut scratch = self.scratch.take();
-        scratch.release();
+        if let Some(scratch) = &mut scratch {
+            scratch.release();
+        }
         scratch
     }
 

@@ -33,9 +33,23 @@ impl Hosted {
                 len += 1;
             }
         }
-        let hosted = Self::unpacked(bytes.get(..len.checked_sub(2)?)?)?;
-        let (spelled, len) = hosted.spelled();
-        (&spelled[..len] == text.as_bytes()).then_some(hosted)
+        let (body, sum) = bytes.get(..len)?.split_at_checked(len.checked_sub(2)?)?;
+        let hosted = Self::unpacked(body)?;
+        let (packed, size) = hosted.packed();
+        (bits < 5
+            && held & ((1 << bits) - 1) == 0
+            && packed.get(..size)? == body
+            && Self::sum(body) == sum)
+            .then_some(hosted)
+    }
+
+    fn sum(bytes: &[u8]) -> [u8; 2] {
+        let (mut low, mut high) = (0u8, 0u8);
+        for byte in bytes {
+            low = low.wrapping_add(*byte);
+            high = high.wrapping_add(low);
+        }
+        [low, high]
     }
 
     pub(crate) fn unpacked(bytes: &[u8]) -> Option<Self> {
@@ -127,13 +141,8 @@ impl Hosted {
 
     fn spelled(&self) -> ([u8; SPELLED], usize) {
         let (mut checked, mut len) = self.packed();
-        let (mut low, mut high) = (0u8, 0u8);
-        for byte in &checked[..len] {
-            low = low.wrapping_add(*byte);
-            high = high.wrapping_add(low);
-        }
-        checked[len] = low;
-        checked[len + 1] = high;
+        let sum = Self::sum(&checked[..len]);
+        checked[len..len + 2].copy_from_slice(&sum);
         len += 2;
         let mut text = [0; SPELLED];
         let mut spelled = 0;
