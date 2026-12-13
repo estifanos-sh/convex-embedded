@@ -17,6 +17,7 @@ extension Connection {
   var status: Phase {
     if outdated { return .outdated }
     if failure != nil { return .stopped }
+    if paused != nil { return .paused }
     switch link {
     case .online: return pending ? .unsettled : .synced
     case .offline: return .offline
@@ -27,7 +28,7 @@ extension Connection {
 
 /// Where the device's link to the deployment and its unsent writes stand.
 enum Phase: CaseIterable {
-  case dialed, synced, unsettled, offline, outdated, stopped
+  case dialed, paused, synced, unsettled, offline, outdated, stopped
 
   /// The phase and the session's links as one or two sentences, nil while all is well.
   @MainActor static func words(_ connection: Connection, linked: Int) -> String? {
@@ -41,6 +42,7 @@ enum Phase: CaseIterable {
       switch connection.status {
       case .synced: nil
       case .dialed: "Connecting."
+      case .paused: "Waiting to sign in. \(here)"
       case .unsettled: unsent == 1 ? "Sending 1 edit." : "Sending \(unsent) edits."
       case .offline: "Offline. \(here)"
       case .outdated: "Update to keep syncing. \(here)"
@@ -56,6 +58,7 @@ enum Phase: CaseIterable {
     case .synced: "Up to date"
     case .unsettled: "Sending"
     case .dialed: "Connecting"
+    case .paused: "Waiting to sign in"
     case .offline: "Offline"
     case .outdated: "Needs an update"
     case .stopped: "Stopped"
@@ -106,7 +109,7 @@ struct SyncBadge: View {
       case .offline where unsent > 0: "Offline · \(unsent) waiting"
       default: connection.status.short
       }
-    guard linked > 0 else { return phase }
+    guard linked > 0, connection.status != .paused else { return phase }
     let devices = linked == 1 ? "1 device" : "\(linked) devices"
     return connection.status == .synced ? "Linked to \(devices)" : "\(phase) · linked to \(devices)"
   }
@@ -115,7 +118,7 @@ struct SyncBadge: View {
     if linked > 0 { return .nearby }
     switch connection.status {
     case .synced: return .synced
-    case .unsettled, .dialed: return .unsettled
+    case .unsettled, .dialed, .paused: return .unsettled
     case .offline, .outdated: return .offline
     case .stopped: return .refused
     }

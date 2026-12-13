@@ -99,6 +99,11 @@ public class ConvexClient {
     return webSocketStateAdapter.protocolState.eraseToAnyPublisher()
   }
 
+  /// docs/spec/sync/status.yaml, Paused
+  public func watchPaused() -> AnyPublisher<Paused?, Never> {
+    return webSocketStateAdapter.paused.eraseToAnyPublisher()
+  }
+
   /// docs/spec/sync/status.yaml, Failed; docs/spec/runtime/swift.yaml, Connection
   public func watchFailure() -> AnyPublisher<ClientError?, Never> {
     return webSocketStateAdapter.failure.eraseToAnyPublisher()
@@ -552,6 +557,7 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
       hasEverConnected: false, connectionCount: 0, connectionRetries: 0, inflightMutations: 0,
       inflightActions: 0))
   let protocolState = CurrentValueSubject<ProtocolState, Never>(.current)
+  let paused = CurrentValueSubject<Paused?, Never>(nil)
   let failure = CurrentValueSubject<ClientError?, Never>(nil)
 
   init() { }
@@ -577,6 +583,10 @@ private class WebSocketStateAdapter: ConnectionStateSubscriber {
 
   func onProtocolChange(state: ProtocolState) {
     protocolState.send(state)
+  }
+
+  func onPausedChange(_ paused: Paused?) {
+    if self.paused.value != paused { self.paused.send(paused) }
   }
 
   func onFailureChange(failure: ClientError?) {

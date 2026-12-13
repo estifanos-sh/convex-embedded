@@ -291,6 +291,11 @@ private actor Opener {
                 protocolState = protocolNext
                 connection.onProtocolChange(state: protocolNext)
               }
+              switch status.paused {
+              case .token: connection.onPausedChange(.token)
+              case .identity: connection.onPausedChange(.identity)
+              case nil: connection.onPausedChange(nil)
+              }
               let failureNext = status.ended.map(MobileConvexClient.internalError)
               if failureNext != failure {
                 failure = failureNext

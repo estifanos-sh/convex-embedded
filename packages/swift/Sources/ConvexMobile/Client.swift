@@ -59,6 +59,12 @@ public enum ProtocolState: Equatable, Hashable, Sendable {
   case mismatched
 }
 
+/// docs/spec/sync/status.yaml, Paused
+public enum Paused: Equatable, Hashable, Sendable {
+  case token
+  case identity
+}
+
 /// docs/spec/runtime/swift.yaml, Authed
 public protocol AuthTokenProvider: AnyObject {
   /// docs/spec/runtime/swift.yaml, Authed
@@ -102,6 +108,7 @@ public protocol WebSocketStateSubscriber: AnyObject {
 protocol ConnectionStateSubscriber: WebSocketStateSubscriber {
   func onConnectionStateChange(state: ConnectionState)
   func onProtocolChange(state: ProtocolState)
+  func onPausedChange(_ paused: Paused?)
   func onFailureChange(failure: ClientError?)
 }
 
