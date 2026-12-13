@@ -43,7 +43,7 @@ import {
   unseeded,
 } from "../../src/component/chunked/version";
 import { Lines } from "../../src/component/sequenced/lines";
-import { Log as Logs, type Past } from "../../src/component/sequenced/log";
+import { type Past, pastOrder } from "../../src/component/sequenced/log";
 import { Receipts } from "../../src/component/sequenced/receipts";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -556,7 +556,7 @@ export class System {
           Number.MAX_SAFE_INTEGER,
         ),
     );
-    const keys = rows.flatMap((doc) => Lines.keys(doc)).sort(Logs.order);
+    const keys = rows.flatMap((doc) => Lines.keys(doc)).sort(pastOrder);
     let at = row;
     let shown: Answer | undefined;
     let last: Answer | undefined;

@@ -13,7 +13,7 @@ import { Compile } from "./compile";
 import { type Cut, applyCuts } from "./cut";
 import { Field, type Owner } from "./field";
 import { Lineage, type Named as Pair, type Positions } from "./lineage";
-import { Log } from "./log";
+import { appendLog, logDots, logHas, logNamed } from "./log";
 import { Render } from "./render";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
@@ -165,7 +165,7 @@ export class Author {
   /** {@link Fence} */
   async defer(named: Named, row: Row, seq: number, tail: Tail, room?: ArrayBuffer): Promise<void> {
     await this.#started(named);
-    await Log.append(this.db, named.field, named.owner, row, seq, { wake: named.wake, room });
+    await appendLog(this.db, named.field, named.owner, row, seq, { wake: named.wake, room });
     tail.logged(row, seq);
   }
 
@@ -178,7 +178,7 @@ export class Author {
       .first();
     if (live === null) return;
     const empty = new Row(row.writer, row.counter, row.stamp, row.frontier, []);
-    await Log.append(this.db, named.field, named.owner, empty, seq, {
+    await appendLog(this.db, named.field, named.owner, empty, seq, {
       verdict: "refused",
       wake: named.wake,
     });
@@ -200,8 +200,8 @@ export class Author {
         .query("fieldRoots")
         .withIndex("by_floored", (q) => q.eq("field", named.field).gt("floored", this.snapshot))
         .first();
-    await tail.enter(async (missing) => await Log.dots(this.db, named.field, missing));
-    const log = await Log.append(this.db, named.field, named.owner, row, seq, {
+    await tail.enter(async (missing) => await logDots(this.db, named.field, missing));
+    const log = await appendLog(this.db, named.field, named.owner, row, seq, {
       verdict: "rendered",
       wake: named.wake,
     });
@@ -219,7 +219,7 @@ export class Author {
 
   /** {@link Hosted} */
   async #unlogged(ref: string, writer: string, counter: number): Promise<void> {
-    if (await Log.has(this.db, ref, writer, counter))
+    if (await logHas(this.db, ref, writer, counter))
       throw hostedError("EMBEDDED_INVARIANT", "a deployment dot is logged twice");
   }
 
@@ -246,7 +246,7 @@ export class Author {
     if (row.ops.length === 0) await this.shown(named.field, digest, this.snapshot);
     else {
       const seq = HOSTED_SEQ + counter;
-      await Log.append(this.db, named.field, named.owner, row, seq, {
+      await appendLog(this.db, named.field, named.owner, row, seq, {
         verdict: "rendered",
         digest,
         wake: named.wake,
@@ -303,13 +303,13 @@ export class Author {
     const { hex: deployment } = Writer.deployment();
     const at = typeof opened.root?.at === "bigint" ? opened.root.at : undefined;
     let last = 0;
-    for (const logged of await Log.dots(this.db, named.field, [
+    for (const logged of await logDots(this.db, named.field, [
       [writer.hex, tail.shown.get(writer.hex), counter - 1],
       [deployment, tail.shown.get(deployment), Number.MAX_SAFE_INTEGER],
     ])) {
       if (logged.row.writer.hex === writer.hex) last = Math.max(last, logged.row.counter);
       tail.read(logged, logged.rendered === true || logged.row.writer.hex === deployment);
-      const shows = Log.named(logged, at);
+      const shows = logNamed(logged, at);
       if (shows !== undefined) tail.rendered(shows);
     }
     const moved = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
@@ -323,7 +323,7 @@ export class Author {
     const after = field.shown;
     after.raise(row.writer.hex, row.counter);
     const cuts = await field.view(after, row);
-    const log = await Log.append(this.db, named.field, named.owner, row, seq, {
+    const log = await appendLog(this.db, named.field, named.owner, row, seq, {
       verdict: "rendered",
       wake: named.wake,
     });
@@ -443,7 +443,7 @@ export class Author {
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", ref).gt("ts", this.snapshot))
       .first();
-    return await Log.append(this.db, ref, owner, row, HOSTED_SEQ + row.counter, {
+    return await appendLog(this.db, ref, owner, row, HOSTED_SEQ + row.counter, {
       verdict: "rendered",
       digest,
     });

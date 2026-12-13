@@ -10,7 +10,7 @@ import type { Rank } from "../../sequence/chunk/rank";
 import { type Kind, Schema } from "../../sequence/schema";
 import type { Doc } from "../server";
 import { Lines } from "../sequenced/lines";
-import { Log, type Past } from "../sequenced/log";
+import { type Past, pastOrder } from "../sequenced/log";
 import { type First, Field, type Judged, type Row, type Stored, type Written } from "./field";
 import { Own } from "./own";
 import { type Logged, Records } from "./records";
@@ -359,7 +359,7 @@ export class Folder {
             ordered ? END : this.store.snapshot,
             ROWS,
           )
-        : asked.slice.rows.filter((row) => Log.order(cursorPast(row), control.cursor) > 0);
+        : asked.slice.rows.filter((row) => pastOrder(cursorPast(row), control.cursor) > 0);
     await this.#read(
       asked.field,
       rows.map((row) => row.writer),
@@ -379,7 +379,7 @@ export class Folder {
       let last: number | undefined;
       for (const record of records) {
         if (record.counter <= through) continue;
-        if (asked.cut !== undefined && Log.order(Lines.key(row, record.counter), asked.cut) > 0)
+        if (asked.cut !== undefined && pastOrder(Lines.key(row, record.counter), asked.cut) > 0)
           break;
         applied += 1;
         last = record.counter;

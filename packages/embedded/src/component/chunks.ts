@@ -33,7 +33,7 @@ import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Stamp } from "./stamp";
 import { Controls } from "./sequenced/controls";
-import { Log as Logged, ORIGIN } from "./sequenced/log";
+import { logPast, ORIGIN, pastOrder } from "./sequenced/log";
 import { ROWS } from "./chunked/fold";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
 import type {
@@ -621,8 +621,8 @@ export const backlog = query({
       .query("chunkRows")
       .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("ts", through.ts))
       .take(ROWS + 1);
-    const rows = past.filter((row) => Logged.order(Logged.past(row), through) > 0).length;
-    return { ...(last === null ? through : Logged.past(last)), rows };
+    const rows = past.filter((row) => pastOrder(logPast(row), through) > 0).length;
+    return { ...(last === null ? through : logPast(last)), rows };
   },
 });
 
@@ -638,13 +638,13 @@ export const passed = query({
     const control = await new Controls(ctx.db).row(table, rowId);
     if (control?.link.kind === "wedged") return "wedged";
     if (Controls.narrowed(control)) return null;
-    if (control !== null && Logged.order(Controls.through(control), { ts, seq }) >= 0)
+    if (control !== null && pastOrder(Controls.through(control), { ts, seq }) >= 0)
       return "through";
     const first = await ctx.db
       .query("chunkRows")
       .withIndex("by_row", (q) => q.eq("rowId", rowId).lte("ts", ts))
       .first();
-    return first === null || Logged.order(Logged.past(first), { ts, seq }) > 0 ? "through" : null;
+    return first === null || pastOrder(logPast(first), { ts, seq }) > 0 ? "through" : null;
   },
 });
 

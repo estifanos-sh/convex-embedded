@@ -8,7 +8,7 @@ import type { Cut } from "./cut";
 import { Fragment, type Known, type Run } from "./fragment";
 import type { Ids } from "./ids";
 import { MAX_KEY, MIN_KEY, between } from "./keys";
-import { Log, type Past } from "./log";
+import { type Past, pastOrder } from "./log";
 import { Stepper } from "./stepper";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
@@ -352,7 +352,7 @@ export class Placer {
           });
         }
     const joined = Placer.#joined(runs);
-    joined.sort((a, b) => Log.order(a.at, b.at) || a.run.first.clock - b.run.first.clock);
+    joined.sort((a, b) => pastOrder(a.at, b.at) || a.run.first.clock - b.run.first.clock);
     const units = this.items.flatMap(({ unit }) =>
       unit !== undefined &&
       unit.op.form.kind !== "insert" &&
@@ -422,14 +422,14 @@ export class Placer {
     const held: Item[] = [
       ...absorbed.runs.map((seated) => ({ seated })),
       ...absorbed.units.map((unit) => ({ unit, mask: holds })),
-    ].sort((a, b) => Log.order(Placer.#at(a), Placer.#at(b)));
+    ].sort((a, b) => pastOrder(Placer.#at(a), Placer.#at(b)));
     const out: Item[] = [];
     let next = 0;
     for (const unit of units) {
       if (holds(unit.row.writer.hex, unit.row.counter)) continue;
       for (; next < held.length; next++) {
         const item = held[next];
-        if (item === undefined || Log.order(Placer.#at(item), unit.at) > 0) break;
+        if (item === undefined || pastOrder(Placer.#at(item), unit.at) > 0) break;
         out.push(item);
       }
       out.push({ unit });

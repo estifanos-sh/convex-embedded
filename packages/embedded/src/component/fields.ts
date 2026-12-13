@@ -62,7 +62,26 @@ import {
 } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
 import { Spent } from "./spent";
-import { Log, type Logged, ORIGIN } from "./sequenced/log";
+import {
+  type Logged,
+  ORIGIN,
+  CLOSED,
+  closedRow,
+  decodeLogged,
+  logAbove,
+  logAffords,
+  logBorn,
+  logFeed,
+  logFirst,
+  logFull,
+  logPast,
+  logPrior,
+  logRanged,
+  logSeed,
+  logWithin,
+  pastOrder,
+  spelledRow,
+} from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Admissions } from "./sequenced/admissions";
 import { Receipts } from "./sequenced/receipts";
@@ -188,7 +207,7 @@ const unseeding = async (
   seed: string,
   held: string,
 ): Promise<{ unseeded?: true }> => {
-  const first = await Log.first(db, opened.ref);
+  const first = await logFirst(db, opened.ref);
   const seeded =
     first === undefined ? opened.root === null && (opened.digest ?? held) === seed : first === seed;
   return seeded ? {} : { unseeded: true };
@@ -282,7 +301,7 @@ export const viewed = async (
       : await Field.open(ctx.db, field, kind, snapshot, opened.tail, entered);
   const decoded = row === undefined ? undefined : Row.decode(new Uint8Array(row));
   const prior =
-    decoded === undefined ? undefined : await Log.prior(ctx.db, field, decoded, held.tail.rows);
+    decoded === undefined ? undefined : await logPrior(ctx.db, field, decoded, held.tail.rows);
   const lagged =
     decoded !== undefined &&
     new View(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
@@ -324,11 +343,11 @@ export const viewed = async (
     const head = await held.head(new Writer(new Uint8Array(dot.writer)).hex, dot.counter);
     return head === undefined ? answer([], { below: true }) : answer(head.cuts);
   }
-  const pushed = Log.closed(decoded, prior);
+  const pushed = closedRow(decoded, prior);
   const stated = new View(pushed.frontier);
   if (await held.unstated(stated, pushed.writer.hex)) return answer([], { unstated: true });
   if (framed === true) {
-    if (held.below(stated, Log.ranged(pushed))) return answer([], { below: true });
+    if (held.below(stated, logRanged(pushed))) return answer([], { below: true });
     const past = stated.copy;
     past.raise(pushed.writer.hex, pushed.counter);
     const through = await held.through(past, pushed);
@@ -466,7 +485,7 @@ export const walk = query({
             field,
             held === undefined
               ? undefined
-              : await Log.prior(ctx.db, held.ref, first, held.tail.rows),
+              : await logPrior(ctx.db, held.ref, first, held.tail.rows),
           ] as const;
         }),
       ).then((pairs) => new Map(pairs)),
@@ -523,7 +542,7 @@ export const walk = query({
           continue;
         }
         const before = prior.get(field);
-        const closed = Log.closed(row, before);
+        const closed = closedRow(row, before);
         const stated = new View(closed.frontier);
         why =
           held.root === null
@@ -534,7 +553,7 @@ export const walk = query({
                 ? "lagged"
                 : (await held.unstated(stated, author.hex))
                   ? "unstated"
-                  : held.below(stated, Log.ranged(row))
+                  : held.below(stated, logRanged(row))
                     ? "below"
                     : undefined;
         if (why !== undefined) break;
@@ -929,9 +948,9 @@ const logged = async (
   const closed = async (at: number, field: string): Promise<Row> => {
     const row = admitted(at);
     const reading = spent.now();
-    const prior = await Log.prior(ctx.db, field, row, tailed(field).below(row), from);
+    const prior = await logPrior(ctx.db, field, row, tailed(field).below(row), from);
     spent.add("prior", reading);
-    return Log.closed(row, prior);
+    return closedRow(row, prior);
   };
   const appending = spent.now();
   for (const { step, ...named } of args.adopted)
@@ -1184,7 +1203,7 @@ export const born = mutation({
     const snapshot = ctx.meta.getSnapshotTs();
     const controls = new Controls(ctx.db);
     for (const { field, kind } of fields) {
-      const { slice, shown } = await Log.born(ctx.db, field);
+      const { slice, shown } = await logBorn(ctx.db, field);
       const tail = new Tail(new View(), new View(), [], shown, undefined, [], snapshot);
       await (await Field.open(ctx.db, field, kind, snapshot, tail)).fold(ctx.db, slice, false);
       const root = await ctx.db
@@ -1419,7 +1438,7 @@ export const seed = mutation({
       const held = capabilities.check(identity, field, upTo, cap);
       const proof =
         handed === undefined ? undefined : await proving(ctx.db, field, named, handed, snapshot);
-      const seed = await Log.seed(ctx.db, field, proof?.digest ?? named);
+      const seed = await logSeed(ctx.db, field, proof?.digest ?? named);
       const later = seed !== undefined && seed > held ? seed : held;
       if (proof === undefined) {
         if (seed !== undefined)
@@ -1958,7 +1977,7 @@ const settled = async (
     const first = group[0];
     if (first !== undefined && !same(first.key, key)) {
       commit();
-      if (Log.full(rows, bytes, ops, limit)) {
+      if (logFull(rows, bytes, ops, limit)) {
         stop(key);
         break;
       }
@@ -1976,7 +1995,7 @@ const settled = async (
     }
     const { doc } = line;
     const opened = await fields.open(doc.field);
-    if (opened === undefined || Log.order(key, opened.field.past) <= 0) {
+    if (opened === undefined || pastOrder(key, opened.field.past) <= 0) {
       group.push({ key, ref: doc.field });
       continue;
     }
@@ -1984,7 +2003,7 @@ const settled = async (
       stop(key);
       break;
     }
-    const logged = Log.decode(doc);
+    const logged = decodeLogged(doc);
     const unshown = !(await opened.field.knows(logged));
     const count = counts.get(doc.field) ?? { rows: 0, moves: false };
     if (count.rows > 0 && unshown && !count.moves) {
@@ -2050,7 +2069,7 @@ const settled = async (
     if (hold === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a chunk row of ${table} names no held field`);
     const read = [...(chunks.get(ref)?.values() ?? [])].sort((a, b) =>
-      Log.order(Log.past(a), Log.past(b)),
+      pastOrder(logPast(a), logPast(b)),
     );
     folded.push(
       await holding(store, args, ref, hold, cut, { rows: read, more }, undefined, rooms).catch(
@@ -2061,7 +2080,7 @@ const settled = async (
     );
   }
   const closed = end.kind === "drained" || end.next.ts !== cut.ts;
-  const term = await hand(closed ? { ts: cut.ts, seq: Log.CLOSED } : cut);
+  const term = await hand(closed ? { ts: cut.ts, seq: CLOSED } : cut);
   return await answer(folds, true, term, folded);
 };
 
@@ -2156,17 +2175,17 @@ export const flip = mutation({
         throw hostedError("EMBEDDED_INVARIANT", `a log row of ${table} names no field`);
       const opened = await Field.open(ctx.db, doc.field, kind, snapshot);
       if (opened.moving) return none;
-      if (Log.order(key, opened.past) <= 0) continue;
+      if (pastOrder(key, opened.past) <= 0) continue;
       oldest ??= key;
       next.push({ field: doc.field, opened, doc });
     }
     let flipped = false;
     for (const { field, opened, doc } of next) {
       if (doc.verdict === "refused" || opened.shown.knows(doc.writer, doc.counter)) continue;
-      await Log.above(ctx.db, field, doc.writer, doc.counter);
+      await logAbove(ctx.db, field, doc.writer, doc.counter);
       const { writer, counter, stamp, frontier } = Row.decode(new Uint8Array(doc.row));
       await ctx.db.patch("fieldLog", doc._id, {
-        ...(await Log.spelled(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
+        ...(await spelledRow(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
         verdict: "refused",
       });
       await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field);
@@ -2264,18 +2283,18 @@ export const tails = query({
   handler: async (ctx, { fields, room }) => {
     const snapshot = ctx.meta.getSnapshotTs();
     const lineage = new Lineage(ctx.db);
-    let left = Log.within(room);
+    let left = logWithin(room);
     let stopped = false;
     const out: Infer<ReturnType<typeof tailedValidator>>[] = [];
     for (const { field, cursor, own, upTo: bound } of fields) {
       const upTo = bound !== undefined && bound < snapshot ? bound : snapshot;
-      stopped ||= !Log.affords(left);
+      stopped ||= !logAffords(left);
       if (stopped) {
         out.push({ field, rows: [], prefix: 0, cursor, more: true, named: [], upTo });
         continue;
       }
       const showing = new Display(ctx.db, field);
-      const fed = await Log.feed(ctx.db, field, cursor, upTo, showing, left);
+      const fed = await logFeed(ctx.db, field, cursor, upTo, showing, left);
       left = fed.left;
       stopped = fed.more;
       out.push({

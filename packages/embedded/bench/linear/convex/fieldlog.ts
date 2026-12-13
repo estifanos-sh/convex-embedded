@@ -10,7 +10,7 @@ import {
 import { v } from "convex/values";
 
 import { components } from "./mount";
-import { Log } from "../../../src/component/sequenced/log";
+import { LOG_PAGE } from "../../../src/component/sequenced/log";
 import { Writer } from "../../../src/sequence/id";
 import { Frontier, Row } from "../../../src/sequence/fold/row";
 import schema from "./schema";
@@ -78,7 +78,7 @@ export const tail = query({
   handler: async (ctx, { field, cursor, upTo }) => {
     const [read] = await ctx.runQuery(components.embedded.fields.tails, {
       fields: [{ field, cursor, ...(upTo === undefined ? {} : { upTo }) }],
-      room: Log.PAGE,
+      room: LOG_PAGE,
     });
     return read ?? null;
   },

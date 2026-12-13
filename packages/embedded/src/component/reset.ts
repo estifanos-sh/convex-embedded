@@ -2,7 +2,7 @@ import type { EmbeddedErrorCode } from "../lib/error";
 import { Records } from "./chunked/records";
 import { Meter } from "./meter";
 import { Controls } from "./sequenced/controls";
-import { Log, ORIGIN, type Past } from "./sequenced/log";
+import { ORIGIN, type Past, logPast } from "./sequenced/log";
 import { View } from "./sequenced/view";
 import { Writer } from "../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
@@ -204,7 +204,7 @@ export class Reset {
         ...read,
         unfolded: { row: doc._id, writer: doc.writer, records: [{ counter: doc.counter, code }] },
       });
-      const at = Log.past(doc);
+      const at = logPast(doc);
       if (doc.verdict === "refused") yield denied(FLIPPED);
       else if (
         cursor === null ||
@@ -244,7 +244,7 @@ export class Reset {
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
     const past = {
-      ...(root === null ? ORIGIN : Log.past(root.upTo)),
+      ...(root === null ? ORIGIN : logPast(root.upTo)),
       table: owner.table,
       rowId: owner.rowId,
     };

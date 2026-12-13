@@ -17,7 +17,7 @@ import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
 import { Lineage, type Named, type Positions } from "../component/sequenced/lineage";
-import { Log } from "../component/sequenced/log";
+import { logRanged } from "../component/sequenced/log";
 import { samePresent } from "../component/sequenced/same";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
@@ -192,7 +192,7 @@ export class Bases {
         field,
         ref,
         row,
-        ranged: Log.ranged(decoded),
+        ranged: logRanged(decoded),
         ...(seed === undefined ? {} : { seed }),
       };
     });

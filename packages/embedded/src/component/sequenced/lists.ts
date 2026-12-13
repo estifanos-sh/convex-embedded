@@ -8,7 +8,7 @@ import { Fold } from "../../sequence/fold/field";
 import { type Frontier, type Op, Row } from "../../sequence/fold/row";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";
-import { Log, type Logged } from "./log";
+import { type Logged, logPast, logRanged, logStamped } from "./log";
 import { Marks } from "./marks";
 import { type Listed as Carried, Tail } from "./tail";
 import { pathSlot } from "./route";
@@ -189,7 +189,7 @@ function markStands(
       (row) =>
         seed.knows(row.writer.hex, row.counter) ||
         (row.stamp > stamp &&
-          (!Log.ranged(row) ||
+          (!logRanged(row) ||
             seed.past(new View(row.frontier)).every(([writer]) => writer === row.writer.hex))),
     )
   );
@@ -249,7 +249,7 @@ async function storedList(
   if (held !== undefined) return { mark, bytes, tail: held };
   const tail: Carried[] = [];
   for await (const listed of pastLists(db, field, slot, mark))
-    tail.push({ row: listed.row, ...Log.past(listed) });
+    tail.push({ row: listed.row, ...logPast(listed) });
   carried?.carry(key, tail);
   return { mark, bytes, tail };
 }
@@ -355,7 +355,7 @@ function coveredRows(seeded: View, stored: readonly Row[], later: readonly Row[]
   let lowest = Infinity;
   const name = (row: Row): void => {
     lowest = Math.min(lowest, row.stamp);
-    if (!Log.ranged(row)) return;
+    if (!logRanged(row)) return;
     const frontier = new View(row.frontier);
     for (const writer of writers)
       if (writer !== row.writer.hex)
@@ -406,7 +406,7 @@ export async function storeList(
   await db.insert("fieldLists", {
     field,
     slot: pathSlot(path),
-    ts: Log.stamped(db, ts),
+    ts: logStamped(db, ts),
     seq,
     row: held.encode().slice().buffer,
   });

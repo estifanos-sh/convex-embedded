@@ -18,7 +18,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { fold, hosted, compile } from "../../src/component/fields";
 import { Field } from "../../src/component/sequenced/field";
 import { Fragment, type Known } from "../../src/component/sequenced/fragment";
-import { Log } from "../../src/component/sequenced/log";
+import { appendLog } from "../../src/component/sequenced/log";
 import { Placer, type Unit } from "../../src/component/sequenced/placed";
 import { pathSlot } from "../../src/component/sequenced/route";
 import type { Ranks } from "../../src/component/sequenced/ranks";
@@ -453,7 +453,7 @@ export class LocatedCheck {
     const seq = this.#seq;
     const shown = await this.store.run(async (ctx, snapshot) => {
       const db = LocatedCheck.db(ctx);
-      await Log.append(db, FIELD, OWNER, row, seq, { verdict: "rendered" });
+      await appendLog(db, FIELD, OWNER, row, seq, { verdict: "rendered" });
       const field = await Field.open(db, FIELD, KIND, snapshot, new Tail());
       const next = field.shown;
       next.raise(author.writer.hex, counter);

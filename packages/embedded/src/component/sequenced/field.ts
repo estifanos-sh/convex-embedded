@@ -15,7 +15,24 @@ import { type Cut, pathSteps, presentValue, splicedCuts } from "./cut";
 import { Ids } from "./ids";
 import { Registers, registerWrite, storeWrites, type Write } from "./keyed";
 import { type Read, foldList, listValue, settleList } from "./lists";
-import { Log, type Logged, ORIGIN, type Past } from "./log";
+import {
+  type Logged,
+  ORIGIN,
+  type Past,
+  OWN,
+  logDigested,
+  logDots,
+  logEarliest,
+  logFlagged,
+  logHas,
+  logNamed,
+  logPast,
+  logRanged,
+  logStamped,
+  ownLogged,
+  pastOrder,
+  shownLog,
+} from "./log";
 import { Newest } from "./newest";
 import { PAGE_SCALARS, Placer, type Unit } from "./placed";
 import { Ranks } from "./ranks";
@@ -162,7 +179,7 @@ export class Field {
     const tail = new Tail();
     if (root !== null && rendered !== null) {
       const at = typeof root.at === "bigint" ? root.at : undefined;
-      const digest = await Log.digested(db, ref, Log.past(root.upTo), at, snapshot);
+      const digest = await logDigested(db, ref, logPast(root.upTo), at, snapshot);
       if (digest !== undefined) tail.rendered(digest);
     }
     const field = new Field(db, ref, kind, root, rendered, tail, true);
@@ -211,14 +228,14 @@ export class Field {
   ): Promise<void> {
     if (root === null || rendered === null) return;
     const { at } = root;
-    const cursor = Log.past(root.upTo);
+    const cursor = logPast(root.upTo);
     await tail.open(
       View.decode(root.state),
       View.decode(rendered.shown),
       typeof at === "bigint" ? at : undefined,
       snapshot,
       async (after) =>
-        await Log.shown(
+        await shownLog(
           db,
           ref,
           after === undefined || after < cursor.ts ? cursor : after,
@@ -234,7 +251,7 @@ export class Field {
     if (rendered === true || this.#known.knows(writer, row.counter)) return true;
     if (this.#shown.kind === "read") return false;
     const { flagged } = this.#shown;
-    const last = flagged.get(writer) ?? (await Log.flagged(this.db, this.ref, writer));
+    const last = flagged.get(writer) ?? (await logFlagged(this.db, this.ref, writer));
     flagged.set(writer, last);
     return last >= row.counter;
   }
@@ -299,7 +316,7 @@ export class Field {
   }
 
   get past(): Past {
-    return this.root === null ? ORIGIN : Log.past(this.root.upTo);
+    return this.root === null ? ORIGIN : logPast(this.root.upTo);
   }
 
   /** {@link State} */
@@ -332,7 +349,7 @@ export class Field {
     pushed?: Row,
   ): Promise<{ view: View; cuts: Cut[] } | undefined> {
     const stated = pushed === undefined ? undefined : new View(pushed.frontier);
-    if (pushed !== undefined && stated !== undefined && this.below(stated, Log.ranged(pushed)))
+    if (pushed !== undefined && stated !== undefined && this.below(stated, logRanged(pushed)))
       return undefined;
     const view = this.shown;
     view.raise(writer, stated === undefined ? counter - 1 : stated.get(writer));
@@ -549,7 +566,7 @@ export class Field {
           const placing = await Placer.open(
             ids,
             this.#tree(slot),
-            under.length === 0 ? units : [...units, ...under].sort((a, b) => Log.order(a.at, b.at)),
+            under.length === 0 ? units : [...units, ...under].sort((a, b) => pastOrder(a.at, b.at)),
             since,
             this.#absorbed(slot, ...steps.flat()),
           );
@@ -898,7 +915,7 @@ export class Field {
       named.past(this.state),
       this.entered,
       this.shown,
-      async (missing) => Log.dots(this.db, this.ref, missing),
+      async (missing) => logDots(this.db, this.ref, missing),
     );
     const least = new View(
       named.held.map(([writer, counter]) => [
@@ -955,7 +972,7 @@ export class Field {
     const { shown } = this;
     for (const [named, counter] of after.held)
       if (named !== writer && counter > shown.get(named))
-        if (!(await Log.has(this.db, this.ref, named, counter))) return true;
+        if (!(await logHas(this.db, this.ref, named, counter))) return true;
     return false;
   }
 
@@ -1003,17 +1020,17 @@ export class Field {
             : [],
       );
     const taken = await this.tail.take(ranges, this.entered, this.shown, async (missing) =>
-      Log.dots(this.db, this.ref, missing),
+      logDots(this.db, this.ref, missing),
     );
     const rows =
       pending === undefined || !named.knows(pending.writer.hex, pending.counter)
         ? taken
-        : [...taken, Log.own(pending, Number.MAX_SAFE_INTEGER)];
+        : [...taken, ownLogged(pending, Number.MAX_SAFE_INTEGER)];
     const { moved, since } = await this.#moved(before, after);
     const regions = this.#paged ? [] : moved.map(({ row }) => row);
     const stated = pending === undefined ? undefined : new View(pending.frontier);
     const behind =
-      pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
+      pending !== undefined && stated !== undefined && this.below(stated, logRanged(pending));
     const [cuts = []] = await this.cuts(
       rows,
       regions,
@@ -1039,7 +1056,7 @@ export class Field {
     return ranges.length === 0
       ? []
       : await this.tail.take(ranges, this.entered, this.shown, async (missing) =>
-          Log.dots(this.db, this.ref, missing),
+          logDots(this.db, this.ref, missing),
         );
   }
 
@@ -1058,7 +1075,7 @@ export class Field {
       excluded.length === 0
         ? undefined
         : excluded.every(([writer]) => lagging.has(writer))
-          ? moved.reduce((least, { ts }) => (ts < least ? ts : least), Log.OWN)
+          ? moved.reduce((least, { ts }) => (ts < least ? ts : least), OWN)
           : 0n;
     return { moved, since };
   }
@@ -1070,7 +1087,7 @@ export class Field {
     const key = (range: readonly [string, number, number]): string =>
       `${earliest ? "\u0003" : "\u0002"}${range.join()}`;
     const read = ranges.filter((range) => !this.#read.has(key(range)));
-    const fresh = await (earliest ? Log.earliest : Log.dots)(
+    const fresh = await (earliest ? logEarliest : logDots)(
       this.db,
       this.ref,
       read.filter((range) => this.tail.carried(key(range)) === undefined),
@@ -1097,7 +1114,7 @@ export class Field {
     }
     return ranges
       .flatMap((range) => this.#read.get(key(range)) ?? [])
-      .sort((a, b) => Log.order(a, b));
+      .sort((a, b) => pastOrder(a, b));
   }
 
   /** {@link RootLaw}, {@link Shown}, {@link Born}, {@link Released} */
@@ -1154,7 +1171,7 @@ export class Field {
     const after = before.union(keep);
     const tail = renders
       ? await this.tail.take(before.past(keep), true, before, async (missing) =>
-          Log.dots(this.db, this.ref, missing),
+          logDots(this.db, this.ref, missing),
         )
       : [];
     const rows = [...slice, ...tail];
@@ -1228,9 +1245,9 @@ export class Field {
     await Promise.all(garbage.flatMap((id) => Field.#gone(db, id)));
     const last = slice.at(-1);
     this.#folded = [...containers.values()];
-    const upTo = last === undefined ? root.upTo : { ts: Log.stamped(db, last.ts), seq: last.seq };
+    const upTo = last === undefined ? root.upTo : { ts: logStamped(db, last.ts), seq: last.seq };
     const at = typeof root.at === "bigint" ? root.at : undefined;
-    const digest = slice.findLast((logged) => Log.named(logged, at) !== undefined)?.digest;
+    const digest = slice.findLast((logged) => logNamed(logged, at) !== undefined)?.digest;
     await db.patch("fieldRoots", root._id, {
       upTo,
       state: keep.bytes,
@@ -1267,7 +1284,7 @@ export class Field {
   /** {@link TailLaw} */
   async rows(view: View): Promise<Logged[]> {
     return await this.tail.take(view.past(this.state), this.entered, this.shown, async (missing) =>
-      Log.dots(this.db, this.ref, missing),
+      logDots(this.db, this.ref, missing),
     );
   }
 

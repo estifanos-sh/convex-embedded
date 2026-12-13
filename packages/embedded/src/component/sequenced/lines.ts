@@ -1,6 +1,6 @@
 import type { Doc, QueryCtx } from "../server";
 import { Records } from "../chunked/records";
-import { Log, type Past } from "./log";
+import { type Past, CLOSED, OWN, logAfter, logPast, pastOrder, rowLog } from "./log";
 import type { Cursor, Slice, Unmoved } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Cursor} */
@@ -42,14 +42,14 @@ export class Lines {
     row: Pick<Doc<"chunkRows">, "ts" | "seq" | "hosted">,
     counter: number,
   ): Past {
-    const ts = typeof row.ts === "bigint" ? row.ts : Log.OWN;
+    const ts = typeof row.ts === "bigint" ? row.ts : OWN;
     return row.hosted === undefined ? { ts, seq: counter + 1 } : { ts, seq: row.seq };
   }
 
   async *walk(table: string, rowId: string, past: Past, snapshot: bigint): AsyncGenerator<Line> {
     const logs = (
       this.logs.logged
-        ? Log.row(this.db, table, rowId, past, snapshot)
+        ? rowLog(this.db, table, rowId, past, snapshot)
         : Lines.#none<Doc<"fieldLog">>()
     )[Symbol.asyncIterator]();
     const chunks = (this.logs.held ? this.#chunks(rowId, past, snapshot) : Lines.#none<Line>())[
@@ -61,8 +61,8 @@ export class Lines {
       const doc = log.done === true ? undefined : log.value;
       const line = chunk.done === true ? undefined : chunk.value;
       if (doc === undefined && line === undefined) return;
-      if (doc !== undefined && (line === undefined || Log.order(Log.past(doc), line.key) <= 0)) {
-        yield { kind: "log", key: Log.past(doc), doc };
+      if (doc !== undefined && (line === undefined || pastOrder(logPast(doc), line.key) <= 0)) {
+        yield { kind: "log", key: logPast(doc), doc };
         log = await logs.next();
       } else if (line !== undefined) {
         yield line;
@@ -77,8 +77,8 @@ export class Lines {
     rowId: string,
     past: Past,
   ): Promise<{ key: Past; wake?: string; held?: true } | null> {
-    const logged = this.logs.logged ? await Log.after(this.db, table, rowId, past) : null;
-    const key = logged === null ? undefined : Log.past(logged);
+    const logged = this.logs.logged ? await logAfter(this.db, table, rowId, past) : null;
+    const key = logged === null ? undefined : logPast(logged);
     let first: { key: Past; wake?: string } | null =
       logged === null || key === undefined
         ? null
@@ -86,12 +86,12 @@ export class Lines {
     if (!this.logs.held) return first;
     let held = false;
     for await (const row of this.#rows(rowId, past)) {
-      const at = Lines.keys(row).find((each) => Log.order(each, past) > 0);
+      const at = Lines.keys(row).find((each) => pastOrder(each, past) > 0);
       if (at === undefined) continue;
       held = true;
-      if (first === null || Log.order(at, first.key) < 0)
+      if (first === null || pastOrder(at, first.key) < 0)
         first = { key: at, ...(row.wake === undefined ? {} : { wake: row.wake }) };
-      if (Log.order(Log.past(row), past) > 0) break;
+      if (pastOrder(logPast(row), past) > 0) break;
     }
     return first === null || !held ? first : { ...first, held: true };
   }
@@ -100,7 +100,7 @@ export class Lines {
   #rows(rowId: string, past: Past, snapshot?: bigint): AsyncIterable<Doc<"chunkRows">> {
     return this.db.query("chunkRows").withIndex("by_row", (q) => {
       const from =
-        past.seq === Log.CLOSED
+        past.seq === CLOSED
           ? q.eq("rowId", rowId).gt("ts", past.ts)
           : q.eq("rowId", rowId).gte("ts", past.ts);
       return snapshot === undefined ? from : from.lte("ts", snapshot);
@@ -111,16 +111,16 @@ export class Lines {
   async *#chunks(rowId: string, past: Past, snapshot: bigint): AsyncGenerator<Line> {
     let held: Line[] = [];
     let ts: bigint | undefined;
-    const sorted = (): Line[] => held.sort((a, b) => Log.order(a.key, b.key));
+    const sorted = (): Line[] => held.sort((a, b) => pastOrder(a.key, b.key));
     for await (const row of this.#rows(rowId, past, snapshot)) {
-      const at = Log.past(row).ts;
+      const at = logPast(row).ts;
       if (ts !== undefined && at !== ts) {
         yield* sorted();
         held = [];
       }
       ts = at;
       for (const key of Lines.keys(row))
-        if (Log.order(key, past) > 0)
+        if (pastOrder(key, past) > 0)
           held.push({
             kind: "chunk",
             key,

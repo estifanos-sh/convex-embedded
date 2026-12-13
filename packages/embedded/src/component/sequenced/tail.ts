@@ -5,7 +5,7 @@ import { LIMITS } from "../../lib/limits";
 import { Row } from "../../sequence/fold/row";
 import { Absorbed, absorbedValidator } from "./absorbed";
 import { arrayBuffer } from "./bytes";
-import { Log, type Logged } from "./log";
+import { type Logged, OWN, logNamed, ownLogged, pastOrder } from "./log";
 import { pathSlot } from "./route";
 import { View } from "./view";
 import type { Stored } from "./lists";
@@ -108,10 +108,7 @@ export class Tail {
     const held = this.#rows.get(writer) ?? new Map<number, Logged>();
     const own = held.get(read.row.counter);
     const logged =
-      read.ts !== Log.OWN &&
-      own?.ts === Log.OWN &&
-      own.seq === read.seq &&
-      own.refused === read.refused
+      read.ts !== OWN && own?.ts === OWN && own.seq === read.seq && own.refused === read.refused
         ? own
         : read;
     if (!held.has(logged.row.counter)) {
@@ -292,7 +289,7 @@ export class Tail {
     for (const candidate of rows) {
       const bytes = new Uint8Array(candidate.row);
       if (mine === undefined || mine.some((byte, index) => bytes[index] !== byte)) continue;
-      if (last === undefined || Log.order(last, candidate) < 0) last = candidate;
+      if (last === undefined || pastOrder(last, candidate) < 0) last = candidate;
     }
     return {
       covered,
@@ -355,7 +352,7 @@ export class Tail {
       const { counter } = logged.row;
       this.#hold(logged);
       this.#shown.raise(hex, counter);
-      digest = Log.named(logged, at) ?? digest;
+      digest = logNamed(logged, at) ?? digest;
       if (counter !== held.get(hex) + 1) continue;
       held.raise(hex, counter);
       this.#covered.raise(hex, counter);
@@ -388,7 +385,7 @@ export class Tail {
           ({ row }) => row.counter > low && row.counter <= high,
         ),
       )
-      .sort((a, b) => Log.order(a, b));
+      .sort((a, b) => pastOrder(a, b));
   }
 
   /** {@link TailLaw} */
@@ -402,7 +399,7 @@ export class Tail {
   }
 
   logged(row: Row, seq: number, refused = false, shown = false): void {
-    this.read({ ...Log.own(row, seq), refused }, shown);
+    this.read({ ...ownLogged(row, seq), refused }, shown);
   }
 
   /** {@link TailLaw} */

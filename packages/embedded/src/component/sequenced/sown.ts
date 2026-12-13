@@ -1,7 +1,7 @@
 import { compare } from "../../lib/compare";
 import type { QueryCtx, Doc } from "../server";
 import { Fragment, type Known, type Mark, type Run } from "./fragment";
-import { type Allowance, Log, type Past } from "./log";
+import { type Allowance, type Past, logMoved, logPast } from "./log";
 import { pathSlot } from "./route";
 import { View } from "./view";
 import type { Paged, Root, Sown as SownLaw } from "../../../../../docs/spec/fields/log.yaml";
@@ -40,7 +40,7 @@ export function sownHeader(root: Doc<"fieldRoots">): Header {
   const order = ([a]: readonly [string, number], [b]: readonly [string, number]) => compare(a, b);
   return {
     slot: pathSlot([]),
-    upTo: Log.past(root.upTo),
+    upTo: logPast(root.upTo),
     floored: typeof root.floored === "bigint" ? root.floored : 0n,
     state: root.state,
     frontier: frontier.sort(order),
@@ -61,7 +61,7 @@ export async function sownPart(
     .withIndex("by_field", (q) => q.eq("field", field))
     .first();
   if (live === null) return { kind: "gone" };
-  if ((header.upTo.ts !== 0n || header.upTo.seq !== 0) && (await Log.moved(db, field, header.upTo)))
+  if ((header.upTo.ts !== 0n || header.upTo.seq !== 0) && (await logMoved(db, field, header.upTo)))
     return { kind: "diverged" };
   const buried = await db
     .query("fieldRoots")

@@ -10,7 +10,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { cursorValidator, tailedValidator } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
-import { Log } from "../component/sequenced/log";
+import { LOG_FIELD, logAffords } from "../component/sequenced/log";
 import { record } from "../lib/record";
 import type { Installation } from "./installation";
 import { KnownPrints } from "./known";
@@ -666,8 +666,8 @@ export class Page {
     if (fields.length === 0) return [];
     const left = await new Meter(ctx).residual(
       Meter.plus(Meter.CALL, {
-        documentsRead: Log.FIELD.documents,
-        databaseQueries: Log.FIELD.ranges,
+        documentsRead: LOG_FIELD.documents,
+        databaseQueries: LOG_FIELD.ranges,
       }),
     );
     const room = {
@@ -675,7 +675,7 @@ export class Page {
       documents: left.documentsRead,
       ranges: left.databaseQueries,
     };
-    if (!Log.affords({ ...room, taken: true })) {
+    if (!logAffords({ ...room, taken: true })) {
       const snapshot = ctx.meta.getSnapshotTs();
       return fields.map(({ field, cursor, upTo }) => ({
         field,

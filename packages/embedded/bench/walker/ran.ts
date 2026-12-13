@@ -4,7 +4,7 @@ import { viewed } from "../../src/component/fields";
 import { Meter } from "../../src/component/meter";
 import type { QueryCtx } from "../../src/component/server";
 import { Handed } from "../../src/component/sequenced/handed";
-import { Log } from "../../src/component/sequenced/log";
+import { closedRow, logPrior } from "../../src/component/sequenced/log";
 import { Tail } from "../../src/component/sequenced/tail";
 import { stamp, Author } from "../../src/component/sequenced/author";
 import { Writer } from "../../src/sequence/id";
@@ -100,7 +100,7 @@ export class Ran {
             );
             const pushed = Tail.decode(held);
             pushed.logged(
-              Log.closed(row, await Log.prior(ctx.db, ask.field, row, pushed.rows)),
+              closedRow(row, await logPrior(ctx.db, ask.field, row, pushed.rows)),
               record.seq,
             );
             deltas.set(ask.field, new Handed(tail).merge(view.tail).merge(pushed.delta));

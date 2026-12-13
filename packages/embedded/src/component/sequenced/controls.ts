@@ -1,5 +1,5 @@
 import type { Doc, QueryCtx } from "../server";
-import { ORIGIN, Log, type Past } from "./log";
+import { ORIGIN, type Past, logAfter, logPast, pastOrder } from "./log";
 import type { Control, Shown, Started, Wedged } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Key = Past;
@@ -17,7 +17,7 @@ export class Controls {
 
   /** {@link Control} */
   static through(this: void, control: Doc<"rowControls">): Key {
-    return control.through === undefined ? ORIGIN : Log.past(control.through);
+    return control.through === undefined ? ORIGIN : logPast(control.through);
   }
 
   /** {@link Wedged} */
@@ -76,7 +76,7 @@ export class Controls {
       .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", writer).lt("counter", counter))
       .order("desc")
       .first();
-    return last === null || last.verdict === "rendered" || Log.order(Log.past(last), through) <= 0;
+    return last === null || last.verdict === "rendered" || pastOrder(logPast(last), through) <= 0;
   }
 
   async #begun(table: string, rowId: string): Promise<Begun> {
@@ -91,7 +91,7 @@ export class Controls {
     return {
       fields: new Set(controls.map(({ field }) => field)),
       through,
-      past: control !== null && (await Log.after(this.db, table, rowId, through)) !== null,
+      past: control !== null && (await logAfter(this.db, table, rowId, through)) !== null,
     };
   }
 

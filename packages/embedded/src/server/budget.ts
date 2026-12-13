@@ -1,5 +1,5 @@
 import { Meter, WARNING } from "../component/meter";
-import { Log } from "../component/sequenced/log";
+import { LOG_FIELD, LOG_PAGE } from "../component/sequenced/log";
 import { Seal } from "../lib/seal";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -12,11 +12,11 @@ export class Budget {
   static readonly LINE = Math.floor(WARNING * LIMITS.functionResultBytes);
   /** {@link Tail}, {@link Walked} */
   static readonly TAILS: Partial<Usage> = Meter.plus(Meter.CALL, {
-    documentsRead: Log.PAGE.documents + Log.FIELD.documents,
-    databaseQueries: Log.PAGE.ranges + Log.FIELD.ranges,
-    bytesRead: Log.PAGE.bytes + LIMITS.documentBytes,
+    documentsRead: LOG_PAGE.documents + LOG_FIELD.documents,
+    databaseQueries: LOG_PAGE.ranges + LOG_FIELD.ranges,
+    bytesRead: LOG_PAGE.bytes + LIMITS.documentBytes,
   });
-  static readonly TAILED = Log.PAGE.bytes + LIMITS.documentBytes;
+  static readonly TAILED = LOG_PAGE.bytes + LIMITS.documentBytes;
 
   #bytes = 0;
   #rows = 0;
