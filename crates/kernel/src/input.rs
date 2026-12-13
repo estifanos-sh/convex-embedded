@@ -40,9 +40,9 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/sync/peers.yaml, Dialed
-    pub(super) fn book(&self, key: &[u8]) -> Message {
+    pub(super) fn book(&mut self, key: &[u8]) -> Message {
         let found = match <&[u8; 32]>::try_from(key) {
-            Ok(key) => crate::broken::stepped(&self.store, |step| step.book().read(key)),
+            Ok(key) => self.stored(&mut |step| step.book().read(key)),
             Err(_) => Ok(Vec::new()),
         };
         match found {

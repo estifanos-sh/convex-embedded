@@ -226,18 +226,17 @@ impl Core {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
         };
-        let barrier =
-            match crate::broken::stepped(&self.store, |step| step.remote().envelope().span()) {
-                Ok((_, high)) => high,
-                Err(error) => {
-                    return self.outbox.settle(
-                        call,
-                        CoreAnswer::Failed {
-                            failure: binding::Failure::from(error),
-                        },
-                    );
-                }
-            };
+        let barrier = match self.stored(&mut |step| step.remote().envelope().span()) {
+            Ok((_, high)) => high,
+            Err(error) => {
+                return self.outbox.settle(
+                    call,
+                    CoreAnswer::Failed {
+                        failure: binding::Failure::from(error),
+                    },
+                );
+            }
+        };
         self.hosted.defer(
             call,
             request.name.clone(),
@@ -327,9 +326,7 @@ impl Core {
                 .outbox
                 .settle(call, answer_of(crate::handlers::answered(record))),
             Ok(None) => {
-                let barrier = match crate::broken::stepped(&self.store, |step| {
-                    step.remote().envelope().span()
-                }) {
+                let barrier = match self.stored(&mut |step| step.remote().envelope().span()) {
                     Ok((_, high)) => high,
                     Err(error) => {
                         return self.outbox.settle(

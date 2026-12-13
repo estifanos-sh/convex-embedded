@@ -121,9 +121,9 @@ impl RoomWork {
             Self::Land(units) => rooms.land(store, units),
             Self::Landed(table, row, online) => rooms.landed(store, table, row, *online),
             Self::Settled(principal, mutation, rejected) => {
-                rooms.settled(*principal, mutation, *rejected)
+                rooms.settled(store, *principal, (mutation, *rejected))
             }
-            Self::Refused(principal) => rooms.refused(*principal),
+            Self::Refused(principal) => rooms.refused(store, *principal),
         }
     }
 }

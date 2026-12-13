@@ -3498,6 +3498,7 @@ fn typed_at(dir: &Path, n: u64) -> Result<[u64; 5], String> {
         costs[3] += turn_writes;
         costs[4] += work() - before;
         device.settled(
+            &store,
             Principal::replica(&[1; 16], counter),
             &push.mutation_id,
             false,
@@ -4844,7 +4845,12 @@ fn spared_decided(dir: &Path) -> Result<bool, String> {
     device
         .committed(&store, (&push, &written), [1; 16])
         .map_err(failed)?;
-    device.settled(Principal::replica(&[1; 16], 1), &push.mutation_id, false);
+    device.settled(
+        &store,
+        Principal::replica(&[1; 16], 1),
+        &push.mutation_id,
+        false,
+    );
     let mut marks = sequence::room::Marks::default();
     marks.take(&scope(), author(1), 0);
     let mut encoded = value::Writer::new();
@@ -5423,6 +5429,7 @@ fn account_typed(dir: &Path, n: u64) -> Result<[u64; 5], String> {
         costs[3] += turn_writes;
         costs[4] += work() - before;
         device.settled(
+            &store,
             Principal::replica(&[1; 16], counter),
             &push.mutation_id,
             false,

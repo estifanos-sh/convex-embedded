@@ -603,55 +603,58 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn settled(
         &mut self,
+        store: &storage::Step<'_>,
         principal: Principal,
-        mutation_id: &str,
-        rejected: bool,
+        (mutation_id, rejected): (&str, bool),
     ) -> Result<Moved, StorageError> {
-        self.decided(principal, Some((mutation_id, rejected)))
+        self.decided(store, principal, Some((mutation_id, rejected)))
     }
 
     /// docs/spec/sync/peers.yaml, Released, Carried
-    pub(crate) fn refused(&mut self, principal: Principal) -> Result<Moved, StorageError> {
-        self.decided(principal, None)
+    pub(crate) fn refused(
+        &mut self,
+        store: &storage::Step<'_>,
+        principal: Principal,
+    ) -> Result<Moved, StorageError> {
+        self.decided(store, principal, None)
     }
 
     fn decided(
         &mut self,
+        store: &storage::Step<'_>,
         principal: Principal,
         settlement: Option<(&str, bool)>,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
-        let Some(store) = self.held.values().next().map(|room| room.stream.store()) else {
+        if self.held.is_empty() {
             return Ok(Moved::default());
-        };
-        crate::broken::stepped(&store, |step| {
-            self.event(step, |event, streams, seed| {
-                let mut moved = Moved::default();
-                for (_, stream) in streams {
-                    moved.join(
-                        stream
-                            .lend_in(event, |stream, order| {
-                                if let Some((mutation, rejected)) = settlement {
-                                    order.room.answered(&principal.writer, principal.counter);
-                                    order.room.claims_mut().settle(mutation, rejected);
-                                }
-                                if settlement.is_none_or(|(_, rejected)| rejected)
-                                    && let Some(seed) = seed
-                                    && let Some((header, _)) =
-                                        order.room.principal(&principal.writer, principal.counter)
-                                {
-                                    let (author, turn) = (header.author, header.turn);
-                                    let signature =
-                                        seed.said(&remote::link::room::statement(&header.digest));
-                                    stream.deciding(order, None, (author, turn), signature);
-                                    order.room.answered(&principal.writer, principal.counter);
-                                }
-                            })?
-                            .1,
-                    );
-                }
-                Ok(moved)
-            })
+        }
+        self.event(store, |event, streams, seed| {
+            let mut moved = Moved::default();
+            for (_, stream) in streams {
+                moved.join(
+                    stream
+                        .lend_in(event, |stream, order| {
+                            if let Some((mutation, rejected)) = settlement {
+                                order.room.answered(&principal.writer, principal.counter);
+                                order.room.claims_mut().settle(mutation, rejected);
+                            }
+                            if settlement.is_none_or(|(_, rejected)| rejected)
+                                && let Some(seed) = seed
+                                && let Some((header, _)) =
+                                    order.room.principal(&principal.writer, principal.counter)
+                            {
+                                let (author, turn) = (header.author, header.turn);
+                                let signature =
+                                    seed.said(&remote::link::room::statement(&header.digest));
+                                stream.deciding(order, None, (author, turn), signature);
+                                order.room.answered(&principal.writer, principal.counter);
+                            }
+                        })?
+                        .1,
+                );
+            }
+            Ok(moved)
         })
     }
 

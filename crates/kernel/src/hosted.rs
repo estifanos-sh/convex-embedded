@@ -510,8 +510,7 @@ impl Core {
                 .extend(plain.into_iter().map(|(asked, _)| asked));
             return self.unbar(&calls);
         }
-        let low = match crate::broken::stepped(&self.store, |step| step.remote().envelope().span())
-        {
+        let low = match self.stored(&mut |step| step.remote().envelope().span()) {
             Ok((low, _)) => low,
             Err(error) => {
                 let answer = CoreAnswer::Failed {
