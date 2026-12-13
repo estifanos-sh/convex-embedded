@@ -24,6 +24,7 @@ import type { Bind, One } from "../../../docs/spec/files/upload.yaml";
 import type { Downloads, Absent, Refused } from "../../../docs/spec/files/hosted.yaml";
 import type { Holds } from "../../../docs/spec/queries/watches.yaml";
 import type { Resolved } from "../../../docs/spec/sync/hosted.yaml";
+import type { First } from "../../../docs/spec/storage/ids.md";
 
 /**
  * Local commits, each a pull, that a device whose downloads keep failing makes once it settles:
@@ -149,7 +150,9 @@ type Folder = {
  * resolves, the watch answering no `null` ({@link Holds}). In the next, a device holding a paper,
  * as a screen showing its title does ({@link Unreturned}), and its page and outline makes a split
  * the deployment's replay refuses, one it leaves unwritten, and
- * `AFTER` more, each once the last one's block refiled or left, so it lands while the watches hold
+ * `AFTER` more, each once the outline drops the last one's block or, where the deployment wrote
+ * it, names it by the id this device minted ({@link First}) or the deployment's, so it lands while
+ * the watches hold
  * their answers: each resolves, and both answer the deployment's blocks ({@link Holds}). A split
  * the deployment runs for the device (a run that threw there, or one naming a row it does not
  * hold) answers the deployment's own id: that block never refiles, and the next split waits for the
@@ -763,15 +766,13 @@ export class StoredCheck {
       outlineMoved();
       if (pageShows()) pageMatched();
     });
-    const refiled = (block: string) => {
-      const minted = Minted.owner(block) !== undefined;
-      return new Promise<void>((resolve) => {
+    const refiled = ({ block, written }: { block: string; written: boolean }) =>
+      new Promise<void>((resolve) => {
         outlineMoved = () => {
-          if (shownOutline !== undefined && shownOutline.includes(block) !== minted) resolve();
+          if (shownOutline !== undefined && shownOutline.includes(block) === written) resolve();
         };
         outlineMoved();
       });
-    };
     const matched = () =>
       new Promise<void>((resolve) => {
         pageMatched = resolve;
@@ -784,7 +785,7 @@ export class StoredCheck {
     await bounded("the page's first answer", matched());
     const resolved: { write: string; ms: number }[] = [];
     let last: string = first[0];
-    let created: string | undefined;
+    let created: { block: string; written: boolean } | undefined;
     const timed = async (write: string, gate: number) => {
       if (created !== undefined)
         await bounded("the last split's block to refile or land", refiled(created));
@@ -794,7 +795,7 @@ export class StoredCheck {
         paging.mutation(split, { id: last, at: 1, base: "ab", gate }).then(
           (answer) => {
             if (typeof answer !== "string") return;
-            created = answer;
+            created = { block: answer, written: gate === 2 };
             if (gate === 2) last = answer;
           },
           () => {},

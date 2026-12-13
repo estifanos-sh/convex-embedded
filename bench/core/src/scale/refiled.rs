@@ -6,10 +6,10 @@
 //! device holds no row of, which the deployment runs for it (docs/spec/mutations/online.yaml,
 //! Unheld), and `AFTER` more, each after the last one's block refiled, left or landed, the
 //! deployment's scheduled jobs run inline or after each answer: every block a split created on
-//! the device leaves the outline by the id the device minted once its push is answered
-//! (docs/spec/fields/lineage.yaml, Respelled; docs/spec/storage/ids.md, Settled), the forwarded
-//! split's block is named by the deployment's id, which resolves the call once the device reads
-//! it (docs/spec/sync/hosted.yaml, Resolved), and the outline and the page end holding the
+//! the device stays in the outline by the id the device minted once its push is answered
+//! (docs/spec/storage/ids.md, First, Settled), the forwarded split's block is named by the
+//! deployment's id, which resolves the call once the device reads it
+//! (docs/spec/sync/hosted.yaml, Resolved), and the outline and the page end holding the
 //! deployment's blocks. As the check splits again the moment the outline shows the last split
 //! settled, the eager cases run the next split then, the core's other frames still unanswered,
 //! answered one at a time or together (`Socket::batched`); the early cases hand each mutation's
@@ -265,12 +265,14 @@ struct Case {
     refiled: bool,
 }
 
-/// Whether the outline shows the split that answered `created` settled: a block the device minted
-/// gone from it, and one the deployment ran the split for named in it, its fold following the
-/// call's answer (docs/spec/sync/hosted.yaml, Resolved; docs/spec/fields/sequencer.yaml, Lag).
-fn landed(driven: &Driven, created: &str) -> bool {
+/// Whether the outline shows the split `write` that answered `created` settled: a block the
+/// deployment refused or left unwritten gone from it, and one it wrote named in it, by the id the
+/// device minted for its own split (docs/spec/storage/ids.md, First) and by the deployment's for
+/// one it ran, its fold following the call's answer (docs/spec/sync/hosted.yaml, Resolved;
+/// docs/spec/fields/sequencer.yaml, Lag).
+fn landed(driven: &Driven, write: &str, created: &str) -> bool {
     let named = shown(driven, 1).is_some_and(|value| ids(&value).iter().any(|id| id == created));
-    named == Minted::decode(created).is_none()
+    named == matches!(write, "after" | "forwarded")
 }
 
 /// Answers the core as `case` does until its outline shows the split that answered `created`
@@ -284,7 +286,7 @@ fn eager(
     torn: &mut Vec<String>,
 ) -> Result<bool, String> {
     loop {
-        if landed(driven, created) {
+        if landed(driven, write, created) {
             return Ok(false);
         }
         let answered = match case.answered {
@@ -457,7 +459,7 @@ fn refiled(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Refiled
                     &mut out.torn,
                 )?
             } else {
-                !landed(&driven, &created)
+                !landed(&driven, write, &created)
             };
             if unsettled {
                 let outline = shown(&driven, 1).map_or_default(|value| ids(&value));
@@ -635,7 +637,7 @@ fn reopen(
         _ => None,
     };
     if let Some(Value::String(minted)) = minted
-        && landed(driven, &minted)
+        && landed(driven, "unwritten", &minted)
     {
         out.failures
             .push("the unwritten split's block left before the reopen".to_owned());
@@ -1098,7 +1100,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "every block a split created on the device leaves a held outline by its minted id once its push is answered, a forwarded split's block is named by the deployment's id, and the outline and page end holding the deployment's blocks",
+            "gate": "every block a split created on the device stays in the held outline by its minted id once its push is answered, a forwarded split's block is named by the deployment's id, and the outline and page end holding the deployment's blocks",
             "red": red,
             "pass": pass,
         })
