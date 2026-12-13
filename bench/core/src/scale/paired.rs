@@ -1623,6 +1623,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     twinned(&mut world, judged)?;
     shared(&mut world, judged)?;
     noted(&mut world, judged)?;
+    renoted(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -3294,7 +3295,10 @@ fn noted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
     world.network(0, true)?;
     world.network(1, true)?;
     let failed = world.socket.failed.len();
-    let vaults = [noting(world, false)?, noting(world, true)?];
+    let vaults = [
+        noting(world, "noted", false)?,
+        noting(world, "noted", true)?,
+    ];
     let [(sealed, _), (open, alice_memo)] = vaults.as_slice() else {
         return Err("noted made no two vaults".to_owned());
     };
@@ -3383,10 +3387,116 @@ fn noted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
     Ok(())
 }
 
+/// `renoted`: in a sealed vault of `noted`'s kind, Alice keeps a revision of her memo, replaces the
+/// memo whole, then restores the revision: each a merge field holding an envelope, which every
+/// path keeps as the row's plain value (docs/spec/fields/sealed.yaml, Unindexed). After each,
+/// the deployment holds an envelope, and Alice and Bob read the text it seals.
+fn renoted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    world.network(1, true)?;
+    let failed = world.socket.failed.len();
+    let (vault, held) = noting(world, "renoted", false)?;
+    let envelope = |world: &mut World| -> Result<Option<String>, String> {
+        Ok(world
+            .socket
+            .rows("memos")?
+            .into_iter()
+            .find(|row| row["vault"].as_str() == vault.as_str())
+            .and_then(|row| {
+                row["memo"]["$bytes"]
+                    .as_str()
+                    .map(|bytes| bytes.chars().rev().take(12).collect())
+            }))
+    };
+    let text = |memo: Option<(Value, String)>| memo.map(|(_, text)| text);
+    world.call(
+        1,
+        CallKind::Query,
+        "vaults:vault",
+        &object(&[("vault", vault.clone())]),
+    )?;
+    let first = (
+        envelope(world)?,
+        text(memo(world, 0, &vault)?),
+        text(memo(world, 1, &vault)?),
+    );
+    let kept = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:keep",
+        &object(&[("memo", held.clone())]),
+    );
+    let rewritten = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:rewrite",
+        &object(&[
+            ("memo", held.clone()),
+            ("text", Value::String("replaced memo".to_owned())),
+        ]),
+    );
+    let settled = world.settle();
+    let replaced = (
+        envelope(world)?,
+        text(memo(world, 0, &vault)?),
+        text(memo(world, 1, &vault)?),
+    );
+    world.network(0, false)?;
+    world.network(1, false)?;
+    let local = (text(memo(world, 0, &vault)?), text(memo(world, 1, &vault)?));
+    world.network(0, true)?;
+    world.network(1, true)?;
+    world.settle()?;
+    let reverted = match &kept {
+        Ok(rev) => world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:revert",
+            &object(&[("memo", held), ("revId", rev.clone())]),
+        ),
+        Err(error) => Err(error.clone()),
+    };
+    let resettled = world.settle();
+    let restored = (
+        envelope(world)?,
+        text(memo(world, 0, &vault)?),
+        text(memo(world, 1, &vault)?),
+    );
+    let pushed = world
+        .socket
+        .failed
+        .get(failed..)
+        .unwrap_or_default()
+        .to_vec();
+    let reads = |(_, alice, bob): &(Option<String>, Option<String>, Option<String>), want: &str| {
+        alice.as_deref() == Some(want) && bob.as_deref() == Some(want)
+    };
+    judged.check(
+        "renoted",
+        kept.is_ok()
+            && rewritten.is_ok()
+            && reverted.is_ok()
+            && settled.is_ok()
+            && resettled.is_ok()
+            && reads(&first, "sealed memo")
+            && first.0.is_some()
+            && replaced.0.is_some()
+            && replaced.0 != first.0
+            && restored.0 == first.0
+            && reads(&replaced, "replaced memo")
+            && reads(&restored, "sealed memo")
+            && pushed.is_empty(),
+        format!(
+            "kept {kept:?}, replaced {rewritten:?}, restored {reverted:?}; settled {settled:?} then {resettled:?}; first (envelope, alice, bob) {first:?}; after the replace {replaced:?}, offline {local:?}; after the restore {restored:?}; failed pushes {pushed:?}"
+        ),
+    );
+    Ok(())
+}
+
 /// A vault of Alice's for [`noted`], open or sealed, Bob added by her and trusting her by its link,
 /// and her memo 1 in it: the vault's hosted id and the memo's id.
-fn noting(world: &mut World, open: bool) -> Result<(Value, Value), String> {
-    let run = format!("{RUN}-noted-{open}");
+fn noting(world: &mut World, row: &str, open: bool) -> Result<(Value, Value), String> {
+    let run = format!("{RUN}-{row}-{open}");
     world.call(
         0,
         CallKind::Mutation,

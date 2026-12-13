@@ -4,6 +4,7 @@ import type { Infer } from "convex/values";
 import { Value } from "../client/value";
 import { Prints } from "../lib/prints";
 import { Sip } from "../lib/sip";
+import { Veiled } from "./veiled";
 import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -62,7 +63,10 @@ export class Digests {
     inserted: boolean,
   ): Change | undefined {
     const merged = mergeFields.get(table);
-    const omitted = merged === undefined ? Digests.#NONE : [...merged.keys()];
+    const omitted =
+      merged === undefined
+        ? Digests.#NONE
+        : [...merged.keys()].filter((field) => Veiled.decode(row?.[field]) === undefined);
     const key = Digests.#key(this.digest(rowId, row, omitted), 0);
     const at = this.#at.get(key);
     if (at === undefined) {

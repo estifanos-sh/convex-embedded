@@ -107,6 +107,10 @@ impl Paged {
                 .map_err(|_| RemoteError::protocol("a pulled row is no object"))?;
             for held in placed {
                 let value = fields.clone().find(|(name, _)| *name == held.field);
+                // docs/spec/fields/sealed.yaml, Unindexed
+                if value.is_some_and(|(_, value)| value.first() == Some(&::value::Tag::BYTES)) {
+                    continue;
+                }
                 let digest = value.map_or(held.unwritten, |(_, value)| digest(value));
                 if held.origin.is_some_and(|origin| origin != digest) {
                     let value = match value {

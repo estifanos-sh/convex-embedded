@@ -200,9 +200,11 @@ impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Checked, Projected
     fn fits(&self, writes: &[Named]) -> bool {
         writes.iter().all(|write| {
-            self.tables
-                .get(&write.table)
-                .is_some_and(|merged| merged.contains(&write.field) == write.own)
+            self.tables.get(&write.table).is_some_and(|merged| {
+                merged.contains(&write.field) == write.own
+                        // docs/spec/fields/sealed.yaml, Unindexed
+                        || (!write.own && matches!(write.value, Some(::value::Value::Bytes(_))))
+            })
         })
     }
 }

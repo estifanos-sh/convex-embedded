@@ -428,7 +428,8 @@ impl Fingerprint {
         match row {
             None => value::Value::Null.write(&mut out),
             Some(row) => {
-                let kept = |(name, _): &(&str, &value::Value)| AuthoritativeRow::kept(name, &[]);
+                let kept =
+                    |(name, _): &(&str, &value::Value)| AuthoritativeRow::kept(name, false, &[]);
                 value::Value::object(
                     &mut out,
                     row.iter().filter(kept).count(),
@@ -899,7 +900,9 @@ impl AuthoritativeRow {
         match row {
             None => hasher.value(&value::Value::Null),
             Some(row) => {
-                let kept = |(name, _): &(&str, &value::Value)| Self::kept(name, collaborative);
+                let kept = |(name, value): &(&str, &value::Value)| {
+                    Self::kept(name, matches!(value, value::Value::Bytes(_)), collaborative)
+                };
                 hasher.object(
                     row.iter().filter(kept).count(),
                     &mut row.iter().filter(kept),
@@ -909,8 +912,9 @@ impl AuthoritativeRow {
         value::Hex::encode(&hasher.finish())
     }
 
-    pub(crate) fn kept(name: &str, collaborative: &[&str]) -> bool {
-        name != "_id" && name != "_creationTime" && !collaborative.contains(&name)
+    /// docs/spec/fields/sealed.yaml, Unindexed
+    pub(crate) fn kept(name: &str, veiled: bool, collaborative: &[&str]) -> bool {
+        name != "_id" && name != "_creationTime" && (veiled || !collaborative.contains(&name))
     }
 
     #[must_use]
@@ -919,7 +923,13 @@ impl AuthoritativeRow {
         match row {
             None => hasher.value(&value::Value::Null),
             Some(row) => {
-                let kept = |(name, _): &(&str, &[u8])| Self::kept(name, collaborative);
+                let kept = |(name, value): &(&str, &[u8])| {
+                    Self::kept(
+                        name,
+                        value.first() == Some(&value::Tag::BYTES),
+                        collaborative,
+                    )
+                };
                 hasher.entries(row.clone().filter(kept).count(), &mut row.filter(kept))
             }
         };

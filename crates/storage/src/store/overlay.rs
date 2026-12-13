@@ -209,7 +209,9 @@ impl Txn<'_> {
                 .find(|def| def.field == *field)
                 .map(|def| def.kind);
             match shown {
-                Shown::Value(value) if kind.is_none() => put(&mut fields, field, value.clone()),
+                Shown::Value(value) if kind.is_none() || super::run::veiled(value.as_ref()) => {
+                    put(&mut fields, field, value.clone());
+                }
                 Shown::Summed(sum) if kind.is_none_or(|kind| kind == MergeFieldKind::Count) => {
                     let base = landed.as_ref().map_or_else(
                         || fields.get(field).cloned(),

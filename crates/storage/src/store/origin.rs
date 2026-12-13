@@ -523,14 +523,16 @@ impl Txn<'_> {
             return Ok(());
         };
         let runtime = self.store().runtime(table)?;
-        let plain = |field: &str| {
+        // docs/spec/fields/sealed.yaml, Unindexed
+        let plain = |field: &str, value: Option<&Value>| {
             field != "_id"
                 && field != "_creationTime"
-                && !runtime
-                    .def
-                    .merge_fields
-                    .iter()
-                    .any(|def| def.field == field)
+                && (super::run::veiled(value)
+                    || !runtime
+                        .def
+                        .merge_fields
+                        .iter()
+                        .any(|def| def.field == field))
         };
         let mut accepted = match applied.or_else(|| row.clone()) {
             Some(Value::Object(kept)) => kept,
@@ -538,18 +540,23 @@ impl Txn<'_> {
         };
         match unset {
             Some(unset) => {
-                for field in unset.iter().filter(|field| plain(field)) {
-                    accepted.remove(field);
+                for field in unset {
+                    if plain(field, accepted.get(field)) {
+                        accepted.remove(field);
+                    }
                 }
             }
             None => {
                 accepted = accepted
                     .into_iter()
-                    .filter(|(field, _)| !plain(field))
+                    .filter(|(field, value)| !plain(field, Some(value)))
                     .collect();
             }
         }
-        for (field, value) in set.iter().filter(|(field, _)| plain(field)) {
+        for (field, value) in set
+            .iter()
+            .filter(|(field, value)| plain(field, Some(value)))
+        {
             accepted.insert(field, value.clone());
         }
         if !accepted.contains_key("_id") {

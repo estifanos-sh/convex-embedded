@@ -37,6 +37,7 @@ import { Value } from "../client/value";
 import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { HeldKind } from "./held";
+import { Veiled } from "./veiled";
 import { Turn } from "./turn";
 import { Budget } from "./budget";
 import type { Views } from "./views";
@@ -56,7 +57,7 @@ import type {
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
-import type { Audience, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
@@ -290,7 +291,7 @@ export class Capture implements HostedWriter {
     if (declared !== undefined)
       for (const field of declared.keys()) {
         const held = fieldValue(value, field);
-        if (held !== undefined && !veiled(held))
+        if (held !== undefined && Veiled.decode(held) === undefined)
           assignField(value, field, await this.#named(table, field, held));
       }
     await this.#plain(table, value, null);
@@ -352,7 +353,9 @@ export class Capture implements HostedWriter {
     this.#unkeyed(table, id, current, presence);
     if (
       presence.size === 0 &&
-      Object.keys(value).every((field) => merged?.has(field) === true && !veiled(value[field]))
+      Object.keys(value).every(
+        (field) => merged?.has(field) === true && Veiled.decode(value[field]) === undefined,
+      )
     ) {
       if (current === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
@@ -409,7 +412,7 @@ export class Capture implements HostedWriter {
     const merged = this.installation.mergeFields.get(table);
     if (merged === undefined) return;
     for (const field of merged.keys()) {
-      if (!named(field) || veiled(plain[field])) continue;
+      if (!named(field) || Veiled.decode(plain[field]) !== undefined) continue;
       const held = fieldValue(current, field);
       if (held !== undefined) assignField(plain, field, held);
     }
@@ -1097,7 +1100,7 @@ export class Capture implements HostedWriter {
         table,
         rowId,
         fields: row,
-        mergeFields,
+        mergeFields: mergeFields.filter((field) => Veiled.decode(row[field]) === undefined),
       };
       if (versions !== undefined) captured.embedded = versions;
       this.#members.set(rowId, captured);
@@ -1327,7 +1330,7 @@ export class Capture implements HostedWriter {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     for (const [field, definition] of declared) {
-      if (veiled(value[field])) continue;
+      if (Veiled.decode(value[field]) !== undefined) continue;
       const named = Object.hasOwn(value, field) && value[field] !== undefined;
       const removed = !named && (whole || Object.hasOwn(value, field));
       if (!named && !removed) continue;
@@ -1374,7 +1377,8 @@ export class Capture implements HostedWriter {
     if (!fields || fields.size === 0) return value;
     const plain: T = { ...value };
     for (const field of fields.keys())
-      if (!veiled(fieldValue(plain, field))) assignField(plain, field, DELETE_FIELD);
+      if (Veiled.decode(fieldValue(plain, field)) === undefined)
+        assignField(plain, field, DELETE_FIELD);
     return plain;
   }
 
@@ -1386,17 +1390,13 @@ export class Capture implements HostedWriter {
   ): void {
     for (const field of declared.keys()) {
       const seeded = fieldValue(value, field);
-      if (seeded !== undefined && !veiled(seeded)) this.ledger.seed(table, id, field, seeded);
+      if (seeded !== undefined && Veiled.decode(seeded) === undefined)
+        this.ledger.seed(table, id, field, seeded);
     }
   }
 }
 
 const DELETE_FIELD = Symbol("delete field");
-
-/** {@link Unindexed} */
-function veiled(value: unknown): boolean {
-  return value instanceof ArrayBuffer;
-}
 
 /** {@link Document} */
 export function bounded(

@@ -1471,9 +1471,15 @@ impl Txn<'_> {
         if !imaged && edited.is_none() {
             return Ok(data);
         }
+        // docs/spec/fields/sealed.yaml, Unindexed
+        let merged: Vec<Arc<str>> = runtime
+            .merged
+            .iter()
+            .filter(|field| !veiled(write.data.get(field)))
+            .cloned()
+            .collect();
         if imaged
-            && let Some((value, unset)) =
-                mask.and_then(|mask| mask.image(&write.data, &runtime.merged))
+            && let Some((value, unset)) = mask.and_then(|mask| mask.image(&write.data, &merged))
         {
             let image = |value| crate::push::Image::Value {
                 table: row.table.to_owned(),
@@ -1498,7 +1504,7 @@ impl Txn<'_> {
             merge_only,
             ..
         } = write;
-        for merged in &runtime.merged {
+        for merged in &merged {
             plain.remove(merged);
         }
         if let Some(edited) = edited {

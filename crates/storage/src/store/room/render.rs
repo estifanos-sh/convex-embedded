@@ -636,18 +636,16 @@ impl Order<'_, '_> {
 
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
-    pub fn found(
-        &self,
-        tables: &Tables,
-        (table, row, field): (&str, &str, &str),
-    ) -> Option<CellKey> {
+    pub fn found(&self, (table, row, field): (&str, &str, &str)) -> Option<CellKey> {
         let Presence::Here(epoch) = self.stands(table, row).0 else {
             return None;
         };
-        let own = tables
-            .get(table)
-            .is_some_and(|merged| merged.contains(field));
-        self.facts.cell((table, row, field), own, epoch, false)
+        let unit = self.facts.unit(table, row, None, false)?;
+        self.room
+            .row_cells(unit.table, &unit.row)
+            .filter(|cell| cell.epoch() == epoch)
+            .find(|cell| self.facts.field(cell).is_some_and(|named| named == field))
+            .cloned()
     }
 
     /// docs/spec/sync/peers.yaml, Released

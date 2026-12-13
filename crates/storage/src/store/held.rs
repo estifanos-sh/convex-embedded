@@ -612,8 +612,17 @@ impl Txn<'_> {
         let mut held = self.holds()?;
         for (table, row) in rows {
             let runtime = self.store().runtime(table)?;
+            let mut doc = None;
             for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
                 if !holds(kind) || self.fields_grant(table, row, &def.field)?.is_none() {
+                    continue;
+                }
+                // docs/spec/fields/sealed.yaml, Unindexed
+                if doc.is_none() {
+                    doc = Some(self.doc_before(table, row)?);
+                }
+                let stored = doc.as_ref().and_then(Option::as_ref);
+                if super::run::veiled(stored.and_then(|doc| doc.get(&def.field))) {
                     continue;
                 }
                 let name = super::reference(table, row, &def.field);
@@ -1530,6 +1539,10 @@ impl Txn<'_> {
                 let seed = self
                     .doc_before(table, id)?
                     .and_then(|mut doc| doc.remove(field));
+                // docs/spec/fields/sealed.yaml, Unindexed
+                if super::run::veiled(seed.as_ref()) {
+                    return Ok(Placement::Placed { moved: false });
+                }
                 let seeded = Field::seed(&kind, seed.as_ref())?;
                 let named = seeded.origin();
                 if !inserted

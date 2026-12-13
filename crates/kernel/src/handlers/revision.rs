@@ -189,6 +189,29 @@ impl Session<'_, '_> {
         Ok(row)
     }
 
+    /// docs/spec/fields/lineage.yaml, Filed; docs/spec/mutations/revisions.yaml, Content
+    fn revision_lineage(
+        &self,
+        table: &str,
+        id: value::RowId<'_>,
+    ) -> Result<Option<String>, StorageError> {
+        if self.env.store.named(table)? {
+            return match id {
+                value::RowId::Hosted { .. } => self.env.store.id().lineage(table, id).map(Some),
+                value::RowId::Minted { .. } => Ok(None),
+            };
+        }
+        Ok(match id {
+            value::RowId::Minted { .. } => self
+                .env
+                .store
+                .id()
+                .mapping(table, id)?
+                .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
+            value::RowId::Hosted { .. } => None,
+        })
+    }
+
     /// docs/spec/fields/lineage.yaml, Filed
     fn revision_address(
         &self,
@@ -200,15 +223,13 @@ impl Session<'_, '_> {
             && let Some(walk) = self.table_walk(&row.table)?
         {
             walk.rewrite(value, &mut |tables, id| {
-                let mut lineage = None;
                 let decoded = value::RowId::decode(id);
-                if let Some(row @ value::RowId::Hosted { .. }) = decoded {
+                let mut lineage = None;
+                if let Some(row) = decoded {
                     for table in tables {
-                        if !self.env.store.named(table)? {
-                            continue;
-                        }
-                        let named = self.env.store.id().lineage(table, row)?;
-                        if named != id {
+                        if let Some(named) = self.revision_lineage(table, row)?
+                            && named != id
+                        {
                             lineage = Some(named);
                             break;
                         }
@@ -227,13 +248,11 @@ impl Session<'_, '_> {
             .map_err(authored)?;
         }
         let lineage = match value::RowId::decode(&row.id) {
-            Some(id) if self.env.store.named(&row.table).map_err(authored)? => self
-                .env
-                .store
-                .id()
-                .lineage(&row.table, id)
-                .map_err(authored)?,
-            _ => row.id.clone(),
+            Some(id) => self
+                .revision_lineage(&row.table, id)
+                .map_err(authored)?
+                .unwrap_or_else(|| row.id.clone()),
+            None => row.id.clone(),
         };
         let moved = lineage != row.id;
         let mut hashed = Object::new();

@@ -207,6 +207,32 @@ export const annotate = replicated.mutation({
   },
 });
 
+/** `memo` replaced whole, its text `text`: one envelope in a sealed vault. */
+export const rewrite = replicated.mutation({
+  args: { memo: v.id("memos"), text: memo },
+  handler: async (ctx, { memo, text }) => {
+    const held = await ctx.db.get("memos", memo);
+    if (held === null) throw new ConvexError({ code: "NOT_FOUND" });
+    await ctx.db.replace("memos", memo, { vault: held.vault, n: held.n, memo: text });
+    return null;
+  },
+});
+
+/** A savepoint of `memo` as it stands: its revision id. */
+export const keep = replicated.mutation({
+  args: { memo: v.id("memos") },
+  handler: async (ctx, { memo }) => (await revisions("memos").create(ctx, memo)).revId,
+});
+
+/** `memo` written back to its revision `revId`. */
+export const revert = replicated.mutation({
+  args: { memo: v.id("memos"), revId: v.string() },
+  handler: async (ctx, { memo, revId }) => {
+    await revisions("memos").restore(ctx, memo, revId);
+    return null;
+  },
+});
+
 /** Every memo of `vault` in `n` order. */
 export const memos = replicated.query({
   args: { vault: v.id("vaults") },

@@ -1,4 +1,5 @@
 import { record } from "../lib/record";
+import { Veiled } from "./veiled";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /** {@link Patch} */
@@ -35,6 +36,7 @@ export class Restored {
   }
 
   static #named(value: unknown, held: ReadonlySet<string>): unknown {
+    if (Veiled.decode(value) !== undefined) return value;
     if (Array.isArray(value)) return value.map((item) => Restored.#named(item, held));
     const entries = record(value);
     if (entries === undefined) return value;

@@ -78,11 +78,15 @@ pub(crate) fn deleted_snapshot() -> Vec<u8> {
 }
 
 fn write_ordinary(out: &mut Writer, data: &Fields, table: Option<&TableDef>, prefix: &str) {
-    let kept = |key: &str| !is_system_field(key) && !is_merge_field(table, prefix, key);
+    // docs/spec/fields/sealed.yaml, Unindexed
+    let kept = |key: &str, value: &Value| {
+        !is_system_field(key)
+            && (super::run::veiled(Some(value)) || !is_merge_field(table, prefix, key))
+    };
     out.byte(Tag::OBJECT);
-    out.count(data.keys().filter(|key| kept(key)).count());
+    out.count(data.iter().filter(|(key, value)| kept(key, value)).count());
     for (key, value) in data.iter() {
-        if !kept(key) {
+        if !kept(key, value) {
             continue;
         }
         out.str(key);

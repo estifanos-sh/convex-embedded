@@ -5,6 +5,7 @@ import type { Viewed } from "../component/chunked/hosted";
 import { Lineage } from "../component/sequenced/lineage";
 import type { Kind } from "../sequence/schema";
 import { HeldKind } from "./held";
+import { Veiled } from "./veiled";
 import type { Installation } from "./installation";
 import { valueOf } from "./settles";
 import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
@@ -30,6 +31,7 @@ export class Views {
     for (const row of rows) {
       const rowId = typeof row._id === "string" ? row._id : "";
       for (const { name, kind } of held) {
+        if (Veiled.decode(row[name]) !== undefined) continue;
         const field = Lineage.ref(table, rowId, name);
         if (!this.#viewed.has(field)) asked.push({ field, kind, value: valueOf(row, name, kind) });
       }
@@ -49,6 +51,7 @@ export class Views {
     for (const row of rows) {
       const rowId = typeof row._id === "string" ? row._id : "";
       for (const { name } of held) {
+        if (Veiled.decode(row[name]) !== undefined) continue;
         const viewed = this.#viewed.get(Lineage.ref(table, rowId, name));
         if (viewed?.value === undefined) continue;
         const fields = out.get(rowId) ?? new Map<string, Value>();

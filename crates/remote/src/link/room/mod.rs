@@ -674,8 +674,8 @@ impl Stream {
         row: &str,
         field: &str,
     ) -> Result<Option<storage::room::Rendered>, StorageError> {
-        self.peek(|stream, order| {
-            let cell = order.found(&stream.tables, (table, row, field))?;
+        self.peek(|_, order| {
+            let cell = order.found((table, row, field))?;
             Some(order.room.render(&cell))
         })
     }
@@ -686,7 +686,7 @@ impl Stream {
         row: &str,
         field: &str,
     ) -> Result<Option<CellKey>, StorageError> {
-        self.peek(|stream, order| order.found(&stream.tables, (table, row, field)))
+        self.peek(|_, order| order.found((table, row, field)))
     }
 
     /// docs/spec/sync/peers.yaml, Departed
