@@ -26,7 +26,6 @@ ignores:
   - packages/embedded/src/sequence/fold/row.ts # Ops, Row
   - packages/embedded/src/sequence/fold/rows.ts # Rows
   - packages/embedded/src/sequence/id.ts # Id
-  - packages/embedded/src/sequence/codec.ts # Codec
   - packages/embedded/src/server/device/define.ts # Module
   - packages/embedded/src/worker/identity.ts # RuntimeIdentityMismatchError
 rule:

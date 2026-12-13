@@ -6,7 +6,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { type Id, WRITER, Writer } from "../id";
 import { type Path, readPath, writePath } from "../op";
-import { Codec, Writers } from "../codec";
+import { Writers, readNumber, readOptValue, writeOptValue } from "../codec";
 import { Values } from "../values";
 import type {
   Floor,
@@ -290,7 +290,7 @@ export class Ops {
         ids.id(out, form.first);
         ids.id(out, form.last);
         out.str(form.key);
-        Codec.optValue(out, form.value);
+        writeOptValue(out, form.value);
         return;
       case "place":
         ids.optId(out, form.parent);
@@ -363,7 +363,7 @@ export class Ops {
             first: ids.readId(reader),
             last: ids.readId(reader),
             key: reader.str(),
-            value: Codec.readOptValue(reader),
+            value: readOptValue(reader),
           },
         };
       case TAGS.place: {
@@ -497,12 +497,12 @@ export class Row {
     const reader = new Reader(whole);
     const ids = new Writers();
     reader.take(WRITER);
-    Codec.number(reader, "a u64 within a safe integer");
-    Codec.number(reader, "a u64 within a safe integer");
+    readNumber(reader, "a u64 within a safe integer");
+    readNumber(reader, "a u64 within a safe integer");
     const count = reader.count();
     for (let at = 0; at < count; at++) {
       ids.readWriter(reader);
-      Codec.number(reader, "a u64 within a safe integer");
+      readNumber(reader, "a u64 within a safe integer");
     }
     const ops = reader.rest;
     const out = new Uint8Array(lead.length + ops.length);
@@ -515,8 +515,8 @@ export class Row {
   static named(this: void, bytes: Uint8Array, base: Row | undefined): Row | undefined {
     const reader = new Reader(bytes);
     const writer = new Writer(reader.take(WRITER).slice());
-    const counter = Codec.number(reader, "a u64 within a safe integer");
-    const below = Codec.number(reader, "a u64 within a safe integer");
+    const counter = readNumber(reader, "a u64 within a safe integer");
+    const below = readNumber(reader, "a u64 within a safe integer");
     if (below !== 0) {
       if (below >= counter) reader.refuse("a base below its row");
       if (base === undefined || base.counter !== counter - below) return undefined;
@@ -530,12 +530,12 @@ export class Row {
     const count = reader.count();
     let last: Writer | undefined;
     for (let at = 0; at < count; at++) {
-      const place = Codec.number(reader, "a writer its base names");
+      const place = readNumber(reader, "a writer its base names");
       const named =
         place === 0
           ? new Writer(reader.take(WRITER).slice())
           : (entries[place - 1]?.[0] ?? reader.refuse("a writer its base names"));
-      const raised = Codec.number(reader, "a u64 within a safe integer");
+      const raised = readNumber(reader, "a u64 within a safe integer");
       if ((last !== undefined && last.hex >= named.hex) || raised <= frontier.get(named))
         reader.refuse("a delta in writer order that raises");
       last = named;
@@ -554,13 +554,13 @@ export class Row {
     const reader = new Reader(bytes);
     const ids = new Writers();
     const writer = new Writer(reader.take(WRITER).slice());
-    const counter = Codec.number(reader, "a u64 within a safe integer");
-    const stamp = Codec.number(reader, "a u64 within a safe integer");
+    const counter = readNumber(reader, "a u64 within a safe integer");
+    const stamp = readNumber(reader, "a u64 within a safe integer");
     const count = reader.count();
     const known: [Writer, number][] = [];
     for (let at = 0; at < count; at++) {
       const held = ids.readWriter(reader);
-      const highest = Codec.number(reader, "a u64 within a safe integer");
+      const highest = readNumber(reader, "a u64 within a safe integer");
       const last = known.at(-1);
       if ((last !== undefined && last[0].hex >= held.hex) || highest === 0)
         reader.refuse("a frontier in writer order");

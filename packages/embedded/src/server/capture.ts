@@ -34,7 +34,7 @@ import { Field } from "../component/chunked/field";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
-import { Schema } from "../sequence/schema";
+import { emptyValue } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import { HeldKind } from "./held";
 import { Turn } from "./turn";
@@ -1329,7 +1329,7 @@ export class Capture implements HostedWriter {
       const held: ConvexValue | undefined = current?.[field];
       if (written === undefined) {
         if ((whole || Object.hasOwn(value, field)) && held !== undefined) out.set(field, undefined);
-      } else if (held === undefined && Values.equal(written, Schema.empty(kind) ?? null))
+      } else if (held === undefined && Values.equal(written, emptyValue(kind) ?? null))
         out.set(field, written);
     }
     return out;

@@ -6,7 +6,7 @@ import { keyText } from "../../sequence/key";
 import { type Form, type Frontier, type Op, Ops, Row } from "../../sequence/fold/row";
 import type { Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
-import { Schema } from "../../sequence/schema";
+import { PRESENCE_PATH, emptyValue, fieldKind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { EmbeddedError, hostedFailure } from "../../lib/error";
 import type { Text } from "../../sequence/text/delta";
@@ -85,9 +85,9 @@ export class Compile {
   /** {@link Removed} */
   #presence(head: Value | undefined, written: Value | undefined): void {
     if (written === undefined) {
-      if (head !== undefined) this.#push(Schema.presence, { kind: "clear" });
-    } else if (head === undefined && Values.equal(written, Schema.empty(this.field.kind) ?? null))
-      this.#push(Schema.presence, { kind: "cell", value: null });
+      if (head !== undefined) this.#push(PRESENCE_PATH, { kind: "clear" });
+    } else if (head === undefined && Values.equal(written, emptyValue(this.field.kind) ?? null))
+      this.#push(PRESENCE_PATH, { kind: "cell", value: null });
   }
 
   async #walk(
@@ -131,7 +131,7 @@ export class Compile {
         const before = Values.object(head ?? {}) ?? {};
         const after = Values.object(written ?? {}) ?? {};
         for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-          const nested = Schema.field(kind, key);
+          const nested = fieldKind(kind, key);
           const step: Step = { key };
           if (nested !== undefined) {
             const count = this.ops.length;
@@ -139,7 +139,7 @@ export class Compile {
             if (after[key] === undefined) {
               if (before[key] !== undefined) this.#push(path, { kind: "unset", key });
             } else if (this.ops.length === count && before[key] === undefined) {
-              const empty = Schema.empty(nested);
+              const empty = emptyValue(nested);
               if (empty !== undefined) this.#push(path, { kind: "assign", key, value: empty });
             }
           } else if (after[key] === undefined) {

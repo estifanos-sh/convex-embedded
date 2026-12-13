@@ -6,7 +6,7 @@ import { Lineage, type Positions } from "../component/sequenced/lineage";
 import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
 import { validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
-import { Fits } from "../sequence/fits";
+import { checkFits } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { PushedField } from "./batch";
 import { HeldKind } from "./held";
@@ -220,7 +220,7 @@ export class Writes {
       this.#valid(value, definition.validator, path);
     else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
-    if (kind !== undefined) Writes.#limited(() => Fits.check(kind, value));
+    if (kind !== undefined) Writes.#limited(() => checkFits(kind, value));
   }
 
   static #limited(this: void, fits: () => void): void {

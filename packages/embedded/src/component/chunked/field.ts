@@ -26,7 +26,7 @@ import type { Rank } from "../../sequence/chunk/rank";
 import { Router } from "../../sequence/chunk/router";
 import { Seg, type Span, Text } from "../../sequence/chunk/text";
 import type { Tie } from "../../sequence/chunk/tie";
-import { type Kind, Schema } from "../../sequence/schema";
+import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { Writer } from "../../sequence/id";
 import type { Kept, Moved } from "./applied";
@@ -102,7 +102,7 @@ const named = (address: Address): string => address.join("\u0000");
 
 const declared = (kind: Kind, address: Address): Kind => {
   let at: Kind | undefined = kind;
-  for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
+  for (const key of address) at = at === undefined ? undefined : fieldKind(at, key);
   if (at === undefined) throw new EmbeddedInvariantError("chunked: an address its kind lacks");
   return at;
 };
@@ -396,7 +396,7 @@ export class Field {
       });
     }
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
-    const nothing = Schema.empty(kind) ?? null;
+    const nothing = emptyValue(kind) ?? null;
     return {
       control: { ...common, digest: digest(nothing), next: next.inc, bytes: sized(nothing) },
       state: new State(root.router, root.directory, root.head, nested),
@@ -408,7 +408,7 @@ export class Field {
 
   /** {@link Assigned} {@link Born} */
   static async named(this: void, kind: Kind, value: Value, adopted?: number): Promise<Value> {
-    if (!Schema.unnamed(kind, value)) return value;
+    if (!unnamedValue(kind, value)) return value;
     const place = { field: "", table: "", rowId: "", name: "" };
     const reads = new Snapshot(Snapshot.born("", "", 0n));
     const first = Field.first(place, kind, value);
@@ -587,7 +587,7 @@ export class Field {
           const kind = part.container.kind;
           const held = wholes.has(name)
             ? Fold.value(kind, part.view)
-            : part.spliced(Fold.reached(value, part.address) ?? Schema.empty(kind) ?? null);
+            : part.spliced(Fold.reached(value, part.address) ?? emptyValue(kind) ?? null);
           if (held === undefined) return { whole: part };
           each.set(name, held);
         }
@@ -975,7 +975,7 @@ export class Field {
     const out: Edited[] = [];
     for (const part of this.#parts.values()) {
       const address = part.address;
-      const empty = Schema.empty(part.container.kind) ?? null;
+      const empty = emptyValue(part.container.kind) ?? null;
       const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
       const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
       const ops = await this.#corrected(part, row, now, author, tie, counter);

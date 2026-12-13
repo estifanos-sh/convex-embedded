@@ -37,7 +37,7 @@ import { Slots } from "../../src/sequence/chunk/slots";
 import { Scalars, Text } from "../../src/sequence/chunk/text";
 import { Valued } from "../../src/sequence/chunk/valued";
 import { Values as MarkValues } from "../../src/sequence/chunk/values";
-import { type Kind, Schema } from "../../src/sequence/schema";
+import { type Kind, fieldKind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Random, TIE } from "./chunk";
 import { Tie } from "../../src/sequence/chunk/tie";
@@ -150,7 +150,7 @@ const kindAt = (kind: Kind, address: Address): Kind => {
           ? at.kind === "list" || at.kind === "tree"
             ? at.item
             : undefined
-          : Schema.field(at, key);
+          : fieldKind(at, key);
   if (at === undefined) throw new EmbeddedInvariantError("kinds: an address its kind lacks");
   return at;
 };
@@ -666,7 +666,7 @@ const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
   if (kind.kind === "map") {
     const out: Record<string, Value> = {};
     for (const [key, held] of Object.entries(fields(value))) {
-      const inner = Schema.field(kind, key);
+      const inner = fieldKind(kind, key);
       const each = inner === undefined ? held : shown(inner, held);
       if (each !== undefined) out[key] = each;
     }
@@ -680,7 +680,7 @@ const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
       const out: Record<string, Value> = {};
       for (const [key, held] of Object.entries(object)) {
         if (held === undefined || key === "_id") continue;
-        const inner = Schema.field(item, key);
+        const inner = fieldKind(item, key);
         out[key] =
           key === "children"
             ? Values.items(held).map(strip)

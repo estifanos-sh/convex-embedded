@@ -10,7 +10,7 @@ import { Diff } from "../diff";
 import { Id, type Writer } from "../id";
 import { keyText } from "../key";
 import { type Edit, type Path, type Step, child, readPath, writePath } from "../op";
-import { type Kind, Schema } from "../schema";
+import { type Kind, PRESENCE_PATH, emptyValue, fieldKind, itemKind, kindAt } from "../schema";
 import { Sorted } from "../sorted";
 import { Values } from "../values";
 import { Writers } from "../codec";
@@ -250,10 +250,10 @@ export class Fold {
         if (container.kind === "text") container.text.encode(this.#rows, out, ids);
         else if (container.kind === "list") container.list.encode(out, ids);
         else if (container.kind === "map") {
-          const declared = Schema.at(this.kind, path);
+          const declared = kindAt(this.kind, path);
           container.map.encode(
             out,
-            (key) => declared !== undefined && Schema.field(declared, key) !== undefined,
+            (key) => declared !== undefined && fieldKind(declared, key) !== undefined,
           );
         } else if (container.kind === "set") container.set.encode(out);
         else if (container.kind === "count") container.count.encode(out);
@@ -269,7 +269,7 @@ export class Fold {
     fold.#rows = Rows.decode(reader, ids, !fold.#viewed);
     for (let at = reader.count(); at > 0; at--) {
       const path = readPath(reader, ids);
-      const held = Schema.at(kind, path)?.kind ?? mismatch("a path the schema does not declare");
+      const held = kindAt(kind, path)?.kind ?? mismatch("a path the schema does not declare");
       const container: Container =
         held === "text" || held === "rich"
           ? { kind: "text", text: Text.decode(fold.#rows, reader, ids) }
@@ -1478,7 +1478,7 @@ export class Fold {
   }
 
   #check(op: Op, held = false): void {
-    const kind = Schema.at(this.kind, op.path) ?? mismatch("a path the schema does not declare");
+    const kind = kindAt(this.kind, op.path) ?? mismatch("a path the schema does not declare");
     for (const [at, step] of op.path.entries())
       if ("item" in step && this.#list(op.path.slice(0, at))?.items.has(step.item.key) !== true)
         mismatch("an item its list does not hold");
@@ -1533,7 +1533,7 @@ export class Fold {
           form.values.length > 0 &&
           fresh(form.first, form.values.length) &&
           placed(form.parent, [form.left, form.right], form.side) &&
-          (Schema.item(kind)?.kind === "value" ||
+          (itemKind(kind)?.kind === "value" ||
             form.values.every((value) => Values.object(value) !== undefined));
         break;
       case "move":
@@ -1547,8 +1547,8 @@ export class Fold {
         fits = lists && form.items.length > 0 && form.items.every(item);
         break;
       case "assign": {
-        const field = kind.kind === "map" ? Schema.field(kind, form.key) : undefined;
-        const empty = field === undefined ? undefined : Schema.empty(field);
+        const field = kind.kind === "map" ? fieldKind(kind, form.key) : undefined;
+        const empty = field === undefined ? undefined : emptyValue(field);
         fits =
           kind.kind === "map" &&
           (field === undefined || (empty !== undefined && Values.equal(empty, form.value)));
@@ -1576,7 +1576,7 @@ export class Fold {
     const key = slot(path);
     const held = this.#containers.get(key);
     if (held !== undefined) return held.container;
-    const kind = Schema.at(this.kind, path)?.kind;
+    const kind = kindAt(this.kind, path)?.kind;
     const container: Container =
       kind === "text" || kind === "rich"
         ? { kind: "text", text: new Text() }
@@ -1594,8 +1594,8 @@ export class Fold {
   }
 
   #put(op: Op, seen: Seen, row: number, index: number, pending: boolean): void {
-    const at = Schema.at(this.kind, op.path);
-    const plain = (at === undefined ? undefined : Schema.item(at))?.kind === "value";
+    const at = kindAt(this.kind, op.path);
+    const plain = (at === undefined ? undefined : itemKind(at))?.kind === "value";
     const form = op.form;
     if (form.kind === "place" && !plain)
       for (const [offset, value] of form.values.entries()) {
@@ -1996,14 +1996,14 @@ export class Fold {
   #omitted(seen: Seen, kind: Kind, path: Step[], value: Value): boolean {
     const best = this.#register(path)?.best(this.#rows, seen, this.work);
     if (best === undefined || best.value !== undefined) return false;
-    const empty = Schema.empty(kind);
+    const empty = emptyValue(kind);
     return empty !== undefined && Values.equal(value, empty);
   }
 
   #register(path: Step[]): Register | undefined {
     const last = path.at(-1);
     if (last === undefined) {
-      const held = this.#containers.get(slot(Schema.presence))?.container;
+      const held = this.#containers.get(slot(PRESENCE_PATH))?.container;
       return held?.kind === "cell" ? held.cell : undefined;
     }
     if (!("key" in last)) return undefined;

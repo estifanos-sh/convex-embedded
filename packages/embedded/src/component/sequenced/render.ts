@@ -1,7 +1,7 @@
 import type { Value } from "convex/values";
 
 import type { Path, Step } from "../../sequence/op";
-import { type Kind, Schema } from "../../sequence/schema";
+import { type Kind, emptyValue } from "../../sequence/schema";
 import type { Field } from "./field";
 import { foldList, listValue } from "./lists";
 import type { Unit } from "./placed";
@@ -92,7 +92,7 @@ export class Render {
           const value = await this.#walk(nested, [...path, step]);
           if (value === undefined) continue;
           const unset = winners.has(key) && winners.get(key)?.value === undefined;
-          if (unset && sameValue(nested, value, Schema.empty(nested))) delete out[key];
+          if (unset && sameValue(nested, value, emptyValue(nested))) delete out[key];
           else out[key] = value;
         }
         if (

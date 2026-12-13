@@ -47,7 +47,7 @@ export class Writers {
   }
 
   optId(out: Bytes, id: Id | undefined): void {
-    Codec.option(out, id, (held) => this.id(out, held));
+    writeOption(out, id, (held) => this.id(out, held));
   }
 
   #slot(reader: Reader): number {
@@ -72,69 +72,41 @@ export class Writers {
   }
 
   readOptId(reader: Reader): Id | undefined {
-    return Codec.readOption(reader, () => this.readId(reader));
+    return readOption(reader, () => this.readId(reader));
   }
 }
 
-export class Codec {
-  static id(this: void, out: Bytes, id: Id): void {
-    out.raw(id.writer.bytes);
-    out.u64be(id.clock);
+export function writeOptValue(out: Bytes, value: Value | undefined): void {
+  if (value === undefined) out.byte(0);
+  else {
+    out.byte(1);
+    out.value(value);
   }
+}
 
-  static readId(this: void, reader: Reader): Id {
-    return Id.decode(reader.take(ID)) ?? reader.refuse("an id");
-  }
+export function readOptValue(reader: Reader): Value | undefined {
+  return readPresent(reader) ? reader.value() : undefined;
+}
 
-  static optId(this: void, out: Bytes, id: Id | undefined): void {
-    if (id === undefined) out.byte(0);
-    else {
-      out.byte(1);
-      Codec.id(out, id);
-    }
-  }
+export function readNumber(reader: Reader, what: string): number {
+  const value = reader.u64();
+  return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : reader.refuse(what);
+}
 
-  static readOptId(this: void, reader: Reader): Id | undefined {
-    return Codec.#present(reader) ? Codec.readId(reader) : undefined;
+export function writeOption<T>(out: Bytes, value: T | undefined, write: (held: T) => void): void {
+  if (value === undefined) out.byte(0);
+  else {
+    out.byte(1);
+    write(value);
   }
+}
 
-  static optValue(this: void, out: Bytes, value: Value | undefined): void {
-    if (value === undefined) out.byte(0);
-    else {
-      out.byte(1);
-      out.value(value);
-    }
-  }
+export function readOption<T>(reader: Reader, read: () => T): T | undefined {
+  return readPresent(reader) ? read() : undefined;
+}
 
-  static readOptValue(this: void, reader: Reader): Value | undefined {
-    return Codec.#present(reader) ? reader.value() : undefined;
-  }
-
-  static number(this: void, reader: Reader, what: string): number {
-    const value = reader.u64();
-    return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : reader.refuse(what);
-  }
-
-  static u32(this: void, reader: Reader, what: string): number {
-    const value = Codec.number(reader, what);
-    return value <= 0xffff_ffff ? value : reader.refuse(what);
-  }
-
-  static option<T>(this: void, out: Bytes, value: T | undefined, write: (held: T) => void): void {
-    if (value === undefined) out.byte(0);
-    else {
-      out.byte(1);
-      write(value);
-    }
-  }
-
-  static readOption<T>(this: void, reader: Reader, read: () => T): T | undefined {
-    return Codec.#present(reader) ? read() : undefined;
-  }
-
-  static #present(this: void, reader: Reader): boolean {
-    const byte = reader.byte();
-    if (byte > 1) reader.refuse("an option");
-    return byte === 1;
-  }
+function readPresent(reader: Reader): boolean {
+  const byte = reader.byte();
+  if (byte > 1) reader.refuse("an option");
+  return byte === 1;
 }

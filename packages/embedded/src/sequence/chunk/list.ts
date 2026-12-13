@@ -9,7 +9,7 @@ import type { Bound, Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
 import { Keyeds } from "./keyed";
 import type { Slots } from "./slots";
-import { type Kind, Schema } from "../schema";
+import { type Kind, fieldKind } from "../schema";
 import { Values as Plain } from "../values";
 import { type Author, DICTIONARY, Key } from "./key";
 import type { Tie } from "./tie";
@@ -215,7 +215,7 @@ export class List {
     if (identity === "value" || fields === undefined) return written;
     const value: Record<string, Value> = {};
     for (const [key, held] of Object.entries(fields))
-      if (held !== undefined && key !== "_id" && Schema.field(declared, key) === undefined)
+      if (held !== undefined && key !== "_id" && fieldKind(declared, key) === undefined)
         value[key] = held;
     return value;
   }
@@ -470,7 +470,7 @@ export class List {
       ...new Set([
         ...Object.keys(was),
         ...Object.keys(next).filter(
-          (key) => !placing.includes(key) && Schema.field(declared, key) === undefined,
+          (key) => !placing.includes(key) && fieldKind(declared, key) === undefined,
         ),
       ]),
     ].sort(Plain.compare);

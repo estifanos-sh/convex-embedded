@@ -4,7 +4,7 @@ import type { Base, Prose, Rendered } from "../diff";
 import type { Id } from "../id";
 import { type Path, child } from "../op";
 import type { Kind } from "../schema";
-import { Schema } from "../schema";
+import { PRESENCE_PATH, kindAt } from "../schema";
 import { Member as Leaves } from "../leaf";
 import type { Leaf } from "../leaf";
 import type { Rows, Seen } from "./rows";
@@ -65,7 +65,7 @@ export class View implements Base {
     if (known !== undefined) return known;
     const held = this.#held.get(key)?.container;
     if (held?.kind !== "text") return undefined;
-    const rich = Schema.at(this.kind, path)?.kind === "rich";
+    const rich = kindAt(this.kind, path)?.kind === "rich";
     const [text, marks] = held.text.rendered(this.#rows, this.#seen, rich, this.#work);
     const shown = new Shown(text, marks);
     this.#texts.set(key, shown);
@@ -155,7 +155,7 @@ export class View implements Base {
   unreached(path: Path): boolean {
     const last = path.at(-1);
     if (last !== undefined && !("key" in last)) return false;
-    const held = last === undefined ? this.#container(Schema.presence) : undefined;
+    const held = last === undefined ? this.#container(PRESENCE_PATH) : undefined;
     const parent = last === undefined ? undefined : this.#container(path.slice(0, -1));
     const register =
       held?.kind === "cell"
@@ -164,7 +164,7 @@ export class View implements Base {
           ? parent.map.keys.get(last.key)
           : undefined;
     const assigned = register?.value(this.#rows, this.#seen, this.#work) !== undefined;
-    return !assigned && !this.#renders(path, Schema.at(this.kind, path));
+    return !assigned && !this.#renders(path, kindAt(this.kind, path));
   }
 
   unset(path: Path): boolean | undefined {
@@ -176,11 +176,11 @@ export class View implements Base {
         ? parent.map.keys.get(last.key)?.best(this.#rows, this.#seen, this.#work)
         : undefined;
     if (best !== undefined) return best.value === undefined;
-    return this.#renders(path, Schema.at(this.kind, path)) ? false : undefined;
+    return this.#renders(path, kindAt(this.kind, path)) ? false : undefined;
   }
 
   removed(): boolean {
-    const held = this.#container(Schema.presence);
+    const held = this.#container(PRESENCE_PATH);
     if (held?.kind !== "cell") return false;
     const best = held.cell.best(this.#rows, this.#seen, this.#work);
     return best !== undefined && best.value === undefined;

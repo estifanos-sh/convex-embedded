@@ -7,7 +7,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
-import { type Kind, Schema } from "../../sequence/schema";
+import { type Kind, unnamedValue } from "../../sequence/schema";
 import type { Doc } from "../server";
 import { Lines } from "../sequenced/lines";
 import { type Past, pastOrder } from "../sequenced/log";
@@ -327,9 +327,7 @@ export class Folder {
         : asked.value;
     if (from === (asked.read ?? asked.value)) field.digest(from, asked.digest);
     await field.adopted(from);
-    const laid = Schema.unnamed(field.kind, from)
-      ? field.digest(await field.value(from))
-      : undefined;
+    const laid = unnamedValue(field.kind, from) ? field.digest(await field.value(from)) : undefined;
     const first = stored === null ? undefined : field.first;
     if (stored !== null && first !== undefined) {
       await this.#replace(asked.field, stored);

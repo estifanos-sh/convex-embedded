@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Flat, type Placed as Ordered } from "../flat";
-import { type Kind, Schema } from "../schema";
+import { type Kind, fieldKind } from "../schema";
 import { Values } from "../values";
 import { Bits } from "./bits";
 import type { Chunk } from "./codec";
@@ -63,7 +63,7 @@ const listed = (node: Value, held: boolean): ItemId | undefined => {
 const stored = (node: Value, declared: Kind): Value => {
   const value: Record<string, Value> = {};
   for (const [key, held] of Object.entries(Values.object(node) ?? {}))
-    if (held !== undefined && !NODE.includes(key) && Schema.field(declared, key) === undefined)
+    if (held !== undefined && !NODE.includes(key) && fieldKind(declared, key) === undefined)
       value[key] = held;
   return value;
 };

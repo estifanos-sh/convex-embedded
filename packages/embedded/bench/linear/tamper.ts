@@ -4,7 +4,7 @@ import { Reader } from "../../src/lib/reader";
 import { record } from "../../src/lib/record";
 import { Writer } from "../../src/lib/writer";
 import { Row } from "../../src/sequence/fold/row";
-import { Schema } from "../../src/sequence/schema";
+import { atPresence } from "../../src/sequence/schema";
 import type { Answered } from "../../../../docs/spec/fields/merge.yaml";
 import type { Lost } from "../../../../docs/spec/sync/push.yaml";
 
@@ -612,7 +612,7 @@ function unpresent(value: unknown): boolean {
   const encoded = record(fields.row)?.$bytes;
   if (typeof fields.field === "string" && typeof encoded === "string") {
     const row = Row.decode(Uint8Array.from(Buffer.from(encoded, "base64")));
-    const ops = row.ops.filter(({ path }) => !Schema.present(path));
+    const ops = row.ops.filter(({ path }) => !atPresence(path));
     if (ops.length === row.ops.length) return false;
     const kept = new Row(row.writer, row.counter, row.stamp, row.frontier, ops);
     fields.row = { $bytes: Buffer.from(kept.encode()).toString("base64") };

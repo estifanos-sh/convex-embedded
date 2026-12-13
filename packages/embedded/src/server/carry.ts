@@ -6,7 +6,7 @@ import { digest } from "../component/chunked/version";
 import { record as recordOf } from "../lib/record";
 import { decodeValue } from "../runtime/context/values";
 import { DocumentSize } from "../lib/size";
-import { Schema } from "../sequence/schema";
+import { emptyValue } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import { HeldKind } from "./held";
 import type { Bases } from "./bases";
@@ -184,7 +184,7 @@ export class Carry {
       patches.set(key, held);
       held.versions[name] = version;
       const shown = present || this.#left.has(`${key}\u0000${name}`);
-      if (value !== undefined && (shown || !Values.equal(value, Schema.empty(kind) ?? null)))
+      if (value !== undefined && (shown || !Values.equal(value, emptyValue(kind) ?? null)))
         held.patch[name] = value;
       else if (value === undefined && removed.has(`${key}\u0000${name}`)) {
         const before = this.#rows.get(key);

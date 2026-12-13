@@ -5,7 +5,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { decodeKey, encodeKey } from "../key";
-import { type Kind, Schema } from "../schema";
+import { type Kind, emptyValue, fieldKind } from "../schema";
 import { Values } from "../values";
 import { Bits } from "./bits";
 import type { Edit } from "./edits";
@@ -100,7 +100,7 @@ export class Keyeds {
     for (let depth = 0; depth < path.length; depth++) {
       if (at?.kind !== "map") return unkeyed("path through a key that is not a declared map");
       if (depth > 0) heads.push(Keyeds.name(path.slice(0, depth)));
-      at = Schema.field(at, path[depth] ?? "");
+      at = fieldKind(at, path[depth] ?? "");
     }
     const here = Keyeds.name(path);
     const inner = path.length > 0;
@@ -136,7 +136,7 @@ export class Keyeds {
   }
 
   render(slots: readonly Slots[]): Value {
-    let root: Value = Schema.empty(this.kind) ?? null;
+    let root: Value = emptyValue(this.kind) ?? null;
     for (const chunk of slots)
       for (const slot of chunk.entries)
         if (slot.value !== undefined) root = Keyeds.#place(this.kind, root, slot.name, slot.value);
@@ -168,7 +168,7 @@ export class Keyeds {
         const fields = Values.object(value) ?? unkeyed("map that is not an object");
         for (const [key, held] of Object.entries(fields)) {
           if (held === undefined) continue;
-          const inner = Schema.field(kind, key);
+          const inner = fieldKind(kind, key);
           path.push(key);
           if (inner === undefined) out.push({ name: Keyeds.name(path), value: held });
           else if (!contained.has(inner.kind)) Keyeds.#entries(inner, path, held, out, heads);
@@ -219,15 +219,15 @@ export class Keyeds {
       const reader = new Reader(name);
       const key = reader.str();
       const rest = reader.rest;
-      const inner = Schema.field(kind, key);
+      const inner = fieldKind(kind, key);
       const fields = at;
       if (inner?.kind === "map" || inner?.kind === "set") {
-        fields[key] = Keyeds.#place(inner, fields[key] ?? Schema.empty(inner) ?? null, rest, value);
+        fields[key] = Keyeds.#place(inner, fields[key] ?? emptyValue(inner) ?? null, rest, value);
         return at;
       }
       if (rest.length > 0) return unkeyed("name past a plain key");
       if (inner !== undefined && contained.has(inner.kind)) {
-        fields[key] = Schema.empty(inner) ?? null;
+        fields[key] = emptyValue(inner) ?? null;
         return at;
       }
       fields[key] = inner?.kind === "count" ? Keyeds.#counted(value) : value;
@@ -430,7 +430,7 @@ export class Keyeds {
       const value = order >= 0 ? now[name] : undefined;
       if (order <= 0) at += 1;
       if (order >= 0) next += 1;
-      const inner = Schema.field(kind, name);
+      const inner = fieldKind(kind, name);
       path.push(name);
       if (inner !== undefined && value !== undefined) Keyeds.#at(inner, path, old, value, out);
       else if (value !== undefined) {

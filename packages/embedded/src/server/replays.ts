@@ -69,7 +69,7 @@ import { Transport } from "./transport";
 import type { RoomPush } from "../component/room";
 import type { Marks } from "./marks";
 import { type Entry, type Hosted, type Verdict, Writes } from "./writes";
-import { Schema } from "../sequence/schema";
+import { emptyValue, unnamedValue } from "../sequence/schema";
 import type {
   Adopted,
   Born,
@@ -494,7 +494,7 @@ export class Replays {
         inserted &&
         kind !== undefined &&
         HeldKind.decode(kind) === undefined &&
-        Schema.unnamed(kind, value),
+        unnamedValue(kind, value),
     );
     const joined = run.joined;
     await run.close();
@@ -1064,7 +1064,7 @@ export class Replays {
    * over what it read, where the record it replays wrote another value. */
   #empty(table: string, name: string): Value {
     const kind = HeldKind.decode(this.mutation.installation.kinds.get(table)?.get(name));
-    const empty = kind === undefined ? undefined : Schema.empty(kind);
+    const empty = kind === undefined ? undefined : emptyValue(kind);
     if (empty === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
     return empty;
   }

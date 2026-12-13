@@ -3,7 +3,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { WRITER, Writer } from "../id";
-import { Codec, type Writers } from "../codec";
+import { type Writers, readNumber } from "../codec";
 import { Frontier } from "./row";
 import type { Work } from "./work";
 import type {
@@ -58,7 +58,7 @@ const readCounters = (reader: Reader, ids: Writers): (readonly [Writer, number])
   const out: (readonly [Writer, number])[] = [];
   for (let at = reader.count(); at > 0; at--) {
     const writer = ids.readWriter(reader);
-    out.push([writer, Codec.number(reader, "a counter")]);
+    out.push([writer, readNumber(reader, "a counter")]);
   }
   return out;
 };
@@ -150,7 +150,7 @@ export class Rows {
       (rows.#held[slot] ?? missing()).push(NONE);
     }
     for (const [named, counter] of readCounters(reader, ids)) rows.spend(named, counter);
-    if (stamped) rows.#ground = Codec.number(reader, "a stamp");
+    if (stamped) rows.#ground = readNumber(reader, "a stamp");
     rows.#metas.push({ writer, counter: 0, stamp: rows.#ground, sum: 0, pending: false });
     rows.#floor = new Frontier(floor);
     return rows;

@@ -6,7 +6,7 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedInvariantError,
 } from "../../lib/error";
-import { type Kind, Schema } from "../schema";
+import { type Kind, emptyValue, fieldKind } from "../schema";
 import { Values } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, ItemId, type Kept, Node, type Then } from "./items";
@@ -1492,7 +1492,7 @@ export class Fold {
     for (const address of Fold.addresses(kind).slice(1)) {
       const inner = Fold.at(kind, address);
       const held = value(address, inner);
-      const shown = !Values.equal(held, Schema.empty(inner));
+      const shown = !Values.equal(held, emptyValue(inner));
       root = Fold.#lodged(root, address, 0, held, shown) ?? root;
     }
     return root;
@@ -1513,7 +1513,7 @@ export class Fold {
 
   static at(this: void, kind: Kind, address: Address): Kind {
     let at: Kind | undefined = kind;
-    for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
+    for (const key of address) at = at === undefined ? undefined : fieldKind(at, key);
     if (at === undefined) throw new EmbeddedInvariantError("sequence: an address its kind lacks");
     return at;
   }
@@ -1675,7 +1675,7 @@ export class Fold {
       const now =
         address.length === 0
           ? written
-          : (Fold.reached(written, address) ?? Schema.empty(inner) ?? null);
+          : (Fold.reached(written, address) ?? emptyValue(inner) ?? null);
       const view = views.view(address);
       const news: [ItemId, Value][] = [];
       const ops = Fold.ops(inner, view, now, author, tie, counter, born, news);
@@ -1900,7 +1900,7 @@ class Inner {
         throw new EmbeddedInvariantError("sequence: a held item written without its _id");
       for (const path of this.#contained) {
         const inner = Fold.at(this.declared, path);
-        const now = Fold.reached(each, path) ?? Schema.empty(inner) ?? null;
+        const now = Fold.reached(each, path) ?? emptyValue(inner) ?? null;
         const address = this.at(id, path);
         const view = fresh === undefined ? views.view(address) : Fold.empty();
         const ops = Fold.ops(inner, view, now, author, tie, counter);

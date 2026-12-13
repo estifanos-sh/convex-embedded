@@ -2,12 +2,20 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
-import { Fits } from "./fits";
+import { checkFits, checkText } from "./fits";
 import { Flat, type Placed } from "./flat";
 import { Id, type Writer } from "./id";
 import { encodeKey, keyText, sameKey } from "./key";
 import { type Change, child, type Edit, minted, type Path } from "./op";
-import { type Kind, Schema } from "./schema";
+import {
+  type Kind,
+  PRESENCE_PATH,
+  emptyValue,
+  fieldKind,
+  itemKind,
+  kindAt,
+  plainKind,
+} from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
 import { Values } from "./values";
 import { Member } from "./leaf";
@@ -273,7 +281,7 @@ class Layouts {
 const plainKey = (item: Kind | undefined, key: string, tree: boolean): boolean =>
   key !== "_id" &&
   !(tree && key === "parent") &&
-  (item === undefined || Schema.field(item, key) === undefined);
+  (item === undefined || fieldKind(item, key) === undefined);
 
 function plain(item: Kind | undefined, tree: boolean, value: Value): Value {
   const fields = Values.object(value);
@@ -549,13 +557,13 @@ export class Diff {
 
   /** {@link DiffLaw} */
   static edits(base: Base, written: Value, writer: Writer, clock: number): Edit[] {
-    Fits.check(base.kind, written);
+    checkFits(base.kind, written);
     const diff = new Diff(base, writer, clock);
-    const empty = Schema.empty(base.kind);
+    const empty = emptyValue(base.kind);
     const removed = base.removed?.() === true;
     if (written === null && empty !== undefined) {
       diff.#container([], empty, false);
-      if (!removed) diff.#push(Schema.presence, { kind: "clear" });
+      if (!removed) diff.#push(PRESENCE_PATH, { kind: "clear" });
     } else {
       diff.#container([], written, false);
       if (
@@ -563,21 +571,21 @@ export class Diff {
         Values.equal(written, empty) &&
         (removed || base.unreached?.([]) === true)
       )
-        diff.#push(Schema.presence, { kind: "cell", value: null });
+        diff.#push(PRESENCE_PATH, { kind: "cell", value: null });
     }
     return diff.edits;
   }
 
   /** {@link DiffLaw} */
   static textChanges(base: string, written: string): Text[] {
-    Fits.text(written);
+    checkText(written);
     return new Hunk(base, written).changes(written);
   }
 
   /** {@link DiffLaw} */
   static richChanges(base: Value | undefined, value: Value | undefined): Change[] {
     const written = value ?? { marks: [], text: "" };
-    Fits.check({ kind: "rich" }, written);
+    checkFits({ kind: "rich" }, written);
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = Values.text(Values.get(written, "text"));
@@ -692,7 +700,7 @@ export class Diff {
 
   #container(path: Path, written: Value, fresh: boolean): void {
     const base = this.base;
-    const kind = Schema.at(base.kind, path);
+    const kind = kindAt(base.kind, path);
     if (kind === undefined)
       throw new EmbeddedInvalidArgumentError("no field is declared at a path the value writes");
     switch (kind.kind) {
@@ -785,7 +793,7 @@ export class Diff {
     if (!fresh) {
       const held = base.map(path);
       const fields = Values.object(written) ?? {};
-      const up = Schema.at(base.kind, path.slice(0, -1));
+      const up = kindAt(base.kind, path.slice(0, -1));
       const node = path.length > 0 && up?.kind === "tree";
       const wrote = (key: string): Value | undefined =>
         Object.hasOwn(fields, key) && plainKey(kind, key, node) ? fields[key] : undefined;
@@ -799,7 +807,7 @@ export class Diff {
         if (
           before !== undefined &&
           wrote(key) === undefined &&
-          (Schema.field(kind, key) === undefined || Values.get(written, key) === undefined)
+          (fieldKind(kind, key) === undefined || Values.get(written, key) === undefined)
         )
           changed.push([key, { kind: "unset", key }]);
       changed.sort(([a], [b]) => Values.compare(a, b));
@@ -811,7 +819,7 @@ export class Diff {
       if (nested !== undefined) {
         if (fresh || !base.same(at, nested)) {
           this.#container(at, nested, fresh);
-          const empty = Schema.empty(declared);
+          const empty = emptyValue(declared);
           if (
             empty !== undefined &&
             Values.equal(nested, empty) &&
@@ -823,7 +831,7 @@ export class Diff {
       else if (base.cell(at) !== undefined) this.#push(at, { kind: "clear" });
       else {
         const unset = base.unset?.(at);
-        const empty = Schema.empty(declared);
+        const empty = emptyValue(declared);
         if (unset !== undefined && empty !== undefined) {
           this.#container(at, empty, false);
           if (!unset && !base.map(path).has(key)) this.#push(path, { kind: "unset", key });
@@ -868,7 +876,7 @@ export class Diff {
     if (!Array.isArray(written))
       throw new EmbeddedInvalidArgumentError("a list's value is an array");
     const nodes: Node[] = [];
-    if (Schema.plain(kind)) {
+    if (plainKind(kind)) {
       const held = new Map<string, number[]>();
       const base = lists.of(NONE);
       let at = 0;
@@ -917,7 +925,7 @@ export class Diff {
 
   #seq(path: Path, kind: Kind, fresh: boolean, written: Value): void {
     const tree = kind.kind === "tree";
-    const item = Schema.item(kind);
+    const item = itemKind(kind);
     const lists = fresh ? new Lists() : Lists.read(this.base, path, tree);
     const count = lists.ids.length;
     const reach: (readonly [number, number])[] = [];
@@ -952,7 +960,7 @@ export class Diff {
     const children = new Children(nodes);
     const shape: Shape = { written: children, kept, parent: parents, reached };
     const value = (node: Node): Value =>
-      Schema.plain(kind) ? node.value : plain(item, tree, node.value);
+      plainKind(kind) ? node.value : plain(item, tree, node.value);
     const layouts = new Layouts(lists, nodes, shape);
     const minted = new Map<number, Id>();
     const placedUnder = new Map<number, number>();
@@ -1060,7 +1068,7 @@ export class Diff {
       if (retracted === undefined) throw new EmbeddedInvariantError("sequence: a node no id names");
       this.#push(path, { kind: "retract", parent: lists.id(parent), rank, id: retracted });
     }
-    if (Schema.plain(kind)) return;
+    if (plainKind(kind)) return;
     nodes.forEach((held, index) => {
       const known = lists.id(held.id);
       if (known !== undefined && this.base.sameItem(path, known, held.value)) return;

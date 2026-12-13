@@ -17,7 +17,7 @@ import { e } from "../../src/values";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
-import { Schema } from "../../src/sequence/schema";
+import { emptyValue } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Computed } from "../../src/server/computed";
 import { Declared } from "../../src/server/declared";
@@ -148,7 +148,7 @@ export class PresenceCheck {
             ? (this.#held.get(field) ?? null)
             : name === this.kind.name
               ? this.kind.value
-              : (Schema.empty(this.#kinds.get(name) ?? { kind: "text" }) ?? null);
+              : (emptyValue(this.#kinds.get(name) ?? { kind: "text" }) ?? null);
           if (Values.equal(written, before)) return "unchanged";
           this.#held.set(field, written);
           this.#unfolded.set(field, name);

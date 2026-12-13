@@ -31,7 +31,7 @@ import { type Snap, Snapshot } from "../../../src/component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../../../src/component/chunked/version";
 import type { Doc } from "../../../src/component/server";
 import { Addressed } from "../../../src/component/chunked/addressed";
-import { Schema } from "../../../src/sequence/schema";
+import { emptyValue } from "../../../src/sequence/schema";
 import { Values } from "../../../src/sequence/values";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
@@ -58,7 +58,7 @@ export const create = mutation({
   args: { run: v.string(), count: v.number(), kind: v.optional(v.string()) },
   handler: async (ctx, { run, count, kind }) => {
     const named = decodeNamed(kind ?? "text") ?? "text";
-    const body = Schema.empty(KINDS[named]) ?? null;
+    const body = emptyValue(KINDS[named]) ?? null;
     const ids: string[] = [];
     for (let n = 0; n < count; n += 1)
       ids.push(await ctx.db.insert(TABLE, { run, kind: named, body }));
@@ -74,7 +74,7 @@ const body = async (
   const id = ctx.db.normalizeId(TABLE, note);
   const doc = id === null ? null : await ctx.db.get(id);
   const named = decodeNamed(doc?.kind ?? "text") ?? "text";
-  const value: Value = doc?.body ?? Schema.empty(KINDS[named]) ?? null;
+  const value: Value = doc?.body ?? emptyValue(KINDS[named]) ?? null;
   return { value, named };
 };
 

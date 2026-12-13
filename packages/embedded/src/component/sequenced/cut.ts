@@ -5,7 +5,7 @@ import { hostedError } from "../../lib/error";
 import { decodeKind } from "../chunked/kind";
 import { keyText } from "../../sequence/key";
 import type { Path } from "../../sequence/op";
-import { type Kind, Schema } from "../../sequence/schema";
+import { type Kind, emptyValue } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { Kept } from "./kept";
 import { sameValue } from "./same";
@@ -167,7 +167,7 @@ export function applyCuts(value: Value | undefined, cuts: readonly Cut[]): Value
 
 /** {@link Removed} */
 export function presentValue(kind: Kind, value: Value | undefined, present: boolean) {
-  const empty = Schema.empty(kind);
+  const empty = emptyValue(kind);
   if (empty === undefined || !sameValue(kind, value, empty)) return value;
   return present ? (value ?? empty) : undefined;
 }

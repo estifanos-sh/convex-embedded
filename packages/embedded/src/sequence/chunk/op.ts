@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Codec } from "../codec";
+import { readOptValue, writeOptValue } from "../codec";
 import { Glossary } from "./codec";
 import type { Names } from "./names";
 import type { Tie } from "./tie";
@@ -105,7 +105,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
     case "mark":
       out.u32(2);
       out.str(op.key);
-      Codec.optValue(out, op.value);
+      writeOptValue(out, op.value);
       Glossary.spans(out, op.spans, names);
       break;
     case "put":
@@ -126,7 +126,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
       out.u32(6);
       op.id.write(out, names);
       out.str(op.key);
-      Codec.optValue(out, op.value);
+      writeOptValue(out, op.value);
       break;
     case "nest":
       out.u32(7);
@@ -174,7 +174,7 @@ const readOp = (reader: Reader, names: Names): Op => {
   if (tag === 1) return { kind: "delete", spans: Glossary.readSpans(reader, names) };
   if (tag === 2) {
     const key = reader.str();
-    const value = Codec.readOptValue(reader);
+    const value = readOptValue(reader);
     return { kind: "mark", key, value, spans: Glossary.readSpans(reader, names) };
   }
   if (tag === 3) {
@@ -189,7 +189,7 @@ const readOp = (reader: Reader, names: Names): Op => {
   if (tag === 6) {
     const id = ItemId.read(reader, names);
     const key = reader.str();
-    return { kind: "set", id, key, value: Codec.readOptValue(reader), spans: [] };
+    return { kind: "set", id, key, value: readOptValue(reader), spans: [] };
   }
   if (tag === 7) {
     const parent = readParent(reader, names);

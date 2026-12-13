@@ -22,7 +22,7 @@ import type { Installation } from "./installation";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
-import { Schema } from "../sequence/schema";
+import { emptyValue, unnamedValue } from "../sequence/schema";
 import { Folds } from "./folds";
 import { EMBEDDED } from "../schema/table";
 import { entryOf, Settles, shows, valueOf } from "./settles";
@@ -123,7 +123,7 @@ export class Mutation {
       const logged = writes.filter(
         ({ inserted, kind, value }) =>
           HeldKind.decode(kind) === undefined &&
-          (!inserted || (kind !== undefined && Schema.unnamed(kind, value))),
+          (!inserted || (kind !== undefined && unnamedValue(kind, value))),
       );
       const handles =
         writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
@@ -199,7 +199,7 @@ export class Mutation {
       if (inserted || kind === undefined) continue;
       const row = await capture.found(table, rowId);
       const entry = entryOf(row, field);
-      const written = value ?? Schema.empty(kind) ?? null;
+      const written = value ?? emptyValue(kind) ?? null;
       const seen = capture.views?.seen(ref);
       const hosted = await ctx.runMutation(component.chunks.hosted, {
         field: ref,

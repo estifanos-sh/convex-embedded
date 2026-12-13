@@ -2,7 +2,7 @@ import type { Value } from "convex/values";
 
 import { keyText } from "../../sequence/key";
 import type { Op, Row } from "../../sequence/fold/row";
-import { Schema } from "../../sequence/schema";
+import { PRESENCE_PATH } from "../../sequence/schema";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Cut } from "./cut";
 import { pathSteps } from "./cut";
@@ -117,7 +117,7 @@ export class Registers {
 
   /** {@link Removed} */
   async present(newest: Newest): Promise<boolean | undefined> {
-    const route: Route = { kind: "cell", path: Schema.presence };
+    const route: Route = { kind: "cell", path: PRESENCE_PATH };
     const winner = await this.#winner({ ...PRESENCE, route }, newest);
     return winner === undefined ? undefined : winner.value !== undefined;
   }

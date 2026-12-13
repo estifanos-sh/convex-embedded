@@ -2,7 +2,7 @@ import type { Value } from "convex/values";
 
 import { Diff } from "../../sequence/diff";
 import { keyText } from "../../sequence/key";
-import { type Kind, Schema } from "../../sequence/schema";
+import { type Kind, fieldKind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Faithful } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -13,7 +13,7 @@ export function samePresent(kind: Kind, a: Value | undefined, b: Value | undefin
   const before = Values.object(a ?? {}) ?? {};
   const after = Values.object(b ?? {}) ?? {};
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((key) => {
-    const nested = Schema.field(kind, key);
+    const nested = fieldKind(kind, key);
     return nested === undefined
       ? sameValue(kind, { [key]: before[key] }, { [key]: after[key] })
       : samePresent(nested, before[key], after[key]);
@@ -40,7 +40,7 @@ export function sameValue(kind: Kind, a: Value | undefined, b: Value | undefined
       const before = Values.object(a ?? {}) ?? {};
       const after = Values.object(b ?? {}) ?? {};
       return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((key) => {
-        const nested = Schema.field(kind, key);
+        const nested = fieldKind(kind, key);
         if (nested !== undefined) return sameValue(nested, before[key], after[key]);
         const [left, right] = [before[key], after[key]];
         return left === undefined || right === undefined

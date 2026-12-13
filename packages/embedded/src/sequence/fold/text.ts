@@ -7,7 +7,7 @@ import type { Writer as Bytes } from "../../lib/writer";
 import type { Rendered } from "../diff";
 import type { Id } from "../id";
 import { refuse } from "../fits";
-import { Codec, type Writers } from "../codec";
+import { type Writers, readNumber } from "../codec";
 import { Values } from "../values";
 import { type Cover, Covers, seat } from "./covers";
 import type { Covered } from "./keyed";
@@ -269,8 +269,8 @@ export class Text {
       }
       let end = 0;
       for (let stretches = reader.count(); stretches > 0; stretches--) {
-        const start = end + Codec.number(reader, "a mark over live text");
-        const stop = start + Codec.number(reader, "a mark over live text");
+        const start = end + readNumber(reader, "a mark over live text");
+        const stop = start + readNumber(reader, "a mark over live text");
         const mark = entries[reader.u32()] ?? reader.refuse("a mark over live text");
         if (!Text.#ordinals(lives, start, stop, mark.nodes)) reader.refuse("a mark over live text");
         end = stop;

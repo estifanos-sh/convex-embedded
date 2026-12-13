@@ -1,5 +1,5 @@
 import type { Path } from "../../sequence/op";
-import { type Kind, Schema } from "../../sequence/schema";
+import { type Kind, PRESENCE_PATH, atPresence, fieldKind, itemKind } from "../../sequence/schema";
 import type { Op } from "../../sequence/fold/row";
 import type { Containers, Removed } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -11,7 +11,7 @@ export type Route =
   | { readonly kind: "list"; readonly path: Path; readonly at: Kind };
 
 /** {@link Removed} */
-export const PRESENCE_SLOT = pathSlot(Schema.presence);
+export const PRESENCE_SLOT = pathSlot(PRESENCE_PATH);
 
 export function pathSlot(path: Path): string {
   return JSON.stringify(path.flatMap((step) => ("key" in step ? [step.key] : [])));
@@ -20,25 +20,21 @@ export function pathSlot(path: Path): string {
 export function declaredKind(kind: Kind, path: Path, key: string): Kind | undefined {
   let at: Kind | undefined = kind;
   for (const step of path)
-    at = at !== undefined && "key" in step ? Schema.field(at, step.key) : undefined;
-  return at === undefined ? undefined : Schema.field(at, key);
+    at = at !== undefined && "key" in step ? fieldKind(at, step.key) : undefined;
+  return at === undefined ? undefined : fieldKind(at, key);
 }
 
 /** {@link Unwritten} */
 export function reachedSlots(kind: Kind, op: Op): string[] {
-  if (Schema.present(op.path)) return [];
+  if (atPresence(op.path)) return [];
   const keys: string[] = [];
   let at: Kind | undefined = kind;
   for (const step of op.path) {
     if (at === undefined || at.kind !== "map" || !("key" in step)) return prefixSlots(keys);
     keys.push(step.key);
-    at = Schema.field(at, step.key);
+    at = fieldKind(at, step.key);
   }
-  if (
-    op.form.kind === "assign" &&
-    at?.kind === "map" &&
-    Schema.field(at, op.form.key) !== undefined
-  )
+  if (op.form.kind === "assign" && at?.kind === "map" && fieldKind(at, op.form.key) !== undefined)
     keys.push(op.form.key);
   return prefixSlots(keys);
 }
@@ -46,7 +42,7 @@ export function reachedSlots(kind: Kind, op: Op): string[] {
 export function textRoute(kind: Kind, slot: string): Route | undefined {
   const path = slotKeys(slot).map((key) => ({ key }));
   let at: Kind | undefined = kind;
-  for (const { key } of path) at = at === undefined ? undefined : Schema.field(at, key);
+  for (const { key } of path) at = at === undefined ? undefined : fieldKind(at, key);
   if (at?.kind !== "text" && at?.kind !== "rich") return undefined;
   return { kind: "text", path, rich: at.kind === "rich" };
 }
@@ -61,13 +57,13 @@ function prefixSlots(keys: readonly string[]): string[] {
 }
 
 export function routeOf(kind: Kind, op: Op): Route | undefined {
-  if (Schema.present(op.path)) return { kind: "cell", path: op.path };
+  if (atPresence(op.path)) return { kind: "cell", path: op.path };
   let at: Kind | undefined = kind;
   for (const [depth, step] of op.path.entries()) {
     if (at === undefined) return undefined;
     if (at.kind === "list" || at.kind === "tree")
       return { kind: "list", path: op.path.slice(0, depth), at };
-    at = "key" in step ? Schema.field(at, step.key) : Schema.item(at);
+    at = "key" in step ? fieldKind(at, step.key) : itemKind(at);
   }
   switch (at?.kind) {
     case "text":

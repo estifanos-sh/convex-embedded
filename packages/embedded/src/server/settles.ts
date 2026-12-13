@@ -11,7 +11,7 @@ import type { GenericId, Value } from "convex/values";
 import type { Version } from "../component/chunked/version";
 import type { Handles } from "../component/handles";
 import { LIMITS } from "../lib/limits";
-import { type Kind, Schema } from "../sequence/schema";
+import { type Kind, emptyValue } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import { Transport } from "./transport";
 import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
@@ -116,7 +116,7 @@ export function entryOf(row: GenericDocument | null, name: string): Version | un
 
 export function valueOf(row: GenericDocument | null, name: string, kind: Kind): Value {
   const value: Value | undefined = row?.[name];
-  return value ?? Schema.empty(kind) ?? null;
+  return value ?? emptyValue(kind) ?? null;
 }
 
 /** {@link Removed} */
@@ -126,5 +126,5 @@ export function shows(
   kind: Kind,
   value: Value,
 ): boolean {
-  return row?.[name] !== undefined || !Values.equal(value, Schema.empty(kind) ?? null);
+  return row?.[name] !== undefined || !Values.equal(value, emptyValue(kind) ?? null);
 }
