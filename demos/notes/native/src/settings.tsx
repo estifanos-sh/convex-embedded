@@ -34,6 +34,8 @@ function standingWord(state: Stance): string {
       return "Up to date";
     case "unsettled":
       return "Sending";
+    case "unsigned":
+      return "Waiting to sign in";
     case "dialed":
       return "Connecting";
     case "offline":
