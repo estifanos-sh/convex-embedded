@@ -323,9 +323,10 @@ Barred:
     the device again and a plain one is refused (mutations/online.yaml, Offline); one
     ready but for a wedged field is refused with the wedge (fields/log.yaml, Wedged). A reset's
     reopen names each barrier by the first push queued past it and places it again among the pushes
-    the reopened outbox replays, older than any deferred since; a store that cannot name them
-    refuses each one unsent, and with no install underway a carried forwarded one is refused as a
-    call before the pack's install is while a plain one is placed now (sync/reset.md, Carried).
+    the reopened outbox replays, older than any deferred since; a failed read keeps naming or
+    placement owed, while a failure that ends the store refuses each one unsent. With no install
+    underway a carried forwarded one is refused as a call before the pack's install is while a
+    plain one is placed now (sync/reset.md, Carried).
   from:
     [
       mutations/online.Barrier,
@@ -450,14 +451,20 @@ Stored:
     commit that clears the store's marker (storage/durability.md, Edges, Marker). The calls the
     outbox carried for the partition the store is in queue again (storage/outbox.md, Reconcile), and
     a move to another partition spends the upload URLs minted in the one left and drops the stages
-    lent. The identity write a provider naming no one moves the store by waits for an install's
-    setup, whose write is the first a store takes (storage/migration.md, Setup).
+    lent. Reconciliation is one state: idle, replaying the named partition until its carry and
+    restore succeed, or placing that partition's carried barriers until every place is read. A
+    failed read leaves that stage pending for the next turn (Broken), and no later call or hosted
+    send passes it. A partition move supersedes the old partition's pending stage; its live calls
+    stay in the outbox for its next entry. The identity write a provider naming no one moves the
+    store by waits for an install's setup, whose write is the first a store takes
+    (storage/migration.md, Setup).
   from:
     [
       runtime/calls.Store,
       storage/durability.Edges,
       storage/durability.Marker,
       storage/outbox.Reconcile,
+      Broken,
       storage/migration.Setup,
     ]
 

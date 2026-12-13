@@ -197,6 +197,8 @@ pub struct Core {
     watches: Watches,
     /// docs/spec/runtime/kernel.yaml, Opened
     handlers: Option<Handlers>,
+    /// docs/spec/runtime/kernel.yaml, Stored
+    reconcile: carry::Reconcile,
     /// docs/spec/runtime/kernel.yaml, Fenced
     scope: Scope,
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/hosted.yaml, Logs
@@ -485,6 +487,7 @@ impl Core {
             tally: Tally::default(),
             session_token: None,
             answers: Vec::new(),
+            reconcile: carry::Reconcile::default(),
             broken: broken::Broken::default(),
             receipts: receipts::Receipts::default(),
             asked: Asked::default(),

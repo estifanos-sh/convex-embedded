@@ -409,7 +409,7 @@ impl Core {
     #[inline(never)]
     pub(crate) fn send_hosted(&mut self, now: Time) {
         // docs/spec/runtime/kernel.yaml, Sessioned
-        if !self.is_open() && self.carrying() {
+        if self.reconciling() || !self.is_open() && self.carrying() {
             return;
         }
         if !self.hosted.placing.is_empty()
@@ -418,6 +418,7 @@ impl Core {
             && !self.routing()
         {
             self.unplaced();
+            return;
         }
         let stirred = std::mem::take(&mut self.hosted.stirred);
         let moved = std::mem::replace(&mut self.hosted.judged, self.calls.changes())
@@ -569,9 +570,9 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
-    pub(crate) fn place(&mut self) {
+    pub(super) fn place_hosted(&mut self) -> Result<(), StorageError> {
         if self.hosted.anchors.is_empty() {
-            return;
+            return Ok(());
         }
         let envelope = self.store.remote().envelope();
         let placed = envelope.span().and_then(|(_, high)| {
@@ -586,18 +587,7 @@ impl Core {
                     Ok((*call, seq.map_or(high, |seq| seq - 1)))
                 })
                 .collect::<Result<Vec<_>, StorageError>>()
-        });
-        let placed = match placed {
-            Ok(placed) => placed,
-            Err(error) => {
-                let failure = Failure::from(error);
-                let unsent: Vec<u32> = self.hosted.placing.keys().copied().collect();
-                self.hosted.placing.clear();
-                self.refuse_unsent(&unsent, &crate::failed(&failure));
-                self.broken.fail(failure);
-                return;
-            }
-        };
+        })?;
         self.hosted.anchors.clear();
         // docs/spec/runtime/kernel.yaml, Barred
         let mut barriers = VecDeque::with_capacity(placed.len() + self.hosted.barriers.len());
@@ -617,38 +607,22 @@ impl Core {
         self.hosted.deferred = deferred;
         envelope.hold(self.hosted.barrier());
         self.hosted.stirred = true;
+        Ok(())
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
-    pub(crate) fn anchor(&mut self) {
+    pub(super) fn anchor(&mut self) -> Result<(), StorageError> {
         let envelope = self.store.remote().envelope();
         let barred = &self.hosted.barred;
-        let named = self
+        let mut named = self
             .hosted
             .barriers
             .iter()
             .filter(|(call, _)| barred.contains(call))
             .map(|(call, barrier)| Ok((*call, envelope.past(*barrier)?)))
-            .collect::<Result<Vec<_>, StorageError>>();
-        let error = match named {
-            Ok(mut named) => return self.hosted.anchors.append(&mut named),
-            Err(error) => error,
-        };
-        let failure = Failure::from(error);
-        let unsent: Vec<u32> = std::mem::take(&mut self.hosted.deferred)
-            .into_iter()
-            .map(|(asked, _)| asked.call)
-            .collect();
-        self.refuse_unsent(&unsent, &crate::failed(&failure));
-        let barred = &self.hosted.barred;
-        let held = self
-            .hosted
-            .barriers
-            .iter()
-            .filter(|(call, _)| barred.contains(call))
-            .map(|(call, _)| (*call, None));
-        self.hosted.anchors.extend(held);
-        self.broken.fail(failure);
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        self.hosted.anchors.append(&mut named);
+        Ok(())
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried

@@ -37,7 +37,9 @@ impl Core {
         } else {
             self.supervise(now);
             self.send_hosted(now);
-            if matches!(self.client, ClientState::Active(_)) {
+            if self.reconciling() {
+                self.keep(frames);
+            } else if matches!(self.client, ClientState::Active(_)) {
                 self.online(now, frames);
             } else {
                 self.offline(now, frames);
@@ -54,6 +56,10 @@ impl Core {
     fn prepare(&mut self, now: Time) {
         if let Err(error) = self.admit() {
             self.broken.unread(error);
+        }
+        self.reconcile();
+        if self.reconciling() {
+            return;
         }
         self.stand_keys();
         self.hold();
@@ -212,7 +218,7 @@ impl Core {
         }
         self.settled_turn(now);
         self.serve();
-        if self.phase == Phase::Open {
+        if self.phase == Phase::Open && !self.reconciling() {
             self.expire_jobs(now);
             self.run_job(now);
             self.run_watches(now);
@@ -440,8 +446,15 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Owes
     #[inline(never)]
     pub(super) fn step(&mut self, now: Time) -> Step {
+        if self.phase == Phase::Fenced(Stop::Reopen { emptied: true })
+            && let Err(error) = self.anchor()
+        {
+            self.broken.unread(error);
+            return Step::Busy;
+        }
         // docs/spec/runtime/kernel.yaml, Owes
         let unwritten = self.watches.owing() && !self.ending()
+            || self.phase == Phase::Open && self.reconciling()
             || self.calls.owed()
             || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()

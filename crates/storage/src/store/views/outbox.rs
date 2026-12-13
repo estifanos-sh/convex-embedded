@@ -118,6 +118,7 @@ impl Outbox<'_> {
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
+                // docs/spec/storage/outbox.md, Reconcile
                 if txn.queued_push_held(&replayed.id)?.is_some() {
                     return Ok(());
                 }

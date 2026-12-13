@@ -13,6 +13,19 @@ use super::{
     indeterminate, stage,
 };
 
+/// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile
+#[derive(Default)]
+pub(super) enum Reconcile {
+    #[default]
+    Idle,
+    Replay {
+        partition: String,
+    },
+    Place {
+        partition: String,
+    },
+}
+
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Driven
     pub(super) fn frame<'a>(
@@ -123,26 +136,69 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile;
     /// docs/engineering/lexicon.yaml, Outbox
     pub(super) fn carry(&mut self) {
-        let Some(handlers) = &mut self.handlers else {
-            return;
+        if self.handlers.is_some() {
+            self.reconcile = Reconcile::Replay {
+                partition: self.calls.partition().to_owned(),
+            };
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
+    pub(super) fn place(&mut self) {
+        self.reconcile = Reconcile::Place {
+            partition: self.calls.partition().to_owned(),
         };
-        match handlers.carry(&self.store) {
-            Ok((owed, restored)) => {
-                if owed {
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Stored, Broken; docs/spec/storage/outbox.md, Reconcile
+    pub(super) fn reconcile(&mut self) {
+        if self.phase != Phase::Open {
+            return;
+        }
+        let partition = match &self.reconcile {
+            Reconcile::Idle => return,
+            Reconcile::Replay { partition } | Reconcile::Place { partition } => partition,
+        };
+        if partition != self.calls.partition() {
+            self.reconcile = Reconcile::Idle;
+            return;
+        }
+        if let Reconcile::Replay { partition } = &self.reconcile {
+            let Some(handlers) = &mut self.handlers else {
+                return;
+            };
+            match handlers.carry(&self.store) {
+                Ok((owed, restored)) => {
+                    if owed {
+                        self.replication.owe();
+                    }
+                    if restored.damaged > 0 {
+                        self.outbox.effect(&binding::CoreEffect::Trace {
+                            span: "store.restore".to_owned(),
+                            failure: binding::Failure::coded("EMBEDDED_STORAGE", restored.report()),
+                        });
+                    }
+                    self.reconcile = Reconcile::Place {
+                        partition: partition.clone(),
+                    };
+                }
+                Err(error) => {
+                    // docs/spec/storage/outbox.md, Reconcile
                     self.replication.owe();
+                    self.broken.unread(error);
+                    return;
                 }
-                if restored.damaged > 0 {
-                    self.outbox.effect(&binding::CoreEffect::Trace {
-                        span: "store.restore".to_owned(),
-                        failure: binding::Failure::coded("EMBEDDED_STORAGE", restored.report()),
-                    });
-                }
-            }
-            Err(error) => {
-                self.broken.fail(error.into());
             }
         }
-        self.place();
+        match self.place_hosted() {
+            Ok(()) => self.reconcile = Reconcile::Idle,
+            Err(error) => self.broken.unread(error),
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Stored, Owes
+    pub(super) const fn reconciling(&self) -> bool {
+        matches!(self.phase, Phase::Open) && !matches!(self.reconcile, Reconcile::Idle)
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored
@@ -265,7 +321,6 @@ impl Core {
             Phase::Fenced(stop) => {
                 // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Epoch
                 let closed = if stop == (Stop::Reopen { emptied: true }) {
-                    self.anchor();
                     self.store.close().map(|()| true)
                 } else {
                     self.store.close_step()

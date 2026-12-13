@@ -518,6 +518,16 @@ through the ids minted now, whichever way the store came to stand in the partiti
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
 before the store was emptied is not live, and its receipt went with the store.
 
+A carry interrupted between calls is run again from the partition's live calls: each call is queued
+exactly once. The test for its queued push, its new ids and renames, its receipt and its push are
+one transaction. A failed transaction leaves none of them; a committed one is skipped by every
+later carry, even if a later call or the restore failed. Fresh ids drawn by an attempt that did not
+commit name no row. A prefix queued before a failure still owes replication. The core keeps the
+partition's replay pending until it and the restore succeed, then keeps barrier placement pending
+until it succeeds; a read failure owes that stage to the next turn (runtime/kernel.yaml, Broken).
+The driver keeps its frames until then, so no prefix is sent or settled before the barriers are
+placed against the complete queue.
+
 ## Replay
 
 A call whose commit a corrupt end lost answers as its replay settles (storage/end.md, Watches). A
