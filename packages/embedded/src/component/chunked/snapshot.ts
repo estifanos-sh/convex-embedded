@@ -24,6 +24,8 @@ export const snapValidator = () =>
     asked: v.array(v.string()),
     kept: v.optional(v.literal(true)),
     behind: v.optional(v.literal(true)),
+    /** docs/spec/sync/reset.md, Ids */
+    floor: v.optional(v.number()),
   });
 export type Snap = Infer<ReturnType<typeof snapValidator>>;
 
@@ -63,6 +65,7 @@ export class Snapshot implements Reads {
   readonly #behind: boolean;
   /** {@link Applied} */
   readonly kept: boolean;
+  readonly #floor: number | undefined;
 
   constructor(
     snap: Snap,
@@ -71,6 +74,7 @@ export class Snapshot implements Reads {
     this.snapshot = snap.snapshot;
     this.#behind = snap.behind === true;
     this.kept = snap.kept === true;
+    this.#floor = snap.floor;
     this.#asked = new Set(snap.asked);
     this.#held = {
       ...snap,
@@ -86,6 +90,7 @@ export class Snapshot implements Reads {
       markers: writer.markers,
       admissions: writer.admissions,
       asked: [...writer.asked, ...snap.asked],
+      ...(writer.floor === undefined ? {} : { floor: writer.floor }),
     };
   }
 
@@ -110,7 +115,15 @@ export class Snapshot implements Reads {
       ...stale,
       snapshot: again.snapshot,
       asked: [...new Set([...stale.asked, ...again.asked])],
+      ...(again.floor === undefined ? {} : { floor: again.floor }),
     };
+  }
+
+  /** docs/spec/sync/reset.md, Ids */
+  floor(): Promise<number> {
+    if (this.#floor !== undefined) return Promise.resolve(this.#floor);
+    this.#read(asked("floor"));
+    throw new EmbeddedInvariantError("chunked: the floor asked unread");
   }
 
   #hold(docs: readonly Doc<"chunkBodies">[]): void {

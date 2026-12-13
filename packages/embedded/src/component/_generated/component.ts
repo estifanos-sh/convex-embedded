@@ -67,6 +67,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           behind?: true;
           bodies: Array<any>;
           counters?: Array<any>;
+          floor?: number;
           heads: Array<any>;
           kept?: true;
           maps: Array<any>;

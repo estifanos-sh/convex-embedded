@@ -23,6 +23,7 @@ export class Recorded implements Reads {
   readonly #asked = new Set<string>();
   /** {@link Applied} */
   kept = false;
+  #floor: number | undefined;
 
   constructor(private readonly reads: Reads) {}
 
@@ -36,7 +37,14 @@ export class Recorded implements Reads {
       ...this.held,
       asked: [...this.#asked],
       ...(this.kept ? { kept: true as const } : {}),
+      ...(this.#floor === undefined ? {} : { floor: this.#floor }),
     };
+  }
+
+  /** docs/spec/sync/reset.md, Ids */
+  async floor(): Promise<number> {
+    this.#floor ??= await this.reads.floor();
+    return this.#floor;
   }
 
   #keep<T extends { _id: string }>(into: T[], doc: T | null): T | null {

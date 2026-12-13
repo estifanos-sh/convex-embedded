@@ -28,6 +28,7 @@ import type {
   Reseeded,
   Unlanded,
   Identified,
+  Indexed,
 } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Verdict =
@@ -62,7 +63,7 @@ export class Head {
     this.#counter = Math.max(this.#counter, counter);
   }
 
-  /** {@link Applied} {@link Born} */
+  /** {@link Applied} {@link Born} {@link Indexed} */
   static async open(
     this: void,
     snap: Snap,
@@ -86,7 +87,11 @@ export class Head {
       stored ?? Field.seeded(reads, Field.first(place, kind, value, asked.digest), kind, value);
     field.digest(value, asked.digest);
     const named = await reads.name(asked.field, asked.writer);
-    const own = named?.index ?? (asked.born === true ? Fold.reserve(kind, value) + 1 : PENDING);
+    const own =
+      named?.index ??
+      (stored === undefined
+        ? Math.max(Fold.reserve(kind, value) + 1, await reads.floor())
+        : PENDING);
     let adopted = value;
     if (kept !== undefined && field.first === undefined) {
       await field.stand(kept);

@@ -1,11 +1,5 @@
 /** {@link HeadLaw} */
-import type {
-  Applied,
-  Behind,
-  Born,
-  Named,
-  Reseeded,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind, Named, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Container } from "./container";
@@ -27,8 +21,6 @@ export interface Asked {
   readonly whole?: boolean;
   /** {@link Behind} */
   readonly unstarted?: boolean;
-  /** {@link Born} */
-  readonly born?: boolean;
 }
 
 export class Check {
@@ -38,6 +30,7 @@ export class Check {
     const recorded = new Recorded(this.reads);
     await recorded.markers(writer);
     await recorded.admission(writer);
+    await recorded.floor();
     return recorded.snap;
   }
 

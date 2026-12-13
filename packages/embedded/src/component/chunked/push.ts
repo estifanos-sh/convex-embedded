@@ -313,7 +313,6 @@ export class Push {
       writer: this.call.writer,
       digest: checked.digest,
       ops: this.#ops.get(held.field) ?? [],
-      ...(this.#born(place) ? { born: true } : {}),
     };
     const head = await Head.open(checked.snap, asked, kind, checked.value, this.#further);
     return {
@@ -384,7 +383,6 @@ export class Push {
         writer: this.call.writer,
         digest: Push.#digest(holding, checked.value),
         ops: [],
-        ...(this.#born(place) ? { born: true } : {}),
       },
       kind,
       checked.value,

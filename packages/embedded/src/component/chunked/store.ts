@@ -58,6 +58,8 @@ export interface Reads {
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
   hostedField(table: string, after: string | undefined): Promise<string | undefined>;
   admission(writer: string): Promise<Doc<"admissions"> | null>;
+  /** docs/spec/sync/reset.md, Ids */
+  floor(): Promise<number>;
 }
 
 export interface Writes {
@@ -72,8 +74,6 @@ export interface Store extends Reads, Writes {
   folds(field: string, after: number): Promise<Doc<"chunkFolds">[]>;
   /** {@link Floor} */
   kept(field: string): AsyncIterable<Doc<"chunkFolds">>;
-  /** docs/spec/sync/reset.md, Ids */
-  floor(): Promise<number>;
   /** {@link Hold} */
   narrowed(table: string, rowId: string): Promise<boolean>;
   /** {@link Flipped} */

@@ -308,6 +308,13 @@ export class Call {
       patches.set(key, patch);
       return patch;
     };
+    for (const { table, id, set, unset } of final.owed) {
+      const patch = held(table, id);
+      Object.assign(patch.patch, set);
+      for (const name of unset) patch.patch[name] = undefined;
+    }
+    for (const { table, rowId, field, value } of final.rendered)
+      held(table, rowId).patch[field] = value;
     for (const { table, rowId, name, value, version, present, kind } of Paged.decode(
       final.entered,
     )) {
@@ -323,13 +330,6 @@ export class Call {
           patch.patch[name] = before[name];
       }
     }
-    for (const { table, id, set, unset } of final.owed) {
-      const patch = held(table, id);
-      Object.assign(patch.patch, set);
-      for (const name of unset) patch.patch[name] = undefined;
-    }
-    for (const { table, rowId, field, value } of final.rendered)
-      held(table, rowId).patch[field] = value;
     for (const [key, { table, rowId, patch, versions }] of patches) {
       if (gone.has(key)) continue;
       const id = db.normalizeId(table, rowId);
