@@ -145,7 +145,7 @@ export function TagsSheet({ screen, page }: { screen: string; page: Id<"pages"> 
     </View>
   );
   return (
-    <Sheet detents={[0.4, 1]} done={ios} footer={footer} screen={screen} title="Tags">
+    <Sheet detents={[0.4, 1]} done footer={footer} screen={screen} title="Tags">
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}

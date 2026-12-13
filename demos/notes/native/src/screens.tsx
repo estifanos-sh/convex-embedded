@@ -159,6 +159,7 @@ export function TopBar({
  * native sheet lays its content out at its highest detent and lifts it over the keyboard by no
  * more than the room above that detent, so with any lower one the `footer` lies out of view. It
  * rests at Material's one partial height, where the footer shows and rises with the keyboard.
+ * `done` is iOS's Done: a Material bottom sheet closes by its drag or its scrim.
  */
 export function Sheet({
   screen,
@@ -216,7 +217,7 @@ export function Sheet({
           <View style={styles.sheetAction}>
             {action !== undefined ? (
               <Action {...action} />
-            ) : done ? (
+            ) : done && ios ? (
               <Action label="Done" run={close} />
             ) : null}
           </View>
