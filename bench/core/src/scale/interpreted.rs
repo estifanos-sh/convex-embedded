@@ -9,7 +9,7 @@
 //! Each measured turn runs inside its own `measured_*` function, so callgrind collects one
 //! operation alone (`--toggle-collect='*measured_point*'`). With the `tally` feature each line
 //! also carries the bytecode instructions QuickJS dispatched by file and the values and bytes the
-//! codec carried (`runtime::tally`). Wall time per round is the footnote.
+//! codec carried (`runtime::tally`). Wall time per round is the footnote: p50, p99 and max.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -192,23 +192,20 @@ struct Timed {
 }
 
 impl Timed {
-    fn median_micros(&self) -> f64 {
+    /// p50, p99 and the slowest round, in µs.
+    fn tail(&self) -> [f64; 3] {
         let mut sorted = self.rounds.clone();
         sorted.sort();
-        sorted
-            .get(sorted.len() / 2)
-            .map_or(0.0, |median| median.as_secs_f64() * 1e6)
-    }
-
-    fn spread(&self) -> (f64, f64) {
-        let mut sorted = self.rounds.clone();
-        sorted.sort();
-        let at = |q: usize| {
+        let micros = |at: usize| {
             sorted
-                .get(sorted.len() * q / 100)
+                .get(at.min(sorted.len().saturating_sub(1)))
                 .map_or(0.0, |d| d.as_secs_f64() * 1e6)
         };
-        (at(10), at(90))
+        [
+            micros(sorted.len() / 2),
+            micros(sorted.len() * 99 / 100),
+            micros(usize::MAX),
+        ]
     }
 }
 
@@ -276,7 +273,7 @@ impl Measured {
     }
 
     fn json(&self, name: &str, rounds: u32) -> serde_json::Value {
-        let (p10, p90) = self.timed.spread();
+        let [p50, p99, max] = self.timed.tail();
         #[cfg_attr(
             not(feature = "tally"),
             expect(unused_mut, reason = "the tally adds to it")
@@ -284,9 +281,9 @@ impl Measured {
         let mut line = serde_json::json!({
             "op": name,
             "rounds": rounds,
-            "median µs": self.timed.median_micros(),
-            "p10 µs": p10,
-            "p90 µs": p90,
+            "p50 µs": p50,
+            "p99 µs": p99,
+            "max µs": max,
         });
         #[cfg(feature = "tally")]
         if let Some(map) = line.as_object_mut() {

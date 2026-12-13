@@ -8,7 +8,9 @@
 //! (Backpressure). For the turn that settles each call: its wall ns, its allocations and the bytes
 //! it wrote to segments and the chars it walked to find a byte offset in a held text's piece, p50,
 //! p99, p999 and max, apart for turns that wrote segments and those that did not; and how many calls
-//! settled after their own turn.
+//! settled after their own turn. Then the slowest turns of each, beside the mean turn: the
+//! store phases each spent its own time in (`lsm::counted::PHASES`, `storage::PHASES`), the
+//! syncs and the bytes each file class took, so a tail names the event it paid for.
 //!
 //! `queued <pack> <socket> [dir]` runs `ONLINE` of the same calls online, into a note the device holds by a
 //! hosted `notes:whole` watch on the bench application's deployment in process (`heavy.rs`), so
@@ -46,8 +48,75 @@ const ONLINE: usize = 2_000;
 
 /// One turn: wall ns, allocations, segment bytes written, chars walked to find a byte offset in a
 /// held text's piece (`storage::held::WALKED`), keys compared finding cells in a held view
-/// (`storage::held::LOOKED`), pieces of a held view written (`storage::held::WROTE`).
-type Turn = [u64; 6];
+/// (`storage::held::LOOKED`), pieces of a held view written (`storage::held::WROTE`), and what it
+/// spent them on.
+struct Turn {
+    counts: [u64; 6],
+    why: Why,
+}
+
+impl std::ops::Index<usize> for Turn {
+    type Output = u64;
+
+    fn index(&self, at: usize) -> &u64 {
+        &self.counts[at]
+    }
+}
+
+/// A turn's own ns in each store phase, its syncs and orders (an order is the barrier a
+/// freeze takes on the journal, docs/spec/storage/outbox.md, Order), and the bytes each file
+/// class took.
+struct Why {
+    phases: Vec<(&'static str, u64)>,
+    syncs: u64,
+    orders: u64,
+    bytes: [u64; Class::ALL.len()],
+}
+
+/// The phase hooks' clock: each open phase's label, start and its children's ns, and the turn's
+/// own ns a label.
+mod clock {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    thread_local! {
+        static OPEN: RefCell<Vec<(&'static str, Instant, u64)>> = RefCell::new(Vec::with_capacity(64));
+        static SPENT: RefCell<Vec<(&'static str, u64)>> = RefCell::new(Vec::with_capacity(64));
+    }
+
+    pub(super) fn enter(label: &'static str) {
+        OPEN.with(|open| open.borrow_mut().push((label, Instant::now(), 0)));
+    }
+
+    pub(super) fn leave() {
+        let Some((label, began, inner)) = OPEN.with(|open| open.borrow_mut().pop()) else {
+            return;
+        };
+        let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        OPEN.with(|open| {
+            if let Some(parent) = open.borrow_mut().last_mut() {
+                parent.2 += ns;
+            }
+        });
+        SPENT.with(|spent| {
+            let mut spent = spent.borrow_mut();
+            let own = ns.saturating_sub(inner);
+            match spent.iter_mut().find(|(each, _)| *each == label) {
+                Some((_, total)) => *total += own,
+                None => spent.push((label, own)),
+            }
+        });
+    }
+
+    pub(super) fn installed() {
+        storage::PHASES.get_or_init(|| (enter, leave));
+        lsm::counted::PHASES.get_or_init(|| (enter, leave));
+    }
+
+    pub(super) fn taken() -> Vec<(&'static str, u64)> {
+        SPENT.with(|spent| std::mem::take(&mut *spent.borrow_mut()))
+    }
+}
 
 fn segments() -> u64 {
     let at = Class::ALL
@@ -71,18 +140,40 @@ fn wrote() -> u64 {
 
 fn turn(driven: &mut Driven, inputs: Vec<CoreInput>) -> Result<(Turn, bool), String> {
     let (before, chars, keys, pieces) = (segments(), walked(), looked(), wrote());
+    let files = storage::FILES.read();
+    drop(clock::taken());
     let began = Instant::now();
     let (usage, busy) = HEAP.measure(|| driven.once(inputs));
     let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let after = storage::FILES.read();
+    let mut phases = clock::taken();
+    phases.sort_unstable_by_key(|(_, ns)| std::cmp::Reverse(*ns));
+    let why = Why {
+        phases,
+        syncs: after
+            .iter()
+            .zip(files.iter())
+            .map(|(after, before)| after.syncs - before.syncs)
+            .sum(),
+        orders: after
+            .iter()
+            .zip(files.iter())
+            .map(|(after, before)| after.orders - before.orders)
+            .sum(),
+        bytes: std::array::from_fn(|at| after[at].bytes - files[at].bytes),
+    };
     Ok((
-        [
-            ns,
-            usage.blocks,
-            segments() - before,
-            walked() - chars,
-            looked() - keys,
-            wrote() - pieces,
-        ],
+        Turn {
+            counts: [
+                ns,
+                usage.blocks,
+                segments() - before,
+                walked() - chars,
+                looked() - keys,
+                wrote() - pieces,
+            ],
+            why,
+        },
         busy?,
     ))
 }
@@ -200,6 +291,68 @@ fn split(label: &str, turns: &[&Turn]) {
     print(&format!("{label} turn"), turns);
     print(&format!("{label} wrote segments"), &wrote);
     print(&format!("{label} wrote none"), &buffered);
+    slowest(label, turns);
+}
+
+fn ms(ns: u64) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "a turn's ns are far below 2^52")]
+    let ms = ns as f64 / 1e6;
+    format!("{ms:.2} ms")
+}
+
+/// The three slowest turns beside the mean turn, each by the phases it spent its own time in.
+fn slowest(label: &str, turns: &[&Turn]) {
+    let n = turns.len().max(1) as u64;
+    let mut mean: Vec<(&'static str, u64)> = Vec::new();
+    for turn in turns {
+        for (phase, ns) in &turn.why.phases {
+            match mean.iter_mut().find(|(each, _)| each == phase) {
+                Some((_, total)) => *total += ns,
+                None => mean.push((phase, *ns)),
+            }
+        }
+    }
+    mean.sort_unstable_by_key(|(_, ns)| std::cmp::Reverse(*ns));
+    let wall = turns.iter().map(|turn| turn[0]).sum::<u64>() / n;
+    let syncs = turns.iter().map(|turn| turn.why.syncs).sum::<u64>();
+    #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+    let per = syncs as f64 / n as f64;
+    println!(
+        "queued {label} mean turn: {} wall, {per:.2} syncs; {}",
+        ms(wall),
+        mean.iter()
+            .take(6)
+            .map(|(phase, ns)| format!("{phase} {}", ms(ns / n)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut ranked: Vec<&&Turn> = turns.iter().collect();
+    ranked.sort_unstable_by_key(|turn| std::cmp::Reverse(turn[0]));
+    for (rank, turn) in ranked.iter().take(3).enumerate() {
+        let accounted: u64 = turn.why.phases.iter().map(|(_, ns)| ns).sum();
+        println!(
+            "queued {label} slowest #{}: {} wall, {} in no phase, {} syncs, {} orders, bytes {}; {}",
+            rank + 1,
+            ms(turn[0]),
+            ms(turn[0].saturating_sub(accounted)),
+            turn.why.syncs,
+            turn.why.orders,
+            ["log", "manifest", "segment", "arena", "outbox", "kept"]
+                .iter()
+                .zip(turn.why.bytes)
+                .filter(|(_, bytes)| *bytes > 0)
+                .map(|(class, bytes)| format!("{class} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            turn.why
+                .phases
+                .iter()
+                .take(5)
+                .map(|(phase, ns)| format!("{phase} {}", ms(*ns)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
 }
 
 fn print(label: &str, turns: &[&Turn]) {
@@ -234,6 +387,7 @@ fn print(label: &str, turns: &[&Turn]) {
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
+    clock::installed();
     let Some(pack) = args.first() else {
         eprintln!("usage: bench-core scale queued <pack> [socket.mjs] [dir]");
         return ExitCode::FAILURE;
