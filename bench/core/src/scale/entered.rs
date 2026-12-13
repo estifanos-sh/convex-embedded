@@ -14,7 +14,8 @@
 //! its start, a mutation of the deployment's own answered and a write committed while it stands, its
 //! network lost and found, then a deploy: the write lands and a mutation called after it answers
 //! (E8). And a first session with each of its store's transactions failed once: the store stands
-//! and the identity it negotiated is admitted (E11; docs/spec/storage/end.md, Failed).
+//! and the identity it negotiated is admitted (E11), and the session holds its page once the
+//! reconnect clock ran (E12; docs/spec/storage/end.md, Failed).
 
 use bench_driver::scale::driver::TRACE;
 use std::collections::BTreeMap;
@@ -1058,6 +1059,10 @@ struct Unread {
     stood: bool,
     /// What the provider was told of its admission, in order.
     told: Vec<bool>,
+    /// The reconnect clock's minutes stepped until the session's watch held a value.
+    steps: u64,
+    /// Whether replication ended: the core told its host so.
+    ended: bool,
     held: Held,
 }
 
@@ -1084,13 +1089,29 @@ fn unread(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Unread, 
     inputs.push(window(1, provider));
     let before = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed);
     arm(armed);
-    let stood = driven
+    let mut stood = driven
         .drive(inputs)
         .and_then(|()| deployment.settle(&mut driven))
         .is_ok();
     let taken = arm(None).is_none();
+    // docs/spec/runtime/kernel.yaml, Supervised: a session a failure ended starts again once the
+    // reconnect clock lets it.
+    let mut steps = 0;
+    while stood && answered(&driven, 1) != "value" && steps < 8 {
+        steps += 1;
+        driven.step += 60_000;
+        stood = driven
+            .drive(Vec::new())
+            .and_then(|()| deployment.settle(&mut driven))
+            .is_ok();
+    }
     let began = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed) - before;
     let told = reports(&mut driven, provider);
+    let ended = driven
+        .heard
+        .iter()
+        .flatten()
+        .any(|effect| matches!(effect, CoreEffect::Ended { .. }));
     drop(driven);
     let db = path.join("device.db").to_string_lossy().into_owned();
     Ok(Unread {
@@ -1098,36 +1119,40 @@ fn unread(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Unread, 
         taken,
         stood,
         told,
+        steps,
+        ended,
         held: held(&db, &schema)?,
     })
 }
 
-/// E11: [`unread`] with each of the session's transactions failed once, a fresh device a
-/// transaction. The store stands at every one, and a session that holds its page told its
+/// E11 and E12: [`unread`] with each of the session's transactions failed once, a fresh device a
+/// transaction. E11: the store stands at every one, and a session that holds its page told its
 /// provider once that it is authenticated, as the session no failure touched does
-/// (docs/spec/runtime/kernel.yaml, Admitted, Broken). Reported, never gated: the sessions a
-/// failure inside one of their own calls left without their page when the gate stopped driving.
+/// (docs/spec/runtime/kernel.yaml, Admitted, Broken). E12: every session holds its page, at once
+/// or, where the failure ended its session, after the restart the reconnect clock allows
+/// (docs/spec/runtime/kernel.yaml, Supervised; docs/spec/storage/end.md, Failed).
 fn unreads(pack: &str, dir: &Path) -> Result<bool, String> {
     let whole =
         |held: &Held| held.key == User::A.partition() && held.mine == 2 && held.pages.len() == 1;
     let clean = unread(pack, &dir.join("unread"), None)?;
-    if !clean.stood || !whole(&clean.held) || clean.told != [true] {
+    if !clean.stood || !whole(&clean.held) || clean.told != [true] || clean.steps != 0 {
         return Err("the session no failure touched did not hold its page".to_owned());
     }
-    let (mut ended, mut untold) = (Vec::new(), Vec::new());
-    let (mut pageless, mut untaken) = (0_u64, 0_u64);
+    let (mut broken, mut pageless, mut untold) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut ended, mut untaken) = (0_u64, 0_u64);
     for skip in 0..clean.began {
         let one = unread(pack, &dir.join("unread"), Some((skip, 1)))?;
         if !one.stood {
-            ended.push(skip);
+            broken.push(skip);
         } else if !whole(&one.held) {
-            pageless += 1;
+            pageless.push(skip);
         } else if one.told != [true] {
             untold.push(skip);
         }
+        ended += u64::from(one.ended);
         untaken += u64::from(!one.taken);
     }
-    let lost = ended.len() as u64 + untold.len() as u64 + untaken;
+    let lost = (broken.len() + untold.len()) as u64 + untaken;
     println!(
         "{}",
         super::gate(
@@ -1137,13 +1162,29 @@ fn unreads(pack: &str, dir: &Path) -> Result<bool, String> {
             (clean.began, clean.began),
             (lost, lost),
             &format!(
-                "= 0, of {} transactions the store ended at {ended:?}, a session holding its page told its provider other than once at {untold:?}, the failure was not taken at {untaken}; {pageless} sessions held no page when the gate stopped driving",
+                "= 0, of {} transactions the store ended at {broken:?}, a session holding its page told its provider other than once at {untold:?}, the failure was not taken at {untaken}",
                 clean.began
             ),
             lost == 0
         )
     );
-    Ok(lost == 0)
+    let unheld = pageless.len() as u64;
+    println!(
+        "{}",
+        super::gate(
+            "E12",
+            "a signed-in start, each transaction failed once: the session holds its page once the reconnect clock ran",
+            "devices whose session held no page after 8 minutes of the reconnect clock",
+            (clean.began, clean.began),
+            (unheld, unheld),
+            &format!(
+                "= 0, of {} transactions the session held no page at {pageless:?}; the core told its host replication ended at {ended}",
+                clean.began
+            ),
+            unheld == 0
+        )
+    );
+    Ok(lost == 0 && unheld == 0)
 }
 
 struct Carried {
