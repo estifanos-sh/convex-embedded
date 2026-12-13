@@ -134,7 +134,7 @@ impl Schedule {
             step.schedule().expire(now.now_ms())
         }) {
             Took::Landed(_, gone) => self.written.extend(gone),
-            Took::Owed(owed) => self.expiry = owed,
+            Took::Owed(owed) | Took::Refused { owed, .. } => self.expiry = owed,
             Took::Broke => {}
         }
     }
@@ -178,7 +178,7 @@ impl Schedule {
                 }));
                 self.run()
             }
-            Took::Owed(owed) => {
+            Took::Owed(owed) | Took::Refused { owed, .. } => {
                 self.leased = Lease::Free(owed);
                 None
             }
@@ -211,6 +211,14 @@ impl Schedule {
 
     pub(crate) fn running(&self) -> Option<storage::ScheduledFunctionKind> {
         self.run().map(|(job, _)| job.kind)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/close.md, Ended
+    pub(crate) fn refused(&mut self) {
+        self.leased = match std::mem::replace(&mut self.leased, Lease::free()) {
+            Lease::Run(owed) => Lease::Owed(owed),
+            held => held,
+        };
     }
 
     /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
@@ -267,7 +275,7 @@ impl Schedule {
                         self.written.insert(ended.leased.job.job_id);
                     }
                 }
-                Took::Owed(owed) => {
+                Took::Owed(owed) | Took::Refused { owed, .. } => {
                     self.leased = Lease::Ended(owed);
                     return;
                 }
@@ -323,7 +331,7 @@ impl Schedule {
                 *next = Owed::Fresh(Next::Read(at));
                 Next::Read(at)
             }
-            Took::Owed(owed) => {
+            Took::Owed(owed) | Took::Refused { owed, .. } => {
                 *next = owed;
                 Next::Stale
             }

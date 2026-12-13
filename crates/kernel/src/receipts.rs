@@ -67,7 +67,9 @@ impl Receipts {
                 written(step, receipt)
             }) {
                 Took::Landed(..) => {}
-                Took::Owed(owed) => return self.unwritten.push_front(owed),
+                Took::Owed(owed) | Took::Refused { owed, .. } => {
+                    return self.unwritten.push_front(owed);
+                }
                 Took::Broke => return,
             }
         }

@@ -346,7 +346,7 @@ impl Peers {
                 work.step(store, rooms)
             }) {
                 Took::Landed(_, moved) => self.unrendered.join(moved),
-                Took::Owed(owed) => {
+                Took::Owed(owed) | Took::Refused { owed, .. } => {
                     self.work.push_front((key, owed));
                     return std::mem::take(&mut self.unrendered);
                 }

@@ -1,5 +1,8 @@
 //! docs/spec/runtime/kernel.yaml, Turn
 
+use std::sync::Arc;
+
+use crate::broken::{self, Refusal, Took};
 use crate::client::Arrived;
 use crate::handlers::Handlers;
 use binding::{CoreEffect, CoreInput, Reply};
@@ -64,15 +67,45 @@ impl Default for Budgets {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Broken
+pub(super) enum Decided<T> {
+    Landed(T),
+    Owed,
+    Broke,
+    Refused(Refusal),
+}
+
+impl<T> Decided<T> {
+    pub(super) fn landed(self) -> Option<T> {
+        match self {
+            Self::Landed(value) => Some(value),
+            Self::Owed | Self::Broke | Self::Refused(_) => None,
+        }
+    }
+}
+
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Broken
     pub(super) fn decide<T>(
         &mut self,
         slot: fn(&mut Budgets) -> &mut Owed<()>,
         work: impl FnOnce(&mut Self) -> Result<T, StorageError>,
-    ) -> Option<T> {
-        let answer = work(self);
-        self.broken.slot(slot(&mut self.budgets), answer)
+    ) -> Decided<T> {
+        let owed = std::mem::replace(slot(&mut self.budgets), Owed::Fresh(()));
+        let store = Arc::clone(&self.store);
+        let attempt = broken::run(&store, owed.input(), self, |(), core, _| work(core));
+        match self.broken.finish(owed, attempt) {
+            Took::Landed((), answer) => Decided::Landed(answer),
+            Took::Owed(owed) => {
+                *slot(&mut self.budgets) = owed;
+                Decided::Owed
+            }
+            Took::Refused { owed, reason } => {
+                *slot(&mut self.budgets) = owed;
+                Decided::Refused(reason)
+            }
+            Took::Broke => Decided::Broke,
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn; docs/engineering/size.yaml, Compiles
@@ -136,8 +169,10 @@ impl Core {
         self.then(|core| core.wake_actions(now));
         self.then(Self::stand_keys);
         self.then(|core| {
-            if core.decide(|owing| &mut owing.keep, |core| core.outbox.sealer.keep()) == Some(true)
-            {
+            if matches!(
+                core.decide(|owing| &mut owing.keep, |core| core.outbox.sealer.keep()),
+                Decided::Landed(true)
+            ) {
                 core.unseal();
             }
         });
@@ -248,10 +283,9 @@ impl Core {
         client.run(now, &mut self.outbox, &mut self.watches, frames);
         self.peers.moved(client.listed());
         // docs/spec/sync/keys.yaml, Held
-        let answers = client.keyring_answers();
         let (sealer, sealing) = (&mut self.outbox.sealer, &mut self.sealing);
         let turned = (self.broken).read(&self.store, &mut self.budgets.turned, |_| {
-            sealer.turn(sealing, answers)
+            sealer.turn(sealing, client.keyring_answers())
         });
         // docs/spec/sync/keys.yaml, Ordered
         if let Some(withheld) = shared {
@@ -444,23 +478,26 @@ impl Core {
             busy = true;
         }
         let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-        let turned = self.decide(
-            |budgets| &mut budgets.peer_turn,
-            |core| {
-                core.peers.turn(
-                    &core.store,
-                    &core.slot,
-                    core.replication.runtime(),
-                    (&mut core.outbox, online),
-                )
-            },
-        );
+        let turned = self
+            .decide(
+                |budgets| &mut budgets.peer_turn,
+                |core| {
+                    core.peers.turn(
+                        &core.store,
+                        &core.slot,
+                        core.replication.runtime(),
+                        (&mut core.outbox, online),
+                    )
+                },
+            )
+            .landed();
         // docs/spec/runtime/kernel.yaml, Broken
         let turned = turned.and_then(|listed| {
             self.decide(
                 |budgets| &mut budgets.peer_drain,
                 |core| core.peers.drain(&core.store, &mut core.outbox),
             )
+            .landed()
             .map(|moved| (listed, moved))
         });
         self.decide(
@@ -580,39 +617,55 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Owes
     #[inline(never)]
     pub(super) fn step(&mut self, now: Time) -> Step {
-        if self.phase == Phase::Fenced(Stop::Reopen { emptied: true })
-            && self
-                .decide(|owing| &mut owing.anchor, Self::anchor)
-                .is_none()
-        {
-            return Step::Busy;
+        if self.phase == Phase::Fenced(Stop::Reopen { emptied: true }) {
+            match self.decide(|owing| &mut owing.anchor, Self::anchor) {
+                Decided::Landed(()) | Decided::Refused(Refusal::Ended) => {}
+                Decided::Refused(Refusal::Closed) => return IDLE,
+                Decided::Owed | Decided::Broke => return Step::Busy,
+            }
         }
         // docs/spec/runtime/kernel.yaml, Owes
         let unwritten = self.watches.owing() && !self.ending()
-            || self.phase == Phase::Open && self.reconciling()
+            || self.phase == Phase::Open && (self.reconciling() || !self.landings.is_empty())
             || self.calls.owed()
             || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
             || self.startable(now)
             || self.pulling();
-        let advanced = self.advance(now);
         // docs/spec/runtime/kernel.yaml, Owes
-        match self.broken.slot(&mut self.budgets.unit, advanced) {
-            Some(Step::Idle { .. }) if unwritten => Step::Busy,
-            Some(Step::Idle { .. }) if self.phase == Phase::Open => Step::Idle {
-                wake: self.wake(now),
-            },
+        match self.advance(now) {
+            Decided::Refused(Refusal::Ended) if self.notice() => Step::Busy,
+            Decided::Landed(Step::Idle { .. }) | Decided::Refused(_)
+                if matches!(self.phase, Phase::Closed(_)) =>
+            {
+                IDLE
+            }
+            Decided::Landed(Step::Idle { .. }) | Decided::Refused(Refusal::Ended) if unwritten => {
+                Step::Busy
+            }
+            Decided::Landed(Step::Idle { .. }) | Decided::Refused(Refusal::Ended)
+                if self.phase == Phase::Open =>
+            {
+                Step::Idle {
+                    wake: self.wake(now),
+                }
+            }
             // docs/spec/runtime/kernel.yaml, Owes
-            Some(Step::Idle { .. }) if matches!(self.phase, Phase::Halted(_)) => Step::Idle {
-                wake: self
-                    .handlers
-                    .as_ref()
-                    .and_then(Handlers::wake)
-                    .map(|at| scheduled(now, at)),
-            },
-            Some(step) => step,
-            None => Step::Busy,
+            Decided::Landed(Step::Idle { .. }) | Decided::Refused(_)
+                if matches!(self.phase, Phase::Halted(_)) =>
+            {
+                Step::Idle {
+                    wake: self
+                        .handlers
+                        .as_ref()
+                        .and_then(Handlers::wake)
+                        .map(|at| scheduled(now, at)),
+                }
+            }
+            Decided::Landed(step) => step,
+            Decided::Refused(Refusal::Closed | Refusal::Ended) => IDLE,
+            Decided::Owed | Decided::Broke => Step::Busy,
         }
     }
 

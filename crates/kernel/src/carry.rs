@@ -7,9 +7,10 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use storage::{Batch, Carried, EmbeddedStore, Opened, Owed, Restored, StorageError};
 
-use crate::broken::Took;
+use crate::broken::{Refusal, Took};
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;
+use crate::step::Decided;
 use value::Time;
 
 use super::{
@@ -80,22 +81,26 @@ impl Core {
         session: Option<(u32, u32)>,
         accepted: &[remote::AcceptedIdentity],
     ) {
-        for accepted in accepted {
-            self.decide(
-                |owing| &mut owing.admit,
-                |core| {
-                    let mut stage = stage(
-                        &core.store,
-                        &mut core.client,
-                        &mut core.calls,
-                        &mut core.outbox,
-                        &mut core.watches,
-                        &core.tally,
-                    );
-                    core.identity.negotiated(session, accepted, &mut stage)
-                },
-            );
+        if accepted.is_empty() {
+            return;
         }
+        for accepted in accepted {
+            self.identity.accept(session, accepted);
+        }
+        self.decide(
+            |owing| &mut owing.admit,
+            |core| {
+                let mut stage = stage(
+                    &core.store,
+                    &mut core.client,
+                    &mut core.calls,
+                    &mut core.outbox,
+                    &mut core.watches,
+                    &core.tally,
+                );
+                core.identity.settle(&mut stage)
+            },
+        );
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
@@ -208,6 +213,13 @@ impl Core {
                 },
                 Took::Owed(step) => {
                     self.reconcile = Reconcile::Owed { partition, step };
+                    return;
+                }
+                Took::Refused { owed: step, reason } => {
+                    self.reconcile = Reconcile::Owed { partition, step };
+                    if reason == Refusal::Ended {
+                        self.notice();
+                    }
                     return;
                 }
                 Took::Broke => return,
@@ -376,17 +388,23 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Owes
-    pub(super) fn advance(&mut self, now: Time) -> Result<Step, StorageError> {
+    pub(super) fn advance(&mut self, now: Time) -> Decided<Step> {
         match self.phase {
-            Phase::Halted(stop) if stop.ended() => Ok(IDLE),
-            Phase::Open | Phase::Halted(_) if self.setup.is_some() => self.migrate(now),
-            Phase::Open | Phase::Halted(_) => {
-                let step = self.maintain()?;
-                if self.pages.maintained(step == Step::Busy) {
-                    self.release_pages();
-                }
-                Ok(step)
-            }
+            Phase::Halted(stop) if stop.ended() => Decided::Landed(IDLE),
+            Phase::Open | Phase::Halted(_) => self.decide(
+                |owing| &mut owing.unit,
+                |core| {
+                    if core.setup.is_some() {
+                        core.migrate(now)
+                    } else {
+                        let step = core.maintain()?;
+                        if core.pages.maintained(step == Step::Busy) {
+                            core.release_pages();
+                        }
+                        Ok(step)
+                    }
+                },
+            ),
             Phase::Fenced(stop) => {
                 // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Epoch
                 let closed = if stop == (Stop::Reopen { emptied: true }) {
@@ -395,16 +413,17 @@ impl Core {
                     self.store.close_step()
                 };
                 if closed.as_ref().is_ok_and(|closed| !closed) {
-                    return Ok(Step::Busy);
+                    return Decided::Landed(Step::Busy);
                 }
                 self.moves(Phased::Stepped);
                 self.urls.sweep();
                 self.release_pages();
                 if let Stop::Reopen { emptied } = stop {
                     self.reopen(now, emptied);
-                    return Ok(Step::Busy);
+                    return Decided::Landed(Step::Busy);
                 }
                 self.refuse_carried();
+                self.release_landings(stop.ended());
                 if stop.ended() {
                     self.outbox.pay_all(&failed(&indeterminate().into()));
                 }
@@ -413,9 +432,9 @@ impl Core {
                 for call in std::mem::take(&mut self.asked.closes) {
                     self.outbox.settle(call, done(answer.clone()));
                 }
-                Ok(IDLE)
+                Decided::Landed(IDLE)
             }
-            Phase::Closed(_) => Ok(IDLE),
+            Phase::Closed(_) => Decided::Landed(IDLE),
         }
     }
 

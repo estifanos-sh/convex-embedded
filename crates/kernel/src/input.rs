@@ -140,31 +140,31 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Listened, Broken; docs/spec/sync/peers.yaml, Book
     pub(super) fn found(&mut self, input: &CoreInput<'_>) {
-        let written = match input {
+        let writes = match input {
             CoreInput::Found { key, addresses } => {
                 match (
                     <&[u8; 32]>::try_from(key.as_slice()),
                     storage::Addresses::decode(addresses),
                 ) {
-                    (Ok(key), Some(_)) if !self.peers.wants(key) => Ok(()),
+                    (Ok(key), Some(_)) if !self.peers.wants(key) => false,
                     (Ok(key), Some(mut addresses)) => {
                         addresses.sort_unstable();
                         addresses.dedup();
                         self.peers.found(key, addresses);
-                        self.peers.book(&self.store)
+                        true
                     }
                     _ => {
                         self.outbox.effect(&CoreEffect::Trace {
                             span: "peers.found".to_owned(),
                             failure: partial().into(),
                         });
-                        Ok(())
+                        false
                     }
                 }
             }
             CoreInput::Browsed => {
                 self.peers.browsed();
-                self.peers.book(&self.store)
+                true
             }
             CoreInput::Endpoint {
                 open,
@@ -173,11 +173,16 @@ impl Core {
             } => {
                 self.peers
                     .endpoint(*open, relay.clone(), failure.as_ref(), &mut self.outbox);
-                Ok(())
+                false
             }
-            _ => Ok(()),
+            _ => false,
         };
-        self.broken.slot(&mut self.budgets.found, written);
+        if writes {
+            let peers = &mut self.peers;
+            (self.broken).read(&self.store, &mut self.budgets.found, |step| {
+                peers.book(step)
+            });
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads

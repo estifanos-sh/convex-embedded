@@ -353,12 +353,7 @@ impl Identity {
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed
-    pub(crate) fn negotiated(
-        &mut self,
-        session: Option<(u32, u32)>,
-        accepted: &AcceptedIdentity,
-        stage: &mut Stage<'_>,
-    ) -> Result<(), StorageError> {
+    pub(crate) fn accept(&mut self, session: Option<(u32, u32)>, accepted: &AcceptedIdentity) {
         let session = session.filter(|(provider, generation)| {
             self.providers
                 .get(provider)
@@ -374,7 +369,6 @@ impl Identity {
             session,
             authenticated: accepted.identity.is_some(),
         });
-        self.settle(stage)
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/end.md, Failed

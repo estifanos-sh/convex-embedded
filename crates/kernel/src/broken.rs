@@ -19,12 +19,72 @@ enum State {
     Unanswered(Failure),
 }
 
+/// docs/spec/storage/close.md, Ended
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Closed,
+    Ended,
+}
+
+impl Refusal {
+    /// docs/spec/storage/close.md, Ended
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) const fn error(self) -> StorageError {
+        match self {
+            Self::Closed => StorageError::Closed,
+            Self::Ended => StorageError::Ended,
+        }
+    }
+}
+
+/// docs/spec/storage/close.md, Ended
+pub(crate) const fn refused(exit: &Result<(), StorageError>) -> Refusal {
+    match exit {
+        Err(StorageError::Closed) => Refusal::Closed,
+        _ => Refusal::Ended,
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/close.md, Ended
+pub(crate) enum Attempt<P> {
+    Landed(P),
+    Failed(StorageError),
+    Refused(Refusal),
+}
+
+/// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/close.md, Ended
+pub(crate) fn run<I, L, P>(
+    store: &EmbeddedStore,
+    input: &I,
+    lent: &mut L,
+    read: impl FnOnce(&I, &mut L, &storage::Step<'_>) -> Result<P, StorageError>,
+) -> Attempt<P> {
+    let mut read = Some(read);
+    let mut answer = None;
+    let exit = store.step(&mut |step| {
+        if let Some(read) = read.take() {
+            answer = Some(read(input, lent, step)?);
+        }
+        Ok(())
+    });
+    if read.is_some() {
+        return Attempt::Refused(refused(&exit));
+    }
+    match exit.and_then(|()| answer.ok_or(StorageError::Ended)) {
+        Ok(answer) => Attempt::Landed(answer),
+        Err(error) => Attempt::Failed(error),
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Broken
 #[must_use]
 pub(crate) enum Took<I, P> {
     Landed(I, P),
     Owed(Owed<I>),
     Broke,
+    Refused { owed: Owed<I>, reason: Refusal },
 }
 
 impl Broken {
@@ -39,6 +99,15 @@ impl Broken {
     }
 
     /// docs/spec/runtime/kernel.yaml, Broken, Owes; docs/spec/storage/lifecycle.yaml, Owed
+    pub(crate) fn finish<I, P>(&mut self, owed: Owed<I>, attempt: Attempt<P>) -> Took<I, P> {
+        match attempt {
+            Attempt::Landed(answer) => Took::Landed(owed.into_input(), answer),
+            Attempt::Failed(error) => self.owe(owed, error).map_or(Took::Broke, Took::Owed),
+            Attempt::Refused(reason) => Took::Refused { owed, reason },
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Broken, Owes; docs/spec/storage/lifecycle.yaml, Owed
     pub(crate) fn step<I, L, P>(
         &mut self,
         store: &EmbeddedStore,
@@ -46,18 +115,8 @@ impl Broken {
         lent: &mut L,
         read: impl FnOnce(&I, &mut L, &storage::Step<'_>) -> Result<P, StorageError>,
     ) -> Took<I, P> {
-        let mut read = Some(read);
-        let mut answer = None;
-        let exit = store.step(&mut |step| {
-            if let Some(read) = read.take() {
-                answer = Some(read(owed.input(), lent, step)?);
-            }
-            Ok(())
-        });
-        match exit.and_then(|()| answer.ok_or(StorageError::Ended)) {
-            Ok(answer) => Took::Landed(owed.into_input(), answer),
-            Err(error) => self.owe(owed, error).map_or(Took::Broke, Took::Owed),
-        }
+        let attempt = run(store, owed.input(), lent, read);
+        self.finish(owed, attempt)
     }
 
     /// docs/spec/storage/lifecycle.yaml, Owed
@@ -65,26 +124,16 @@ impl Broken {
         &mut self,
         store: &EmbeddedStore,
         slot: &mut Owed<()>,
-        read: impl FnOnce(&EmbeddedStore) -> Result<P, StorageError>,
-    ) -> Option<P> {
-        let answer = read(store);
-        self.slot(slot, answer)
-    }
-
-    pub(crate) fn slot<P>(
-        &mut self,
-        slot: &mut Owed<()>,
-        answer: Result<P, StorageError>,
+        read: impl FnOnce(&storage::Step<'_>) -> Result<P, StorageError>,
     ) -> Option<P> {
         let owed = std::mem::replace(slot, Owed::Fresh(()));
-        match answer {
-            Ok(answer) => Some(answer),
-            Err(error) => {
-                if let Some(again) = self.owe(owed, error) {
-                    *slot = again;
-                }
+        match self.step(store, owed, &mut (), |(), (), step| read(step)) {
+            Took::Landed((), answer) => Some(answer),
+            Took::Owed(owed) | Took::Refused { owed, .. } => {
+                *slot = owed;
                 None
             }
+            Took::Broke => None,
         }
     }
 
@@ -98,7 +147,7 @@ impl Broken {
         match owed.unread(error) {
             Ok(again) => {
                 if let Owed::Again { first, .. } = &again {
-                    self.noted(Ok(first));
+                    self.noted(first);
                 }
                 Some(again)
             }
@@ -113,12 +162,8 @@ impl Broken {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn noted(&mut self, error: Result<&StorageError, StorageError>) {
-        let failure = match error {
-            Ok(first) => Failure::from(first.clone()),
-            Err(error) if error.rereads() => Failure::from(error),
-            Err(error) => return self.fail(error.into()),
-        };
+    fn noted(&mut self, first: &StorageError) {
+        let failure = Failure::from(first.clone());
         self.state = match std::mem::take(&mut self.state) {
             State::Sound => State::Unread(failure),
             State::Unread(first) => State::Broken(first),

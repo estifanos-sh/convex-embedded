@@ -193,6 +193,8 @@ pub(crate) enum Done {
     Failed(Fault),
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
     Unread(StorageError),
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/close.md, Ended
+    Refused(crate::broken::Refusal),
 }
 
 pub(crate) struct Ran {
@@ -995,11 +997,16 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
     fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>, mut given: Option<Value>) -> Ran {
         let store = cx.store;
+        let mut admitted = false;
         let mut ran = None;
         let exit = store.step(&mut |_| {
+            admitted = true;
             ran = Some(self.run(cx, call, given.take()));
             Ok(())
         });
+        if !admitted {
+            return Ran::done(Done::Refused(crate::broken::refused(&exit)));
+        }
         match (exit, ran) {
             (Ok(()), Some(ran)) => ran,
             (Err(error), _) if error.rereads() => Ran::done(Done::Unread(error)),
@@ -2074,6 +2081,7 @@ impl Handlers {
             },
             Done::Threw(failure) | Done::Failed(failure) => return Err(failure.into()),
             Done::Unread(error) => return Err(authored(error).into()),
+            Done::Refused(reason) => return Err(authored(reason.error()).into()),
         };
         cx.sealer
             .open(&mut value)

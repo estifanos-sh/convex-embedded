@@ -813,6 +813,9 @@ fn answer_of(done: Done) -> binding::CoreAnswer {
         Done::Unread(error) => binding::CoreAnswer::Failed {
             failure: error.into(),
         },
+        Done::Refused(reason) => binding::CoreAnswer::Failed {
+            failure: reason.error().into(),
+        },
     }
 }
 

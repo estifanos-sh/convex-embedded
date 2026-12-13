@@ -103,7 +103,7 @@ impl Core {
         self.send_hosted(now);
         self.fence();
         while matches!(self.phase, Phase::Fenced(_)) {
-            self.advance(now)?;
+            self.advance(now);
         }
         match self.store.close() {
             Err(StorageError::Ended) => Ok(()),

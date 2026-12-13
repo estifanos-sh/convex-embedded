@@ -794,6 +794,148 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(unserved == 0 && swallowed == 0 && exact)
 }
 
+/// A device over an emptied store at `dir/sub` whose frozen outbox holds one `watch:seed` push and
+/// whose pack is already installed with its carry step owed for the next turn.
+fn emptied_carry(pack: &str, dir: &Path, sub: &str, seed: &Value) -> Result<Driven, String> {
+    let sub_path = dir.join(sub);
+    std::fs::remove_dir_all(&sub_path).ok();
+    {
+        let (mut dev, root) = Driven::prepared(pack, None, &sub_path, false, &|_| Ok(()))?;
+        if let Some(failure) = dev.install(root, None, vec![CoreInput::Jobs { local: true }])? {
+            return Err(format!("install: {}", failure.message));
+        }
+        dev.call(CallKind::Mutation, "watch:seed", seed)?;
+        dev.core
+            .close(now(dev.step + 1))
+            .map_err(|error| error.to_string())?;
+    }
+    let placed = super::device::place(pack, &sub_path.join("laid"))?;
+    let schema = super::device::schema(&placed)?;
+    let db = sub_path.join("device.db").to_string_lossy().into_owned();
+    {
+        let store = EmbeddedStore::open_emptied(&db, "", SIGNED_OUT, [19; 32], crate::KEY, now(50))
+            .map_err(|error| error.to_string())?;
+        store
+            .migration()
+            .prepare(&schema)
+            .map_err(|error| error.to_string())?;
+    }
+    let mut dev = Driven::after(super::device::Host::default(), &db, false, 20, 100)?;
+    let call = dev.next_call();
+    let mut inputs = vec![
+        CoreInput::Install {
+            call,
+            root: placed.root,
+            files: Vec::new(),
+            icu: None,
+            key: None,
+            cache: None,
+        },
+        CoreInput::Jobs { local: true },
+    ];
+    for _ in 0..32 {
+        let busy = dev.once(std::mem::take(&mut inputs))?;
+        if let Some(answer) = dev.settled(call) {
+            return if matches!(answer, CoreAnswer::Done) && busy {
+                Ok(dev)
+            } else {
+                Err("install settled without owing a carry turn".to_owned())
+            };
+        }
+        if !busy {
+            break;
+        }
+    }
+    Err("install never settled".to_owned())
+}
+
+/// A device holding a replicated write and a barred hosted mutation when its store ends corrupt
+/// skips the dead instance's `anchor` to reopen emptied, and when its carry step is refused by an
+/// ended store after failing once, the reopened store requeues the push.
+fn ended_reconcile(pack: &str, dir: &Path) -> Result<bool, String> {
+    let seed = watch_args("r", &[("count", 1.0), ("bytes", 4.0), ("from", 201.0)]);
+    let pending = |sub: &str, mut dev: Driven| -> Result<usize, String> {
+        let step = dev.step + 2;
+        dev.core
+            .close(now(step))
+            .map_err(|error| error.to_string())?;
+        drop(dev);
+        let db = dir
+            .join(sub)
+            .join("device.db")
+            .to_string_lossy()
+            .into_owned();
+        let store = EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], crate::KEY, now(step + 2))
+            .map_err(|error| error.to_string())?;
+        Ok(store
+            .remote()
+            .pending()
+            .read()
+            .map_err(|error| error.to_string())?
+            .mutations)
+    };
+    let path = "owed-reconcile";
+    let sub_path = dir.join(path);
+    std::fs::remove_dir_all(&sub_path).ok();
+    let (mut driven, root) = Driven::prepared(pack, None, &sub_path, false, &|_| Ok(()))?;
+    if let Some(failure) = driven.install(root, None, vec![CoreInput::Jobs { local: true }])? {
+        return Err(format!("install: {}", failure.message));
+    }
+    driven.call(CallKind::Mutation, "watch:seed", &seed)?;
+    let barred = driven.next_call();
+    driven.once(vec![CoreInput::Call {
+        call: barred,
+        request: request(
+            CallKind::Mutation,
+            "accounts:signOut",
+            &Value::Object(Object::new()),
+        ),
+    }])?;
+    driven.core.corrupted();
+    let reopened = driven.drive(Vec::new()).is_ok();
+    let restored_barred = if reopened { pending(path, driven)? } else { 0 };
+    let mut carry_skip = None;
+    for skip in 0..12 {
+        let sub = format!("owed-reconcile-probe-{skip}");
+        let mut probe = emptied_carry(pack, dir, &sub, &seed)?;
+        arm(Some((skip, 1)));
+        let busy = probe.once(Vec::new()).unwrap_or(false);
+        let took = arm(None).is_none();
+        if took && busy && probe.drive(Vec::new()).is_ok() && pending(&sub, probe)? == 1 {
+            carry_skip = Some(skip);
+            break;
+        }
+    }
+    let skip = carry_skip.ok_or("no failed transaction owed the carry step")?;
+    let sub2 = "owed-reconcile-unsynced";
+    let mut driven2 = emptied_carry(pack, dir, sub2, &seed)?;
+    arm(Some((skip, 1)));
+    let carry_busy = driven2.once(Vec::new()).is_ok();
+    let took = arm(None).is_none();
+    driven2.core.unsynced();
+    let stood = driven2.drive(Vec::new()).is_ok();
+    let requeued = if stood { pending(sub2, driven2)? } else { 0 };
+    let ok = reopened && restored_barred == 1 && carry_busy && took && stood && requeued == 1;
+    let wrong = u64::from(!ok);
+    println!(
+        "owed: corrupt reopen past a barred call and an owed carry across unsynced: reopened {reopened} (pending {restored_barred}), carry failed once at {skip} ({took}), stood {stood}, requeued {requeued}"
+    );
+    println!(
+        "{}",
+        super::gate(
+            "owed: a corrupt reopen skips the dead anchor, and an owed carry survives an ended store"
+                .to_owned(),
+            "lost",
+            "devices",
+            (1, 1),
+            (wrong, wrong),
+            "= 0",
+            wrong == 0
+        )
+    );
+    Ok(wrong == 0)
+}
+
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     let (thrown, _) = law(pack, dir, &THROWS, ScheduledState::Failed, 0)?;
     let (committed, owed) = law(pack, dir, &COMMITS, ScheduledState::Complete, 1)?;
@@ -804,7 +946,262 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     let twice = twice(pack, dir, &owed)?;
     let reopened = reopened(pack, dir, &owed)?;
     let refused = refused(pack, dir)?;
-    Ok(thrown && committed && acted && twice && reopened && refused)
+    let closed = closed_receipt(pack, dir)?;
+    let receipt = ended_receipt(pack, dir)?;
+    let flush = ended_flush(pack, dir)?;
+    let reconcile = ended_reconcile(pack, dir)?;
+    Ok(thrown
+        && committed
+        && acted
+        && twice
+        && reopened
+        && refused
+        && closed
+        && receipt
+        && flush
+        && reconcile)
+}
+
+/// A leader scope whose ended client's tracked mutation is refused by `Core::close`: the turn
+/// that drains the closed core's effects runs `coordinate` -> `Receipts::write` on the closed
+/// store, which must neither fail the core nor force `Busy`
+/// (docs/spec/storage/close.md, Steps, Terminal, Drained).
+fn closed_receipt(pack: &str, dir: &Path) -> Result<bool, String> {
+    let path = dir.join("owed-closed-receipt");
+    let mut driven = Driven::open(pack, &path)?;
+    let attach = driven.next_call();
+    driven.drive(vec![CoreInput::Attach {
+        call: attach,
+        worker: "w".to_owned(),
+        client: "c".to_owned(),
+        generation: 1,
+        hosted: false,
+        carries: true,
+        held: false,
+        reset: false,
+        carried: Vec::new(),
+    }])?;
+    let Some(CoreAnswer::Attached { provider, .. }) = driven.settled(attach) else {
+        return Err("the worker did not attach".to_owned());
+    };
+    let auth = driven.next_call();
+    driven.drive(vec![CoreInput::Auth {
+        call: auth,
+        provider,
+        source: true,
+        fresh: true,
+    }])?;
+    let waiting = driven.next_call();
+    let mut asked = request(CallKind::Mutation, INSERT, &row());
+    asked.stand = binding::Stand::Provider { provider };
+    asked.replay = Some(binding::Replay {
+        owner: "c".to_owned(),
+        mutation_id: "m".to_owned(),
+        carried: false,
+    });
+    driven.drive(vec![
+        CoreInput::Call {
+            call: waiting,
+            request: asked,
+        },
+        CoreInput::Ended {
+            client: "c".to_owned(),
+        },
+    ])?;
+    let closed = driven.core.close(now(driven.step + 1)).is_ok();
+    let mut terminal_busy = true;
+    let mut stood = if let Ok(busy) = driven.once(Vec::new()) {
+        terminal_busy = busy;
+        true
+    } else {
+        false
+    };
+    let after = if let Ok(busy) = driven.once(Vec::new()) {
+        !busy
+    } else {
+        stood = false;
+        false
+    };
+    let settled_waiting = matches!(
+        driven.settled(waiting),
+        Some(CoreAnswer::Failed { failure }) if failure.code.as_deref() == Some("EMBEDDED_CLOSED")
+    );
+    let ok = stood && closed && settled_waiting && !terminal_busy && after;
+    let wrong = u64::from(!ok);
+    println!(
+        "owed: a receipt refused by a closed store at terminal close: stood {stood}, close done {closed}, waiting settled {settled_waiting}, terminal busy {terminal_busy}, idle after {after}"
+    );
+    println!(
+        "{}",
+        super::gate(
+            "owed: a receipt refused by a closed store at terminal close".to_owned(),
+            "failed or busy",
+            "devices",
+            (1, 1),
+            (wrong, wrong),
+            "= 0",
+            wrong == 0
+        )
+    );
+    Ok(wrong == 0)
+}
+
+/// A leader scope's `Keep` receipt refused by an ended store before reopen, fresh or owed once:
+/// the reopened store writes it and prunes the owner's earlier receipt
+/// (docs/spec/runtime/kernel.yaml, Fenced, Reopened).
+fn ended_receipt(pack: &str, dir: &Path) -> Result<bool, String> {
+    let mut dropped = 0u64;
+    for owed_first in [false, true] {
+        let path = dir.join(format!("owed-ended-receipt-{owed_first}"));
+        std::fs::remove_dir_all(&path).ok();
+        let mut driven = Driven::open(pack, &path)?;
+        let attach = driven.next_call();
+        driven.drive(vec![CoreInput::Attach {
+            call: attach,
+            worker: "w".to_owned(),
+            client: "c".to_owned(),
+            generation: 1,
+            hosted: false,
+            carries: true,
+            held: false,
+            reset: false,
+            carried: Vec::new(),
+        }])?;
+        let Some(CoreAnswer::Attached { provider, .. }) = driven.settled(attach) else {
+            return Err("the worker did not attach".to_owned());
+        };
+        let tracked = driven.next_call();
+        let mut asked = request(CallKind::Mutation, INSERT, &row());
+        asked.stand = binding::Stand::Provider { provider };
+        asked.replay = Some(binding::Replay {
+            owner: "c".to_owned(),
+            mutation_id: "m".to_owned(),
+            carried: false,
+        });
+        driven.drive(vec![CoreInput::Call {
+            call: tracked,
+            request: asked,
+        }])?;
+        if !matches!(driven.settled(tracked), Some(CoreAnswer::Returned { .. })) {
+            return Err("the tracked mutation did not commit".to_owned());
+        }
+        let keep = || CoreInput::Keep {
+            client: "c".to_owned(),
+            mutation_ids: Vec::new(),
+        };
+        let stood = if owed_first {
+            arm(Some((0, 1)));
+            let busy = driven.once(vec![keep()])?;
+            let took = arm(None).is_none();
+            if !took || !busy {
+                return Err("the receipt's first write was not failed once".to_owned());
+            }
+            driven.core.unsynced();
+            driven.drive(Vec::new()).is_ok()
+        } else {
+            driven.core.unsynced();
+            driven.drive(vec![keep()]).is_ok()
+        };
+        let db = path.join("device.db").to_string_lossy().into_owned();
+        let step = driven.step + 2;
+        driven
+            .core
+            .close(now(step))
+            .map_err(|error| error.to_string())?;
+        drop(driven);
+        let store = EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], crate::KEY, now(step + 2))
+            .map_err(|error| error.to_string())?;
+        let owners = store
+            .mutation()
+            .receipt()
+            .owners()
+            .map_err(|error| error.to_string())?;
+        let kept = stood && owners.is_empty();
+        let listed = owners.join(",");
+        println!(
+            "owed: a receipt refused by an ended store (owed first {owed_first}): stood {stood}, owners [{listed}], pruned {kept}"
+        );
+        dropped += u64::from(!kept);
+    }
+    println!(
+        "{}",
+        super::gate(
+            "owed: a receipt refused by an ended store before reopen".to_owned(),
+            "lost",
+            "devices",
+            (2, 2),
+            (dropped, dropped),
+            "= 0",
+            dropped == 0
+        )
+    );
+    Ok(dropped == 0)
+}
+
+/// A client whose first call meets an ended store while a sleeping action holds the reopen halted:
+/// `outbox.flush` is refused at enter on the ended store without failing the core, and once the
+/// action wakes and the store reopens, the call has settled and the reopened store serves on.
+fn ended_flush(pack: &str, dir: &Path) -> Result<bool, String> {
+    let path = dir.join("owed-flush");
+    std::fs::remove_dir_all(&path).ok();
+    let mut driven = Driven::open(pack, &path)?;
+    let arrive = driven.next_call();
+    driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: false,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
+        return Err("the arrival numbered no provider".to_owned());
+    };
+    let mut sleep = Object::new();
+    sleep.insert("ms", Value::Float64(50.0));
+    let sleeper = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call: sleeper,
+        request: request(
+            CallKind::Action,
+            "local/linear:sleeper",
+            &Value::Object(sleep),
+        ),
+    }])?;
+    driven.core.unsynced();
+    let met = driven.next_call();
+    let mut asked = request(CallKind::Mutation, INSERT, &row());
+    asked.stand = binding::Stand::Provider { provider };
+    let mut stood = driven
+        .drive(vec![CoreInput::Call {
+            call: met,
+            request: asked,
+        }])
+        .is_ok();
+    driven.step += 100;
+    stood = stood && driven.drive(Vec::new()).is_ok();
+    let settled = matches!(
+        driven.settled(met),
+        Some(CoreAnswer::Failed { failure })
+            if failure.code.as_deref() == Some("EMBEDDED_STORE_ENDED")
+    );
+    let wrote = stood
+        && driven.call(CallKind::Mutation, INSERT, &row()).is_ok()
+        && rows(&mut driven).ok() == Some(1);
+    let ok = stood && settled && wrote;
+    let wrong = u64::from(!ok);
+    println!(
+        "owed: outbox.flush refused by an ended store while halted for a sleeping action: stood {stood}, call settled {settled}, reopened store wrote {wrote}"
+    );
+    println!(
+        "{}",
+        super::gate(
+            "owed: an outbox flush refused by an ended store before reopen".to_owned(),
+            "lost",
+            "devices",
+            (1, 1),
+            (wrong, wrong),
+            "= 0",
+            wrong == 0
+        )
+    );
+    Ok(wrong == 0)
 }
 
 /// `owed <pack> [dir]`: the owed laws alone.

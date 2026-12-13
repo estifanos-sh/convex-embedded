@@ -66,6 +66,9 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
         Done::Unread(error) => CoreAnswer::Failed {
             failure: error.into(),
         },
+        Done::Refused(reason) => CoreAnswer::Failed {
+            failure: reason.error().into(),
+        },
     }
 }
 
@@ -81,6 +84,12 @@ fn uncaught(done: &Done) -> String {
             format!(
                 "Uncaught Error: {}",
                 binding::Failure::from(error.clone()).message
+            )
+        }
+        Done::Refused(reason) => {
+            format!(
+                "Uncaught Error: {}",
+                binding::Failure::from(reason.error()).message
             )
         }
         Done::Returned(_) => String::new(),
@@ -177,6 +186,7 @@ impl Core {
                         failure.code.as_deref().unwrap_or("threw")
                     }
                     Done::Unread(_) => "unread",
+                    Done::Refused(_) => "refused",
                     Done::Returned(_) => "returned",
                 };
                 if let Some(mut trace) = self.outbox.traced() {
@@ -199,7 +209,7 @@ impl Core {
                     None | Some("EMBEDDED_INVALID_ARGUMENT") | UNHELD
                 ),
                 Done::Failed(failure) => failure.code.as_deref() == UNHELD,
-                Done::Unread(_) | Done::Returned(_) => false,
+                Done::Unread(_) | Done::Refused(_) | Done::Returned(_) => false,
             };
         deployment
             && self.answerable()
@@ -425,7 +435,7 @@ impl Core {
                 |commit, watches, step| read(step, watches, commit, binds),
             ) {
                 Took::Landed(commit, read) => self.landed(now, settles, commit, read),
-                Took::Owed(commit) => {
+                Took::Owed(commit) | Took::Refused { owed: commit, .. } => {
                     self.landings.push_front(Tail { settles, commit });
                     return;
                 }
@@ -435,6 +445,26 @@ impl Core {
                         self.outbox.settle(call, answer);
                     }
                 }
+            }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Watches; docs/spec/storage/close.md, Drained
+    pub(crate) fn release_landings(&mut self, lost: bool) {
+        while let Some(Tail { settles, commit }) = self.landings.pop_front() {
+            let commit = commit.into_input();
+            let at = self
+                .watches
+                .delivered(&commit.change, None, &mut self.outbox);
+            let Some((call, answer)) = settles else {
+                continue;
+            };
+            if lost && commit.pushed.is_none() {
+                self.outbox
+                    .settle(call, crate::failed(&crate::indeterminate().into()));
+            } else {
+                self.outbox
+                    .settle_at(call, answer, at, On::Device(commit.pushed));
             }
         }
     }
@@ -675,6 +705,7 @@ impl Core {
             (Done::Unread(error), storage::ScheduledFunctionKind::Mutation) => {
                 return self.schedule.unread(error, &mut self.broken);
             }
+            (Done::Refused(_), _) => return self.schedule.refused(),
             (done, _) => Outcome::Failed(uncaught(&done)),
         };
         self.schedule

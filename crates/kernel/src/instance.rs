@@ -30,6 +30,7 @@ impl Core {
         let ended = self.phase == Phase::Open && self.store.ended();
         if ended {
             if self.store.corrupt() {
+                self.release_landings(true);
                 self.outbox.lose(&failed(&indeterminate().into()));
                 self.end_instance(true);
             } else {
@@ -71,6 +72,7 @@ impl Core {
             return Ok(());
         }
         self.stored(&mut |store| store.outbox().keep())?;
+        self.release_landings(false);
         self.end_instance(true);
         Ok(())
     }
@@ -127,6 +129,7 @@ impl Core {
                 #[cfg(unix)]
                 self.pack_close();
                 self.refuse_carried();
+                self.release_landings(true);
                 self.outbox.pay_all(&failed(&indeterminate().into()));
                 self.outbox.end();
                 self.hosted.stir();
@@ -151,6 +154,11 @@ impl Core {
         std::mem::swap(&mut fresh.slot, &mut self.slot);
         std::mem::swap(&mut fresh.sealing, &mut self.sealing);
         fresh.scope = std::mem::take(&mut self.scope);
+        std::mem::swap(&mut fresh.receipts, &mut self.receipts);
+        std::mem::swap(&mut fresh.acks, &mut self.acks);
+        if !emptied {
+            fresh.landings = std::mem::take(&mut self.landings);
+        }
         fresh.hosted.carry(&mut self.hosted);
         let owed = self.owed_install();
         #[cfg(unix)]

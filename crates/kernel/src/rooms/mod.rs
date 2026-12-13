@@ -290,7 +290,7 @@ impl Rooms {
                         room.stream.publish(landing);
                         self.unshown.join(moved);
                     }
-                    Took::Owed(owed) => {
+                    Took::Owed(owed) | Took::Refused { owed, .. } => {
                         room.stream.returned_incoming(link, owed);
                         return;
                     }
