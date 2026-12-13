@@ -771,6 +771,7 @@ try {
     provider: providing(`${backend.url}/http`),
     allow,
     relay: relay.url,
+    backend: backend.url,
   };
   if (local.includes("ios")) await built.app();
   if (local.includes("node")) await built.application();

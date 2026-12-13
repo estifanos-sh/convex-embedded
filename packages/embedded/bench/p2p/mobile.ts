@@ -26,6 +26,8 @@ const SHEET_TRIES = 90;
 export interface Signer {
   /** The relay's URL on this host's loopback, which an emulator reaches through `adb reverse`. */
   relay: string;
+  /** The local backend's URL on this host's loopback, reversed so upload URLs reach it. */
+  backend?: string;
   /** Adds an Android app's origin to the deployment's `RP_ORIGINS`. */
   allow: (origin: string) => Promise<void>;
   builds: Builds;
@@ -302,6 +304,10 @@ export class AndroidHost implements Host {
         ])
       ).trim();
       await adb("reverse", `tcp:${new URL(relay).port}`, `tcp:${new URL(relay).port}`);
+      if (signer.backend !== undefined) {
+        const cloud = new URL(signer.backend).port;
+        await adb("reverse", `tcp:${cloud}`, `tcp:${cloud}`);
+      }
       const skew = await AndroidHost.skew(serial);
       // The Kotlin host's socket marks: dialed, connected, sent before the first frame, framed.
       await adb("shell", "setprop", "log.tag.ConvexEmbedded", "D");
