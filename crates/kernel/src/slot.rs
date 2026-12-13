@@ -2,10 +2,11 @@
 
 use binding::{CoreEffect, Failure, HostFailure, Writer};
 use seal::{CODE, Code, Device, Entropy, Seed};
-use storage::EmbeddedStore;
+use storage::{EmbeddedStore, Owed};
 use value::{Digest, Domain, Hasher, Hex};
 use zeroize::Zeroize as _;
 
+use crate::broken::Broken;
 use crate::outbox::Outbox;
 
 /// docs/spec/runtime/kernel.yaml, Slotted
@@ -69,9 +70,16 @@ enum State {
         proof: Box<[u8; 64]>,
         /// docs/spec/sync/seal.yaml, Published
         published: Box<[u8]>,
+        /// docs/spec/storage/durability.md, Marker
+        unmarked: Option<u32>,
     },
     Failed {
         owner: Owner,
+    },
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/reclaim.yaml, Fresh
+    Empty {
+        owner: Owner,
+        count: u32,
     },
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Leave
     Left {
@@ -180,6 +188,7 @@ impl Slot {
         match &self.state {
             State::Unread => None,
             State::Asked { owner, .. }
+            | State::Empty { owner, .. }
             | State::Filled { owner, .. }
             | State::Held { owner, .. }
             | State::Left { owner, .. }
@@ -195,7 +204,13 @@ impl Slot {
 
     /// docs/spec/runtime/kernel.yaml, Slotted
     #[inline(never)]
-    pub(crate) fn stand(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
+    pub(crate) fn stand(
+        &mut self,
+        store: &EmbeddedStore,
+        (broken, budget): (&mut Broken, &mut Owed<()>),
+        sealing: &mut Entropy,
+        outbox: &mut Outbox,
+    ) {
         if let Some(deployment) = &self.deployment
             && !matches!(self.state, State::Filled { .. } | State::Left { .. })
             && !self.owner().is_some_and(|owner| self.stands(owner, store))
@@ -205,23 +220,58 @@ impl Slot {
                 key: store.standing().key(),
                 store: self.store.clone(),
             };
+            let Some(count) = broken.read(store, budget, |step| step.replica().sends()) else {
+                return;
+            };
             self.recovery = Recovery::Unread;
-            match crate::broken::stepped(store, |step| step.replica().sends()) {
-                Ok(count) => {
-                    self.op = self.op.wrapping_add(1);
-                    outbox.effect(&CoreEffect::Slot {
-                        op: self.op,
-                        name: owner.device(),
-                        synced: false,
-                        count: Some(count),
-                    });
-                    self.state = State::Asked {
-                        op: self.op,
-                        owner,
-                        count,
-                    };
-                }
-                Err(error) => self.fail(owner, error.into(), outbox),
+            self.op = self.op.wrapping_add(1);
+            outbox.effect(&CoreEffect::Slot {
+                op: self.op,
+                name: owner.device(),
+                synced: false,
+                count: Some(count),
+            });
+            self.state = State::Asked {
+                op: self.op,
+                owner,
+                count,
+            };
+        }
+        // docs/spec/sync/reclaim.yaml, Fresh, Copies
+        if matches!(self.state, State::Empty { .. }) {
+            if broken
+                .read(store, budget, |step| step.replica().fresh())
+                .is_none()
+            {
+                return;
+            }
+            if let State::Empty { owner, count, .. } = std::mem::take(&mut self.state) {
+                self.op = self.op.wrapping_add(1);
+                self.state = State::Filled {
+                    op: self.op,
+                    name: owner.device(),
+                    owner,
+                    seed: Seed::fresh(sealing),
+                    count,
+                    owed: true,
+                };
+            }
+        }
+        // docs/spec/storage/durability.md, Marker
+        if let State::Held {
+            unmarked: Some(count),
+            ..
+        } = self.state
+        {
+            let Some(sends) = broken.read(store, budget, |step| step.replica().sends()) else {
+                return;
+            };
+            if sends > count {
+                outbox.marker(self.marker(store));
+                outbox.mark(sends);
+            }
+            if let State::Held { unmarked, .. } = &mut self.state {
+                *unmarked = None;
             }
         }
         let held = match &self.state {
@@ -241,7 +291,6 @@ impl Slot {
         &mut self,
         op: u32,
         (secret, failure): (Option<Vec<u8>>, Option<HostFailure>),
-        store: &EmbeddedStore,
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) {
@@ -267,10 +316,7 @@ impl Slot {
                 self.fail(owner, Failure::coded(SLOT, failure.message), outbox);
             }
             (Some(secret), None) => match Seed::take(secret) {
-                Some(seed) => {
-                    self.hold(owner, seed, outbox);
-                    self.caught(count, store, outbox);
-                }
+                Some(seed) => self.hold(owner, seed, count, outbox),
                 None => self.fail(
                     owner,
                     Failure::coded(SLOT, "the slot holds no 32-byte seed"),
@@ -278,34 +324,12 @@ impl Slot {
                 ),
             },
             // docs/spec/sync/reclaim.yaml, Fresh, Copies
-            (None, None)
-                if let Err(error) =
-                    crate::broken::stepped(store, |step| step.replica().fresh()) =>
-            {
-                self.fail(owner, error.into(), outbox);
-            }
-            (None, None) => {
-                self.op = self.op.wrapping_add(1);
-                self.state = State::Filled {
-                    op: self.op,
-                    name: owner.device(),
-                    owner,
-                    seed: Seed::fresh(sealing),
-                    count,
-                    owed: true,
-                };
-            }
+            (None, None) => self.state = State::Empty { owner, count },
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
-    pub(crate) fn filled(
-        &mut self,
-        op: u32,
-        failure: Option<HostFailure>,
-        store: &EmbeddedStore,
-        outbox: &mut Outbox,
-    ) {
+    pub(crate) fn filled(&mut self, op: u32, failure: Option<HostFailure>, outbox: &mut Outbox) {
         if matches!(self.recovery, Recovery::Filled { op: asked, owed: false, .. } if asked == op) {
             if let Recovery::Filled { root, code, .. } = std::mem::take(&mut self.recovery) {
                 self.recovery = match failure {
@@ -328,10 +352,7 @@ impl Slot {
                 owed: false,
                 ..
             } if asked == op => match failure {
-                None => {
-                    self.hold(owner, seed, outbox);
-                    self.caught(count, store, outbox);
-                }
+                None => self.hold(owner, seed, count, outbox),
                 Some(failure) => {
                     drop(seed);
                     self.fail(owner, Failure::coded(SLOT, failure.message), outbox);
@@ -672,7 +693,7 @@ impl Slot {
     pub(crate) fn unanswered(&self, store: &EmbeddedStore) -> bool {
         self.deployment.is_some()
             && match &self.state {
-                State::Unread | State::Asked { .. } => true,
+                State::Unread | State::Asked { .. } | State::Empty { .. } => true,
                 State::Filled { .. } | State::Left { .. } => false,
                 State::Held { owner, .. } | State::Failed { owner } => !self.stands(owner, store),
             }
@@ -685,7 +706,7 @@ impl Slot {
             && !matches!(self.state, State::Failed { .. })
     }
 
-    fn hold(&mut self, owner: Owner, seed: Seed, outbox: &mut Outbox) {
+    fn hold(&mut self, owner: Owner, seed: Seed, count: u32, outbox: &mut Outbox) {
         let published = match Device::new(seed.bytes()) {
             Ok(device) => {
                 let mut out = value::Writer::new();
@@ -708,6 +729,7 @@ impl Slot {
             public,
             proof,
             published,
+            unmarked: Some(count),
         };
     }
 
@@ -722,18 +744,6 @@ impl Slot {
                 ..
             } if self.told == Some(*public) => Some((&owner.key, public, proof, published)),
             _ => None,
-        }
-    }
-
-    /// docs/spec/storage/durability.md, Marker
-    fn caught(&self, count: u32, store: &EmbeddedStore, outbox: &mut Outbox) {
-        match crate::broken::stepped(store, |step| step.replica().sends()) {
-            Ok(sends) if sends > count => {
-                outbox.marker(self.marker(store));
-                outbox.mark(sends);
-            }
-            Ok(_) => {}
-            Err(error) => trace(error.into(), outbox),
         }
     }
 

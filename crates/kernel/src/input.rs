@@ -63,15 +63,11 @@ impl Core {
                 op,
                 secret,
                 failure,
-            } => self.slot.slotted(
-                op,
-                (secret, failure),
-                &self.store,
-                &mut self.sealing,
-                &mut self.outbox,
-            ),
+            } => self
+                .slot
+                .slotted(op, (secret, failure), &mut self.sealing, &mut self.outbox),
             CoreInput::Filled { op, failure } => {
-                self.slot.filled(op, failure, &self.store, &mut self.outbox);
+                self.slot.filled(op, failure, &mut self.outbox);
             }
             CoreInput::Emptied { op, failure } => {
                 match self

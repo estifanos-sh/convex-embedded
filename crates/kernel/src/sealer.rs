@@ -2092,23 +2092,24 @@ impl Sealer {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub(crate) fn seated(&self, store: &Arc<EmbeddedStore>, device: &[u8; 32]) -> Vec<Seated> {
-        let mut seated = self.held.keys().map_or_default(|keys| keys.seated(device));
-        seated.retain_mut(|seat| {
-            let crate::rooms::Scope::Audience { audience } = &mut seat.scope else {
-                return true;
-            };
-            let Ok(Some(row)) =
-                crate::broken::stepped(store, |step| hosted(step, &audience.0, &audience.1))
-            else {
-                return false;
-            };
-            audience.1 = row;
-            seat.tables = self.tables(&audience.0);
-            seat.rule = self.ours(store, audience);
-            true
-        });
-        seated
+    pub(crate) fn seated(
+        &self,
+        (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
+        device: &[u8; 32],
+    ) -> Result<Vec<Seated>, StorageError> {
+        let mut seated = Vec::new();
+        for mut seat in self.held.keys().map_or_default(|keys| keys.seated(device)) {
+            if let crate::rooms::Scope::Audience { audience } = &mut seat.scope {
+                let Some(row) = hosted(step, &audience.0, &audience.1)? else {
+                    continue;
+                };
+                audience.1 = row;
+                seat.tables = self.tables(&audience.0);
+                seat.rule = self.ours(store, audience);
+            }
+            seated.push(seat);
+        }
+        Ok(seated)
     }
 
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved

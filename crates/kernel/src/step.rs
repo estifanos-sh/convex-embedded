@@ -43,6 +43,8 @@ pub(super) struct Budgets {
     pub(super) hosted: Owed<()>,
     pub(super) stored: Owed<()>,
     pub(super) file: Owed<()>,
+    /// docs/spec/runtime/kernel.yaml, Slotted
+    pub(super) slot: Owed<()>,
 }
 
 impl Default for Budgets {
@@ -73,6 +75,7 @@ impl Default for Budgets {
             hosted: Owed::Fresh(()),
             stored: Owed::Fresh(()),
             file: Owed::Fresh(()),
+            slot: Owed::Fresh(()),
         }
     }
 }
@@ -523,7 +526,12 @@ impl Core {
     #[inline(never)]
     fn turn_peers(&mut self, now: Time) -> bool {
         let mut busy = false;
-        self.slot.stand(&self.store, &mut self.outbox);
+        self.slot.stand(
+            &self.store,
+            (&mut self.broken, &mut self.budgets.slot),
+            &mut self.sealing,
+            &mut self.outbox,
+        );
         self.outbox.marker(self.slot.marker(&self.store));
         // docs/spec/runtime/kernel.yaml, Turn
         if self.reach_keys() {

@@ -580,7 +580,7 @@ impl Peers {
             self.seated = at;
             return Ok(moved);
         };
-        let mut seated = outbox.sealer.seated(store, &key);
+        let mut seated = outbox.sealer.seated((store, step), &key)?;
         if open && let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
             seated.push(*account);
         }

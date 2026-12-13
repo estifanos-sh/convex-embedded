@@ -200,16 +200,11 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released, Broken; docs/spec/queries/watches.yaml, Landed
-    pub(crate) fn flush(&mut self, store: &EmbeddedStore) -> Result<(), storage::StorageError> {
+    pub(crate) fn flush(&mut self, step: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         if self.waiting.is_empty() {
             return Ok(());
         }
-        let mut read = Err(storage::StorageError::Ended);
-        let ran = store.step(&mut |store| {
-            read = store.fields().landed();
-            Ok(())
-        });
-        let landed = ran.and(read)?;
+        let landed = step.fields().landed()?;
         let leaving: Vec<Client> = self
             .waiting
             .keys()
