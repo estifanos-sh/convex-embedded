@@ -102,6 +102,8 @@ export class Contexts {
       format: "esm",
       target: "esnext",
       jsx: "automatic",
+      // docs/spec/runtime/bundler.yaml, Counted
+      absWorkingDir: dir,
       outdir: "out",
       outbase: dir,
       conditions: ["convex", "module"],
@@ -130,7 +132,7 @@ export class Contexts {
         pending.push(...(outputs.get(next)?.imports ?? []));
       }
       const module = path
-        .relative(dir, path.resolve(output.entry))
+        .relative(dir, path.resolve(dir, output.entry))
         .split(path.sep)
         .join("/")
         .replace(/\.[^./]+$/, "");

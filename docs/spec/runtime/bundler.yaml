@@ -105,7 +105,8 @@ Counted:
     module by its transport's, a component module by its path under the component, the push
     endpoint by its name, and written as a literal into `_embedded/schema.ts`, which imports
     nothing, carrying the counts it held until counted again so the bundle counted is the one
-    written.
+    written. The esbuild runs in the directory it counts, so the process's working directory, which
+    Bun's `process.chdir` moves apart from its children's, never keys a count.
   from: [Written, runtime/limits/transactions.Guarded, principles.Convex]
 
 Bundled:
@@ -120,7 +121,9 @@ Bundled:
     The entry imports the shim first, then registers each function module under its module id by
     the pack module holding it, and names the deployment's own functions and tables, which a device
     never runs or holds. A `.wasm` import or a read of `WebAssembly` is refused before anything is
-    written (runtime/globals.yaml, Wasm).
+    written (runtime/globals.yaml, Wasm). Each esbuild run takes the functions directory as its
+    working directory, so the process's own never enters a chunk's hash and the pack's bytes are the
+    same under Node, Bun and any bundler.
   from: [Evaluated, runtime/modules.Lazy, runtime/globals.Wasm, principles.Convex]
 
 Compiled:

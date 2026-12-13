@@ -86,6 +86,7 @@ export class Device {
     await mkdir(out, { recursive: true });
     const files: string[] = [];
     const wasm: string[] = [];
+    // docs/spec/runtime/bundler.yaml, Bundled
     const app = await build({
       entryPoints: Object.values(this.modules).sort(convex),
       bundle: true,
@@ -93,6 +94,7 @@ export class Device {
       format: "esm",
       target: "esnext",
       jsx: "automatic",
+      absWorkingDir: this.dir,
       outdir: path.join(out, APP),
       outbase: this.dir,
       conditions: ["convex", "module"],
@@ -121,6 +123,7 @@ export class Device {
       }
     }
     const options = {
+      absWorkingDir: this.dir,
       bundle: true,
       platform: "browser",
       format: "esm",
