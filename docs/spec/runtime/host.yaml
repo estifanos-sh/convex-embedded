@@ -14,6 +14,13 @@ Loop:
     keeps for every clock of the core. A wake that finds the inbox empty waits again.
   from: [runtime/calls.Exchange, principles.Events, principles.OnePath]
 
+Synced:
+  rule: >-
+    A fence the core asks (storage/durability.md, Asked) is handed, as its turn ends, to one sync
+    thread the store's thread starts with the store and ends with it, which syncs the file and
+    leaves the completion for the core's next run; the store's thread never waits on it.
+  from: [Loop, storage/durability.Asked, principles.Events]
+
 Named:
   rule: >-
     A platform names its store by the number its open answered, never zero and never reused, which

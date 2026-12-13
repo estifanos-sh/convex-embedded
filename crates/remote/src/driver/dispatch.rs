@@ -585,25 +585,27 @@ impl Failure {
 #[derive(Default)]
 struct Answers {
     fenced: Option<u64>,
-    unfenced: Option<(u64, u64)>,
+    /// docs/spec/storage/durability.md, Asked
+    unfenced: VecDeque<(u64, u64)>,
 }
 
 impl Answers {
-    fn settled(&mut self, fences: u64, wire: u64) {
+    fn settled(&mut self, (fences, begun): (u64, u64), wire: u64) {
         self.fence(fences);
-        let (_, newest) = self.unfenced.get_or_insert((fences, wire));
-        *newest = (*newest).max(wire);
+        match self.unfenced.back_mut() {
+            Some((at, newest)) if *at == begun => *newest = (*newest).max(wire),
+            _ => self.unfenced.push_back((begun, wire)),
+        }
     }
 
     fn fence(&mut self, fences: u64) {
-        if let Some((_, wire)) = self.unfenced.filter(|(at, _)| *at < fences) {
+        while let Some((_, wire)) = self.unfenced.pop_front_if(|(at, _)| *at < fences) {
             self.fenced = Some(self.fenced.map_or(wire, |held| held.max(wire)));
-            self.unfenced = None;
         }
     }
 
     fn unnamed(&self, named: Option<u64>) -> u64 {
-        self.unfenced.map_or_default(|(_, wire)| {
+        self.unfenced.back().map_or_default(|(_, wire)| {
             wire.saturating_add(1)
                 .saturating_sub(named.map_or_default(|named| named.saturating_add(1)))
         })
@@ -1278,9 +1280,10 @@ impl PushLane {
         };
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(call.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-        let fences = session
-            .store
-            .step(Partition, |store| Ok(store.wal().fences()?))?;
+        let fences = session.store.step(Partition, |store| {
+            let wal = store.wal();
+            Ok((wal.fences()?, wal.begun()?))
+        })?;
         let mut reclaimed = None;
         let mut stopped = false;
         let mut first = call.carried == call.sent.len();
@@ -1669,33 +1672,34 @@ impl PushLane {
         self.failure = Failure::default();
         self.crossed = None;
         self.window = None;
-        let (reclaimed, answered, fences) = session.store.step(Partition, |store| {
+        let (reclaimed, answered, begun) = session.store.step(Partition, |store| {
             Ok((
                 store.fields().reclaim()?,
                 store.fields().acked()?,
-                store.wal().fences()?,
+                store.wal().begun()?,
             ))
         })?;
         self.reclaimed = reclaimed;
         self.acked = None;
         self.answers = Answers {
             fenced: None,
-            unfenced: answered.map(|wire| (fences, wire)),
+            unfenced: answered.map(|wire| (begun, wire)).into_iter().collect(),
         };
         self.replica = Some(replica);
         Ok(())
     }
 
     fn name(&mut self, session: &Session) -> RemoteResult<()> {
-        let unnamed = self.answers.unnamed(self.acked);
-        let fences = session.store.step(Partition, |store| {
-            if unnamed >= Limits::SEQUENCER_BATCH as u64 {
-                store.wal().fence_write()?;
-            }
-            Ok(store.wal().fences()?)
-        })?;
+        let fences = session
+            .store
+            .step(Partition, |store| Ok(store.wal().fences()?))?;
         self.answers.fence(fences);
         self.acked = self.answers.fenced;
+        if self.answers.unnamed(self.acked) >= Limits::SEQUENCER_BATCH as u64 {
+            session
+                .store
+                .step(Partition, |store| Ok(store.wal().fence_ask()?))?;
+        }
         Ok(())
     }
 

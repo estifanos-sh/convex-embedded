@@ -8,7 +8,18 @@ impl Wal<'_> {
         self.store.read(|txn| txn.driver.wal_fence_write())
     }
 
+    /// docs/spec/storage/durability.md, Asked
     pub fn fences(&self) -> Result<u64, StorageError> {
         self.store.read(|txn| Ok(txn.driver.fences()))
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub fn begun(&self) -> Result<u64, StorageError> {
+        self.store.read(|txn| Ok(txn.driver.begun()))
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub fn fence_ask(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.driver.fence_ask())
     }
 }

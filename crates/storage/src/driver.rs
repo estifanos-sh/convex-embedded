@@ -1,6 +1,6 @@
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::arena::Arenas;
 use crate::error::StorageError;
@@ -197,7 +197,39 @@ pub(crate) struct Driver {
     outbox: Arc<Guarded<Outbox>>,
     #[cfg(feature = "counters")]
     unsynced: AtomicBool,
+    /// docs/spec/storage/durability.md, Asked
+    begun: AtomicU64,
+    /// docs/spec/storage/durability.md, Asked
     fences: AtomicU64,
+    /// docs/spec/storage/durability.md, Asked
+    fencing: Guarded<Handoff>,
+}
+
+/// docs/spec/storage/durability.md, Asked
+enum Handoff {
+    Idle,
+    Asked,
+    Handed {
+        number: u64,
+        done: Arc<OnceLock<Result<(), lsm::Error>>>,
+    },
+}
+
+/// docs/spec/storage/durability.md, Asked
+pub struct Fence {
+    file: Arc<dyn lsm::File>,
+    done: Arc<OnceLock<Result<(), lsm::Error>>>,
+}
+
+impl Fence {
+    /// docs/spec/storage/durability.md, Asked
+    pub fn sync(self) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "docs/spec/storage/durability.md, Asked"
+        )]
+        self.done.set(self.file.sync()).ok();
+    }
 }
 
 /// docs/spec/storage/outbox.md, Batch
@@ -516,7 +548,9 @@ impl Driver {
             outbox,
             #[cfg(feature = "counters")]
             unsynced: AtomicBool::new(false),
+            begun: AtomicU64::new(0),
             fences: AtomicU64::new(0),
+            fencing: Guarded::new(Handoff::Idle),
         })
     }
 
@@ -666,18 +700,69 @@ impl Driver {
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
+        let number = self.begun.fetch_add(1, Ordering::AcqRel) + 1;
         let ordered = self.outbox.lock().owes() || ordered;
         self.engine
             .flush(ordered)
             .map_err(|error| self.failed(error))?;
         #[cfg(feature = "counters")]
         self.unsynced.store(false, Ordering::Release);
-        self.fences.fetch_add(1, Ordering::Release);
+        self.fences.fetch_max(number, Ordering::AcqRel);
         Ok(())
     }
 
+    /// docs/spec/storage/durability.md, Asked
     pub(crate) fn fences(&self) -> u64 {
         self.fences.load(Ordering::Acquire)
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn begun(&self) -> u64 {
+        self.begun.load(Ordering::Acquire)
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn fence_ask(&self) -> Result<(), StorageError> {
+        self.live()?;
+        let mut fencing = self.fencing.lock();
+        if matches!(*fencing, Handoff::Idle) {
+            *fencing = Handoff::Asked;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn fence_hand(&self) -> Option<Fence> {
+        let mut fencing = self.fencing.lock();
+        if !matches!(*fencing, Handoff::Asked) {
+            return None;
+        }
+        let fence = Fence {
+            file: self.outbox.lock().log(),
+            done: Arc::new(OnceLock::new()),
+        };
+        *fencing = Handoff::Handed {
+            number: self.begun.fetch_add(1, Ordering::AcqRel) + 1,
+            done: Arc::clone(&fence.done),
+        };
+        Some(fence)
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn fence_take(&self) -> Result<(), StorageError> {
+        let mut fencing = self.fencing.lock();
+        let Handoff::Handed { number, done } = &*fencing else {
+            return Ok(());
+        };
+        let Some(synced) = done.get() else {
+            return Ok(());
+        };
+        let (number, synced) = (*number, synced.clone());
+        *fencing = Handoff::Idle;
+        drop(fencing);
+        synced.map_err(|error| self.failed(error))?;
+        self.fences.fetch_max(number, Ordering::AcqRel);
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Key

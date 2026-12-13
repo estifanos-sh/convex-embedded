@@ -131,6 +131,8 @@ impl Core {
         self.slot.sealed = false;
         self.store.clock().write(now);
         self.outbox.spans.at(now);
+        #[expect(clippy::unused_result_ok, reason = "docs/spec/storage/end.md, Turn")]
+        self.store.fence_take().ok();
         self.spare();
         if let Some(failure) = self.broken.answer(false) {
             return Reply::failed(&failure);
@@ -162,6 +164,9 @@ impl Core {
         };
         // docs/spec/runtime/kernel.yaml, Owes
         let step = if self.notice() { Step::Busy } else { step };
+        if let Some(fence) = self.store.fence_hand() {
+            self.syncer.sync(fence);
+        }
         self.reply(now, step)
     }
 

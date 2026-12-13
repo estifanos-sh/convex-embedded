@@ -390,8 +390,19 @@ impl Driven {
         seed: [u8; 32],
         step: u32,
     ) -> Result<Self, String> {
-        let core = Core::open(db, "", SIGNED_OUT, seed, crate::KEY, now(step))
-            .map_err(|error| error.to_string())?;
+        let core = Core::open(
+            db,
+            "",
+            SIGNED_OUT,
+            seed,
+            crate::KEY,
+            now(step),
+            std::sync::Arc::new(
+                ::host::SyncThread::open()
+                    .map_err(|_| "the store's sync thread could not start".to_owned())?,
+            ),
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             core,
             step,

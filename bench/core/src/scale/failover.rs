@@ -91,8 +91,16 @@ impl Lead {
                     .map_err(|error| error.to_string())?;
             }
         }
-        let core = Core::open(&db, "", "", [7; 32], crate::KEY, now(1))
-            .map_err(|error| error.to_string())?;
+        let core = Core::open(
+            &db,
+            "",
+            "",
+            [7; 32],
+            crate::KEY,
+            now(1),
+            std::sync::Arc::new(kernel::Inline),
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             core,
             db,

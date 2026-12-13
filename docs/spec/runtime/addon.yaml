@@ -11,6 +11,13 @@ Native:
     finalizer runs, and deleting a store is refused while any store holds it open.
   from: [runtime/calls.Protocol, runtime/calls.Exchange]
 
+Synced:
+  rule: >-
+    The addon hands a fence the core asks (storage/durability.md, Asked) to one sync thread of its
+    own, which the store's close ends; the browser module, whose worker is its only thread, syncs
+    it as its turn ends. The completion is taken at the core's next call or exchange.
+  from: [Native, Module, storage/durability.Asked]
+
 Module:
   rule: >-
     The browser module is the core as the module's own exports, no N-API between, linked as a WASI

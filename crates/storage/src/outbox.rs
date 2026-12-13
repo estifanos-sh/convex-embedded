@@ -5183,6 +5183,11 @@ impl Outbox {
         Ok(written)
     }
 
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fn log(&self) -> Arc<dyn lsm::File> {
+        Arc::clone(&self.files[self.current])
+    }
+
     /// docs/spec/storage/maintenance.md, Ordered
     pub(crate) fn piece(&mut self) -> Result<(), StorageError> {
         if let Compaction::Region(region) = &mut self.compaction

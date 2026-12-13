@@ -18,6 +18,7 @@ mod once;
 mod peer;
 mod performer;
 mod runner;
+mod sync;
 #[cfg(feature = "diagnostics")]
 pub mod tally;
 
@@ -33,6 +34,7 @@ pub use answer::Answer;
 pub use kernel::Placed;
 pub use once::Once;
 pub use performer::{Performer, Turn};
+pub use sync::SyncThread;
 
 use crate::clock::Clock;
 use crate::runner::{Event, Runner, Wait, closed};
@@ -103,6 +105,7 @@ impl Host {
             .spawn(move || {
                 let core = Clock::open().and_then(|(clock, entropy)| {
                     let (poll, waker) = Wait::open()?;
+                    let syncer = SyncThread::open()?;
                     Core::open(
                         &path,
                         &selector_key,
@@ -110,6 +113,7 @@ impl Host {
                         entropy,
                         key,
                         clock.last,
+                        Arc::new(syncer),
                     )
                     .map(|core| (core, clock, poll, waker))
                     .map_err(Failure::from)

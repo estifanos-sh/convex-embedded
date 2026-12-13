@@ -204,12 +204,13 @@ Lost:
 
 Durable:
   rule: >-
-    A call names as `acked`, which retires receipts, only an answer a fence that returned since its
-    settlement made durable: a power cut that takes a settlement back finds its receipt and the
-    record's true outcome (Lost), never `acked`. A store reopened names none until its next fence.
-    A call finding one sequencer batch of answers unnamed fences first, so a device with no
-    lifecycle edge leaves that many receipts held, a call retires what the last carried and a batch,
-    and a run costs one sync per batch of records.
+    A call names as `acked`, which retires receipts, only an answer a fence begun after its
+    settlement made durable once it returned: a power cut that takes a settlement back finds its
+    receipt and the record's true outcome (Lost), never `acked`. A store reopened names none until
+    its next fence. A call finding one sequencer batch of answers unnamed asks a fence when none is
+    asked (storage/durability.md, Asked) and goes at once, naming what the fences returned hold, so
+    no call waits on a sync, a device with no lifecycle edge leaves about two batches of receipts
+    held, and a run costs one sync per batch of records.
   from: [Lost, principles.NoLoss, principles.Cost]
 
 Untyped:

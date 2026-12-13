@@ -1,6 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Reopened
 
 use binding::{CoreInput, Failure};
+use std::sync::Arc;
 use storage::StorageError;
 use value::Time;
 
@@ -127,8 +128,8 @@ impl Core {
             &self.opened.default_identity_key,
             entropy,
             self.opened.key,
-            now,
-            emptied,
+            (now, emptied),
+            Arc::clone(&self.syncer),
         );
         let mut fresh = match opened {
             Ok(fresh) => fresh,

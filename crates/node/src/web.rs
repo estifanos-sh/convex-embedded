@@ -182,6 +182,7 @@ fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
         entropy,
         key,
         now,
+        std::sync::Arc::new(kernel::Inline),
     )
     .map_err(storage)?;
     // docs/spec/runtime/addon.yaml, Module

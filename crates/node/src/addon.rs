@@ -72,6 +72,8 @@ impl Store {
         })?;
         let now = time(mono_ms, wall_ms)?;
         let core = caught(|| {
+            let syncer = host::SyncThread::open()
+                .map_err(|failure| napi::Error::from_reason(failure.bridge()))?;
             Core::open(
                 &path,
                 &selector_key,
@@ -79,6 +81,7 @@ impl Store {
                 entropy,
                 key,
                 now,
+                std::sync::Arc::new(syncer),
             )
             .map_err(failed)
         })?;

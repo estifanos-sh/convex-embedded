@@ -26,6 +26,7 @@ pub use contract::{
     CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID,
     WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
+pub use driver::Fence;
 #[cfg(feature = "counters")]
 pub use driver::{
     Committed, Cuts, Filled, Misheld, Synced, Unclosed, committed, cuts, fenced, filled, misheld,

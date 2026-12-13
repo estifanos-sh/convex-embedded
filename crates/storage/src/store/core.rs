@@ -230,6 +230,17 @@ impl EmbeddedStore {
         Ok(())
     }
 
+    /// docs/spec/storage/durability.md, Asked
+    #[must_use]
+    pub fn fence_hand(&self) -> Option<crate::Fence> {
+        self.driver.fence_hand()
+    }
+
+    /// docs/spec/storage/durability.md, Asked
+    pub fn fence_take(&self) -> Result<(), StorageError> {
+        self.driver.fence_take()
+    }
+
     pub fn close_step(&self) -> Result<bool, StorageError> {
         let txn = self.lock();
         match self.driver.life() {

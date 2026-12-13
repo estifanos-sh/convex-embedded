@@ -335,6 +335,7 @@ impl Device {
             entropy(),
             crate::KEY,
             now(1),
+            std::sync::Arc::new(kernel::Inline),
         )
         .map_err(|error| error.to_string())?;
         let mut device = Self {

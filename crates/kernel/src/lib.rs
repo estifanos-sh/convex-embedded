@@ -183,8 +183,25 @@ pub struct Predicted {
     pub page: [u64; 3],
 }
 
+/// docs/spec/storage/durability.md, Asked
+pub trait Syncer {
+    /// docs/spec/storage/durability.md, Asked
+    fn sync(&self, fence: storage::Fence);
+}
+
+/// docs/spec/runtime/addon.yaml, Synced
+pub struct Inline;
+
+impl Syncer for Inline {
+    fn sync(&self, fence: storage::Fence) {
+        fence.sync();
+    }
+}
+
 pub struct Core {
     owner: PhantomData<Cell<()>>,
+    /// docs/spec/storage/durability.md, Asked
+    syncer: Arc<dyn Syncer>,
     entropy: Entropy,
     store: Arc<EmbeddedStore>,
     client: ClientState,
@@ -412,6 +429,7 @@ impl Core {
         entropy: [u8; 32],
         key: [u8; 32],
         now: Time,
+        syncer: Arc<dyn Syncer>,
     ) -> Result<Self, StorageError> {
         Self::opened(
             path,
@@ -419,8 +437,8 @@ impl Core {
             default_identity_key,
             entropy,
             key,
-            now,
-            false,
+            (now, false),
+            syncer,
         )
     }
 
@@ -435,8 +453,8 @@ impl Core {
         default_identity_key: &str,
         entropy: [u8; 32],
         key: [u8; 32],
-        now: Time,
-        emptied: bool,
+        (now, emptied): (Time, bool),
+        syncer: Arc<dyn Syncer>,
     ) -> Result<Self, StorageError> {
         if entropy == [0; 32] {
             return Err(unseeded());
@@ -475,6 +493,7 @@ impl Core {
         };
         Ok(Self {
             owner: PhantomData,
+            syncer,
             watches: Watches::new(Arc::clone(&store)),
             handlers: None,
             scope: Scope::default(),
