@@ -1047,8 +1047,28 @@ impl Driver {
     ) -> Result<Restored, StorageError> {
         self.outbox_keep(&mut |outbox| outbox.unleft(identity))?;
         self.outbox_land()?;
+        let (restored, shelved) = {
+            let pinned = self.outbox_read(&mut Outbox::pin);
+            self.outbox_pinned(&pinned, identity, work)?
+        };
+        if shelved {
+            self.outbox
+                .lock()
+                .tidy()
+                .map_err(|error| self.outbox_failed(error))?;
+        }
+        Ok(restored)
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    fn outbox_pinned(
+        &self,
+        pinned: &crate::outbox::Pinned,
+        identity: &str,
+        work: Restorer<'_>,
+    ) -> Result<(Restored, bool), StorageError> {
         let Some(mut items) = self.outbox_read(&mut |outbox| outbox.items(identity)) else {
-            return Ok(Restored::default());
+            return Ok((Restored::default(), false));
         };
         let latest = self.outbox_read(&mut |outbox| outbox.latest(identity))?;
         let mut held = Vec::new();
@@ -1058,27 +1078,25 @@ impl Driver {
             Ok(())
         } else {
             self.fence(false)
-                .and_then(|()| self.outbox_shelve(identity, &held))
+                .and_then(|()| self.outbox_shelve(pinned, identity, &held))
         };
         let written = written?;
-        shelved.map(|()| Restored { written, damaged })
+        shelved.map(|()| (Restored { written, damaged }, !held.is_empty()))
     }
 
     /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn outbox_shelve(
         &self,
+        pinned: &crate::outbox::Pinned,
         identity: &str,
         restored: &[(u64, u64)],
     ) -> Result<(), StorageError> {
         if restored.is_empty() {
             return Ok(());
         }
-        self.outbox.lock().shelve(identity, restored);
+        self.outbox.lock().shelve(pinned, identity, restored);
         self.outbox_write(&[])?;
-        self.outbox
-            .lock()
-            .tidy()
-            .map_err(|error| self.outbox_failed(error))
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Restored

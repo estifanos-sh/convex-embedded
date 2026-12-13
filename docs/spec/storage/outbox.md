@@ -285,8 +285,9 @@ An id reads through every rename chaining from it. A rename is bound in the part
 minted the device id it renames, and a row of another partition that holds its spelling names no row
 there, as its store's own references leave it; a compaction writes each kept row of a partition that
 bound renames since the region again at the end of its kept file, read through them, and names those
-runs instead. A partition the rewrite cannot read keeps its runs, and its renames are written again
-in the region as its `bound` frame, so the compaction goes on and the next one rewrites it.
+runs instead. A partition the rewrite cannot read, or every partition while a restore holds the
+runs still (Restored), keeps its runs, and its renames are written again in the region as its
+`bound` frame, so the compaction goes on and the next one rewrites it.
 
 ## Current
 
@@ -414,7 +415,7 @@ settled call counts as its share of the live bytes, each call a mean's worth, an
 of a compaction read the file for the exact bytes; one that finds none due waits until the file grew
 by what it found live, so a count that reads wrong costs no more than the bytes written since. A compaction that fails leaves
 the other file empty, synced, since a write that failed may have landed whole. No compaction runs while a file of calls is left (Left). Once dead bytes of the
-kept file match its live ones and a reserve's worth, a restore or a compaction copies its runs, while no file of calls is left, each
+kept file match its live ones and a reserve's worth, a compaction copies its runs, while no file of calls is left and no restore holds them still (Restored), each
 partition's together, to the other kept file, which the index it then writes names. A copy overwrites
 only a kept file no index a power cut can read may name: from an open until its first fence that is
 neither, and after a fence every kept file an index since names stays so until the next; a copy that
@@ -490,7 +491,10 @@ the one before it again.
 ## Restored
 
 Once the store stands in a partition, after the calls it carries are queued again (Reconcile) and
-any kept index waiting is written, so that nothing moves the runs under it, each live kept row or
+any kept index waiting is written, the restore holds the kept runs still from before it reads them
+until the index shelving what it wrote lands: a compaction prepared with runs moved is dropped,
+and one that runs meanwhile, on the restore's own commits too, moves and rewrites none (Renames,
+Compact), so nothing moves the runs under it. Then each live kept row or
 file of the partition the store does not hold is written under its id, a row's values read through
 every rename and a file awaiting its upload as when it was stored, streamed a chunk at a time, and
 each live kept pair whose device id the store neither files a row under nor holds an entry of is

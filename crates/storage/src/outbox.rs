@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use lsm::{Cipher, Data, Kind, NONCE, TAG};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -2724,6 +2724,8 @@ pub(crate) struct Outbox {
     durable: bool,
     /// docs/spec/storage/outbox.md, Compact
     pinned: [bool; 2],
+    /// docs/spec/storage/outbox.md, Restored
+    still: Weak<Still>,
     /// docs/spec/storage/outbox.md, Batch
     carry: Carry,
     /// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
@@ -2740,6 +2742,12 @@ pub(crate) struct Outbox {
     pieces: Vec<(usize, Piece<'static>)>,
     records: Vec<(usize, usize, Taken<'static>)>,
 }
+
+/// docs/spec/storage/outbox.md, Restored
+pub(crate) struct Pinned(#[expect(dead_code, reason = "held for its count")] Arc<Still>);
+
+/// docs/spec/storage/outbox.md, Restored
+struct Still;
 
 /// docs/spec/storage/outbox.md, Left
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3109,6 +3117,7 @@ impl Outbox {
             written: false,
             durable: false,
             pinned: [true; 2],
+            still: Weak::new(),
             carry: Carry::Idle,
             other: Other::Plain,
             renew: Renew::Nothing,
@@ -4005,7 +4014,7 @@ impl Outbox {
             .clone()
             .unwrap_or_else(|| self.index.kept.clone());
         let leaves = !kept.left.is_empty();
-        let rebound = if retry && leaves {
+        let rebound = if retry && leaves && !self.still() {
             self.unleave(kept, None).map(|(kept, _)| kept)
         } else {
             Ok(kept)
@@ -4524,6 +4533,10 @@ impl Outbox {
         }
         partitions.sort_unstable();
         partitions.dedup();
+        if self.still() {
+            let unbound = partitions.into_iter().map(str::to_owned).collect();
+            return Ok(Some((kept.clone(), unbound)));
+        }
         let source = Arc::clone(&self.shelves[kept.file]);
         let mut writer = Writer::new(
             source.as_ref(),
@@ -4629,6 +4642,21 @@ impl Outbox {
 
     fn kept_now(&self) -> &Kept {
         self.naming.as_ref().unwrap_or(&self.index.kept)
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn pin(&mut self) -> Pinned {
+        self.abandon();
+        if let Some(still) = self.still.upgrade() {
+            return Pinned(still);
+        }
+        let still = Arc::new(Still);
+        self.still = Arc::downgrade(&still);
+        Pinned(still)
+    }
+
+    fn still(&self) -> bool {
+        self.still.strong_count() > 0
     }
 
     pub(crate) fn items(&self, identity: &str) -> Option<Items> {
@@ -4845,7 +4873,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn shelve(&mut self, identity: &str, restored: &[(u64, u64)]) {
+    pub(crate) fn shelve(&mut self, _pinned: &Pinned, identity: &str, restored: &[(u64, u64)]) {
         self.abandon();
         let kept = self.kept_now().clone();
         let mut restored = restored.to_vec();
@@ -4870,12 +4898,6 @@ impl Outbox {
                     *shelf = shelf.unnamed();
                 }
             }
-            self.naming = Some(kept);
-            return;
-        }
-        let (kept, moved) = self.reclaim(kept);
-        if let Some(from) = moved {
-            self.retire[from] = self.retire[from].unnamed();
         }
         self.naming = Some(kept);
     }
@@ -4886,6 +4908,7 @@ impl Outbox {
         let from = kept.file;
         if !kept.left.is_empty()
             || self.other.left()
+            || self.still()
             || self.pinned[1 - from]
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
         {
@@ -5923,6 +5946,7 @@ pub fn unemptied(n: usize) -> Result<u64, StorageError> {
     outbox.keep_rows("probe", "drafts", &rows)?;
     outbox.keep_end()?;
     outbox.sync()?;
+    let pinned = outbox.pin();
     let mut items = outbox
         .items("probe")
         .ok_or_else(|| unreadable("the probe kept nothing"))?;
@@ -5931,8 +5955,9 @@ pub fn unemptied(n: usize) -> Result<u64, StorageError> {
         restored.push(items.done()?);
     }
     restored.pop();
-    outbox.shelve("probe", &restored);
+    outbox.shelve(&pinned, "probe", &restored);
     outbox.probe(&[])?;
+    drop(pinned);
     outbox.order()?;
     let left = 1 - outbox.kept_now().file;
     drop(outbox);
@@ -6003,6 +6028,7 @@ pub fn moved(n: usize) -> Result<u64, StorageError> {
         durable.push(bytes);
     }
     for _ in 0..2 {
+        let pinned = outbox.pin();
         let mut items = outbox
             .items("probe")
             .ok_or_else(|| unreadable("the probe kept nothing"))?;
@@ -6013,7 +6039,7 @@ pub fn moved(n: usize) -> Result<u64, StorageError> {
                 restored.push(items.done()?);
             }
         }
-        outbox.shelve("probe", &restored);
+        outbox.shelve(&pinned, "probe", &restored);
         outbox.probe(&[])?;
     }
     for (file, bytes) in outbox.files.iter().zip(&durable) {
@@ -6444,6 +6470,7 @@ pub fn withdrawn_pinned(n: usize) -> Result<(u64, u64), StorageError> {
     outbox.sync()?;
     let durable = images(&outbox)?;
     let shelve = |outbox: &mut Outbox, skip: usize| -> Result<(), StorageError> {
+        let pinned = outbox.pin();
         let mut items = outbox
             .items("probe")
             .ok_or_else(|| unreadable("the probe kept nothing"))?;
@@ -6454,7 +6481,7 @@ pub fn withdrawn_pinned(n: usize) -> Result<(u64, u64), StorageError> {
                 restored.push(items.done()?);
             }
         }
-        outbox.shelve("probe", &restored);
+        outbox.shelve(&pinned, "probe", &restored);
         Ok(())
     };
     let cut_read = |outbox: &Outbox| -> Result<u64, StorageError> {
@@ -6586,6 +6613,7 @@ pub fn extents(n: usize) -> Result<Extents, StorageError> {
     let mut overlap = overlaps(&outbox);
     let unnamed = before.saturating_sub(damaged_bytes(&outbox)?);
     let unread = (2 * n as u64 + 1).saturating_sub(readable(&outbox).0);
+    let pinned = outbox.pin();
     let mut items = outbox
         .items("probe")
         .ok_or_else(|| unreadable("the probe's rewrite named nothing"))?;
@@ -6601,8 +6629,9 @@ pub fn extents(n: usize) -> Result<Extents, StorageError> {
         }
     }
     drop(items);
-    outbox.shelve("probe", &taken);
+    outbox.shelve(&pinned, "probe", &taken);
     outbox.probe(&[])?;
+    drop(pinned);
     outbox.sync()?;
     overlap += overlaps(&outbox);
     let mut rest = outbox
@@ -6675,6 +6704,7 @@ pub fn rewritten(n: usize) -> Result<(u64, u64, u64), StorageError> {
     outbox.keep_rows("probe", "drafts", &drafts(n / 2, each, "three"))?;
     outbox.keep_end()?;
     outbox.sync()?;
+    let pinned = outbox.pin();
     let mut items = outbox
         .items("probe")
         .ok_or_else(|| unreadable("the probe kept nothing"))?;
@@ -6689,8 +6719,9 @@ pub fn rewritten(n: usize) -> Result<(u64, u64, u64), StorageError> {
         }
     }
     let half = n / 2;
-    outbox.shelve("probe", &older);
+    outbox.shelve(&pinned, "probe", &older);
     outbox.probe(&[])?;
+    drop(pinned);
     outbox.sync()?;
     let moved = wrong(&outbox, &|row| if row < half { "three" } else { "two" })?;
     Ok((rewrite, moved, unread))
@@ -7249,6 +7280,7 @@ pub fn rekept(n: usize) -> Result<u64, StorageError> {
     outbox.sync()?;
     let file = Arc::clone(&outbox.shelves[outbox.index.kept.file]);
     flip(file.as_ref(), sealed_at(file.as_ref(), 1)?, 0x40)?;
+    let pinned = outbox.pin();
     let mut items = outbox
         .items("probe")
         .ok_or_else(|| unreadable("the probe kept nothing"))?;
@@ -7256,8 +7288,9 @@ pub fn rekept(n: usize) -> Result<u64, StorageError> {
     while items.next()?.is_some() {
         restored.push(items.done()?);
     }
-    outbox.shelve("probe", &restored);
+    outbox.shelve(&pinned, "probe", &restored);
     outbox.probe(&[])?;
+    drop(pinned);
     outbox.sync()?;
     outbox.keep_begin()?;
     outbox.keep_rows("probe", "notes", &drafts(n, 1024, "minted"))?;
@@ -7435,6 +7468,7 @@ pub fn unretired(n: usize) -> Result<u64, StorageError> {
     outbox.keep_rows("probe", "drafts", &drafts(n, 1024, "minted"))?;
     outbox.keep_end()?;
     outbox.sync()?;
+    let pinned = outbox.pin();
     let mut items = outbox
         .items("probe")
         .ok_or_else(|| unreadable("the probe kept nothing"))?;
@@ -7442,8 +7476,9 @@ pub fn unretired(n: usize) -> Result<u64, StorageError> {
     while items.next()?.is_some() {
         restored.push(items.done()?);
     }
-    outbox.shelve("probe", &restored);
+    outbox.shelve(&pinned, "probe", &restored);
     outbox.probe(&[])?;
+    drop(pinned);
     outbox.order()?;
     Ok(outbox.shelves[0].size().map_err(io)? + outbox.shelves[1].size().map_err(io)?)
 }

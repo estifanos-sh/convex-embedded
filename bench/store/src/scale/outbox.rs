@@ -30,6 +30,9 @@
 //!   page answered, a third a row whose push is still queued and a third left as they landed,
 //!   migrated: an index read by the id each names finds each
 //!   (`docs/spec/storage/ids.md`, Settled, Reached). Alone as `named`.
+//! - F55: `n` and `10n` kept rows whose partition `n` and `10n` replayed calls bound renames in,
+//!   restored while the restore's own commits make a compaction due: every row written by that
+//!   restore, none lost or left named (`Restored`). Alone as `relocated`.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -71,9 +74,10 @@ use super::store::{
     Carry, carry_failing, cleared as probe_cleared, cut as probe_cut, cut_held as probe_cut_held,
     cut_sent as probe_cut_sent, doubled as probe_doubled, doubled_full as probe_doubled_full,
     elsewhere as probe_elsewhere, emptied as probe_emptied, filed as probe_filed,
-    foreign as probe_foreign, named as probe_named, retyping as probe_retyping,
-    revived as probe_revived, rotted as probe_rotted, stranded as probe_stranded,
-    uncarried as probe_uncarried, unkept as probe_unkept, wiped as probe_wiped,
+    foreign as probe_foreign, named as probe_named, relocated as probe_relocated,
+    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted,
+    stranded as probe_stranded, uncarried as probe_uncarried, unkept as probe_unkept,
+    wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -827,6 +831,41 @@ fn cuts(n: usize) -> Result<bool, String> {
             ),
         ],
     ))
+}
+
+/// docs/spec/storage/outbox.md, Restored: F55, a restore whose own commits make a compaction due
+/// over its renamed partition.
+fn relocated(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        probe_relocated(&dir, n).map_err(fail)?,
+        probe_relocated(&dir, 10 * n).map_err(fail)?,
+    );
+    let mut pass = whole(
+        "F55",
+        "outbox a restore its compaction would relocate: rows the restore wrote",
+        "rows",
+        n as u64,
+        (small.restored, large.restored),
+    );
+    pass &= super::none(
+        "F55",
+        "outbox a restore its compaction would relocate: kept rows lost",
+        "rows",
+        n as u64,
+        small.lost,
+        large.lost,
+    );
+    pass &= super::none(
+        "F55",
+        "outbox a restore its compaction would relocate: rows named again",
+        "rows",
+        n as u64,
+        small.twice,
+        large.twice,
+    );
+    Ok(pass)
 }
 
 fn held_cuts(n: usize, rows: &[(&str, u64, u64)]) -> bool {
@@ -1715,6 +1754,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("durable") => Some(durable(100, 5)),
         Some("elsewhere") => Some(elsewhere(10)),
         Some("doubled") => Some(doubled(1)),
+        Some("relocated") => Some(relocated(10)),
         Some("unclosed") => Some(unclosed(10)),
         Some("named") => Some(named(&std::env::temp_dir().join("device-harness"), 10)),
         Some("corrupt") => Some(super::corrupt::run(
@@ -1775,6 +1815,7 @@ pub fn run(args: &[String]) -> ExitCode {
         filed(),
         cuts(10),
         doubled(1),
+        relocated(10),
         moves(10),
         damaged(10),
         rebound(10_000),

@@ -643,3 +643,150 @@ pub fn retyping(dir: &Path, held: usize) -> Result<u64, StorageError> {
     store.close()?;
     Ok(rows)
 }
+
+/// docs/spec/storage/outbox.md, Restored, Renames, Compact: what a restore reached while its own
+/// commits made a compaction due over its partition, whose kept rows that compaction owes a rewrite
+/// for the renames replayed calls bound there.
+pub struct Relocated {
+    /// Kept rows the restore wrote.
+    pub restored: u64,
+    /// Kept rows neither the restore nor a second one wrote.
+    pub lost: u64,
+    /// Rows the restore wrote that a second wrote again once they were deleted: items its
+    /// shelving left named.
+    pub twice: u64,
+}
+
+/// The device `kept_again` leaves, emptied once more. Its open replays nothing, and the first commits
+/// after it find every batch before them dead and begin the rewrite the renames owe, which moves
+/// the partition's kept runs while the restore reads them.
+pub fn relocated(dir: &Path, held: usize) -> Result<Relocated, StorageError> {
+    let path = fresh(dir, &format!("scale-relocated-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    kept_again(&path, &inputs, held)?;
+    // A second emptying mints a store other than the first's, as the core's reopen draws each
+    // open's seed: the outbox's batches before it are then of another store, dead.
+    let mut seed = inputs.emptied();
+    seed[0] ^= 1;
+    let store =
+        EmbeddedStore::open_emptied(&path, "selector", "identity", seed, crate::KEY, inputs.now)?;
+    store.migration().prepare(&keeping())?;
+    if !store.outbox().carry()?.is_empty() {
+        return Err(StorageError::Invariant(
+            "the probe's settled calls replayed again".to_owned(),
+        ));
+    }
+    store.outbox().carried()?;
+    store.outbox().restore().ok();
+    let held_now = |store: &EmbeddedStore| -> Result<Vec<bool>, StorageError> {
+        (0..held)
+            .map(|at| {
+                Ok(store
+                    .doc()
+                    .image(DRAFTS, &crate::fixture::minted(DRAFTS, at))?
+                    .is_some())
+            })
+            .collect()
+    };
+    let restored = held_now(&store)?;
+    start(&store)?;
+    for (at, _) in restored.iter().enumerate().filter(|(_, held)| **held) {
+        let write = RunWrite::Delete {
+            table: DRAFTS.to_owned(),
+            id: crate::fixture::minted(DRAFTS, at),
+            root: true,
+        };
+        store.run().write(&write, ROOM, &[])?;
+    }
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    store.outbox().restore().ok();
+    let again = held_now(&store)?;
+    store.close()?;
+    let count = |held: &mut dyn Iterator<Item = bool>| held.filter(|held| *held).count() as u64;
+    let pairs = || restored.iter().zip(&again);
+    Ok(Relocated {
+        restored: count(&mut restored.iter().copied()),
+        lost: count(&mut pairs().map(|(one, two)| !one && !two)),
+        twice: count(&mut pairs().map(|(one, two)| *one && *two)),
+    })
+}
+
+/// A device that kept `held` rows of its partition and a row of a table its next schema drops,
+/// restored the rows after replaying `held` calls into the partition, each binding a rename, settled
+/// those calls, and kept the rows again: the kept file holds the dropped row and the first copy's
+/// dead bytes ahead of the second copy, and the renames wait for a compaction to rewrite it.
+fn kept_again(
+    path: &str,
+    inputs: &crate::fixture::inputs::Inputs,
+    held: usize,
+) -> Result<(), StorageError> {
+    const DROPPED: &str = "dropped";
+    let store = EmbeddedStore::open(
+        path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    let mut first = keeping();
+    first.tables.push(plain(DROPPED, TablePlacement::Device));
+    store.migration().prepare(&first)?;
+    let row = noise(storage::STEP);
+    drafted(&store, held, true, 1, &row)?;
+    start(&store)?;
+    let write = RunWrite::Insert {
+        table: DROPPED.to_owned(),
+        id: crate::fixture::minted(DROPPED, 0),
+        root: true,
+    };
+    store
+        .run()
+        .write(&write, ROOM, &Value::Object(Object::new()).encode())?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    for at in 0..held {
+        super::put(&store, &format!("put{at}"), at)?;
+    }
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let store = reopen(path, true)?;
+    store.migration().prepare(&keeping())?;
+    let mut replayed = Vec::new();
+    for (at, call) in store.outbox().carry()?.into_iter().enumerate() {
+        let inserts = call
+            .inserts
+            .iter()
+            .map(|(table, _)| crate::fixture::minted(table, held + at))
+            .collect();
+        replayed.push(call.id.clone());
+        store.outbox().replay(storage::Replayed {
+            id: call.id,
+            id_paths: Vec::new(),
+            inserts,
+            schema_hash: "1".repeat(64),
+            module_graph_hash: "0".repeat(64),
+        })?;
+    }
+    store.outbox().carried()?;
+    store.outbox().restore()?;
+    for id in &replayed {
+        let seq =
+            store.remote().envelope().seq(id)?.ok_or_else(|| {
+                StorageError::Invariant("a replayed call queued no push".to_owned())
+            })?;
+        super::applied(&store, id, seq)?;
+    }
+    store.outbox().keep()?;
+    store.close()
+}

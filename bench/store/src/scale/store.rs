@@ -77,8 +77,8 @@ pub use cut::{cut_held, cut_sent, foreign, named, resumed};
 use damage::{applied, io, local, newer, reopen, requeued, unanswered};
 pub use damage::{carry_failing, cleared, cut, image, put, stranded, uncarried, wiped};
 pub use kept::{
-    Carry, KEPT_FILE, doubled, doubled_full, elsewhere, emptied, filed, retyping, revived, rotted,
-    unkept,
+    Carry, KEPT_FILE, Relocated, doubled, doubled_full, elsewhere, emptied, filed, relocated,
+    retyping, revived, rotted, unkept,
 };
 use kept::{DRAFTS, keeper, keeping};
 #[cfg(feature = "device")]
