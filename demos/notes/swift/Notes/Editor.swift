@@ -37,11 +37,10 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var walks = 0
   /// The head the list left out at its last answer: the lead field shows it.
   private var hidden: String?
-  private var items: [String: String] = [:]
   private weak var active: BlockTextView?
   /// Where the caret goes once the block a structural intent made or kept is laid out.
   private struct Target {
-    var id: String
+    let id: String
     let at: Int
     let x: CGFloat?
     let below: Bool
@@ -178,7 +177,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     formatting.choose = { [weak self] kind in self?.choose(kind) }
     picking.act = { [weak self] act in self?.pick(act) }
     content.answered = { [weak self] changed in self?.answer(changed) }
-    content.renamed = { [weak self] old, new in self?.rename(old, new) }
     content.keyboard = { [weak self] text in self?.keyboard(text) }
     content.shown = { [weak self] id in
       guard let self, let input = self.field(id) else { return nil }
@@ -220,10 +218,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private func line(at path: IndexPath) -> Line? {
     lines.indices.contains(path.item) ? lines[path.item] : nil
   }
-
-  /// The list's item for a block: the id it was first laid under, so a block refiled under a new
-  /// id keeps its cell, and the caret in it.
-  private func item(_ id: String) -> String { items[id] ?? id }
 
   private func row(_ id: String) -> BlockRow? { content.rows[id] }
 
@@ -267,9 +261,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
           let added = next.dropFirst(from)
           for (offset, line) in added.enumerated() { places[line.id] = from + offset }
           lines.append(contentsOf: added)
-          snapshot.appendItems(added.map { item($0.id) })
+          snapshot.appendItems(added.map(\.id))
         }
-        snapshot.reloadItems(reshaped.map(item))
+        snapshot.reloadItems(Array(reshaped))
         source.apply(snapshot, animatingDifferences: false)
       }
       for id in stale where !reshaped.contains(id) { refill(id) }
@@ -280,7 +274,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       places = Dictionary(uniqueKeysWithValues: lines.enumerated().map { ($1.id, $0) })
       var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
       snapshot.appendSections([0])
-      snapshot.appendItems(lines.map { item($0.id) })
+      snapshot.appendItems(lines.map(\.id))
       var reshaped: Set<String> = []
       for path in collection.indexPathsForVisibleItems where was.indices.contains(path.item) {
         let id = was[path.item].id
@@ -288,7 +282,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         let has: Shape = cell is TextCell ? .text : cell is RuleCell ? .rule : .media
         if has != Self.shape(row(id)) { reshaped.insert(id) }
       }
-      snapshot.reloadItems(reshaped.map(item))
+      snapshot.reloadItems(Array(reshaped))
       source.apply(snapshot, animatingDifferences: dropped)
       dropped = false
       var shown = Set(collection.indexPathsForVisibleItems)
@@ -301,11 +295,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     }
     switch hold {
     case .aimed(let target, let held)
-    where places[target.id] == nil && !content.follows(target.id) && target.id != head:
+    where places[target.id] == nil && target.id != head:
       hold = .free
       release(held)
     case .restructured(let count, let target?, let held)
-    where places[target.id] == nil && !content.follows(target.id) && target.id != head:
+    where places[target.id] == nil && target.id != head:
       hold = .restructured(count: count, target: nil, held: held)
     default: break
     }
@@ -315,29 +309,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       focus(id, at: at)
     }
     if let active, active.isFirstResponder, stale.contains(active.id) { update(active) }
-  }
-
-  /// The block `old` is now `new`: the caret in it, and where the caret is to land, go with it.
-  private func rename(_ old: String, _ new: String) {
-    items[new] = items.removeValue(forKey: old) ?? old
-    lines = lines.map { line in
-      guard line.id == old || line.parent == old else { return line }
-      return Line(
-        id: line.id == old ? new : line.id, parent: line.parent == old ? new : line.parent, depth: line.depth,
-        number: line.number, children: line.children)
-    }
-    if let index = places.removeValue(forKey: old) { places[new] = index }
-    if let active, active.id == old { active.id = new }
-    switch hold {
-    case .restructured(let count, var target?, let held) where target.id == old:
-      target.id = new
-      hold = .restructured(count: count, target: target, held: held)
-    case .aimed(var target, let held) where target.id == old:
-      target.id = new
-      hold = .aimed(target, held: held)
-    default: break
-    }
-    if placing?.0 == old { placing?.0 = new }
   }
 
   /// Shows a block's row again in its cell, if it is on screen.

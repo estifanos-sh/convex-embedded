@@ -238,10 +238,6 @@ final class Body {
   /// A slash command's kind chosen on the head as the lead field shows it: the head's id, where the
   /// command stood, the command if it is still in the text, and the text.
   @ObservationIgnored var slashHead: ((String, Kind, Int, String, String) -> Void)?
-  /// Told that the block filed under the first id is now filed under the second, before the
-  /// answer that shows it so: a block this device made is refiled under its hosted id once its
-  /// insert settles.
-  @ObservationIgnored var renamed: ((String, String) -> Void)?
   /// Told why the deployment refused a write; the device keeps it as a `rejected` revision.
   @ObservationIgnored var refused: ((String) -> Void)?
   @ObservationIgnored var appeared: (() -> Void)?
@@ -252,11 +248,8 @@ final class Body {
   @ObservationIgnored private(set) var collapsed: Set<String> = []
   @ObservationIgnored private var queue: [Intent] = []
   @ObservationIgnored private var running: Intent?
-  /// Each keystroke handed to the client and still to resolve, by the order it was typed: held here,
-  /// never captured by its task, so a refile moves it with every other intent and it returns under
-  /// the id its block has when it does.
-  @ObservationIgnored private var keyed: [Int: Intent] = [:]
-  @ObservationIgnored private var strokes = 0
+  /// Keystrokes still with the client, counted by block.
+  @ObservationIgnored private var keyed: [String: Int] = [:]
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
   /// Whether the page is in a private space, its blocks' text sealed.
@@ -268,8 +261,6 @@ final class Body {
   @ObservationIgnored private let outline: Live<[OrderRow]>
   @ObservationIgnored private let blocks: Pages<BlockRow>
   @ObservationIgnored private var files: [String: Live<String?>] = [:]
-  /// The id each block this editor made answers now, held until it answers another (or none).
-  @ObservationIgnored private var made: [String: Live<String?>] = [:]
   private enum Read { case idle, queued, paged }
   @ObservationIgnored private var reading = Read.idle
   /// Inputs held back while typing reconcile with the read after their last write
@@ -292,10 +283,10 @@ final class Body {
   @ObservationIgnored private var written: [String: [Written]] = [:]
 
   private struct Intent {
-    var name: String
+    let name: String
     var args: [String: JSON]
     /// The block a keystroke wrote, which a later keystroke into it joins.
-    var typed: String?
+    let typed: String?
     let since: ContinuousClock.Instant
     let done: ((String?) -> Void)?
   }
@@ -322,12 +313,11 @@ final class Body {
     outline.close()
     blocks.close()
     files.removeAll()
-    made.removeAll()
   }
 
   /// Whether a keystroke into `id` is still to be written: its input is ahead of its row.
   func typing(_ id: String) -> Bool {
-    keyed.values.contains { $0.typed == id } || running?.typed == id || queue.contains { $0.typed == id }
+    keyed[id] != nil || running?.typed == id || queue.contains { $0.typed == id }
   }
 
   /// A keystroke: the block's input changed from `base` to `text`.
@@ -410,26 +400,28 @@ final class Body {
   /// ones handed over before it.
   private func key(_ id: String, _ name: String, _ args: [String: JSON]) {
     sent?(name, (try? JSON.object(args).convexEncode().utf8.count) ?? 0)
-    strokes += 1
-    let order = strokes
-    keyed[order] = Intent(name: name, args: args, typed: id, since: .now, done: nil)
+    let since = ContinuousClock.now
+    keyed[id, default: 0] += 1
     let call = Task { [client] in try await client.mutation(name, with: args) }
     let before: Task<Void, Never>? = if case .keys(let task) = pipeline { task } else { nil }
     pipeline = .keys(Task { [weak self] in
       let outcome = await call.result
       await before?.value
-      guard let self, let landed = keyed.removeValue(forKey: order) else { return }
-      let block = landed.typed
-      if let block { settling.insert(block) }
+      guard let self else { return }
+      keyed[id]? -= 1
+      if keyed[id] == 0 {
+        keyed[id] = nil
+        settling.insert(id)
+      }
       switch outcome {
       case .success:
-        release(landed.name, landed.args, applied: true)
-        if failures[block] != nil { failures[block] = nil }
-        committed?(landed.since)
+        release(name, args, applied: true)
+        if failures[id] != nil { failures[id] = nil }
+        committed?(since)
       case .failure(let error):
-        release(landed.name, landed.args, applied: false)
+        release(name, args, applied: false)
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[block] = failed }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[id] = failed }
       }
       guard keyed.isEmpty, case .keys = pipeline else { return }
       pipeline = .idle
@@ -480,21 +472,16 @@ final class Body {
         applied = true
       } catch {
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[(running ?? intent).typed] = failed }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[intent.typed] = failed }
       }
-      // A refile while the call ran moved `running`, never `intent`: it returns under the new id.
-      let landed = running ?? intent
       running = nil
-      if let block = landed.typed { settling.insert(block) }
+      if let block = intent.typed { settling.insert(block) }
       if applied {
-        if failures[landed.typed] != nil { failures[landed.typed] = nil }
-        if landed.typed != nil { committed?(landed.since) }
+        if failures[intent.typed] != nil { failures[intent.typed] = nil }
+        if intent.typed != nil { committed?(intent.since) }
       }
-      release(landed.name, landed.args, applied: applied)
-      if let made {
-        if sealed { adopt(made, landed.name, landed.args) }
-        follow(made)
-      }
+      release(name, send, applied: applied)
+      if sealed, let made { adopt(made, name, send) }
       intent.done?(made)
     }
     pipeline = .idle
@@ -653,24 +640,9 @@ final class Body {
     if case .object(let fields) = json { fields } else { nil }
   }
 
-  /// Holds the id `id` answers until it answers another: a block made here is filed under its
-  /// minted id until its insert settles, and is refiled under its hosted id then. A minted id is
-  /// spelled with a `|`; a hosted one never changes.
-  private func follow(_ id: String) {
-    guard id.contains("|"), made[id] == nil else { return }
-    let live = Live<String?>(client, "pages:block", ["id": id])
-    live.changed = { [weak self] in self?.answer() }
-    made[id] = live
-  }
-
-  /// Whether the block `id` is one this editor made whose new id is still to be shown.
-  func follows(_ id: String) -> Bool {
-    made[id] != nil
-  }
-
   /// Reads the rows once the main queue has handed out every answer of the change that reached
   /// one: the client publishes a change's answers together, one subscription after another, so
-  /// the read sees the outline, the pages and each followed id at the same change.
+  /// the read sees the outline and the pages at the same change.
   private func answer(_ request: Read = .queued) {
     let pending = reading
     if pending != .paged { reading = request }
@@ -682,27 +654,6 @@ final class Body {
       self.read()
       if request == .paged { self.timed?(self.blocks.began) }
     }
-  }
-
-  /// Moves every intent still to be sent about `old` to `new`: a write naming `old` reaches the
-  /// block too, but the editor matches the block's input to its keystrokes by the id it shows.
-  private func rename(_ old: String, _ new: String) {
-    func moved(_ intent: inout Intent) {
-      if intent.typed == old { intent.typed = new }
-      for (key, value) in intent.args where value == .string(old) { intent.args[key] = .string(new) }
-    }
-    for index in queue.indices { moved(&queue[index]) }
-    keyed = keyed.mapValues { intent in
-      var intent = intent
-      moved(&intent)
-      return intent
-    }
-    if var current = running {
-      moved(&current)
-      running = current
-    }
-    if collapsed.remove(old) != nil { collapsed.insert(new) }
-    if let held = written.removeValue(forKey: old) { written[new] = held }
   }
 
   /// The rows as they now stand, once both reads and the first page of blocks answered, each later
@@ -760,16 +711,6 @@ final class Body {
       relay = true
     }
     held.replaceSubrange(start..<(held.count - end), with: results[start..<(results.count - end)])
-    for (id, live) in made {
-      guard let now = live.value, now != id else { continue }
-      live.close()
-      made[id] = nil
-      relay = true
-      if let now {
-        rename(id, now)
-        renamed?(id, now)
-      }
-    }
     for id in settling where !typing(id) { moved.insert(id) }
     settling.subtract(moved)
     guard !moved.isEmpty || relay || grew || !loaded else { return }

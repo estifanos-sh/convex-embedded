@@ -289,7 +289,7 @@ final class Drill {
   }
 
   /// Writes a page in the space named `name` as Write does and types `text` into its first line, a
-  /// key a turn, while that line's insert refiles it under its hosted id; then another device's
+  /// key a turn, while that line's insert settles; then another device's
   /// write sets the block's text color, and one more key is typed. The key builds on the block's row
   /// once every write before it returned, so the color stays (logged as `drill refile color`).
   private func refile(_ spec: String, _ workspace: Workspace) async {

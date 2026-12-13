@@ -152,9 +152,7 @@ final class Workspace {
     }
   }
 
-  /// A new space named `title`, the caller its owner, holding no page: the id the space list holds
-  /// it under, nil when refused. The create answers the id this device minted, which `spaces:get`
-  /// resolves to the row's own id, so the space is shown once the list holds it under that id. A
+  /// A new space named `title`, the caller its owner, holding no page, nil when refused. A
   /// private space's name is sealed by a second call, since a call seals only to an audience that
   /// stands when it is made, and only once this device holds the rows `spaces:seal` reads, the
   /// space with its membership and its name row: a call with a sealed argument is never handed to
@@ -169,30 +167,23 @@ final class Workspace {
       failure = Failure(error)
       return nil
     }
-    let read = Live<SpaceRead>(client, "spaces:get", ["id": made])
-    let named = kind == .private ? Live<NameRow?>(client, "spaces:name", ["id": made]) : nil
-    defer {
-      read.close()
-      named?.close()
-    }
+    guard kind == .private else { return made }
     await until { [weak self] in
       guard let self else { return true }
-      if self.spaces.failed != nil || read.failed != nil || named?.failed != nil { return true }
-      guard let id = read.value?.space._id, self.models[id] != nil else { return false }
-      return named.map { $0.value.flatMap({ $0 }) != nil } ?? true
+      guard let space = self.models[made] else { return self.spaces.failed != nil }
+      if space.row.failed != nil || space.sealedName?.failed != nil { return true }
+      return space.row.value != nil && space.sealedName?.value.flatMap { $0 } != nil
     }
-    if let failed = spaces.failed ?? read.failed ?? named?.failed {
+    if let failed = spaces.failed ?? models[made]?.row.failed ?? models[made]?.sealedName?.failed {
       failure = failed
       return made
     }
-    let space = read.value?.space._id ?? made
-    guard kind == .private else { return space }
     do {
-      try await client.mutation("spaces:seal", with: ["space": space, "sealed": title])
+      try await client.mutation("spaces:seal", with: ["space": made, "sealed": title])
     } catch {
       failure = Failure(error)
     }
-    return space
+    return made
   }
 
   /// A new page in `space` under `parent`, opened.
@@ -204,10 +195,6 @@ final class Workspace {
     do {
       let made: PageID = try await client.mutation("pages:create", with: args)
       if let parent { space.collapsed.remove(parent) }
-      // The id answered is the one this device minted; by now its row may be listed under its
-      // hosted id, which `page(_:)` would never find, so the page opens in the space it was made in
-      // (docs/spec/storage/ids.md, Reached).
-      _ = page(made, in: space)
       show(.page(made))
     } catch {
       failure = Failure(error)
