@@ -302,9 +302,11 @@ private struct TagsSheet: View {
           ForEach((page.meta?.tags ?? []).sorted(), id: \.self) { held in
             Label(held, systemImage: Icon.tag.symbol)
               .swipeActions {
-                Button("Remove", systemImage: Icon.trash.symbol, role: .destructive) {
+                Button("Remove", systemImage: Icon.trash.symbol) {
                   Task { await page.tag(held, present: false) }
                 }
+                .labelStyle(.iconOnly)
+                .tint(.red)
               }
           }
           TextField("Add a tag", text: $draft)
@@ -321,9 +323,8 @@ private struct TagsSheet: View {
               }
             }
         }
-        .paper()
         if let failure = page.failure {
-          Section { FailureRow(failure: failure) { page.failure = nil } }.paper()
+          Section { FailureRow(failure: failure) { page.failure = nil } }
         }
       }
       .grouped()
@@ -662,12 +663,13 @@ private struct CommentsSheet: View {
             }
           }
           .padding(.vertical, 2)
-          .paper()
           .swipeActions {
             if comment.name.lowercased() == workspace.name.lowercased() || page.space.role == .owner {
-              Button("Delete", systemImage: Icon.trash.symbol, role: .destructive) {
+              Button("Delete", systemImage: Icon.trash.symbol) {
                 Task { await page.uncomment(comment.id) }
               }
+              .labelStyle(.iconOnly)
+              .tint(.red)
             }
           }
         }

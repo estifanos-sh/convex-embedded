@@ -28,9 +28,8 @@ struct ShareSheet: View {
             Footer("These pages are sealed: they open only on members' own devices, so verify each member in person.")
           }
         }
-        .paper()
         if let failure = workspace.failure {
-          Section { FailureRow(failure: failure) { workspace.failure = nil } }.paper()
+          Section { FailureRow(failure: failure) { workspace.failure = nil } }
         }
         if space.role == .owner {
           Links(workspace: workspace, space: space, open: links)
@@ -39,7 +38,6 @@ struct ShareSheet: View {
           Button(space.ending, role: .destructive) { ending = space }
             .foregroundStyle(Theme.contentError)
         }
-        .paper()
       }
       .grouped()
       .endingSpace(workspace, asking: $ending)
@@ -122,7 +120,6 @@ private struct Links: View {
     } footer: {
       Footer("Editors write pages. Viewers read them.")
     }
-    .paper()
     Section {
       Button(action: share) {
         if minted == .asked {
@@ -152,7 +149,6 @@ private struct Links: View {
         Footer(
           "Someone beside you can scan this with their camera to join as \(joins.label). It's the link you just shared, so it adds one person too.")
       }
-      .paper()
     }
     if let open, !open.results.isEmpty {
       Section {
@@ -173,7 +169,6 @@ private struct Links: View {
       } header: {
         Header("Open links")
       }
-      .paper()
     }
   }
 

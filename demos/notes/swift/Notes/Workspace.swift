@@ -229,7 +229,7 @@ final class Workspace {
 
   func purge(_ page: PageID) async { await run("pages:purge", ["id": page]) }
 
-  /// Drag in the sidebar: `page` dropped `where` `target` in `space`'s tree.
+  /// A reorder in a space's page list: `page` dropped `place` `target` in `space`'s tree.
   func move(_ page: PageID, onto target: PageID, _ place: Tree.Drop, in space: SpaceModel) async {
     guard let moved = space.tree.moved(page, target, place) else { return }
     await run("pages:move", ["id": page, "parent": moved.parent, "after": moved.after])
@@ -418,7 +418,7 @@ struct Tree: Equatable {
   }
 
   /// Where a drop over a row puts the dragged page.
-  enum Drop { case before, inside, after }
+  enum Drop { case before, after }
 
   let rows: [Row]
   private let nodes: [(page: PageID, parent: PageID?)]
@@ -451,15 +451,14 @@ struct Tree: Equatable {
   /// The last page at the top level.
   var last: PageID? { nodes.last { $0.parent == nil }?.page }
 
-  /// The `pages:move` arguments that put `page` `place` relative to `target`: before or after it
-  /// among its siblings, or last inside it; nil when the drop would put a page inside itself.
+  /// The `pages:move` arguments that put `page` `place` relative to `target`, before or after it
+  /// among its siblings; nil when the drop would put a page inside itself.
   func moved(_ page: PageID, _ target: PageID, _ place: Drop) -> (parent: PageID?, after: PageID?)? {
     if page == target || ancestors(target).contains(page) { return nil }
     guard let at = nodes.first(where: { $0.page == target }) else { return nil }
-    let parent = place == .inside ? target : at.parent
+    let parent = at.parent
     let siblings = nodes.filter { $0.parent == parent && $0.page != page }.map(\.page)
     switch place {
-    case .inside: return (parent, siblings.last)
     case .after: return (parent, target)
     case .before:
       let index = siblings.firstIndex(of: target) ?? 0

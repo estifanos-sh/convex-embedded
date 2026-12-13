@@ -105,7 +105,7 @@ struct HomeScreen: View {
             workspace.page(refused.page)?.history = true
           }
           .swipeActions {
-            Button("Dismiss") { workspace.refused = nil }.tint(Theme.contentSecondary)
+            Button("Dismiss", systemImage: Icon.close.symbol) { workspace.refused = nil }.labelStyle(.iconOnly).tint(.gray)
           }
         }
         if locked {
@@ -118,7 +118,6 @@ struct HomeScreen: View {
           FailureRow(failure: failure) { workspace.failure = nil }
         }
       }
-      .paper()
     }
   }
 
@@ -135,9 +134,9 @@ struct HomeScreen: View {
     if workspace.spaces.status == .loadingFirstPage {
       if let failed = workspace.spaces.failed {
         if let kind = SealedState.of(failed, lock: workspace.lock) {
-          SealedState(kind: kind).paper()
+          SealedState(kind: kind)
         } else {
-          FailureRow(failure: failed) { workspace.spaces.reopen() }.paper()
+          FailureRow(failure: failed) { workspace.spaces.reopen() }
         }
       } else if app.connection.outdated {
         // A deployment of another wire contract answers no first page until the two match
@@ -149,9 +148,8 @@ struct HomeScreen: View {
           Details(code: "EMBEDDED_PROTOCOL_MISMATCH")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .paper()
       } else {
-        ProgressView().frame(maxWidth: .infinity).paper()
+        ProgressView().frame(maxWidth: .infinity)
       }
     } else if workspace.ordered.isEmpty {
       VStack(alignment: .leading, spacing: Theme.spaceSm) {
@@ -165,7 +163,6 @@ struct HomeScreen: View {
         .padding(.top, Theme.spaceXs)
       }
       .padding(.vertical, Theme.spaceXs)
-      .paper()
     } else {
       ForEach(workspace.ordered) { space in
         SpaceLine(workspace: workspace, space: space, ending: $ending)
@@ -209,7 +206,6 @@ private struct SpaceLine: View {
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
-    .paper()
     .contextMenu {
       Button("Share", systemImage: Icon.shared.symbol) { workspace.sheet = .share(space.id) }
       Divider()
@@ -256,7 +252,6 @@ private struct PageLine: View {
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
-    .paper()
     .trashable(workspace: workspace, space: workspace.space(page.space), page: page.id)
   }
 
@@ -366,7 +361,7 @@ struct SpaceScreen: View {
         }
       }
       if let failure = workspace.failure {
-        Section { FailureRow(failure: failure) { workspace.failure = nil } }.paper()
+        Section { FailureRow(failure: failure) { workspace.failure = nil } }
       }
     }
     .grouped()
@@ -390,12 +385,12 @@ struct SpaceScreen: View {
   @ViewBuilder private var content: some View {
     if let failed = space.pages.failed, space.pages.status == .loadingFirstPage {
       if let kind = SealedState.of(failed, lock: workspace.lock) {
-        SealedState(kind: kind).paper()
+        SealedState(kind: kind)
       } else {
-        FailureRow(failure: failed) { space.reopen() }.paper()
+        FailureRow(failure: failed) { space.reopen() }
       }
     } else if space.pages.status != .exhausted {
-      ProgressView().frame(maxWidth: .infinity).paper()
+      ProgressView().frame(maxWidth: .infinity)
     } else {
       let rows = space.tree.rows.filter { $0.row != nil }
       if rows.isEmpty {
@@ -404,12 +399,17 @@ struct SpaceScreen: View {
         } description: {
           Text(space.editable ? "New page starts one, and everyone in the space sees it." : "Pages appear here once a member writes one.")
         }
-        .paper()
       }
       let nested = rows.contains(where: \.children)
       ForEach(rows) { row in
         TreeLine(workspace: workspace, space: space, row: row, nested: nested)
       }
+      .onMove { from, to in
+        guard let source = from.first else { return }
+        let (target, place): (PageID, Tree.Drop) = to < rows.count ? (rows[to].page, .before) : (rows[rows.count - 1].page, .after)
+        Task { await workspace.move(rows[source].page, onto: target, place, in: space) }
+      }
+      .moveDisabled(!space.editable)
     }
   }
 }
@@ -421,7 +421,6 @@ private struct TreeLine: View {
   let space: SpaceModel
   let row: Tree.Row
   let nested: Bool
-  @State private var targeted = false
 
   var body: some View {
     let open = !space.collapsed.contains(row.page)
@@ -454,20 +453,15 @@ private struct TreeLine: View {
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
-    .listRowBackground(targeted ? Theme.backgroundTertiary : Theme.backgroundSecondary)
-    .draggable(row.page.rawValue)
-    .dropDestination(for: String.self) { dropped, _ in
-      guard let value = dropped.first else { return false }
-      let page = PageID(rawValue: value)
-      guard page != row.page, space.holds(page) else { return false }
-      Task { await workspace.move(page, onto: row.page, .inside, in: space) }
-      return true
-    } isTargeted: { targeted = $0 }
     .swipeActions(edge: .leading) {
-      Button(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol) {
+      Button(
+        favorite ? "Remove from Favorites" : "Add to Favorites",
+        systemImage: favorite ? Icon.favorited.symbol : Icon.favorite.symbol
+      ) {
         Task { await workspace.toggleFavorite(row.page) }
       }
-      .tint(Theme.accentBase)
+      .labelStyle(.iconOnly)
+      .tint(.orange)
     }
     .trashable(workspace: workspace, space: space, page: row.page) {
       if space.editable {
@@ -504,7 +498,9 @@ private struct Trashable<Menu: View>: ViewModifier {
   func body(content: Content) -> some View {
     content
       .swipeActions(edge: .trailing) {
-        Button("Trash", systemImage: Icon.trash.symbol, role: space?.trashRefusal(page) == nil ? .destructive : nil, action: trash)
+        // No destructive role: SwiftUI removes a destructive swipe's row before its action runs, which
+        // hides the refusal and, when nothing is deleted, the wrong row.
+        Button("Move to Trash", systemImage: Icon.trash.symbol, action: trash).labelStyle(.iconOnly).tint(.red)
       }
       .contextMenu {
         menu

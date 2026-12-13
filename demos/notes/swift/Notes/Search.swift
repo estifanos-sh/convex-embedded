@@ -149,7 +149,6 @@ struct SearchResults: View {
         } header: {
           Header("Pages")
         }
-        .paper()
       }
       if !found.hits.isEmpty {
         Section {
@@ -167,7 +166,6 @@ struct SearchResults: View {
         } header: {
           Header("In pages")
         }
-        .paper()
       }
     }
     .grouped()
@@ -233,19 +231,21 @@ struct TrashScreen: View {
               .swipeActions(edge: .leading) {
                 if item.space.editable {
                   Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(item.page.id) } }
-                    .tint(Theme.accentBase)
+                    .labelStyle(.iconOnly)
+                    .tint(.blue)
                 }
               }
               .swipeActions(edge: .trailing) {
                 if item.space.editable {
-                  Button("Delete", systemImage: Icon.trash.symbol, role: .destructive) { purging = item.page }
+                  Button("Delete for good", systemImage: Icon.trash.symbol) { purging = item.page }
+                    .labelStyle(.iconOnly)
+                    .tint(.red)
                 }
               }
             }
           } footer: {
             Footer("Swipe right to restore a page, left to delete it for good.")
           }
-          .paper()
         }
         .grouped()
       }

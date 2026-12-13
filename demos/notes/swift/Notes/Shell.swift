@@ -205,7 +205,6 @@ private struct NewSpaceSheet: View {
         Section {
           TextField("Name", text: $title)
         }
-        .paper()
         Section {
           Picker("Who can read it", selection: $kind) {
             Text("Shared").tag(SpaceKind.shared)
@@ -220,7 +219,6 @@ private struct NewSpaceSheet: View {
               : "Members see each other's edits as they happen, and edits made offline join up later."
           )
         }
-        .paper()
       }
       .grouped()
       .navigationTitle("New space")

@@ -330,17 +330,13 @@ struct Quiet: ButtonStyle {
 }
 
 extension View {
-  /// An inset-grouped list in the app's porcelain, its rows on paper.
+  /// An inset-grouped list on the app's porcelain, its rows the system's own cells, so a swiped row keeps
+  /// its native shape.
   func grouped() -> some View {
     listStyle(.insetGrouped)
       .scrollContentBackground(.hidden)
       .background(Theme.backgroundPrimary)
       .listSectionSpacing(.compact)
-  }
-
-  /// A row of an inset group, on paper.
-  func paper() -> some View {
-    listRowBackground(Theme.backgroundSecondary)
   }
 }
 

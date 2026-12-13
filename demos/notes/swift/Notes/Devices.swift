@@ -29,11 +29,9 @@ struct SettingsScreen: View {
         .buttonStyle(.plain)
         .accessibilityHint("Shows this account's devices")
       }
-      .paper()
       Section {
         Row(title: "Trash") { workspace.push(.trash) }
       }
-      .paper()
       Section {
         LabeledContent("Sync") {
           Text(connection.status.short)
@@ -44,12 +42,10 @@ struct SettingsScreen: View {
       } footer: {
         if let words = Phase.words(connection, linked: links(app.session)) { Footer(words) }
       }
-      .paper()
       Section {
         Button("Sign out") { Task { await app.signOut() } }
           .foregroundStyle(Theme.contentError)
       }
-      .paper()
     }
     .grouped()
     .navigationTitle("Settings")
@@ -172,13 +168,12 @@ private struct DeviceList: View {
             .padding(.vertical, 2)
             .swipeActions {
               if !device.current {
-                Button("Remove", role: .destructive) { removing = device }
+                Button("Remove", systemImage: Icon.trash.symbol) { removing = device }.labelStyle(.iconOnly).tint(.red)
               }
             }
           }
         }
       }
-      .paper()
       Section {
         Row(title: "Add a device") { workspace.sheet = .scan(.add) }
         if let link = keys.link {
@@ -190,7 +185,6 @@ private struct DeviceList: View {
       } footer: {
         Footer("A device can open your sealed spaces only after one of these adds it.")
       }
-      .paper()
     }
     .grouped()
     .navigationTitle("Devices")
@@ -291,9 +285,8 @@ private struct RecoveryScreen: View {
             ? "Type it as you wrote it. Once it matches, it's no longer shown here."
             : "If you lose every device, this code opens your sealed spaces again. Write it down somewhere safe.")
       }
-      .paper()
       if let failure {
-        Section { FailureRow(failure: failure) { self.failure = nil } }.paper()
+        Section { FailureRow(failure: failure) { self.failure = nil } }
       }
       Section {
         if confirming {
