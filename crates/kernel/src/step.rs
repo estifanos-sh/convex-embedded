@@ -224,7 +224,8 @@ impl Core {
         }
         self.settled_turn(now);
         self.serve();
-        if self.phase == Phase::Open && !self.reconciling() {
+        // docs/spec/runtime/kernel.yaml, Broken, Leased
+        if self.phase == Phase::Open && !self.reconciling() && !self.broken.broke() {
             self.expire_jobs(now);
             self.run_job(now);
             self.run_watches(now);

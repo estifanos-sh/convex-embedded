@@ -577,7 +577,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn run_job(&mut self, now: Time) {
-        if self.handlers.is_none() || !self.is_open() {
+        if self.handlers.is_none() || !self.is_open() || self.broken.broke() {
             return;
         }
         let leased = match self.schedule.serve(now, &self.store, &self.calls) {

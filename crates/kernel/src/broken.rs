@@ -87,6 +87,11 @@ impl Broken {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Broken, Leased
+    pub(crate) const fn broke(&self) -> bool {
+        matches!(self.state, State::Broken(_) | State::Unanswered(_))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Owes
     pub(crate) const fn owed(&self) -> bool {
         matches!(self.state, State::Unanswered(_))

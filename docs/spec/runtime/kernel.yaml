@@ -595,8 +595,10 @@ Leased:
     mutation's job whose run committed nothing and reports a read the platform failed (Recorded) is
     not settled: its lease is owed, the error handed on as unread, and the next turn runs the job
     again under the lease it holds, a read that fails in that turn too the store's failure
-    (Broken); a store that left the job's partition frees the lease instead. An action's job holds
-    no transaction to run again and settles `failed` at its first failure.
+    (Broken); a store that left the job's partition frees the lease instead. A turn a step broke
+    runs no job after it, whichever step took the failure: the job stays in progress in its store,
+    and the instance opened over that store next leases it as its own and runs it once. An
+    action's job holds no transaction to run again and settles `failed` at its first failure.
   from:
     [
       runtime/calls.Scheduler,
