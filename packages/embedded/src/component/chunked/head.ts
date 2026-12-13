@@ -89,7 +89,7 @@ export class Head {
     const named = await reads.name(asked.field, asked.writer);
     const own =
       named?.index ??
-      (stored === undefined
+      (asked.born === true
         ? Math.max(Fold.reserve(kind, value) + 1, await reads.floor())
         : PENDING);
     let adopted = value;
