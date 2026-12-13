@@ -7,7 +7,7 @@ import { readOptValue, writeOptValue } from "../codec";
 import { Glossary } from "./codec";
 import type { Names } from "./names";
 import type { Tie } from "./tie";
-import { type Item, ItemId, Items } from "./items";
+import { type Item, ItemId, readItem, writeItem } from "./items";
 import { type Edit, Edits } from "./edits";
 import { type Entry, Router } from "./router";
 import { type Span } from "./text";
@@ -77,7 +77,7 @@ const readPut = (reader: Reader, names: Names): [Span[], Item[]] => {
   let n = 0;
   for (const span of spans) n += span.len;
   const items: Item[] = [];
-  for (let index = 0; index < n; index++) items.push(Items.read(reader, names));
+  for (let index = 0; index < n; index++) items.push(readItem(reader, names));
   return [spans, items];
 };
 
@@ -112,7 +112,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
     case "put":
       out.u32(3);
       Glossary.spans(out, op.spans, names);
-      for (const item of op.items) Items.write(out, item, names);
+      for (const item of op.items) writeItem(out, item, names);
       break;
     case "drop":
       out.u32(4);
@@ -133,7 +133,7 @@ const writeOp = (out: Bytes, op: Op, names: Names): void => {
       out.u32(7);
       writeParent(out, op.parent, names);
       Glossary.spans(out, op.spans, names);
-      for (const item of op.items) Items.write(out, item, names);
+      for (const item of op.items) writeItem(out, item, names);
       break;
     case "hang":
       out.u32(8);

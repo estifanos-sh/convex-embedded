@@ -15,7 +15,9 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import type { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, Fold, type Next } from "../../src/sequence/chunk/fold";
-import { Ids, Index, type Item, ItemId } from "../../src/sequence/chunk/items";
+import { type Item, ItemId } from "../../src/sequence/chunk/items";
+import { Index } from "../../src/sequence/chunk/index";
+import { Ids } from "../../src/sequence/chunk/ids";
 import {
   type Inc,
   OWN,

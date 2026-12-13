@@ -17,7 +17,6 @@ ignores:
   - packages/embedded/src/lib/digest.ts # Hex; Hasher and Hex: src/sequence imports Hex from here
   - packages/embedded/src/node/client.ts # ConvexEmbeddedClient
   - packages/embedded/src/sequence/chunk/codec.ts # Chunk
-  - packages/embedded/src/sequence/chunk/items.ts # Items, Node, Ids, Index
   - packages/embedded/src/sequence/chunk/map.ts # KeyMaps
   - packages/embedded/src/sequence/chunk/op.ts # Answer
   - packages/embedded/src/sequence/fold/keyed.ts # Mapping, Members, Count

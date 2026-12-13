@@ -9,7 +9,10 @@ import {
 import { type Kind, emptyValue, fieldKind } from "../schema";
 import { Values } from "../values";
 import { Chunk } from "./codec";
-import { type Hung, Ids, Index, type Item, ItemId, type Kept, Node, type Then } from "./items";
+import { type Hung, type Item, ItemId, type Kept, type Then } from "./items";
+import { Index } from "./index";
+import { Ids } from "./ids";
+import { Node } from "./node";
 import { type Identity, List } from "./list";
 import {
   DICTIONARY,

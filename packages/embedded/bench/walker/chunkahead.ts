@@ -7,7 +7,9 @@
 import { Writer as Bytes } from "../../src/lib/writer";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Content, Fold, type Next } from "../../src/sequence/chunk/fold";
-import { Index, type Item, ItemId, Node, type Placed } from "../../src/sequence/chunk/items";
+import { type Item, ItemId, type Placed } from "../../src/sequence/chunk/items";
+import { Index } from "../../src/sequence/chunk/index";
+import { Node } from "../../src/sequence/chunk/node";
 import { type Run, incElement, offElement } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
 import { List } from "../../src/sequence/chunk/list";

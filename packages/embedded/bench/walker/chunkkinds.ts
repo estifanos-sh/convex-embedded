@@ -26,7 +26,9 @@ import {
   type View,
   type Views,
 } from "../../src/sequence/chunk/fold";
-import { Ids, Index, ItemId } from "../../src/sequence/chunk/items";
+import { ItemId } from "../../src/sequence/chunk/items";
+import { Index } from "../../src/sequence/chunk/index";
+import { Ids } from "../../src/sequence/chunk/ids";
 import { type Inc } from "../../src/sequence/chunk/key";
 import { Author } from "../../src/sequence/chunk/author";
 import { List } from "../../src/sequence/chunk/list";

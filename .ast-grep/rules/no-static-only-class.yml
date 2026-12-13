@@ -21,7 +21,6 @@ ignores:
   - packages/embedded/src/lib/limit.ts # Limit; Convex's limit refusal texts; component/meter.ts calls it 20 times
   - packages/embedded/src/lib/minted.ts # Minted; the minted id's spelling; component and server read split, pack and owner
   - packages/embedded/src/sequence/chunk/codec.ts # Spelling
-  - packages/embedded/src/sequence/chunk/items.ts # Items
   - packages/embedded/src/sequence/chunk/list.ts # List
   - packages/embedded/src/sequence/chunk/mint.ts # Mint
   - packages/embedded/src/sequence/chunk/tree.ts # Tree

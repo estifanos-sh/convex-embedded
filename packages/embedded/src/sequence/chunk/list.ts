@@ -6,7 +6,9 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/
 import { Writer as Bytes } from "../../lib/writer";
 import type { Chunk } from "./codec";
 import type { Bound, Next } from "./fold";
-import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
+import { type Item, ItemId, type Placed } from "./items";
+import { Index, type Shelf } from "./index";
+import { Ids } from "./ids";
 import { Keyeds } from "./keyed";
 import type { Slots } from "./slots";
 import { type Kind, fieldKind } from "../schema";
