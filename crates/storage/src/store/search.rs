@@ -68,7 +68,7 @@ fn broken(what: &str, name: &str) -> StorageError {
 }
 
 impl Txn<'_> {
-    /// docs/spec/search/cost.yaml, Search
+    /// docs/spec/search/cost.yaml, Search; docs/spec/search/consistency.yaml, Rerank
     #[inline(never)]
     pub(super) fn search_read(
         &self,
@@ -273,7 +273,7 @@ impl Txn<'_> {
                 let admitted = |term: &str, documents: u64| {
                     documents.saturating_sub(replaced.get(term).copied().unwrap_or(0))
                 };
-                // docs/spec/search/rank.yaml, Chosen
+                // docs/spec/search/rank.yaml, Chosen; docs/spec/search/parity.yaml, Dead
                 let mut chosen = Vec::new();
                 for term in &terms.exact {
                     if staged_terms.contains_key(term.as_str())
@@ -358,7 +358,7 @@ fn stored_documents(
         .map_or(Ok(0), |search| search.documents(term))
 }
 
-/// docs/spec/search/cost.yaml, Search
+/// docs/spec/search/cost.yaml, Search; docs/spec/search/parity.yaml, Additions
 fn merged(
     search: &mut search::Search<'_, '_>,
     scored: &[(String, Weight)],

@@ -20,6 +20,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Schema } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 export interface Entry {
@@ -199,6 +200,7 @@ export class Writes {
   }
 
   /** {@link FitsLaw} */
+  /** {@link Schema} */
   #check(table: string, field: string, kind: Kind | undefined, value: Value): void {
     const definition = this.installation.mergeFields.get(table)?.get(field);
     const path = `${table}.${field}`;

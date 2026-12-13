@@ -30,7 +30,7 @@ import { HeldKind } from "./held";
 import { Remint } from "./remint";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
-import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Atomicity, Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Hosted, Removed, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
@@ -184,7 +184,7 @@ export class Mutation {
     }
   }
 
-  /** {@link Write}, {@link Hosted}, {@link Removed}, {@link HostedReset}, {@link Minted} */
+  /** {@link Write}, {@link Atomicity}, {@link Hosted}, {@link Removed}, {@link HostedReset}, {@link Minted} */
   async hold(
     ctx: Ctx,
     capture: Capture,

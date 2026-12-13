@@ -316,6 +316,7 @@ pub(crate) struct Weight {
 }
 
 impl Weight {
+    /// docs/spec/search/parity.yaml, Subset
     #[expect(
         clippy::cast_precision_loss,
         reason = "Tantivy converts its counts to f32 exactly so"

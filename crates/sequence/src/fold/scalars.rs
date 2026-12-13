@@ -1,5 +1,6 @@
 use super::handles::{BLOCK, SHIFT};
 
+/// docs/spec/fields/kinds.yaml, Scalars
 #[derive(Default)]
 pub(super) struct Scalars {
     blocks: Vec<String>,

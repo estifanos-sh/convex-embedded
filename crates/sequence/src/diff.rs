@@ -175,6 +175,7 @@ pub trait Base {
     }
 }
 
+/// docs/spec/fields/cost.yaml, Linear
 pub struct Diff<'a> {
     base: &'a dyn Base,
     writer: Writer,

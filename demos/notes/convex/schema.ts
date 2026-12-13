@@ -160,6 +160,7 @@ const schema = defineEmbeddedSchema({
     // `parent`'s own parent, as its block's `parent` holds it: an edit under `parent` walks up
     // through these rows, never reading a block a keystroke writes.
     above: v.optional(v.id("blocks")),
+    // docs/spec/fields/kinds.yaml, Normalized
     blocks: e.list(v.id("blocks")),
   }).index("by_page_and_parent", ["page", "parent"]),
   // A stored file on a page, found by the token its block names. A shared space's row names its

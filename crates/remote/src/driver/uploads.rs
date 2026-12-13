@@ -266,7 +266,7 @@ impl Uploads {
         Ok(tick)
     }
 
-    /// docs/spec/sync/remote.yaml, Uploaded
+    /// docs/spec/sync/remote.yaml, Uploaded; docs/spec/files/upload.yaml, Release
     pub(super) fn abandon(&mut self, session: &mut Session) -> RemoteResult<()> {
         if let Step::Posted { upload, .. } = std::mem::take(&mut self.step) {
             self.claimed.remove(&upload.local_storage_id);

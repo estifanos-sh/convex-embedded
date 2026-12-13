@@ -1809,6 +1809,7 @@ impl<'a, 'e> Session<'a, 'e> {
         })
     }
 
+    /// docs/spec/files/storage.yaml, Delete
     #[inline(never)]
     fn file_delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");

@@ -1409,7 +1409,7 @@ impl Text {
         Value::Object(out)
     }
 
-    /// docs/spec/fields/merge.yaml, Purged
+    /// docs/spec/fields/merge.yaml, Purged; docs/spec/fields/conflicts.yaml, Expiry
     pub(super) fn purge(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
         for (first, len) in self.touched.take(covered) {
             for node in first..first + len {

@@ -48,12 +48,6 @@ Merged:
   from: []
   checked: [converge]
 
-Foreign:
-  rule: >-
-    A record that stood on a state the deployment lacks (an own record Head'ed, one dropped as
-    doomed) resolves to other ids and Heads.
-  from: [Merged, Rooted, Head]
-
 Head:
   rule: >-
     Otherwise the run's writes stand: each field's compile, diffed from the head its run read

@@ -158,6 +158,7 @@ impl Fold {
         }
     }
 
+    /// docs/spec/fields/ids.yaml, Containers
     pub(super) fn made<'a>(
         containers: &'a mut BTreeMap<Path, Container>,
         kind: &Kind,

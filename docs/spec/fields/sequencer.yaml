@@ -2,13 +2,6 @@
 # engine, `crates/sequence` and `packages/embedded/src/sequence`, that both ends fold and write
 # records with: its two ports change together and write the same bytes.
 
-Window:
-  rule: >-
-    Fields fold at once as Convex runs their jobs, its concurrency bounding them with its own wait: a
-    job past it waits on Convex's permit, and a settle that lost OCC retries is Convex's failed job,
-    which the next wake takes over; nothing lists fields or hands them out.
-  from: [fields/log.Control, principles.Cost]
-
 Lag:
   rule: >-
     A deferred record's rows, its whole effect and of one row (fields/log.yaml, Deferred), are in

@@ -30,7 +30,7 @@ import { Pages, type Read } from "./pages";
 import { Principal } from "./principal";
 import type { Line, Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
-import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Disclose, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Fingerprint,
   Known,
@@ -871,7 +871,7 @@ export class Page {
     };
   }
 
-  /** {@link Fingerprint} */
+  /** {@link Fingerprint}, {@link Disclose} */
   private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
     const fields: string[] = [];
     for (const row of changes)

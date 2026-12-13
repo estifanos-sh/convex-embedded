@@ -715,7 +715,7 @@ impl Session<'_, '_> {
         Ok(Value::Float64(total as f64))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Searched
+    /// docs/spec/runtime/dispatch.yaml, Searched; docs/spec/search/consistency.yaml, Watch
     fn fetch_search(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         let limit = stream.limit.unwrap_or(usize::MAX);
         let want = stream

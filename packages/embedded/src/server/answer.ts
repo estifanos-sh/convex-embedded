@@ -41,7 +41,7 @@ import type {
   Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Digest } from "../../../../docs/spec/files/storage.yaml";
-import type { Rows } from "../../../../docs/spec/files/hosted.yaml";
+import type { Rows, Union } from "../../../../docs/spec/files/hosted.yaml";
 
 const pageFileValidator = () =>
   v.object({
@@ -383,6 +383,7 @@ export class Answer {
     };
   }
 
+  /** {@link Union} */
   static async #stored(
     this: void,
     ctx: Reader,

@@ -24,6 +24,7 @@ impl Containers {
         self.depart(Dot::own(counter), true);
     }
 
+    /// docs/spec/fields/conflicts.yaml, Fix
     fn depart(&mut self, dot: Dot, refused: bool) -> bool {
         let Some(record) = (match dot.place {
             Place::Own => self.records.remove(&dot.counter),
