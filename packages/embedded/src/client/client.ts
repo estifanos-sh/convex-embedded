@@ -53,6 +53,7 @@ import {
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
   peerRooms,
+  type PausedState,
   type PeerRoom,
   type ProtocolState,
   type SessionState,
@@ -69,6 +70,7 @@ import type {
   Facts,
   Failed,
   Inflight,
+  Paused,
   Protocol,
 } from "../../../../docs/spec/sync/status.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
@@ -203,6 +205,7 @@ export class EmbeddedClient implements QuerySource {
       session: IDLE_SESSION,
       protocol: "current",
       failure: null,
+      paused: null,
     }),
     true,
   );
@@ -218,6 +221,7 @@ export class EmbeddedClient implements QuerySource {
   private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
   private readonly protocolState = new Signal<ProtocolState>("current", true);
   private readonly failureState = new Signal<EmbeddedConnectionError | null>(null, true);
+  private readonly pausedState = new Signal<PausedState>(null, true);
   /** {@link Signed} */
   private held: string | undefined;
   private readonly queries = new Queries(this);
@@ -286,6 +290,16 @@ export class EmbeddedClient implements QuerySource {
   /** {@link Failed} */
   subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void {
     return this.ended ? () => undefined : this.failureState.subscribe(cb);
+  }
+
+  /** {@link Paused} */
+  paused(): PausedState {
+    return this.pausedState.get();
+  }
+
+  /** {@link Paused} */
+  subscribeToPaused(cb: (paused: PausedState) => void): () => void {
+    return this.ended ? () => undefined : this.pausedState.subscribe(cb);
   }
 
   /** {@link Reports} {@link Observed} */
@@ -616,6 +630,7 @@ export class EmbeddedClient implements QuerySource {
         session: IDLE_SESSION,
         protocol: "current",
         failure: null,
+        paused: null,
       });
       for (const watch of this.watches) watch.end();
       resolve(this.drain(started));
@@ -871,6 +886,7 @@ export class EmbeddedClient implements QuerySource {
     const session = frame.session ?? current.session;
     const protocol = frame.protocol ?? current.protocol;
     const failure = frame.failure === undefined ? current.failure : frame.failure;
+    const paused = frame.paused === undefined ? current.paused : frame.paused;
     if (this.ended && (local.status !== "closed" || replication.status !== "closed")) return;
     const next = Object.freeze({
       local: Object.freeze(local),
@@ -878,6 +894,7 @@ export class EmbeddedClient implements QuerySource {
       session: Object.freeze(session),
       protocol,
       failure,
+      paused,
     });
     this.state.write(next);
   }
@@ -924,10 +941,11 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Sides} */
   private converge(): void {
-    const { session, protocol, failure } = this.state.get();
+    const { session, protocol, failure, paused } = this.state.get();
     this.convex.write(convexState(session));
     this.protocolState.write(protocol);
     this.failureState.write(failure);
+    this.pausedState.write(paused);
   }
 
   /** {@link Signed} */

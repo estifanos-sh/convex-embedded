@@ -186,11 +186,18 @@ impl From<RemoteTick> for Tick {
                 scope: count(pending.scope),
                 settlements: count(pending.settlements),
                 uploads: count(pending.uploads),
-                paused: pending.paused.map(|paused| match paused {
-                    remote::Paused::Token => crate::Paused::Token,
-                    remote::Paused::Identity => crate::Paused::Identity,
-                }),
+                paused: pending.paused.map(crate::Paused::from),
             }),
+        }
+    }
+}
+
+/// docs/spec/sync/status.yaml, Paused
+impl From<remote::Paused> for crate::Paused {
+    fn from(paused: remote::Paused) -> Self {
+        match paused {
+            remote::Paused::Token => Self::Token,
+            remote::Paused::Identity => Self::Identity,
         }
     }
 }

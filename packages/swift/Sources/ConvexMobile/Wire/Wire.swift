@@ -895,8 +895,9 @@ extension Wire {
     var inflightActions: UInt32
     var mismatched: Bool
     var ended: Failure?
+    var paused: Paused?
 
-    init(phase: ReplicationPhase, queued: Bool, failure: Failure? = nil, isWebSocketConnected: Bool, hasInflightRequests: Bool, timeOfOldestInflightRequest: Double? = nil, hasEverConnected: Bool, connectionCount: UInt32, connectionRetries: UInt32, inflightMutations: UInt32, inflightActions: UInt32, mismatched: Bool, ended: Failure? = nil) {
+    init(phase: ReplicationPhase, queued: Bool, failure: Failure? = nil, isWebSocketConnected: Bool, hasInflightRequests: Bool, timeOfOldestInflightRequest: Double? = nil, hasEverConnected: Bool, connectionCount: UInt32, connectionRetries: UInt32, inflightMutations: UInt32, inflightActions: UInt32, mismatched: Bool, ended: Failure? = nil, paused: Paused? = nil) {
       self.phase = phase
       self.queued = queued
       self.failure = failure
@@ -910,6 +911,7 @@ extension Wire {
       self.inflightActions = inflightActions
       self.mismatched = mismatched
       self.ended = ended
+      self.paused = paused
     }
   }
 
@@ -2624,6 +2626,7 @@ extension Wire {
     out.u32(value.inflightActions)
     out.bool(value.mismatched)
     try out.option(value.ended) { o0 in try Wire.writeFailure(out, o0) }
+    try out.option(value.paused) { o0 in try Wire.writePaused(out, o0) }
   }
 
   static func readStatus(_ input: Reader) throws -> Status {
@@ -2640,7 +2643,8 @@ extension Wire {
     let f_inflightActions = try input.u32()
     let f_mismatched = try input.bool()
     let f_ended = try input.option { try Wire.readFailure(input) }
-    return Status(phase: f_phase, queued: f_queued, failure: f_failure, isWebSocketConnected: f_isWebSocketConnected, hasInflightRequests: f_hasInflightRequests, timeOfOldestInflightRequest: f_timeOfOldestInflightRequest, hasEverConnected: f_hasEverConnected, connectionCount: f_connectionCount, connectionRetries: f_connectionRetries, inflightMutations: f_inflightMutations, inflightActions: f_inflightActions, mismatched: f_mismatched, ended: f_ended)
+    let f_paused = try input.option { try Wire.readPaused(input) }
+    return Status(phase: f_phase, queued: f_queued, failure: f_failure, isWebSocketConnected: f_isWebSocketConnected, hasInflightRequests: f_hasInflightRequests, timeOfOldestInflightRequest: f_timeOfOldestInflightRequest, hasEverConnected: f_hasEverConnected, connectionCount: f_connectionCount, connectionRetries: f_connectionRetries, inflightMutations: f_inflightMutations, inflightActions: f_inflightActions, mismatched: f_mismatched, ended: f_ended, paused: f_paused)
   }
 
   static func writeUpload(_ out: Writer, _ value: Upload) throws {

@@ -462,6 +462,7 @@ export const BINDING_DECLARATION = {
         inflightActions: "u32",
         mismatched: "bool",
         ended: "Failure?",
+        paused: "Paused?",
       },
     },
     // docs/spec/runtime/calls.yaml, Upload

@@ -24,6 +24,7 @@ Convex's members, and a few of its own:
 | `connectionState()`, `subscribeToConnectionState(fn)` | Convex's `ConnectionState` (below)                                                                                                              |
 | `protocol()`, `subscribeToProtocol(fn)`               | `"mismatched"` while the deployment is of another wire contract, else `"current"` ([updates](/guide/updates#asking-users-to-update))            |
 | `failure()`, `subscribeToFailure(fn)`                 | the `{ code, message }` replication stopped by, else `null` (below)                                                                             |
+| `paused()`, `subscribeToPaused(fn)`                   | `"token"` while sync waits on a sign-in token, `"identity"` while the deployment has yet to accept it, else `null`                              |
 | `peers()`, `subscribeToPeers(fn)`                     | the rooms this device is seated in and how far each member's edits have reached it ([peers](/features/peers)), `undefined` until first reported |
 | `setAuth(fetchToken, onChange?)`, `clearAuth()`       | authentication, as Convex's (below)                                                                                                             |
 | `url`, `logger`                                       | the deployment's URL (`EMBEDDED_OFFLINE` with none) and the client's logger, as Convex's                                                        |

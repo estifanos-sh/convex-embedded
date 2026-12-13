@@ -10,8 +10,9 @@ Convex:
   rule: >-
     Applications read Convex's `ConnectionState` (`connectionState`, `subscribeToConnectionState`,
     `useConvexConnectionState`), in Convex's exact shape; replication's own states reach only the
-    package's adapters (devtools), but for the two facts Convex has no word for, published beside
-    it: the deployment's wire contract (Protocol) and the failure replication ended by (Failed).
+    package's adapters (devtools), but for the three facts Convex has no word for, published beside
+    it: the deployment's wire contract (Protocol), the failure replication ended by (Failed), and
+    what the session waits on to sign in (Paused).
   from: [principles.Convex]
 
 States:
@@ -71,8 +72,12 @@ Paused:
     it asked of the provider holding it is unanswered, for its next connection or for an identity
     read (sync/auth/claims.yaml, Frozen); `identity` while the deployment has yet to answer whom its
     token names (sync/auth/switch.yaml, Paused); none otherwise. The `remote.tick` span carries it as
-    `queued.paused`. It is reported, never waited on or decided by.
-  from: [Derived, sync/auth/switch.Paused, principles.Events]
+    `queued.paused`, and the status carries the running session's latest as one value, `token`,
+    `identity` or none, never beside it a flag; a closed, ended or reopening replication waits on
+    none. Every host publishes it beside `ConnectionState` (`paused`, `subscribeToPaused`;
+    `watchPaused`; `pausedFlow`), the current value first and then each change, so the application
+    can say it waits to sign in; it is reported, never waited on or decided by.
+  from: [Derived, Convex, sync/auth/switch.Paused, principles.Events, principles.Explicit]
 
 Protocol:
   rule: >-

@@ -13,10 +13,11 @@ import { Button } from "@/components/ui/button";
 
 import { peers, router } from "./lib/client";
 import { useFailure } from "./lib/failure";
+import { usePaused } from "./lib/paused";
 import { useProtocol } from "./lib/protocol";
 
 /** Where the device stands with the deployment. */
-type Link = "synced" | "unsettled" | "offline" | "dialed" | "outdated" | "stopped";
+type Link = "synced" | "unsettled" | "signing" | "offline" | "dialed" | "outdated" | "stopped";
 
 /** Where sync stands: the link, the writes still to send, and the devices linked directly. */
 export type Sync = {
@@ -28,7 +29,8 @@ export type Sync = {
 };
 
 /**
- * The sync state: the deployment link from Convex's `ConnectionState`, the writes still to send, the devices this one is linked to directly (`Session.state()`), and what
+ * The sync state: the deployment link from Convex's `ConnectionState`, the writes still to send, a
+ * wait to sign in (`client.paused()`), the devices this one is linked to directly (`Session.state()`), and what
  * stopped sync (`client.failure()`).
  */
 export function useSync(): Sync {
@@ -36,17 +38,20 @@ export function useSync(): Sync {
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
   const failure = useFailure();
+  const paused = usePaused();
   const link: Link = outdated
     ? "outdated"
     : failure !== null
       ? "stopped"
-      : connection.isWebSocketConnected
-        ? connection.inflightMutations > 0
-          ? "unsettled"
-          : "synced"
-        : connection.hasEverConnected || connection.connectionRetries > 0
-          ? "offline"
-          : "dialed";
+      : paused !== null
+        ? "signing"
+        : connection.isWebSocketConnected
+          ? connection.inflightMutations > 0
+            ? "unsettled"
+            : "synced"
+          : connection.hasEverConnected || connection.connectionRetries > 0
+            ? "offline"
+            : "dialed";
   return {
     link,
     unsent: connection.inflightMutations,
@@ -88,6 +93,7 @@ function glyph(sync: Sync): LucideIcon {
     case "synced":
       return CloudCheck;
     case "unsettled":
+    case "signing":
     case "dialed":
       return RefreshCw;
     case "offline":
@@ -114,6 +120,7 @@ export function phrase(sync: Sync): string {
 const short = {
   synced: "Up to date",
   unsettled: "Sending",
+  signing: "Waiting to sign in",
   offline: "Offline",
   dialed: "Connecting",
   outdated: "Needs a reload",

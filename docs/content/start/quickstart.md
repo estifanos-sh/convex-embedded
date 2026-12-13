@@ -264,7 +264,6 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 
 import { options } from "./exporter";
 import { Held } from "./held";
-import { Paused } from "./paused";
 import { Peers } from "./peers";
 import { Router } from "./route";
 import { Titles } from "./titles";
@@ -297,8 +296,8 @@ function Properties(props: {
 ```
 
 The status line follows the connection with `useConvexConnectionState()`; a write the device
-committed counts in `inflightMutations` until the deployment settles it, and `client.failure()`
-says when sync stopped for good:
+committed counts in `inflightMutations` until the deployment settles it, `client.paused()` says
+while sync waits to sign in, and `client.failure()` says when sync stopped for good:
 
 <!-- sample: demos/notes/web/src/status.tsx -->
 
@@ -308,18 +307,20 @@ export function useSync(): Sync {
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
   const failure = useFailure();
-  const waiting = useSyncExternalStore(paused.subscribe, () => paused.state) !== null;
+  const paused = usePaused();
   const link: Link = outdated
     ? "outdated"
     : failure !== null
       ? "stopped"
-      : connection.isWebSocketConnected
-        ? connection.inflightMutations > 0
-          ? "unsettled"
-          : "synced"
-        : connection.hasEverConnected || connection.connectionRetries > 0
-          ? "offline"
-          : "dialed";
+      : paused !== null
+        ? "signing"
+        : connection.isWebSocketConnected
+          ? connection.inflightMutations > 0
+            ? "unsettled"
+            : "synced"
+          : connection.hasEverConnected || connection.connectionRetries > 0
+            ? "offline"
+            : "dialed";
 ```
 
 A device-only function is a Convex function reference too, imported from its module instead of

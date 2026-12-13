@@ -292,7 +292,7 @@ enum class ReplicationPhase(val text: String) {
   }
 }
 
-data class Status(val phase: dev.convex.embedded.wire.ReplicationPhase, val queued: Boolean, val isWebSocketConnected: Boolean, val hasInflightRequests: Boolean, val hasEverConnected: Boolean, val connectionCount: Long, val connectionRetries: Long, val inflightMutations: Long, val inflightActions: Long, val mismatched: Boolean, val failure: dev.convex.embedded.wire.Failure? = null, val timeOfOldestInflightRequest: Double? = null, val ended: dev.convex.embedded.wire.Failure? = null)
+data class Status(val phase: dev.convex.embedded.wire.ReplicationPhase, val queued: Boolean, val isWebSocketConnected: Boolean, val hasInflightRequests: Boolean, val hasEverConnected: Boolean, val connectionCount: Long, val connectionRetries: Long, val inflightMutations: Long, val inflightActions: Long, val mismatched: Boolean, val failure: dev.convex.embedded.wire.Failure? = null, val timeOfOldestInflightRequest: Double? = null, val ended: dev.convex.embedded.wire.Failure? = null, val paused: dev.convex.embedded.wire.Paused? = null)
 
 data class Upload(val size: Long, val uploadUrl: String, val contentType: String? = null)
 
@@ -1996,6 +1996,7 @@ internal fun writeStatus(out: Writer, value: Status) {
   out.u32(value.inflightActions)
   out.bool(value.mismatched)
   out.option(value.ended) { o0 -> writeFailure(out, o0) }
+  out.option(value.paused) { o0 -> writePaused(out, o0) }
 }
 
 internal fun readStatus(input: Reader): Status {
@@ -2012,7 +2013,8 @@ internal fun readStatus(input: Reader): Status {
   val f_inflightActions = input.u32()
   val f_mismatched = input.bool()
   val f_ended = input.option { readFailure(input) }
-  return Status(phase = f_phase, queued = f_queued, failure = f_failure, isWebSocketConnected = f_isWebSocketConnected, hasInflightRequests = f_hasInflightRequests, timeOfOldestInflightRequest = f_timeOfOldestInflightRequest, hasEverConnected = f_hasEverConnected, connectionCount = f_connectionCount, connectionRetries = f_connectionRetries, inflightMutations = f_inflightMutations, inflightActions = f_inflightActions, mismatched = f_mismatched, ended = f_ended)
+  val f_paused = input.option { readPaused(input) }
+  return Status(phase = f_phase, queued = f_queued, failure = f_failure, isWebSocketConnected = f_isWebSocketConnected, hasInflightRequests = f_hasInflightRequests, timeOfOldestInflightRequest = f_timeOfOldestInflightRequest, hasEverConnected = f_hasEverConnected, connectionCount = f_connectionCount, connectionRetries = f_connectionRetries, inflightMutations = f_inflightMutations, inflightActions = f_inflightActions, mismatched = f_mismatched, ended = f_ended, paused = f_paused)
 }
 
 internal fun writeUpload(out: Writer, value: Upload) {

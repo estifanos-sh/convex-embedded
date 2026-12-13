@@ -14,6 +14,7 @@ import type {
   Derived,
   Facts,
   Failed,
+  Paused,
   Protocol,
   States,
 } from "../../../../docs/spec/sync/status.yaml";
@@ -46,10 +47,14 @@ export interface EmbeddedConnectionState {
   readonly session: SessionState;
   readonly protocol: ProtocolState;
   readonly failure: EmbeddedConnectionError | null;
+  readonly paused: PausedState;
 }
 
 /** {@link Protocol} */
 export type ProtocolState = "current" | "mismatched";
+
+/** {@link Paused} */
+export type PausedState = "token" | "identity" | null;
 
 /** {@link Reports} {@link Observed} {@link Checked} {@link Forked} */
 export interface PeerRoom {
@@ -141,6 +146,7 @@ export interface ConnectionFrame {
   readonly session?: SessionState;
   readonly protocol?: ProtocolState;
   readonly failure?: EmbeddedConnectionError | null;
+  readonly paused?: PausedState;
   readonly refused?: readonly Refused[];
   readonly logs?: readonly Heard[];
   readonly shared?: Shared;
@@ -195,6 +201,11 @@ export function sessionState(status: Status): SessionState {
 /** {@link Protocol} */
 export function protocolState(status: Status): ProtocolState {
   return status.mismatched ? "mismatched" : "current";
+}
+
+/** {@link Paused} */
+export function pausedState(status: Status): PausedState {
+  return status.paused ?? null;
 }
 
 /** {@link Failed} */

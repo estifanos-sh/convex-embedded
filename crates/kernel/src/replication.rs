@@ -135,6 +135,11 @@ impl Replication {
         self.mismatched.is_some()
     }
 
+    /// docs/spec/sync/status.yaml, Paused
+    fn paused(&self) -> Option<binding::Paused> {
+        self.pending.as_ref()?.paused.map(binding::Paused::from)
+    }
+
     fn ended(&self) -> Option<&Failure> {
         self.terminal.as_ref().or(self.mismatched.as_ref())
     }
@@ -724,11 +729,11 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     fn status(&mut self, queued: Queued, reach: bool) {
         let replication = &self.replication;
-        let (connected, (session, actions, oldest)) = match &self.client {
+        let (connected, (session, actions, oldest), live) = match &self.client {
             ClientState::Active(client) if !client.ended() => {
-                (client.connected(), client.inflight())
+                (client.connected(), client.inflight(), true)
             }
-            ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None)),
+            ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None), false),
         };
         // docs/spec/runtime/kernel.yaml, Counted
         let inflight = queued
@@ -804,6 +809,7 @@ impl Core {
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
             mismatched: !closed && replication.mismatched.is_some(),
             ended: replication.failed(closed),
+            paused: replication.paused().filter(|_| live && !closed && !reopen),
         };
         if replication.status.as_ref() != Some(&status) {
             self.moved(status);

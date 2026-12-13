@@ -204,7 +204,8 @@ Status:
   rule: >-
     `Status`: The `status` effect: the phase, whether anything is queued, in flight or owed, the
     failure an `error` holds, the failure replication ended by until the event that clears it
-    (`ended`, its code the connection state's), and Convex's own `ConnectionState` facts
+    (`ended`, its code the connection state's), what the session waits on to sign in (`paused`,
+    sync/status.yaml, Paused), and Convex's own `ConnectionState` facts
     (`BaseConvexClient.connectionState`), the wall instant of the oldest request included. `status`:
     Where replication stands, each time it moves.
   from: []
