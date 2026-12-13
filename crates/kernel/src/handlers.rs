@@ -83,7 +83,7 @@ use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
 
-pub(crate) use self::state::{Pins, Reread};
+pub(crate) use self::state::Pins;
 
 /// docs/spec/runtime/kernel.yaml, Validated
 #[cold]
@@ -191,6 +191,8 @@ pub(crate) enum Done {
     Threw(Fault),
     /// docs/spec/runtime/kernel.yaml, Recorded
     Failed(Fault),
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
+    Unread(StorageError),
 }
 
 pub(crate) struct Ran {
@@ -205,8 +207,6 @@ pub(crate) struct Ran {
     pub(crate) unheld: bool,
     /// docs/spec/runtime/kernel.yaml, Decided
     pub(crate) members: bool,
-    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
-    pub(crate) reread: Option<Failure>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -268,20 +268,11 @@ impl Ran {
             loading: false,
             unheld: false,
             members: false,
-            reread: None,
         }
     }
 
     fn failed(failure: Fault) -> Self {
         Self::done(Done::Failed(failure))
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
-    fn uncommitted(self, reread: &Reread) -> Self {
-        Self {
-            reread: reread.take(),
-            ..self
-        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Opened
@@ -891,7 +882,6 @@ impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Validated
     fn arguments(
         cx: &mut Context<'_>,
-        reread: &Reread,
         seals: bool,
         replicated: bool,
         declared: &Declared,
@@ -915,7 +905,7 @@ impl Handlers {
             )
             .into());
         }
-        ids::filed(store, &mut args).map_err(|error| reread.typed(error))?;
+        ids::filed(store, &mut args).map_err(authored)?;
         if let Some(walk) = &declared.walk {
             let query = call.kind == Kind::Query;
             let mut unmapped = None;
@@ -936,8 +926,7 @@ impl Handlers {
                 }
                 Ok(None)
             };
-            walk.rewrite(&mut args, &mut bind)
-                .map_err(|error| reread.typed(error))?;
+            walk.rewrite(&mut args, &mut bind).map_err(authored)?;
             if let Some(tables) = unmapped {
                 let shown = format!(
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
@@ -955,7 +944,7 @@ impl Handlers {
         let refused = |failure: Failure| Refused::from(Box::new(failure));
         if seals && original && !declared.sealed.is_empty() {
             cx.sealer
-                .seal(store, cx.sealing, reread, &declared.sealed, &mut args)
+                .seal(store, cx.sealing, &declared.sealed, &mut args)
                 .map_err(Refused::from)?;
         }
         if seals && original && replicated && call.kind == Kind::Mutation && cx.sealer.filing() {
@@ -964,9 +953,7 @@ impl Handlers {
                 .iter()
                 .map(|arg| arg.name.as_str())
                 .collect();
-            cx.sealer
-                .name(store, reread, &sealed, &args)
-                .map_err(refused)?;
+            cx.sealer.name(store, &sealed, &args).map_err(refused)?;
         }
         if let Some(validator) = &declared.args
             && let Some(refusal) = validator.refusal(&args, "args", &|table| {
@@ -997,12 +984,36 @@ impl Handlers {
         out
     }
 
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
+    fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>, mut given: Option<Value>) -> Ran {
+        let store = cx.store;
+        let mut ran = None;
+        let exit = store.step(&mut |_| {
+            ran = Some(self.run(cx, call, given.take()));
+            Ok(())
+        });
+        let mut ran = match (exit, ran) {
+            (Ok(()), Some(ran)) => ran,
+            (Err(error), _) if error.rereads() => Ran::done(Done::Unread(error)),
+            (Err(error), _) => Ran::failed(authored(error)),
+            (Ok(()), None) => Ran::failed(authored(StorageError::Ended)),
+        };
+        // docs/spec/sync/peers.yaml, Released, Ranked
+        if let Some(commit) = &mut ran.commit {
+            let rows = std::mem::take(&mut commit.rendered.rows);
+            if let Err(error) = reranked(store, &mut commit.change, rows) {
+                return Ran::failed(authored(error));
+            }
+        }
+        ran
+    }
+
     /// docs/spec/runtime/kernel.yaml, Recorded
     #[expect(
         clippy::unused_result_ok,
         reason = "the run failed with its own error, which the call is answered with"
     )]
-    fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>, given: Option<Value>) -> Ran {
+    fn run(&mut self, cx: &mut Context<'_>, call: &Call<'_>, given: Option<Value>) -> Ran {
         let name = canonical(call.name).to_owned();
         let Some(function) = self.registry.get(&name) else {
             return Ran::failed(missing(&name));
@@ -1012,20 +1023,19 @@ impl Handlers {
         }
         let placement = function.placement;
         let contexts = self.registry.replayed(function.context);
-        let reread = Reread::default();
         let declared = match self.registry.declared(function) {
             Ok(declared) => declared,
-            Err(error) => return Ran::failed(reread.typed(error)),
+            Err(error) => return Ran::failed(authored(error)),
         };
         let replicated = placement != Placement::Local;
-        let prepared = Self::arguments(cx, &reread, true, replicated, declared, call, given);
+        let prepared = Self::arguments(cx, true, replicated, declared, call, given);
         let (args, bytes) = match prepared {
             Ok(args) => args,
             Err(refused) => {
                 return Ran {
                     unheld: refused.unheld,
                     loading: refused.loading,
-                    ..Ran::failed(refused.fault).uncommitted(&reread)
+                    ..Ran::failed(refused.fault)
                 };
             }
         };
@@ -1051,7 +1061,6 @@ impl Handlers {
             },
             request,
         );
-        state.reread = reread;
         if call.kind == Kind::Query && placement == Placement::Replicated {
             state.meter.pages();
         }
@@ -1061,7 +1070,7 @@ impl Handlers {
             match Self::start(cx.store, &mut state, call, given, (placement, contexts)) {
                 Ok(Started::Run(started)) => time = started,
                 Ok(Started::Answered(done)) => return Ran::done(done),
-                Err(message) => return Ran::failed(message).uncommitted(&state.reread),
+                Err(message) => return Ran::failed(message),
             }
         }
         let seed = match (&call.options.push, call.kind) {
@@ -1085,7 +1094,7 @@ impl Handlers {
             let loading = loading(cx.store, loads, &message);
             return Ran {
                 loading,
-                ..Ran::failed(message).uncommitted(&state.reread)
+                ..Ran::failed(message)
             };
         }
         if call.kind == Kind::Mutation {
@@ -1130,10 +1139,10 @@ impl Handlers {
                     declared: merged.to_vec(),
                 }),
             })
-            .map_err(|error| state.reread.typed(error))?;
+            .map_err(authored)?;
         if let Some(mut receipt) = started.receipt {
             if let Some(result) = &mut receipt.result {
-                ids::filed(store, result).map_err(|error| state.reread.typed(error))?;
+                ids::filed(store, result).map_err(authored)?;
             }
             return Ok(Started::Answered(answered(receipt)));
         }
@@ -1148,7 +1157,7 @@ impl Handlers {
             // docs/spec/storage/maintenance.md, Gate
             if let Err(error) = replays(store, state, args, contexts) {
                 store.run().finish(RunFinish::Threw).ok();
-                return Err(state.reread.typed(error));
+                return Err(authored(error));
             }
         }
         Ok(Started::Run(started.time))
@@ -1249,7 +1258,6 @@ impl Handlers {
             loading: false,
             unheld: false,
             members: false,
-            reread: None,
         }
     }
 
@@ -1337,8 +1345,7 @@ impl Handlers {
         if state.replay.is_none() || audienced.is_empty() {
             return Ok(Vec::new());
         }
-        let reread = &state.reread;
-        let staged = |error: StorageError| crate::sealer::Unsealed::from(*reread.typed(error));
+        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
         let mut swaps = Vec::new();
         for (table, id, before, root) in audienced {
             let Some(row) = cx.store.run().read(&table, &id).map_err(staged)? else {
@@ -1413,14 +1420,6 @@ impl Handlers {
                     state.members,
                 );
             }
-            // docs/spec/runtime/kernel.yaml, Recorded
-            Some(Finished::Returned(_)) if let Some(unread) = state.reread.take() => {
-                failure(cx);
-                return Ran {
-                    reread: Some(unread.clone()),
-                    ..Ran::threw(Box::new(unread), state.members)
-                };
-            }
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed))
                 if loading(cx.store, loads, &failed)
@@ -1430,16 +1429,16 @@ impl Handlers {
                 return Ran {
                     loading: true,
                     unheld: false,
-                    ..Ran::done(Done::Threw(failed)).uncommitted(&state.reread)
+                    ..Ran::done(Done::Threw(failed))
                 };
             }
             Some(Finished::Threw(failed)) => {
                 failure(cx);
-                return Ran::threw(failed, state.members).uncommitted(&state.reread);
+                return Ran::threw(failed, state.members);
             }
             Some(Finished::Exceeded(message)) => {
                 failure(cx);
-                return Ran::failed(exceeded(&message)).uncommitted(&state.reread);
+                return Ran::failed(exceeded(&message));
             }
             None => {
                 failure(cx);
@@ -1454,7 +1453,7 @@ impl Handlers {
             Ok(None) => Value::decode(&bytes).unwrap_or(Value::Null),
             Err(other) => {
                 failure(cx);
-                return Ran::done(other).uncommitted(&state.reread);
+                return Ran::done(other);
             }
         };
         let swaps = match Self::swapped(cx, &mut state) {
@@ -1463,7 +1462,7 @@ impl Handlers {
                 failure(cx);
                 return Ran {
                     loading: unsealed.loading,
-                    ..Ran::threw(unsealed.failure, state.members).uncommitted(&state.reread)
+                    ..Ran::threw(unsealed.failure, state.members)
                 };
             }
         };
@@ -1506,7 +1505,7 @@ impl Handlers {
         let finished = match finished {
             Ok(finished) => finished,
             Err(error) => {
-                return Ran::failed(state.reread.typed(error)).uncommitted(&state.reread);
+                return Ran::failed(authored(error));
             }
         };
         let resolved = commit_ts;
@@ -1523,10 +1522,7 @@ impl Handlers {
             }
             _ => bytes,
         };
-        let mut change = watch_change(finished.changes, finished.changed_tables, systems);
-        if let Err(error) = reranked(store, &mut change, std::mem::take(&mut rendered.rows)) {
-            return Ran::failed(authored(error));
-        }
+        let change = watch_change(finished.changes, finished.changed_tables, systems);
         Ran {
             done: Done::Returned(bytes),
             reads: None,
@@ -1542,7 +1538,6 @@ impl Handlers {
             loading: false,
             unheld: false,
             members: false,
-            reread: None,
         }
     }
 }
@@ -1745,7 +1740,7 @@ impl Handlers {
                 })
                 .and_then(|()| self.registry.declared(function).map_err(authored))
                 .and_then(|declared| {
-                    Self::arguments(cx, &Reread::default(), false, false, declared, call, None)
+                    Self::arguments(cx, false, false, declared, call, None)
                         .map_err(|refused| refused.fault)
                 })
                 .map(|args| (args, function.placement)),
@@ -2092,6 +2087,7 @@ impl Handlers {
                     .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value"))?,
             },
             Done::Threw(failure) | Done::Failed(failure) => return Err(failure.into()),
+            Done::Unread(error) => return Err(authored(error).into()),
         };
         cx.sealer
             .open(&mut value)
@@ -2284,6 +2280,6 @@ impl Handlers {
         let Some(metadata) = cx.store.file().read(&local).map_err(authored)? else {
             return Ok(Value::Null);
         };
-        session::file_bytes(&Reread::default(), cx.store, &metadata)
+        session::file_bytes(cx.store, &metadata)
     }
 }

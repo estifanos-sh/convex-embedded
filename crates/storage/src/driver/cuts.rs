@@ -285,31 +285,32 @@ impl Play {
         }
         let mut ids = Vec::new();
         let mut from = 0;
-        let restored = self
-            .driver
-            .outbox_restoring(identity, &mut |items, _, held| {
-                let (mut extents, mut read, mut index) = (Vec::new(), Vec::new(), 0);
-                while let Some(keep) = items.next()? {
-                    let id = match keep {
-                        Keep::Row { id, .. }
-                        | Keep::File { id, .. }
-                        | Keep::Pair { from: id, .. } => id,
-                    };
-                    index += 1;
-                    if even && index % 2 == 1 {
-                        continue;
+        let restored = (|| {
+            self.driver.outbox_unleave(identity)?;
+            let Some((mut items, _, pinned)) = self.driver.outbox_open(identity)? else {
+                return Ok(());
+            };
+            let (mut extents, mut read, mut index) = (Vec::new(), Vec::new(), 0);
+            while let Some(keep) = items.next()? {
+                let id = match keep {
+                    Keep::Row { id, .. } | Keep::File { id, .. } | Keep::Pair { from: id, .. } => {
+                        id
                     }
-                    extents.push(items.done()?);
-                    read.push(id);
+                };
+                index += 1;
+                if even && index % 2 == 1 {
+                    continue;
                 }
-                if !extents.is_empty() {
-                    self.commit(Vec::new())?;
-                }
-                from = self.tape.ops.lock().len();
-                held.append(&mut extents);
-                ids = read;
-                Ok(ids.len())
-            });
+                extents.push(items.done()?);
+                read.push(id);
+            }
+            if !extents.is_empty() {
+                self.commit(Vec::new())?;
+            }
+            from = self.tape.ops.lock().len();
+            ids = read;
+            self.driver.outbox_shelve(&pinned, identity, &extents)
+        })();
         let synced = self.tape.ops.lock()[from..]
             .iter()
             .position(|op| matches!(op, Op::Sync { file } if *file < 2));

@@ -5,7 +5,11 @@ use binding::{CoreAnswer, CoreInput, Failure};
 use remote::Operations;
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use storage::{EmbeddedStore, StorageError};
+use storage::{Batch, Carried, EmbeddedStore, Opened, Owed, Restored, StorageError};
+
+use crate::broken::Took;
+use crate::handlers::Handlers;
+use crate::hosted::Hosted;
 use value::Time;
 
 use super::{
@@ -17,12 +21,29 @@ use super::{
 pub(super) enum Reconcile {
     #[default]
     Idle,
-    Replay {
+    Owed {
         partition: String,
+        step: Owed<Carry>,
     },
-    Place {
-        partition: String,
-    },
+}
+
+/// docs/spec/storage/outbox.md, Reconcile
+pub(super) enum Carry {
+    Requeue,
+    Replay(VecDeque<Carried>),
+    Unleave,
+    Open,
+    Restore(Box<Opened>),
+    Shelve(Box<Opened>),
+    Place,
+}
+
+enum Landed {
+    Carried(Vec<Carried>),
+    Done,
+    Opened(Option<Box<Opened>>),
+    Batch(Batch),
+    Shelved(Restored),
 }
 
 impl Core {
@@ -60,17 +81,20 @@ impl Core {
         accepted: &[remote::AcceptedIdentity],
     ) {
         for accepted in accepted {
-            let mut stage = stage(
-                &self.store,
-                &mut self.client,
-                &mut self.calls,
-                &mut self.outbox,
-                &mut self.watches,
-                &self.tally,
+            self.decide(
+                |owing| &mut owing.admit,
+                |core| {
+                    let mut stage = stage(
+                        &core.store,
+                        &mut core.client,
+                        &mut core.calls,
+                        &mut core.outbox,
+                        &mut core.watches,
+                        &core.tally,
+                    );
+                    core.identity.negotiated(session, accepted, &mut stage)
+                },
             );
-            if let Err(error) = self.identity.negotiated(session, accepted, &mut stage) {
-                self.broken.unread(error);
-            }
         }
     }
 
@@ -136,16 +160,18 @@ impl Core {
     /// docs/engineering/lexicon.yaml, Outbox
     pub(super) fn carry(&mut self) {
         if self.handlers.is_some() {
-            self.reconcile = Reconcile::Replay {
+            self.reconcile = Reconcile::Owed {
                 partition: self.calls.partition().to_owned(),
+                step: Owed::Fresh(Carry::Requeue),
             };
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     pub(super) fn place(&mut self) {
-        self.reconcile = Reconcile::Place {
+        self.reconcile = Reconcile::Owed {
             partition: self.calls.partition().to_owned(),
+            step: Owed::Fresh(Carry::Place),
         };
     }
 
@@ -154,45 +180,86 @@ impl Core {
         if self.phase != Phase::Open {
             return;
         }
-        let partition = match &self.reconcile {
-            Reconcile::Idle => return,
-            Reconcile::Replay { partition } | Reconcile::Place { partition } => partition,
-        };
-        if partition != self.calls.partition() {
-            self.reconcile = Reconcile::Idle;
-            return;
-        }
-        if let Reconcile::Replay { partition } = &self.reconcile {
-            let Some(handlers) = &mut self.handlers else {
-                return;
+        loop {
+            let (partition, owed) = match std::mem::take(&mut self.reconcile) {
+                Reconcile::Idle => return,
+                Reconcile::Owed { partition, step } => (partition, step),
             };
-            match handlers.carry(&self.store) {
-                Ok((owed, restored)) => {
-                    if owed {
-                        self.replication.owe();
-                    }
-                    if restored.damaged > 0 {
-                        self.outbox.effect(&binding::CoreEffect::Trace {
-                            span: "store.restore".to_owned(),
-                            failure: binding::Failure::coded("EMBEDDED_STORAGE", restored.report()),
-                        });
-                    }
-                    self.reconcile = Reconcile::Place {
-                        partition: partition.clone(),
-                    };
-                }
-                Err(error) => {
-                    // docs/spec/storage/outbox.md, Reconcile
-                    self.replication.owe();
-                    self.broken.unread(error);
+            if partition != self.calls.partition() {
+                return;
+            }
+            if matches!(owed.input(), Carry::Replay(_)) && self.handlers.is_none() {
+                self.reconcile = Reconcile::Owed {
+                    partition,
+                    step: owed,
+                };
+                return;
+            }
+            let took = self.broken.step(
+                &self.store,
+                owed,
+                &mut (&mut self.handlers, &mut self.hosted),
+                |carry, (handlers, hosted), step| carried(carry, handlers.as_mut(), hosted, step),
+            );
+            let next = match took {
+                Took::Landed(carry, landed) => match self.carry_landed(carry, landed) {
+                    Some(next) => next,
+                    None => return,
+                },
+                Took::Owed(step) => {
+                    self.reconcile = Reconcile::Owed { partition, step };
                     return;
                 }
+                Took::Broke => return,
+            };
+            self.reconcile = Reconcile::Owed {
+                partition,
+                step: Owed::Fresh(next),
+            };
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile
+    fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
+        Some(match (carry, landed) {
+            (Carry::Requeue, Landed::Carried(carried)) if carried.is_empty() => Carry::Unleave,
+            (Carry::Requeue, Landed::Carried(carried)) => {
+                self.replication.owe();
+                Carry::Replay(carried.into())
             }
-        }
-        match self.place_hosted() {
-            Ok(()) => self.reconcile = Reconcile::Idle,
-            Err(error) => self.broken.unread(error),
-        }
+            (Carry::Replay(mut left), Landed::Done) => {
+                self.replication.owe();
+                left.pop_front();
+                if left.is_empty() {
+                    Carry::Unleave
+                } else {
+                    Carry::Replay(left)
+                }
+            }
+            (Carry::Unleave, Landed::Done) => Carry::Open,
+            (Carry::Open, Landed::Opened(Some(restoring))) => Carry::Restore(restoring),
+            (Carry::Open, Landed::Opened(None)) => Carry::Place,
+            (Carry::Restore(mut restoring), Landed::Batch(batch)) => {
+                if batch.written() > 0 {
+                    self.replication.owe();
+                }
+                if restoring.land(batch) {
+                    Carry::Shelve(restoring)
+                } else {
+                    Carry::Restore(restoring)
+                }
+            }
+            (Carry::Shelve(_), Landed::Shelved(restored)) => {
+                if restored.damaged > 0 {
+                    self.outbox.effect(&binding::CoreEffect::Trace {
+                        span: "store.restore".to_owned(),
+                        failure: binding::Failure::coded("EMBEDDED_STORAGE", restored.report()),
+                    });
+                }
+                Carry::Place
+            }
+            _ => return None,
+        })
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored, Owes
@@ -353,22 +420,50 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven
-    pub(super) fn settle(
+    pub(super) fn uploaded(
         store: &EmbeddedStore,
         now: Time,
         operations: &mut Operations,
-        posted: &mut VecDeque<CoreInput<'static>>,
+        input: &CoreInput<'static>,
     ) -> Result<(), remote::RemoteError> {
-        while let Some(input) = posted.front() {
-            if let CoreInput::Uploaded { op, reply, failure } = input {
-                let reply = match (reply, failure) {
-                    (Some(reply), None) => Ok((reply.status, reply.body.as_str())),
-                    (_, failure) => Err(failure.as_ref().map_or_default(|f| f.message.as_str())),
-                };
-                operations.uploaded(store, now, *op, reply)?;
-            }
-            posted.pop_front();
+        if let CoreInput::Uploaded { op, reply, failure } = input {
+            let reply = match (reply, failure) {
+                (Some(reply), None) => Ok((reply.status, reply.body.as_str())),
+                (_, failure) => Err(failure.as_ref().map_or_default(|f| f.message.as_str())),
+            };
+            operations.uploaded(store, now, *op, reply)?;
         }
         Ok(())
+    }
+}
+
+/// docs/spec/storage/outbox.md, Reconcile
+fn carried(
+    carry: &Carry,
+    handlers: Option<&mut Handlers>,
+    hosted: &mut Hosted,
+    step: &storage::Step<'_>,
+) -> Result<Landed, StorageError> {
+    let outbox = step.outbox();
+    match carry {
+        Carry::Requeue => outbox.carry().map(Landed::Carried),
+        Carry::Replay(left) => {
+            let (Some(handlers), Some(call)) = (handlers, left.front()) else {
+                return Ok(Landed::Done);
+            };
+            outbox
+                .replay(handlers.replayed(call)?)
+                .map(|()| Landed::Done)
+        }
+        Carry::Unleave => {
+            outbox.carried()?;
+            outbox.unleave().map(|()| Landed::Done)
+        }
+        Carry::Open => outbox
+            .open()
+            .map(|opened| Landed::Opened(opened.map(Box::new))),
+        Carry::Restore(restoring) => outbox.restore(restoring).map(Landed::Batch),
+        Carry::Shelve(restoring) => outbox.shelve(restoring).map(Landed::Shelved),
+        Carry::Place => Core::place_hosted(hosted, step).map(|()| Landed::Done),
     }
 }

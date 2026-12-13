@@ -810,6 +810,9 @@ fn answer_of(done: Done) -> binding::CoreAnswer {
         Done::Returned(value) => binding::CoreAnswer::Returned { value },
         Done::Threw(failure) => binding::CoreAnswer::Threw { failure: *failure },
         Done::Failed(failure) => binding::CoreAnswer::Failed { failure: *failure },
+        Done::Unread(error) => binding::CoreAnswer::Failed {
+            failure: error.into(),
+        },
     }
 }
 

@@ -17,7 +17,7 @@ use crate::files::Urls;
 use super::ids::Ids;
 use super::meter::{Metric, Room};
 use super::registry::{EMBEDDED_PREFIX, Placement, Registry, Scope, canonical};
-use super::state::{Buffer, Finished, Reread, State};
+use super::state::{Buffer, Finished, State};
 use crate::sealer::Unread;
 
 /// docs/spec/runtime/dispatch.yaml, Port
@@ -350,7 +350,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .id()
             .hosted()
             .length(&def.name)
-            .map_err(|error| self.state.reread.typed(error))?;
+            .map_err(authored)?;
         self.state.hosted.insert(def.name.clone(), length);
         Ok(length)
     }
@@ -362,13 +362,7 @@ impl<'a, 'e> Session<'a, 'e> {
         id: value::RowId<'_>,
     ) -> Result<Option<String>, Fault> {
         Ok(
-            match self
-                .env
-                .store
-                .id()
-                .resolve(table, id)
-                .map_err(|error| self.state.reread.typed(error))?
-            {
+            match self.env.store.id().resolve(table, id).map_err(authored)? {
                 Locus::Unbound { .. } => None,
                 filing => Some(filing.into_id()),
             },
@@ -393,7 +387,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.state.tracker.read(&def.name, &field.field);
             }
         }
-        self.state.reread.typed(error)
+        authored(error)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located
@@ -668,12 +662,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let minted = row.table();
         let numbered = match named.or(minted) {
             Some(_) => None,
-            None => self
-                .env
-                .store
-                .id()
-                .owner(row)
-                .map_err(|error| self.state.reread.typed(error))?,
+            None => self.env.store.id().owner(row).map_err(authored)?,
         };
         let table = named.or(minted).or(numbered.as_deref()).unwrap_or("");
         if table.is_empty() {
@@ -692,10 +681,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let def = self.def(table)?;
         self.view(&def)?;
-        self.state
-            .meter
-            .point(&def.name, id)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.point(&def.name, id).map_err(authored)?;
         let local = if minted.is_none() {
             let Some(local) = self.mapped(&def.name, row)? else {
                 self.foreign("get", named, row)?;
@@ -709,7 +695,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     .remote()
                     .doc()
                     .named(&def.name, id)
-                    .map_err(|error| self.state.reread.typed(error))?
+                    .map_err(authored)?
                 {
                     self.withhold(&def.name, id)?;
                 }
@@ -722,7 +708,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 .store
                 .id()
                 .resolve(minted.unwrap_or_default(), row)
-                .map_err(|error| self.state.reread.typed(error))?;
+                .map_err(authored)?;
             if matches!(filing, Locus::Unbound { .. }) {
                 self.state.tracker.unnamed(vec![id.to_owned()]);
             }
@@ -739,7 +725,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .remote()
             .doc()
             .unstored(table, id)
-            .map_err(|error| self.state.reread.typed(error))
+            .map_err(authored)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld
@@ -764,13 +750,13 @@ impl<'a, 'e> Session<'a, 'e> {
         | RunWrite::Replace { table, id, .. }
         | RunWrite::Delete { table, id, .. }) = write
         else {
-            return self.state.reread.typed(failed);
+            return authored(failed);
         };
         match self.unstored(table, id) {
             Ok(true) => self
                 .withhold(table, id)
-                .map_or_else(|fault| fault, |()| self.state.reread.typed(failed)),
-            _ => self.state.reread.typed(failed),
+                .map_or_else(|fault| fault, |()| authored(failed)),
+            _ => authored(failed),
         }
     }
 
@@ -800,10 +786,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(None);
         };
         let size = storage::DocumentSize::sized(fields, self.hosted(def)?);
-        self.state
-            .meter
-            .read(&def.name, size)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.read(&def.name, size).map_err(authored)?;
         Ok(Some(row))
     }
 
@@ -897,13 +880,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if !writes {
             return Ok(());
         }
-        let Some(read) = self
-            .env
-            .store
-            .run()
-            .read(&def.name, id)
-            .map_err(|error| self.state.reread.typed(error))?
-        else {
+        let Some(read) = self.env.store.run().read(&def.name, id).map_err(authored)? else {
             return Ok(());
         };
         let before = Value::decode(&read.row).map_err(|refusal| page_fault(&refusal))?;
@@ -916,13 +893,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/runtime/dispatch.yaml, Handed
     fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
-        let Some(read) = self
-            .env
-            .store
-            .run()
-            .read(&def.name, id)
-            .map_err(|error| self.state.reread.typed(error))?
-        else {
+        let Some(read) = self.env.store.run().read(&def.name, id).map_err(authored)? else {
             if self.unstored(&def.name, id)? {
                 self.withhold(&def.name, id)?;
             }
@@ -931,11 +902,8 @@ impl<'a, 'e> Session<'a, 'e> {
         self.state
             .meter
             .rows(&def.name, 1, read.size)
-            .map_err(|error| self.state.reread.typed(error))?;
-        self.state
-            .meter
-            .held(&def.name, id)
-            .map_err(|error| self.state.reread.typed(error))?;
+            .map_err(authored)?;
+        self.state.meter.held(&def.name, id).map_err(authored)?;
         Ok(Some(read.row))
     }
 
@@ -959,12 +927,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 Some(row @ value::RowId::Minted { table: minted, .. })
                     if minted == table || minted == name =>
                 {
-                    let filing = self
-                        .env
-                        .store
-                        .id()
-                        .resolve(minted, row)
-                        .map_err(|error| self.state.reread.typed(error))?;
+                    let filing = self.env.store.id().resolve(minted, row).map_err(authored)?;
                     let replicated = def
                         .as_ref()
                         .is_none_or(|def| def.placement == TablePlacement::Replicated);
@@ -985,7 +948,7 @@ impl<'a, 'e> Session<'a, 'e> {
                             .id()
                             .hosted()
                             .behind(name, &minted_id)
-                            .map_err(|error| self.state.reread.typed(error))?,
+                            .map_err(authored)?,
                         None => None,
                     };
                     if behind.is_none() {
@@ -997,15 +960,10 @@ impl<'a, 'e> Session<'a, 'e> {
             });
         };
         let ids = self.env.store.id();
-        let number = ids
-            .hosted()
-            .number(name)
-            .map_err(|error| self.state.reread.typed(error))?;
+        let number = ids.hosted().number(name).map_err(authored)?;
         let owner = match number {
             Some(_) => None,
-            None => ids
-                .owner(row)
-                .map_err(|error| self.state.reread.typed(error))?,
+            None => ids.owner(row).map_err(authored)?,
         };
         if number.is_some_and(|number| number != held) || owner.is_some_and(|owner| owner != name) {
             return Ok(Value::Null);
@@ -1035,13 +993,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     #[inline(never)]
     fn deployment_metadata(&self) -> Result<Value, Fault> {
-        match self
-            .env
-            .store
-            .deployment()
-            .read()
-            .map_err(|error| self.state.reread.typed(error))?
-        {
+        match self.env.store.deployment().read().map_err(authored)? {
             Some(held) => Ok(held),
             None => Err(fault(
                 "EMBEDDED_OFFLINE",
@@ -1055,12 +1007,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let at = if let Some(at) = self.state.snapshot {
             at
         } else {
-            let at = self
-                .env
-                .store
-                .clock()
-                .commit()
-                .map_err(|error| self.state.reread.typed(error))?;
+            let at = self.env.store.clock().commit().map_err(authored)?;
             self.state.snapshot = Some(at);
             at
         };
@@ -1263,7 +1210,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .store
             .doc()
             .built(table, &rows, text(argument, "read"), root, &fields)
-            .map_err(|error| self.state.reread.typed(error))?;
+            .map_err(authored)?;
         self.state.tracker.unnamed(builds.unnamed);
         let built = builds.built;
         let mut at = Vec::with_capacity(built.len());
@@ -1312,10 +1259,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if reads {
             cost.push((Metric::DocumentsRead, 1));
         }
-        self.state
-            .meter
-            .reserve(&cost)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.reserve(&cost).map_err(authored)?;
         let room = self.room();
         let written = self
             .env
@@ -1334,18 +1278,11 @@ impl<'a, 'e> Session<'a, 'e> {
             self.state
                 .meter
                 .rows(&def.name, 1, written.read)
-                .map_err(|error| self.state.reread.typed(error))?;
+                .map_err(authored)?;
         }
-        self.state
-            .meter
-            .write(written.written)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.write(written.written).map_err(authored)?;
         let named = match write {
-            RunWrite::Insert { .. } => self
-                .env
-                .store
-                .named(&def.name)
-                .map_err(|error| self.state.reread.typed(error))?,
+            RunWrite::Insert { .. } => self.env.store.named(&def.name).map_err(authored)?,
             _ => false,
         };
         let audience = self.env.sealer.audience(&def.name);
@@ -1354,7 +1291,7 @@ impl<'a, 'e> Session<'a, 'e> {
             RunWrite::Insert { id, .. } => {
                 meter
                     .inserted(&def.name, id, written.written, named)
-                    .map_err(|error| self.state.reread.typed(error))?;
+                    .map_err(authored)?;
                 meter.merged(&def.name, id, written.written, &written.merged, false)
             }
             RunWrite::Delete { id, .. } => {
@@ -1370,7 +1307,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 !def.merge_fields.is_empty(),
             ),
         }
-        .map_err(|error| self.state.reread.typed(error))
+        .map_err(authored)
     }
 
     #[inline(never)]
@@ -1428,7 +1365,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     .store
                     .id()
                     .resolve(table, row)
-                    .map_err(|error| self.state.reread.typed(error))?
+                    .map_err(authored)?
                     .into_id(),
             )),
             Some(row) => self.mapped(&def.name, row),
@@ -1444,7 +1381,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .remote()
             .doc()
             .named(table, id)
-            .map_err(|error| self.state.reread.typed(error))?
+            .map_err(authored)?
         {
             self.withhold(table, id)?;
         }
@@ -1467,7 +1404,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 .store
                 .id()
                 .owner(row)
-                .map_err(|error| self.state.reread.typed(error))?
+                .map_err(authored)?
                 .unwrap_or_default(),
         };
         Ok((table, id))
@@ -1483,13 +1420,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let Some(named) = named else {
             return Ok(());
         };
-        match self
-            .env
-            .store
-            .id()
-            .owner(row)
-            .map_err(|error| self.state.reread.typed(error))?
-        {
+        match self.env.store.id().owner(row).map_err(authored)? {
             Some(actual) if actual != named => Err(mismatch(method, named, &actual)),
             _ => Ok(()),
         }
@@ -1565,10 +1496,7 @@ impl<'a, 'e> Session<'a, 'e> {
                         .filter_map(|name| name.as_str().map(str::to_owned))
                         .collect()
                 });
-        self.state
-            .meter
-            .point(&def.name, &id)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.point(&def.name, &id).map_err(authored)?;
         self.moving(&def, &id, &fields, Some(&unset))?;
         self.audienced(&def, &id, Some((&fields, &unset)))?;
         let deferred = fields
@@ -1618,10 +1546,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 "Local functions cannot replace replicated table {table}."
             )));
         }
-        self.state
-            .meter
-            .point(&def.name, &id)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.point(&def.name, &id).map_err(authored)?;
         self.moving(&def, &id, &fields, None)?;
         self.audienced(&def, &id, None)?;
         let write = RunWrite::Replace {
@@ -1661,10 +1586,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
             return Err(mismatch("delete", &table, row.table().unwrap_or_default()));
         }
-        self.state
-            .meter
-            .point(&def.name, &id)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.point(&def.name, &id).map_err(authored)?;
         if self.state.mutation && self.env.sealer.membership(&def.name) {
             self.owing(&table, "a delete from")?;
             let moved = self
@@ -1771,10 +1693,7 @@ impl<'a, 'e> Session<'a, 'e> {
             updated_time: now,
             error: None,
         };
-        self.state
-            .meter
-            .schedule(&job.args)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.schedule(&job.args).map_err(authored)?;
         let id = job.job_id.clone();
         self.state.effects.schedules.push(&id, job);
         Ok(Value::String(id))
@@ -1800,7 +1719,7 @@ impl<'a, 'e> Session<'a, 'e> {
     fn local_file<'s>(&self, row: Option<value::RowId<'s>>) -> Result<Option<Locus<'s>>, Fault> {
         row.map(|id| self.env.store.id().resolve("_storage", id))
             .transpose()
-            .map_err(|error| self.state.reread.typed(error))
+            .map_err(authored)
     }
 
     fn file_metadata_of(
@@ -1822,12 +1741,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if self.state.effects.deletes.contains(local) {
             return Ok(None);
         }
-        let metadata = self
-            .env
-            .store
-            .file()
-            .read(local)
-            .map_err(|error| self.state.reread.typed(error))?;
+        let metadata = self.env.store.file().read(local).map_err(authored)?;
         if metadata.is_none() {
             self.unheld(local, storage_id)?;
         }
@@ -1841,7 +1755,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .store
             .download()
             .read(local)
-            .map_err(|error| self.state.reread.typed(error))?
+            .map_err(authored)?
             .is_none()
         {
             return Ok(());
@@ -1856,10 +1770,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let Some(metadata) = self.file_metadata_of(storage_id)? else {
             return Ok(Value::Null);
         };
-        let opened = self
-            .env
-            .sealer
-            .opening(self.env.store, &self.state.reread, &metadata);
+        let opened = self.env.sealer.opening(self.env.store, &metadata);
         let opening = match opened {
             Ok(opening) => opening,
             Err(Unread::Unloaded) => {
@@ -1873,13 +1784,7 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         self.state.tracker.opened |= opening.is_some();
         Ok(match self.env.urls.directory() {
-            Some(directory) => exported(
-                &self.state.reread,
-                self.env.store,
-                directory,
-                &metadata,
-                opening,
-            )?,
+            Some(directory) => exported(self.env.store, directory, &metadata, opening)?,
             None => Value::String(format!(
                 "http://convex-embedded.local/__convex_embedded/file/{}",
                 metadata.storage_id
@@ -1931,7 +1836,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 .store
                 .file()
                 .read(&local)
-                .map_err(|error| self.state.reread.typed(error))?
+                .map_err(authored)?
                 .is_none();
         if gone {
             return Err(fault(
@@ -1964,10 +1869,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 ));
             }
         }
-        self.state
-            .meter
-            .stored(bytes.len())
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.state.meter.stored(bytes.len()).map_err(authored)?;
         let mut bits = [0; 16];
         bits.copy_from_slice(&self.env.entropy.read()[..16]);
         let storage_id = value::Minted {
@@ -2018,13 +1920,10 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         if !self.state.fetched.contains(&metadata.storage_id) {
             let size = usize::try_from(metadata.size).unwrap_or(usize::MAX);
-            self.state
-                .meter
-                .fetched(size)
-                .map_err(|error| self.state.reread.typed(error))?;
+            self.state.meter.fetched(size).map_err(authored)?;
             self.state.fetched.insert(metadata.storage_id.clone());
         }
-        file_bytes(&self.state.reread, self.env.store, &metadata)
+        file_bytes(self.env.store, &metadata)
     }
 
     #[inline(never)]
@@ -2083,15 +1982,10 @@ fn blob(bytes: Vec<u8>, content_type: Option<String>) -> Value {
 
 /// docs/spec/runtime/dispatch.yaml, Fetched
 pub(crate) fn file_bytes(
-    reread: &Reread,
     store: &EmbeddedStore,
     metadata: &storage::FileMetadata,
 ) -> Result<Value, Fault> {
-    let Some(body) = store
-        .file()
-        .body(&metadata.sha256)
-        .map_err(|error| reread.typed(error))?
-    else {
+    let Some(body) = store.file().body(&metadata.sha256).map_err(authored)? else {
         return Ok(Value::Null);
     };
     let mut bytes = Vec::with_capacity(usize::try_from(body.size).unwrap_or(0));
@@ -2104,7 +1998,7 @@ pub(crate) fn file_bytes(
         if !store
             .file()
             .read_chunk(body.content, index, &mut bytes, &mut |_, _| {})
-            .map_err(|error| reread.typed(error))?
+            .map_err(authored)?
         {
             return Ok(Value::Null);
         }
@@ -2114,7 +2008,6 @@ pub(crate) fn file_bytes(
 
 /// docs/spec/runtime/dispatch.yaml, Fetched; docs/spec/files/reads.yaml, Local
 fn exported(
-    reread: &Reread,
     store: &EmbeddedStore,
     directory: &str,
     metadata: &storage::FileMetadata,
@@ -2122,34 +2015,24 @@ fn exported(
 ) -> Result<Value, Fault> {
     let path = std::path::Path::new(directory).join(&metadata.sha256);
     if !path.exists() {
-        let Some(body) = store
-            .file()
-            .body(&metadata.sha256)
-            .map_err(|error| reread.typed(error))?
-        else {
+        let Some(body) = store.file().body(&metadata.sha256).map_err(authored)? else {
             return Ok(Value::Null);
         };
         std::fs::create_dir_all(directory).map_err(|error| unwritten(&error))?;
         let partial = path.with_extension("partial");
         let whole = if let Some(mut opening) = opening {
             let chunks = opening.size().div_ceil(body.chunk.max(1) as u64);
-            write_chunks(reread, &partial, chunks, 0, &mut |index, out| {
+            write_chunks(&partial, chunks, 0, &mut |index, out| {
                 opening.read(store, index, out)
             })
         } else {
             let chunks = body.size.div_ceil(body.chunk.max(1) as u64);
-            write_chunks(
-                reread,
-                &partial,
-                chunks,
-                storage::CHUNK_ROOM,
-                &mut |index, out| {
-                    out.resize(storage::CHUNK_ROOM, 0);
-                    store
-                        .file()
-                        .read_chunk(body.content, index, out, &mut |_, _| {})
-                },
-            )
+            write_chunks(&partial, chunks, storage::CHUNK_ROOM, &mut |index, out| {
+                out.resize(storage::CHUNK_ROOM, 0);
+                store
+                    .file()
+                    .read_chunk(body.content, index, out, &mut |_, _| {})
+            })
         };
         if !matches!(whole, Ok(true)) {
             #[expect(
@@ -2179,7 +2062,6 @@ type Chunks<'a> = dyn FnMut(u32, &mut Vec<u8>) -> Result<bool, StorageError> + '
 
 /// docs/spec/runtime/dispatch.yaml, Fetched
 fn write_chunks(
-    reread: &Reread,
     path: &std::path::Path,
     chunks: u64,
     skip: usize,
@@ -2191,7 +2073,7 @@ fn write_chunks(
         let index = u32::try_from(index)
             .map_err(|_| fault("EMBEDDED_INVARIANT", "a file of too many chunks"))?;
         out.clear();
-        if !read(index, &mut out).map_err(|error| reread.typed(error))? {
+        if !read(index, &mut out).map_err(authored)? {
             return Ok(false);
         }
         std::io::Write::write_all(&mut file, out.get(skip..).unwrap_or_default())

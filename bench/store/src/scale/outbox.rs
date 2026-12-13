@@ -33,6 +33,11 @@
 //! - F55: `n` and `10n` kept rows whose partition `n` and `10n` replayed calls bound renames in,
 //!   restored while the restore's own commits make a compaction due: every row written by that
 //!   restore, none lost or left named (`Restored`). Alone as `relocated`.
+//! - F56: a restore of `n` kept rows over several batches, `n` revisions and `n` kept files, each of its
+//!   transactions failed once, a fresh store each, every failed step read again once as the
+//!   carry owes it: the store stands, holds every row and file, and the restore reports each
+//!   one written, so the carry owes replication for what landed (`Reconcile`, `Restored`).
+//!   Alone as `faulted`.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -73,11 +78,11 @@ use std::process::ExitCode;
 use super::store::{
     Carry, carry_failing, cleared as probe_cleared, cut as probe_cut, cut_held as probe_cut_held,
     cut_sent as probe_cut_sent, doubled as probe_doubled, doubled_full as probe_doubled_full,
-    elsewhere as probe_elsewhere, emptied as probe_emptied, filed as probe_filed,
-    foreign as probe_foreign, named as probe_named, relocated as probe_relocated,
-    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted,
-    stranded as probe_stranded, uncarried as probe_uncarried, unkept as probe_unkept,
-    wiped as probe_wiped,
+    elsewhere as probe_elsewhere, emptied as probe_emptied, faulted as probe_faulted,
+    filed as probe_filed, foreign as probe_foreign, named as probe_named,
+    relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
+    rotted as probe_rotted, stranded as probe_stranded, uncarried as probe_uncarried,
+    unkept as probe_unkept, wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -865,6 +870,70 @@ fn relocated(n: usize) -> Result<bool, String> {
         small.twice,
         large.twice,
     );
+    Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Reconcile, Restored: F56, a restore failed once mid-way, at
+/// each of its reads (`restore_row`'s among them) and each of its file writes (`stage_append`'s
+/// among them).
+fn faulted(n: usize) -> Result<bool, String> {
+    use super::store::Fault;
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let ((reads, writes), clean) = probe_faulted(&dir, n, Fault::None).map_err(fail)?;
+    let expected = 3 * n as u64;
+    if !clean.stood || clean.restored != expected || clean.reported != expected {
+        return Err(format!(
+            "the restore no failure touched restored {} and reported {} of {expected}",
+            clean.restored, clean.reported
+        ));
+    }
+    let mut pass = true;
+    for (kind, count, fault) in [
+        ("read", reads, Fault::Read as fn(u64) -> Fault),
+        ("file write", writes, Fault::Write),
+    ] {
+        let (mut ended, mut lost, mut unreported, mut untaken) = (0, 0, 0, 0);
+        for skip in 0..count {
+            let (_, one) = probe_faulted(&dir, n, fault(skip)).map_err(fail)?;
+            println!(
+                "F56: {kind} {skip} of {count} failed once: taken {}, stood {}, restored {}, reported {}, error {}",
+                one.taken,
+                one.stood,
+                one.restored,
+                one.reported,
+                one.error.as_deref().unwrap_or("none")
+            );
+            ended += u64::from(!one.stood);
+            lost += u64::from(one.stood && one.restored != expected);
+            unreported += u64::from(one.stood && one.reported != one.restored);
+            untaken += u64::from(!one.taken);
+        }
+        println!("F56: of {count} {kind}s failed once, a store each, {ended} ended the store");
+        let mut gates = vec![
+            ("restores that stood and lost a row or file", lost),
+            (
+                "restores that stood and reported other than they restored",
+                unreported,
+            ),
+        ];
+        // A failed read is no damage and ends nothing (docs/spec/storage/end.md, Failed); a
+        // failed log write may (Sync).
+        if kind == "read" {
+            gates.push(("restores that did not stand", ended));
+            gates.push(("failures not taken", untaken));
+        }
+        for (name, devices) in gates {
+            pass &= super::none(
+                "F56",
+                &format!("outbox a restore, one {kind} failed once: {name}"),
+                "devices",
+                count,
+                devices,
+                devices,
+            );
+        }
+    }
     Ok(pass)
 }
 
@@ -1755,6 +1824,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("elsewhere") => Some(elsewhere(10)),
         Some("doubled") => Some(doubled(1)),
         Some("relocated") => Some(relocated(10)),
+        Some("faulted") => Some(faulted(3)),
         Some("unclosed") => Some(unclosed(10)),
         Some("named") => Some(named(&std::env::temp_dir().join("device-harness"), 10)),
         Some("corrupt") => Some(super::corrupt::run(
@@ -1816,6 +1886,7 @@ pub fn run(args: &[String]) -> ExitCode {
         cuts(10),
         doubled(1),
         relocated(10),
+        faulted(3),
         moves(10),
         damaged(10),
         rebound(10_000),

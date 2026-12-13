@@ -526,9 +526,16 @@ A carry interrupted between calls is run again from the partition's live calls: 
 exactly once. The test for its queued push, its new ids and renames, its receipt and its push are
 one transaction. A failed transaction leaves none of them; a committed one is skipped by every
 later carry, even if a later call or the restore failed. Fresh ids drawn by an attempt that did not
-commit name no row. A prefix queued before a failure still owes replication. The core keeps the
-partition's replay pending until it and the restore succeed, then keeps barrier placement pending
-until it succeeds; a read failure owes that stage to the next turn (runtime/kernel.yaml, Broken).
+commit name no row. The carry is a sequence of steps, each making one durable write as its last
+fallible act: the carry's own transaction, one call's replay, the left runs moved back with their
+index, the pin and the reads under it (no write), one batch of rows or one file of the restore, the
+fence and the shelf index, and the barriers' placement. Each step's landing records what the next
+reads and owes replication where it wrote, so no prefix that landed is lost to a later failure; a
+failed step is owed once with the same input, and a restore step reads through a reader opened
+where the last landing left it, so no item is skipped and no file resumes after chunks whose stage
+was discarded (runtime/kernel.yaml, Broken). The pin lives as long as what the restore read, and a
+carry the partition moved under is dropped with it. The outbox's tidy after the shelf index is its
+own, run at its next append, so a failed tidy costs no landed step.
 The driver keeps its frames until then, so no prefix is sent or settled before the barriers are
 placed against the complete queue.
 

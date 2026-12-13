@@ -228,6 +228,8 @@ pub struct Core {
     answers: Vec<binding::ReadAnswer>,
     /// docs/spec/runtime/kernel.yaml, Broken
     broken: broken::Broken,
+    /// docs/spec/runtime/kernel.yaml, Broken
+    budgets: step::Budgets,
     /// docs/spec/runtime/kernel.yaml, Fenced
     receipts: receipts::Receipts,
     asked: Asked,
@@ -496,6 +498,7 @@ impl Core {
             answers: Vec::new(),
             reconcile: carry::Reconcile::default(),
             broken: broken::Broken::default(),
+            budgets: step::Budgets::default(),
             receipts: receipts::Receipts::default(),
             asked: Asked::default(),
             phase: Phase::Open,

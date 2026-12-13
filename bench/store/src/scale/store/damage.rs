@@ -252,7 +252,10 @@ pub fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageErro
         })?;
     }
     store.outbox().carried()?;
-    store.outbox().restore().map(|restored| restored.written)
+    store
+        .outbox()
+        .restore_all()
+        .map(|restored| restored.written)
 }
 
 pub fn carry_failing(dir: &Path, held: usize) -> Result<Fault, StorageError> {

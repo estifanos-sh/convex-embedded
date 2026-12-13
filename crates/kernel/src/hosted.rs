@@ -532,12 +532,11 @@ impl Core {
         if ready == 0 {
             return;
         }
-        let owed = match self.store.fields().unshown(1) {
-            Ok(rows) => !rows.is_empty(),
-            Err(error) => {
-                self.broken.unread(error);
-                return;
-            }
+        let unshown = (self.broken).read(&self.store, &mut self.budgets.unshown, |step| {
+            step.fields().unshown(1).map(|rows| !rows.is_empty())
+        });
+        let Some(owed) = unshown else {
+            return;
         };
         if owed {
             let Some(wedged) = self.replication.wedged() else {
@@ -568,13 +567,16 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
-    pub(super) fn place_hosted(&mut self) -> Result<(), StorageError> {
-        if self.hosted.anchors.is_empty() {
+    pub(super) fn place_hosted(
+        hosted: &mut Hosted,
+        store: &EmbeddedStore,
+    ) -> Result<(), StorageError> {
+        if hosted.anchors.is_empty() {
             return Ok(());
         }
-        let envelope = self.store.remote().envelope();
+        let envelope = store.remote().envelope();
         let placed = envelope.span().and_then(|(_, high)| {
-            self.hosted
+            hosted
                 .anchors
                 .iter()
                 .map(|(call, anchor)| {
@@ -586,25 +588,25 @@ impl Core {
                 })
                 .collect::<Result<Vec<_>, StorageError>>()
         })?;
-        self.hosted.anchors.clear();
+        hosted.anchors.clear();
         // docs/spec/runtime/kernel.yaml, Barred
-        let mut barriers = VecDeque::with_capacity(placed.len() + self.hosted.barriers.len());
-        let mut deferred = Vec::with_capacity(placed.len() + self.hosted.deferred.len());
+        let mut barriers = VecDeque::with_capacity(placed.len() + hosted.barriers.len());
+        let mut deferred = Vec::with_capacity(placed.len() + hosted.deferred.len());
         for (call, barrier) in placed {
-            if !self.hosted.barred.contains(&call) {
+            if !hosted.barred.contains(&call) {
                 continue;
             }
             barriers.push_back((call, barrier));
-            if let Some(asked) = self.hosted.placing.remove(&call) {
+            if let Some(asked) = hosted.placing.remove(&call) {
                 deferred.push((asked, barrier));
             }
         }
-        barriers.append(&mut self.hosted.barriers);
-        self.hosted.barriers = barriers;
-        deferred.append(&mut self.hosted.deferred);
-        self.hosted.deferred = deferred;
-        envelope.hold(self.hosted.barrier());
-        self.hosted.stirred = true;
+        barriers.append(&mut hosted.barriers);
+        hosted.barriers = barriers;
+        deferred.append(&mut hosted.deferred);
+        hosted.deferred = deferred;
+        envelope.hold(hosted.barrier());
+        hosted.stirred = true;
         Ok(())
     }
 

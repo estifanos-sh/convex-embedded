@@ -48,10 +48,14 @@ Broken:
     no step does, and it settles each call it holds unstarted refused by the end's code beside
     what it releases, for nothing of that call committed (storage/end.md, Unknown). A read the
     platform failed breaks nothing the first time (storage/end.md, Failed): a step whose owner
-    still holds the work it owes hands the error on as unread, the turn traces it `store.read`
-    and owes the next, and the step reads again when run; a read that fails for the same input again is the
-    store's failure, the first one's, so no step is retried without end (principles.NoLoss). A
-    step that took its work before its store failed it breaks as before, the reopen its retry.
+    still holds the work it owes, with that work's own budget, hands the error on as unread, the
+    turn traces it `store.read` and owes the next, and the step reads again when run: each step
+    reads its input without taking it and makes one durable write as its last fallible act, its
+    landing alone moving its owner on (storage/lifecycle.yaml, Owed). A read that fails for the
+    same input again, at whatever later turn, is the store's failure, the first one's, so no step
+    is retried without end (principles.NoLoss); another input's first failure does not count
+    against it, but two inputs' unread failures standing together in one turn, before its reply
+    traces the first, end the store with the first.
     The keys' keep is owed again: what a turn's answers and records moved is taken
     in memory, stays unkept and untold where the store fails the keep, and is kept, told and
     unsealed at the next turn (sync/sealer.yaml, Turn), as the asks a room's links made of its

@@ -107,7 +107,10 @@ pub struct Carry {
 }
 
 pub fn restoring(store: &EmbeddedStore) -> Result<usize, StorageError> {
-    store.outbox().restore().map(|restored| restored.written)
+    store
+        .outbox()
+        .restore_all()
+        .map(|restored| restored.written)
 }
 
 pub fn counted_carry(
@@ -281,7 +284,7 @@ pub fn unkept(dir: &Path, held: usize) -> Result<(bool, u64), StorageError> {
     drop(store);
     let store = reopen(&path, false)?;
     store.migration().prepare(&keeping())?;
-    store.outbox().restore()?;
+    store.outbox().restore_all()?;
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
     store.close()?;
     Ok((failed, rows))
@@ -357,7 +360,7 @@ pub fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
         inputs.now,
     )?;
     store.migration().prepare(&keeping())?;
-    store.outbox().restore()?;
+    store.outbox().restore_all()?;
     store.close()?;
     drop(store);
     let before = kept_fetched();
@@ -370,7 +373,7 @@ pub fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
         inputs.now,
     )?;
     store.migration().prepare(&keeping())?;
-    store.outbox().restore()?;
+    store.outbox().restore_all()?;
     let read = kept_fetched() - before;
     store.close()?;
     Ok(read)
@@ -473,7 +476,7 @@ pub fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
-    store.outbox().restore()?;
+    store.outbox().restore_all()?;
     let older = older(&store, held)?;
     store.close()?;
     Ok(older)
@@ -505,14 +508,14 @@ pub fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
     storage::FILES.fill(FULL as u64);
-    let failed = store.outbox().restore().is_err();
+    let failed = store.outbox().restore_all().is_err();
     storage::FILES.fill(0);
     // The full disk ends the instance (docs/spec/storage/end.md, Sync), which the core opens
     // again (Reopen), and that open's restore reads the kept copy again.
     drop(store);
     let store = reopen(&path, false)?;
     store.migration().prepare(&keeping())?;
-    store.outbox().restore()?;
+    store.outbox().restore_all()?;
     let left = older(&store, held)?;
     store.close()?;
     if !failed {
@@ -567,7 +570,7 @@ pub fn rotted(dir: &Path, held: usize, length: bool) -> Result<Rotted, StorageEr
     rot(&path, held / 2, length)?;
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
-    let restored = store.outbox().restore();
+    let restored = store.outbox().restore_all();
     let refused = u64::from(restored.is_err());
     let (written, damaged) = restored.map_or((0, 0), |restored| {
         (restored.written as u64, restored.damaged as u64)
@@ -577,7 +580,7 @@ pub fn rotted(dir: &Path, held: usize, length: bool) -> Result<Rotted, StorageEr
     drop(store);
     let store = reopen(&path, false)?;
     store.migration().prepare(&keeping())?;
-    let refused_later = u64::from(store.outbox().restore().is_err());
+    let refused_later = u64::from(store.outbox().restore_all().is_err());
     store.close()?;
     Ok(Rotted {
         refused,
@@ -608,7 +611,7 @@ pub fn revived(dir: &Path, held: usize) -> Result<u64, StorageError> {
     rot(&path, held - 1, false)?;
     let store = reopen(&path, false)?;
     store.migration().prepare(&keeping())?;
-    store.outbox().restore().ok();
+    store.outbox().restore_all().ok();
     start(&store)?;
     for at in 0..held {
         let write = RunWrite::Delete {
@@ -624,7 +627,7 @@ pub fn revived(dir: &Path, held: usize) -> Result<u64, StorageError> {
         effects: RunEffects::default(),
         changes: false,
     })?;
-    store.outbox().restore().ok();
+    store.outbox().restore_all().ok();
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
     store.close()?;
     Ok(rows)
@@ -638,7 +641,7 @@ pub fn retyping(dir: &Path, held: usize) -> Result<u64, StorageError> {
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&retyped())?;
-    store.outbox().restore()?;
+    store.outbox().restore_all()?;
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
     store.close()?;
     Ok(rows)
@@ -677,7 +680,7 @@ pub fn relocated(dir: &Path, held: usize) -> Result<Relocated, StorageError> {
         ));
     }
     store.outbox().carried()?;
-    store.outbox().restore().ok();
+    store.outbox().restore_all().ok();
     let held_now = |store: &EmbeddedStore| -> Result<Vec<bool>, StorageError> {
         (0..held)
             .map(|at| {
@@ -704,7 +707,7 @@ pub fn relocated(dir: &Path, held: usize) -> Result<Relocated, StorageError> {
         effects: RunEffects::default(),
         changes: false,
     })?;
-    store.outbox().restore().ok();
+    store.outbox().restore_all().ok();
     let again = held_now(&store)?;
     store.close()?;
     let count = |held: &mut dyn Iterator<Item = bool>| held.filter(|held| *held).count() as u64;
@@ -779,7 +782,7 @@ fn kept_again(
         })?;
     }
     store.outbox().carried()?;
-    store.outbox().restore()?;
+    store.outbox().restore_all()?;
     for id in &replayed {
         let seq =
             store.remote().envelope().seq(id)?.ok_or_else(|| {
@@ -789,4 +792,142 @@ fn kept_again(
     }
     store.outbox().keep()?;
     store.close()
+}
+
+/// What a restore over `held` kept rows in several batches, `held` revisions and `held` kept
+/// files came to, one of
+/// its transactions failed once and each failed step read again once, as the core's carry runs it.
+pub struct Faulted {
+    /// Whether the armed failure was taken.
+    pub taken: bool,
+    /// Whether the restore came to its end.
+    pub stood: bool,
+    /// The rows and files the store holds after it.
+    pub restored: u64,
+    /// The rows and files the restore reported written, which the carry owes replication for.
+    pub reported: u64,
+    /// The error the restore answered, if it did not stand.
+    pub error: Option<String>,
+}
+
+/// Which of a restore's I/Os fails once.
+#[derive(Clone, Copy)]
+pub enum Fault {
+    None,
+    /// A keys transaction's read, as `restore_row`'s.
+    Read(u64),
+    /// A file write, sync or truncate, as `stage_append`'s arena append.
+    Write(u64),
+}
+
+/// The file operations `fail_after` counts.
+fn operations() -> u64 {
+    storage::FILES
+        .read()
+        .iter()
+        .map(|tally| tally.writes + tally.syncs + tally.orders + tally.truncates)
+        .sum()
+}
+
+/// docs/spec/storage/outbox.md, Reconcile, Restored: the transactions and file operations a
+/// restore begins, and what it comes to with `fault` failed once.
+pub fn faulted(
+    dir: &Path,
+    held: usize,
+    fault: Fault,
+) -> Result<((u64, u64), Faulted), StorageError> {
+    let name = format!("scale-faulted-{held}");
+    let (path, store, _) = keeper(dir, &name, held)?;
+    drafted(&store, held, false, 2, &noise(storage::STEP / 2))?;
+    store.outbox().keep()?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&keeping())?;
+    let (before, ops) = (
+        storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed),
+        operations(),
+    );
+    let unread = || {
+        storage::UNREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    match fault {
+        Fault::None => {}
+        Fault::Read(skip) => *unread() = Some((skip, 1)),
+        Fault::Write(skip) => storage::FILES.fail_after(Some(skip)),
+    }
+    let reported = stepped(&store);
+    let taken = match fault {
+        Fault::Read(_) => unread().take().is_none(),
+        // A write's failure is not counted apart; the sweep stays within the clean run's.
+        Fault::None | Fault::Write(_) => true,
+    };
+    storage::FILES.fail_after(None);
+    let began = (
+        storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed) - before,
+        operations() - ops,
+    );
+    let error = reported.as_ref().err().map(ToString::to_string);
+    if store.ended() {
+        return Ok((
+            began,
+            Faulted {
+                taken,
+                stood: false,
+                restored: 0,
+                reported: 0,
+                error,
+            },
+        ));
+    }
+    let mut restored = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default()
+        + u64::try_from(store.doc().count().read(REVISIONS)?).unwrap_or_default();
+    for at in 0..held {
+        restored += u64::from(
+            store
+                .upload()
+                .read(&crate::fixture::minted("_storage", at))?
+                .is_some(),
+        );
+    }
+    store.close()?;
+    Ok((
+        began,
+        Faulted {
+            taken,
+            stood: reported.is_ok(),
+            restored,
+            reported: reported.unwrap_or_default(),
+            error,
+        },
+    ))
+}
+
+/// A failed step read again once, as an owed step is. `fail_after` fails every operation after
+/// its count, so the disk mends before the step runs again: the failure is one, not a dead disk.
+fn again<T>(work: &mut dyn FnMut() -> Result<T, StorageError>) -> Result<T, StorageError> {
+    work().or_else(|error| {
+        storage::FILES.fail_after(None);
+        if error.rereads() { work() } else { Err(error) }
+    })
+}
+
+/// The carry's restore steps in turn, each landing's count summed.
+fn stepped(store: &EmbeddedStore) -> Result<u64, StorageError> {
+    again(&mut || store.outbox().unleave())?;
+    let Some(mut restoring) = again(&mut || store.outbox().open())? else {
+        return Ok(0);
+    };
+    let mut written = 0;
+    loop {
+        let batch = again(&mut || store.outbox().restore(&restoring))?;
+        written += batch.written() as u64;
+        if restoring.land(batch) {
+            break;
+        }
+    }
+    again(&mut || store.outbox().shelve(&restoring))?;
+    Ok(written)
 }

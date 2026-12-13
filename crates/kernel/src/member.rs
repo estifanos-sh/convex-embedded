@@ -129,9 +129,7 @@ impl Core {
         if !self.receipts.owed() {
             return;
         }
-        if let Err(error) = self.store.step(&mut |store| self.receipts.write(store)) {
-            self.broken.unread(error);
-        }
+        self.receipts.write(&self.store, &mut self.broken);
     }
 
     pub(super) fn coordinate(&mut self) {

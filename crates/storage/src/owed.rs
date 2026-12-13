@@ -15,6 +15,12 @@ impl<I> Owed<I> {
         }
     }
 
+    pub fn into_input(self) -> I {
+        match self {
+            Self::Fresh(input) | Self::Again { input, .. } => input,
+        }
+    }
+
     /// docs/spec/storage/end.md, Failed
     #[cold]
     #[optimize(size)]

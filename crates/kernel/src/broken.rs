@@ -1,7 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Broken
 
 use binding::Failure;
-use storage::StorageError;
+use storage::{EmbeddedStore, Owed, StorageError};
 
 /// docs/spec/runtime/kernel.yaml, Broken
 #[derive(Default)]
@@ -15,9 +15,16 @@ enum State {
     #[default]
     Sound,
     Unread(Failure),
-    Reread(Failure),
     Broken(Failure),
     Unanswered(Failure),
+}
+
+/// docs/spec/runtime/kernel.yaml, Broken
+#[must_use]
+pub(crate) enum Took<I, P> {
+    Landed(I, P),
+    Owed(Owed<I>),
+    Broke,
 }
 
 impl Broken {
@@ -26,10 +33,7 @@ impl Broken {
     #[optimize(size)]
     #[inline(never)]
     pub(crate) fn fail(&mut self, failure: Failure) {
-        if matches!(
-            self.state,
-            State::Sound | State::Unread(_) | State::Reread(_)
-        ) {
+        if matches!(self.state, State::Sound | State::Unread(_)) {
             self.state = State::Broken(failure);
         }
     }
@@ -39,20 +43,93 @@ impl Broken {
     #[optimize(size)]
     #[inline(never)]
     pub(crate) fn unread(&mut self, error: StorageError) {
-        if !error.rereads() {
-            return self.fail(error.into());
-        }
-        self.reread(error.into());
+        self.noted(Err(error));
     }
 
-    /// docs/spec/runtime/kernel.yaml, Broken, Leased; docs/spec/storage/end.md, Failed
+    /// docs/spec/runtime/kernel.yaml, Broken, Owes; docs/spec/storage/lifecycle.yaml, Owed
+    pub(crate) fn step<I, L, P>(
+        &mut self,
+        store: &EmbeddedStore,
+        owed: Owed<I>,
+        lent: &mut L,
+        read: impl FnOnce(&I, &mut L, &storage::Step<'_>) -> Result<P, StorageError>,
+    ) -> Took<I, P> {
+        let mut read = Some(read);
+        let mut answer = None;
+        let exit = store.step(&mut |step| {
+            if let Some(read) = read.take() {
+                answer = Some(read(owed.input(), lent, step)?);
+            }
+            Ok(())
+        });
+        match exit.and_then(|()| answer.ok_or(StorageError::Ended)) {
+            Ok(answer) => Took::Landed(owed.into_input(), answer),
+            Err(error) => self.owe(owed, error).map_or(Took::Broke, Took::Owed),
+        }
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Owed
+    pub(crate) fn read<P>(
+        &mut self,
+        store: &EmbeddedStore,
+        slot: &mut Owed<()>,
+        read: impl FnOnce(&EmbeddedStore) -> Result<P, StorageError>,
+    ) -> Option<P> {
+        let answer = read(store);
+        self.slot(slot, answer)
+    }
+
+    pub(crate) fn slot<P>(
+        &mut self,
+        slot: &mut Owed<()>,
+        answer: Result<P, StorageError>,
+    ) -> Option<P> {
+        let owed = std::mem::replace(slot, Owed::Fresh(()));
+        match answer {
+            Ok(answer) => Some(answer),
+            Err(error) => {
+                if let Some(again) = self.owe(owed, error) {
+                    *slot = again;
+                }
+                None
+            }
+        }
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Owed
+    pub(crate) fn owe<I>(&mut self, owed: Owed<I>, error: StorageError) -> Option<Owed<I>> {
+        // docs/spec/storage/end.md, Failed
+        if !error.rereads() {
+            self.fail(error.into());
+            return None;
+        }
+        match owed.unread(error) {
+            Ok(again) => {
+                if let Owed::Again { first, .. } = &again {
+                    self.noted(Ok(first));
+                }
+                Some(again)
+            }
+            Err(first) => {
+                self.fail(first.into());
+                None
+            }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Broken
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    pub(crate) fn reread(&mut self, failure: Failure) {
+    fn noted(&mut self, error: Result<&StorageError, StorageError>) {
+        let failure = match error {
+            Ok(first) => Failure::from(first.clone()),
+            Err(error) if error.rereads() => Failure::from(error),
+            Err(error) => return self.fail(error.into()),
+        };
         self.state = match std::mem::take(&mut self.state) {
             State::Sound => State::Unread(failure),
-            State::Reread(first) => State::Broken(first),
+            State::Unread(first) => State::Broken(first),
             held => held,
         };
     }
@@ -60,11 +137,7 @@ impl Broken {
     /// docs/spec/runtime/kernel.yaml, Broken, Owes
     pub(crate) fn turned(&mut self) -> Option<Failure> {
         match std::mem::take(&mut self.state) {
-            State::Unread(failure) => {
-                self.state = State::Reread(failure.clone());
-                Some(failure)
-            }
-            State::Reread(_) => None,
+            State::Unread(failure) => Some(failure),
             held => {
                 self.state = held;
                 None

@@ -177,9 +177,7 @@ impl Core {
             }
             _ => Ok(()),
         };
-        if let Err(error) = written {
-            self.broken.unread(error);
-        }
+        self.broken.slot(&mut self.budgets.found, written);
     }
 
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads

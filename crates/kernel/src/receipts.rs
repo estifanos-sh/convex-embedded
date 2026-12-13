@@ -3,7 +3,9 @@
 use std::collections::VecDeque;
 
 use binding::CoreAnswer;
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, Owed, StorageError};
+
+use crate::broken::{Broken, Took};
 
 /// docs/spec/runtime/kernel.yaml, Fenced
 pub(crate) enum Receipt {
@@ -41,16 +43,16 @@ impl Receipt {
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/storage/end.md, Failed
+/// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/storage/lifecycle.yaml, Owed
 #[derive(Default)]
 pub(crate) struct Receipts {
-    unwritten: VecDeque<Receipt>,
+    unwritten: VecDeque<Owed<Receipt>>,
 }
 
 impl Receipts {
     /// docs/spec/runtime/kernel.yaml, Fenced
     pub(crate) fn owe(&mut self, receipt: Receipt) {
-        self.unwritten.push_back(receipt);
+        self.unwritten.push_back(Owed::Fresh(receipt));
     }
 
     /// docs/spec/runtime/kernel.yaml, Fenced
@@ -59,24 +61,32 @@ impl Receipts {
     }
 
     /// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/storage/end.md, Failed
-    pub(crate) fn write(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        while let Some(receipt) = self.unwritten.front() {
-            let mutation = store.mutation();
-            let held = mutation.receipt();
-            match receipt {
-                Receipt::Ack { client, mutations } => held.ack(client, mutations),
-                Receipt::Keep { client, mutations } => held.keep(client, mutations),
-                Receipt::Clear { client } => held.clear(client),
-                Receipt::Answer {
-                    client,
-                    mutation,
-                    answer,
-                } => crate::handlers::keep(store, client, mutation, answer),
-                Receipt::Floor { floor } => store.fields().floor(*floor),
-                Receipt::Flush => held.flush(),
-            }?;
-            self.unwritten.pop_front();
+    pub(crate) fn write(&mut self, store: &EmbeddedStore, broken: &mut Broken) {
+        while let Some(owed) = self.unwritten.pop_front() {
+            match broken.step(store, owed, &mut (), |receipt, (), step| {
+                written(step, receipt)
+            }) {
+                Took::Landed(..) => {}
+                Took::Owed(owed) => return self.unwritten.push_front(owed),
+                Took::Broke => return,
+            }
         }
-        Ok(())
+    }
+}
+
+fn written(store: &EmbeddedStore, receipt: &Receipt) -> Result<(), StorageError> {
+    let mutation = store.mutation();
+    let held = mutation.receipt();
+    match receipt {
+        Receipt::Ack { client, mutations } => held.ack(client, mutations),
+        Receipt::Keep { client, mutations } => held.keep(client, mutations),
+        Receipt::Clear { client } => held.clear(client),
+        Receipt::Answer {
+            client,
+            mutation,
+            answer,
+        } => crate::handlers::keep(store, client, mutation, answer),
+        Receipt::Floor { floor } => store.fields().floor(*floor),
+        Receipt::Flush => held.flush(),
     }
 }

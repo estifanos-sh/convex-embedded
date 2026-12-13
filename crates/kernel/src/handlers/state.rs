@@ -1,6 +1,5 @@
 //! docs/spec/runtime/dispatch.yaml, Run, Port
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -9,8 +8,7 @@ use runtime::RunId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use storage::push::{Call, Checkpoint, File};
 use storage::{
-    Bound, ColValue, FileMetadata, JobCompletion, Order, RunPushed, ScheduledJob, StorageError,
-    TableDef,
+    Bound, ColValue, FileMetadata, JobCompletion, Order, RunPushed, ScheduledJob, TableDef,
 };
 use value::{Tag, Value, Writer};
 
@@ -337,39 +335,6 @@ pub(crate) struct Pins {
     pub(crate) bounds: Vec<String>,
 }
 
-/// docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Recorded
-#[derive(Default)]
-pub(crate) struct Reread(Cell<Option<Failure>>);
-
-impl Reread {
-    /// docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Recorded
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn typed(&self, error: StorageError) -> Box<Failure> {
-        Box::new(self.failure(error))
-    }
-
-    /// docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Recorded
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn failure(&self, error: StorageError) -> Failure {
-        let rereads = error.rereads();
-        let failure = Failure::from(error);
-        if rereads {
-            let first = self.0.take();
-            self.0.set(first.or_else(|| Some(failure.clone())));
-        }
-        failure
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Recorded, Leased
-    pub(crate) fn take(&self) -> Option<Failure> {
-        self.0.take()
-    }
-}
-
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each is an independent fact of one run, not a state"
@@ -413,8 +378,6 @@ pub(crate) struct State {
     pub(crate) snapshot: Option<i64>,
     pub(crate) request_id: String,
     pub(crate) job: Option<String>,
-    /// docs/spec/storage/end.md, Failed
-    pub(crate) reread: Reread,
     pub(crate) token: Option<String>,
 }
 
@@ -465,7 +428,6 @@ impl State {
             snapshot: None,
             request_id,
             job: grant.job,
-            reread: Reread::default(),
             token: grant.token,
         }
     }

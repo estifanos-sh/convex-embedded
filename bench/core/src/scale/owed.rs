@@ -1,27 +1,27 @@
 //! `owed <pack> [dir]`: a scheduled job's turns the platform fails once end nothing and lose
 //! nothing (docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Leased). A mutation
-//! schedules one job at once: `local/shapes:overwrite`, which throws at its `unique` read where
-//! the device holds two rows under its key and is settled `failed` with that error;
+//! schedules one job at once: `local/shapes:overwrite`, which throws at its `unique` read where the
+//! device holds two rows under its key and is settled `failed` with that error;
 //! `local/shapes:insert`, which commits one row a run; or the action `local/jobs:jobAct`, which
 //! inserts a row and then reads it. The gate first counts the transactions the job's turns begin,
-//! then fails each of them once, a fresh device a transaction. A mutation's job reads as the job
-//! no failure touched reads, its state, its error and its table's rows, the run a failed read
-//! ended run again, so the committing job wrote once; an action's job settles `failed` at its
-//! first failure and is never owed, its row written once at most. Then, for every transaction
-//! that owed the committing job, the turn that runs it again has each of its transactions failed
-//! once: every such failure ends the store, whichever step takes it, and the turn it ended runs
-//! the job no more, so the table holds no row and the job is not complete; the host's relaunch
-//! over that store, told to run its jobs, runs the orphaned job once
-//! (docs/spec/runtime/kernel.yaml, Broken, Leased). Then an instance that ends under the core
-//! while the job's run is owed: the reopened instance runs it once. Last, a host's call in a turn
-//! a step broke before starting it (docs/spec/storage/end.md, Unknown): a sign-out's read fails
-//! once, and the turn after takes a second sign-out and a mutation, each of its transactions
-//! failed once. A failure before the call's own first transaction is the second of the turn's
-//! admission, which breaks the turn: the call is settled refused `EMBEDDED_STORE_ENDED`, the
-//! store ends holding no row, and the host's next open, calling again, writes one. A failure the
-//! call outlives is handed on: the store ends, as a second failed read in the turn that reads
-//! again ends it, or the turn that took it owes another and a turn traces the failed read
-//! (docs/spec/runtime/kernel.yaml, Broken, Owes).
+//! then fails each of them once, a fresh device a transaction. A mutation's job reads as the job no
+//! failure touched reads, its state, its error and its table's rows, the run a failed read ended
+//! run again, so the committing job wrote once; an action's job settles `failed` at its first
+//! failure and is never owed, its row written once at most. Then, for every transaction that owed
+//! the committing job, the turn that runs it again has each of its transactions failed once: a
+//! failure the job's second run takes ends the store, and the turn it ended runs the job no more,
+//! so the table holds no row and the job is not complete; a failure another step takes, the
+//! expiry's among them, is that step's first, so the store stands and the job runs once, complete
+//! with its one row. Either way the host's relaunch over that store, told to run its jobs, reads
+//! the job complete and its one row (docs/spec/runtime/kernel.yaml, Broken, Leased). Then an
+//! instance that ends under the core while the job's run is owed: the reopened instance runs it
+//! once. Last, a host's mutation after a sign-out's read failed once (docs/spec/storage/end.md,
+//! Failed): the turn after takes a second sign-out and the mutation, each of its transactions
+//! failed once. The sign-out's admission landed in the turn it failed, so a failure before the
+//! call's own first transaction is another input's first: the turn traces it and serves on, and the
+//! call returns with its row. A failure the call outlives is handed on: the turn that took it owes
+//! another and a turn traces the failed read, and the host's next open, calling again, writes one
+//! more row (docs/spec/runtime/kernel.yaml, Broken, Owes).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -498,7 +498,13 @@ fn twice(pack: &str, dir: &Path, owed: &[u64]) -> Result<bool, String> {
         for armed in 0..clean.began {
             let (one, relaunched) = again(pack, dir, skip, Some(armed))?;
             let second = one.owed == 2;
-            let kept = one.failed && !one.stood && one.read.rows == 0 && !one.read.complete();
+            // docs/spec/runtime/kernel.yaml, Broken: only the job's own second failure is the
+            // store's; another step's is its first, and the job runs once beside it.
+            let kept = if second {
+                one.failed && !one.stood && one.read.rows == 0 && !one.read.complete()
+            } else {
+                one.failed && one.stood && one.read.rows == 1 && one.read.complete()
+            };
             let ran = relaunched.rows == 1 && relaunched.complete();
             println!(
                 "owed: the job transaction {skip} owed, transaction {armed} of {} of the turn after failed once: taken {}, the store stood {}, the job's second run took it {second}, jobs [{}], rows {}, kept {kept}; relaunched: jobs [{}], rows {}, ran once {ran}",
@@ -527,7 +533,7 @@ fn twice(pack: &str, dir: &Path, owed: &[u64]) -> Result<bool, String> {
         unrun,
     );
     println!(
-        "owed: of {devices} transactions of the turn after a job was owed, failed once, a device each: the job's second run took the failure at {reran}, a step before it at {}; the store stood, the table held a row or the job read complete after that turn at {unkept}; the relaunch read other than the job complete and its one row at {unrun}",
+        "owed: of {devices} transactions of the turn after a job was owed, failed once, a device each: the job's second run took the failure at {reran}, another step at {}; the store read otherwise than ended after the job's second failure, or than standing with the job complete and its one row after another step's, at {unkept}; the relaunch read other than the job complete and its one row at {unrun}",
         devices - reran
     );
     if reran == 0 || reran == devices {
@@ -701,9 +707,11 @@ fn admitted(pack: &str, dir: &Path, armed: Option<u64>) -> Result<Admitted, Stri
 }
 
 /// A host's mutation in the turn after a sign-out's read failed, each of that turn's transactions
-/// failed once: a failure before the call's own first transaction breaks the turn before the call
-/// starts, which is refused by the end's code and wrote nothing; at every one the call is
-/// answered, its row written exactly where it returned, and the host's next open writes one more.
+/// failed once: the sign-out's admission landed in the turn it failed, so a failure before the
+/// call's own first transaction is another input's first, which the turn traces and serves on
+/// past: the store stands and the call returns with its row (docs/spec/runtime/kernel.yaml,
+/// Broken). At every one the call is answered, its row written exactly where it returned, and the
+/// host's next open writes one more.
 fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
     let clean = admitted(pack, dir, None)?;
     if !clean.stood || clean.answer != Answer::Returned || clean.rows != 1 || clean.again != 2 {
@@ -714,14 +722,13 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
         devices.push(admitted(pack, dir, Some(armed))?);
     }
     let own = Answer::Failed(Some("EMBEDDED_STORAGE".to_owned()));
-    let ended = Answer::Failed(Some("EMBEDDED_STORE_ENDED".to_owned()));
     let first = (devices.iter())
         .position(|one| one.stood && one.answer == own)
         .ok_or("no failed transaction was the mutation's own")?;
     if first == 0 {
         return Err("no transaction came before the mutation's own".to_owned());
     }
-    let (mut unrefused, mut inexact, mut swallowed, mut returned) = (0, 0u64, 0u64, 0u64);
+    let (mut unserved, mut inexact, mut swallowed, mut returned) = (0, 0u64, 0u64, 0u64);
     for (armed, one) in devices.iter().enumerate() {
         let before = armed < first;
         let once = one.failed
@@ -731,10 +738,10 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
                 Answer::Failed(_) => one.rows == 0,
                 Answer::Unanswered => false,
             };
-        let refused = !one.stood && one.answer == ended && one.rows == 0;
+        let served = one.stood && one.answer == Answer::Returned && one.rows == 1;
         let past = one.failed && one.answer == Answer::Returned;
         println!(
-            "owed: a mutation in the turn after a sign-out's read failed, transaction {armed} of {} failed once: before the mutation's own {before}, taken {}, the store stood {}, answered {}, rows {}, rows once called again {}, exactly once {once}, refused by the end {refused}, handed on {}",
+            "owed: a mutation in the turn after a sign-out's read failed, transaction {armed} of {} failed once: before the mutation's own {before}, taken {}, the store stood {}, answered {}, rows {}, rows once called again {}, exactly once {once}, served {served}, handed on {}",
             clean.began,
             one.failed,
             one.stood,
@@ -743,7 +750,7 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
             one.again,
             one.handed,
         );
-        unrefused += u64::from(before && !refused);
+        unserved += u64::from(before && !served);
         inexact += u64::from(!once);
         returned += u64::from(past);
         swallowed += u64::from(past && !one.handed);
@@ -752,13 +759,13 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
     println!(
         "{}",
         super::gate(
-            "owed: a mutation in a turn its admission broke before starting it".to_owned(),
-            "not refused",
+            "owed: a mutation behind another input's first failed read in its turn".to_owned(),
+            "not served",
             "devices",
             (started, started),
-            (unrefused, unrefused),
+            (unserved, unserved),
             "= 0",
-            unrefused == 0
+            unserved == 0
         )
     );
     // docs/spec/runtime/kernel.yaml, Broken, Owes
@@ -781,10 +788,10 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
         inexact,
     );
     println!(
-        "owed: of {} transactions of the turn that takes a sign-out and a mutation after a sign-out's read failed, a device each: {first} came before the mutation's own, and the mutation was not refused `EMBEDDED_STORE_ENDED` with no row and the store ended at {unrefused}; the mutation was unanswered, its row not written exactly where it returned, or the next open's call did not write one more at {inexact}",
+        "owed: of {} transactions of the turn that takes a sign-out and a mutation after a sign-out's read failed, a device each: {first} came before the mutation's own, and the store did not stand with the mutation returned and its row at {unserved}; the mutation was unanswered, its row not written exactly where it returned, or the next open's call did not write one more at {inexact}",
         clean.began
     );
-    Ok(unrefused == 0 && swallowed == 0 && exact)
+    Ok(unserved == 0 && swallowed == 0 && exact)
 }
 
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {

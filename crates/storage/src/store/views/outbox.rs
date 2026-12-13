@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::scoped;
 use crate::arena::Arenas;
 use crate::keyspace::names::Kind;
-use crate::outbox::{Carried, Filed, Frame, Items, Keep, Latest, Restored, rename};
+use crate::outbox::{At, Carried, Filed, Frame, Items, Keep, Latest, Pinned, Restored, rename};
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::revision::REVISIONS;
@@ -28,6 +28,44 @@ pub struct Replayed {
     pub module_graph_hash: String,
 }
 
+/// docs/spec/storage/outbox.md, Restored
+pub struct Opened {
+    items: Items,
+    at: At,
+    latest: Latest,
+    unshelved: Vec<(u64, u64)>,
+    damaged: usize,
+    written: usize,
+    pinned: Pinned,
+}
+
+impl Opened {
+    /// docs/spec/storage/outbox.md, Restored
+    pub fn land(&mut self, batch: Batch) -> bool {
+        self.at = batch.at;
+        self.unshelved.extend(batch.restored);
+        self.damaged += batch.damaged;
+        self.written += batch.written;
+        batch.end
+    }
+}
+
+/// docs/spec/storage/outbox.md, Restored
+pub struct Batch {
+    at: At,
+    restored: Vec<(u64, u64)>,
+    damaged: usize,
+    written: usize,
+    end: bool,
+}
+
+impl Batch {
+    #[must_use]
+    pub const fn written(&self) -> usize {
+        self.written
+    }
+}
+
 /// docs/spec/storage/outbox.md, Reconcile
 #[cfg(feature = "counters")]
 pub struct ReplayCommit {
@@ -48,14 +86,66 @@ impl Outbox<'_> {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub fn restore(&self) -> Result<Restored, StorageError> {
+    pub fn unleave(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read().as_ref().to_owned();
-            txn.driver
-                .outbox_restoring(&identity, &mut |items, latest, held| {
-                    txn.restore_all(items, latest, held)
-                })
+            txn.driver.outbox_unleave(&identity)
         })
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub fn open(&self) -> Result<Option<Opened>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read().as_ref().to_owned();
+            Ok(txn
+                .driver
+                .outbox_open(&identity)?
+                .map(|(items, latest, pinned)| Opened {
+                    items,
+                    at: At::default(),
+                    latest,
+                    unshelved: Vec::new(),
+                    damaged: 0,
+                    written: 0,
+                    pinned,
+                }))
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub fn restore(&self, restoring: &Opened) -> Result<Batch, StorageError> {
+        self.store.read(|txn| {
+            txn.restore_batch(
+                &mut restoring.items.reopened(restoring.at),
+                &restoring.latest,
+            )
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub fn shelve(&self, restoring: &Opened) -> Result<Restored, StorageError> {
+        self.store.read(|txn| {
+            txn.driver.outbox_shelve(
+                &restoring.pinned,
+                restoring.items.identity(),
+                &restoring.unshelved,
+            )?;
+            Ok(Restored {
+                written: restoring.written,
+                damaged: restoring.damaged,
+            })
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    #[cfg(feature = "counters")]
+    pub fn restore_all(&self) -> Result<Restored, StorageError> {
+        self.unleave()?;
+        let Some(mut restoring) = self.open()? else {
+            return Ok(Restored::default());
+        };
+        while !restoring.land(self.restore(&restoring)?) {}
+        self.shelve(&restoring)
     }
 
     pub fn carry(&self) -> Result<Vec<Carried>, StorageError> {
@@ -413,15 +503,14 @@ impl Txn<'_> {
         Ok(kept)
     }
 
-    fn restore_all(
-        &self,
-        items: &mut Items,
-        latest: &Latest,
-        held: &mut Vec<(u64, u64)>,
-    ) -> Result<usize, StorageError> {
+    /// docs/spec/storage/outbox.md, Restored
+    fn restore_batch(&self, items: &mut Items, latest: &Latest) -> Result<Batch, StorageError> {
         let mut rows = Restore::default();
         let mut written = 0;
-        while let Some(keep) = items.next()? {
+        let end = loop {
+            let Some(keep) = items.next()? else {
+                break true;
+            };
             match keep {
                 Keep::Row {
                     table,
@@ -440,9 +529,6 @@ impl Txn<'_> {
                     if let Some(row) = restored {
                         written += row;
                         rows.restored.push(extent);
-                        if rows.bytes >= lsm::STEP {
-                            self.restore_flush(&mut rows, held)?;
-                        }
                     }
                 }
                 Keep::Pair { table, from, to } => {
@@ -452,9 +538,6 @@ impl Txn<'_> {
                     rows.bytes += table.len() + from.len() + to.len();
                     rows.pairs.push((table, from, to));
                     rows.restored.push(items.done()?);
-                    if rows.bytes >= lsm::STEP {
-                        self.restore_flush(&mut rows, held)?;
-                    }
                 }
                 Keep::File {
                     id,
@@ -463,6 +546,16 @@ impl Txn<'_> {
                     created,
                     size,
                 } => {
+                    if !rows.restored.is_empty() {
+                        let at = items.before();
+                        return Ok(Batch {
+                            at,
+                            restored: self.restore_flush(&mut rows)?,
+                            damaged: items.damaged(),
+                            written,
+                            end: false,
+                        });
+                    }
                     let metadata = FileMetadata {
                         storage_id: id,
                         sha256: String::new(),
@@ -473,18 +566,31 @@ impl Txn<'_> {
                         updated_time: created,
                     };
                     match self.restore_file(items, metadata, size) {
-                        Ok(file) => {
-                            written += file;
-                            held.push(items.done()?);
+                        Ok((file, extent)) => {
+                            return Ok(Batch {
+                                at: items.after(),
+                                restored: vec![extent],
+                                damaged: items.damaged(),
+                                written: file,
+                                end: false,
+                            });
                         }
                         Err(StorageError::Outbox(_)) => items.abandon()?,
                         Err(error) => return Err(error),
                     }
                 }
             }
-        }
-        self.restore_flush(&mut rows, held)?;
-        Ok(written)
+            if rows.bytes >= lsm::STEP {
+                break false;
+            }
+        };
+        Ok(Batch {
+            at: items.after(),
+            restored: self.restore_flush(&mut rows)?,
+            damaged: items.damaged(),
+            written,
+            end,
+        })
     }
 
     fn keep_rows(&self, table: &str, revisions: bool) -> Result<usize, StorageError> {
@@ -641,13 +747,9 @@ impl Txn<'_> {
         Ok(Some(fields))
     }
 
-    fn restore_flush(
-        &self,
-        rows: &mut Restore<'_>,
-        held: &mut Vec<(u64, u64)>,
-    ) -> Result<(), StorageError> {
+    fn restore_flush(&self, rows: &mut Restore<'_>) -> Result<Vec<(u64, u64)>, StorageError> {
         if rows.restored.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let device = std::mem::take(&mut rows.device);
         let remote = std::mem::take(&mut rows.remote);
@@ -672,18 +774,18 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        held.extend(restored);
-        Ok(())
+        Ok(restored)
     }
 
+    /// docs/spec/storage/outbox.md, Restored
     fn restore_file(
         &self,
         items: &mut Items,
         mut metadata: FileMetadata,
         size: u64,
-    ) -> Result<usize, StorageError> {
+    ) -> Result<(usize, (u64, u64)), StorageError> {
         if self.id_read("_storage", &metadata.storage_id)?.is_some() {
-            return Ok(0);
+            return Ok((0, items.done()?));
         }
         let stage = self.stage_open()?;
         let staged = self
@@ -693,12 +795,14 @@ impl Txn<'_> {
                 metadata.size = i64::try_from(size).map_err(|_| {
                     StorageError::InvalidArgument("the file is too large to size".to_owned())
                 })?;
-                self.atomic(|| self.file_store(stage, &metadata))
+                let extent = items.done()?;
+                self.atomic(|| self.file_store(stage, &metadata))?;
+                Ok(extent)
             });
         match staged {
-            Ok(()) => {
+            Ok(extent) => {
                 self.stage_forget(stage);
-                Ok(1)
+                Ok((1, extent))
             }
             Err(error) => {
                 self.stage_discard(stage);

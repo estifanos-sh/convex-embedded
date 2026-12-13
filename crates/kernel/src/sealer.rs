@@ -12,8 +12,6 @@ use seal::Entropy;
 use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSpec, StorageError};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
-use crate::handlers::Reread;
-
 pub(crate) use files::{Plain, Unread};
 #[cfg(feature = "counters")]
 pub use keys::Bench;
@@ -581,7 +579,6 @@ impl Sealer {
         &mut self,
         store: &EmbeddedStore,
         entropy: &mut Entropy,
-        reread: &Reread,
         sealed: &[crate::handlers::SealedArg],
         args: &mut Value,
     ) -> Result<(), Unsealed> {
@@ -648,7 +645,7 @@ impl Sealer {
                 };
                 let audience_table = declared.table.clone();
                 let audience = (audience_table.as_str(), row.as_str());
-                self.attach(store, entropy, reread, id, audience, (table, field))?;
+                self.attach(store, entropy, id, audience, (table, field))?;
                 continue;
             }
             let asking = self.online;

@@ -61,6 +61,9 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
         Done::Returned(value) => CoreAnswer::Returned { value },
         Done::Threw(failure) => CoreAnswer::Threw { failure: *failure },
         Done::Failed(failure) => CoreAnswer::Failed { failure: *failure },
+        Done::Unread(error) => CoreAnswer::Failed {
+            failure: error.into(),
+        },
     }
 }
 
@@ -72,6 +75,12 @@ fn uncaught(done: &Done) -> String {
             None => format!("Uncaught Error: {}", failure.message),
         },
         Done::Failed(failure) => format!("Uncaught Error: {}", failure.message),
+        Done::Unread(error) => {
+            format!(
+                "Uncaught Error: {}",
+                binding::Failure::from(error.clone()).message
+            )
+        }
         Done::Returned(_) => String::new(),
     }
 }
@@ -164,6 +173,7 @@ impl Core {
                     Done::Threw(failure) | Done::Failed(failure) => {
                         failure.code.as_deref().unwrap_or("threw")
                     }
+                    Done::Unread(_) => "unread",
                     Done::Returned(_) => "returned",
                 };
                 if let Some(mut trace) = self.outbox.traced() {
@@ -186,7 +196,7 @@ impl Core {
                     None | Some("EMBEDDED_INVALID_ARGUMENT") | UNHELD
                 ),
                 Done::Failed(failure) => failure.code.as_deref() == UNHELD,
-                Done::Returned(_) => false,
+                Done::Unread(_) | Done::Returned(_) => false,
             };
         deployment
             && self.answerable()
@@ -554,9 +564,8 @@ impl Core {
         if self.handlers.is_none() {
             return;
         }
-        if let Err(error) = self.schedule.expire(now, &self.store, &self.calls) {
-            self.broken.unread(error);
-        }
+        self.schedule
+            .expire(now, &self.store, &self.calls, &mut self.broken);
         self.jobs_written();
     }
 
@@ -580,13 +589,9 @@ impl Core {
         if self.handlers.is_none() || !self.is_open() {
             return;
         }
-        let leased = match self.schedule.serve(now, &self.store, &self.calls) {
-            Ok(leased) => leased,
-            Err(error) => {
-                self.broken.unread(error);
-                return;
-            }
-        };
+        let leased = self
+            .schedule
+            .serve(now, &self.store, &self.calls, &mut self.broken);
         let Some((job, partition)) = leased else {
             return self.jobs_written();
         };
@@ -622,21 +627,16 @@ impl Core {
         let Some(kind) = self.schedule.running() else {
             return;
         };
-        let outcome = match (&ran.done, kind, ran.reread) {
-            (Done::Returned(_), storage::ScheduledFunctionKind::Mutation, _) => Outcome::Committed,
-            (Done::Returned(_), storage::ScheduledFunctionKind::Action, _) => Outcome::Completed,
-            (_, storage::ScheduledFunctionKind::Mutation, Some(unread)) => {
-                self.schedule.owed();
-                return self.broken.reread(unread);
+        let outcome = match (ran.done, kind) {
+            (Done::Returned(_), storage::ScheduledFunctionKind::Mutation) => Outcome::Committed,
+            (Done::Returned(_), storage::ScheduledFunctionKind::Action) => Outcome::Completed,
+            (Done::Unread(error), storage::ScheduledFunctionKind::Mutation) => {
+                return self.schedule.unread(error, &mut self.broken);
             }
-            (done, _, _) => Outcome::Failed(uncaught(done)),
+            (done, _) => Outcome::Failed(uncaught(&done)),
         };
-        if let Err(error) = self
-            .schedule
-            .finished(now, &self.store, &self.calls, outcome)
-        {
-            self.broken.unread(error);
-        }
+        self.schedule
+            .finished(now, &self.store, &self.calls, outcome, &mut self.broken);
         self.jobs_written();
     }
 }

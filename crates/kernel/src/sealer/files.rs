@@ -9,7 +9,6 @@ use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
 use super::{Sealer, Unsealed, hosted, refused, sealed, unheld, unsealed_of};
-use crate::handlers::Reread;
 
 /// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -193,7 +192,6 @@ impl Sealer {
         &mut self,
         store: &EmbeddedStore,
         entropy: &mut Entropy,
-        reread: &Reread,
         id: &str,
         audience: (&str, &str),
         place: (&str, &str),
@@ -201,17 +199,13 @@ impl Sealer {
         let local = RowId::decode(id)
             .map(|row| store.id().resolve("_storage", row))
             .transpose()
-            .map_err(|error| reread.failure(error))?
+            .map_err(Failure::from)?
             .map_or_else(|| id.to_owned(), storage::Locus::into_id);
-        let Some(metadata) = store
-            .file()
-            .read(&local)
-            .map_err(|error| reread.failure(error))?
-        else {
+        let Some(metadata) = store.file().read(&local).map_err(Failure::from)? else {
             if store
                 .download()
                 .read(&local)
-                .map_err(|error| reread.failure(error))?
+                .map_err(Failure::from)?
                 .is_some()
             {
                 return Err(Unsealed {
@@ -225,14 +219,10 @@ impl Sealer {
                 refused("EMBEDDED_INVALID_ARGUMENT", &format!("File {id} not found")).into(),
             );
         };
-        if store
-            .file()
-            .unnamed(&local)
-            .map_err(|error| reread.failure(error))?
-        {
-            return self.seal_file(store, entropy, reread, &metadata, audience, place);
+        if store.file().unnamed(&local).map_err(Failure::from)? {
+            return self.seal_file(store, entropy, &metadata, audience, place);
         }
-        match self.opened_under(store, reread, &metadata, (audience, place)) {
+        match self.opened_under(store, &metadata, (audience, place)) {
             Ok(Some(_)) => Ok(()),
             Err(Unread::Refused(failure)) => Err(failure.into()),
             Ok(None) => Err(refused(
@@ -257,7 +247,6 @@ impl Sealer {
         &mut self,
         store: &EmbeddedStore,
         entropy: &mut Entropy,
-        reread: &Reread,
         metadata: &FileMetadata,
         audience: (&str, &str),
         place: (&str, &str),
@@ -285,22 +274,19 @@ impl Sealer {
         let body = store
             .file()
             .body(&metadata.sha256)
-            .map_err(|error| reread.failure(error))?
+            .map_err(Failure::from)?
             .ok_or_else(|| {
                 refused(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!("File {} not found", metadata.storage_id),
                 )
             })?;
-        let stage = store
-            .stage()
-            .open()
-            .map_err(|error| reread.failure(error))?;
+        let stage = store.stage().open().map_err(Failure::from)?;
         let written = Self::stream_file(store, &stream, &body, chunks, metadata, stage.stage)
             .and_then(|()| store.file().seal(&metadata.storage_id, stage.stage));
         if let Err(error) = written {
             store.stage().discard(stage.stage);
-            return Err(reread.failure(error).into());
+            return Err(Failure::from(error).into());
         }
         Ok(())
     }
@@ -355,7 +341,6 @@ impl Sealer {
     pub(crate) fn name(
         &mut self,
         store: &EmbeddedStore,
-        reread: &Reread,
         sealed_args: &[&str],
         args: &Value,
     ) -> Result<(), Failure> {
@@ -380,24 +365,16 @@ impl Sealer {
             });
         }
         for id in named {
-            if store
-                .file()
-                .name(&id)
-                .map_err(|error| reread.failure(error))?
-            {
+            if store.file().name(&id).map_err(Failure::from)? {
                 continue;
             }
-            let Some(metadata) = store
-                .file()
-                .read(&id)
-                .map_err(|error| reread.failure(error))?
-            else {
+            let Some(metadata) = store.file().read(&id).map_err(Failure::from)? else {
                 continue;
             };
             if metadata.content_type.as_deref() != Some(SEALED) {
                 continue;
             }
-            if let Ok(Some(_)) = self.opening(store, reread, &metadata) {
+            if let Ok(Some(_)) = self.opening(store, &metadata) {
                 return Err(refused(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!(
@@ -413,24 +390,23 @@ impl Sealer {
     pub(crate) fn opening(
         &mut self,
         store: &EmbeddedStore,
-        reread: &Reread,
         metadata: &FileMetadata,
     ) -> Result<Option<Plain>, Unread> {
         if metadata.content_type.as_deref() != Some(SEALED) || !self.filing() {
             return Ok(None);
         }
-        let Some((mut envelope, prefix)) = self.envelope(store, reread, metadata)? else {
+        let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {
             return Ok(None);
         };
         let Some((at, handle)) = header(&prefix, metadata)? else {
             return Ok(None);
         };
-        let audiences = self.audiences(store, reread, metadata, (at, handle))?;
+        let audiences = self.audiences(store, metadata, (at, handle))?;
         if audiences.is_empty() {
             return Ok(None);
         }
         let found = (at, handle);
-        match self.under(store, reread, &mut envelope, &prefix, found, &audiences)? {
+        match self.under(store, &mut envelope, &prefix, found, &audiences)? {
             Some(opening) => Ok(Some(opening)),
             None => Err(Unread::Refused(sealed(
                 "forged",
@@ -443,14 +419,13 @@ impl Sealer {
     fn opened_under(
         &mut self,
         store: &EmbeddedStore,
-        reread: &Reread,
         metadata: &FileMetadata,
         (audience, place): ((&str, &str), (&str, &str)),
     ) -> Result<Option<Plain>, Unread> {
         if metadata.content_type.as_deref() != Some(SEALED) {
             return Ok(None);
         }
-        let Some((mut envelope, prefix)) = self.envelope(store, reread, metadata)? else {
+        let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {
             return Ok(None);
         };
         let Some((at, handle)) = header(&prefix, metadata)? else {
@@ -460,14 +435,7 @@ impl Sealer {
             (audience.0.to_owned(), audience.1.to_owned()),
             vec![(place.0.to_owned(), place.1.to_owned())],
         )];
-        self.under(
-            store,
-            reread,
-            &mut envelope,
-            &prefix,
-            (at, handle),
-            &audiences,
-        )
+        self.under(store, &mut envelope, &prefix, (at, handle), &audiences)
     }
 
     /// docs/spec/sync/sealer.yaml, Streamed
@@ -478,13 +446,12 @@ impl Sealer {
     fn envelope(
         &self,
         store: &EmbeddedStore,
-        reread: &Reread,
         metadata: &FileMetadata,
     ) -> Result<Option<(Envelope, Vec<u8>)>, Unread> {
         let Some(body) = store
             .file()
             .body(&metadata.sha256)
-            .map_err(|error| Unread::Refused(reread.failure(error)))?
+            .map_err(|error| Unread::Refused(Failure::from(error)))?
         else {
             return Ok(None);
         };
@@ -498,7 +465,7 @@ impl Sealer {
         let length = (HEADER as u64).min(body.size);
         if !envelope
             .read(store, 0, length, &mut prefix)
-            .map_err(|error| Unread::Refused(reread.failure(error)))?
+            .map_err(|error| Unread::Refused(Failure::from(error)))?
         {
             return Ok(None);
         }
@@ -509,7 +476,6 @@ impl Sealer {
     fn audiences(
         &mut self,
         store: &EmbeddedStore,
-        reread: &Reread,
         metadata: &FileMetadata,
         (at, handle): (u32, [u8; HANDLE]),
     ) -> Result<Audiences, Unread> {
@@ -527,7 +493,7 @@ impl Sealer {
                 .collect();
             return Ok(vec![(audience, places)]);
         }
-        let failed = |error: StorageError| Unread::Refused(reread.failure(error));
+        let failed = |error: StorageError| Unread::Refused(error.into());
         let hosted_id = match RowId::decode(&metadata.storage_id) {
             Some(RowId::Hosted { .. }) => Some(metadata.storage_id.clone()),
             Some(row) => store
@@ -590,7 +556,6 @@ impl Sealer {
     fn under(
         &mut self,
         store: &EmbeddedStore,
-        reread: &Reread,
         envelope: &mut Envelope,
         prefix: &[u8],
         (at, handle): (u32, [u8; HANDLE]),
@@ -663,7 +628,7 @@ impl Sealer {
             };
             let found = keys.sender((table, row), at, handle, online, &mut opens);
             if let Some(error) = failed.take() {
-                return Err(Unread::Refused(reread.failure(error)));
+                return Err(Unread::Refused(Failure::from(error)));
             }
             match found {
                 Ok(()) => return Ok(opened),

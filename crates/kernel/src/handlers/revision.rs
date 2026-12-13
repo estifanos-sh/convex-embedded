@@ -8,7 +8,7 @@ use storage::{Locus, StorageError};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::meter::Reference;
-use super::session::{Fault, Session, fault, invalid, system, text, unsupported};
+use super::session::{Fault, Session, authored, fault, invalid, system, text, unsupported};
 
 pub(super) const CREATE: &str = "_component/embedded/rev:create";
 pub(super) const RETAIN: &str = "_component/embedded/rev:retain";
@@ -78,15 +78,11 @@ impl Session<'_, '_> {
         let mut references = self.state.meter.replaying().then(Vec::new);
         let (rev_id, moved) = self.revision_address(&expected, references.as_mut())?;
         if let Some(references) = &references {
-            let kept = self
-                .env
-                .store
-                .named(&expected.table)
-                .map_err(|error| self.state.reread.typed(error))?;
+            let kept = self.env.store.named(&expected.table).map_err(authored)?;
             self.state
                 .meter
                 .addressed(&expected.id, kept, moved, true, references)
-                .map_err(|error| self.state.reread.typed(error))?;
+                .map_err(authored)?;
         }
         let Value::Object(fields) = args else {
             return Ok(());
@@ -167,7 +163,7 @@ impl Session<'_, '_> {
         match self.env.store.walk(table) {
             Ok(walk) => Ok(walk),
             Err(StorageError::InvalidIdent(_)) => Ok(None),
-            Err(error) => Err(self.state.reread.typed(error)),
+            Err(error) => Err(authored(error)),
         }
     }
 
@@ -228,22 +224,15 @@ impl Session<'_, '_> {
                 }
                 Ok(lineage)
             })
-            .map_err(|error| self.state.reread.typed(error))?;
+            .map_err(authored)?;
         }
         let lineage = match value::RowId::decode(&row.id) {
-            Some(id)
-                if self
-                    .env
-                    .store
-                    .named(&row.table)
-                    .map_err(|error| self.state.reread.typed(error))? =>
-            {
-                self.env
-                    .store
-                    .id()
-                    .lineage(&row.table, id)
-                    .map_err(|error| self.state.reread.typed(error))?
-            }
+            Some(id) if self.env.store.named(&row.table).map_err(authored)? => self
+                .env
+                .store
+                .id()
+                .lineage(&row.table, id)
+                .map_err(authored)?,
             _ => row.id.clone(),
         };
         let moved = lineage != row.id;
@@ -322,7 +311,7 @@ impl Session<'_, '_> {
                 }
                 Ok(None)
             })
-            .map_err(|error| self.state.reread.typed(error))?;
+            .map_err(authored)?;
         }
         Ok(local)
     }

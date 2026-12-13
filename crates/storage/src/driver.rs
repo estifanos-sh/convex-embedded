@@ -7,7 +7,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::Keys;
 use crate::keyspace::names::Names;
-use crate::outbox::{Frame, Outbox, RESERVE, Restored, Restorer};
+use crate::outbox::{Frame, Items, Latest, Outbox, Pinned, RESERVE};
 
 #[cfg(feature = "counters")]
 mod cuts;
@@ -1116,60 +1116,35 @@ impl Driver {
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn outbox_restoring(
-        &self,
-        identity: &str,
-        work: Restorer<'_>,
-    ) -> Result<Restored, StorageError> {
+    pub(crate) fn outbox_unleave(&self, identity: &str) -> Result<(), StorageError> {
         self.outbox_keep(&mut |outbox| outbox.unleft(identity))?;
-        self.outbox_land()?;
-        let (restored, shelved) = {
-            let pinned = self.outbox_read(&mut Outbox::pin);
-            self.outbox_pinned(&pinned, identity, work)?
-        };
-        if shelved {
-            self.outbox
-                .lock()
-                .tidy()
-                .map_err(|error| self.outbox_failed(error))?;
-        }
-        Ok(restored)
+        self.outbox_land()
     }
 
     /// docs/spec/storage/outbox.md, Restored
-    fn outbox_pinned(
+    pub(crate) fn outbox_open(
         &self,
-        pinned: &crate::outbox::Pinned,
         identity: &str,
-        work: Restorer<'_>,
-    ) -> Result<(Restored, bool), StorageError> {
-        let Some(mut items) = self.outbox_read(&mut |outbox| outbox.items(identity)) else {
-            return Ok((Restored::default(), false));
+    ) -> Result<Option<(Items, Latest, Pinned)>, StorageError> {
+        let pinned = self.outbox_read(&mut Outbox::pin);
+        let Some(items) = self.outbox_read(&mut |outbox| outbox.items(identity)) else {
+            return Ok(None);
         };
         let latest = self.outbox_read(&mut |outbox| outbox.latest(identity))?;
-        let mut held = Vec::new();
-        let written = work(&mut items, &latest, &mut held);
-        let damaged = items.damaged();
-        let shelved = if held.is_empty() {
-            Ok(())
-        } else {
-            self.fence(false)
-                .and_then(|()| self.outbox_shelve(pinned, identity, &held))
-        };
-        let written = written?;
-        shelved.map(|()| (Restored { written, damaged }, !held.is_empty()))
+        Ok(Some((items, latest, pinned)))
     }
 
     /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn outbox_shelve(
         &self,
-        pinned: &crate::outbox::Pinned,
+        pinned: &Pinned,
         identity: &str,
         restored: &[(u64, u64)],
     ) -> Result<(), StorageError> {
         if restored.is_empty() {
             return Ok(());
         }
+        self.fence(false)?;
         self.outbox.lock().shelve(pinned, identity, restored);
         self.outbox_write(&[])?;
         Ok(())

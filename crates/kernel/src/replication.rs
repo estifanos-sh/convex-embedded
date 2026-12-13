@@ -750,9 +750,11 @@ impl Core {
         if self.replication.options.is_none() && self.replication.status.is_none() {
             return;
         }
-        match self.store.remote().pending().queued() {
-            Ok(queued) => self.status(queued, reach),
-            Err(error) => self.broken.unread(error),
+        let queued = (self.broken).read(&self.store, &mut self.budgets.counted, |step| {
+            step.remote().pending().queued()
+        });
+        if let Some(queued) = queued {
+            self.status(queued, reach);
         }
     }
 

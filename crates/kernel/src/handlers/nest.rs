@@ -170,7 +170,7 @@ impl Session<'_, '_> {
                 Err(error) => {
                     self.unstart(&name, staged);
                     self.unbudget(limits, stale);
-                    return Err(self.state.reread.typed(error));
+                    return Err(authored(error));
                 }
             };
             Some((
@@ -216,12 +216,7 @@ impl Session<'_, '_> {
             .as_ref()
             .and_then(|identity| identity.get("subject"))
             .and_then(Value::as_str);
-        let user = self
-            .env
-            .store
-            .identity()
-            .user()
-            .map_err(|error| self.state.reread.typed(error))?;
+        let user = self.env.store.identity().user().map_err(authored)?;
         match (asked, user) {
             (Some(asked), Some(user)) if own == Some(asked) => {
                 let mut session = Object::with_capacity(1);
@@ -251,23 +246,14 @@ impl Session<'_, '_> {
             return Ok(());
         };
         let lineage = match value::RowId::decode(row) {
-            Some(id) => self
-                .env
-                .store
-                .id()
-                .lineage(table, id)
-                .map_err(|error| self.state.reread.typed(error))?,
+            Some(id) => self.env.store.id().lineage(table, id).map_err(authored)?,
             None => row.to_owned(),
         };
-        let kept = self
-            .env
-            .store
-            .named(table)
-            .map_err(|error| self.state.reread.typed(error))?;
+        let kept = self.env.store.named(table).map_err(authored)?;
         self.state
             .meter
             .addressed(row, kept, lineage != row, false, &[])
-            .map_err(|error| self.state.reread.typed(error))?;
+            .map_err(authored)?;
         let mut place = place.clone();
         place.insert("lineage", Value::String(lineage));
         fields.insert("where", Value::Object(place));
@@ -288,7 +274,7 @@ impl Session<'_, '_> {
             .state
             .meter
             .called(name, mutation, arguments, context, budget)
-            .map_err(|error| self.state.reread.typed(error))?;
+            .map_err(authored)?;
         Ok((arguments, limits))
     }
 
@@ -455,18 +441,14 @@ impl Session<'_, '_> {
                 .state
                 .meter
                 .answered(&frame.name)
-                .map_err(|error| self.state.reread.typed(error))
+                .map_err(authored)
                 .and_then(|()| self.carried(&frame.name, frame.call.as_ref(), mark.3));
             if let Err(error) = answered {
                 self.rolled(mark)?;
                 return Err(error);
             }
             if self.state.frames.iter().all(|held| held.mark.is_none()) {
-                self.env
-                    .store
-                    .run()
-                    .release(mark.0)
-                    .map_err(|error| self.state.reread.typed(error))?;
+                self.env.store.run().release(mark.0).map_err(authored)?;
             }
         }
         // docs/spec/mutations/nested.yaml, Returned
@@ -475,7 +457,7 @@ impl Session<'_, '_> {
                 .env
                 .registry
                 .declared(function)
-                .map_err(|error| self.state.reread.typed(error))?
+                .map_err(authored)?
                 .returns
             && let Some(refusal) = validator.refusal(&result, "return value", &|table| {
                 self.env.store.id().hosted().number(table).ok().flatten()
@@ -515,17 +497,9 @@ impl Session<'_, '_> {
         &mut self,
         (store, meter, effects, staged): (u32, Mark, EffectsMark, Staged),
     ) -> Result<(), Fault> {
-        self.env
-            .store
-            .run()
-            .rewind(store)
-            .map_err(|error| self.state.reread.typed(error))?;
+        self.env.store.run().rewind(store).map_err(authored)?;
         if self.state.frames.iter().all(|held| held.mark.is_none()) {
-            self.env
-                .store
-                .run()
-                .release(store)
-                .map_err(|error| self.state.reread.typed(error))?;
+            self.env.store.run().release(store).map_err(authored)?;
         }
         self.state.meter.rewind(meter);
         self.state.effects.rewind(effects);

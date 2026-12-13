@@ -180,7 +180,7 @@ pub use store::Samples;
 pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;
 pub use store::views::file::{CHUNK_ROOM, FileBody};
-pub use store::views::outbox::Replayed;
+pub use store::views::outbox::{Batch, Opened, Replayed};
 #[cfg(feature = "counters")]
 pub use store::views::outbox::{REPLAYED, ReplayCommit};
 pub use store::views::replica::Rotated;

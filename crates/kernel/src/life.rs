@@ -112,9 +112,9 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Woken
-    pub(super) fn wake(&mut self, now: Time) -> Result<Option<Wake>, StorageError> {
+    pub(super) fn wake(&mut self, now: Time) -> Option<Wake> {
         let scheduled = [
-            self.schedule.wake(now, &self.store)?,
+            self.schedule.wake(now, &self.store, &mut self.broken),
             self.handlers.as_ref().and_then(Handlers::wake),
         ]
         .into_iter()
@@ -128,6 +128,6 @@ impl Core {
                 cause: Cause::Reconnect,
             }),
         };
-        Ok(Wake::min(scheduled, replication))
+        Wake::min(scheduled, replication)
     }
 }

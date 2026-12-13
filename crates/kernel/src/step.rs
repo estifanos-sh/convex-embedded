@@ -6,13 +6,65 @@ use binding::{CoreEffect, CoreInput, Reply};
 use value::Time;
 
 use remote::link::room::Moved;
+use storage::{Owed, StorageError};
 
 use super::{
     ClientState, Core, IDLE, Phase, Phased, Step, Stop, dispatch, failed, indeterminate, scheduled,
     sealer,
 };
 
+/// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
+pub(super) struct Budgets {
+    pub(super) admit: Owed<()>,
+    pub(super) keep: Owed<()>,
+    pub(super) withheld: Owed<()>,
+    pub(super) wanting: Owed<()>,
+    pub(super) turned: Owed<()>,
+    pub(super) linked: Owed<()>,
+    pub(super) present: Owed<()>,
+    pub(super) flush: Owed<()>,
+    pub(super) anchor: Owed<()>,
+    pub(super) unit: Owed<()>,
+    pub(super) posted: Owed<()>,
+    pub(super) found: Owed<()>,
+    pub(super) unshown: Owed<()>,
+    pub(super) counted: Owed<()>,
+    pub(super) driven: Owed<()>,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            admit: Owed::Fresh(()),
+            keep: Owed::Fresh(()),
+            withheld: Owed::Fresh(()),
+            wanting: Owed::Fresh(()),
+            turned: Owed::Fresh(()),
+            linked: Owed::Fresh(()),
+            present: Owed::Fresh(()),
+            flush: Owed::Fresh(()),
+            anchor: Owed::Fresh(()),
+            unit: Owed::Fresh(()),
+            posted: Owed::Fresh(()),
+            found: Owed::Fresh(()),
+            unshown: Owed::Fresh(()),
+            counted: Owed::Fresh(()),
+            driven: Owed::Fresh(()),
+        }
+    }
+}
+
 impl Core {
+    /// docs/spec/runtime/kernel.yaml, Broken
+    pub(super) fn decide<T>(
+        &mut self,
+        slot: fn(&mut Budgets) -> &mut Owed<()>,
+        work: impl FnOnce(&mut Self) -> Result<T, StorageError>,
+    ) -> Option<T> {
+        let answer = work(self);
+        self.broken.slot(slot(&mut self.budgets), answer)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Turn; docs/engineering/size.yaml, Compiles
     pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
         let _turn = value::region::Turn::begin();
@@ -62,9 +114,7 @@ impl Core {
             }
         });
         self.then(|core| {
-            if let Err(error) = core.admit() {
-                core.broken.unread(error);
-            }
+            core.decide(|owing| &mut owing.admit, Self::admit);
         });
         self.then(Self::reconcile);
         if self.reconciling() {
@@ -76,10 +126,11 @@ impl Core {
         self.then(|core| core.run_watches(now));
         self.then(|core| core.wake_actions(now));
         self.then(Self::stand_keys);
-        self.then(|core| match core.outbox.sealer.keep() {
-            Ok(true) => core.unseal(),
-            Ok(false) => {}
-            Err(error) => core.broken.unread(error),
+        self.then(|core| {
+            if core.decide(|owing| &mut owing.keep, |core| core.outbox.sealer.keep()) == Some(true)
+            {
+                core.unseal();
+            }
         });
         self.then(|core| core.linked_keys(now));
     }
@@ -141,10 +192,25 @@ impl Core {
         if let Err(error) = self.peers.offline(&self.store) {
             self.broken.unread(error);
         }
-        if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted) {
-            match error {
-                remote::RemoteError::Storage(error) => self.broken.unread(error),
-                other => self.broken.fail(other.into()),
+        // docs/spec/runtime/kernel.yaml, Driven
+        while let Some(input) = self.posted.front() {
+            let settled =
+                self.broken.read(
+                    &self.store,
+                    &mut self.budgets.posted,
+                    |step| match Self::uploaded(step, now, operations, input) {
+                        Ok(()) => Ok(Ok(())),
+                        Err(remote::RemoteError::Storage(error)) => Err(error),
+                        Err(other) => Ok(Err(other)),
+                    },
+                );
+            match settled {
+                Some(Ok(())) => drop(self.posted.pop_front()),
+                Some(Err(other)) => {
+                    self.broken.fail(other.into());
+                    break;
+                }
+                None => break,
             }
         }
         self.keep(frames);
@@ -160,22 +226,18 @@ impl Core {
         self.watches.write(&lens, client);
         client.list(now, self.peers.listing());
         client.home(now, self.peers.rooms.asks());
-        let shared = match self.outbox.sealer.withheld(&self.store) {
-            Ok(withheld) => {
-                client.share(now, (withheld, None), (&mut self.outbox, &mut self.watches));
-                Some(withheld)
-            }
-            Err(error) => {
-                self.broken.unread(error);
-                None
-            }
-        };
-        match self.store.fields().wanting() {
-            Ok(true) => client.wanted(now),
-            Ok(false) => {}
-            Err(error) => {
-                self.broken.unread(error);
-            }
+        let sealer = &self.outbox.sealer;
+        let shared = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {
+            sealer.withheld(step)
+        });
+        if let Some(withheld) = shared {
+            client.share(now, (withheld, None), (&mut self.outbox, &mut self.watches));
+        }
+        let wanting = (self.broken).read(&self.store, &mut self.budgets.wanting, |step| {
+            step.fields().wanting()
+        });
+        if wanting == Some(true) {
+            client.wanted(now);
         }
         let (reads, appends, reloaded) = self.outbox.sealer.wanted();
         client.keyrings(now, reads, appends, reloaded);
@@ -183,37 +245,33 @@ impl Core {
         self.peers.moved(client.listed());
         // docs/spec/sync/keys.yaml, Held
         let answers = client.keyring_answers();
-        let turned = self.outbox.sealer.turn(&mut self.sealing, answers);
+        let (sealer, sealing) = (&mut self.outbox.sealer, &mut self.sealing);
+        let turned = (self.broken).read(&self.store, &mut self.budgets.turned, |_| {
+            sealer.turn(sealing, answers)
+        });
         // docs/spec/sync/keys.yaml, Ordered
         if let Some(withheld) = shared {
-            match self.outbox.sealer.withheld(&self.store) {
-                Ok(now_withheld) if now_withheld != withheld => {
-                    client.share(
-                        now,
-                        (now_withheld, None),
-                        (&mut self.outbox, &mut self.watches),
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    self.broken.unread(error);
-                }
-            }
-        }
-        let linked = self
-            .peers
-            .keyrings(&mut self.sealing, &mut self.outbox)
-            .map(|(linked, moved)| {
-                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
-                linked
+            let sealer = &self.outbox.sealer;
+            let again = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {
+                sealer.withheld(step)
             });
-        let mut keyed = false;
-        for moved in [turned, linked] {
-            match moved {
-                Ok(moved) => keyed |= moved,
-                Err(error) => self.broken.unread(error),
+            if let Some(now_withheld) = again.filter(|again| *again != withheld) {
+                client.share(
+                    now,
+                    (now_withheld, None),
+                    (&mut self.outbox, &mut self.watches),
+                );
             }
         }
+        let (peers, sealing, outbox) = (&mut self.peers, &mut self.sealing, &mut self.outbox);
+        let linked = (self.broken).read(&self.store, &mut self.budgets.linked, |_| {
+            peers.keyrings(sealing, outbox)
+        });
+        let linked = linked.is_some_and(|(linked, moved)| {
+            client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+            linked
+        });
+        let keyed = turned == Some(true) || linked;
         if keyed {
             self.outbox.unsealed();
             self.calls.landed();
@@ -254,9 +312,7 @@ impl Core {
     #[inline(never)]
     fn conclude(&mut self, now: Time) -> Step {
         self.then(|core| {
-            if let Err(error) = core.admit() {
-                core.broken.unread(error);
-            }
+            core.decide(|owing| &mut owing.admit, Self::admit);
         });
         self.then(|core| core.settled_turn(now));
         self.then(Self::serve);
@@ -292,15 +348,14 @@ impl Core {
 
     /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/peers.yaml, Keyrings
     fn linked_keys(&mut self, now: Time) {
-        match self.peers.keyrings(&mut self.sealing, &mut self.outbox) {
-            Ok((linked, moved)) => {
-                self.rendered(now, moved);
-                if linked {
-                    self.unseal();
-                }
-            }
-            Err(error) => {
-                self.broken.unread(error);
+        let (peers, sealing, outbox) = (&mut self.peers, &mut self.sealing, &mut self.outbox);
+        let linked = (self.broken).read(&self.store, &mut self.budgets.linked, |_| {
+            peers.keyrings(sealing, outbox)
+        });
+        if let Some((linked, moved)) = linked {
+            self.rendered(now, moved);
+            if linked {
+                self.unseal();
             }
         }
     }
@@ -360,9 +415,10 @@ impl Core {
             None => {}
         }
         let mut shares = sealer::Shares::default();
-        if let Err(error) = self.outbox.sealer.present(&mut shares) {
-            self.broken.unread(error);
-        }
+        let sealer = &mut self.outbox.sealer;
+        (self.broken).read(&self.store, &mut self.budgets.present, |_| {
+            sealer.present(&mut shares)
+        });
         for (link, token) in shares.0 {
             self.outbox.effect(&CoreEffect::Share { link, token });
         }
@@ -436,9 +492,10 @@ impl Core {
     pub(super) fn reply(&mut self, now: Time, mut step: Step) -> Vec<u8> {
         self.spare();
         // docs/spec/runtime/kernel.yaml, Broken
-        if let Err(error) = self.outbox.flush(&self.store) {
-            self.broken.unread(error);
-        }
+        let outbox = &mut self.outbox;
+        (self.broken).read(&self.store, &mut self.budgets.flush, |step| {
+            outbox.flush(step)
+        });
         self.release_firsts();
         self.coordinate();
         self.then(|core| {
@@ -447,17 +504,15 @@ impl Core {
             }
         });
         // docs/spec/runtime/kernel.yaml, Broken, Owes
-        if let ClientState::Active(client) = &mut self.client
-            && let Some(error) = client.unread()
-        {
-            self.broken.unread(error);
-        }
-        if let Some(unread) = self.broken.turned() {
-            self.outbox.effect(&CoreEffect::Trace {
-                span: "store.read".to_owned(),
-                failure: unread,
-            });
-            step = Step::Busy;
+        if let ClientState::Active(client) = &mut self.client {
+            if let Some(error) = client.unread() {
+                let owed = std::mem::replace(&mut self.budgets.driven, Owed::Fresh(()));
+                if let Some(again) = self.broken.owe(owed, error) {
+                    self.budgets.driven = again;
+                }
+            } else if !client.owed() {
+                self.budgets.driven = Owed::Fresh(());
+            }
         }
         // docs/spec/storage/end.md, Unknown
         if self.broke() {
@@ -465,8 +520,15 @@ impl Core {
         }
         self.peers.answer(&mut self.outbox);
         // docs/spec/runtime/kernel.yaml, Broken, Owes
-        if let Err(error) = self.outbox.flush(&self.store) {
-            self.broken.unread(error);
+        let outbox = &mut self.outbox;
+        (self.broken).read(&self.store, &mut self.budgets.flush, |step| {
+            outbox.flush(step)
+        });
+        if let Some(unread) = self.broken.turned() {
+            self.outbox.effect(&CoreEffect::Trace {
+                span: "store.read".to_owned(),
+                failure: unread,
+            });
             step = Step::Busy;
         }
         #[cfg(feature = "counters")]
@@ -524,9 +586,10 @@ impl Core {
     #[inline(never)]
     pub(super) fn step(&mut self, now: Time) -> Step {
         if self.phase == Phase::Fenced(Stop::Reopen { emptied: true })
-            && let Err(error) = self.anchor()
+            && self
+                .decide(|owing| &mut owing.anchor, Self::anchor)
+                .is_none()
         {
-            self.broken.unread(error);
             return Step::Busy;
         }
         // docs/spec/runtime/kernel.yaml, Owes
@@ -538,28 +601,23 @@ impl Core {
                 && self.watches.unwritten())
             || self.startable(now)
             || self.pulling();
-        match self.advance(now) {
-            Ok(Step::Idle { .. }) if unwritten => Step::Busy,
-            Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
-                Ok(wake) => Step::Idle { wake },
-                Err(error) => {
-                    self.broken.unread(error);
-                    IDLE
-                }
+        let advanced = self.advance(now);
+        // docs/spec/runtime/kernel.yaml, Owes
+        match self.broken.slot(&mut self.budgets.unit, advanced) {
+            Some(Step::Idle { .. }) if unwritten => Step::Busy,
+            Some(Step::Idle { .. }) if self.phase == Phase::Open => Step::Idle {
+                wake: self.wake(now),
             },
             // docs/spec/runtime/kernel.yaml, Owes
-            Ok(Step::Idle { .. }) if matches!(self.phase, Phase::Halted(_)) => Step::Idle {
+            Some(Step::Idle { .. }) if matches!(self.phase, Phase::Halted(_)) => Step::Idle {
                 wake: self
                     .handlers
                     .as_ref()
                     .and_then(Handlers::wake)
                     .map(|at| scheduled(now, at)),
             },
-            Ok(step) => step,
-            Err(error) => {
-                self.broken.fail(error.into());
-                Step::Busy
-            }
+            Some(step) => step,
+            None => Step::Busy,
         }
     }
 

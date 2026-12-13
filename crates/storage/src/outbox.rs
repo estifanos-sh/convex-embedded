@@ -1991,6 +1991,49 @@ impl Items {
     pub(crate) const fn damaged(&self) -> usize {
         self.damaged.len()
     }
+
+    pub(crate) fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    pub(crate) const fn after(&self) -> At {
+        At {
+            run: self.run,
+            offset: self.end,
+            limit: self.reader.limit,
+        }
+    }
+
+    pub(crate) const fn before(&self) -> At {
+        At {
+            run: self.run,
+            offset: self.from,
+            limit: self.reader.limit,
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn reopened(&self, at: At) -> Self {
+        let mut items = Self::new(
+            Arc::clone(&self.reader.file),
+            self.reader.form.clone(),
+            self.runs.clone(),
+            &self.identity,
+        );
+        items.run = at.run;
+        items.reader.seek(at.offset, at.limit);
+        items.from = at.offset;
+        items.end = at.offset;
+        items
+    }
+}
+
+/// docs/spec/storage/outbox.md, Restored
+#[derive(Clone, Copy, Default)]
+pub(crate) struct At {
+    run: usize,
+    offset: u64,
+    limit: u64,
 }
 
 struct Call {
@@ -2691,9 +2734,6 @@ fn scan(
 }
 
 pub(crate) type Latest = FxHashMap<(String, String), u64>;
-
-pub(crate) type Restorer<'a> =
-    &'a mut dyn FnMut(&mut Items, &Latest, &mut Vec<(u64, u64)>) -> Result<usize, StorageError>;
 
 /// docs/spec/storage/outbox.md, Files
 pub(crate) struct Outbox {
