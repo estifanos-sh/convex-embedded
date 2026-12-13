@@ -2730,7 +2730,7 @@ pub enum SpanPhase {
     Failed {
         end: f64,
         events: Vec<SpanEvent>,
-        error: String,
+        failure: Failure,
     },
 }
 
@@ -2757,7 +2757,12 @@ impl SpanPhase {
 
     #[inline(never)]
     fn encode_failed(&self, out: &mut Writer) {
-        let Self::Failed { end, events, error } = self else {
+        let Self::Failed {
+            end,
+            events,
+            failure,
+        } = self
+        else {
             return;
         };
         out.u64(2);
@@ -2765,7 +2770,7 @@ impl SpanPhase {
         out.list(events, &mut |out, v0| {
             v0.encode(out);
         });
-        out.str(error);
+        failure.encode(out);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -2789,7 +2794,7 @@ impl SpanPhase {
         Ok(Self::Failed {
             end: input.f64()?,
             events: input.list(&mut |input| SpanEvent::decode(input))?,
-            error: input.str()?,
+            failure: Failure::decode(input)?,
         })
     }
 }
@@ -5252,7 +5257,7 @@ pub enum CoreEffect {
     },
     Trace {
         span: String,
-        error: String,
+        failure: Failure,
     },
     Span {
         span: Span,
@@ -5574,12 +5579,12 @@ impl CoreEffect {
 
     #[inline(never)]
     fn encode_trace(&self, out: &mut Writer) {
-        let Self::Trace { span, error } = self else {
+        let Self::Trace { span, failure } = self else {
             return;
         };
         out.u64(14);
         out.str(span);
-        out.str(error);
+        failure.encode(out);
     }
 
     #[inline(never)]
@@ -6086,7 +6091,7 @@ impl CoreEffect {
     fn decode_trace(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Trace {
             span: input.str()?,
-            error: input.str()?,
+            failure: Failure::decode(input)?,
         })
     }
 
@@ -6380,9 +6385,9 @@ impl CoreEffect {
                 Failure::skip(input)?;
                 Err(Unread::Passed)
             }
-            14 | 32 => {
+            14 => {
                 input.slice()?;
-                input.slice()?;
+                Failure::skip(input)?;
                 Err(Unread::Passed)
             }
             15 => {
@@ -6486,6 +6491,11 @@ impl CoreEffect {
                 if input.bool()? {
                     input.slice()?;
                 }
+                Err(Unread::Passed)
+            }
+            32 => {
+                input.slice()?;
+                input.slice()?;
                 Err(Unread::Passed)
             }
             33 => Ok(Self::Listen {
@@ -6984,7 +6994,7 @@ impl SpanPhase {
                 for _ in 0..input.count()? {
                     SpanEvent::skip(input)?;
                 }
-                input.slice()?;
+                Failure::skip(input)?;
             }
         }
         Ok(())

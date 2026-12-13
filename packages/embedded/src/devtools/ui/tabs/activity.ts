@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 
 import type { AttributeValue, Span } from "../../../client/trace";
-import { text, type Spans } from "../../spans";
+import { failed, text, type Spans } from "../../spans";
 import { badge, button, el, empty, replace, segmented, time } from "../dom";
 import { jsonViewer } from "../json";
 import type { Tab } from "../app";
@@ -143,7 +143,7 @@ function category(span: Span): string {
 }
 
 function status(span: Span): "pending" | "success" | "error" {
-  if (span.error !== undefined) return "error";
+  if (span.failure !== undefined) return "error";
   return span.end === undefined ? "pending" : "success";
 }
 
@@ -184,13 +184,13 @@ function detail(span: Span, children: Span[]): HTMLElement {
       el("span", { text: duration(span) }),
       ...attributes(span),
     ),
-    span.error === undefined
+    span.failure === undefined
       ? null
       : el(
           "div",
           { className: "ce-section" },
           el("h3", { text: "Error" }),
-          el("pre", { className: "ce-error", text: span.error }),
+          el("pre", { className: "ce-error", text: failed(span) }),
         ),
     span.events.length === 0
       ? null

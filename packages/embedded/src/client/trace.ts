@@ -1,4 +1,6 @@
-import { errorMessage } from "../lib/error";
+import { ConvexError, type Value } from "convex/values";
+
+import { EmbeddedError } from "../lib/error";
 import { getWallTime } from "../lib/time";
 import { Signal, type Source } from "../lib/signal";
 import { Subscription } from "../lib/subscription";
@@ -35,7 +37,17 @@ export interface Span {
   readonly end?: number;
   readonly attributes: Attributes;
   readonly events: readonly SpanEvent[];
-  readonly error?: string;
+  readonly failure?: SpanFailure;
+}
+
+/** {@link Traced} */
+export interface SpanFailure {
+  readonly code?: string;
+  readonly refusal?: string;
+  readonly message: string;
+  readonly name?: string;
+  readonly data?: Value;
+  readonly path?: string;
 }
 
 type SpanListener = (span: Span) => void;
@@ -49,7 +61,7 @@ export interface Live {
 
 class OpenSpan implements Live {
   end: number | undefined;
-  error: string | undefined;
+  failure: SpanFailure | undefined;
   readonly events: SpanEvent[] = [];
 
   constructor(
@@ -79,7 +91,7 @@ class OpenSpan implements Live {
       ...(this.end === undefined ? {} : { end: this.end }),
       attributes: this.attributes,
       events: [...this.events],
-      ...(this.error === undefined ? {} : { error: this.error }),
+      ...(this.failure === undefined ? {} : { failure: this.failure }),
     };
   }
 }
@@ -135,13 +147,27 @@ export class Trace {
     return live;
   }
 
-  close(live: Live, error?: unknown): void {
+  close(live: Live, failure?: SpanFailure): void {
     const span = this.live.get(live.id);
     if (!span) return;
     this.live.delete(live.id);
     span.end = getWallTime();
-    if (error !== undefined) span.error = errorMessage(error);
+    span.failure = failure;
     this.publish(span.snapshot());
+  }
+
+  /** {@link Traced} */
+  static failure(error: unknown): SpanFailure {
+    if (error instanceof EmbeddedError)
+      return {
+        code: error.code,
+        message: error.message,
+        ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+        ...(error.data === undefined ? {} : { data: error.data }),
+      };
+    if (error instanceof ConvexError) return { message: error.message, data: error.data };
+    if (error instanceof Error) return { message: error.message, name: error.name };
+    return { message: String(error) };
   }
 
   /** {@link Traced} */
@@ -157,7 +183,7 @@ export class Trace {
       this.close(live);
       return result;
     } catch (error) {
-      this.close(live, error);
+      this.close(live, Trace.failure(error));
       throw error;
     }
   }
@@ -180,7 +206,7 @@ export class Trace {
               at: event.at,
               attributes: Trace.attributes(event.attributes),
             })),
-            ...(phase.kind === "failed" ? { error: phase.error } : {}),
+            ...(phase.kind === "failed" ? { failure: phase.failure } : {}),
           };
     this.publish({
       id: `core:${span.id}`,

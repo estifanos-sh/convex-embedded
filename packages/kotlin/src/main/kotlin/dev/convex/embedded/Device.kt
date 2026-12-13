@@ -346,7 +346,7 @@ internal class Device private constructor(
       is CoreEffect.Attend -> Unit
       is CoreEffect.Deposed -> Unit
       is CoreEffect.Moved -> Unit
-      is CoreEffect.Trace -> Log.e("ConvexEmbedded", "${effect.span}: ${effect.error}")
+      is CoreEffect.Trace -> Log.e("ConvexEmbedded", "${effect.span}: ${effect.failure.code ?: ""} ${effect.failure.message}")
       is CoreEffect.Span -> spans?.span(effect.span)
       is CoreEffect.Log -> Unit
       is CoreEffect.Tick -> Unit

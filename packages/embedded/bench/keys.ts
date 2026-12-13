@@ -56,7 +56,7 @@ export class Keyer {
           await this.slot.fill(effect.name, effect.secret);
           inputs.push({ kind: "filled", op: effect.op });
         } else if (effect.kind === "trace" && effect.span === "slot") {
-          throw new Error(`the device's slot failed: ${effect.error}`);
+          throw new Error(`the device's slot failed: ${effect.failure.message}`);
         }
       }
       if (inputs.length === 0) throw new Error("the core asked for no device key");

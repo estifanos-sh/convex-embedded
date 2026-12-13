@@ -71,10 +71,10 @@ impl Watches {
                 key
             }
             Err(error) => {
-                let message = binding::Failure::from(error).message;
-                if entry.view.faulted.as_ref() != Some(&message) {
-                    self.hosts.faults.push(("remote.scope", message.clone()));
-                    entry.view.faulted = Some(message);
+                let failure = binding::Failure::from(error);
+                if entry.view.faulted.as_ref() != Some(&failure.message) {
+                    entry.view.faulted = Some(failure.message.clone());
+                    self.hosts.faults.push(("remote.scope", failure));
                 }
                 None
             }
@@ -83,10 +83,10 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(crate) fn report(&mut self, outbox: &mut Outbox) {
-        for (span, error) in std::mem::take(&mut self.hosts.faults) {
+        for (span, failure) in std::mem::take(&mut self.hosts.faults) {
             outbox.effect(&binding::CoreEffect::Trace {
                 span: span.to_owned(),
-                error,
+                failure,
             });
         }
     }

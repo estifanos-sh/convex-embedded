@@ -134,7 +134,7 @@ impl Core {
                 if restored.damaged > 0 {
                     self.outbox.effect(&binding::CoreEffect::Trace {
                         span: "store.restore".to_owned(),
-                        error: restored.report(),
+                        failure: binding::Failure::coded("EMBEDDED_STORAGE", restored.report()),
                     });
                 }
             }

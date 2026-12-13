@@ -7,6 +7,7 @@ export type {
   EmbeddedSpan,
   EmbeddedSpanAttributes,
   EmbeddedSpanEvent,
+  EmbeddedSpanFailure,
   Watch,
 } from "./client/client";
 export type { EmbeddedRevision } from "./contract/revision";

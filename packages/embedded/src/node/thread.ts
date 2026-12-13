@@ -250,7 +250,7 @@ export class Thread {
     } catch (error) {
       if (leader === undefined) {
         opening.event("degraded", { kind: "failed", error: errorMessage(error) });
-        trace.close(opening, error);
+        trace.close(opening, Trace.failure(error));
         page.frame(failed(error));
         if (worker === undefined) this.performers.dialer.close();
         await (worker?.close() ?? store?.close())?.catch(() => undefined);

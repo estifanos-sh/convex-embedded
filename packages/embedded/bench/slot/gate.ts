@@ -531,11 +531,11 @@ export class SlotGate {
     const key = await new Promise<Uint8Array>((resolve, reject) => {
       const held = store.host.device.get();
       if (held !== undefined) return resolve(held);
-      const failed = store.host.faulted((span, error) => {
+      const failed = store.host.faulted((span, failure) => {
         if (span !== "slot") return;
         stop();
         failed();
-        reject(new Error(`${step}: the slot failed: ${error}`));
+        reject(new Error(`${step}: the slot failed: ${failure.code ?? ""} ${failure.message}`));
       });
       const stop = store.host.device.subscribe((next) => {
         if (next === undefined) return;

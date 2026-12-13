@@ -273,7 +273,7 @@ data class SpanEvent(val name: String, val at: Double, val attributes: List<dev.
 sealed interface SpanPhase {
   data object Open : SpanPhase
   data class Closed(val end: Double, val events: List<dev.convex.embedded.wire.SpanEvent>) : SpanPhase
-  data class Failed(val end: Double, val events: List<dev.convex.embedded.wire.SpanEvent>, val error: String) : SpanPhase
+  data class Failed(val end: Double, val events: List<dev.convex.embedded.wire.SpanEvent>, val failure: dev.convex.embedded.wire.Failure) : SpanPhase
 }
 
 data class Span(val id: Long, val name: String, val start: Double, val attributes: List<dev.convex.embedded.wire.SpanAttribute>, val phase: dev.convex.embedded.wire.SpanPhase, val parent: Long? = null)
@@ -432,7 +432,7 @@ sealed interface CoreEffect {
   data class Attend(val client: String) : CoreEffect
   data class Deposed(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Moved(val key: String) : CoreEffect
-  data class Trace(val span: String, val error: String) : CoreEffect
+  data class Trace(val span: String, val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Span(val span: dev.convex.embedded.wire.Span) : CoreEffect
   data class Landed(val at: Long) : CoreEffect
   data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null, val puts: ByteArray? = null, val owed: Long? = null) : CoreEffect
@@ -1880,7 +1880,7 @@ internal fun writeSpanPhase(out: Writer, value: SpanPhase) {
       out.u32(2L)
       out.f64(value.end)
       out.list(value.events) { v0 -> writeSpanEvent(out, v0) }
-      out.str(value.error)
+      writeFailure(out, value.failure)
     }
   }
 }
@@ -1898,8 +1898,8 @@ internal fun readSpanPhase(input: Reader): SpanPhase {
     else -> {
       val f_end = input.f64()
       val f_events = input.list { readSpanEvent(input) }
-      val f_error = input.str()
-      SpanPhase.Failed(end = f_end, events = f_events, error = f_error)
+      val f_failure = readFailure(input)
+      SpanPhase.Failed(end = f_end, events = f_events, failure = f_failure)
     }
   }
 }
@@ -2916,7 +2916,7 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
     is CoreEffect.Trace -> {
       out.u32(14L)
       out.str(value.span)
-      out.str(value.error)
+      writeFailure(out, value.failure)
     }
     is CoreEffect.Span -> {
       out.u32(15L)
@@ -3135,8 +3135,8 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
     }
     14 -> {
       val f_span = input.str()
-      val f_error = input.str()
-      CoreEffect.Trace(span = f_span, error = f_error)
+      val f_failure = readFailure(input)
+      CoreEffect.Trace(span = f_span, failure = f_failure)
     }
     15 -> {
       val f_span = readSpan(input)

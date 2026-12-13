@@ -62,7 +62,11 @@ export class OtelMirror {
     for (const event of span.events) {
       mirrored.addEvent(event.name, event.attributes && defined(event.attributes), event.at);
     }
-    if (span.error !== undefined) mirrored.setStatus({ code: STATUS_ERROR, message: span.error });
+    if (span.failure !== undefined) {
+      if (span.failure.code !== undefined)
+        mirrored.setAttributes({ "error.type": span.failure.code });
+      mirrored.setStatus({ code: STATUS_ERROR, message: span.failure.message });
+    }
     mirrored.end(span.end);
   }
 }

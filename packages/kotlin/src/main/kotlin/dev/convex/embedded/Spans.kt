@@ -16,7 +16,7 @@ internal class Spans(private val exporter: SpanExporter) {
     when (val phase = span.phase) {
       SpanPhase.Open -> open[span.id] = start(span)
       is SpanPhase.Closed -> end(span, phase.end, phase.events, null)
-      is SpanPhase.Failed -> end(span, phase.end, phase.events, phase.error)
+      is SpanPhase.Failed -> end(span, phase.end, phase.events, phase.failure.message)
     }
   }
 

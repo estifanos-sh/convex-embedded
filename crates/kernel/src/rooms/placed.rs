@@ -117,7 +117,10 @@ impl Rooms {
             Err(refusal) => {
                 self.effects.push(CoreEffect::Trace {
                     span: "rooms.units".to_owned(),
-                    error: refusal.to_string(),
+                    failure: binding::Failure::coded(
+                        "EMBEDDED_PROTOCOL_MISMATCH",
+                        refusal.to_string(),
+                    ),
                 });
                 return Ok(Moved::default());
             }

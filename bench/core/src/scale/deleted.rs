@@ -449,8 +449,8 @@ impl Device {
                         self.answers.entry(watch).or_default().push(answer.clone());
                         self.published.insert(watch, answer);
                     }
-                    CoreEffect::Trace { span, error } => {
-                        self.faults.push(format!("{span}: {error}"));
+                    CoreEffect::Trace { span, failure } => {
+                        self.faults.push(format!("{span}: {}", failure.message));
                     }
                     _ => {}
                 }

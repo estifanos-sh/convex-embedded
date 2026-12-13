@@ -100,8 +100,8 @@ export class CoreRunner implements Runner {
     this.schema = { read: async () => [...(await core.layout).schemas.values()] };
     this.stops = [
       store.calls.entered(() => this.enter()),
-      store.calls.faulted((span, error) => {
-        core.trace.close(core.trace.open(span, {}), error);
+      store.calls.faulted((span, failure) => {
+        core.trace.close(core.trace.open(span, {}), failure);
       }),
       store.calls.spanned((span) => core.trace.relay(span)),
       core.trace.heard.subscribe(() => this.tell()),

@@ -407,7 +407,7 @@ export const BINDING_DECLARATION = {
       variants: {
         open: {},
         closed: { end: "f64", events: "SpanEvent[]" },
-        failed: { end: "f64", events: "SpanEvent[]", error: "str" },
+        failed: { end: "f64", events: "SpanEvent[]", failure: "Failure" },
       },
     },
     Span: {
@@ -642,7 +642,7 @@ export const BINDING_DECLARATION = {
         // docs/spec/runtime/calls.yaml, Moved
         moved: { key: "str" },
         // docs/spec/runtime/calls.yaml, Trace
-        trace: { span: "str", error: "str" },
+        trace: { span: "str", failure: "Failure" },
         // docs/spec/sync/status.yaml, Emitted
         span: { span: "Span" },
         // docs/spec/runtime/calls.yaml, Landed

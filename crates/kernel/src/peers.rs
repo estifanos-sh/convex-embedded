@@ -148,7 +148,7 @@ impl Peers {
         if let Some(failure) = failure {
             outbox.effect(&CoreEffect::Trace {
                 span: "peer.listen".to_owned(),
-                error: failure.message.clone(),
+                failure: binding::Failure::coded("EMBEDDED_OFFLINE", failure.message.clone()),
             });
         }
         self.stale = true;

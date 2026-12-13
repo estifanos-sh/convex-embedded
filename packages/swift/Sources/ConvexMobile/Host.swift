@@ -591,8 +591,8 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill, .empty, .mark:
       guard case .open = state else { return }
       platform(effect)
-    case .trace(let span, let error):
-      Self.log.error("\(span, privacy: .public): \(error, privacy: .public)")
+    case .trace(let span, let failure):
+      Self.log.error("\(span, privacy: .public): \(failure.code ?? "", privacy: .public) \(failure.message, privacy: .public)")
     case .span(let span):
       spans?.span(span)
     case .share(let link, _):

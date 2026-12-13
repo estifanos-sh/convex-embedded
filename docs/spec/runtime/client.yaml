@@ -261,7 +261,8 @@ Traced:
     The client's trace publishes its own spans and every runtime span relayed through it: the core's
     (sync/status.yaml, Emitted) and the few of the host's own life no core sees, each to every
     `trace.subscribe` listener once as it opens, without `end`, and again as it closes with its final
-    attributes, events and error. Times are epoch milliseconds, so a span crossing a worker keeps its
+    attributes, events and failure: its lexicon code, refusal and data as the core's answers carry
+    them (errors/codes.yaml, Typed), never a message alone. Times are epoch milliseconds, so a span crossing a worker keeps its
     place on the page's timeline, and span ids carry their runtime's prefix so runtimes never collide.
     Attributes are OpenTelemetry's: primitives and homogeneous primitive arrays. While nothing
     receives spans no span is built and a producer skips its attribute work; a listener that joins

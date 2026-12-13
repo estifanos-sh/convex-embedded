@@ -44,8 +44,8 @@ final class Spans {
       open[span.id] = start(span)
     case .closed(let end, let events):
       self.end(span, end, events, nil)
-    case .failed(let end, let events, let error):
-      self.end(span, end, events, error)
+    case .failed(let end, let events, let failure):
+      self.end(span, end, events, failure.message)
     }
   }
 

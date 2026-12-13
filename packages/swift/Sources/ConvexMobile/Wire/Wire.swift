@@ -808,7 +808,7 @@ extension Wire {
   enum SpanPhase {
     case open
     case closed(end: Double, events: [SpanEvent])
-    case failed(end: Double, events: [SpanEvent], error: String)
+    case failed(end: Double, events: [SpanEvent], failure: Failure)
   }
 
   struct Span {
@@ -1135,7 +1135,7 @@ extension Wire {
     case attend(client: String)
     case deposed(failure: Failure)
     case moved(key: String)
-    case trace(span: String, error: String)
+    case trace(span: String, failure: Failure)
     case span(span: Span)
     case landed(at: Int64)
     case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil, puts: [UInt8]? = nil, owed: UInt32? = nil)
@@ -2502,11 +2502,11 @@ extension Wire {
       out.u32(1)
       out.f64(f_end)
       try out.list(f_events) { v0 in try Wire.writeSpanEvent(out, v0) }
-      case .failed(let f_end, let f_events, let f_error):
+      case .failed(let f_end, let f_events, let f_failure):
       out.u32(2)
       out.f64(f_end)
       try out.list(f_events) { v0 in try Wire.writeSpanEvent(out, v0) }
-      out.str(f_error)
+      try Wire.writeFailure(out, f_failure)
     }
   }
 
@@ -2521,8 +2521,8 @@ extension Wire {
       default:
       let f_end = try input.f64()
       let f_events = try input.list { try Wire.readSpanEvent(input) }
-      let f_error = try input.str()
-      return .failed(end: f_end, events: f_events, error: f_error)
+      let f_failure = try Wire.readFailure(input)
+      return .failed(end: f_end, events: f_events, failure: f_failure)
     }
   }
 
@@ -3415,10 +3415,10 @@ extension Wire {
       case .moved(let f_key):
       out.u32(13)
       out.str(f_key)
-      case .trace(let f_span, let f_error):
+      case .trace(let f_span, let f_failure):
       out.u32(14)
       out.str(f_span)
-      out.str(f_error)
+      try Wire.writeFailure(out, f_failure)
       case .span(let f_span):
       out.u32(15)
       try Wire.writeSpan(out, f_span)
@@ -3594,8 +3594,8 @@ extension Wire {
       return .moved(key: f_key)
       case 14:
       let f_span = try input.str()
-      let f_error = try input.str()
-      return .trace(span: f_span, error: f_error)
+      let f_failure = try Wire.readFailure(input)
+      return .trace(span: f_span, failure: f_failure)
       case 15:
       let f_span = try Wire.readSpan(input)
       return .span(span: f_span)

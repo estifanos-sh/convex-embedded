@@ -166,7 +166,7 @@ export class Replica implements ReplicaPort {
     if (span.end === undefined) return;
     for (const resolve of this.#ticked.splice(0)) resolve();
     if (span.name === "replication.ended") {
-      this.#ended = span.error ?? "replication ended";
+      this.#ended = span.failure?.message ?? "replication ended";
       this.#reported = this.#ended;
       for (const wake of this.#ending.slice()) wake();
     }

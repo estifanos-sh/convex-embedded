@@ -374,7 +374,7 @@ impl Core {
         if let Some(unread) = self.broken.turned() {
             self.outbox.effect(&CoreEffect::Trace {
                 span: "store.read".to_owned(),
-                error: unread.message,
+                failure: unread,
             });
             step = Step::Busy;
         }

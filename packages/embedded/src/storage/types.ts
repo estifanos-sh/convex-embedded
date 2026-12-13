@@ -6,6 +6,7 @@ import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
   CallRequest,
   CoreAnswer,
+  Failure,
   Logged,
   PackFile,
   ReadCounts,
@@ -353,7 +354,7 @@ export interface CallSurface {
   /** {@link Moved} */
   entered(listener: (key: string) => void): () => void;
   /** {@link Trace} */
-  faulted(listener: (span: string, error: string) => void): () => void;
+  faulted(listener: (span: string, failure: Failure) => void): () => void;
   /** {@link Emitted} */
   spanned(listener: (span: Span) => void): () => void;
   /** {@link Performed} */

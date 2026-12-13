@@ -228,7 +228,7 @@ export class BrowserWorker {
             : "failed",
         error: errorMessage(error),
       });
-      trace.close(opening, error);
+      trace.close(opening, Trace.failure(error));
       page()?.frame(failed(error));
       await store?.close().catch(() => undefined);
       await installing?.catch(() => undefined);

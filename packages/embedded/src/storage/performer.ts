@@ -348,7 +348,7 @@ export class Performer {
         this.host.depose(embeddedFailure(effect.failure));
         return;
       case "trace":
-        this.host.fault(effect.span, effect.error);
+        this.host.fault(effect.span, effect.failure);
         return;
       case "span":
         this.host.span(effect.span);
@@ -389,7 +389,7 @@ export class Performer {
         this.host.migrate(effect.phase, effect.records);
         return;
       case "ended":
-        this.host.fault("replication.ended", effect.failure.message);
+        this.host.fault("replication.ended", effect.failure);
         return;
       case "slot":
         void this.slot(effect.op, effect.name);

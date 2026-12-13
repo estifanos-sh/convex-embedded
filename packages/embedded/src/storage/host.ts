@@ -2,6 +2,7 @@ import type { Invite } from "./invite";
 import { EmbeddedOfflineError } from "../lib/error";
 import { Signal } from "../lib/signal";
 import type {
+  Failure,
   FetchReply,
   FetchRequest,
   KeysReport,
@@ -56,7 +57,7 @@ export class Host {
   private readonly attends = new Set<(client: string) => void>();
   private readonly unattended: string[] = [];
   private readonly deposals = new Set<(error: Error) => void>();
-  private readonly faults = new Set<(span: string, error: string) => void>();
+  private readonly faults = new Set<(span: string, failure: Failure) => void>();
   private readonly spans = new Set<(span: Span) => void>();
   private readonly logs = new Set<(provider: number | undefined, logged: Logged) => void>();
   private readonly reports = new Set<(status: Status) => void>();
@@ -193,14 +194,14 @@ export class Host {
     for (const listener of this.deposals) listener(error);
   }
 
-  faulted(listener: (span: string, error: string) => void): () => void {
+  faulted(listener: (span: string, failure: Failure) => void): () => void {
     this.faults.add(listener);
     return () => this.faults.delete(listener);
   }
 
   /** {@link Trace} */
-  fault(span: string, error: string): void {
-    for (const listener of this.faults) listener(span, error);
+  fault(span: string, failure: Failure): void {
+    for (const listener of this.faults) listener(span, failure);
   }
 
   spanned(listener: (span: Span) => void): () => void {

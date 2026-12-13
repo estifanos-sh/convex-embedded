@@ -451,8 +451,9 @@ Moved:
 
 Trace:
   rule: >-
-    `trace`: The core's own work failed in the span `span`: the host traces it with `error`.
-  from: []
+    `trace`: The core's own work failed in the span `span`: the host traces it with `failure`, the
+    typed failure an answer carries (errors/codes.yaml, Typed).
+  from: [errors/codes.Typed]
 
 Landed:
   rule: >-

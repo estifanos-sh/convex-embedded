@@ -296,7 +296,7 @@ pub(super) struct Hosts {
     /// docs/spec/queries/watches.yaml, Paged
     copied: BTreeSet<Watch>,
     /// docs/spec/runtime/dispatch.yaml, Formed
-    faults: Vec<(&'static str, String)>,
+    faults: Vec<(&'static str, binding::Failure)>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     turns: u64,
     /// docs/spec/runtime/dispatch.yaml, Formed

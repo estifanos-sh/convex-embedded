@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, ReplicationPhase, Settlement, Span,
-    SpanAttribute, SpanEvent, SpanPhase, SpanValue, Status, Tick, TickEvent, WatchChange, Writer,
+    CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Failure, ReplicationPhase,
+    Settlement, Span, SpanAttribute, SpanEvent, SpanPhase, SpanValue, Status, Tick, TickEvent,
+    WatchChange, Writer,
 };
 use value::Time;
 
@@ -152,11 +153,9 @@ fn flag(key: &str, value: bool) -> SpanAttribute {
     }
 }
 
-fn failure(answer: &CoreAnswer) -> Option<String> {
+fn failure(answer: &CoreAnswer) -> Option<Failure> {
     match answer {
-        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
-            Some(failure.message.clone())
-        }
+        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Some(failure.clone()),
         _ => None,
     }
 }
@@ -193,7 +192,7 @@ impl Trace<'_> {
         open
     }
 
-    fn close(&mut self, mut open: Open, attributes: Vec<SpanAttribute>, error: Option<String>) {
+    fn close(&mut self, mut open: Open, attributes: Vec<SpanAttribute>, failure: Option<Failure>) {
         open.attributes.extend(attributes);
         let end = self.traced.now;
         self.emit(Span {
@@ -202,15 +201,15 @@ impl Trace<'_> {
             name: open.name.to_owned(),
             start: open.start,
             attributes: open.attributes,
-            phase: match error {
+            phase: match failure {
                 None => SpanPhase::Closed {
                     end,
                     events: open.events,
                 },
-                Some(error) => SpanPhase::Failed {
+                Some(failure) => SpanPhase::Failed {
                     end,
                     events: open.events,
-                    error,
+                    failure,
                 },
             },
         });
@@ -324,11 +323,16 @@ impl Trace<'_> {
             return;
         };
         let applied = matches!(settlement.outcome, binding::Outcome::Applied);
-        let error = (!applied).then(|| {
-            settlement.cause.as_ref().map_or_else(
+        let failure = (!applied).then(|| Failure {
+            code: settlement.code.clone(),
+            refusal: settlement.refusal.clone(),
+            message: settlement.cause.as_ref().map_or_else(
                 || settlement.code.clone().unwrap_or_default(),
                 |cause| cause.message.clone(),
-            )
+            ),
+            name: None,
+            data: None,
+            path: None,
         });
         self.close(
             open,
@@ -337,7 +341,7 @@ impl Trace<'_> {
                 number("hosted_ms", settlement.hosted_ms),
                 number("rows", settlement.rows),
             ],
-            error,
+            failure,
         );
     }
 

@@ -99,7 +99,7 @@ import type {
 } from "../../../../docs/spec/runtime/client.yaml";
 import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 import type { Prewarm, Socket } from "../../../../docs/spec/errors/unsupported.yaml";
-import { Trace, type Attributes, type Span, type SpanEvent } from "./trace";
+import { Trace, type Attributes, type Span, type SpanEvent, type SpanFailure } from "./trace";
 import { KEYS } from "../runtime/keys";
 import { Invites } from "./invites";
 import { Subscription } from "../lib/subscription";
@@ -113,6 +113,9 @@ export type EmbeddedSpan = Span;
 
 /** {@link Traced} */
 export type EmbeddedSpanEvent = SpanEvent;
+
+/** {@link Traced} */
+export type EmbeddedSpanFailure = SpanFailure;
 
 /** {@link Traced} */
 export type EmbeddedSpanAttributes = Attributes;

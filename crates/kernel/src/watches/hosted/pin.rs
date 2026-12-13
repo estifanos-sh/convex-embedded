@@ -75,7 +75,7 @@ impl Watches {
                     entry.view.unresolved = Some(Box::new(seen));
                     self.hosts
                         .faults
-                        .push(("cache.serve", binding::Failure::from(error).message));
+                        .push(("cache.serve", binding::Failure::from(error)));
                 }
                 Ok(None)
             }

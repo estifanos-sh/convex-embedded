@@ -69,8 +69,15 @@ export function tick(span: Span): boolean {
 }
 
 /** {@link Panel} */
+export function failed(span: Span): string | undefined {
+  const { failure } = span;
+  if (failure === undefined) return undefined;
+  return failure.code === undefined ? failure.message : `${failure.code}: ${failure.message}`;
+}
+
+/** {@link Panel} */
 export function troubled(span: Span): boolean {
-  if (span.error !== undefined) return true;
+  if (span.failure !== undefined) return true;
   if (!tick(span)) return false;
   return (
     count(span.attributes, "push.failed") > 0 ||
@@ -108,7 +115,7 @@ export function alerts(events: readonly Span[]): Alert[] {
         kind: "push-accepted-then-failed",
         severity: "alarm",
         title: "Push accepted, then failed",
-        ...(span.error === undefined ? {} : { detail: span.error }),
+        ...(span.failure === undefined ? {} : { detail: failed(span) }),
       });
       break;
     }
@@ -137,7 +144,7 @@ export function alerts(events: readonly Span[]): Alert[] {
       kind: "pull-blocked",
       severity: "alarm",
       title: "Pull permanently blocked",
-      ...(blocked.error === undefined ? {} : { detail: blocked.error }),
+      ...(blocked.failure === undefined ? {} : { detail: failed(blocked) }),
     });
   }
 
@@ -154,9 +161,9 @@ export function alerts(events: readonly Span[]): Alert[] {
   }
 
   const failureIndex = events.findIndex(
-    (span) => span.error !== undefined && count(span.attributes, "pull.diagnostics") === 0,
+    (span) => span.failure !== undefined && count(span.attributes, "pull.diagnostics") === 0,
   );
-  const healthyIndex = events.findIndex((span) => span.error === undefined);
+  const healthyIndex = events.findIndex((span) => span.failure === undefined);
   const failure = events[failureIndex];
   if (failure && (healthyIndex < 0 || healthyIndex > failureIndex)) {
     found.push({
@@ -164,7 +171,7 @@ export function alerts(events: readonly Span[]): Alert[] {
       kind: "remote-error",
       severity: "alarm",
       title: "Remote replication error",
-      ...(failure.error === undefined ? {} : { detail: failure.error }),
+      ...(failure.failure === undefined ? {} : { detail: failed(failure) }),
     });
   }
   return found;

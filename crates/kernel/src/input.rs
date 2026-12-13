@@ -156,7 +156,7 @@ impl Core {
                     _ => {
                         self.outbox.effect(&CoreEffect::Trace {
                             span: "peers.found".to_owned(),
-                            error: partial().message(),
+                            failure: partial().into(),
                         });
                         Ok(())
                     }

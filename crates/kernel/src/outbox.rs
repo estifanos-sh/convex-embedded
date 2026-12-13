@@ -270,7 +270,7 @@ impl Outbox {
             if let CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } = answer {
                 CoreEffect::Trace {
                     span: "store.reopen".to_owned(),
-                    error: failure.message,
+                    failure,
                 }
                 .encode(&mut self.released);
             }
@@ -437,7 +437,7 @@ impl Outbox {
             sized(
                 &CoreEffect::Trace {
                     span: "marker".to_owned(),
-                    error: failure.message,
+                    failure: binding::Failure::coded("EMBEDDED_STORAGE", failure.message),
                 },
                 &mut self.released,
             );

@@ -6,6 +6,7 @@ import type { PanelClient } from "../../panel";
 import {
   alerts,
   count,
+  failed,
   retainedRevisions,
   text,
   tick,
@@ -239,8 +240,8 @@ export class ReplicationTab implements Tab {
                 : "",
             }),
             el("td", {
-              className: span.error === undefined ? "ce-cell-dim" : "ce-cell-alarm",
-              text: span.error ?? "",
+              className: span.failure === undefined ? "ce-cell-dim" : "ce-cell-alarm",
+              text: failed(span) ?? "",
             }),
           );
         }),
@@ -250,7 +251,7 @@ export class ReplicationTab implements Tab {
 }
 
 function tone(span: Span): string {
-  if (span.error !== undefined) return "error";
+  if (span.failure !== undefined) return "error";
   return span.name === "remote.retry" ? "neutral" : "success";
 }
 
@@ -279,9 +280,9 @@ function detail(span: Span): HTMLElement {
         ),
       ),
     ),
-    span.error === undefined
+    span.failure === undefined
       ? null
-      : el("div", { className: "ce-section ce-error", text: span.error }),
+      : el("div", { className: "ce-section ce-error", text: failed(span) }),
     el("div", { className: "ce-section" }, jsonViewer(span)),
   );
 }

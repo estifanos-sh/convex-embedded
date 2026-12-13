@@ -1,12 +1,15 @@
 //! docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot, Recovery
 
-use binding::{CoreEffect, HostFailure, Writer};
+use binding::{CoreEffect, Failure, HostFailure, Writer};
 use seal::{CODE, Code, Device, Entropy, Seed};
 use storage::EmbeddedStore;
 use value::{Digest, Domain, Hasher, Hex};
 use zeroize::Zeroize as _;
 
 use crate::outbox::Outbox;
+
+/// docs/spec/runtime/kernel.yaml, Slotted
+const SLOT: &str = "EMBEDDED_STORAGE";
 
 /// docs/spec/sync/peers.yaml, Members; docs/spec/sync/seal.yaml, Published
 pub(crate) type Listed<'a> = (&'a str, &'a [u8; 32], &'a [u8; 64], &'a [u8]);
@@ -218,7 +221,7 @@ impl Slot {
                         count,
                     };
                 }
-                Err(error) => self.fail(owner, error.to_string(), outbox),
+                Err(error) => self.fail(owner, error.into(), outbox),
             }
         }
         let held = match &self.state {
@@ -261,18 +264,22 @@ impl Slot {
         match (secret, failure) {
             (secret, Some(failure)) => {
                 drop(secret.and_then(Seed::take));
-                self.fail(owner, failure.message, outbox);
+                self.fail(owner, Failure::coded(SLOT, failure.message), outbox);
             }
             (Some(secret), None) => match Seed::take(secret) {
                 Some(seed) => {
                     self.hold(owner, seed, outbox);
                     self.caught(count, store, outbox);
                 }
-                None => self.fail(owner, "the slot holds no 32-byte seed".to_owned(), outbox),
+                None => self.fail(
+                    owner,
+                    Failure::coded(SLOT, "the slot holds no 32-byte seed"),
+                    outbox,
+                ),
             },
             // docs/spec/sync/reclaim.yaml, Fresh, Copies
             (None, None) if let Err(error) = store.replica().fresh() => {
-                self.fail(owner, error.to_string(), outbox);
+                self.fail(owner, error.into(), outbox);
             }
             (None, None) => {
                 self.op = self.op.wrapping_add(1);
@@ -302,7 +309,7 @@ impl Slot {
                     None => Recovery::Held { root, code },
                     Some(failure) => {
                         drop(code);
-                        trace(failure.message, outbox);
+                        trace(Failure::coded(SLOT, failure.message), outbox);
                         Recovery::Failed { root }
                     }
                 };
@@ -324,7 +331,7 @@ impl Slot {
                 }
                 Some(failure) => {
                     drop(seed);
-                    self.fail(owner, failure.message, outbox);
+                    self.fail(owner, Failure::coded(SLOT, failure.message), outbox);
                 }
             },
             state => self.state = state,
@@ -467,7 +474,7 @@ impl Slot {
         let mut secret = secret;
         self.recovery = match (secret.as_deref(), failure) {
             (_, Some(failure)) => {
-                trace(failure.message, outbox);
+                trace(Failure::coded(SLOT, failure.message), outbox);
                 Recovery::Failed { root }
             }
             (Some(held), None) if held.len() == 32 && held.get(CODE..) == root.get(..32 - CODE) => {
@@ -543,7 +550,7 @@ impl Slot {
                     None if mint => self.mint(root, name, sealing),
                     None => Recovery::Absent { root },
                     Some(failure) => {
-                        trace(failure, outbox);
+                        trace(Failure::coded(SLOT, failure), outbox);
                         Recovery::Failed { root }
                     }
                 };
@@ -565,7 +572,7 @@ impl Slot {
     ) -> Emptied {
         let failed = match failure {
             Some(failure) => {
-                trace(failure.clone(), outbox);
+                trace(Failure::coded(SLOT, failure.clone()), outbox);
                 held.or(Some(failure))
             }
             None => held,
@@ -682,7 +689,13 @@ impl Slot {
                 device.holder().published().encode(&mut out);
                 out.finish().into_boxed_slice()
             }
-            Err(error) => return self.fail(owner, error.to_string(), outbox),
+            Err(error) => {
+                return self.fail(
+                    owner,
+                    Failure::coded("EMBEDDED_INVARIANT", error.to_string()),
+                    outbox,
+                );
+            }
         };
         let public = seed.key();
         let proof = Box::new(seed.listed(&owner.key));
@@ -717,19 +730,19 @@ impl Slot {
                 outbox.mark(sends);
             }
             Ok(_) => {}
-            Err(error) => trace(error.to_string(), outbox),
+            Err(error) => trace(error.into(), outbox),
         }
     }
 
-    fn fail(&mut self, owner: Owner, error: String, outbox: &mut Outbox) {
-        trace(error, outbox);
+    fn fail(&mut self, owner: Owner, failure: Failure, outbox: &mut Outbox) {
+        trace(failure, outbox);
         self.state = State::Failed { owner };
     }
 }
 
-fn trace(error: String, outbox: &mut Outbox) {
+fn trace(failure: Failure, outbox: &mut Outbox) {
     outbox.effect(&CoreEffect::Trace {
         span: "slot".to_owned(),
-        error,
+        failure,
     });
 }

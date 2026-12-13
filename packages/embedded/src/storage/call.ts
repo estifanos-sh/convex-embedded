@@ -396,7 +396,7 @@ export interface SpanEvent {
 export type SpanPhase =
   | { kind: "open" }
   | { kind: "closed"; end: number; events: SpanEvent[] }
-  | { kind: "failed"; end: number; events: SpanEvent[]; error: string };
+  | { kind: "failed"; end: number; events: SpanEvent[]; failure: Failure };
 export interface Span {
   id: number;
   parent?: number;
@@ -594,7 +594,7 @@ export type CoreEffect =
   | { kind: "attend"; client: string }
   | { kind: "deposed"; failure: Failure }
   | { kind: "moved"; key: string }
-  | { kind: "trace"; span: string; error: string }
+  | { kind: "trace"; span: string; failure: Failure }
   | { kind: "span"; span: Span }
   | { kind: "landed"; at: number }
   | {
@@ -1733,12 +1733,12 @@ function readSpanPhase(input: Reader): SpanPhase {
     default: {
       const $end = input.f64();
       const $events = input.list(() => readSpanEvent(input));
-      const $error = input.str();
+      const $failure = readFailure(input);
       const result: Extract<SpanPhase, { kind: "failed" }> = {
         kind: "failed",
         end: $end,
         events: $events,
-        error: $error,
+        failure: $failure,
       };
       return result;
     }
@@ -2567,11 +2567,11 @@ function readCoreEffect(input: Reader): CoreEffect {
     }
     case 14: {
       const $span = input.str();
-      const $error = input.str();
+      const $failure = readFailure(input);
       const result: Extract<CoreEffect, { kind: "trace" }> = {
         kind: "trace",
         span: $span,
-        error: $error,
+        failure: $failure,
       };
       return result;
     }

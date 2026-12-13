@@ -168,7 +168,7 @@ impl Core {
         if let Err(error) = job.and(written) {
             self.outbox.effect(&binding::CoreEffect::Trace {
                 span: "store.pack".to_owned(),
-                error: error.message(),
+                failure: error.into(),
             });
         }
     }
@@ -247,7 +247,7 @@ impl Core {
                     // docs/spec/storage/migration.md, Replaced
                     self.outbox.effect(&binding::CoreEffect::Trace {
                         span: "store.migration".to_owned(),
-                        error: error.message(),
+                        failure: error.into(),
                     });
                 } else {
                     self.install_refused(now, setup.call, &error.into());

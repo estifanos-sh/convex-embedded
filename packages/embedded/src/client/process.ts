@@ -5,6 +5,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { storeReopen } from "../lib/error";
 import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./client";
 import { CoreRunner } from "./core-runner";
+import { Trace } from "./trace";
 import type { Runner } from "./runner";
 import { Value as RuntimeValue } from "./value";
 import type { Copied, Erased, Identity, Realm } from "../../../../docs/spec/runtime/client.yaml";
@@ -72,7 +73,7 @@ export class ProcessClient extends EmbeddedClient {
         remote: hosted !== undefined,
       });
     } catch (error) {
-      this.tracer.close(opening, error);
+      this.tracer.close(opening, Trace.failure(error));
       await store.close();
       throw error;
     } finally {
@@ -93,7 +94,7 @@ export class ProcessClient extends EmbeddedClient {
         });
       }
     } catch (error) {
-      this.tracer.close(opening, error);
+      this.tracer.close(opening, Trace.failure(error));
       for (const stop of stops) stop?.();
       await store.remote.close().catch(() => undefined);
       await store.close();
