@@ -10,7 +10,6 @@ use super::uploads::Posted;
 use crate::sync::{
     QueryId, QueryResults, SerializedArgs, SessionRequestSeqNumber, SubscriberId, UdfPath,
 };
-use crate::upload::RemoteUploadReply;
 use crate::{RemoteError, RemoteResult};
 
 /// docs/spec/sync/remote.yaml, Tabled
@@ -99,7 +98,6 @@ pub enum Lent {
 #[derive(Clone, Copy)]
 pub(crate) enum Completion {
     Token,
-    Upload,
     Download,
 }
 
@@ -301,19 +299,34 @@ impl Operations {
         store: &EmbeddedStore,
         now: value::Time,
         op: OpId,
-        reply: Result<RemoteUploadReply, String>,
+        reply: Result<(u32, &str), &str>,
     ) -> RemoteResult<()> {
-        let Some(Host::Post(posted)) = self.complete(op, Completion::Upload)? else {
+        let Some(posted) = self.post(op)? else {
             return Ok(());
         };
-        let mut reply = Some(reply);
         let mut settled = Ok(());
         store.job(&mut |store| {
-            if let Some(reply) = reply.take() {
-                settled = posted.settle(store, reply, false, now.now_ms()).map(drop);
-            }
+            settled = posted.settle(store, reply, false, now.now_ms()).map(drop);
         })?;
-        Ok(settled?)
+        settled?;
+        self.posted(op);
+        Ok(())
+    }
+
+    pub(super) fn post(&mut self, op: OpId) -> RemoteResult<Option<&Posted>> {
+        match self.host.get(&op) {
+            Some(Host::Post(post)) => Ok(Some(post)),
+            Some(_) => Err(wrong_kind()),
+            None => {
+                self.stale = self.stale.saturating_add(1);
+                Ok(None)
+            }
+        }
+    }
+
+    pub(super) fn posted(&mut self, op: OpId) {
+        self.host.remove(&op);
+        self.sync_posts();
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
@@ -359,16 +372,11 @@ impl Operations {
             (
                 Completion::Token,
                 Host::Link | Host::Identity { .. } | Host::Admission { .. }
-            ) | (Completion::Upload, Host::Post(_))
-                | (Completion::Download, Host::Fetch { .. })
+            ) | (Completion::Download, Host::Fetch { .. })
         ) {
             return Err(wrong_kind());
         }
-        let host = self.host.remove(&op);
-        if matches!(host, Some(Host::Post(_))) {
-            self.sync_posts();
-        }
-        Ok(host)
+        Ok(self.host.remove(&op))
     }
 
     /// docs/spec/sync/remote.yaml, Tabled

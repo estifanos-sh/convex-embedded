@@ -327,9 +327,7 @@ impl Bench {
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
     pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
-        let moved = self
-            .rooms
-            .land(units, &|table, row| super::stored(store, table, row))?;
+        let moved = self.rooms.land(store, units)?;
         self.moved.join(moved);
         Ok(())
     }

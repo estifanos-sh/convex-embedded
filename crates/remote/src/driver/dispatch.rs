@@ -1223,11 +1223,11 @@ impl PushLane {
         let fences = session.store.read(|store| Ok(store.wal().fences()?))?;
         let mut reclaimed = None;
         let mut stopped = false;
-        let mut first = true;
+        let mut first = call.carried == call.sent.len();
         let halved = matches!(self.failure.state, Failed::Halved { .. });
-        let mut ran = 0;
+        let mut ran = call.carried.saturating_sub(call.sent.len());
         'answers: while let Reply::Read { answers, .. } = &mut call.reply
-            && let Some(answer) = answers.pop_front()
+            && let Some(answer) = answers.front_mut()
         {
             let (Some(sent), Some(&entry)) = (call.sent.front(), call.went.front()) else {
                 break;
@@ -1280,7 +1280,7 @@ impl PushLane {
                     Effect::Forget => return Err(RemoteError::Epoch),
                     // docs/spec/fields/log.yaml, Hold
                     Effect::Owe => {
-                        if let Some(wait) = answer.wait {
+                        if let Some(wait) = answer.wait.take() {
                             self.waiting = Some(Stall {
                                 counter: wire,
                                 wait,
@@ -1301,12 +1301,12 @@ impl PushLane {
                         held,
                         ts: committed_at
                             .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0)),
-                        pending: held_verdicts(sent, &answer, settled.err()),
+                        pending: held_verdicts(sent, answer, settled.err()),
                         settled: Vec::new(),
                     });
                 let written = Settlement {
                     envelope: sent,
-                    answer: &answer,
+                    answer,
                     settled,
                     hosted_ms,
                     committed_at,
@@ -1336,6 +1336,7 @@ impl PushLane {
             }
             call.sent.pop_front();
             call.went.pop_front();
+            answers.pop_front();
         }
         if halved && !first {
             self.failure.state.answered(ran);

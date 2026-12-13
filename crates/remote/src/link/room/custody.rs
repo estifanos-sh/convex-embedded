@@ -107,6 +107,11 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Carried
+    #[must_use]
+    pub fn carries(&self) -> &[(Replica, Push)] {
+        &self.carrying
+    }
+
     pub fn carrying(&mut self) -> Vec<(Replica, Push)> {
         std::mem::take(&mut self.carrying)
     }

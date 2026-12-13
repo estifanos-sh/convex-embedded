@@ -464,11 +464,30 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
+    #[cfg(feature = "counters")]
     pub fn land(&mut self, rows: &[(&str, &str, &[super::wired::Unit])]) -> Moved {
-        if rows.is_empty() {
-            return Moved::default();
+        match self
+            .store()
+            .rooms()
+            .event(|event| self.land_in(event, rows))
+        {
+            Ok(moved) => moved,
+            Err(error) => {
+                self.unreported.get_or_insert(error);
+                Moved::default()
+            }
         }
-        self.lend(|_, order| order.land(rows)).1
+    }
+
+    pub fn land_in(
+        &mut self,
+        event: &Event<'_, '_>,
+        rows: &[(&str, &str, &[super::wired::Unit])],
+    ) -> Result<Moved, storage::StorageError> {
+        if rows.is_empty() {
+            return Ok(Moved::default());
+        }
+        Ok(self.lend_in(event, |_, order| order.land(rows))?.1)
     }
 
     /// docs/spec/sync/link.yaml, Framed

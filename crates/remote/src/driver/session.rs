@@ -668,17 +668,19 @@ impl Session {
         };
         self.number()?;
         let mut sent = 0;
-        while let Some(message) = self.base.pop_next_message() {
-            if let ClientMessage::Mutation { request_id, .. } = &message
-                && let Some((mutation, owner)) = self.untaken.remove(request_id)
+        while let Some(message) = self.base.next_message() {
+            if let ClientMessage::Mutation { request_id, .. } = message
+                && let Some((mutation, owner)) = self.untaken.get(request_id)
             {
                 self.store
-                    .write(|store| Ok(store.mutation().receipt().send(&owner, &mutation)?))?;
+                    .write(|store| Ok(store.mutation().receipt().send(owner, mutation)?))?;
+                self.untaken.remove(request_id);
             }
             self.effects.push(Effect::Send {
                 socket,
                 frame: message.encode(),
             });
+            self.base.pop_next_message();
             sent += 1;
         }
         Ok(sent)
@@ -928,18 +930,17 @@ impl Session {
         if provider.is_none() {
             self.base.authenticate(AuthenticationToken::None);
         }
-        self.identity(call)?;
         Ok(replaced)
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
-    pub(crate) fn identity_token(&mut self, call: u64, token: Option<String>) -> RemoteResult<()> {
+    pub(crate) fn identity_token(&mut self, token: Option<String>) {
         let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
         let rejections = self.rejections();
         match &mut self.auth {
             Auth::Refused => {
                 self.base.authenticate(AuthenticationToken::None);
-                return self.identity_read(call);
+                return;
             }
             Auth::Stale {
                 token: held,
@@ -958,7 +959,6 @@ impl Session {
             }
         }
         self.base.authenticate(token);
-        self.identity_read(call)
     }
 
     /// docs/spec/sync/remote.yaml, Tokens
@@ -1058,8 +1058,9 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn stood(&mut self) -> RemoteResult<()> {
-        if std::mem::take(&mut self.following.owed) {
-            return self.follow(false);
+        if self.following.owed {
+            self.follow(false)?;
+            self.following.owed = false;
         }
         Ok(())
     }

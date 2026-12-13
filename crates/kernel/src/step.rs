@@ -54,6 +54,9 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
+        if let Err(error) = self.peers.reread(&self.store) {
+            self.broken.unread(error);
+        }
         if let Err(error) = self.admit() {
             self.broken.unread(error);
         }
@@ -82,7 +85,7 @@ impl Core {
                 self.rendered(now, moved);
             }
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
             }
         }
     }
@@ -106,10 +109,13 @@ impl Core {
             return;
         };
         if let Err(error) = self.peers.offline(&self.store) {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
         if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted) {
-            self.broken.fail(error.into());
+            match error {
+                remote::RemoteError::Storage(error) => self.broken.unread(error),
+                other => self.broken.fail(other.into()),
+            }
         }
         self.keep(frames);
     }
@@ -191,7 +197,7 @@ impl Core {
                 client.placed(now, moved, (&mut self.outbox, &mut self.watches));
             }
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
             }
         }
         if let Err(error) = self.peers.carry(
@@ -200,7 +206,7 @@ impl Core {
             client,
             (&mut self.outbox, &mut self.watches),
         ) {
-            self.broken.fail(error.into());
+            self.broken.unread(error);
         }
         let report = client.report();
         let down = (report.tick.as_ref()).is_some_and(|tick| tick.connected == Some(false));
@@ -383,11 +389,16 @@ impl Core {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.broken.fail(error.into());
+                    self.broken.unread(error);
                 }
             }
         }
         // docs/spec/runtime/kernel.yaml, Broken, Owes
+        if let ClientState::Active(client) = &mut self.client
+            && let Some(error) = client.unread()
+        {
+            self.broken.unread(error);
+        }
         if let Some(unread) = self.broken.turned() {
             self.outbox.effect(&CoreEffect::Trace {
                 span: "store.read".to_owned(),

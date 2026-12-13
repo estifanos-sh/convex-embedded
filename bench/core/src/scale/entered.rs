@@ -29,6 +29,8 @@ use value::{Object, Value};
 use super::device::{Driven, Host, now, request, watch_args};
 use super::driver::Served;
 
+mod children;
+
 const ISSUER: &str = "https://issuer.test";
 const RUN: &str = "entered";
 
@@ -169,6 +171,7 @@ struct Deployment {
     /// The user each `Authenticate` named, in order.
     named: Vec<User>,
     carried: Vec<String>,
+    split: bool,
 }
 
 impl Deployment {
@@ -210,6 +213,7 @@ impl Deployment {
             own: BTreeMap::new(),
             named: Vec::new(),
             carried: Vec::new(),
+            split: false,
         }
     }
 
@@ -352,6 +356,14 @@ impl Deployment {
                 self.page_round.get_or_insert(self.round);
                 self.asked += 1;
                 self.page(self.user)
+            }
+            Some("rerun") if self.split => children::halves(),
+            Some("rows") if self.split => {
+                if request["at"] == 0 {
+                    r#"{"split":true}"#.to_owned()
+                } else {
+                    r#"{"holds":true}"#.to_owned()
+                }
             }
             Some("rows") => {
                 self.page_round.get_or_insert(self.round);
@@ -2323,12 +2335,12 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         rounds,
         rounds,
     );
-    Ok(pass & carries(pack, dir)?)
+    Ok(pass & carries(pack, dir)? & children::sweep(pack, dir)?)
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale entered <pack> [dir] [E11|E13]");
+        eprintln!("usage: bench-core scale entered <pack> [dir] [E11|E13|E14]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
@@ -2338,6 +2350,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let gated = match args.get(2).map(String::as_str) {
         Some("E11") => unreads(pack, &dir),
         Some("E13") => carries(pack, &dir),
+        Some("E14") => children::sweep(pack, &dir),
         _ => gates(pack, &dir),
     };
     std::fs::remove_dir_all(&dir).ok();

@@ -72,9 +72,9 @@ impl Identity<'_> {
             let held = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
                 .is_some_and(|held| held == state);
-            let open = txn.store().replica_id.lock().is_none()
-                || *txn.identity_key.read() != *identity_key;
-            let replica_id = txn.atomic(|| {
+            let changed = *txn.identity_key.read() != *identity_key;
+            let open = changed || txn.store().replica_id.lock().is_none();
+            let (replica_id, highs) = txn.atomic(|| {
                 if !held {
                     txn.write_meta_for_identity(
                         &txn.store().selector_key,
@@ -82,27 +82,33 @@ impl Identity<'_> {
                         &state,
                     )?;
                 }
-                if bootstrapped {
-                    return txn
-                        .ensure_replica_for_identity(identity_key, open)
-                        .map(|replica| Some(replica.id));
-                }
-                Ok(None)
+                let replica = bootstrapped
+                    .then(|| txn.ensure_replica_for_identity(identity_key, open))
+                    .transpose()?
+                    .map(|replica| replica.id);
+                let highs = changed
+                    .then(|| -> Result<_, StorageError> {
+                        Ok((
+                            txn.commit_high(identity_key)?,
+                            txn.creation_high(identity_key)?,
+                        ))
+                    })
+                    .transpose()?;
+                Ok((replica, highs))
             })?;
-            if *txn.identity_key.read() == *identity_key {
+            let Some((seq, high)) = highs else {
                 if let Some(replica_id) = replica_id {
                     *txn.store().replica_id.lock() = Some(replica_id);
                 }
                 return Ok(());
-            }
+            };
             txn.identity_key.write(identity_key.into());
             *txn.store().replica_id.lock() = replica_id;
             txn.store().partition_forget();
             let mut clock = txn.store().clock.lock();
             *clock = Clock::new(clock.reading);
             drop(clock);
-            txn.store().reset_commit_seq_cache(txn.commit_seq_high()?);
-            let high = txn.creation_time_high()?;
+            txn.store().reset_commit_seq_cache(seq);
             Txn::seed(&mut txn.store().clock.lock(), high);
             Ok(())
         })

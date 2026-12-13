@@ -132,23 +132,32 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
-    pub fn keyrings(&mut self, tips: &[Tip]) -> Moved {
+    pub fn keyrings(&mut self, tips: &[Tip]) -> Result<Moved, storage::StorageError> {
         let tips: Vec<Tip> = tips
             .iter()
             .filter(|tip| tip.root == self.ring)
             .copied()
             .collect();
         if tips == self.tips {
-            return Moved::default();
+            return Ok(Moved::default());
         }
+        let (links, moved) = self.store().rooms().event(|event| {
+            self.lend_in(event, |stream, order| {
+                stream
+                    .links
+                    .keys()
+                    .copied()
+                    .filter(|link| stream.reaches(order.room, *link))
+                    .collect::<Vec<_>>()
+            })
+        })?;
         self.tips = tips;
-        self.lend(|stream, order| {
-            let links: Vec<u32> = stream.links.keys().copied().collect();
+        if !self.tips.is_empty() {
             for link in links {
-                stream.tell_in(order.room, link, false);
+                self.send_tips(link, false);
             }
-        })
-        .1
+        }
+        Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
@@ -162,6 +171,10 @@ impl Stream {
         if (self.tips.is_empty() && !reply) || !self.reaches(room, link) {
             return;
         }
+        self.send_tips(link, reply);
+    }
+
+    fn send_tips(&mut self, link: u32, reply: bool) {
         self.counts.tips += 1;
         self.out.push(Out::Send {
             link,

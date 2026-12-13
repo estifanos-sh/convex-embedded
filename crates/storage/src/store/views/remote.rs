@@ -120,7 +120,7 @@ impl HeldPage<'_> {
             let written = txn.whole(|| {
                 let mut at = 0;
                 while let Some(unit) = units.unit(at) {
-                    unit.written = Some(txn.held_unit(&mut unit.pages, &mut clock)?);
+                    unit.written = Some(txn.held_unit(&unit.pages, &mut clock)?);
                     at += 1;
                 }
                 Ok(())
@@ -407,14 +407,14 @@ impl Txn<'_> {
     /// docs/spec/sync/pages.yaml, Untaken, Attempt
     fn held_unit(
         &self,
-        pages: &mut [RemoteHeldWrite],
+        pages: &[RemoteHeldWrite],
         clock: &mut Option<i64>,
     ) -> Result<HeldWritten, StorageError> {
         let mut checked = 0;
         let mut at = 0;
         let mut reached = None;
         let landed = self.unit(|| {
-            for held in pages.iter() {
+            for held in pages {
                 self.page_attempt(&held.page.subscription, &held.receipt.page_id)?;
                 checked += 1;
             }
@@ -434,12 +434,10 @@ impl Txn<'_> {
                 self.validate_remote_pull(&held.page)?;
             }
             let mut written = Vec::with_capacity(pages.len());
-            for (place, held) in pages.iter_mut().enumerate() {
+            for (place, held) in pages.iter().enumerate() {
                 at = place;
-                let results = std::mem::take(&mut held.page.results);
-                let projections = std::mem::take(&mut held.page.projections);
-                reached = reached.max(EmbeddedStore::authoritative_clock(&projections));
-                let result = self.remote_page_write(&held.page, projections, &results, false)?;
+                reached = reached.max(EmbeddedStore::authoritative_clock(&held.page.projections));
+                let result = self.remote_page_write(&held.page, false)?;
                 if result.stale {
                     return Ok(None);
                 }
@@ -787,19 +785,24 @@ impl RemoteDoc<'_> {
 }
 
 impl RemotePage<'_> {
-    pub fn write(&self, mut pull: RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
+    pub fn write(
+        &self,
+        pull: impl std::borrow::Borrow<RemotePageWrite>,
+    ) -> Result<RemotePageWriteResult, StorageError> {
+        self.write_page(pull.borrow())
+    }
+
+    fn write_page(&self, pull: &RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             if pull.subscription.is_empty() {
                 return Err(StorageError::Unsatisfiable(
                     "remote pull subscription must not be empty".to_owned(),
                 ));
             }
-            txn.validate_remote_pull(&pull)?;
-            let results = std::mem::take(&mut pull.results);
-            let projections = std::mem::take(&mut pull.projections);
-            let clock = EmbeddedStore::authoritative_clock(&projections);
+            txn.validate_remote_pull(pull)?;
+            let clock = EmbeddedStore::authoritative_clock(&pull.projections);
             let result = txn.atomic(|| {
-                let result = txn.remote_page_write(&pull, projections, &results, true)?;
+                let result = txn.remote_page_write(pull, true)?;
                 if !result.stale {
                     txn.page_forget(&pull.subscription)?;
                 }

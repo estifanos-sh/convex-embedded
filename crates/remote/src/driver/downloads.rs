@@ -25,8 +25,15 @@ enum Walk {
     Rest,
     /// docs/spec/sync/remote.yaml, Downloaded
     Owed,
+    Scan {
+        after: Option<String>,
+        pass: Pass,
+    },
     /// docs/spec/sync/remote.yaml, Downloaded
-    Took { get: Get, pass: Pass },
+    Took {
+        get: Get,
+        pass: Pass,
+    },
 }
 
 /// docs/spec/sync/remote.yaml, Downloaded, Retried
@@ -84,7 +91,7 @@ impl Downloads {
     /// docs/spec/sync/remote.yaml, Downloaded
     pub(super) fn owe(&mut self) {
         match &mut self.walk {
-            Walk::Took { pass, .. } => {
+            Walk::Took { pass, .. } | Walk::Scan { pass, .. } => {
                 if let Pass::Clear = pass {
                     *pass = Pass::Owed;
                 }
@@ -115,13 +122,18 @@ impl Downloads {
     }
 
     /// docs/spec/sync/remote.yaml, Downloaded
-    pub(super) fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+    pub(super) fn drain(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
         if let Walk::Owed = self.walk {
-            self.walk = Walk::Rest;
-            self.step(session, &mut tick, None, Pass::Clear)?;
+            self.walk = Walk::Scan {
+                after: None,
+                pass: Pass::Clear,
+            };
         }
-        Ok(tick)
+        self.step(session, tick)
     }
 
     /// docs/spec/sync/remote.yaml, Downloaded
@@ -130,41 +142,37 @@ impl Downloads {
         session: &mut Session,
         op: OpId,
         status: &Result<u32, String>,
-    ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
-        let (get, pass) = match std::mem::take(&mut self.walk) {
-            Walk::Took { get, pass } if get.op == op => (get, pass),
-            walk => {
-                self.walk = walk;
-                return Ok(tick);
-            }
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        let Walk::Took { get, pass } = &self.walk else {
+            return self.step(session, tick);
         };
+        if get.op != op {
+            return Ok(());
+        }
         let after = get.download.local_storage_id.clone();
         let pass = match Self::install(session, get, matches!(status, Ok(200..=299)))? {
             Some(true) => {
                 tick.row(Self::changed(after.clone()));
-                pass
+                *pass
             }
-            Some(false) => pass,
+            Some(false) => *pass,
             None => Pass::Failed,
         };
-        self.step(session, &mut tick, Some(after), pass)?;
-        Ok(tick)
+        self.walk = Walk::Scan {
+            after: Some(after),
+            pass,
+        };
+        self.step(session, tick)
     }
 
     /// docs/spec/sync/remote.yaml, Downloaded
-    fn step(
-        &mut self,
-        session: &mut Session,
-        tick: &mut RemoteTick,
-        mut after: Option<String>,
-        pass: Pass,
-    ) -> RemoteResult<()> {
-        loop {
-            let from = after.take();
+    fn step(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<()> {
+        while let Walk::Scan { after, pass } = &mut self.walk {
+            let pass = *pass;
             let next = session
                 .store
-                .read(move |store| Ok(store.download().page(from.as_deref(), 1)?))?
+                .read(|store| Ok(store.download().page(after.as_deref(), 1)?))?
                 .pop();
             let Some(download) = next else {
                 (self.retry, self.walk) = match pass {
@@ -174,12 +182,11 @@ impl Downloads {
                 };
                 return Ok(());
             };
-            after = Some(download.local_storage_id.clone());
-            let held = download.clone();
             if session
                 .store
-                .write(move |store| Ok(store.download().install(&held, None)?))?
+                .write(|store| Ok(store.download().install(&download, None)?))?
             {
+                *after = Some(download.local_storage_id.clone());
                 tick.row(Self::changed(download.local_storage_id));
                 continue;
             }
@@ -200,15 +207,14 @@ impl Downloads {
                 },
                 pass,
             };
-            return Ok(());
         }
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Downloaded
-    fn install(session: &mut Session, get: Get, succeeded: bool) -> RemoteResult<Option<bool>> {
-        let Get {
-            download, stage, ..
-        } = get;
+    fn install(session: &mut Session, get: &Get, succeeded: bool) -> RemoteResult<Option<bool>> {
+        let stage = get.stage;
+        let download = &get.download;
         if !succeeded {
             session.store.write(move |store| {
                 store.stage().discard(stage);
@@ -224,7 +230,7 @@ impl Downloads {
                 store.stage().discard(stage);
                 return Ok(None);
             }
-            Ok(Some(store.download().install(&download, Some(stage))?))
+            Ok(Some(store.download().install(download, Some(stage))?))
         })
     }
 

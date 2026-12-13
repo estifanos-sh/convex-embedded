@@ -85,7 +85,6 @@ impl Feeds {
         if self.restored {
             return Ok(());
         }
-        self.restored = true;
         let followed = session.store.read(|store| {
             let fields = store.fields();
             fields.unfollowed_all()?;
@@ -99,6 +98,7 @@ impl Feeds {
             }
             Ok(followed)
         })?;
+        self.restored = true;
         for (follow, owed) in followed {
             if owed {
                 self.landing.insert(follow.name.clone());

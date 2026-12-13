@@ -94,10 +94,10 @@ impl Txn<'_> {
     pub(in super::super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
-        projections: Vec<AuthoritativeRow>,
-        results: &[ResultEntry],
         whole: bool,
     ) -> Result<RemotePageWriteResult, StorageError> {
+        let results = &pull.results;
+        let projections = &pull.projections;
         let mut dropped = Vec::new();
         // docs/spec/sync/pages.yaml, Release
         let carried = projections
@@ -126,7 +126,7 @@ impl Txn<'_> {
                     ..RemotePageWriteResult::default()
                 });
             }
-            fresh.push(Cow::Owned(record));
+            fresh.push(Cow::Borrowed(record));
         }
         if let (false, Some(ts)) = (fresh.is_empty(), pull.observed) {
             self.commit_ts_observe(ts)?;
@@ -296,7 +296,7 @@ impl Txn<'_> {
     pub(super) fn remote_page_adopt(
         &self,
         carried: &[(String, String)],
-        kept: Vec<AuthoritativeRow>,
+        kept: Vec<&AuthoritativeRow>,
         unmapped: &[RemoteMember],
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<(), StorageError> {
@@ -308,7 +308,7 @@ impl Txn<'_> {
                         && member.server_document_id == record.server_document_id
                 })
             })
-            .map(Cow::Owned)
+            .map(Cow::Borrowed)
             .collect::<Vec<_>>();
         let adopted = self.remote_doc_page_write(adopting, Delivered::Adopted)?;
         projection.committed.extend(adopted.committed);

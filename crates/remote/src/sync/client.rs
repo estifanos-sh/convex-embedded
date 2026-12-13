@@ -634,6 +634,10 @@ impl SyncClient {
     }
 
     /// docs/spec/sync/link.yaml, Requests
+    pub(crate) fn next_message(&self) -> Option<&ClientMessage> {
+        self.outgoing.front()
+    }
+
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
         let message = self.outgoing.pop_front()?;
         match &message {

@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Listened; docs/spec/sync/peers.yaml, Scope, Room, Book
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -102,6 +102,24 @@ pub(crate) struct Peers {
     unwritten: Unwritten,
     /// docs/spec/sync/peers.yaml, Released
     unrendered: Moved,
+    /// docs/spec/storage/end.md, Failed; docs/spec/principles.yaml, Explicit
+    unread: Option<(String, VecDeque<RoomWork>)>,
+}
+
+enum RoomWork {
+    Down,
+    Land(Vec<u8>),
+    Landed(String, String),
+}
+
+impl RoomWork {
+    fn step(&self, store: &EmbeddedStore, rooms: &mut Rooms) -> Result<Moved, StorageError> {
+        match self {
+            Self::Down => rooms.down(store),
+            Self::Land(units) => rooms.land(store, units),
+            Self::Landed(table, row) => rooms.landed(store, table, row),
+        }
+    }
 }
 
 /// docs/spec/sync/peers.yaml, Book
@@ -288,7 +306,58 @@ impl Peers {
 
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn down(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
-        self.rooms.down(store)
+        self.room_work(store, RoomWork::Down)
+    }
+
+    pub(crate) fn landed(
+        &mut self,
+        store: &EmbeddedStore,
+        table: &str,
+        row: &str,
+    ) -> Result<Moved, StorageError> {
+        if self.unread.is_none() {
+            let result = self.rooms.landed(store, table, row);
+            if let Err(error) = &result
+                && error.rereads()
+            {
+                self.unread = Some((
+                    store.identity().key(),
+                    VecDeque::from([RoomWork::Landed(table.to_owned(), row.to_owned())]),
+                ));
+            }
+            return result;
+        }
+        self.room_work(store, RoomWork::Landed(table.to_owned(), row.to_owned()))
+    }
+
+    fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) -> Result<Moved, StorageError> {
+        if let Some((key, owed)) = &mut self.unread {
+            if store.identity().named(key) {
+                owed.push_back(work);
+                return Ok(Moved::default());
+            }
+            self.unread = None;
+        }
+        let result = work.step(store, &mut self.rooms);
+        if let Err(error) = &result
+            && error.rereads()
+        {
+            self.unread = Some((store.identity().key(), VecDeque::from([work])));
+        }
+        result
+    }
+
+    pub(crate) fn reread(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        if let Some((key, owed)) = &mut self.unread
+            && store.identity().named(key)
+        {
+            while let Some(work) = owed.front() {
+                self.unrendered.join(work.step(store, &mut self.rooms)?);
+                owed.pop_front();
+            }
+        }
+        self.unread = None;
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Carried
@@ -328,10 +397,18 @@ impl Peers {
         client: &mut Client,
     ) -> Result<Moved, StorageError> {
         let mut moved = Moved::default();
-        for units in client.rooms() {
-            moved.join(self.rooms.land(&units, &|table, row| {
-                crate::rooms::stored(store, table, row)
-            })?);
+        let mut units = client.rooms().into_iter();
+        while let Some(bytes) = units.next() {
+            match self.room_work(store, RoomWork::Land(bytes)) {
+                Ok(shown) => moved.join(shown),
+                Err(error) => {
+                    self.unrendered.join(moved);
+                    if let Some((_, owed)) = &mut self.unread {
+                        owed.extend(units.map(RoomWork::Land));
+                    }
+                    return Err(error);
+                }
+            }
         }
         Ok(moved)
     }
@@ -489,6 +566,8 @@ impl Peers {
     /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(crate) fn cleared(&mut self) -> Vec<(String, remote::link::room::Author)> {
         self.seated = None;
+        self.unread = None;
+        self.unrendered = Moved::default();
         self.rooms.clear()
     }
 

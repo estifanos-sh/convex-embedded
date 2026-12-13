@@ -295,7 +295,11 @@ impl Client {
 
     /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn owed(&self) -> bool {
-        !self.waiting.is_empty()
+        self.driver.interrupted() || !self.waiting.is_empty()
+    }
+
+    pub(crate) fn unread(&mut self) -> Option<storage::StorageError> {
+        self.driver.unread()
     }
 
     /// docs/spec/runtime/kernel.yaml, Counted
@@ -572,7 +576,11 @@ impl Client {
         for (at, socket, text) in std::mem::take(&mut self.frames).into_iter().rev() {
             frames.push_front((at, socket, Cow::Owned(text)));
         }
-        loop {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.resume(now))) {
+            self.driver
+                .panicked(RemoteExit::panic(payload.as_ref(), None));
+        }
+        while !self.driver.interrupted() {
             let frame_first = match (frames.front(), self.waiting.front()) {
                 (Some((at, socket, _)), waiting) => {
                     (!self.driver.holds(*socket) || self.driver.credit(*socket))

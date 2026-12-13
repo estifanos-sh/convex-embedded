@@ -9,8 +9,7 @@ use storage::{EmbeddedStore, StorageError};
 use value::Time;
 
 use super::{
-    ClientState, Core, IDLE, Phase, Phased, Step, Stop, Stored, client, done, failed,
-    indeterminate, stage,
+    ClientState, Core, IDLE, Phase, Phased, Step, Stop, Stored, done, failed, indeterminate, stage,
 };
 
 /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile
@@ -357,10 +356,15 @@ impl Core {
         operations: &mut Operations,
         posted: &mut VecDeque<CoreInput<'static>>,
     ) -> Result<(), remote::RemoteError> {
-        while let Some(input) = posted.pop_front() {
+        while let Some(input) = posted.front() {
             if let CoreInput::Uploaded { op, reply, failure } = input {
-                operations.uploaded(store, now, op, client::uploaded(reply, failure))?;
+                let reply = match (reply, failure) {
+                    (Some(reply), None) => Ok((reply.status, reply.body.as_str())),
+                    (_, failure) => Err(failure.as_ref().map_or_default(|f| f.message.as_str())),
+                };
+                operations.uploaded(store, now, *op, reply)?;
             }
+            posted.pop_front();
         }
         Ok(())
     }

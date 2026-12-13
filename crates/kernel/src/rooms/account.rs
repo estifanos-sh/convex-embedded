@@ -78,11 +78,10 @@ impl super::Rooms {
         store: &storage::EmbeddedStore,
         up: bool,
     ) -> Result<Vec<remote::Carry>, storage::StorageError> {
-        let Some(room) = self
+        let Some((scope, room)) = self
             .held
             .iter_mut()
             .find(|(scope, _)| matches!(scope, Scope::Account { .. }))
-            .map(|(_, room)| room)
         else {
             self.custodied = None;
             return Ok(Vec::new());
@@ -113,36 +112,57 @@ impl super::Rooms {
                 self.custodied = Some((push.commit_seq, push.mutation_id));
             }
         }
-        let carrying = room.stream.carrying();
+        if room.stream.carries().is_empty() {
+            return Ok(Vec::new());
+        }
+        let scope = scope.clone();
         let (_, after) = store.remote().envelope().span()?;
-        Ok(carrying
+        let Some(room) = self.held.get(&scope) else {
+            return Ok(Vec::new());
+        };
+        let frames = room
+            .stream
+            .carries()
+            .iter()
+            .map(|(replica, push)| self.carried(&replica.id, push.counter))
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(room) = self.held.get_mut(&scope) else {
+            return Ok(Vec::new());
+        };
+        Ok(room
+            .stream
+            .carrying()
             .into_iter()
-            .map(|(replica, push)| {
-                let frames = self.carried(&replica.id, push.counter);
-                remote::Carry {
-                    replica,
-                    push,
-                    frames,
-                    after,
-                }
+            .zip(frames)
+            .map(|((replica, push), frames)| remote::Carry {
+                replica,
+                push,
+                frames,
+                after,
             })
             .collect())
     }
 
     /// docs/spec/sync/peers.yaml, Carried
-    fn carried(&self, replica: &[u8; 16], counter: u64) -> Vec<storage::room::Pushed> {
+    fn carried(
+        &self,
+        replica: &[u8; 16],
+        counter: u64,
+    ) -> Result<Vec<storage::room::Pushed>, storage::StorageError> {
         let principal = remote::link::room::Principal::replica(replica, counter);
         self.held
             .values()
             .filter_map(|held| {
-                let (header, signature, arrivals) = held.stream.carried(principal)?;
-                Some(storage::room::Pushed {
-                    room: held.stream.name().to_owned(),
-                    header,
-                    signature,
-                    claims: Vec::new(),
-                    arrivals,
-                })
+                let carried = held.stream.carried(principal).transpose()?;
+                Some(
+                    carried.map(|(header, signature, arrivals)| storage::room::Pushed {
+                        room: held.stream.name().to_owned(),
+                        header,
+                        signature,
+                        claims: Vec::new(),
+                        arrivals,
+                    }),
+                )
             })
             .collect()
     }

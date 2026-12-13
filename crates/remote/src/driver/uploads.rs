@@ -85,13 +85,13 @@ impl Posted {
     pub(crate) fn settle(
         &self,
         store: &EmbeddedStore,
-        reply: Result<RemoteUploadReply, String>,
+        reply: Result<(u32, &str), &str>,
         hold: bool,
         now_ms: i64,
     ) -> Result<Settled, StorageError> {
         let receipt = reply
-            .map_err(RemoteError::Transport)
-            .and_then(|reply| RemoteUploadReceipt::decode(&reply))
+            .map_err(|error| RemoteError::Transport(error.to_owned()))
+            .and_then(RemoteUploadReceipt::decode)
             .map(|receipt| UploadReceipt {
                 storage_id: receipt.storage_id,
                 replica: self.replica,
@@ -229,41 +229,56 @@ impl Uploads {
         &mut self,
         session: &mut Session,
         op: OpId,
-        posted: &Posted,
-        reply: Result<RemoteUploadReply, String>,
+        reply: &Result<RemoteUploadReply, String>,
         hold: bool,
-    ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
+    ) -> RemoteResult<Option<Settled>> {
         let own = matches!(self.step, Step::Posted { op: posting, .. } if posting == op);
         let hold = hold && !session.ops.mismatched;
+        let Some(posted) = session.ops.post(op)? else {
+            return Ok(None);
+        };
         let settled = session
             .store
             .settle(posted, reply, own && hold, session.clock.now_ms())?;
+        session.ops.posted(op);
         if !own {
             self.owed = true;
-            return Ok(tick);
         }
-        let Step::Posted { upload, .. } = std::mem::take(&mut self.step) else {
-            return Ok(tick);
+        Ok(own.then_some(settled))
+    }
+
+    pub(super) fn settled(
+        &mut self,
+        session: &mut Session,
+        settled: &Settled,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<bool> {
+        let Step::Posted { upload, .. } = &self.step else {
+            return Ok(false);
         };
         match settled {
-            Settled::Held(receipt) => self.bind(session, upload, &receipt)?,
+            Settled::Held(receipt) => {
+                self.bind(session, upload.clone(), receipt)?;
+                return Ok(false);
+            }
             Settled::Released => {
                 self.claimed.remove(&upload.local_storage_id);
                 self.owed = true;
-                self.end(session)?;
             }
             Settled::Failed(error) => {
-                self.walk.failed.push(upload.local_storage_id);
-                self.end(session)?;
-                Self::survive(&mut tick, error)?;
+                self.walk.failed.push(upload.local_storage_id.clone());
+                if matches!(error, RemoteError::Transport(_)) {
+                    tick.notice(error.cause());
+                } else {
+                    tick.diagnostic(error.cause());
+                }
             }
             Settled::Refused(error) => {
-                self.owed = self.strike(session, &mut tick, upload, &error)?;
-                self.end(session)?;
+                self.owed = self.strike(session, tick, upload.clone(), error)?;
             }
         }
-        Ok(tick)
+        self.step = Step::Idle;
+        Ok(true)
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded; docs/spec/files/upload.yaml, Release
@@ -272,8 +287,9 @@ impl Uploads {
             self.claimed.remove(&upload.local_storage_id);
         }
         self.walk = Walk::default();
-        let claimed = std::mem::take(&mut self.claimed);
-        self.release(session, claimed.into_iter().collect())
+        Self::release(session, self.claimed.iter())?;
+        self.claimed.clear();
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded
@@ -392,14 +408,18 @@ impl Uploads {
     }
 
     /// docs/spec/sync/remote.yaml, Uploaded
-    fn end(&mut self, session: &Session) -> RemoteResult<()> {
+    pub(super) fn end(&mut self, session: &Session) -> RemoteResult<()> {
+        Self::release(session, self.walk.failed.iter())?;
         let walk = std::mem::take(&mut self.walk);
         self.retry = if walk.failed.is_empty() {
             Retry::Clear
         } else {
             Retry::Backoff
         };
-        self.release(session, walk.failed)
+        for upload in walk.failed {
+            self.claimed.remove(&upload);
+        }
+        Ok(())
     }
 
     /// docs/spec/files/upload.yaml, One
@@ -412,18 +432,18 @@ impl Uploads {
         Ok(())
     }
 
-    fn release(&mut self, session: &Session, uploads: Vec<String>) -> RemoteResult<()> {
-        if uploads.is_empty() {
+    fn release<'a>(
+        session: &Session,
+        uploads: impl ExactSizeIterator<Item = &'a String>,
+    ) -> RemoteResult<()> {
+        if uploads.len() == 0 {
             return Ok(());
-        }
-        for upload in &uploads {
-            self.claimed.remove(upload);
         }
         let now_ms = session.clock.now_ms();
         session.store.write(move |store| {
             for local_storage_id in uploads {
                 store.upload().lease().write(UploadLeaseWrite::Unclaimed {
-                    local_storage_id,
+                    local_storage_id: local_storage_id.clone(),
                     now_ms,
                 })?;
             }
@@ -433,7 +453,7 @@ impl Uploads {
 
     /// docs/spec/sync/remote.yaml, Uploaded
     fn claim(&mut self, session: &Session) -> RemoteResult<Option<Claimed>> {
-        let (claimed, place) = Self::next(session, self.walk.after.take())?;
+        let (claimed, place) = Self::next(session, self.walk.after.clone())?;
         self.walk.after = place;
         if let Some(
             Claimed::Mapped(upload, _) | Claimed::Posted(upload, _) | Claimed::Unsent(upload, _),

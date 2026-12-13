@@ -333,6 +333,11 @@ impl Stream {
         moved
     }
 
+    #[must_use]
+    pub fn fencing(&self) -> bool {
+        self.out.iter().any(|out| matches!(out, Out::Fence))
+    }
+
     /// docs/spec/sync/peers.yaml, Forked
     pub fn effects(&mut self) -> std::vec::Drain<'_, Out> {
         if !self.store.rooms().seated(self.order) {
@@ -625,28 +630,28 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Carried
-    #[must_use]
-    pub fn carried(&self, principal: Principal) -> Option<Carried> {
-        self.peek(|_, order| {
-            let room = &*order.room;
-            let (header, signature) = room.principal(&principal.writer, principal.counter)?;
-            let (.., writes) = room.held(header.author, header.turn)?;
-            let arrivals = writes
-                .unwrap_or_default()
-                .iter()
-                .zip(0..)
-                .filter(|(_, op)| {
-                    matches!(
-                        room.motion(header.author, header.turn, *op),
-                        Motion::Arrive(_)
-                    )
-                })
-                .filter_map(|(write, _)| order.facts.spell(&write.cell.unit))
-                .map(|(table, row, _)| (table, row))
-                .collect();
-            Some((wired::header_bytes(header), *signature, arrivals))
+    pub fn carried(&self, principal: Principal) -> Result<Option<Carried>, StorageError> {
+        self.store.rooms().event(|event| {
+            event.order((self.order, &self.name), |order| {
+                let room = &*order.room;
+                let (header, signature) = room.principal(&principal.writer, principal.counter)?;
+                let (.., writes) = room.held(header.author, header.turn)?;
+                let arrivals = writes
+                    .unwrap_or_default()
+                    .iter()
+                    .zip(0..)
+                    .filter(|(_, op)| {
+                        matches!(
+                            room.motion(header.author, header.turn, *op),
+                            Motion::Arrive(_)
+                        )
+                    })
+                    .filter_map(|(write, _)| order.facts.spell(&write.cell.unit))
+                    .map(|(table, row, _)| (table, row))
+                    .collect();
+                Some((wired::header_bytes(header), *signature, arrivals))
+            })
         })
-        .flatten()
     }
 
     #[must_use]

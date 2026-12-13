@@ -31,21 +31,17 @@ pub(crate) struct RemoteUploadReceipt {
 
 impl RemoteUploadReceipt {
     /// docs/spec/files/upload.yaml, Twice
-    pub(crate) fn decode(reply: &RemoteUploadReply) -> RemoteResult<Self> {
-        if !(200..300).contains(&reply.status) {
-            let message = format!(
-                "upload POST failed with status {}: {}",
-                reply.status, reply.body
-            );
-            let waits =
-                matches!(reply.status, 408 | 425 | 429 | 503) || !Self::authored(&reply.body);
+    pub(crate) fn decode((status, body): (u32, &str)) -> RemoteResult<Self> {
+        if !(200..300).contains(&status) {
+            let message = format!("upload POST failed with status {status}: {body}");
+            let waits = matches!(status, 408 | 425 | 429 | 503) || !Self::authored(body);
             return Err(if waits {
                 RemoteError::Transport(message)
             } else {
                 RemoteError::Protocol(message)
             });
         }
-        let stored = storage::json::encode(&reply.body)
+        let stored = storage::json::encode(body)
             .ok()
             .and_then(|bytes| {
                 Spans::open(&bytes, "upload response")

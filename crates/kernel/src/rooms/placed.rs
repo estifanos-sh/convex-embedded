@@ -1,7 +1,7 @@
 //! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
-    BTreeSet, CoreEffect, Dial, EmbeddedStore, Image, Moved, Outbox, Principal, Reach, Rooms,
+    BTreeSet, CoreEffect, Dial, EmbeddedStore, Moved, Outbox, Principal, Reach, Rooms,
     StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
@@ -110,7 +110,11 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    pub(crate) fn land(&mut self, bytes: &[u8], image: Image<'_>) -> Result<Moved, StorageError> {
+    pub(crate) fn land(
+        &mut self,
+        store: &EmbeddedStore,
+        bytes: &[u8],
+    ) -> Result<Moved, StorageError> {
         self.reported = None;
         let rows = match units(bytes) {
             Ok(rows) => rows,
@@ -127,19 +131,24 @@ impl Rooms {
         };
         let mut images = Vec::with_capacity(rows.len());
         for (table, row, units) in &rows {
-            images.push((table, row, units, image(table, row)?));
+            images.push((table, row, units, super::stored(store, table, row)?));
         }
-        let mut moved = Moved::default();
-        for room in self.held.values_mut() {
-            let rule = room.stream.rule();
-            let lands: Vec<(&str, &str, &[remote::link::room::Unit])> = images
-                .iter()
-                .filter(|(table, row, _, value)| rule(table, row, value.as_ref()))
-                .map(|(table, row, units, _)| (table.as_str(), row.as_str(), units.as_slice()))
-                .collect();
-            moved.join(room.stream.land(&lands));
+        if self.held.is_empty() {
+            return Ok(Moved::default());
         }
-        Ok(moved)
+        store.rooms().event(|event| {
+            let mut moved = Moved::default();
+            for room in self.held.values_mut() {
+                let rule = room.stream.rule();
+                let lands: Vec<(&str, &str, &[remote::link::room::Unit])> = images
+                    .iter()
+                    .filter(|(table, row, _, value)| rule(table, row, value.as_ref()))
+                    .map(|(table, row, units, _)| (table.as_str(), row.as_str(), units.as_slice()))
+                    .collect();
+                moved.join(room.stream.land_in(event, &lands)?);
+            }
+            Ok(moved)
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -153,7 +162,7 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        let Some(id) = filed(store, table, row) else {
+        let Some(id) = filed(store, table, row)? else {
             return Ok(Moved::default());
         };
         let rows = BTreeSet::from([
@@ -201,14 +210,14 @@ impl Rooms {
         endpoint: Reach<'_>,
         outbox: &mut Outbox,
     ) -> Result<Moved, StorageError> {
-        let mut moved = self.tell(outbox)?;
+        self.tell(outbox)?;
         if matches!(endpoint, Reach::Open(_)) && std::mem::take(&mut self.redial) {
             for room in self.held.values_mut() {
                 room.stream.dial();
             }
         }
-        moved.join(self.withdraw(store)?);
-        let mut asked = false;
+        let withdrawn = self.withdraw(store)?;
+        self.unshown.join(withdrawn);
         for room in self.held.values_mut() {
             let dials = Self::release(
                 store,
@@ -217,7 +226,7 @@ impl Rooms {
                 (&mut self.effects, &mut self.fenced),
                 &mut self.unsent,
             )?;
-            asked |= !dials.is_empty();
+            self.dials_owed |= !dials.is_empty();
             for key in dials {
                 let dial = self.wanted.entry(key).or_insert(Dial::Asked);
                 if let Dial::Unasked(link) = *dial {
@@ -242,25 +251,27 @@ impl Rooms {
             }
             outbox.effect(&effect);
         }
-        if asked && let Reach::Open(relay) = endpoint {
+        if self.dials_owed
+            && let Reach::Open(relay) = endpoint
+        {
             self.dial(store, relay, outbox)?;
         }
-        Ok(moved)
+        self.dials_owed = false;
+        Ok(std::mem::take(&mut self.unshown))
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
-    pub(super) fn tell(&mut self, outbox: &Outbox) -> Result<Moved, StorageError> {
-        let mut moved = Moved::default();
+    pub(super) fn tell(&mut self, outbox: &Outbox) -> Result<(), StorageError> {
         let keeps = outbox.sealer.moves();
         if self.told == Some(keeps) {
-            return Ok(moved);
+            return Ok(());
         }
         let tips = outbox.sealer.tips()?;
-        self.told = Some(keeps);
         for room in self.held.values_mut() {
-            moved.join(room.stream.keyrings(&tips));
+            self.unshown.join(room.stream.keyrings(&tips)?);
         }
-        Ok(moved)
+        self.told = Some(keeps);
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings
@@ -290,8 +301,7 @@ impl Rooms {
             }
         }
         let keyed = outbox.sealer.linked(entropy, brought)?;
-        let told = self.tell(outbox)?;
-        self.unshown.join(told);
+        self.tell(outbox)?;
         while let Some((audience, link, tips, reply)) = self.unanswered.tips.front() {
             let (records, more) = outbox.sealer.lacks(tips)?;
             if let Some(room) = self.held.get_mut(audience) {

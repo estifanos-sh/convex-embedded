@@ -1908,9 +1908,10 @@ fn restored() -> Result<String, String> {
     let Some(end) = world.ends.get_mut(1) else {
         return Err("no second end".to_owned());
     };
-    let foreign = end.carried(stated).is_some();
+    let failed = |error: StorageError| error.to_string();
+    let foreign = end.carried(stated).map_err(failed)?.is_some();
     drop(end.seat(device, &members(2)));
-    let own = end.carried(stated).is_some();
+    let own = end.carried(stated).map_err(failed)?.is_some();
     if foreign || !own {
         return Err(format!(
             "before the seat the record's frame was found as own: {foreign}; after it: {own}"
@@ -5147,7 +5148,10 @@ fn account(dir: &Path) -> Result<String, String> {
     let offline = peer
         .render("logs", "l1", "title")
         .is_some_and(|rendered| rendered.standing.is_some());
-    let carried = peer.carried(Principal::replica(&[1; 16], 1)).is_some();
+    let carried = peer
+        .carried(Principal::replica(&[1; 16], 1))
+        .map_err(failed)?
+        .is_some();
     let (push, written) = logged("l1", 2, "b");
     device
         .committed(&store, (&push, &written), [2; 16])

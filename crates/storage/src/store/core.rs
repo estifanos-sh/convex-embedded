@@ -762,21 +762,28 @@ impl Txn<'_> {
         })
     }
 
+    #[cfg(feature = "counters")]
     pub(super) fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
-        let identity = self.identity_key.read();
+        self.creation_floor(&self.identity_key.read())
+    }
+
+    fn creation_floor(&self, identity: &str) -> Result<Option<f64>, StorageError> {
         Ok(self
             .driver
-            .keys(&mut |keys| keys.mark_read(Mark::CreationTimeFloor, &identity))?
+            .keys(&mut |keys| keys.mark_read(Mark::CreationTimeFloor, identity))?
             .map(f64::from_bits))
     }
 
     pub(super) fn creation_time_floor_raise(&self, value: f64) -> Result<(), StorageError> {
+        self.raise_floor(&self.identity_key.read(), value)
+    }
+
+    fn raise_floor(&self, identity: &str, value: f64) -> Result<(), StorageError> {
         if !value.is_finite() || value <= 0.0 {
             return Ok(());
         }
-        let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.mark_write(Mark::CreationTimeFloor, &identity, value.to_bits()))
+            .keys(&mut |keys| keys.mark_write(Mark::CreationTimeFloor, identity, value.to_bits()))
     }
 
     pub(super) fn creation_time_note(&self, value: f64) {
@@ -792,18 +799,26 @@ impl Txn<'_> {
     }
 
     pub(super) fn creation_time_high(&self) -> Result<f64, StorageError> {
-        if let Some(floor) = self.creation_time_floor_read()? {
+        self.creation_high(&self.identity_key.read())
+    }
+
+    pub(super) fn creation_high(&self, identity: &str) -> Result<f64, StorageError> {
+        if let Some(floor) = self.creation_floor(identity)? {
             return Ok(floor);
         }
-        let scanned = self.max_creation_time()?;
-        self.creation_time_floor_raise(scanned)?;
+        let scanned = self.max_creation_time(identity)?;
+        self.raise_floor(identity, scanned)?;
         Ok(scanned)
     }
 
+    #[cfg(feature = "counters")]
     pub(super) fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
-        let identity = self.store().identity_key.read();
+        self.commit_mark(&self.identity_key.read())
+    }
+
+    fn commit_mark(&self, identity: &str) -> Result<Option<i64>, StorageError> {
         self.driver
-            .keys(&mut |keys| keys.mark_read(Mark::CommitSeq, &identity))?
+            .keys(&mut |keys| keys.mark_read(Mark::CommitSeq, identity))?
             .map(|high| {
                 i64::try_from(high).map_err(|_| {
                     StorageError::IncompatibleStore(format!(
@@ -839,16 +854,16 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_seq_high(&self) -> Result<i64, StorageError> {
-        let queued = self.max_commit_seq()?;
-        Ok(self
-            .commit_seq_high_read()?
-            .map_or(queued, |high| high.max(queued)))
+        self.commit_high(&self.identity_key.read())
     }
 
-    pub(super) fn max_commit_seq(&self) -> Result<i64, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.remote_seq_high(&identity))
+    pub(super) fn commit_high(&self, identity: &str) -> Result<i64, StorageError> {
+        let queued = self
+            .driver
+            .keys(&mut |keys| keys.remote_seq_high(identity))?;
+        Ok(self
+            .commit_mark(identity)?
+            .map_or(queued, |high| high.max(queued)))
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
@@ -879,14 +894,13 @@ impl Txn<'_> {
         Ok(())
     }
 
-    pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {
+    fn max_creation_time(&self, identity: &str) -> Result<f64, StorageError> {
         let tables: Vec<Arc<TableDef>> = self.store().tables.lock().defs().collect();
-        let identity = self.store().identity_key.read();
         let mut max = 0.0_f64;
         for table in tables {
             let high = self
                 .driver
-                .keys(&mut |keys| keys.documents_watermark(&table.name, &identity))?;
+                .keys(&mut |keys| keys.documents_watermark(&table.name, identity))?;
             if let Some(high) = high {
                 max = max.max(high);
             }

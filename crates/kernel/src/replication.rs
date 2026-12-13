@@ -465,12 +465,12 @@ impl Core {
         if !row.fields.is_empty() {
             return;
         }
-        match self.peers.rooms.landed(&self.store, &row.table, &row.id) {
+        match self.peers.landed(&self.store, &row.table, &row.id) {
             Ok(moved) => {
                 self.rendered(now, moved);
             }
             Err(error) => {
-                self.broken.fail(error.into());
+                self.broken.unread(error);
             }
         }
     }

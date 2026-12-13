@@ -60,25 +60,27 @@ pub enum Reach<'a> {
 }
 
 /// docs/spec/sync/peers.yaml, Room
-pub(crate) type Image<'a> = &'a dyn Fn(&str, &str) -> Result<Option<Value>, StorageError>;
-
-/// docs/spec/sync/peers.yaml, Room
 pub(crate) fn stored(
     store: &EmbeddedStore,
     table: &str,
     row: &str,
 ) -> Result<Option<Value>, StorageError> {
-    match filed(store, table, row) {
+    match filed(store, table, row)? {
         Some(id) => store.doc().image(table, &id),
         None => Ok(None),
     }
 }
 
 /// docs/spec/sync/peers.yaml, Room
-fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Option<String> {
+fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Result<Option<String>, StorageError> {
     RowId::decode(row)
-        .and_then(|id| store.id().resolve(table, id).ok())
-        .map(|filing| filing.id().to_owned())
+        .map(|id| {
+            store
+                .id()
+                .resolve(table, id)
+                .map(|filing| filing.id().to_owned())
+        })
+        .transpose()
 }
 
 struct Room {
@@ -203,6 +205,7 @@ pub(crate) struct Rooms {
     wanted: BTreeMap<[u8; 32], Dial>,
     /// docs/spec/sync/peers.yaml, Dialed
     redial: bool,
+    dials_owed: bool,
     /// docs/spec/sync/peers.yaml, Homes
     moved: bool,
     /// docs/spec/sync/peers.yaml, Observed
@@ -393,13 +396,14 @@ impl Rooms {
     ) -> Result<Vec<[u8; 32]>, StorageError> {
         stream.fault()?;
         let mut dials = Vec::new();
+        if stream.fencing() {
+            store.replica().fence()?;
+            *fenced = Some(store.replica().sends()?);
+        }
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {
             match out {
-                Out::Fence => {
-                    store.replica().fence()?;
-                    *fenced = Some(store.replica().sends()?);
-                }
+                Out::Fence => {}
                 Out::Send { link, message } => match carried.get(&link) {
                     Some(carried) => effects.push(CoreEffect::Transmit {
                         link: carried.link,
@@ -445,6 +449,8 @@ impl Rooms {
         self.carried.clear();
         self.held.clear();
         self.asks.clear();
+        self.dials_owed = false;
+        self.unshown = Moved::default();
         unasked(&mut self.wanted, &|_| false);
         self.told = None;
         self.reported = None;

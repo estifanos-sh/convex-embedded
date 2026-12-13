@@ -141,11 +141,15 @@ impl Store {
     pub(crate) fn settle(
         &self,
         posted: &Posted,
-        reply: Result<RemoteUploadReply, String>,
+        reply: &Result<RemoteUploadReply, String>,
         hold: bool,
         now_ms: i64,
     ) -> RemoteResult<Settled> {
         self.exec(true, |store| {
+            let reply = reply
+                .as_ref()
+                .map(|r| (r.status, r.body.as_str()))
+                .map_err(String::as_str);
             Ok::<_, RemoteError>(posted.settle(store, reply, hold, now_ms)?)
         })
     }
