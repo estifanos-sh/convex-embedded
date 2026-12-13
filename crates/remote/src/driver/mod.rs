@@ -109,8 +109,7 @@ pub struct RemoteCursor {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteScope {
     pub hold: Vec<Arc<RemoteSubscription>>,
-    pub release: Vec<Arc<RemoteSubscription>>,
-    /// docs/spec/sync/pages.yaml, Closed
+    /// docs/spec/sync/pages.yaml, Held, Closed
     pub leave: Vec<Arc<RemoteSubscription>>,
 }
 
@@ -2334,44 +2333,23 @@ impl RemoteDriver {
     }
 
     pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
-        let mut gone = |subscriptions: &[Arc<RemoteSubscription>]| {
-            let mut keys = BTreeSet::new();
-            for subscription in subscriptions {
-                let key = scope::Key::of(subscription);
-                self.pulls.scope.remove(&key);
-                keys.insert(key);
-            }
-            keys
-        };
-        let mut released = gone(&scope.release);
-        let mut left = gone(&scope.leave);
+        let mut left = BTreeSet::new();
+        for subscription in &scope.leave {
+            let key = scope::Key::of(subscription);
+            self.pulls.scope.remove(&key);
+            left.insert(key);
+        }
         let mut held = BTreeSet::new();
         for subscription in scope.hold {
             if subscription.pull_fn.is_empty() {
                 continue;
             }
             let key = scope::Key::of(&subscription);
-            released.remove(&key);
             left.remove(&key);
             self.pulls.scope.insert(key.clone(), subscription);
             held.insert(key);
         }
-        let (dropped, reheld) =
-            self.rows
-                .rescope((&released, &left), &held, &self.session, &mut self.pulls)?;
-        if dropped.is_empty() && reheld.is_empty() {
-            return Ok(());
-        }
-        self.session.store.apply(move |store| {
-            let held = store.remote().held();
-            if !reheld.is_empty() {
-                held.reopen(&reheld)?;
-            }
-            if !dropped.is_empty() {
-                held.close(&dropped)?;
-            }
-            Ok(())
-        })?;
-        Ok(())
+        self.rows
+            .rescope(&left, &held, &self.session, &mut self.pulls)
     }
 }

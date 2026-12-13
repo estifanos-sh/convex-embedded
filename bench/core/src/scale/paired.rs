@@ -2705,9 +2705,10 @@ const KEYRING_ROWS: [&str; 6] = [
 /// back): her second device, watching the vault too, finds that read failing, and each device drops
 /// the vault's other watches as its view leaves, the failing read still subscribed
 /// (docs/spec/sync/pages.yaml, Subscribed).
-/// Offline after the job ran, her store holds none of the vault's rows (docs/spec/sync/pages.yaml,
-/// Held, Release), and the deployment holds no row of the vault's keyring
-/// (docs/spec/sync/keys.yaml, Gone).
+/// Offline after the job ran, her store still holds the vault's rows, its list query dormant
+/// (docs/spec/sync/pages.yaml, Held); subscribed again online, its catch-up answers them gone and
+/// offline her store holds none (docs/spec/sync/pages.yaml, `CatchUp`, Release). The deployment
+/// holds no row of the vault's keyring (docs/spec/sync/keys.yaml, Gone).
 #[expect(
     clippy::too_many_lines,
     reason = "one step: its world, then its checks"
@@ -2834,32 +2835,50 @@ fn deleted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             }
         })
         .collect();
-    let mut listed = Vec::new();
+    let offline = |world: &mut World| -> Result<Vec<String>, String> {
+        let mut listed = Vec::new();
+        for at in DEVICES {
+            world.network(at, false)?;
+            listed.push(
+                match world.call(at, CallKind::Query, "vaults:list", &args) {
+                    Ok(Value::Array(rows)) => format!("{} row(s)", rows.len()),
+                    Ok(value) => format!("{value:?}"),
+                    Err(error) => error,
+                },
+            );
+            world.network(at, true)?;
+        }
+        Ok(listed)
+    };
+    let listed = offline(world)?;
     for at in DEVICES {
-        world.network(at, false)?;
-        listed.push(
-            match world.call(at, CallKind::Query, "vaults:list", &args) {
-                Ok(Value::Array(rows)) => format!("{} row(s)", rows.len()),
-                Ok(value) => format!("{value:?}"),
-                Err(error) => error,
-            },
-        );
-        world.network(at, true)?;
+        let peer = world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch: 15,
+            provider,
+            request: request(CallKind::Query, "vaults:list", &args),
+            hosted: true,
+        }])?;
     }
+    world.settle()?;
+    let caught = offline(world)?;
     judged.check(
         "deleted",
         written.is_ok()
             && dropped.is_ok()
             && !keyrings.is_empty()
             && kept.is_empty()
-            && listed.iter().all(|rows| rows == "0 row(s)"),
+            && listed.iter().all(|rows| rows == "2 row(s)")
+            && caught.iter().all(|rows| rows == "0 row(s)"),
         format!(
-            "alice wrote 2 rows into a third vault: {}; dropped it: {}; {} keyring(s) named it, of which the deployment still holds [{}]; offline once its watches left, her first and second devices' stores list [{}], their member's read of the vault, still subscribed, shows [{}]",
+            "alice wrote 2 rows into a third vault: {}; dropped it: {}; {} keyring(s) named it, of which the deployment still holds [{}]; offline once its watches left, her first and second devices' stores list [{}] (dormant), and [{}] once its list was subscribed again and caught up; their member's read of the vault, still subscribed, shows [{}]",
             written.map_or_else(|error| error, |_| "written".to_owned()),
             dropped.map_or_else(|error| error, |_| "answered".to_owned()),
             keyrings.len(),
             kept.join(", "),
             listed.join(", "),
+            caught.join(", "),
             mine.join(", "),
         ),
     );

@@ -253,8 +253,7 @@ Restored:
     The pages the store holds are taken up once, as the driver opens, and the rows of a store
     subscription that is no page it knows (a write that landed without its record) are deleted. A
     page restored whose query no scope of this session names stays held, its retained result kept
-    current from its own record, until the application holds and drops its query again; only an
-    entry a scope written this session named closes its pages on leaving. A superseded page's
+    current from its own record, until the application holds its query again. A superseded page's
     record is forgotten before any page write staged after it, and its rows kept until every scope
     entry holds a page again. A retained result no page files and no entry reads is deleted ahead
     of the writes a turn stages.

@@ -1077,7 +1077,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         part: text(full, "part"),
                         owed: full,
                         seam: full.then(value),
-                        closing: full,
                     },
                     &page('c'),
                     None,

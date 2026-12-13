@@ -1365,7 +1365,7 @@ impl Played {
             value::Time::ZERO,
             Input::Call {
                 call: 1,
-                command: scope(functions, &[]),
+                command: scope(functions),
             },
         );
         driver.input(

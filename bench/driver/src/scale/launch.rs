@@ -36,7 +36,6 @@ fn held(
         part: None,
         owed: false,
         seam: Some(Value::Object(Object::new())),
-        closing: false,
     };
     let holdings = (0..=n).map(super::store::held_row).collect::<Vec<_>>();
     let page = RemotePageWrite {

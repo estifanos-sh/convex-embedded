@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use storage::EmbeddedStore;
 
-use super::{Answers, Ended, Played, Pushes, ROW, Setup, fresh, leave, replaced, scope, written};
+use super::{Answers, Ended, Played, Pushes, ROW, Setup, fresh, leave, replaced, written};
 
 #[derive(Clone, Copy)]
 pub enum Plain {
@@ -15,7 +15,6 @@ pub enum Plain {
     Deferred,
     Reopened,
     Left,
-    LeftThenDropped,
     Identity,
 }
 
@@ -79,7 +78,6 @@ pub fn plain(dir: &Path, case: Plain) -> Result<Planed, String> {
         Plain::Deferred => "plain-deferred",
         Plain::Reopened => "plain-reopened",
         Plain::Left => "plain-left",
-        Plain::LeftThenDropped => "plain-left-dropped",
         Plain::Identity => "plain-identity",
     };
     let shown = matches!(case, Plain::Deferred | Plain::Left);
@@ -100,13 +98,7 @@ pub fn plain(dir: &Path, case: Plain) -> Result<Planed, String> {
     let mut sent = 0;
     if dropped {
         let from = played.sent;
-        match case {
-            Plain::Left | Plain::LeftThenDropped => played.scoped(11, leave("notes:get"))?,
-            _ => played.scoped(11, scope(&[], &["notes:get"]))?,
-        }
-        if matches!(case, Plain::LeftThenDropped) {
-            played.scoped(13, scope(&[], &["notes:get"]))?;
-        }
+        played.scoped(11, leave("notes:get"))?;
         sent += played.sent - from;
         played = match case {
             Plain::Reopened | Plain::Left => {
@@ -177,7 +169,7 @@ pub fn plain_moved(dir: &Path) -> Result<(usize, usize, Ended, usize, u64), Stri
     let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
     let value = format!("{}y", played.body());
     written(&mut played, &reader, "m1", &value)?;
-    played.scoped(11, scope(&[], &["notes:get"]))?;
+    played.scoped(11, leave("notes:get"))?;
     let lingering = played.followed();
     let opened = played.opened;
     played.call(20, Command::Authenticate { provider: None });
@@ -428,27 +420,23 @@ pub fn plain_gate(dir: &Path) -> Result<bool, String> {
         ),
         (
             Plain::Dropped,
-            "plain: the query dropped before the field's log lands lingers and merges",
+            "plain: the query unsubscribed before the field's log lands lingers, merges and stays dormant",
         ),
         (
             Plain::Deferred,
-            "plain: the query dropped before the deployment shows the row lingers until it does",
+            "plain: the query unsubscribed before the deployment shows the row lingers until it does",
         ),
         (
             Plain::Reopened,
-            "plain: a dropped query's page still lingers in a reopened store",
+            "plain: an unsubscribed query's page still lingers in a reopened store, then stays dormant",
         ),
         (
             Plain::Identity,
-            "plain: a dropped query's page still lingers once an identity is accepted in the partition",
+            "plain: an unsubscribed query's page still lingers once an identity is accepted, then stays dormant",
         ),
         (
             Plain::Left,
             "plain: a left query's page owed a row lingers in a reopened store",
-        ),
-        (
-            Plain::LeftThenDropped,
-            "plain: a query dropped after it left, its field unanswered, is let go once answered",
         ),
     ] {
         let dropped = !matches!(case, Plain::Held);
@@ -461,7 +449,13 @@ pub fn plain_gate(dir: &Path) -> Result<bool, String> {
             sent,
         } = plain(dir, case)?;
         let merged = waiting == 0 && let_go == 0 && pushed == 1 && fielded == 1;
-        let released = !dropped || held == (1, 0);
+        // docs/spec/sync/pages.yaml, Closed: an unsubscribed query's page is kept dormant
+        let kept = if matches!(case, Plain::Left) {
+            (1, 0)
+        } else {
+            (1, 1)
+        };
+        let released = !dropped || held == kept;
         println!(
             "{}",
             super::super::gate(

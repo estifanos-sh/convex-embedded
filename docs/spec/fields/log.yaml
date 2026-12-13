@@ -1532,9 +1532,8 @@ Owed:
     unfollowed, keeps its key, for the deployment may still not show it, until the next barrier's
     watch answers it shown: about one watch round trip for each eight hundred such keys, the rows
     one answer reads within the index ranges Convex allows short of its warning line. A page the
-    app drops lingers through its tail first (sync/pages.yaml, Held), so a dropped page's row is
-    not one let go. A push answer is placed only while its record's replica is the store's, for
-    a rotation waits on every answer under the replica it leaves (sync/reclaim.yaml, Rotate), so a
+    app unsubscribes keeps its rows (sync/pages.yaml, Held), so its row is not one let go. A push
+    answer is placed only while its record's replica is the store's, for a rotation waits on every answer under the replica it leaves (sync/reclaim.yaml, Rotate), so a
     deferred row of another writer is corrupt. `embedded:pull` `owed` names such rows, each by its field, its
     replica and its counter, and answers those still owed: per row it reads the log by its dot,
     the replica hashed to its writer as `own` is (fields/ids.yaml, Owner), a replica of another
@@ -2533,8 +2532,7 @@ Unlisted:
     Writes of a field wait unlanded only while a held page lists its row, for only a page's `rows`
     read names the field and only a run that returns the row answers its tail (fields/feeds.yaml,
     Tail). A page write that leaves the row on no held page and in no part of its query's result,
-    the deployment's run no longer returning it or a lingering page let go once its records were
-    answered and shown (a page the app drops while a record of the field is unanswered or owed lingers first:
+    the deployment's run no longer returning it (a page the app unsubscribes stays held:
     sync/pages.yaml, Held), decides nothing itself: once
     every page write staged has landed and every held page has answered at or after that write's
     read, the latest such write's when another names the row again (sync/pages.yaml, Applied,

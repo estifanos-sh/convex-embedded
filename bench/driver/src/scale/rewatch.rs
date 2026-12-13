@@ -201,7 +201,6 @@ fn relaunch(
             1,
             Command::Scope(RemoteScope {
                 hold: (0..opens).map(entry).collect(),
-                release: Vec::new(),
                 leave: Vec::new(),
             }),
         ),
@@ -258,7 +257,6 @@ fn repacked(dir: &Path) -> Result<(bool, usize), String> {
             1,
             Command::Scope(RemoteScope {
                 hold,
-                release: Vec::new(),
                 leave: Vec::new(),
             }),
         ),
@@ -350,7 +348,6 @@ fn rekeyed(dir: &Path) -> Result<(usize, Vec<String>, bool), String> {
             1,
             Command::Scope(RemoteScope {
                 hold,
-                release: Vec::new(),
                 leave: Vec::new(),
             }),
         ),
@@ -419,8 +416,9 @@ fn held(store: &EmbeddedStore, keys: &[&str]) -> Result<usize, String> {
 
 /// Three queries held, two of whose pages leave on a moved pin while their results are still
 /// read. The first's page opens again refused, so it holds none while it is read under another
-/// key twice; the second's opens again and is released. Of the five keys the three were read
-/// under, only the third's keeps a result.
+/// key twice; the second's opens again and is let leave, dormant with its result
+/// (docs/spec/sync/pages.yaml, Held). Of the five keys the three were read under, the second's
+/// and the third's keep a result.
 fn unread(dir: &Path) -> Result<usize, String> {
     let mut deployment = watching(dir, "unread", 3, None)?;
     let store = Arc::clone(&deployment.store);
@@ -457,14 +455,10 @@ fn unread(dir: &Path) -> Result<usize, String> {
         ),
         (vec![entry(0, "notes:list:0:b")], Vec::new()),
     ];
-    for (call, (hold, release)) in (3..).step_by(2).zip(writes) {
+    for (call, (hold, leave)) in (3..).step_by(2).zip(writes) {
         deployment.input(Input::Call {
             call,
-            command: Command::Scope(RemoteScope {
-                hold,
-                release,
-                leave: Vec::new(),
-            }),
+            command: Command::Scope(RemoteScope { hold, leave }),
         });
         deployment.input(Input::Call {
             call: call + 1,
@@ -567,7 +561,6 @@ fn torn_page(
         part: Some(format!("{at:064}")),
         owed: false,
         seam: Some(Value::Object(value::Object::new())),
-        closing: false,
     };
     let projection = storage::AuthoritativeRow {
         table: table.to_owned(),
@@ -1375,7 +1368,6 @@ fn refused_gate(dir: &Path) -> Result<bool, String> {
 
 struct Left {
     held: usize,
-    closing: usize,
     stopped: usize,
     commits: u64,
     opens: usize,
@@ -1416,7 +1408,6 @@ fn left(dir: &Path, n: usize) -> Result<Left, String> {
         .held()
         .list()
         .map_err(|error| error.to_string())?;
-    let closing = records.iter().filter(|page| page.closing).count();
     let (stopped, leaving) = (deployment.removed - removed, deployment.blocks);
     let (opens, spans, fetches) = (
         deployment.opens,
@@ -1432,8 +1423,7 @@ fn left(dir: &Path, n: usize) -> Result<Left, String> {
         },
     )?;
     Ok(Left {
-        held: records.len() - closing,
-        closing,
+        held: records.len(),
         stopped,
         commits,
         opens: deployment.opens - opens,
@@ -1792,14 +1782,6 @@ fn left_gate(dir: &Path, n: usize) -> Result<bool, String> {
             small.held == n && large.held == 10 * n,
         ),
         (
-            "left: records closing",
-            "page records marked closing by the leave",
-            small.closing,
-            large.closing,
-            "= 0",
-            small.closing == 0 && large.closing == 0,
-        ),
-        (
             "left: watches stopped",
             "rows watches the leave stopped",
             small.stopped,
@@ -1994,14 +1976,14 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         super::gate(
             "H4",
             "unread: a result nothing reads leaves",
-            "results left of 5 keys read (a release, a double rekey, an absent page)",
+            "results left of 5 keys read (a dormant page, a double rekey, an absent page)",
             (1, 1),
             (small(left), small(left)),
-            "= 1",
-            left == 1
+            "= 2",
+            left == 2
         )
     );
-    held &= left == 1;
+    held &= left == 2;
     let (small, large) = (relaunched(dir, n)?, relaunched(dir, 10 * n)?);
     held &= super::driver::report(
         "relaunch: one query opened of those held",

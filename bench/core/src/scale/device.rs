@@ -2141,7 +2141,7 @@ fn routed(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     Ok(u64::from(n).saturating_sub(played.opens))
 }
 
-fn departed(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
+fn departed(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut driven = Driven::opened(pack, &dir.join(format!("departed-{n}")), true, &|_| Ok(()))?;
     let mut played = Played {
         socket: 0,
@@ -2183,7 +2183,7 @@ fn departed(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     if played.opens != u64::from(n) {
         return Err(format!("{} of {n} watches opened a page", played.opens));
     }
-    let (released, left) = driven.core.scope_written();
+    let left = driven.core.scope_written();
     driven.drive(
         std::iter::once(CoreInput::Gone {
             worker: "page".to_owned(),
@@ -2192,8 +2192,7 @@ fn departed(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
         .collect(),
     )?;
     played.answer(&mut driven)?;
-    let (released_m, left_m) = driven.core.scope_written();
-    Ok((released_m - released, left_m - left))
+    Ok(driven.core.scope_written() - left)
 }
 
 /// The work a commit's answers cost as one query's subscribers grow from `n` to `10n`: the core
@@ -2242,16 +2241,7 @@ fn fan_laws(pack: &str, dir: &Path) -> Result<bool, String> {
         stood,
         stood_m,
     );
-    let ((released, left), (released_m, left_m)) =
-        (departed(pack, dir, n)?, departed(pack, dir, 10 * n)?);
-    pass &= super::none(
-        "W4",
-        "watch scope departed: released",
-        "subscriptions released when the page holding them ends",
-        u64::from(n),
-        released,
-        released_m,
-    );
+    let (left, left_m) = (departed(pack, dir, n)?, departed(pack, dir, 10 * n)?);
     println!(
         "{}",
         super::gate(

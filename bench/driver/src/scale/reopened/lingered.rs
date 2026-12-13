@@ -112,14 +112,10 @@ pub fn leave(function: &str) -> Command {
     })
 }
 
-pub fn scope(hold: &[&str], release: &[&str]) -> Command {
+pub fn scope(hold: &[&str]) -> Command {
     Command::Scope(RemoteScope {
         hold: hold.iter().map(|function| subscription(function)).collect(),
-        release: release
-            .iter()
-            .map(|function| subscription(function))
-            .collect(),
-        leave: Vec::new(),
+        ..RemoteScope::default()
     })
 }
 
@@ -128,13 +124,13 @@ pub fn reopen(dir: &Path) -> Result<([&'static str; 4], [bool; 2], usize), Strin
     let (mut played, reader) = Played::open(dir, "reopened", Setup::default(), &["notes:list"])?;
     let manifest = read(&reader)?;
     played.rows.clear();
-    played.scoped(3, scope(&["notes:get"], &[]))?;
+    played.scoped(3, scope(&["notes:get"]))?;
     let opened = read(&reader)?;
     let landed = played.named();
-    played.scoped(5, scope(&[], &["notes:get"]))?;
+    played.scoped(5, leave("notes:get"))?;
     let closed = read(&reader)?;
     played.rows.clear();
-    played.scoped(7, scope(&["notes:get"], &[]))?;
+    played.scoped(7, scope(&["notes:get"]))?;
     let reopened = read(&reader)?;
     let whole = played
         .rows
@@ -155,7 +151,7 @@ pub fn started(dir: &Path) -> Result<(usize, usize), String> {
     };
     let (mut played, _reader) = Played::open(dir, "started", setup, &["notes:list"])?;
     played.rows.clear();
-    played.scoped(3, scope(&["notes:get"], &[]))?;
+    played.scoped(3, scope(&["notes:get"]))?;
     Ok(played.moves())
 }
 
@@ -245,7 +241,7 @@ pub fn attached(dir: &Path) -> Result<[usize; 3], String> {
     written(&mut played, &reader, "m1", &value)?;
     played.scoped(5, leave("notes:get"))?;
     let left = played.settlements;
-    played.scoped(7, scope(&["notes:get"], &[]))?;
+    played.scoped(7, scope(&["notes:get"]))?;
     let back = played.settlements;
     played.bounded()?;
     Ok([left, back, played.settlements])
@@ -266,7 +262,7 @@ pub fn sealed(dir: &Path) -> Result<[usize; 6], String> {
     let lingering = played.followed();
     played.release()?;
     let (pushed, left) = (played.pushed, played.followed());
-    played.scoped(7, scope(&["notes:get"], &[]))?;
+    played.scoped(7, scope(&["notes:get"]))?;
     Ok([asked, waiting, lingering, pushed, left, played.followed()])
 }
 
@@ -280,10 +276,10 @@ pub fn landed(dir: &Path, count: usize, optional: bool) -> Result<[(u64, usize);
         Played::open(dir, &format!("landed-{count}-{optional}"), setup, &[])?;
     let operations = || reader.maintenance().counters().operations;
     let before = operations();
-    played.scoped(3, scope(&["notes:get"], &[]))?;
+    played.scoped(3, scope(&["notes:get"]))?;
     let first = (operations() - before, played.moves().0);
     let before = operations();
-    played.scoped(5, scope(&["notes:one"], &[]))?;
+    played.scoped(5, scope(&["notes:one"]))?;
     Ok([first, (operations() - before, played.moves().0)])
 }
 

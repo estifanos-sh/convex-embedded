@@ -17,7 +17,7 @@ impl Watches {
         let watches: Vec<Watch> = self.watched.keys().copied().collect();
         for watch in watches {
             let was = self.hosts.scoped.contains(&watch);
-            let scoped = self.rescope(watch, false);
+            let scoped = self.rescope(watch);
             self.keep(watch, None);
             let healing = self
                 .watched
@@ -35,14 +35,14 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
-    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool, left: bool) -> Option<bool> {
+    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool) -> Option<bool> {
         let entry = self.watched.get_mut(&watch)?;
         if entry.view.hosted == hosted {
             return Some(false);
         }
         entry.view.hosted = hosted;
         let was = self.hosts.scoped.contains(&watch);
-        let scoped = self.rescope(watch, left);
+        let scoped = self.rescope(watch);
         if scoped == was {
             return Some(false);
         }
@@ -59,17 +59,17 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
-    pub(in super::super) fn rescope(&mut self, watch: Watch, left: bool) -> bool {
+    pub(in super::super) fn rescope(&mut self, watch: Watch) -> bool {
         let scoped = self.hosts.replicates
             && self
                 .watched
                 .get(&watch)
                 .is_some_and(|entry| entry.view.hosted);
-        self.enroll(watch, scoped, left);
+        self.enroll(watch, scoped);
         scoped
     }
 
-    pub(super) fn enroll(&mut self, watch: Watch, scoped: bool, left: bool) {
+    pub(super) fn enroll(&mut self, watch: Watch, scoped: bool) {
         if scoped == self.hosts.scoped.contains(&watch) {
             return;
         }
@@ -111,7 +111,7 @@ impl Watches {
             .and_then(|entry| entry.view.described.as_ref())
             .and_then(|described| described.held.as_ref())
         {
-            self.hosts.scope.release(watch, held, left);
+            self.hosts.scope.release(watch, held);
         }
     }
 
@@ -134,7 +134,7 @@ impl Watches {
             && !unmoved
             && let Some(held) = old
         {
-            self.hosts.scope.release(watch, held, false);
+            self.hosts.scope.release(watch, held);
         }
         let Some(described) = &entry.view.described else {
             if scoped {

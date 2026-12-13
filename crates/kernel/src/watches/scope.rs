@@ -77,8 +77,6 @@ pub(super) struct Scope {
     sending: BTreeMap<Arc<str>, usize>,
     /// docs/spec/runtime/dispatch.yaml, Scoped
     dirty: BTreeSet<Digest>,
-    /// docs/spec/sync/pages.yaml, Closed
-    left: BTreeSet<Digest>,
     /// docs/spec/runtime/dispatch.yaml, Scoped
     results: BTreeMap<Arc<str>, Few<Watch>>,
     /// docs/spec/queries/watches.yaml, Call
@@ -104,7 +102,6 @@ impl Scope {
                 .or_default()
                 .insert(held.canonical);
             self.dirty.insert(held.pull);
-            self.left.remove(&held.pull);
             Subscribed {
                 holders: Few::default(),
                 subscription: Arc::clone(&held.subscription),
@@ -118,7 +115,7 @@ impl Scope {
             .insert(watch);
     }
 
-    pub(super) fn release(&mut self, watch: Watch, held: &Held, left: bool) {
+    pub(super) fn release(&mut self, watch: Watch, held: &Held) {
         if let Some(subscribed) = self.held.get_mut(&held.canonical) {
             subscribed.holders.remove(&watch);
             if subscribed.holders.is_empty() {
@@ -127,11 +124,6 @@ impl Scope {
                     canonicals.remove(&held.canonical);
                     if canonicals.is_empty() {
                         self.pulls.remove(&held.pull);
-                        if left {
-                            self.left.insert(held.pull);
-                        } else {
-                            self.left.remove(&held.pull);
-                        }
                     }
                 }
                 self.dirty.insert(held.pull);
@@ -188,7 +180,6 @@ impl Scope {
         }
         let mut scope = RemoteScope::default();
         for pull in std::mem::take(&mut self.dirty) {
-            let left = self.left.remove(&pull);
             let least = self
                 .pulls
                 .get(&pull)
@@ -219,11 +210,8 @@ impl Scope {
                 None => {
                     if let Some((_, sent, key)) = self.sent.remove(&pull) {
                         Self::unsend(&mut self.sending, &mut self.landed, &key);
-                        if left {
-                            scope.leave.push(sent);
-                        } else {
-                            scope.release.push(sent);
-                        }
+                        // docs/spec/sync/pages.yaml, Held
+                        scope.leave.push(sent);
                     }
                 }
             }

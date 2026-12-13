@@ -789,25 +789,7 @@ impl Keys<'_> {
             .opt_text(page.part.as_deref())
             .flag(page.owed)
             .opt_value(page.seam.as_ref())
-            .flag(page.closing)
             .into_bytes()
-    }
-
-    pub(crate) fn held_page_close(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-        closing: bool,
-    ) -> Result<(), StorageError> {
-        let (key, record) = self.page_record(identity, subscription)?;
-        let Some(record) = record else {
-            return Ok(());
-        };
-        if let Some(page) = record.held(subscription)? {
-            let held = Self::held_page_encode(&RemoteHeldPage { closing, ..page });
-            self.page_record_write(key, &record.lead, &held);
-        }
-        Ok(())
     }
 
     pub(crate) fn held_page_delete(
@@ -941,7 +923,6 @@ impl Keys<'_> {
             part: values.opt_text()?,
             owed: values.flag()?,
             seam: values.opt_value()?,
-            closing: values.flag()?,
         })
     }
 

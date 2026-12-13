@@ -286,7 +286,7 @@ pub fn copied(
     played.scoped(7, pull())?;
     if early {
         if !awake {
-            played.scoped(9, scope(&["notes:get"], &[]))?;
+            played.scoped(9, scope(&["notes:get"]))?;
         }
         played.tails()?;
         played.answered()?;
@@ -313,7 +313,7 @@ pub fn copied(
         played.scoped(21, pull())?;
     }
     if !early && !awake {
-        played.scoped(15, scope(&["notes:get"], &[]))?;
+        played.scoped(15, scope(&["notes:get"]))?;
     }
     played.tails()?;
     if case.then == Then::Shadowed {
@@ -395,7 +395,7 @@ pub fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, Counted),
     played.scoped(7, pull())?;
     played.scoped(11, pull())?;
     played.scoped(13, pull())?;
-    played.scoped(15, scope(&["notes:get"], &[]))?;
+    played.scoped(15, scope(&["notes:get"]))?;
     played.tails()?;
     reader.fields().forget();
     let image = reader
@@ -690,7 +690,7 @@ pub fn asleep(dir: &Path) -> Result<Asleep, String> {
         .calls
         .as_ref()
         .map_or_else(Vec::new, |calls| calls.replicas.clone());
-    played.scoped(11, scope(&["notes:get"], &[]))?;
+    played.scoped(11, scope(&["notes:get"]))?;
     played.tails()?;
     let image = reader
         .doc()
@@ -1115,7 +1115,7 @@ pub fn untaken(dir: &Path) -> Result<(usize, bool, bool), String> {
     let watches = played.watches;
     played.call(20, leave("notes:get"));
     played.drain()?;
-    played.scoped(22, scope(&["notes:get"], &[]))?;
+    played.scoped(22, scope(&["notes:get"]))?;
     let stall = played.driver.stall();
     Ok((
         played.watches - watches,

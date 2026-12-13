@@ -212,35 +212,6 @@ impl HeldPage<'_> {
         })
     }
 
-    /// docs/spec/sync/pages.yaml, Held
-    pub fn close(&self, subscriptions: &[String]) -> Result<RemotePageWriteResult, StorageError> {
-        self.closing(subscriptions, true)
-    }
-
-    /// docs/spec/sync/pages.yaml, Held
-    pub fn reopen(&self, subscriptions: &[String]) -> Result<RemotePageWriteResult, StorageError> {
-        self.closing(subscriptions, false)
-    }
-
-    fn closing(
-        &self,
-        subscriptions: &[String],
-        closing: bool,
-    ) -> Result<RemotePageWriteResult, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let identity = txn.identity_key.read();
-                txn.driver.keys(&mut |keys| {
-                    for subscription in subscriptions {
-                        keys.held_page_close(&identity, subscription, closing)?;
-                    }
-                    Ok(())
-                })?;
-                Ok(unwritten())
-            })
-        })
-    }
-
     /// docs/spec/sync/pages.yaml, Swap
     pub fn supersede(&self, subscription: &str) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {

@@ -302,7 +302,7 @@ pub(super) struct Hosts {
     /// docs/spec/runtime/dispatch.yaml, Formed
     uploads: usize,
     #[cfg(feature = "counters")]
-    written: (u64, u64),
+    written: u64,
     #[cfg(feature = "counters")]
     bounded: u64,
     #[cfg(feature = "counters")]

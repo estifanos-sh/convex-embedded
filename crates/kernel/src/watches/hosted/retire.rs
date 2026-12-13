@@ -95,7 +95,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    pub(in super::super) fn retire(&mut self, watch: Watch, left: bool) {
+    pub(in super::super) fn retire(&mut self, watch: Watch) {
         let Some(entry) = self.watched.get(&watch) else {
             return;
         };
@@ -129,7 +129,7 @@ impl Watches {
             }
             self.depart(watch, &seam);
         }
-        self.enroll(watch, false, left);
+        self.enroll(watch, false);
         for (table, id) in filed {
             let Some(moving) = self.hosts.moving.get_mut(&table) else {
                 continue;

@@ -262,7 +262,7 @@ impl Watches {
         let Some((done, value, reads)) = outcome else {
             return Shown::Unloaded;
         };
-        let scoped = self.rescope(watch, false);
+        let scoped = self.rescope(watch);
         // docs/spec/runtime/dispatch.yaml, Served
         if let Some(failure) = self.hosts.terminal.as_ref().filter(|_| scoped) {
             let shown = Shown::Error(binding::CoreAnswer::Failed {

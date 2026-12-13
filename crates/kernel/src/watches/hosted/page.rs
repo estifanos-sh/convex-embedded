@@ -216,16 +216,15 @@ impl Watches {
         let scope = self.hosts.scope.write(whole);
         #[cfg(feature = "counters")]
         {
-            self.hosts.written.0 += scope.release.len() as u64;
-            self.hosts.written.1 += scope.leave.len() as u64;
+            self.hosts.written += scope.leave.len() as u64;
         }
-        if whole || !scope.hold.is_empty() || !scope.release.is_empty() || !scope.leave.is_empty() {
+        if whole || !scope.hold.is_empty() || !scope.leave.is_empty() {
             client.scope(scope);
         }
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) const fn written(&self) -> (u64, u64) {
+    pub(crate) const fn written(&self) -> u64 {
         self.hosts.written
     }
 

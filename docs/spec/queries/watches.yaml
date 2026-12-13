@@ -214,10 +214,10 @@ Shown:
   rule: >-
     A row a held query's answer returns whole is in the store by the time that answer is visible,
     its page landing in the turn that answers (Paged, Upgraded), so a device run started on any
-    later event reads it, by its index and by its id. Once the query is dropped its rows leave by a
-    release (sync/pages.yaml, Held, Release), and a run then misses them as it misses any row no
-    held query lists, the deployment deciding one that throws online (mutations/online.yaml,
-    Deployment).
+    later event reads it, by its index and by its id. A query the app unsubscribes keeps its rows
+    (sync/pages.yaml, Held); a row leaves only by a release once no held page lists it
+    (sync/pages.yaml, Release), and a run then misses it as it misses any row no held query lists,
+    the deployment deciding one that throws online (mutations/online.yaml, Deployment).
   from: [Online, Paged, Upgraded, sync/pages.Held, sync/pages.Release, mutations/online.Deployment]
   checked: [nested]
 

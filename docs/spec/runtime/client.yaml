@@ -152,9 +152,8 @@ Detached:
     generation, so a closing runner cannot deliver into the subscription that replaced it. A
     subscription made while the store is held by an ended worker reads as loading until the
     application's next call or the page's next wake reopens it. As the client closes, delivery ends
-    and the subscription is left to the runner's close, which ends it with the store, since an
-    unsubscribe would reach the core as the application dropping the query and release its pages
-    (sync/pages.yaml, Held).
+    and the subscription is left to the runner's close, which ends it with the store; its query
+    stays dormant on the device either way (sync/pages.yaml, Held).
   from: [Watched, Revived, sync/pages.Held, queries/watches.Online]
 
 Revived:

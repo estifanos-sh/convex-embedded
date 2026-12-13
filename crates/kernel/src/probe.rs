@@ -102,7 +102,7 @@ impl Core {
 
     #[cfg(feature = "counters")]
     #[must_use]
-    pub const fn scope_written(&self) -> (u64, u64) {
+    pub const fn scope_written(&self) -> u64 {
         self.watches.written()
     }
 

@@ -381,10 +381,11 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
   and is deleted once a page answers it `null`, as Convex's `getUrl` does.
 - A row stays in the store while a held query lists it or a device write to it is pending, and
   leaves only by a release. An applied write's rows are released once every held page the app
-  subscribes has answered at or after its commit. A query the app drops is let go of at once,
-  connected or not, unless a page of it holds a field record still unanswered or owed, which keeps
-  it until none is. A query the app swaps for another in one scope write keeps the rows the new one
-  discloses in the store throughout.
+  subscribes has answered at or after its commit. A query the app unsubscribes stays on the
+  device, dormant, with its rows, until its answer after a later subscribe supersedes its pages or
+  the partition resets; subscribed again offline, it reads what the store holds. A query the app
+  swaps for another in one scope write keeps the rows the new one discloses in the store
+  throughout.
 - A replicated query the deployment refuses, one whose page size no query can ask, and a later page
   whose cursor names nothing it could start from are refused on that query's own watchers, as
   `EMBEDDED_REPLICATION`, until it answers again. Replication stays `online`: only a transport or

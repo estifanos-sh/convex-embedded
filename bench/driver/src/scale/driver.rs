@@ -281,7 +281,6 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
             call: 1,
             command: Command::Scope(RemoteScope {
                 hold,
-                release: Vec::new(),
                 leave: Vec::new(),
             }),
         },
@@ -406,7 +405,6 @@ pub fn scoped(
                 call: 0,
                 command: Command::Scope(RemoteScope {
                     hold,
-                    release: Vec::new(),
                     leave: Vec::new(),
                 }),
             },
@@ -2863,7 +2861,6 @@ pub fn carrying(
             call: 1,
             command: Command::Scope(RemoteScope {
                 hold,
-                release: Vec::new(),
                 leave: Vec::new(),
             }),
         },
@@ -4594,7 +4591,6 @@ fn fenced(dir: &Path) -> Result<bool, String> {
             call: 2,
             command: Command::Scope(RemoteScope {
                 hold: vec![listed(), Arc::new(other)],
-                release: Vec::new(),
                 leave: Vec::new(),
             }),
         },

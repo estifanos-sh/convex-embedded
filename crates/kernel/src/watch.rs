@@ -51,7 +51,7 @@ impl Core {
                     Joined::Shared { watch, scoped } => {
                         self.outbox.reach(watch, asked);
                         self.outbox.leases();
-                        if scoped.is_some_and(|hosted| self.scoped(watch, hosted, false)) {
+                        if scoped.is_some_and(|hosted| self.scoped(watch, hosted)) {
                             self.outbox.rescoped(subscriber);
                         } else {
                             self.outbox.joined(subscriber);
@@ -68,7 +68,7 @@ impl Core {
                     Left::Closed(watch) => CoreInput::Unwatch { watch },
                     Left::Stays { watch, scoped } => {
                         if let Some(hosted) = scoped {
-                            self.scoped(watch, hosted, false);
+                            self.scoped(watch, hosted);
                         }
                         return;
                     }
@@ -81,9 +81,9 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Joined
-    pub(super) fn scoped(&mut self, watch: u32, hosted: bool, left: bool) -> bool {
+    pub(super) fn scoped(&mut self, watch: u32, hosted: bool) -> bool {
         self.watches
-            .scoped(watch, hosted, left)
+            .scoped(watch, hosted)
             .unwrap_or_else(|| hosted && self.routing() && self.watches.replicating())
     }
 
@@ -101,12 +101,12 @@ impl Core {
                         client.unsubscribe(watch);
                     }
                 }
-                Left::Closed(watch) => self.watches.leave(watch, &mut self.outbox),
+                Left::Closed(watch) => self.watches.unwatch(watch, &mut self.outbox),
                 Left::Stays {
                     watch,
                     scoped: Some(hosted),
                 } => {
-                    self.scoped(watch, hosted, true);
+                    self.scoped(watch, hosted);
                 }
                 Left::Stays { scoped: None, .. } | Left::Unknown => {}
             }

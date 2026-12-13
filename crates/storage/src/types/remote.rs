@@ -557,8 +557,6 @@ pub struct RemoteHeldPage {
     /// docs/spec/sync/pages.yaml, Owed
     pub owed: bool,
     pub seam: Option<value::Value>,
-    /// docs/spec/sync/pages.yaml, Held
-    pub closing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
