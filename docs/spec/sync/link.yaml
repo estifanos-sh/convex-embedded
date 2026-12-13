@@ -70,7 +70,9 @@ Decoded:
     A frame is read in one pass whatever the order of its fields, a function's value kept as its
     encoding read straight from the frame's text and an error's data built once, never through a
     JSON tree, so an answer's rows are read off the bytes it arrived as and only what the device
-    keeps is built (sync/pages.yaml, Lean). An answer is read strictly: an object naming a field
+    keeps is built (sync/pages.yaml, Lean). The encoding is checked once, where the frame's text is
+    decoded; each object then has its fields found from one walk of its entries, never one scan
+    for each field nor a second check. An answer is read strictly: an object naming a field
     outside its known ones is refused, an absent field and `null` are told apart wherever the
     protocol does, an integer is a double with no fraction within `i64` or an `Int64`, and a count,
     clock, seq or millisecond time is a nonnegative one; a list sent as pages of Convex's 8,192

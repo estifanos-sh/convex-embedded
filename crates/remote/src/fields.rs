@@ -3,7 +3,7 @@ use crate::{RemoteError, RemoteResult, codec::Number, sync::Value};
 /// docs/spec/sync/pages.yaml, Lean
 #[derive(Clone)]
 pub(crate) struct Spans<'a> {
-    entries: ::value::Entries<'a>,
+    fields: Vec<(&'a str, &'a [u8])>,
     what: &'static str,
 }
 
@@ -44,9 +44,28 @@ impl<'a> Items<'a> {
 impl<'a> Spans<'a> {
     /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn open(bytes: &'a [u8], what: &'static str) -> RemoteResult<Self> {
-        ::value::Entries::new(bytes)
-            .map(|entries| Self { entries, what })
-            .map_err(|_| Self::refuse(what, "", "an object"))
+        Self::read(bytes)
+            .map(|fields| Self { fields, what })
+            .ok_or_else(|| Self::refuse(what, "", "an object"))
+    }
+
+    /// docs/spec/sync/link.yaml, Decoded
+    fn read(bytes: &'a [u8]) -> Option<Vec<(&'a str, &'a [u8])>> {
+        let mut input = ::value::Reader::new(bytes);
+        if input.byte().ok()? != ::value::Tag::OBJECT {
+            return None;
+        }
+        let count = input.count().ok()?;
+        let mut fields: Vec<(&'a str, &'a [u8])> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name = input.text().ok()?;
+            if fields.last().is_some_and(|(last, _)| *last >= name) {
+                return None;
+            }
+            fields.push((name, Value::span(&mut input).ok()?));
+        }
+        input.finish().ok()?;
+        Some(fields)
     }
 
     /// docs/spec/sync/link.yaml, Decoded
@@ -62,11 +81,7 @@ impl<'a> Spans<'a> {
 
     /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn only(&self, allowed: &[&str]) -> RemoteResult<()> {
-        match self
-            .entries
-            .clone()
-            .find(|(name, _)| !allowed.contains(name))
-        {
+        match self.fields.iter().find(|(name, _)| !allowed.contains(name)) {
             Some((unknown, _)) => Err(RemoteError::Protocol(format!(
                 "{}: unknown field `{unknown}`",
                 self.what
@@ -90,16 +105,17 @@ impl<'a> Spans<'a> {
     }
 
     /// docs/spec/sync/link.yaml, Decoded
-    pub(crate) fn entries(&self) -> ::value::Entries<'a> {
-        self.entries.clone()
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&'a str, &'a [u8])> + '_ {
+        self.fields.iter().copied()
     }
 
     /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn present(&self, name: &str) -> Option<&'a [u8]> {
-        self.entries
-            .clone()
-            .find(|(field, _)| *field == name)
-            .map(|(_, value)| value)
+        self.fields
+            .binary_search_by(|(field, _)| (*field).cmp(name))
+            .ok()
+            .and_then(|at| self.fields.get(at))
+            .map(|(_, value)| *value)
     }
 
     /// docs/spec/sync/link.yaml, Decoded
