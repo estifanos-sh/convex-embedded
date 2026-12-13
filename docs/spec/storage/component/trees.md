@@ -2,27 +2,6 @@
 
 How the engine stores and opens a field of any kind but text.
 
-## Budget
-
-Level-0 pages close at about 24 KiB of entry bytes.
-
-## Inline
-
-A container whose level-0 pages fit the budget lives in its entry (a map's or set's leaves and top
-digest, a text's or sibling list's pages), taking rows of its own past it and moving back as it
-shrinks.
-
-## Lazy
-
-The deployment opens the field in part: the directory from its top, a container restored off its
-entry when a step first reaches it (one body for every clone), trees read only where a walk steps, a
-missing page a signal its caller reads before retrying the step, into the container the field holds
-(its own copy once a change made one, a load copying any slot a clone shares), and an unloaded id
-found through `ids`. A batch reads the directory pages to the containers its records' edits name before it places
-them, a level a round, so a placement is not run again for each of those pages; a whole read of a list's view (a
-render, or the write law's read of a list no window holds) signals every page of it the field lacks together and its
-caller reads those below them a level a round, so the read runs again once and not once a page.
-
 ## Paged
 
 A tree is read in part: a sibling list is restored off its directory entry (`path ‖ 0x02 ‖
@@ -36,10 +15,3 @@ every ancestor a settle walks, in one signal, the reader chasing a walk's next l
 running the step again; a write files its containers before its directory, so the directory's
 persist reads every row a changed group holds unread in one signal. A list the tree made since it was read, and a key a purge took, signal
 nothing.
-
-## History
-
-A list's or tree's history is its slot's logged rows past a seed: a fold loads from the seed and
-folds only those rows, so a read or a write follows the container and the rows past the seed, never
-what the seed holds (fields/log.yaml, Listed). A dead run keeps its id, length and anchor and drops
-its text, deleters and marks (fields/log.yaml, Dead).

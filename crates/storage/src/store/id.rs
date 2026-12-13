@@ -57,6 +57,7 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/storage/ids.md, Tables
     pub(super) fn hosted_numbers_note(
         &self,
         records: &[std::borrow::Cow<'_, AuthoritativeRow>],
@@ -245,6 +246,7 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/storage/ids.md, Absent
     pub(super) fn id_resolve<'a>(
         &self,
         table: &str,
@@ -381,6 +383,7 @@ impl Txn<'_> {
 }
 
 impl Txn<'_> {
+    /// docs/spec/storage/ids.md, Cost
     pub(super) fn localize(
         &self,
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,

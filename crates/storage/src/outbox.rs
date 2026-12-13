@@ -409,7 +409,7 @@ fn unbased() -> StorageError {
     unreadable("a coded base is not its partition, table, key and fields")
 }
 
-/// docs/spec/storage/outbox.md, Coded
+/// docs/spec/storage/outbox.md, Coded, Args
 #[expect(
     clippy::too_many_arguments,
     reason = "a call's record is its parts, laid once"
@@ -3418,7 +3418,7 @@ impl Outbox {
             }) as u64
     }
 
-    /// docs/spec/storage/outbox.md, Cut
+    /// docs/spec/storage/outbox.md, Cut; docs/spec/storage/maintenance.md, Cut
     fn cut(&self, last: Option<u64>) -> Result<(), StorageError> {
         let Some(last) = last.filter(|&last| last >= self.end) else {
             return Ok(());

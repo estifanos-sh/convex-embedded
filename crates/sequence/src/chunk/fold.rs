@@ -1248,7 +1248,7 @@ impl<'a> Inner<'a> {
         out
     }
 
-    /// docs/spec/fields/kinds.yaml, Composed
+    /// docs/spec/fields/kinds.yaml, Composed; docs/spec/storage/component/rendered.md, Json
     fn shown(
         &self,
         item: &Item,

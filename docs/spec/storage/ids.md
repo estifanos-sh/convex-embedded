@@ -120,11 +120,6 @@ An id is decoded once on entering the store (`value::RowId`); every lookup by id
 An insert leaving the device unsettled drops its records; one never settled nor dropped keeps them
 while the outbox holds its write.
 
-## Resident
-
-Fields a snapshot is installing stay resident between pages; a settlement drops only the settling
-row's, which the deployment cannot install.
-
 ## Tables
 
 The device keeps the number of each table a page or settlement carried a row of, so an id given

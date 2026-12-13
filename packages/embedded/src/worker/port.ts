@@ -36,6 +36,7 @@ import type {
 } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Plain } from "../../../../docs/spec/mutations/optimistic.yaml";
+import type { Terminated } from "../../../../docs/spec/storage/opfs.md";
 import type {
   Carried,
   Failover,
@@ -565,7 +566,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /** {@link Stranded} */
+  /** {@link Stranded}, {@link Terminated} */
   private reject(pending: PendingRequest, error: Error, carried: boolean): void {
     this.forget(pending);
     if (

@@ -153,9 +153,3 @@ them. A restore a host makes into the directory copies the manifest with the fil
 of the copy: the host syncs the directory it restored into. An open that writes nothing syncs no
 directory and opens no file that holds no bytes; a file unlinked after the open is an error, never
 recreated.
-
-## Outbox
-
-A transaction's outbox records ride in the frame of its log commit (storage/outbox.md, Order), and
-every fence syncs that file; its compaction overwrites the older file only once the current is
-synced, or no call or batch is live (storage/outbox.md, Synced).

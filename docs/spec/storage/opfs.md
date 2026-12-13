@@ -1,4 +1,4 @@
-# OPFS
+# Opfs
 
 A browser store's durability and hold on its files.
 

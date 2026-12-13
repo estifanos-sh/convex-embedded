@@ -162,7 +162,7 @@ impl Runner {
         }
     }
 
-    /// docs/spec/runtime/host.yaml, Loop
+    /// docs/spec/runtime/host.yaml, Loop; docs/spec/storage/maintenance.md, Behind
     fn iterate(&mut self, wake: Wake) -> Flow {
         let waited = match wake {
             Wake::Now => Ok(self.events.try_recv().ok()),

@@ -196,7 +196,8 @@ impl Engine {
         })
     }
 
-    /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/durability.md, Order
+    /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/durability.md, Order;
+    /// docs/spec/storage/maintenance.md, Ordered
     pub(super) fn splice(
         state: &mut State,
         members: &[Arc<Segment>],

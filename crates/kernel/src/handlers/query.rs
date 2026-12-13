@@ -1403,7 +1403,7 @@ impl Session<'_, '_> {
                 .all(|filter| filter.passes(document).unwrap_or(false))
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Systems
+    /// docs/spec/runtime/dispatch.yaml, Systems; docs/spec/storage/reads.md, System
     fn system_seek(stream: &Stream, read: &mut SystemRead) {
         let (Some((edge, inclusive)), _) = ends(stream) else {
             return;

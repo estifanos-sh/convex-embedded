@@ -141,7 +141,7 @@ impl<'e> Maintenance<'e> {
         self.engine.step(budget)
     }
 
-    /// docs/spec/storage/close.md, Target, Steps
+    /// docs/spec/storage/close.md, Target, Steps; docs/spec/storage/maintenance.md, Close
     pub fn close(&self) -> Result<(u64, u64), Error> {
         let mut state = self.engine.state()?;
         self.engine.close_capture(&mut state)

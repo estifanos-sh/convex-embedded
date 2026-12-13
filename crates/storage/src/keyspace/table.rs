@@ -223,6 +223,7 @@ impl Table {
         Self::Meta,
     ];
 
+    /// docs/spec/storage/layout.md, Identity
     pub(crate) fn layout(tables: &[Self]) -> Vec<String> {
         let mut layout = vec![
             "key=ordered-fields".to_owned(),

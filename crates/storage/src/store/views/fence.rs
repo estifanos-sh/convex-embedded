@@ -4,6 +4,7 @@ use crate::store::StorageError;
 scoped! { Fence }
 
 impl Fence<'_> {
+    /// docs/spec/storage/durability.md, Leader
     pub fn write(&self, floor: Option<&str>) -> Result<String, StorageError> {
         let floor = floor
             .map(|floor| {

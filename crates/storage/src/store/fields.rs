@@ -4544,7 +4544,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.fields_forget_row(&identity, table, row))
     }
 
-    /// docs/spec/fields/log.yaml, Followed
+    /// docs/spec/fields/log.yaml, Followed; docs/spec/storage/ids.md, Dropped
     fn fields_unfollow(&self, table: &str, row: &str) -> Result<(), StorageError> {
         if self.doc_has(table, row)? || self.row_has_pending_edit(table, row)? {
             return Ok(());

@@ -83,6 +83,7 @@ enum Hand {
 }
 
 pub(crate) struct Cleaner {
+    /// docs/spec/storage/arenas.md, Untimed
     pub(crate) check: bool,
     hand: Hand,
 }

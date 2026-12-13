@@ -266,6 +266,7 @@ impl Drop for Opened {
 /// docs/spec/runtime/kernel.yaml, Stored
 #[derive(Default)]
 struct Asked {
+    /// docs/spec/storage/close.md, Shared
     flushes: Vec<u32>,
     stored: VecDeque<Stored>,
     closes: Vec<u32>,
@@ -516,7 +517,7 @@ impl Core {
         self.phase = self.phase.next(moved);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reopened
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped
     #[cold]
     #[optimize(size)]
     #[inline(never)]

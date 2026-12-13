@@ -376,6 +376,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
+    /// docs/spec/storage/arenas.md, Stages
     fn clean_next(
         &self,
         phase: &mut Phase,
@@ -429,6 +430,7 @@ impl Txn<'_> {
         Ok(false)
     }
 
+    /// docs/spec/storage/arenas.md, Seal
     fn clean_look(&self, phase: &mut Phase, tally: Tally) -> Result<bool, StorageError> {
         let arenas = self.driver.arenas();
         let (active, sealed) = (tally.active, 1 - tally.active);

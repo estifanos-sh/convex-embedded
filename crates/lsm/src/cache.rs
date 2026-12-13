@@ -11,7 +11,8 @@ use crate::segment::Block;
 const PART: usize = 1 << (usize::BITS - 1);
 const FILTER: usize = 1 << (usize::BITS - 2);
 
-/// docs/spec/storage/lsm.yaml, Clock; docs/spec/storage/segments.md, Admission
+/// docs/spec/storage/lsm.yaml, Clock; docs/spec/storage/segments.md, Admission;
+/// docs/spec/storage/fields/cost.md, Blocks
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,

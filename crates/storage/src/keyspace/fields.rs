@@ -169,7 +169,7 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// docs/spec/storage/layout.md, Landings
+    /// docs/spec/storage/layout.md, Landings; docs/spec/storage/fields/cost.md, Log
     pub(crate) fn field_rows(
         &self,
         place: Place<'_>,

@@ -114,7 +114,7 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/storage/ids.md, Renamed
+    /// docs/spec/storage/ids.md, Renamed; docs/spec/storage/outbox.md, Validator, Decided
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -212,6 +212,7 @@ impl Outbox<'_> {
     }
 }
 
+/// docs/spec/storage/outbox.md, Hidden
 fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'static> {
     WriteBatch {
         id_mappings: inserts

@@ -43,6 +43,7 @@ import {
 } from "./table";
 import type { StoreSchema, TableDef } from "../storage/types";
 import type { Rendered } from "../../../../docs/spec/fields/log.yaml";
+import type { Schema as Untouched } from "../../../../docs/spec/storage/component/tables.md";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Audience, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
@@ -187,7 +188,7 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     schemaMark.write(this, this);
   }
 
-  /** {@link Projected} */
+  /** {@link Projected}, {@link Untouched} */
   get tables(): HostedTables<Tables> {
     // docs/spec/runtime/schema.yaml, Projected
     return layout(this).hosted as HostedTables<Tables>;

@@ -117,7 +117,7 @@ impl Cipher {
         }
     }
 
-    /// docs/spec/storage/lsm.yaml, Sealed; docs/spec/storage/outbox.md, Frame
+    /// docs/spec/storage/lsm.yaml, Sealed; docs/spec/storage/outbox.md, Frame; docs/spec/storage/cipher.md, Outbox
     #[must_use]
     pub fn beside(key: &Key) -> Self {
         let cipher = Self::new(key);
