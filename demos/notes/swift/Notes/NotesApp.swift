@@ -68,25 +68,48 @@ final class SignIn: AuthProvider {
   /// Whether this device holds a session, until it signs out.
   static var remembered: Bool { Minted.read() != nil }
 
+  /// The sign-in `app.auth` asks for: a typed name's ceremony (`entry`), or the assertion of a
+  /// passkey chosen in the keyboard bar (`picked`), whose credential names the account.
   func login(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> Account {
-    guard case .entry(let name) = app?.auth else { throw CancellationError() }
-    let start = try await call("auth:startSignInWithUsernamePasskey", ["username": .string(name)])
-    guard start["success"] == .bool(true), let options = start["options"] else {
-      throw Failure(message: Self.said(start["userError"]))
-    }
     let finished: JSON
-    if start["step"] == .string("register") {
-      let response = try await Ceremony.register(options)
-      finished = try await call(
-        "auth:finishSignUpWithUsernamePasskey", ["username": .string(name), "response": response])
-    } else {
-      let response = try await Ceremony.authenticate(options)
+    let name: String
+    switch app?.auth {
+    case .entry(let typed)?:
+      name = typed
+      let start = try await call("auth:startSignInWithUsernamePasskey", ["username": .string(typed)])
+      guard start["success"] == .bool(true), let options = start["options"] else {
+        throw Failure(message: Self.said(start["userError"]))
+      }
+      if start["step"] == .string("register") {
+        let response = try await Ceremony.register(options)
+        finished = try await call(
+          "auth:finishSignUpWithUsernamePasskey", ["username": .string(typed), "response": response])
+      } else {
+        let response = try await Ceremony.authenticate(options)
+        finished = try await call("auth:finishSignInWithUsernamePasskey", ["response": response])
+      }
+    case .picked(let response)?:
       finished = try await call("auth:finishSignInWithUsernamePasskey", ["response": response])
+      name = finished["username"]?.string ?? ""
+    default:
+      throw CancellationError()
     }
     guard finished["status"] == .string("complete"), let session = Minted(finished["tokens"], name: name)
     else { throw Failure(message: Self.said(finished["userError"])) }
     session.write()
     return session.account
+  }
+
+  /// An AutoFill-assisted assertion on the deployment's challenge bound to no user: open in the
+  /// keyboard bar until a passkey is chosen there, which answers its assertion, or the calling task
+  /// is cancelled.
+  func autofill() async throws -> JSON {
+    let start = try await call("auth:startAutofillSignInWithUsernamePasskey", [:])
+    guard let options = start["options"] else {
+      throw Failure(message: "The deployment's passkey options are malformed.")
+    }
+    try Task.checkCancellation()
+    return try await Ceremony.authenticate(options, autofill: true)
   }
 
   /// The session this device holds, refreshed: a rotated session replaces it, a session the
@@ -244,7 +267,8 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
     ])
   }
 
-  static func authenticate(_ options: JSON) async throws -> JSON {
+  /// A modal assertion, or with `autofill` one the keyboard bar offers over the username field.
+  static func authenticate(_ options: JSON, autofill: Bool = false) async throws -> JSON {
     guard case .string(let rp)? = options["rpId"], let challenge = bytes(options["challenge"]) else {
       throw Failure(message: "The deployment's passkey options are malformed.")
     }
@@ -256,7 +280,7 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
         ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
       }
     }
-    guard let used = try await shown().perform(request).credential
+    guard let used = try await shown().perform(request, autofill: autofill).credential
       as? ASAuthorizationPlatformPublicKeyCredentialAssertion
     else { throw Failure(message: "The passkey was not used.") }
     let id = text(used.credentialID)
@@ -272,13 +296,19 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
     ])
   }
 
-  private func perform(_ request: ASAuthorizationRequest) async throws -> ASAuthorization {
-    try await withCheckedThrowingContinuation { continuation in
-      answer = continuation
-      let controller = ASAuthorizationController(authorizationRequests: [request])
-      controller.delegate = self
-      controller.presentationContextProvider = self
-      controller.performRequests()
+  /// Cancelling the calling task cancels the request, which then ends with `canceled`: an
+  /// AutoFill-assisted request must end before a modal one starts.
+  private func perform(_ request: ASAuthorizationRequest, autofill: Bool = false) async throws -> ASAuthorization {
+    let controller = ASAuthorizationController(authorizationRequests: [request])
+    controller.delegate = self
+    controller.presentationContextProvider = self
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        answer = continuation
+        if autofill { controller.performAutoFillAssistedRequests() } else { controller.performRequests() }
+      }
+    } onCancel: {
+      Task { @MainActor in controller.cancel() }
     }
   }
 
@@ -320,15 +350,23 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
 /// shares with this user's other devices, and the signed-in user's workspace.
 @MainActor @Observable
 final class AppModel {
-  /// Where sign-in stands. `restore` and `entry` wait on a sign-in and end on its answer only
-  /// while still the current state; `exit` waits on a sign-out, which a
-  /// sign-in awaits before it starts, so it never signs out the user who signed in meanwhile.
+  /// Where sign-in stands. `restore`, `entry` and `picked` wait on a sign-in and end on its answer
+  /// only while still the current state; `exit` waits on a sign-out, which a sign-in awaits before
+  /// it starts, so it never signs out the user who signed in meanwhile. The sign-in form shows in
+  /// `signedOut` and `offered`, with the last sign-in's failure; every move out of
+  /// `offered` cancels its request.
   enum Auth {
     /// Signing in again as the name this device signed in with last.
     case restore
-    case signedOut
-    case failed(Failure)
+    /// The form with no passkey request open.
+    case signedOut(Failure?)
+    /// The form with an AutoFill-assisted passkey request open: a passkey chosen in the keyboard
+    /// bar signs in with no other step.
+    case offered(Task<Void, Never>, Failure?)
+    /// Continue with passkey asked for this name: its passkey, or a new account's.
     case entry(String)
+    /// A passkey chosen in the keyboard bar, its assertion being verified.
+    case picked(JSON)
     case signedIn(Workspace)
     /// Signing out: the task ends once the workspace closed and the client logged out.
     case exit(Task<Void, Never>)
@@ -349,13 +387,16 @@ final class AppModel {
   }
   /// Where this device's peer session stands: how many of the user's other devices it links to.
   private(set) var session: SessionState = .closed
-  var signInFailure: String? {
-    if case .failed(let failure) = auth { failure.message } else { nil }
-  }
+  var signInFailure: String? { failure?.message }
   /// The typed code under a sign-in failure the demo has no words for.
-  var signInDetail: String? {
-    if case .failed(let failure) = auth { failure.detail } else { nil }
+  var signInDetail: String? { failure?.detail }
+  private var failure: Failure? {
+    switch auth {
+    case .signedOut(let failure), .offered(_, let failure): failure
+    case .restore, .entry, .picked, .signedIn, .exit: nil
+    }
   }
+  private let provider: SignIn
   private enum Peers {
     case idle, requested
     case watched(Session, AnyCancellable)
@@ -364,6 +405,7 @@ final class AppModel {
 
   init(deploymentUrl: String, siteUrl: String) {
     let provider = SignIn(deployment: deploymentUrl)
+    self.provider = provider
     site = siteUrl.isEmpty ? nil : siteUrl
     client = ConvexClientWithAuth(
       deploymentUrl: deploymentUrl, authProvider: provider,
@@ -393,15 +435,48 @@ final class AppModel {
     }
     guard case .restore = auth else { return }
     guard SignIn.remembered else {
-      auth = .signedOut
+      auth = .signedOut(nil)
       return
     }
     let result = await client.loginFromCache()
     guard case .restore = auth else { return }
     switch result {
     case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
-    case .failure: auth = .signedOut
+    case .failure: auth = .signedOut(nil)
     }
+  }
+
+  /// Opens the form's AutoFill-assisted passkey request, while the form shows with none open.
+  func offer() {
+    guard case .signedOut(let failure) = auth else { return }
+    auth = .offered(Task { await self.autofill() }, failure)
+  }
+
+  /// Closes the form's AutoFill-assisted request, as the app leaves the screen: a challenge lives
+  /// minutes, so the app opens a fresh one when it comes back (`offer`).
+  func withdraw() {
+    guard case .offered(let request, let failure) = auth else { return }
+    auth = .signedOut(failure)
+    request.cancel()
+  }
+
+  /// The AutoFill-assisted request's life: a passkey chosen in the keyboard bar signs in, and a
+  /// request the system ended leaves the form with none open. A cancelled one changes nothing, as
+  /// whoever cancelled it already moved `auth` on.
+  private func autofill() async {
+    let response: JSON
+    do {
+      response = try await provider.autofill()
+    } catch {
+      guard !Task.isCancelled, case .offered(_, let failure) = auth else { return }
+      auth = .signedOut(failure)
+      return
+    }
+    guard !Task.isCancelled, case .offered = auth else { return }
+    auth = .picked(response)
+    let result = await client.login()
+    guard case .picked = auth else { return }
+    settle(result)
   }
 
   func opened(_ url: URL) {
@@ -412,21 +487,35 @@ final class AppModel {
     let shown = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !shown.isEmpty else { return }
     while case .exit(let done) = auth { await done.value }
+    let open: Task<Void, Never>?
     switch auth {
-    case .entry, .exit, .signedIn: return
-    case .restore, .signedOut, .failed: break
+    case .entry, .picked, .exit, .signedIn: return
+    case .restore, .signedOut: open = nil
+    case .offered(let request, _): open = request
     }
     auth = .entry(shown)
+    open?.cancel()
+    await open?.value
+    guard case .entry(shown) = auth else { return }
     let result = await client.login()
     guard case .entry(shown) = auth else { return }
+    settle(result)
+  }
+
+  /// Ends a sign-in `auth` still waits on with its answer; a failed one shows on the form, which
+  /// opens its AutoFill-assisted request again.
+  private func settle(_ result: Result<Account, Error>) {
     switch result {
-    case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
+    case .success(let account):
+      auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
+      return
     // `loginFromCache` keeps the held session on a `URLError`, so `call` throws it unsaid and only a
     // new sign-in says it.
     case .failure(let error) where error is URLError:
-      auth = .failed(Failure(message: "You're offline. Sign in once you're back online."))
-    case .failure(let error): auth = .failed(Failure(error))
+      auth = .signedOut(Failure(message: "You're offline. Sign in once you're back online."))
+    case .failure(let error): auth = .signedOut(Failure(error))
     }
+    offer()
   }
 
   /// Signs out: the workspace closes, then the client logs out. A second call awaits the first.
@@ -437,11 +526,11 @@ final class AppModel {
       let done = Task {
         await workspace.close()
         await self.client.logout()
-        self.auth = .signedOut
+        self.auth = .signedOut(nil)
       }
       auth = .exit(done)
       await done.value
-    case .restore, .signedOut, .failed, .entry: break
+    case .restore, .signedOut, .offered, .entry, .picked: break
     }
   }
 }

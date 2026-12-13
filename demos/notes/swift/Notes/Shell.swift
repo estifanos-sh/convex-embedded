@@ -31,9 +31,13 @@ private struct SignInScreen: View {
   @State private var beside = false
   @FocusState private var focused: Bool
   @Environment(\.horizontalSizeClass) private var size
+  @Environment(\.scenePhase) private var phase
 
   private var entered: Bool {
-    if case .entry = app.auth { true } else { false }
+    switch app.auth {
+    case .entry, .picked: true
+    case .restore, .signedOut, .offered, .signedIn, .exit: false
+    }
   }
 
   var body: some View {
@@ -69,6 +73,17 @@ private struct SignInScreen: View {
         .onGeometryChange(for: Bool.self) { proxy in
           proxy.size.width >= Mosaic.beside && proxy.size.width > proxy.size.height
         } action: { beside = $0 }
+    }
+    .onAppear { app.offer() }
+    // The passkey sheet makes the app inactive, never backgrounded, so a chosen passkey's
+    // request is never withdrawn under it.
+    .onChange(of: phase) { _, now in
+      switch now {
+      case .active: app.offer()
+      case .background: app.withdraw()
+      case .inactive: break
+      @unknown default: break
+      }
     }
   }
 
