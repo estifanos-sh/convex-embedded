@@ -96,9 +96,9 @@ export class Builds {
         "xcodebuild",
         [
           "-workspace",
-          "ios/ConvexEmbedded.xcworkspace",
+          "ios/Embedded.xcworkspace",
           "-scheme",
-          "ConvexEmbedded",
+          "Embedded",
           "-configuration",
           "Release",
           "-sdk",
@@ -112,7 +112,7 @@ export class Builds {
         ],
         { cwd: NATIVE, env },
       );
-      return join(derived, "Build/Products/Release-iphonesimulator/ConvexEmbedded.app");
+      return join(derived, "Build/Products/Release-iphonesimulator/Embedded.app");
     });
   }
 
