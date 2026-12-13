@@ -172,6 +172,21 @@ export const raise = replicated.mutation({
   },
 });
 
+/** Adds the salary of `pay`, a sealed argument, to `secret`'s sealed pay on the device: one call. */
+export const topUp = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults"), pay },
+  handler: async (ctx, { secret, pay: given }) => {
+    const row = await ctx.db.get("secrets", secret);
+    if (row === null) throw new ConvexError({ code: "NOT_FOUND", id: secret });
+    const pay = await ctx.open([row.pay, given], ([held, added]) => ({
+      ...held,
+      salary: held.salary + added.salary,
+    }));
+    await ctx.db.patch("secrets", secret, { pay });
+    return null;
+  },
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {

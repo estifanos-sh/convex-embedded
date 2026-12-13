@@ -1053,6 +1053,11 @@ impl Handlers {
         }
         paths.sort();
         paths.dedup();
+        let argued = if call.kind == Kind::Mutation && cx.sealer.sealing() {
+            cx.sealer.argued(&declared.sealed, &args)
+        } else {
+            Vec::new()
+        };
         let merged = declared.merged.clone();
         self.next += 1;
         let request = self.request_id();
@@ -1071,6 +1076,9 @@ impl Handlers {
         );
         if call.kind == Kind::Query && placement == Placement::Replicated {
             state.meter.pages();
+        }
+        for (envelope, place) in argued {
+            state.kept.place(&envelope, place);
         }
         let mut time = cx.now.wall_ms();
         if call.kind == Kind::Mutation {

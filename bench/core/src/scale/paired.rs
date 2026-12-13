@@ -1613,6 +1613,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     unopened(&mut world, &vault, judged);
     let raised = computed(&mut world, judged)?;
     superseded(&mut world, &raised, judged)?;
+    argued(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -2699,6 +2700,51 @@ fn computed(world: &mut World, judged: &mut Judged) -> Result<serde_json::Value,
         ),
     );
     Ok(before)
+}
+
+/// `argued`: Alice adds a salary she passes as a sealed argument to secret 1's sealed pay in one
+/// call: her device seals the argument at the call, and `ctx.open` opens it under the vault's
+/// keyring as it opens the row's pay (docs/spec/fields/sealed.yaml, Opened, Call), so her list
+/// shows the sum and the deployment stores one after-image naming both envelopes.
+fn argued(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let (vault, secret, _) = second(world)?;
+    let was = salary(world, 0, &vault)?;
+    world.socket.heard = Some(Vec::new());
+    let added = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:topUp",
+        &object(&[
+            ("secret", secret),
+            ("vault", vault.clone()),
+            (
+                "pay",
+                object(&[
+                    ("owner", Value::String("alice".into())),
+                    ("salary", Value::Float64(5.0)),
+                ]),
+            ),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let images = after_images(&heard);
+    let now = salary(world, 0, &vault)?;
+    judged.check(
+        "argued",
+        added.is_ok()
+            && settled.is_ok()
+            && images == 1
+            && rejected.is_empty()
+            && was.zip(now).is_some_and(|(was, now)| (now - was - 5.0).abs() < 0.5),
+        format!(
+            "alice added a sealed salary of 5 to secret 1: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; her list's salary {was:?} then {now:?}",
+            added.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
 }
 
 /// `superseded`: Alice raises secret 1 offline; meanwhile the deployment's own write sets its pay

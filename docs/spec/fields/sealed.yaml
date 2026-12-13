@@ -311,7 +311,8 @@ Opened:
   rule: >-
     A replicated mutation computes over sealed values with one call, `ctx.open(inputs, compute)`:
     on the device it opens each input that is an envelope the run read from a row, under the
-    keyring its audience field's row roots, hands `compute` the plaintexts with every other input as
+    keyring its audience field's row roots, or a sealed argument of the run, which its call sealed
+    (Call), under the keyring its audience argument's row roots, hands `compute` the plaintexts with every other input as
     it is, and answers a `Sealed<T>` naming the result; on the deployment, which holds no key, it
     runs nothing and answers the `Sealed<T>` naming the same result, the `n`th of the run's
     `ctx.open`s on both sides, so one handler body decides alike on each (Blind, principles.Convex).

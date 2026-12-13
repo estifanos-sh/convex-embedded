@@ -1116,6 +1116,37 @@ impl Sealer {
             .collect()
     }
 
+    /// docs/spec/fields/sealed.yaml, Opened, Call
+    pub(crate) fn argued(
+        &self,
+        sealed: &[crate::handlers::SealedArg],
+        args: &Value,
+    ) -> Vec<(Vec<u8>, Place)> {
+        sealed
+            .iter()
+            .filter_map(|argument| {
+                let Some(Value::Bytes(envelope)) = args.get(&argument.name) else {
+                    return None;
+                };
+                let (table, field) = argument.placed.as_ref()?;
+                let declared = self
+                    .fields
+                    .get(table)?
+                    .iter()
+                    .find(|held| held.name == *field && !held.file)?;
+                let audience = args.get(&argument.audience).and_then(Value::as_str)?;
+                Some((
+                    envelope.clone(),
+                    Place {
+                        audience: (declared.table.clone(), audience.to_owned()),
+                        table: table.clone(),
+                        field: field.clone(),
+                    },
+                ))
+            })
+            .collect()
+    }
+
     /// docs/spec/fields/sealed.yaml, Opened
     pub(crate) fn sealed_field(&self, table: &str, field: &str) -> bool {
         self.fields
