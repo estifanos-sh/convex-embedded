@@ -10,7 +10,8 @@ import { type Bound, type Chunks, type Content, Fold, type Next } from "../../se
 import { Ids, Index, ItemId } from "../../sequence/chunk/items";
 import { Directory } from "../../sequence/chunk/shelves";
 import { Slots } from "../../sequence/chunk/slots";
-import { Author, type Inc } from "../../sequence/chunk/key";
+import { type Inc } from "../../sequence/chunk/key";
+import { Author } from "../../sequence/chunk/author";
 import { List } from "../../sequence/chunk/list";
 import { Router } from "../../sequence/chunk/router";
 import { Text } from "../../sequence/chunk/text";

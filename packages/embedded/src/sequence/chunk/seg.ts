@@ -1,4 +1,4 @@
-import { Key, type Run, Runs } from "./key";
+import { Key, type Run, withinRun } from "./key";
 import type { Router } from "./router";
 import { countScalars, scalarUnit } from "./scalars";
 
@@ -25,7 +25,7 @@ export class Seg {
   }
 
   below(router: Router, key: Key): number {
-    if (!Runs.within(key, this.run)) return router.cmp(this.key, key) < 0 ? this.len : 0;
+    if (!withinRun(key, this.run)) return router.cmp(this.key, key) < 0 ? this.len : 0;
     const at = key.at(this.run.length);
     if (at?.kind !== "off") return 0;
     const most = key.length > this.run.length + 1 ? at.off : at.off - 1;

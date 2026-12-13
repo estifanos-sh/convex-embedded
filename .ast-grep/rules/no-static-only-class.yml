@@ -22,7 +22,6 @@ ignores:
   - packages/embedded/src/lib/minted.ts # Minted; the minted id's spelling; component and server read split, pack and owner
   - packages/embedded/src/sequence/chunk/codec.ts # Spelling
   - packages/embedded/src/sequence/chunk/items.ts # Items
-  - packages/embedded/src/sequence/chunk/key.ts # Element, Runs
   - packages/embedded/src/sequence/chunk/list.ts # List
   - packages/embedded/src/sequence/chunk/mint.ts # Mint
   - packages/embedded/src/sequence/chunk/tree.ts # Tree

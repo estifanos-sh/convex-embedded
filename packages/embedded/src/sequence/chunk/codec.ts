@@ -4,7 +4,18 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Item } from "./items";
-import { Author, type El, Element, type Inc, OWN, type Run, Runs, type Who } from "./key";
+import {
+  type El,
+  type Inc,
+  OWN,
+  type Run,
+  type Who,
+  incElement,
+  offElement,
+  sameElement,
+  runLevels,
+} from "./key";
+import { Author } from "./author";
 import { Marks } from "./marks";
 import { indexed, Names } from "./names";
 import type { Tie } from "./tie";
@@ -70,8 +81,8 @@ export class Glossary {
   }
 
   static #readElement(reader: Reader, index: number, names: Names): El {
-    if (index === 0) return Element.inc(reader.u32());
-    if (index % 2 === 1) return Element.off(reader.i64());
+    if (index === 0) return incElement(reader.u32());
+    if (index % 2 === 1) return offElement(reader.i64());
     const place = reader.u32();
     if (place === 0) return { kind: "escape", inc: reader.u32() };
     if (place > POSITIONS) reader.refuse("a position below 2^28");
@@ -94,7 +105,7 @@ export class Glossary {
     while (shared < tail.length && shared < before.length) {
       const a = tail[shared];
       const b = before[shared];
-      if (a === undefined || b === undefined || !Element.equal(a, b)) break;
+      if (a === undefined || b === undefined || !sameElement(a, b)) break;
       shared += 1;
     }
     out.count(shared);
@@ -134,7 +145,7 @@ export class Glossary {
 
   static readSegments(this: void, reader: Reader, inc: Inc, names = indexed()): Seg[] {
     const n = reader.count();
-    const head = [Element.inc(inc)];
+    const head = [incElement(inc)];
     const segs: Seg[] = [];
     for (let at = 0; at < n; at++) {
       const prev = segs[segs.length - 1];
@@ -364,7 +375,7 @@ export class Chunk {
 
   get runs(): readonly [number, number] {
     let deep = 0;
-    for (const seg of this.text.segs) deep = Math.max(deep, Runs.levels(seg.run));
+    for (const seg of this.text.segs) deep = Math.max(deep, runLevels(seg.run));
     return [this.text.segs.length, deep];
   }
 

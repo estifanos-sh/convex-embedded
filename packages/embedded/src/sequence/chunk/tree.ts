@@ -9,7 +9,8 @@ import { Bits } from "./bits";
 import type { Chunk } from "./codec";
 import { type Ids, type Item, ItemId, type Placed } from "./items";
 import type { View } from "./fold";
-import { type Author, Key, Runs } from "./key";
+import { Key, sameRun } from "./key";
+import { type Author } from "./author";
 import type { KeyMaps } from "./map";
 import type { Tie } from "./tie";
 import { List, PLAIN } from "./list";
@@ -177,7 +178,7 @@ class Viewed implements Standings {
     if (chunk?.inc !== inc.inc) return undefined;
     const index = chunk.text.upper(router, Key.char(run, off)) - 1;
     const seg = chunk.text.segs[index];
-    if (seg === undefined || !Runs.equal(seg.run, run) || off < seg.off) return undefined;
+    if (seg === undefined || !sameRun(seg.run, run) || off < seg.off) return undefined;
     if (off - seg.off >= seg.len) return undefined;
     const place = chunk.text.before(index) + off - seg.off;
     const items = chunk.items ?? [];

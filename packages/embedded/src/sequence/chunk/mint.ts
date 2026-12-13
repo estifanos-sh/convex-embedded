@@ -1,5 +1,16 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import { type Author, type El, Element, Key, type Run, Runs } from "./key";
+import {
+  type El,
+  Key,
+  type Run,
+  elementPosition,
+  incElement,
+  offElement,
+  rawOrder,
+  runAuthor,
+  runTie,
+} from "./key";
+import { type Author } from "./author";
 import type { Router } from "./router";
 import type { Tie } from "./tie";
 
@@ -53,16 +64,16 @@ export class Mint {
       const at = 2 + 2 * level;
       const l = left.at(at);
       const r = bounded ? right?.at(at) : undefined;
-      const lo = Element.position(l) ?? -1;
-      const hi = Element.position(r) ?? Mint.#max(level);
+      const lo = elementPosition(l) ?? -1;
+      const hi = elementPosition(r) ?? Mint.#max(level);
       if (hi - lo >= 2) {
         prefix.push({ kind: "at", position: Mint.#dense(lo, hi, level, tie), author, tie });
         return prefix;
       }
       const down: El[] =
-        l === undefined ? [{ kind: "escape", inc: 0 }, Element.off(0)] : elements(left, at, at + 2);
+        l === undefined ? [{ kind: "escape", inc: 0 }, offElement(0)] : elements(left, at, at + 2);
       if (bounded && right !== undefined && r !== undefined) {
-        if (Element.raw(down, elements(right, at, at + 2)) < 0) bounded = false;
+        if (rawOrder(down, elements(right, at, at + 2)) < 0) bounded = false;
       }
       prefix.push(...down);
     }
@@ -94,13 +105,13 @@ export class Mint {
       const inc = right?.inc ?? router.first;
       if (inc === undefined)
         throw new EmbeddedInvariantError("sequence: a mint into a router with no incarnation");
-      from = Key.char([Element.inc(inc)], MIN);
+      from = Key.char([incElement(inc)], MIN);
     }
     return { run: Mint.#between(router, from, right, author, tie), off: n };
   }
 
   static #same(run: Run, author: Author, tie: Tie): boolean {
-    const own = Runs.author(run);
-    return own !== undefined && own.order(author) === 0 && Runs.tie(run)?.equal(tie) === true;
+    const own = runAuthor(run);
+    return own !== undefined && own.order(author) === 0 && runTie(run)?.equal(tie) === true;
   }
 }

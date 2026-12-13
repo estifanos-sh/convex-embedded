@@ -5,7 +5,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/
 import { Chunk } from "../../sequence/chunk/codec";
 import { type Address, Fold, type Next, type Folded, type View } from "../../sequence/chunk/fold";
 import { type Item, ItemId } from "../../sequence/chunk/items";
-import { type Inc, Key, Runs } from "../../sequence/chunk/key";
+import { type Inc, Key, sameRun } from "../../sequence/chunk/key";
 import { Keyeds } from "../../sequence/chunk/keyed";
 import { List, PLAIN } from "../../sequence/chunk/list";
 import type { KeyMaps } from "../../sequence/chunk/map";
@@ -39,7 +39,7 @@ const unread = (): never => {
   throw new EmbeddedInvariantError("chunked: a chunk neither read nor in the row's value");
 };
 
-const sameKey = (a: Span, b: Span): boolean => a.off === b.off && Runs.equal(a.run, b.run);
+const sameKey = (a: Span, b: Span): boolean => a.off === b.off && sameRun(a.run, b.run);
 
 export class Part {
   #fold: Fold;

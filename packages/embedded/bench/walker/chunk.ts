@@ -19,7 +19,17 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, type Content, Fold } from "../../src/sequence/chunk/fold";
-import { Author, Element, type Inc, Key, OWN, type Run, Runs } from "../../src/sequence/chunk/key";
+import {
+  type Inc,
+  Key,
+  OWN,
+  type Run,
+  incElement,
+  resolveRun,
+  runLevels,
+  sameRun,
+} from "../../src/sequence/chunk/key";
+import { Author } from "../../src/sequence/chunk/author";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import { Marks, type Stretch } from "../../src/sequence/chunk/marks";
 import { type Counter, Mint } from "../../src/sequence/chunk/mint";
@@ -137,7 +147,7 @@ class Container {
     seed: string,
     readonly bound: Bound,
   ) {
-    const segs = seed.length === 0 ? [] : [textSeg([Element.inc(1)], 0, seed)];
+    const segs = seed.length === 0 ? [] : [textSeg([incElement(1)], 0, seed)];
     const chunk = new Chunk(1, new Text(segs));
     this.store.chunks.set(1, chunk);
     const fold = new Fold(
@@ -285,7 +295,7 @@ const translate = (
 ): Translated => {
   const read = new Set<Inc>();
   const held = (span: Span): Span =>
-    own === undefined ? span : { run: Runs.resolve(span.run, [own]), off: span.off, len: span.len };
+    own === undefined ? span : { run: resolveRun(span.run, [own]), off: span.off, len: span.len };
   const dels: Span[] = [];
   const ins: Seg[] = [];
   const marks: Mark[] = [];
@@ -447,7 +457,7 @@ const marksAgainst = (world: World, head: Chunk): Faults => {
 
 const joined = (spans: Span[], char: Span): void => {
   const last = spans[spans.length - 1];
-  if (last !== undefined && Runs.equal(last.run, char.run) && last.off + last.len === char.off)
+  if (last !== undefined && sameRun(last.run, char.run) && last.off + last.len === char.off)
     spans[spans.length - 1] = { run: last.run, off: last.off, len: last.len + 1 };
   else spans.push({ run: char.run, off: char.off, len: 1 });
 };
@@ -600,7 +610,7 @@ class Dev {
       rec.sent = true;
       for (const op of rec.ops)
         for (const span of op.spans)
-          world.sentDeepest = Math.max(world.sentDeepest, Runs.levels(span.run));
+          world.sentDeepest = Math.max(world.sentDeepest, runLevels(span.run));
       world.rows.push({ ...rec, ops: [...rec.ops] });
       index += 1;
     }
@@ -1002,7 +1012,7 @@ const shuffle = <T>(r: Random, items: T[]): void => {
 /** Each typist's tie stands apart from {@link TIE}, the rows' own, as `typed` in
  * `bench/merge/src/merge/chunk/codec.rs`. */
 const typed = (r: Random, router: Router): Text => {
-  const text = new Text([textSeg([Element.inc(1)], 0, "seed")]);
+  const text = new Text([textSeg([incElement(1)], 0, "seed")]);
   const counters: Counter[] = Array.from({ length: 8 }, () => ({ next: 1 }));
   for (let step = 0, steps = r.below(24); step < steps; step++) {
     const who = r.below(4);
@@ -1058,7 +1068,7 @@ const spans = (r: Random, text: Text): Span[] => {
     const span = text.at(r.below(text.chars));
     if (
       span !== undefined &&
-      !out.some((each) => Runs.equal(each.run, span.run) && each.off === span.off)
+      !out.some((each) => sameRun(each.run, span.run) && each.off === span.off)
     )
       out.push(span);
   }
@@ -1162,7 +1172,7 @@ const hostileRow = (world: World, op: Op): Record<string, unknown> => {
 };
 
 const hostile = (): Record<string, unknown> => {
-  const span: Span = { run: [Element.inc(1)], off: 0, len: LENGTH };
+  const span: Span = { run: [incElement(1)], off: 0, len: LENGTH };
   return {
     hostile: LENGTH,
     delete: hostileRow(ten(), { kind: "delete", spans: [span] }),
@@ -1181,7 +1191,7 @@ const shortLine = (): Record<string, unknown> => {
   }));
   const bytes = new Chunk(
     1,
-    new Text([textSeg([Element.inc(1)], 0, "ab")]),
+    new Text([textSeg([incElement(1)], 0, "ab")]),
     new Marks(stretches),
   ).encode();
   if (!same(Chunk.decode(bytes, 1).encode(), bytes))

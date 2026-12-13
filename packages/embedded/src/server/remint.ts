@@ -8,7 +8,7 @@ import type { Value } from "convex/values";
 import { Meter } from "../component/meter";
 import { compare } from "../lib/compare";
 import { ItemId } from "../sequence/chunk/items";
-import { Author } from "../sequence/chunk/key";
+import { Author } from "../sequence/chunk/author";
 import type { Kind } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import { HeldKind } from "./held";

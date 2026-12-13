@@ -19,7 +19,7 @@ import { Lineage } from "../../src/component/sequenced/lineage";
 import { Hex } from "../../src/lib/digest";
 import { LIMITS } from "../../src/lib/limits";
 import { record } from "../../src/lib/record";
-import { Author } from "../../src/sequence/chunk/key";
+import { Author } from "../../src/sequence/chunk/author";
 import { Writer } from "../../src/sequence/id";
 import type { Kind } from "../../src/sequence/schema";
 import { Unminted } from "../../src/server/unminted";

@@ -8,7 +8,8 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Content, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { Index, type Item, ItemId, Node, type Placed } from "../../src/sequence/chunk/items";
-import { Author, Element, type Run } from "../../src/sequence/chunk/key";
+import { type Run, incElement, offElement } from "../../src/sequence/chunk/key";
+import { Author } from "../../src/sequence/chunk/author";
 import { List } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Op } from "../../src/sequence/chunk/op";
@@ -30,14 +31,14 @@ const named = (place: number): Author => Author.device({ named: place });
 const tied = (writer: number): Tie => new Tie(0x5eed0000, writer);
 
 const under = (off: number, position: number, [place, writer]: [number, number]): Run => [
-  Element.inc(1),
-  Element.off(off),
+  incElement(1),
+  offElement(off),
   { kind: "at", position, author: named(place), tie: tied(writer) },
 ];
 
 const below = (run: Run, off: number, position: number, [place, writer]: [number, number]): Run => [
   ...run,
-  Element.off(off),
+  offElement(off),
   { kind: "at", position, author: named(place), tie: tied(writer) },
 ];
 
@@ -69,7 +70,7 @@ class Field {
     chars: number,
   ) {
     this.bound = { bytes: NONE, chars, runs: NONE };
-    const run: Run = [Element.inc(1)];
+    const run: Run = [incElement(1)];
     this.next = { inc: 1 };
     let chunk: Chunk;
     if (content === "text") chunk = new Chunk(1, new Text([textSeg(run, 0, "abcde")]));

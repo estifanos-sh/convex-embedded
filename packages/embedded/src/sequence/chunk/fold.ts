@@ -11,7 +11,17 @@ import { Values } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, ItemId, type Kept, Node, type Then } from "./items";
 import { type Identity, List } from "./list";
-import { type Author, DICTIONARY, Element, type Inc, Key, type Run, Runs } from "./key";
+import {
+  DICTIONARY,
+  type Inc,
+  Key,
+  type Run,
+  incElement,
+  resolveRun,
+  runAuthor,
+  sameRun,
+} from "./key";
+import { type Author } from "./author";
 import type { Tie } from "./tie";
 import type { Edit } from "./edits";
 import { Keyeds, type Plan } from "./keyed";
@@ -223,7 +233,7 @@ const rekey = (
   const made = incs.map((inc, index) => {
     const text = texts[index] ?? "";
     const len = lens[index] ?? 0;
-    const segs = len === 0 ? [] : [new Seg([Element.inc(inc)], 0, len, text)];
+    const segs = len === 0 ? [] : [new Seg([incElement(inc)], 0, len, text)];
     const lo = index === 0 ? 0 : cut;
     const hi = index === 0 ? cut : total;
     const items = chunk.items;
@@ -447,7 +457,7 @@ export class Fold {
 
   current(span: Span, names: readonly number[]): Span[] {
     return this.maps.current(
-      { run: Runs.resolve(span.run, names), off: span.off, len: span.len },
+      { run: resolveRun(span.run, names), off: span.off, len: span.len },
       Number.MAX_SAFE_INTEGER,
       this.#translated,
     );
@@ -601,10 +611,10 @@ export class Fold {
       case "ahead": {
         if (op.op.kind !== "delete") return unkinded(this.content);
         for (const span of op.op.spans) {
-          const named = Runs.author(Runs.resolve(span.run, names));
+          const named = runAuthor(resolveRun(span.run, names));
           for (const piece of this.current(span, names)) {
             const chunk = this.chunk(incOf(piece.run));
-            const author = Runs.author(piece.run);
+            const author = runAuthor(piece.run);
             if (named === undefined || author === undefined || author.order(named) !== 0) {
               this.#walked += chunk.strike(this.router, piece);
               continue;
@@ -789,7 +799,7 @@ export class Fold {
   #translate(span: Span, names: readonly number[], docs: Set<Doc>): Span[] {
     const read = new Set<Inc>();
     const pieces = this.maps.current(
-      { run: Runs.resolve(span.run, names), off: span.off, len: span.len },
+      { run: resolveRun(span.run, names), off: span.off, len: span.len },
       Number.MAX_SAFE_INTEGER,
       read,
     );
@@ -833,7 +843,7 @@ export class Fold {
     const pieces = this.#translate({ run: placed.run, off: placed.off, len: 1 }, [], docs);
     const key = pieces[0];
     if (key === undefined || pieces.length !== 1) return unkeyed();
-    if (!Runs.equal(key.run, placed.run) || key.off !== placed.off)
+    if (!sameRun(key.run, placed.run) || key.off !== placed.off)
       this.#entry(id, docs).set({ ...placed, run: key.run, off: key.off });
     const inc = incOf(key.run);
     docs.add(`c${inc}`);

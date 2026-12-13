@@ -2,7 +2,8 @@
 import type { Value } from "convex/values";
 
 import { type Edited, Fold } from "../../sequence/chunk/fold";
-import { Author, Runs } from "../../sequence/chunk/key";
+import { runAuthor } from "../../sequence/chunk/key";
+import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -156,7 +157,7 @@ export class Head {
       for (const op of edited.ops) {
         if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;
         for (const span of op.spans) {
-          const author = Runs.author(span.run);
+          const author = runAuthor(span.run);
           if (author?.resolved([this.own]).order(own) !== 0)
             return { kind: "span", said: `${op.kind} span by ${Head.#named(author)}` };
         }

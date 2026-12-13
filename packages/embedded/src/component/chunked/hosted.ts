@@ -7,7 +7,7 @@ import type {
   Hosted as HostedLaw,
   Reseeded,
 } from "../../../../../docs/spec/fields/log.yaml";
-import { Author } from "../../sequence/chunk/key";
+import { Author } from "../../sequence/chunk/author";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Doc } from "../server";

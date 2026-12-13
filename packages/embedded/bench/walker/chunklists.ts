@@ -16,7 +16,15 @@ import type { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { Ids, Index, type Item, ItemId } from "../../src/sequence/chunk/items";
-import { Author, Element, type Inc, OWN, type Run, Runs } from "../../src/sequence/chunk/key";
+import {
+  type Inc,
+  OWN,
+  type Run,
+  incElement,
+  resolveRun,
+  sameRun,
+} from "../../src/sequence/chunk/key";
+import { Author } from "../../src/sequence/chunk/author";
 import { type Identity, List } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
@@ -110,7 +118,7 @@ export const same = (a: Value, b: Value): boolean => sameBytes(spelled(a), spell
 type Intent = readonly [ItemId, "a" | "b", Value];
 
 const sameSpan = (a: Span, b: Span): boolean =>
-  Runs.equal(a.run, b.run) && a.off === b.off && a.len === b.len;
+  sameRun(a.run, b.run) && a.off === b.off && a.len === b.len;
 
 interface Rec {
   readonly id: number;
@@ -149,7 +157,7 @@ class Field {
       const inc = at + 1;
       const items: Item[] = group.map((value) => ({ id: new ItemId(DEPLOYMENT, 0), value }));
       chunks.push(
-        Chunk.list(inc, new Text([new Seg([Element.inc(inc)], 0, group.length, "")]), items),
+        Chunk.list(inc, new Text([new Seg([incElement(inc)], 0, group.length, "")]), items),
       );
     }
     if (chunks.length === 0) chunks.push(Chunk.list(1, new Text(), []));
@@ -301,7 +309,7 @@ class Oracle {
       case "put": {
         let next = 0;
         for (const span of op.spans) {
-          const run = Runs.resolve(span.run, [own]);
+          const run = resolveRun(span.run, [own]);
           for (let at = 0; at < span.len; at++) {
             const item = op.items[next++];
             if (item === undefined) break;
@@ -318,7 +326,7 @@ class Oracle {
         const [span] = op.spans;
         if (entry === undefined) this.absent += 1;
         else if (span !== undefined) {
-          entry[0] = Runs.resolve(span.run, [own]);
+          entry[0] = resolveRun(span.run, [own]);
           entry[1] = span.off;
         }
         return;
@@ -414,7 +422,7 @@ const apply = (
   op: Op,
 ): void => {
   const named = (span: Span): Span =>
-    own === undefined ? span : { run: Runs.resolve(span.run, [own]), off: span.off, len: span.len };
+    own === undefined ? span : { run: resolveRun(span.run, [own]), off: span.off, len: span.len };
   const idOf = (id: ItemId): ItemId => (own === undefined ? id : id.resolved([own]));
   const read = new Set<Inc>();
   const find = (id: ItemId): Span | undefined =>

@@ -1,5 +1,5 @@
 import { Seg } from "./seg";
-import { Key, type Run, Runs } from "./key";
+import { Key, type Run, sameRun } from "./key";
 import type { Router } from "./router";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
@@ -69,7 +69,7 @@ export class Text {
     const before = this.before(at);
     const prev = this.segs[at - 1];
     if (prev !== undefined) {
-      const same = Runs.equal(prev.run, ins.run);
+      const same = sameRun(prev.run, ins.run);
       const start = before - prev.len;
       if (same && ins.off >= prev.off && ins.off < prev.end) return undefined;
       if (same && prev.end === ins.off) {
@@ -88,7 +88,7 @@ export class Text {
       }
     }
     const next = this.segs[at];
-    if (next !== undefined && Runs.equal(next.run, ins.run) && ins.off + n === next.off) {
+    if (next !== undefined && sameRun(next.run, ins.run) && ins.off + n === next.off) {
       next.off = ins.off;
       next.text = ins.text + next.text;
       next.len += n;
@@ -158,14 +158,14 @@ export class Text {
     const stop = Key.char(span.run, end);
     let index = this.upper(router, Key.char(span.run, span.off));
     const prev = this.segs[index - 1];
-    if (prev !== undefined && Runs.equal(prev.run, span.run) && span.off < prev.end) index -= 1;
+    if (prev !== undefined && sameRun(prev.run, span.run) && span.off < prev.end) index -= 1;
     let at = this.before(index);
     const pieces: Piece[] = [];
     let walked = 0;
     for (let seg = this.segs[index]; seg !== undefined; seg = this.segs[++index]) {
       if (router.cmp(seg.key, stop) >= 0) break;
       walked += 1;
-      if (Runs.equal(seg.run, span.run)) {
+      if (sameRun(seg.run, span.run)) {
         const [lo, hi] = [Math.max(seg.off, span.off), Math.min(seg.end, end)];
         if (lo < hi)
           pieces.push({ index, from: lo - seg.off, len: hi - lo, at: at + lo - seg.off });

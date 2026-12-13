@@ -23,7 +23,8 @@ import type { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { Ids, Index, type Item, ItemId, Node, type Placed } from "../../src/sequence/chunk/items";
-import { Author, Element, type Run, Runs } from "../../src/sequence/chunk/key";
+import { type Run, incElement, resolveRun, sameRun } from "../../src/sequence/chunk/key";
+import { Author } from "../../src/sequence/chunk/author";
 import { List } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
@@ -49,7 +50,7 @@ const valued = (identity: number): Value => ({ a: 0, b: 0, n: identity });
 const sameId = (a: ItemId | undefined, b: ItemId | undefined): boolean =>
   a === undefined ? b === undefined : b !== undefined && a.name === b.name;
 
-const sameSpan = (a: Span, b: Span): boolean => Runs.equal(a.run, b.run) && a.off === b.off;
+const sameSpan = (a: Span, b: Span): boolean => sameRun(a.run, b.run) && a.off === b.off;
 
 /** What a tree stands on: its router, chunks, maps and id index. */
 interface Parts {
@@ -80,7 +81,7 @@ const seeded = (n: number, per: number, bound: Bound, levels: number, random: Ra
   for (let start = 0, at = 0; start < n; start += per, at++) {
     const group = Array.from({ length: Math.min(per, n - start) }, (_, off) => start + off);
     const inc = at + 1;
-    const run: Run = [Element.inc(inc)];
+    const run: Run = [incElement(inc)];
     group.forEach((node, off) => {
       const parent = parents[node];
       entries.push({
@@ -372,7 +373,7 @@ class Oracle {
         }
         let next = 0;
         for (const span of op.spans) {
-          const run = Runs.resolve(span.run, [own]);
+          const run = resolveRun(span.run, [own]);
           for (let at = 0; at < span.len; at++) {
             const item = op.items[next];
             if (item === undefined) break;
@@ -401,7 +402,7 @@ class Oracle {
         }
         this.place(id, {
           parent,
-          run: Runs.resolve(span.run, [own]),
+          run: resolveRun(span.run, [own]),
           off: span.off,
           value: held.value,
         });

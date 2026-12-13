@@ -53,7 +53,7 @@ import { Minted } from "../../src/lib/minted";
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
 import { Writer } from "../../src/sequence/id";
-import { Author } from "../../src/sequence/chunk/key";
+import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
 import { Fold } from "../../src/sequence/fold/field";

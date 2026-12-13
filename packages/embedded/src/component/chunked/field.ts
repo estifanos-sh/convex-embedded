@@ -18,7 +18,8 @@ import { type Item, ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
 import { Tree } from "../../sequence/chunk/tree";
 import { type Applied as Wrote, Valued } from "../../sequence/chunk/valued";
-import { Author, type El, type Inc, Key, OWN, type Run, Runs } from "../../sequence/chunk/key";
+import { type El, type Inc, Key, OWN, type Run, sameRun } from "../../sequence/chunk/key";
+import { Author } from "../../sequence/chunk/author";
 import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
@@ -712,7 +713,7 @@ export class Field {
     const seg = text.segs[index];
     if (
       seg !== undefined &&
-      Runs.equal(seg.run, piece.run) &&
+      sameRun(seg.run, piece.run) &&
       piece.off >= seg.off &&
       piece.off < seg.end
     )
@@ -720,7 +721,7 @@ export class Field {
     const next = text.segs[index + 1];
     return (
       next !== undefined &&
-      Runs.equal(next.run, piece.run) &&
+      sameRun(next.run, piece.run) &&
       next.off > piece.off &&
       next.off < piece.off + piece.len
     );
@@ -731,7 +732,7 @@ export class Field {
     for (const seg of text.segs) {
       const lo = Math.max(seg.off, piece.off);
       const hi = Math.min(seg.end, piece.off + piece.len);
-      if (lo < hi && Runs.equal(seg.run, piece.run))
+      if (lo < hi && sameRun(seg.run, piece.run))
         bytes += utf8(seg.part(lo - seg.off, hi - seg.off).text);
     }
     return bytes;

@@ -45,7 +45,7 @@ import {
 import { Lines } from "../../src/component/sequenced/lines";
 import { type Past, pastOrder } from "../../src/component/sequenced/log";
 import { Receipts } from "../../src/component/sequenced/receipts";
-import { Author } from "../../src/sequence/chunk/key";
+import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
 import type { Tie } from "../../src/sequence/chunk/tie";
