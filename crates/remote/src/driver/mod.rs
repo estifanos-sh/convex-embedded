@@ -1486,6 +1486,7 @@ impl RemoteDriver {
                 self.apply_scopes(None, tick)?;
                 self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
+                self.rows.tell(tick);
                 #[cfg(feature = "counters")]
                 self.fault()?;
                 self.session.flush()?;
@@ -2173,6 +2174,7 @@ impl RemoteDriver {
                 self.rows
                     .advance(&mut self.session, &mut self.pulls, true)?,
             );
+            self.rows.tell(tick);
             if !self.replay.fenced() && !matches!(self.identity, Identity::Unaccepted { .. }) {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
@@ -2203,6 +2205,7 @@ impl RemoteDriver {
         for key in self.rows.landings(&self.pulls.scope) {
             tick.result(key);
         }
+        self.rows.tell(tick);
         Ok(())
     }
 

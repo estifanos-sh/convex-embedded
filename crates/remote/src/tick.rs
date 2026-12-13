@@ -205,6 +205,10 @@ pub enum TickEvent {
     Behind(storage::RowKey, Vec<String>),
     /// docs/spec/queries/watches.yaml, Late
     Caught(storage::RowKey, Vec<String>),
+    /// docs/spec/queries/watches.yaml, Late
+    PageBehind(String),
+    /// docs/spec/queries/watches.yaml, Late
+    PageCaught(String),
 }
 
 /// docs/spec/sync/link.yaml, Ticked

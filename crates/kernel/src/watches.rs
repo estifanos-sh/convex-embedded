@@ -443,6 +443,10 @@ impl Watches {
         );
         #[cfg(feature = "counters")]
         drop(hearing);
+        let repinned = std::mem::take(&mut self.hosts.repinned);
+        if !repinned.is_empty() {
+            self.owe(repinned, outbox);
+        }
         let holds = awaits && self.holds(watch, &shown);
         self.hold(watch, holds);
         if !holds {
@@ -713,12 +717,15 @@ impl Watches {
     fn followed(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
         if tick.reconnected {
             self.behind.clear();
+            self.hosts.behind.clear();
             let late = std::mem::take(&mut self.late);
             if !late.is_empty() {
                 self.owe(late, outbox);
             }
         }
         let mut caught = BTreeMap::new();
+        let mut pages_behind = BTreeSet::new();
+        let mut pages_caught = false;
         for event in &tick.events {
             match event {
                 TickEvent::Behind(row, fields) => {
@@ -730,19 +737,50 @@ impl Watches {
                         caught.insert(row.clone(), fields.clone());
                     }
                 }
+                TickEvent::PageBehind(key) => {
+                    self.hosts.behind.insert(key.clone());
+                    pages_behind.insert(key.as_str());
+                }
+                TickEvent::PageCaught(key) => {
+                    pages_behind.remove(key.as_str());
+                    pages_caught |= self.hosts.behind.remove(key);
+                }
                 _ => {}
             }
         }
-        self.caught(&caught, outbox);
+        if self.online() && !pages_behind.is_empty() {
+            let mut stalled = BTreeSet::new();
+            for key in pages_behind {
+                stalled.extend(
+                    self.holders(key)
+                        .filter(|watch| self.watched.contains_key(watch)),
+                );
+            }
+            if !stalled.is_empty() {
+                self.late.extend(stalled.iter().copied());
+                self.owe(stalled, outbox);
+            }
+        }
+        self.caught(&caught, pages_caught, outbox);
     }
 
     /// docs/spec/queries/watches.yaml, Late
-    fn caught(&mut self, rows: &BTreeMap<RowKey, Vec<String>>, outbox: &mut Outbox) {
-        if rows.is_empty() || self.late.is_empty() {
+    fn caught(
+        &mut self,
+        rows: &BTreeMap<RowKey, Vec<String>>,
+        pages_caught: bool,
+        outbox: &mut Outbox,
+    ) {
+        if (rows.is_empty() && !pages_caught) || self.late.is_empty() {
             return;
         }
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        self.readers.reach(&fielded(rows.iter()), &mut hit);
+        if !rows.is_empty() {
+            self.readers.reach(&fielded(rows.iter()), &mut hit);
+        }
+        if pages_caught {
+            hit.extend(self.late.iter().copied());
+        }
         hit.retain(|watch| self.late.contains(watch) && !self.stalled(*watch));
         for watch in &hit {
             self.late.remove(watch);
@@ -754,7 +792,19 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, Late
     fn stalled(&self, watch: Watch) -> bool {
-        if self.behind.is_empty() || !self.online() {
+        if !self.online() {
+            return false;
+        }
+        if !self.hosts.behind.is_empty()
+            && self
+                .watched
+                .get(&watch)
+                .and_then(|entry| entry.view.held_key())
+                .is_some_and(|key| self.hosts.behind.contains(key))
+        {
+            return true;
+        }
+        if self.behind.is_empty() {
             return false;
         }
         let mut hit: BTreeSet<Reader> = BTreeSet::new();

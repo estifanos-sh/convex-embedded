@@ -113,6 +113,9 @@ impl Watches {
         {
             self.hosts.scope.release(watch, held);
         }
+        if !self.stalled(watch) && self.late.remove(&watch) {
+            self.again(watch);
+        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
@@ -148,6 +151,9 @@ impl Watches {
         self.hosts.pending.remove(&watch);
         if let (Some(held), false) = (&described.held, unmoved) {
             self.hosts.scope.hold(watch, held);
+        }
+        if !unmoved && !self.stalled(watch) && self.late.remove(&watch) {
+            self.again(watch);
         }
     }
 

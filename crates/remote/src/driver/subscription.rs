@@ -475,6 +475,9 @@ impl PullLane {
         let Some((generation, front)) = self.writes.front() else {
             return Ok(None);
         };
+        if matches!(front.write, RemoteWrite::Held { .. }) {
+            return self.write_held(session, generation, echo);
+        }
         let minted = Self::unknown(&mut self.resolve, session, &front.write, echo)?;
         let resolving = !minted.is_empty();
         if resolving && !self.resolved(session, generation, minted)? {
@@ -487,61 +490,11 @@ impl PullLane {
         {
             pending.write.name(named);
         }
-        let mut queue = self.writes.order.iter().filter_map(|(key, generation)| {
-            self.writes
-                .pending
-                .get(key)
-                .filter(|(staged, _)| staged == generation)
-                .map(|(_, pending)| pending)
-        });
-        let Some(pending) = queue.next() else {
+        let Some((_, pending)) = self.writes.front() else {
             return Ok(None);
         };
         let result = match &pending.write {
-            RemoteWrite::Held { writes, .. } => {
-                let mut batch = vec![writes.as_slice()];
-                for next in queue {
-                    let RemoteWrite::Held { writes, .. } = &next.write else {
-                        break;
-                    };
-                    if !Self::unknown(&mut self.resolve, session, &next.write, echo)?.is_empty() {
-                        break;
-                    }
-                    batch.push(writes);
-                }
-                let outcomes = session
-                    .store
-                    .step(Partition, |store| Ok(store.remote().held().write(&batch)))?;
-                let outcomes = match outcomes {
-                    Err(error)
-                        if !error.refuses()
-                            && !matches!(error, storage::StorageError::CommitIndeterminate(_)) =>
-                    {
-                        return Err(error.into());
-                    }
-                    Err(error) => return Ok(Some(Written::Held(Err(error)))),
-                    Ok(outcomes) => outcomes,
-                };
-                let mut units = Vec::with_capacity(outcomes.len());
-                for written in outcomes {
-                    let Some((
-                        generation,
-                        PendingRemoteWrite {
-                            write: RemoteWrite::Held { pages, .. },
-                            ..
-                        },
-                    )) = self.writes.next()
-                    else {
-                        return Err(RemoteError::protocol("held write lost its queue entry"));
-                    };
-                    units.push(Unit {
-                        generation,
-                        pages,
-                        written,
-                    });
-                }
-                return Ok(Some(Written::Held(Ok(units))));
-            }
+            RemoteWrite::Held { .. } => return Ok(None),
             RemoteWrite::Result(page) => session
                 .store
                 .step(Partition, |store| Ok(store.remote().page().write(&**page)))?,
@@ -564,6 +517,91 @@ impl PullLane {
                 Ok(Some(Written::Other(result.map(Box::new))))
             }
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo, Untaken
+    fn write_held(
+        &mut self,
+        session: &mut Session,
+        generation: u64,
+        echo: Echo<'_>,
+    ) -> RemoteResult<Option<Written>> {
+        let mut keys = Vec::new();
+        let mut through = generation;
+        let mut all = BTreeSet::new();
+        for (key, staged) in &self.writes.order {
+            let Some((_, pending)) = self
+                .writes
+                .pending
+                .get(key)
+                .filter(|(current, _)| current == staged)
+            else {
+                continue;
+            };
+            let RemoteWrite::Held { .. } = &pending.write else {
+                break;
+            };
+            through = through.max(*staged);
+            all.extend(Self::unknown(
+                &mut self.resolve,
+                session,
+                &pending.write,
+                echo,
+            )?);
+            keys.push(key.clone());
+        }
+        let minted: Vec<(String, String)> = all.into_iter().collect();
+        if !minted.is_empty() {
+            if !self.resolved(session, through, minted)? {
+                return Ok(None);
+            }
+            if let Some((_, named)) = &self.resolve.answered {
+                for key in &keys {
+                    if let Some((_, pending)) = self.writes.pending.get_mut(key) {
+                        pending.write.name(named);
+                    }
+                }
+            }
+        }
+        let batch: Vec<&[storage::RemoteHeldWrite]> = keys
+            .iter()
+            .filter_map(|key| match &self.writes.pending.get(key)?.1.write {
+                RemoteWrite::Held { writes, .. } => Some(writes.as_slice()),
+                _ => None,
+            })
+            .collect();
+        let outcomes = session
+            .store
+            .step(Partition, |store| Ok(store.remote().held().write(&batch)))?;
+        let outcomes = match outcomes {
+            Err(error)
+                if !error.refuses()
+                    && !matches!(error, storage::StorageError::CommitIndeterminate(_)) =>
+            {
+                return Err(error.into());
+            }
+            Err(error) => return Ok(Some(Written::Held(Err(error)))),
+            Ok(outcomes) => outcomes,
+        };
+        let mut units = Vec::with_capacity(outcomes.len());
+        for written in outcomes {
+            let Some((
+                generation,
+                PendingRemoteWrite {
+                    write: RemoteWrite::Held { pages, .. },
+                    ..
+                },
+            )) = self.writes.next()
+            else {
+                return Err(RemoteError::protocol("held write lost its queue entry"));
+            };
+            units.push(Unit {
+                generation,
+                pages,
+                written,
+            });
+        }
+        Ok(Some(Written::Held(Ok(units))))
     }
 
     /// docs/spec/sync/remote.yaml, Staged

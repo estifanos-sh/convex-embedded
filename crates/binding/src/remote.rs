@@ -111,7 +111,9 @@ impl TickEvent {
             remote::TickEvent::Row(_)
             | remote::TickEvent::Kept(_)
             | remote::TickEvent::Behind(..)
-            | remote::TickEvent::Caught(..) => return None,
+            | remote::TickEvent::Caught(..)
+            | remote::TickEvent::PageBehind(_)
+            | remote::TickEvent::PageCaught(_) => return None,
             remote::TickEvent::Result(key) => Self::Result { key },
             remote::TickEvent::Refusal(refusal) => Self::Refusal {
                 refusal: QueryRefusal {

@@ -265,6 +265,15 @@ impl View {
         &self.ranging
     }
 
+    /// docs/spec/queries/watches.yaml, Late
+    pub(in super::super) fn held_key(&self) -> Option<&str> {
+        self.described
+            .as_ref()?
+            .held
+            .as_ref()
+            .map(super::scope::Held::key)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) fn chained(&self) -> Option<&str> {
         self.cursor.as_ref().ok()?.as_ref()?.1.pin.as_deref()
@@ -298,6 +307,10 @@ pub(super) struct Hosts {
     refused: BTreeSet<String>,
     /// docs/spec/queries/watches.yaml, Paged
     copied: BTreeSet<Watch>,
+    /// docs/spec/queries/watches.yaml, Late
+    pub(in super::super) behind: BTreeSet<String>,
+    /// docs/spec/queries/pagination.yaml, Repin
+    pub(in super::super) repinned: BTreeSet<Watch>,
     /// docs/spec/runtime/dispatch.yaml, Formed
     faults: Vec<(&'static str, binding::Failure)>,
     /// docs/spec/runtime/dispatch.yaml, Readback
@@ -452,6 +465,7 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(crate) fn started(&mut self) {
         self.hosts.fresh = true;
+        self.hosts.behind.clear();
         self.forget();
     }
 
@@ -498,7 +512,9 @@ impl Watches {
                 | TickEvent::Diagnostic(_)
                 | TickEvent::PushError(_)
                 | TickEvent::Behind(..)
-                | TickEvent::Caught(..) => {}
+                | TickEvent::Caught(..)
+                | TickEvent::PageBehind(_)
+                | TickEvent::PageCaught(_) => {}
             }
         }
     }
@@ -572,10 +588,20 @@ impl Watches {
                 again.insert(watch);
             }
         }
+        let copied = std::mem::take(&mut self.hosts.copied);
+        if !again.is_empty() || !copied.is_empty() {
+            self.version += 1;
+            let at = self.version;
+            for watch in again.iter().chain(&copied) {
+                if self.watched.contains_key(watch) {
+                    outbox.owe(*watch, at);
+                }
+            }
+        }
         for watch in again {
             self.landing(watch, lens, outbox, broken);
         }
-        for watch in std::mem::take(&mut self.hosts.copied) {
+        for watch in copied {
             self.again(watch);
         }
     }

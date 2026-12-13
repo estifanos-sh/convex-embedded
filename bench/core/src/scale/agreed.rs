@@ -295,14 +295,32 @@ fn agreed(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Agreed, 
                 driven.refused(NEXT)
             ));
         }
-        watch(&mut driven, HELD, "structured:held", &by_run)?;
-        socket.answer(&mut driven)?;
         driven.turns = Some(Vec::new());
 
         let mut out = Agreed::default();
         let mut typed = 0usize;
         let mut judged = 0usize;
         let mut wrote = String::new();
+        for (name, args) in [
+            (
+                "structured:remove",
+                serde_json::json!({ "run": run, "index": 0 }),
+            ),
+            (
+                "structured:add",
+                serde_json::json!({ "run": run, "at": 0, "content": "early 0" }),
+            ),
+        ] {
+            socket.write(name, &args)?;
+            socket.moved(&mut driven)?;
+            while step(&mut socket, &mut driven, case)? {}
+            judge(&driven, judged, typed, &mut out, name);
+            judged = driven.turns.as_ref().map_or(0, Vec::len);
+        }
+        watch(&mut driven, HELD, "structured:held", &by_run)?;
+        while step(&mut socket, &mut driven, case)? {}
+        judge(&driven, judged, typed, &mut out, "held");
+        judged = driven.turns.as_ref().map_or(0, Vec::len);
         let mut ran = |socket: &mut Socket,
                        driven: &mut Driven,
                        out: &mut Agreed,
@@ -442,6 +460,220 @@ fn agreed(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Agreed, 
     ran
 }
 
+fn page_rows(value: &Value) -> Option<Vec<(String, f64)>> {
+    let Some(Value::Array(rows)) = value.get("page") else {
+        return None;
+    };
+    rows.iter()
+        .map(|row| {
+            let id = row.get("_id")?.as_str()?.to_owned();
+            let Value::Float64(n) = row.get("n")? else {
+                return None;
+            };
+            Some((id, *n))
+        })
+        .collect()
+}
+
+fn same_ns(left: &[f64], right: &[f64]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+fn judge_pages(
+    driven: &Driven,
+    from: usize,
+    (first, second): (u32, u32),
+    allowed: &[&[f64]],
+    agreed: &mut Agreed,
+    stage: &str,
+) {
+    let Some(turns) = driven.turns.as_ref() else {
+        return;
+    };
+    for held in turns.iter().skip(from) {
+        agreed.turns += 1;
+        let (Some(head), Some(tail)) = (
+            decoded(held.get(&first).map(Vec::as_slice)).and_then(|value| page_rows(&value)),
+            decoded(held.get(&second).map(Vec::as_slice)).and_then(|value| page_rows(&value)),
+        ) else {
+            continue;
+        };
+        agreed.shown += 1;
+        let mut combined = head;
+        if decoded(held.get(&first).map(Vec::as_slice))
+            .is_some_and(|value| value.get("isDone") == Some(&Value::Boolean(false)))
+        {
+            combined.extend(tail);
+        }
+        let ids: BTreeSet<&str> = combined.iter().map(|(id, _)| id.as_str()).collect();
+        let ns: Vec<f64> = combined.iter().map(|(_, n)| *n).collect();
+        if ids.len() != combined.len() {
+            agreed.doubled += 1;
+            agreed.example(format!("{stage}: doubled {ns:?}"));
+        }
+        if !allowed.iter().any(|candidate| same_ns(&ns, candidate)) {
+            agreed.split += 1;
+            agreed.example(format!("{stage}: pages {ns:?}"));
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "three transitions over one two-page pair each, judged at every released turn"
+)]
+fn paged_agreed(pack: &str, program: &str, dir: &Path, case: &Case) -> Result<Agreed, String> {
+    const FIRST: u32 = 1;
+    const SECOND: u32 = 2;
+    const THIRD: u32 = 3;
+    const FOURTH: u32 = 4;
+    let run_a = format!("paged-a-{}", case.name);
+    let run_b = format!("paged-b-{}", case.name);
+    let mut socket = Socket::open(program)?;
+    socket.early = case.early;
+    for run in [&run_a, &run_b] {
+        socket.write(
+            "watch:seed",
+            &serde_json::json!({ "run": run, "count": 4, "bytes": 8, "from": 0 }),
+        )?;
+    }
+    let mut driven = Driven::opened(
+        pack,
+        &dir.join(format!("paged-{}", case.name)),
+        true,
+        &|_| Ok(()),
+    )?;
+    let ran = (|| -> Result<Agreed, String> {
+        socket.answer(&mut driven)?;
+        for (run, first, second) in [(&run_a, FIRST, SECOND), (&run_b, THIRD, FOURTH)] {
+            let args = object(&[
+                ("run", text(run)),
+                (
+                    "paginationOpts",
+                    object(&[("numItems", number(2.0)), ("cursor", Value::Null)]),
+                ),
+            ]);
+            watch(&mut driven, first, "watch:paged", &args)?;
+            socket.answer(&mut driven)?;
+            let cursor = decoded(driven.shown(first))
+                .and_then(|page| page.get("continueCursor").cloned())
+                .ok_or("first page answered no cursor")?;
+            let next = object(&[
+                ("run", text(run)),
+                (
+                    "paginationOpts",
+                    object(&[("numItems", number(64.0)), ("cursor", cursor)]),
+                ),
+            ]);
+            watch(&mut driven, second, "watch:paged", &next)?;
+            socket.answer(&mut driven)?;
+            if driven.shown(second).is_none() {
+                return Err("second page never answered".to_owned());
+            }
+        }
+        driven.turns = Some(Vec::new());
+        let mut out = Agreed::default();
+        let mut judged = 0usize;
+        let initial: &[f64] = &[0.0, 1.0, 2.0, 3.0];
+
+        socket.write(
+            "watch:move",
+            &serde_json::json!({ "run": run_a, "n": 0, "into": run_a, "to": 2.5 }),
+        )?;
+        socket.moved(&mut driven)?;
+        while step(&mut socket, &mut driven, case)? {}
+        let moved_down: &[f64] = &[1.0, 2.0, 2.5, 3.0];
+        judge_pages(
+            &driven,
+            judged,
+            (FIRST, SECOND),
+            &[initial, moved_down],
+            &mut out,
+            "move-down",
+        );
+        judged = driven.turns.as_ref().map_or(0, Vec::len);
+
+        socket.write(
+            "watch:move",
+            &serde_json::json!({ "run": run_b, "n": 2, "into": run_b, "to": 0.5 }),
+        )?;
+        socket.moved(&mut driven)?;
+        while step(&mut socket, &mut driven, case)? {}
+        let moved_up: &[f64] = &[0.0, 0.5, 1.0, 3.0];
+        judge_pages(
+            &driven,
+            judged,
+            (THIRD, FOURTH),
+            &[initial, moved_up],
+            &mut out,
+            "move-up",
+        );
+        judged = driven.turns.as_ref().map_or(0, Vec::len);
+
+        for from in [-18, -9] {
+            socket.write(
+                "watch:seed",
+                &serde_json::json!({ "run": run_b, "count": 9, "bytes": 720_000, "from": from }),
+            )?;
+        }
+        socket.write(
+            "watch:move",
+            &serde_json::json!({ "run": run_b, "n": 3, "into": run_b, "to": 0.25 }),
+        )?;
+        socket.moved(&mut driven)?;
+        while step(&mut socket, &mut driven, case)? {}
+        let mut grown: Vec<f64> = (-18i32..0).map(f64::from).collect();
+        grown.extend([0.0, 0.25, 0.5, 1.0]);
+        judge_pages(
+            &driven,
+            judged,
+            (THIRD, FOURTH),
+            &[moved_up, grown.as_slice()],
+            &mut out,
+            "split-move",
+        );
+        Ok(out)
+    })();
+    socket.close();
+    ran
+}
+
+fn report(label: &str, outcome: Result<Agreed, String>, failed: &mut bool) {
+    match outcome {
+        Ok(agreed) => {
+            let pass = agreed.pass();
+            *failed |= !pass;
+            println!(
+                "agreed {label}: {} turns {}, shown {}, split {}, doubled {}, stale {}{}{}",
+                if pass { "held" } else { "RED" },
+                agreed.turns,
+                agreed.shown,
+                agreed.split,
+                agreed.doubled,
+                agreed.stale,
+                if agreed.examples.is_empty() {
+                    String::new()
+                } else {
+                    format!(" e.g. {:?}", agreed.examples)
+                },
+                if agreed.failures.is_empty() {
+                    String::new()
+                } else {
+                    format!(" failures {:?}", agreed.failures)
+                },
+            );
+        }
+        Err(error) => {
+            *failed = true;
+            println!("agreed {label}: RED {error}");
+        }
+    }
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale agreed <pack> <socket> [dir]");
@@ -453,36 +685,12 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     );
     let mut failed = false;
     for case in &CASES {
-        match agreed(pack, program, &dir, case) {
-            Ok(agreed) => {
-                let pass = agreed.pass();
-                failed |= !pass;
-                println!(
-                    "agreed {}: {} turns {}, shown {}, split {}, doubled {}, stale {}{}{}",
-                    case.name,
-                    if pass { "held" } else { "RED" },
-                    agreed.turns,
-                    agreed.shown,
-                    agreed.split,
-                    agreed.doubled,
-                    agreed.stale,
-                    if agreed.examples.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" e.g. {:?}", agreed.examples)
-                    },
-                    if agreed.failures.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" failures {:?}", agreed.failures)
-                    },
-                );
-            }
-            Err(error) => {
-                failed = true;
-                println!("agreed {}: RED {error}", case.name);
-            }
-        }
+        report(case.name, agreed(pack, program, &dir, case), &mut failed);
+        report(
+            &format!("paged {}", case.name),
+            paged_agreed(pack, program, &dir, case),
+            &mut failed,
+        );
     }
     if failed {
         ExitCode::FAILURE

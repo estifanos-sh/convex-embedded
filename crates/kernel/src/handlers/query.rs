@@ -299,7 +299,15 @@ struct Pinned<'a> {
 
 impl Journal for Pinned<'_> {
     fn pinned(&self, key: &str) -> Option<String> {
-        self.pins.ends.get(key).cloned()
+        self.pins
+            .ends
+            .get(key)
+            .or_else(|| {
+                (self.pins.ends.len() == 1)
+                    .then(|| self.pins.ends.get(""))
+                    .flatten()
+            })
+            .cloned()
     }
 
     fn anchor(&self, pin: &str) -> Option<String> {
@@ -980,6 +988,14 @@ impl Session<'_, '_> {
         answer.start = answer
             .start
             .map(|start| start.named(&scope, &fields, &equal));
+        if let Some(end) = answer.end.take() {
+            let named = end.scope.is_none();
+            let end = end.named(&scope, &fields, &equal);
+            if named {
+                answer.end_cursor = Some(end.encode());
+            }
+            answer.end = Some(end);
+        }
         let paged =
             |this: &mut Self, continue_cursor: &str, done: bool, window: Option<(usize, bool)>| {
                 this.state.tracker.pages.push(super::tracker::Paged {

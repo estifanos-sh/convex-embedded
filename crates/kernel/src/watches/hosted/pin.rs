@@ -189,7 +189,8 @@ impl Watches {
         let view = &entry.view;
         view.end.is_none()
             && view.ends.len() == 1
-            && view.ends.get(&read.key) == Some(&read.continue_cursor)
+            && (view.ends.get(&read.key) == Some(&read.continue_cursor)
+                || view.ends.contains_key(""))
             && view
                 .described
                 .as_ref()
@@ -217,11 +218,20 @@ impl Watches {
                         .view
                         .ends
                         .get(&read.key)
+                        .or_else(|| entry.view.ends.get(""))
                         .is_some_and(|end| !self.followed_at(watch, &read.key, end))
                 })
                 .map(|read| &read.key)
                 .collect(),
             _ => BTreeSet::new(),
+        };
+        let copied_unpinned = match self.watched.get(&watch) {
+            Some(entry) if emptied && reads.pages.is_empty() => entry
+                .view
+                .ends
+                .get("")
+                .is_some_and(|end| !self.followed_at(watch, "", end)),
+            _ => false,
         };
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
@@ -231,6 +241,16 @@ impl Watches {
             .as_ref()
             .and_then(|cache| Some((!cache.open, cache.continued.clone()?)));
         let mut ends = BTreeMap::new();
+        // docs/spec/runtime/dispatch.yaml, Copied
+        if reads.pages.is_empty() && !copied_unpinned {
+            if let Some(pinned) = entry.view.ends.get("") {
+                ends.insert(String::new(), pinned.clone());
+            } else if let Some((false, continued)) = answered.clone()
+                && (served.complete || served.pins)
+            {
+                ends.insert(String::new(), continued);
+            }
+        }
         for read in &reads.pages {
             if unpinned.contains(&read.key) {
                 continue;
@@ -240,6 +260,9 @@ impl Watches {
                 continue;
             }
             if read.pinned {
+                if entry.view.ends.contains_key("") {
+                    ends.insert(read.key.clone(), read.continue_cursor.clone());
+                }
                 continue;
             }
             let (done, continued) = answered
@@ -373,6 +396,7 @@ impl Watches {
         let chained: Vec<Watch> = held.after.iter().copied().collect();
         for chained in chained {
             self.keep(chained, None);
+            self.hosts.repinned.insert(chained);
             self.again(chained);
         }
     }
