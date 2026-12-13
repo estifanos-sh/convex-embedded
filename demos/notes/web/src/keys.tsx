@@ -323,8 +323,7 @@ export function Devices(props: { name: string }): ReactElement {
   const lock = decodeLock(keys);
   const listed = useQuery(devices, {});
   const drop = useMutation(remove);
-  const [adding, setAdding] = useState(false);
-  const [recovering, setRecovering] = useState(false);
+  const [dialog, setDialog] = useState<"add" | "recovery" | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   if (lock.kind === "unloaded" || keys === undefined) return <Loading />;
   if (lock.kind === "locked") return <NotAdded />;
@@ -370,7 +369,7 @@ export function Devices(props: { name: string }): ReactElement {
             key="add"
             size="sm"
             render={<button type="button" />}
-            onClick={() => setAdding(true)}
+            onClick={() => setDialog("add")}
           >
             <ItemContent>
               <ItemTitle>Add a device</ItemTitle>
@@ -384,7 +383,7 @@ export function Devices(props: { name: string }): ReactElement {
                   key="recovery"
                   size="sm"
                   render={<button type="button" />}
-                  onClick={() => setRecovering(true)}
+                  onClick={() => setDialog("recovery")}
                 >
                   <ItemContent>
                     <ItemTitle>Recovery code</ItemTitle>
@@ -398,13 +397,17 @@ export function Devices(props: { name: string }): ReactElement {
         ]}
       />
       <AddDevice
-        open={adding}
+        open={dialog === "add"}
         name={props.name}
         link={keys.link}
-        onClose={() => setAdding(false)}
+        onClose={() => setDialog(null)}
       />
       {lock.recovery === null ? null : (
-        <Recovery code={lock.recovery} open={recovering} onClose={() => setRecovering(false)} />
+        <Recovery
+          code={lock.recovery}
+          open={dialog === "recovery"}
+          onClose={() => setDialog(null)}
+        />
       )}
     </section>
   );

@@ -293,10 +293,16 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }
       )}
       <div className={canvas}>
         <TopBar crumbs={crumbs}>
-          <PageActions page={page} meta={meta} space={page.space} sealed={sealed} />
+          <PageActions
+            page={page}
+            meta={meta}
+            space={page.space}
+            sealed={sealed}
+            editable={space.member.role !== "viewer"}
+          />
         </TopBar>
         <div className="min-h-0 flex-1 overflow-auto">
-          <article className={cn(column, "group/page")}>
+          <article className={cn(column, "group/page relative")}>
             {trashed ? (
               <Alert className="mb-4">
                 <Trash2 />
@@ -313,39 +319,33 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }
               </Alert>
             ) : null}
             <PageIcon page={page} />
-            {space === undefined ? null : (
-              <TitleField
-                id={id}
-                title={titles.get(id, page.space, sealed, named(page))}
-                onEnter={enter}
-                onKey={key}
-              />
-            )}
+            <TitleField
+              id={id}
+              title={titles.get(id, page.space, sealed, named(page))}
+              onEnter={enter}
+              onKey={key}
+            />
             <Properties
               page={page}
               meta={meta}
               sealed={sealed}
-              editable={space !== undefined && space.member.role !== "viewer"}
+              editable={space.member.role !== "viewer"}
               now={now}
             />
             <Together space={page.space} />
             <Saving status={status} />
-            {space === undefined ? (
-              <Loading />
-            ) : (
-              <EditorPane
-                ref={editor}
-                key={`${id}:${reopen}`}
-                space={page.space}
-                sealed={sealed}
-                documentId={id}
-                empty={loading}
-                reopenNonce={reopen}
-                reportError={reportError}
-                status={status}
-                onUpload={onUpload}
-              />
-            )}
+            <EditorPane
+              ref={editor}
+              key={`${id}:${reopen}`}
+              space={page.space}
+              sealed={sealed}
+              documentId={id}
+              empty={loading}
+              reopenNonce={reopen}
+              reportError={reportError}
+              status={status}
+              onUpload={onUpload}
+            />
           </article>
         </div>
         {shell.inspector === "history" ? (
@@ -421,14 +421,11 @@ type Crumb = { readonly id: Id<"pages">; readonly icon?: string; readonly title:
 
 type Crumbs = { space: Space | null; pages: Crumb[] };
 
-function useCrumbs(page: Page, space: Space | undefined): Crumbs {
-  const nodes = space?.space.pages;
-  const chain = useMemo(
-    () => (nodes === undefined ? [] : ancestors(nodes, page._id)),
-    [nodes, page._id],
-  );
+function useCrumbs(page: Page, space: Space): Crumbs {
+  const nodes = space.space.pages;
+  const chain = useMemo(() => ancestors(nodes, page._id), [nodes, page._id]);
   return {
-    space: space ?? null,
+    space,
     pages: [
       ...chain.map((id) => ({ id, title: "" })),
       { id: page._id, ...(page.icon === undefined ? {} : { icon: page.icon }), title: named(page) },
@@ -515,12 +512,16 @@ export function Named(props: { id: Id<"pages"> }): ReactElement | null {
   return <>{answer === null ? "Untitled" : named(answer.page) || "Untitled"}</>;
 }
 
-/** Share, History, Comments, and the page's menu, which holds Favorites, the lock and Trash. */
+/**
+ * New page, Share, History, Comments, and the page's menu, which holds Favorites, the lock and
+ * Trash. New page is here as on the space's list, so a narrow window with no list makes one too.
+ */
 function PageActions(props: {
   page: Page;
   meta: Meta;
   space: Id<"spaces">;
   sealed: boolean;
+  editable: boolean;
 }): ReactElement {
   const shell = useShell();
   const { page, meta } = props;
@@ -551,6 +552,17 @@ function PageActions(props: {
   );
   return (
     <>
+      {props.editable ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={<Button variant="ghost" size="icon-sm" aria-label="New page" />}
+            onClick={() => void write(props.space, props.sealed).catch(shell.report)}
+          >
+            <Plus />
+          </TooltipTrigger>
+          <TooltipContent>New page</TooltipContent>
+        </Tooltip>
+      ) : null}
       <Button variant="ghost" size="sm" onClick={() => shell.share(props.space)}>
         Share
       </Button>
@@ -588,7 +600,10 @@ function PageActions(props: {
   );
 }
 
-/** The page's emoji, chosen from a short set, or none. */
+/**
+ * The page's emoji, chosen from a short set, or none: with none, its button waits in the column's
+ * top padding on hover, so the title is the first line of the page.
+ */
 function PageIcon(props: { page: Page }): ReactElement {
   const shell = useShell();
   const update = useMutation(api.pages.update);
@@ -606,10 +621,10 @@ function PageIcon(props: { page: Page }): ReactElement {
             variant="ghost"
             size={empty ? "xs" : "icon-lg"}
             className={cn(
-              "-ml-2 mb-1",
+              "-ml-2",
               empty
-                ? "text-muted-foreground opacity-0 group-hover/page:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
-                : "text-3xl",
+                ? "absolute top-0 text-muted-foreground opacity-0 group-hover/page:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 max-md:hidden"
+                : "mb-1 text-3xl",
             )}
           />
         }
@@ -707,7 +722,7 @@ function Properties(props: {
   const last = useQuery(api.pages.edited, { id });
   const Glyph = props.sealed ? ShieldCheck : Users;
   return (
-    <div className="mt-1.5 mb-6 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+    <div className="mt-1 mb-4 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
       <span className="inline-flex items-center gap-1">
         <Glyph className="size-3.5" />
         {props.sealed ? "Sealed" : "Shared"}

@@ -1,5 +1,4 @@
 import { useAuthActions } from "@convex-dev/auth/react";
-import { ChevronRight } from "lucide-react";
 import type { ReactElement } from "react";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -7,13 +6,12 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/co
 
 import { Group } from "./group";
 import { Devices } from "./keys";
-import { router } from "./lib/client";
 import { phrase, sentences, useSync } from "./status";
 import { Region } from "./ui";
 
 /**
  * Settings, as the mobile apps group it: who is signed in and Sign out, where sync stands, the
- * account's devices, and Trash, every row on one left edge.
+ * account's devices, every row on one left edge.
  */
 export function Settings(props: { name: string }): ReactElement {
   const { signOut } = useAuthActions();
@@ -72,21 +70,6 @@ export function Settings(props: { name: string }): ReactElement {
       <Region>
         <Devices name={props.name} />
       </Region>
-      <Group
-        rows={[
-          <Item
-            key="trash"
-            size="sm"
-            render={<button type="button" />}
-            onClick={() => router.go({ kind: "trash" })}
-          >
-            <ItemContent>
-              <ItemTitle>Trash</ItemTitle>
-            </ItemContent>
-            <ChevronRight className="size-4 text-muted-foreground" />
-          </Item>,
-        ]}
-      />
     </div>
   );
 }

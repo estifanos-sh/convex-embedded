@@ -11,7 +11,7 @@ import { useSyncExternalStore, type ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
 
-import { paused, peers, router } from "./lib/client";
+import { peers, router } from "./lib/client";
 import { useFailure } from "./lib/failure";
 import { useProtocol } from "./lib/protocol";
 
@@ -23,14 +23,12 @@ export type Sync = {
   readonly link: Link;
   readonly unsent: number;
   readonly links: number;
-  readonly waiting: boolean;
   /** The typed code of what stopped sync. */
   readonly code: string | null;
 };
 
 /**
- * The sync state: the deployment link from Convex's `ConnectionState`, the writes still to send, a
- * wait to sign in, the devices this one is linked to directly (`Session.state()`), and what
+ * The sync state: the deployment link from Convex's `ConnectionState`, the writes still to send, the devices this one is linked to directly (`Session.state()`), and what
  * stopped sync (`client.failure()`).
  */
 export function useSync(): Sync {
@@ -38,7 +36,6 @@ export function useSync(): Sync {
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
   const failure = useFailure();
-  const waiting = useSyncExternalStore(paused.subscribe, () => paused.state) !== null;
   const link: Link = outdated
     ? "outdated"
     : failure !== null
@@ -54,7 +51,6 @@ export function useSync(): Sync {
     link,
     unsent: connection.inflightMutations,
     links: session.kind === "open" ? session.links : 0,
-    waiting,
     code: failure?.code ?? null,
   };
 }
@@ -69,8 +65,9 @@ export function Badge(props: { compact?: boolean }): ReactElement {
   const said = phrase(sync);
   const quiet = sync.link === "synced" && sync.links === 0;
   const Glyph = glyph(sync);
-  // A narrow header keeps room for the page's name: all being well is said by the glyph alone.
-  const short = props.compact === true && quiet;
+  // A narrow header keeps room for the page's name, and a word that came and went with each
+  // keystroke would move it: there the glyph alone says it, its words in its label.
+  const short = props.compact === true;
   return (
     <Button
       variant={sync.link === "stopped" ? "destructive" : "ghost"}
@@ -108,9 +105,7 @@ export function phrase(sync: Sync): string {
       ? `Sending ${edits(sync.unsent)}`
       : sync.link === "offline" && sync.unsent > 0
         ? `Offline · ${sync.unsent} waiting`
-        : sync.waiting && sync.link !== "stopped"
-          ? "Waiting to sign in"
-          : short[sync.link];
+        : short[sync.link];
   if (sync.links === 0) return phase;
   const devices = sync.links === 1 ? "1 device" : `${sync.links} devices`;
   return sync.link === "synced" ? `Linked to ${devices}` : `${phase} · linked to ${devices}`;

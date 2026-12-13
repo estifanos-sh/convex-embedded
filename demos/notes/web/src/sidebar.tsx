@@ -97,7 +97,7 @@ const shown: ReadonlySet<Id<"pages">> = new Set();
 /**
  * The sidebar, as Linear's: who is signed in at the top with search and New beside them, the
  * places (Home, this device's favorites), the spaces with their trees, and the sync glyph at the
- * foot. Trash is in Settings, as on mobile.
+ * foot. Trash is in the account's menu, beside Settings.
  */
 export const Sidebar = memo(function Sidebar(props: { route: Route }): ReactElement {
   const shell = useShell();
@@ -163,6 +163,7 @@ function Account(): ReactElement {
           <DropdownMenuItem onClick={() => router.go({ kind: "settings" })}>
             Settings
           </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => router.go({ kind: "trash" })}>Trash</DropdownMenuItem>
           <DropdownMenuItem onClick={() => void signOut()}>Sign out</DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>
@@ -311,9 +312,13 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const here = route.kind === "space" && route.id === id;
   const inside = here || (route.kind === "page" && byId.has(route.id));
   const [open, setOpen] = useState(inside);
-  useEffect(() => {
+  // Opening a page in the space opens its tree once, in the render that sees it; the person may
+  // close it again while inside.
+  const [was, setWas] = useState(inside);
+  if (was !== inside) {
+    setWas(inside);
     if (inside) setOpen(true);
-  }, [inside]);
+  }
   const count = pages.results.length;
   // A row's actions keep one identity across a title edit, so only the edited row renders; a drop
   // reads the tree as it is when it lands.
@@ -334,7 +339,9 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     [create, id, sealed, shell],
   );
   const drop = useCallback(
-    (page: Id<"pages">, target: Id<"pages">, where: Drop): void => {
+    (carried: string, target: Id<"pages">, where: Drop): void => {
+      const page = current.current.rows.find((row) => row.page === carried)?.page;
+      if (page === undefined) return;
       const to = current.current.moved(page, target, where);
       if (to === undefined) return;
       move({ id: page, ...to }).catch(shell.report);
@@ -465,16 +472,6 @@ function zone(event: DragEvent<HTMLElement>): Drop {
   return y < 0.3 ? "before" : y > 0.7 ? "after" : "inside";
 }
 
-/** A page id carried by a drag, once it is one this sidebar started. */
-function dragged(event: DragEvent<HTMLElement>): Id<"pages"> | undefined {
-  const text = event.dataTransfer.getData(pageType);
-  return carried(text) ? text : undefined;
-}
-
-function carried(text: string): text is Id<"pages"> {
-  return text !== "";
-}
-
 /** A favorite toggle's label, read only while the menu that shows it is open. */
 function Favorite(props: { page: Id<"pages"> }): string {
   const { results } = usePaginatedQuery(pinned, {}, { initialNumItems: 32 });
@@ -489,7 +486,8 @@ const TreeRow = memo(function TreeRow(props: {
   depth: number;
   active: boolean;
   onAdd: (parent: Id<"pages">) => void;
-  onDrop: (page: Id<"pages">, target: Id<"pages">, where: Drop) => void;
+  /** A drop of the page a drag carries, by the id its data names; the space decodes it. */
+  onDrop: (carried: string, target: Id<"pages">, where: Drop) => void;
 }): ReactElement {
   const { page } = props;
   const shell = useShell();
@@ -517,8 +515,7 @@ const TreeRow = memo(function TreeRow(props: {
               }}
               onDrop={(event) => {
                 event.preventDefault();
-                const moving = dragged(event);
-                if (moving !== undefined) props.onDrop(moving, page._id, zone(event));
+                props.onDrop(event.dataTransfer.getData(pageType), page._id, zone(event));
               }}
             />
           }

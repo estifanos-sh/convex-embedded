@@ -586,16 +586,3 @@
   max-height: none;
   cursor: zoom-out;
 }
-
-@media (max-width: 760px) {
-  .editor {
-    padding: 18px 16px 0 4px;
-    font-size: var(--type-headline);
-  }
-}
-
-@media (max-width: 767px) {
-  .editor {
-    margin-left: -16px;
-  }
-}

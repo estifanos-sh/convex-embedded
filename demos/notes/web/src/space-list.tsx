@@ -1,6 +1,6 @@
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { FileText, Plus, ShieldCheck, Users } from "lucide-react";
-import { useEffect, type ReactElement } from "react";
+import { memo, useEffect, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
@@ -22,7 +22,10 @@ const PAGE = 64;
  * The middle pane at desktop width, as Linear's list beside an open issue: the open page's space,
  * whether it is sealed or shared, and its pages, the last edited first, each with who edited it.
  */
-export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): ReactElement {
+export const SpaceList = memo(function SpaceList(props: {
+  space: Id<"spaces">;
+  open: Id<"pages">;
+}): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.space });
   const pages = usePaginatedQuery(
@@ -105,7 +108,7 @@ export function SpaceList(props: { space: Id<"spaces">; open: Id<"pages"> }): Re
       </div>
     </aside>
   );
-}
+});
 
 /**
  * Write: a new Untitled page at the top of `space`, opened. A sealed space's title is sealed, so
