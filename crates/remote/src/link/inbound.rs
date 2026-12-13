@@ -26,31 +26,42 @@ impl Inbound {
         self.buffer.extend_from_slice(bytes);
     }
 
-    /// docs/spec/sync/link.yaml, Framed
-    pub(crate) fn next(&mut self, bound: usize) -> Next<'_> {
-        let rest = self.buffer.get(self.read..).unwrap_or_default();
+    pub(crate) const fn position(&self) -> usize {
+        self.read
+    }
+
+    pub(crate) fn consume(&mut self, read: usize, copied: &mut u64) {
+        self.read = read;
+        self.settle(copied);
+    }
+
+    pub(crate) fn peek(&self, at: usize, bound: usize) -> (Next<'_>, usize) {
+        Self::read(&self.buffer, at, bound)
+    }
+
+    fn read(buffer: &[u8], at: usize, bound: usize) -> (Next<'_>, usize) {
+        let rest = buffer.get(at..).unwrap_or_default();
         if rest.is_empty() {
-            return Next::Partial;
+            return (Next::Partial, at);
         }
         let mut reader = Reader::new(rest);
         let length = match reader.u64() {
             Ok(length) => length,
-            Err(refusal) if refusal.fault == Fault::Truncated => return Next::Partial,
-            Err(refusal) if refusal.fault == Fault::NonCanonical => return Next::Garbled,
-            Err(_) => return Next::Past,
+            Err(refusal) if refusal.fault == Fault::Truncated => return (Next::Partial, at),
+            Err(refusal) if refusal.fault == Fault::NonCanonical => return (Next::Garbled, at),
+            Err(_) => return (Next::Past, at),
         };
         let Some(length) = usize::try_from(length)
             .ok()
             .filter(|length| *length <= bound)
         else {
-            return Next::Past;
+            return (Next::Past, at);
         };
-        let start = self.read + reader.at();
-        let Some(body) = self.buffer.get(start..start + length) else {
-            return Next::Partial;
+        let start = at + reader.at();
+        let Some(body) = buffer.get(start..start + length) else {
+            return (Next::Partial, at);
         };
-        self.read = start + length;
-        Next::Whole(body)
+        (Next::Whole(body), start + length)
     }
 
     /// docs/spec/sync/link.yaml, Framed

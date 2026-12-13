@@ -125,7 +125,11 @@ impl World {
                 );
                 for far in *accounts {
                     if far != account {
-                        drop(stream.linked(1 + u32::from(*far), &key(*far)));
+                        drop(
+                            stream
+                                .linked(1 + u32::from(*far), &key(*far))
+                                .expect("room event"),
+                        );
                     }
                 }
                 stream.effects().for_each(drop);
@@ -154,6 +158,7 @@ impl World {
             .frame(named, Principal::default(), &mut |digest| {
                 signer.roomed(digest)
             })
+            .map_err(|error| error.to_string())?
             .ok_or("the end wrote no frame")?;
         stream.effects().for_each(drop);
         Ok(frame)
@@ -171,6 +176,7 @@ impl World {
         let departure = self
             .held(account, from)?
             .departure(TABLE, ROW)
+            .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("account {account} holds the row in no epoch of {from}"))?;
         let departed = self.frame(account, from, &[departure])?;
         let mut named: Vec<Named> = fields.iter().map(|field| write(field)).collect();
@@ -181,7 +187,10 @@ impl World {
 
     /// `frame`, as `from`'s stream of `room` holds it, carried to `to` over the wire.
     fn carry(&mut self, from: u8, to: u8, room: &str, frame: &Frame) -> Result<(), String> {
-        let writes = self.stream(from, room)?.spell(frame);
+        let writes = self
+            .stream(from, room)?
+            .spell(frame)
+            .map_err(|error| error.to_string())?;
         let message = Message::Frame {
             header: frame.header.clone(),
             signature: frame.signature,
@@ -189,7 +198,11 @@ impl World {
         };
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
-        drop(stream.bytes(1 + u32::from(from), &bytes));
+        drop(
+            stream
+                .bytes(1 + u32::from(from), &bytes)
+                .map_err(|error| error.to_string())?,
+        );
         stream.effects().for_each(drop);
         Ok(())
     }
@@ -204,7 +217,11 @@ impl World {
         };
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
-        drop(stream.bytes(1 + u32::from(from), &bytes));
+        drop(
+            stream
+                .bytes(1 + u32::from(from), &bytes)
+                .map_err(|error| error.to_string())?,
+        );
         stream.effects().for_each(drop);
         Ok(())
     }
@@ -221,7 +238,11 @@ impl World {
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
         let before = stream.counts.verdicts;
-        drop(stream.bytes(1 + u32::from(from), &bytes));
+        drop(
+            stream
+                .bytes(1 + u32::from(from), &bytes)
+                .map_err(|error| error.to_string())?,
+        );
         stream.effects().for_each(drop);
         if stream.counts.verdicts == before {
             return Err(format!(
@@ -233,7 +254,10 @@ impl World {
 
     /// `frame`'s bytes on the wire as `account`'s stream of `room` sends it, its body whole.
     fn bytes(&mut self, account: u8, room: &str, frame: &Frame) -> Result<usize, String> {
-        let writes = self.stream(account, room)?.spell(frame);
+        let writes = self
+            .stream(account, room)?
+            .spell(frame)
+            .map_err(|error| error.to_string())?;
         let message = Message::Frame {
             header: frame.header.clone(),
             signature: frame.signature,
@@ -252,12 +276,15 @@ impl World {
         Ok(self
             .held(account, room)?
             .render(TABLE, ROW, field)
+            .map_err(|error| error.to_string())?
             .and_then(|rendered| rendered.standing)
             .map(|(author, turn, _)| (author.account, turn)))
     }
 
     fn presence(&mut self, account: u8, room: &str) -> Result<Presence, String> {
-        Ok(self.held(account, room)?.presence(TABLE, ROW))
+        self.held(account, room)?
+            .presence(TABLE, ROW)
+            .map_err(|error| error.to_string())
     }
 
     /// The deployment's answer of the row's plain unit landed at `account`'s end of `room`: its
@@ -276,7 +303,11 @@ impl World {
         }
         let unit = (String::new(), marks, Vec::new(), epoch.map(opened));
         let stream = self.stream(account, room)?;
-        drop(stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]));
+        drop(
+            stream
+                .land(&[(TABLE, ROW, std::slice::from_ref(&unit))])
+                .map_err(|error| error.to_string())?,
+        );
         stream.effects().for_each(drop);
         Ok(())
     }
@@ -371,7 +402,6 @@ fn commit(world: &mut World, account: u8, push: &Push) -> Result<Vec<(String, Fr
                 let frame = stream.framing(order, named, Principal::default(), &mut |digest| {
                     signer.roomed(digest)
                 })?;
-                stream.effects().for_each(drop);
                 let digest = frame.header.digest;
                 framed.push((names.get(at).copied().unwrap_or("?").to_owned(), frame));
                 Some(digest)
@@ -457,7 +487,10 @@ fn departed() -> Result<String, String> {
     let edit = world.frame(2, "sA", &[write("title")])?;
     world.carry(2, 1, "sA", &edit)?;
     let (departure, _) = world.moved(1, "sA", "sB", &["title", "body"])?;
-    let named = world.held(1, "sA")?.departure(TABLE, ROW);
+    let named = world
+        .held(1, "sA")?
+        .departure(TABLE, ROW)
+        .map_err(|error| error.to_string())?;
     if named.is_some() {
         return Err("the mover still holds the row in the old room after its departure".to_owned());
     }
@@ -592,7 +625,15 @@ fn concurrent() -> Result<String, String> {
     world.carry(2, 1, "sA", &two)?;
     let lost: Vec<(u8, Vec<[u8; 32]>)> = [1, 2]
         .into_iter()
-        .map(|account| Ok((account, world.stream(account, "sA")?.lost())))
+        .map(|account| {
+            Ok((
+                account,
+                world
+                    .stream(account, "sA")?
+                    .lost()
+                    .expect("read lost departures"),
+            ))
+        })
         .collect::<Result<_, String>>()?;
     let losers: Vec<u8> = lost
         .iter()
@@ -612,6 +653,7 @@ fn concurrent() -> Result<String, String> {
     let withdrawal = world
         .stream(loser, "sB")?
         .withdraw(&digest, &mut |digest| signer.roomed(digest))
+        .map_err(|error| error.to_string())?
         .ok_or("the loser holds no arrival naming its lost departure")?;
     world.stream(loser, "sB")?.effects().for_each(drop);
     world.carry(loser, 3, "sB", &withdrawal)?;
@@ -712,6 +754,7 @@ fn orders() -> Result<String, String> {
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
+            .expect("read room departure")
             .ok_or("account 2 holds the arrival in no epoch")?;
         let departed = world.frame(2, "sB", &[left])?;
         let signer = seed(1).ok_or("no seed")?;
@@ -720,6 +763,7 @@ fn orders() -> Result<String, String> {
             .withdraw(&departure.header.digest, &mut |digest| {
                 signer.roomed(digest)
             })
+            .expect("withdraw room arrival")
             .ok_or("account 1 withdrew nothing")?;
         let landing = Step::Land(vec![arrival.clone()], arrival.clone());
         Ok((
@@ -752,6 +796,7 @@ fn orders() -> Result<String, String> {
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
+            .expect("read room departure")
             .ok_or("account 2 holds the first arrival in no epoch")?;
         let departed = world.frame(2, "sB", &[left])?;
         let (_, second) = world.moved(4, "sC", "sB", &["title"])?;
@@ -760,6 +805,7 @@ fn orders() -> Result<String, String> {
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
+            .expect("read room departure")
             .ok_or("account 2 holds the second arrival in no epoch")?;
         let again = world.frame(2, "sB", &[left])?;
         let landing = Step::Land(
@@ -804,6 +850,7 @@ fn decided() -> Result<String, String> {
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
+            .map_err(|error| error.to_string())?
             .ok_or("account 2 holds the first arrival in no epoch")?;
         let departed = world.frame(2, "sB", &[left])?;
         let (_, second) = world.moved(4, "sC", "sB", &["title"])?;
@@ -812,6 +859,7 @@ fn decided() -> Result<String, String> {
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
+            .map_err(|error| error.to_string())?
             .ok_or("account 2 holds the second arrival in no epoch")?;
         let again = world.frame(2, "sB", &[left])?;
         for (from, frame) in [(1, &first), (2, &departed), (4, &second), (2, &again)] {
@@ -894,7 +942,11 @@ fn late() -> Result<String, String> {
                 digest: arrival.header.digest,
             }),
         );
-        drop(stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]));
+        drop(
+            stream
+                .land(&[(TABLE, ROW, std::slice::from_ref(&unit))])
+                .map_err(|error| error.to_string())?,
+        );
         let pruned = stream
             .room(|room| !room.bodied(author(2), written.header.turn))
             .unwrap_or_default();
@@ -932,11 +984,15 @@ fn withheld() -> Result<String, String> {
     }
     let live = |world: &mut World, frame: &Frame| -> Result<bool, String> {
         let stream = world.stream(3, "sA")?;
-        drop(stream.order(|room, _| room.prune(&mut |_, _| {})));
+        drop(
+            stream
+                .order(|room, _| room.prune(&mut |_, _| {}))
+                .expect("room event"),
+        );
         Ok(stream
             .order(|room, _| room.live(frame.header.author, frame.header.turn))
-            .0
-            .unwrap_or_default())
+            .expect("read room live frame")
+            .0)
     };
     let held = [live(&mut world, &edit)?, live(&mut world, &departure)?];
     if held != [true, true] {
@@ -1003,7 +1059,10 @@ fn sealed() -> Result<String, String> {
     };
     let (departure, arrival) = (framed("sA")?, framed("sB")?);
     let wire = |world: &mut World, room: &str, frame: &Frame| -> Result<Vec<u8>, String> {
-        let writes = world.stream(1, room)?.spell(frame);
+        let writes = world
+            .stream(1, room)?
+            .spell(frame)
+            .expect("spell room frame");
         let message = Message::Frame {
             header: frame.header.clone(),
             signature: frame.signature,
@@ -1035,6 +1094,7 @@ fn sealed() -> Result<String, String> {
             &std::iter::once((TABLE.to_owned(), ROW.to_owned())).collect(),
             &|_, _| false,
         )
+        .map_err(|error| error.to_string())?
         .into_iter()
         .flat_map(|(_, _, cells)| cells)
         .find(|(field, _)| field == "pay")
@@ -1048,6 +1108,7 @@ fn sealed() -> Result<String, String> {
             &std::iter::once((TABLE.to_owned(), ROW.to_owned())).collect(),
             &|_, _| false,
         )
+        .map_err(|error| error.to_string())?
         .into_iter()
         .flat_map(|(_, _, cells)| cells)
         .find(|(field, _)| field == "pay")

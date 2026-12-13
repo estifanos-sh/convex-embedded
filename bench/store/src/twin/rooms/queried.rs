@@ -417,7 +417,10 @@ impl Room {
         for (at, end) in ends.iter_mut().enumerate() {
             for (other, far) in authors.iter().enumerate() {
                 if other != at {
-                    drop(end.linked(u32::try_from(other + 1).unwrap_or(0), &key(*far)));
+                    drop(
+                        end.linked(u32::try_from(other + 1).unwrap_or(0), &key(*far))
+                            .expect("room event"),
+                    );
                 }
             }
         }
@@ -474,7 +477,11 @@ impl Room {
         self.read = remote::link::room::Counts::default();
         drop(stream.restore().map_err(held)?);
         for (other, far) in self.authors.iter().enumerate().skip(1) {
-            drop(stream.linked(u32::try_from(other + 1).unwrap_or(0), &key(*far)));
+            drop(
+                stream
+                    .linked(u32::try_from(other + 1).unwrap_or(0), &key(*far))
+                    .map_err(|error| error.to_string())?,
+            );
         }
         if let Some(end) = self.ends.first_mut() {
             *end = stream;
@@ -542,7 +549,7 @@ impl Room {
             super::framed(stream, |event, stream| {
                 frames(
                     event,
-                    &mut [stream],
+                    &[stream],
                     (record, written, held),
                     &|_, table, id, _| (table == NOTES && !left.contains(id)) || table == SPACES,
                     &mut |_, stream, order, named| {
@@ -582,7 +589,7 @@ impl Room {
                 let at = u32::try_from(from + 1).unwrap_or(0);
                 let before = storage::COMMITS.load(std::sync::atomic::Ordering::Relaxed);
                 if let Some(end) = self.ends.get_mut(to) {
-                    drop(end.bytes(at, &bytes));
+                    drop(end.bytes(at, &bytes).expect("room event"));
                 }
                 if to == 0 {
                     taken += 1;
@@ -610,9 +617,8 @@ impl Room {
             return Ok((0, 0));
         };
         if !again.is_empty() {
-            drop(end.again(&again));
+            drop(end.again(&again).map_err(held)?);
         }
-        end.fault().map_err(held)?;
         let (read, counts) = (self.read, end.counts);
         self.read = counts;
         self.offered += usize::try_from(counts.offered - read.offered).unwrap_or(usize::MAX);
@@ -648,7 +654,11 @@ impl Room {
                 writer: header.writer,
                 counter: header.counter,
             };
-            drop(stream.rejected(principal, &mut |statement| signer.said(statement)));
+            drop(
+                stream
+                    .rejected(principal, &mut |statement| signer.said(statement))
+                    .expect("room event"),
+            );
         }
         self.pump();
     }
@@ -664,6 +674,7 @@ impl Room {
         let again = BTreeSet::from([(table.to_owned(), id.to_owned())]);
         let end = self.ends.get_mut(1)?;
         end.shown(&again, &|_, _| false)
+            .expect("read shown room rows")
             .into_iter()
             .filter(|(_, row, _)| row == id)
             .flat_map(|(_, _, cells)| cells)
@@ -905,16 +916,19 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
     let mut marks = Marks::default();
     marks.take(&scope(), author, next.saturating_sub(1));
     if let Some(end) = room.ends.first_mut() {
-        drop(end.land(&[(
-            NOTES,
-            &hosted,
-            &[(
-                String::new(),
-                marks,
-                [(TITLE.to_owned(), reference), ("tag".to_owned(), reference)].to_vec(),
-                None,
-            )],
-        )]));
+        drop(
+            end.land(&[(
+                NOTES,
+                &hosted,
+                &[(
+                    String::new(),
+                    marks,
+                    [(TITLE.to_owned(), reference), ("tag".to_owned(), reference)].to_vec(),
+                    None,
+                )],
+            )])
+            .map_err(|error| error.to_string())?,
+        );
     }
     room.show(&none, &BTreeSet::from([hosted.clone()]))?;
     expect(
@@ -1195,7 +1209,10 @@ fn hidden(
     let mut marks = Marks::default();
     marks.take(&scope(), mover, departed);
     if let Some(end) = room.ends.first_mut() {
-        drop(end.land(&[(NOTES, z, &[(String::new(), marks, Vec::new(), None)])]));
+        drop(
+            end.land(&[(NOTES, z, &[(String::new(), marks, Vec::new(), None)])])
+                .map_err(|error| error.to_string())?,
+        );
     }
     expect(failed, "withheld", title(store, z)?.as_deref(), None);
     let unstored = store.remote().doc().unstored(NOTES, z).map_err(held)?;
@@ -1683,9 +1700,6 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         title(&store, &foreign)?.as_deref(),
         Some("p0"),
     );
-    if let Some(reader) = room.ends.first_mut() {
-        reader.fault().map_err(held)?;
-    }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(&rows, &BTreeSet::new())?;
@@ -1881,9 +1895,6 @@ fn crashed(dir: &Path) -> Ran<Vec<String>> {
     let mut failed = Vec::new();
     room.write(1, vec![edit(&id, "c1")]);
     room.write(1, vec![edit(&id, "c2")]);
-    if let Some(reader) = room.ends.first_mut() {
-        reader.fault().map_err(held)?;
-    }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(&rows, &BTreeSet::new())?;
@@ -1926,16 +1937,19 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
     let mut marks = Marks::default();
     marks.take(&scope(), author, 0);
     if let Some(end) = room.ends.first_mut() {
-        drop(end.land(&[(
-            NOTES,
-            &id,
-            &[(
-                String::new(),
-                marks,
-                [(TITLE.to_owned(), reference)].to_vec(),
-                None,
-            )],
-        )]));
+        drop(
+            end.land(&[(
+                NOTES,
+                &id,
+                &[(
+                    String::new(),
+                    marks,
+                    [(TITLE.to_owned(), reference)].to_vec(),
+                    None,
+                )],
+            )])
+            .map_err(|error| error.to_string())?,
+        );
     }
     let again = BTreeSet::from([(NOTES.to_owned(), id.clone())]);
     room.show(&again, &BTreeSet::new())?;
@@ -1945,9 +1959,6 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
         title(&store, &id)?.as_deref(),
         Some("m2"),
     );
-    if let Some(reader) = room.ends.first_mut() {
-        reader.fault().map_err(held)?;
-    }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(&rows.into_iter().chain(again).collect(), &BTreeSet::new())?;
@@ -1985,16 +1996,19 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
     let mut marks = Marks::default();
     marks.take(&scope(), author, 0);
     if let Some(end) = room.ends.first_mut() {
-        drop(end.land(&[(
-            NOTES,
-            &a,
-            &[(
-                String::new(),
-                marks,
-                [(TITLE.to_owned(), reference)].to_vec(),
-                None,
-            )],
-        )]));
+        drop(
+            end.land(&[(
+                NOTES,
+                &a,
+                &[(
+                    String::new(),
+                    marks,
+                    [(TITLE.to_owned(), reference)].to_vec(),
+                    None,
+                )],
+            )])
+            .map_err(|error| error.to_string())?,
+        );
     }
     let again = BTreeSet::from([(NOTES.to_owned(), a.clone())]);
     room.show(&again, &BTreeSet::new())?;
@@ -2004,9 +2018,6 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
         title(&store, &a)?.as_deref(),
         Some("a2"),
     );
-    if let Some(reader) = room.ends.first_mut() {
-        reader.fault().map_err(held)?;
-    }
     room.reopen()?;
     let rows: BTreeSet<(String, String)> = BTreeSet::new();
     room.show(&rows.into_iter().chain(again).collect(), &BTreeSet::new())?;
@@ -2044,13 +2055,13 @@ fn restarted(dir: &Path) -> Ran<Vec<String>> {
         .map_or_default(|member| member.root);
     let remover = room.author(1);
     if let (Some(end), Some(signer)) = (room.ends.get_mut(1), seal::Seed::take(seed(remover))) {
-        drop(end.deleted(&carol, 1, &mut |digest| signer.roomed(digest)));
+        drop(
+            end.deleted(&carol, 1, &mut |digest| signer.roomed(digest))
+                .map_err(|error| error.to_string())?,
+        );
     }
     room.pump();
     let held_before = room.ends.first().map_or(0, |end| end.removals().len());
-    if let Some(reader) = room.ends.first_mut() {
-        reader.fault().map_err(held)?;
-    }
     room.reopen()?;
     room.write(0, vec![edit(&id, "w1")]);
     let reader = room.author(0);
@@ -2139,23 +2150,31 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         u32::try_from(n).unwrap_or(u32::MAX).saturating_sub(1),
     );
     let end = room.ends.first_mut().ok_or("no reading end")?;
-    drop(end.land(&[(
-        NOTES,
-        &id,
-        &[(
-            String::new(),
-            marks,
-            [(TITLE.to_owned(), None), ("tag".to_owned(), None)].to_vec(),
-            None,
-        )],
-    )]));
-    end.fault().map_err(held)?;
+    drop(
+        end.land(&[(
+            NOTES,
+            &id,
+            &[(
+                String::new(),
+                marks,
+                [(TITLE.to_owned(), None), ("tag".to_owned(), None)].to_vec(),
+                None,
+            )],
+        )])
+        .map_err(|error| error.to_string())?,
+    );
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
-    drop(end.seat(author(1), &members(&joined)));
+    drop(
+        end.seat(author(1), &members(&joined))
+            .map_err(|error| error.to_string())?,
+    );
     end.effects().for_each(drop);
-    drop(end.linked(9, &key(author(3))));
+    drop(
+        end.linked(9, &key(author(3)))
+            .map_err(|error| error.to_string())?,
+    );
     drop(
         end.received(
             9,
@@ -2168,7 +2187,8 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
                 ),
                 first: 0,
             },
-        ),
+        )
+        .map_err(|error| error.to_string())?,
     );
     let (mut bodies, mut hello) = (0, 0);
     let effects: Vec<Out> = end.effects().collect();
@@ -2187,14 +2207,11 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
         }
     }
     room.reopen()?;
-    if let Some(reader) = room.ends.first_mut() {
-        reader.fault().map_err(held)?;
-    }
     let reopened = store.rooms().read(NAME).map_err(held)?.bytes();
     let standing = room
         .ends
         .first()
-        .and_then(|end| end.render(NOTES, &id, TITLE))
+        .and_then(|end| end.render(NOTES, &id, TITLE).expect("render room"))
         .is_some_and(|shown| shown.standing.is_some());
     Ok(Retained {
         entries: kept.records(),
@@ -2615,9 +2632,6 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
     let signer = seal::Seed::take(seed(author(1))).ok_or("no signer")?;
     for at in 0..10_usize {
         if at == 5 {
-            if let Some(reader) = room.ends.first_mut() {
-                reader.fault().map_err(held)?;
-            }
             room.reopen()?;
             if let Some(reader) = room.ends.first_mut() {
                 for (push, claims) in &queued {
@@ -2625,7 +2639,11 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
                         .iter()
                         .map(|claim| (claim.header.as_slice(), claim.cells.as_slice()))
                         .collect();
-                    drop(reader.reclaim(push, &claims));
+                    drop(
+                        reader
+                            .reclaim(push, &claims)
+                            .map_err(|error| error.to_string())?,
+                    );
                 }
             }
         }
@@ -2638,7 +2656,7 @@ fn reclaimed(dir: &Path, m: usize) -> Ran<usize> {
         super::framed(stream, |event, stream| {
             frames(
                 event,
-                &mut [stream],
+                &[stream],
                 (&record, &written, &[]),
                 &|_, table, _, _| table == NOTES,
                 &mut |_, stream, order, named| {
@@ -2719,7 +2737,7 @@ fn claimed_collaborative() -> Ran<Vec<String>> {
             super::framed(stream, |event, stream| {
                 frames(
                     event,
-                    &mut [stream],
+                    &[stream],
                     (&record, &Writes::default(), &held),
                     &|_, _, _, _| true,
                     &mut |_, stream, order, named| {
@@ -2782,7 +2800,7 @@ fn claimed_commits() -> Vec<String> {
                 super::framed(stream, |event, stream| {
                     frames(
                         event,
-                        &mut [stream],
+                        &[stream],
                         (&record, &written, &[]),
                         &|_, table, _, _| table == NOTES,
                         &mut |_, stream, order, named| {
@@ -2878,26 +2896,34 @@ fn rejected_kept(dir: &Path, n: usize) -> Ran<[usize; 4]> {
         room.reject(1, u32::try_from(turn).unwrap_or(u32::MAX));
     }
     let end = room.ends.first_mut().ok_or("no end")?;
-    end.fault().map_err(held)?;
     let kept = store.rooms().read(NAME).map_err(held)?;
     let bytes = kept.bytes();
     let joined = [author(1), author(2), author(3)];
-    drop(end.seat(author(1), &members(&joined)));
+    drop(
+        end.seat(author(1), &members(&joined))
+            .map_err(|error| error.to_string())?,
+    );
     end.effects().for_each(drop);
-    drop(end.linked(9, &key(author(3))));
+    drop(
+        end.linked(9, &key(author(3)))
+            .map_err(|error| error.to_string())?,
+    );
     let log = (
         end.room(storage::room::Room::successions)
             .unwrap_or_default(),
         end.room(storage::room::Room::length).unwrap_or_default(),
     );
-    drop(end.received(
-        9,
-        Message::Hello {
-            vector: Vec::new(),
-            log,
-            first: 0,
-        },
-    ));
+    drop(
+        end.received(
+            9,
+            Message::Hello {
+                vector: Vec::new(),
+                log,
+                first: 0,
+            },
+        )
+        .map_err(|error| error.to_string())?,
+    );
     let (mut bodies, mut hello) = (0, 0);
     let effects: Vec<Out> = end.effects().collect();
     for effect in effects {
@@ -3398,16 +3424,19 @@ fn landed_reopened(dir: &Path) -> Ran<Vec<String>> {
     let mut marks = Marks::default();
     marks.take(&scope(), author, turn);
     if let Some(end) = room.ends.first_mut() {
-        drop(end.land(&[(
-            NOTES,
-            &x,
-            &[(
-                "tally".to_owned(),
-                marks,
-                vec![("tally".to_owned(), None)],
-                None,
-            )],
-        )]));
+        drop(
+            end.land(&[(
+                NOTES,
+                &x,
+                &[(
+                    "tally".to_owned(),
+                    marks,
+                    vec![("tally".to_owned(), None)],
+                    None,
+                )],
+            )])
+            .map_err(|error| error.to_string())?,
+        );
     }
     room.show(&again, &BTreeSet::new())?;
     drop(room);
@@ -3788,7 +3817,7 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
                 &[(pages.writer, None, rows.clone(), pages.field.origin())],
             );
             if let Some(end) = room.ends.first_mut() {
-                drop(end.again(&again));
+                drop(end.again(&again).expect("room event"));
             }
             Ok(())
         })
@@ -3823,7 +3852,7 @@ fn claim_one(room: &mut Room, at: u64, id: &str, signer: &seal::Seed) -> Ran<(St
     super::framed(stream, |event, stream| {
         frames(
             event,
-            &mut [stream],
+            &[stream],
             (&record, &written, &[]),
             &|_, table, _, _| table == NOTES,
             &mut |_, stream, order, named| {
@@ -3852,7 +3881,13 @@ fn firstclaim() -> Ran<Vec<String>> {
     room.write(1, vec![edit(&id, "A")]);
     let (first, one) = claim_one(&mut room, 1, &id, &signer)?;
     let (_, two) = claim_one(&mut room, 2, &id, &signer)?;
-    drop(room.ends.get_mut(0).ok_or("no end")?.settled(&first, true));
+    drop(
+        room.ends
+            .get_mut(0)
+            .ok_or("no end")?
+            .settled(&first, true)
+            .map_err(|error| error.to_string())?,
+    );
     let (_, three) = claim_one(&mut room, 3, &id, &signer)?;
     println!(
         "queried firstclaim: R1 claims {one}, R2 claims {two} while R1 is queued, R1 refused, R3 claims {three}"

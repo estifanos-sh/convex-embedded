@@ -30,6 +30,11 @@ pub(super) struct Budgets {
     pub(super) unshown: Owed<()>,
     pub(super) counted: Owed<()>,
     pub(super) driven: Owed<()>,
+    pub(super) peer_offline: Owed<()>,
+    pub(super) peer_carry: Owed<()>,
+    pub(super) peer_turn: Owed<()>,
+    pub(super) peer_drain: Owed<()>,
+    pub(super) peer_report: Owed<()>,
 }
 
 impl Default for Budgets {
@@ -50,6 +55,11 @@ impl Default for Budgets {
             unshown: Owed::Fresh(()),
             counted: Owed::Fresh(()),
             driven: Owed::Fresh(()),
+            peer_offline: Owed::Fresh(()),
+            peer_carry: Owed::Fresh(()),
+            peer_turn: Owed::Fresh(()),
+            peer_drain: Owed::Fresh(()),
+            peer_report: Owed::Fresh(()),
         }
     }
 }
@@ -109,9 +119,8 @@ impl Core {
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
         self.then(|core| {
-            if let Err(error) = core.peers.reread(&core.store) {
-                core.broken.unread(error);
-            }
+            let moved = core.peers.drive(&core.store, &mut core.broken);
+            core.rendered(now, moved);
         });
         self.then(|core| {
             core.decide(|owing| &mut owing.admit, Self::admit);
@@ -161,14 +170,8 @@ impl Core {
 
     /// docs/spec/sync/peers.yaml, Released
     pub(super) fn down(&mut self, now: Time) {
-        match self.peers.down(&self.store) {
-            Ok(moved) => {
-                self.rendered(now, moved);
-            }
-            Err(error) => {
-                self.broken.unread(error);
-            }
-        }
+        let moved = self.peers.down(&self.store, &mut self.broken);
+        self.rendered(now, moved);
     }
 
     /// docs/spec/sync/peers.yaml, Released, Ranked
@@ -189,9 +192,10 @@ impl Core {
         let ClientState::Idle(operations) = &mut self.client else {
             return;
         };
-        if let Err(error) = self.peers.offline(&self.store) {
-            self.broken.unread(error);
-        }
+        self.broken
+            .read(&self.store, &mut self.budgets.peer_offline, |store| {
+                self.peers.offline(store)
+            });
         // docs/spec/runtime/kernel.yaml, Driven
         while let Some(input) = self.posted.front() {
             let settled =
@@ -284,22 +288,13 @@ impl Core {
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
         self.watches.took(&lens, &mut self.outbox);
         self.watches.report(&mut self.outbox);
-        match self.peers.land(&self.store, client) {
-            Ok(moved) => {
-                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
-            }
-            Err(error) => {
-                self.broken.unread(error);
-            }
-        }
-        if let Err(error) = self.peers.carry(
-            now,
-            &self.store,
-            client,
-            (&mut self.outbox, &mut self.watches),
-        ) {
-            self.broken.unread(error);
-        }
+        let moved = self.peers.land(&self.store, client, &mut self.broken);
+        client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+        self.broken
+            .read(&self.store, &mut self.budgets.peer_carry, |store| {
+                self.peers
+                    .carry(now, store, client, (&mut self.outbox, &mut self.watches))
+            });
         let report = client.report();
         let down = (report.tick.as_ref()).is_some_and(|tick| tick.connected == Some(false));
         self.reported(now, report);
@@ -449,40 +444,40 @@ impl Core {
             busy = true;
         }
         let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-        let turned = self.peers.turn(
-            &self.store,
-            &self.slot,
-            self.replication.runtime(),
-            (&mut self.outbox, online),
+        let turned = self.decide(
+            |budgets| &mut budgets.peer_turn,
+            |core| {
+                core.peers.turn(
+                    &core.store,
+                    &core.slot,
+                    core.replication.runtime(),
+                    (&mut core.outbox, online),
+                )
+            },
         );
         // docs/spec/runtime/kernel.yaml, Broken
-        let turned = match turned {
-            Ok(listed) => self
-                .peers
-                .drain(&self.store, &mut self.outbox)
-                .map(|moved| (listed, moved)),
-            Err(error) => {
-                self.broken.unread(error);
-                Ok((false, Moved::default()))
-            }
-        };
-        if let Err(error) = self
-            .reports
-            .turn(&self.store, &mut self.peers, &mut self.outbox)
-        {
-            self.broken.unread(error);
-        }
+        let turned = turned.and_then(|listed| {
+            self.decide(
+                |budgets| &mut budgets.peer_drain,
+                |core| core.peers.drain(&core.store, &mut core.outbox),
+            )
+            .map(|moved| (listed, moved))
+        });
+        self.decide(
+            |budgets| &mut budgets.peer_report,
+            |core| {
+                core.reports
+                    .turn(&core.store, &mut core.peers, &mut core.outbox)
+            },
+        );
         let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
         match turned {
             // docs/spec/runtime/kernel.yaml, Owes
-            Ok((true, _)) if matches!(self.client, ClientState::Active(_)) => busy = true,
-            Ok((_, rendered)) if rendered || self.outbox.sealer.keyed() => {
+            Some((true, _)) if matches!(self.client, ClientState::Active(_)) => busy = true,
+            Some((_, rendered)) if rendered || self.outbox.sealer.keyed() => {
                 busy = true;
             }
-            Ok(_) => {}
-            Err(error) => {
-                self.broken.unread(error);
-            }
+            Some(_) | None => {}
         }
         busy
     }

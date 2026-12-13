@@ -5,10 +5,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use crate::broken::{Broken, Took};
 use binding::{CoreAnswer, CoreEffect, CoreInput, HostFailure, PeersMember, PeersReport};
 use remote::Card;
 use remote::link::room::Moved;
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, Owed, StorageError};
 
 use crate::client::Client;
 use crate::outbox::Outbox;
@@ -103,13 +104,15 @@ pub(crate) struct Peers {
     /// docs/spec/sync/peers.yaml, Released
     unrendered: Moved,
     /// docs/spec/storage/end.md, Failed; docs/spec/principles.yaml, Explicit
-    unread: Option<(String, VecDeque<RoomWork>)>,
+    work: VecDeque<(String, Owed<RoomWork>)>,
 }
 
 enum RoomWork {
     Down,
     Land(Vec<u8>),
     Landed(String, String, bool),
+    Settled(remote::link::room::Principal, String, bool),
+    Refused(remote::link::room::Principal),
 }
 
 impl RoomWork {
@@ -118,6 +121,10 @@ impl RoomWork {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
             Self::Landed(table, row, online) => rooms.landed(store, table, row, *online),
+            Self::Settled(principal, mutation, rejected) => {
+                rooms.settled(*principal, mutation, *rejected)
+            }
+            Self::Refused(principal) => rooms.refused(*principal),
         }
     }
 }
@@ -305,8 +312,9 @@ impl Peers {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub(crate) fn down(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
-        self.room_work(store, RoomWork::Down)
+    pub(crate) fn down(&mut self, store: &EmbeddedStore, broken: &mut Broken) -> Moved {
+        self.room_work(store, RoomWork::Down);
+        self.drive(store, broken)
     }
 
     pub(crate) fn landed(
@@ -315,53 +323,38 @@ impl Peers {
         table: &str,
         row: &str,
         online: bool,
-    ) -> Result<Moved, StorageError> {
-        if self.unread.is_none() {
-            let result = self.rooms.landed(store, table, row, online);
-            if let Err(error) = &result
-                && error.rereads()
-            {
-                self.unread = Some((
-                    store.identity().key(),
-                    VecDeque::from([RoomWork::Landed(table.to_owned(), row.to_owned(), online)]),
-                ));
-            }
-            return result;
-        }
+        broken: &mut Broken,
+    ) -> Moved {
         self.room_work(
             store,
             RoomWork::Landed(table.to_owned(), row.to_owned(), online),
-        )
+        );
+        self.drive(store, broken)
     }
 
-    fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) -> Result<Moved, StorageError> {
-        if let Some((key, owed)) = &mut self.unread {
-            if store.identity().named(key) {
-                owed.push_back(work);
-                return Ok(Moved::default());
-            }
-            self.unread = None;
-        }
-        let result = work.step(store, &mut self.rooms);
-        if let Err(error) = &result
-            && error.rereads()
-        {
-            self.unread = Some((store.identity().key(), VecDeque::from([work])));
-        }
-        result
+    fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) {
+        self.work
+            .push_back((store.identity().key(), Owed::Fresh(work)));
     }
 
-    pub(crate) fn reread(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        if let Some((key, owed)) = &mut self.unread
-            && store.identity().named(key)
-        {
-            while let Some(work) = owed.front() {
-                self.unrendered.join(work.step(store, &mut self.rooms)?);
-                owed.pop_front();
+    pub(crate) fn drive(&mut self, store: &EmbeddedStore, broken: &mut Broken) -> Moved {
+        while let Some((key, owed)) = self.work.pop_front() {
+            if !store.identity().named(&key) {
+                continue;
+            }
+            match broken.step(store, owed, &mut self.rooms, |work, rooms, _| {
+                work.step(store, rooms)
+            }) {
+                Took::Landed(_, moved) => self.unrendered.join(moved),
+                Took::Owed(owed) => {
+                    self.work.push_front((key, owed));
+                    return std::mem::take(&mut self.unrendered);
+                }
+                Took::Broke => return std::mem::take(&mut self.unrendered),
             }
         }
-        self.unread = None;
-        Ok(())
+        self.rooms.drive(store, broken);
+        std::mem::take(&mut self.unrendered)
     }
 
     /// docs/spec/sync/peers.yaml, Carried
@@ -372,16 +365,17 @@ impl Peers {
         client: &mut Client,
         (outbox, watches): (&mut Outbox, &mut Watches),
     ) -> Result<(), StorageError> {
-        let mut moved = Moved::default();
         for answer in client.carried() {
             if answer.rejected {
-                moved.join(self.rooms.refused(remote::link::room::Principal::replica(
-                    &answer.replica,
-                    answer.counter,
-                )));
+                self.room_work(
+                    store,
+                    RoomWork::Refused(remote::link::room::Principal::replica(
+                        &answer.replica,
+                        answer.counter,
+                    )),
+                );
             }
         }
-        client.placed(now, moved, (outbox, watches));
         let carrying = self.rooms.custody(store, client.connected())?;
         if !carrying.is_empty() {
             client.carry(now, carrying, outbox, watches);
@@ -399,34 +393,27 @@ impl Peers {
         &mut self,
         store: &EmbeddedStore,
         client: &mut Client,
-    ) -> Result<Moved, StorageError> {
-        let mut moved = Moved::default();
-        let mut units = client.rooms().into_iter();
-        while let Some(bytes) = units.next() {
-            match self.room_work(store, RoomWork::Land(bytes)) {
-                Ok(shown) => moved.join(shown),
-                Err(error) => {
-                    self.unrendered.join(moved);
-                    if let Some((_, owed)) = &mut self.unread {
-                        owed.extend(units.map(RoomWork::Land));
-                    }
-                    return Err(error);
-                }
-            }
+        broken: &mut Broken,
+    ) -> Moved {
+        for bytes in client.rooms() {
+            self.room_work(store, RoomWork::Land(bytes));
         }
-        Ok(moved)
+        self.drive(store, broken)
     }
 
     /// docs/spec/sync/peers.yaml, Return
     pub(crate) fn settled(
         &mut self,
+        store: &EmbeddedStore,
         settlement: &remote::RemoteMutationSettlement,
         rejected: bool,
-    ) -> Moved {
-        settlement.framed.map_or_default(|principal| {
-            self.rooms
-                .settled(principal, settlement.mutation_id.as_str(), rejected)
-        })
+    ) {
+        if let Some(principal) = settlement.framed {
+            self.room_work(
+                store,
+                RoomWork::Settled(principal, settlement.mutation_id.clone(), rejected),
+            );
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
@@ -570,7 +557,7 @@ impl Peers {
     /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(crate) fn cleared(&mut self) -> Vec<(String, remote::link::room::Author)> {
         self.seated = None;
-        self.unread = None;
+        self.work.clear();
         self.unrendered = Moved::default();
         self.rooms.clear()
     }

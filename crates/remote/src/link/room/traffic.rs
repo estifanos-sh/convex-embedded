@@ -2,6 +2,7 @@
 
 use storage::room::{Event, Order, Record};
 
+use super::reading::{Delta, Draft, Effect as Change};
 use super::types::{Message, Motion, Named, Principal};
 use super::wired::{body, digest, header_bytes};
 use super::{
@@ -14,17 +15,18 @@ pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
 
 /// docs/spec/sync/peers.yaml, Forked
 pub type Framer<'a> =
-    dyn FnMut(usize, &mut Stream, &mut Order<'_, '_>, &[Named]) -> Option<[u8; 32]> + 'a;
+    dyn FnMut(usize, &mut Draft<'_>, &mut Order<'_, '_>, &[Named]) -> Option<[u8; 32]> + 'a;
 
 /// docs/spec/sync/peers.yaml, Projected, Departed
 pub fn frames(
     event: &Event<'_, '_>,
-    streams: &mut [&mut Stream],
+    streams: &[&Stream],
     (push, written, held): Record<'_>,
     ours: &Ours<'_>,
     frame: &mut Framer<'_>,
-) -> Result<Moved, storage::StorageError> {
+) -> Result<(Moved, Vec<Delta>), storage::StorageError> {
     let mut shown = Moved::default();
+    let mut streams: Vec<_> = streams.iter().map(|stream| stream.reading()).collect();
     let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
     let mut framed: BTreeSet<usize> = BTreeSet::new();
     for leaving in [true, false] {
@@ -42,7 +44,7 @@ pub fn frames(
                     .iter()
                     .map(|departure| (departure.table.clone(), departure.row.clone()))
                     .collect();
-                named.extend(Stream::projected(order, (push, written, held), &ours));
+                named.extend(Draft::projected(order, (push, written, held), &ours));
                 if named.is_empty() {
                     return Some(None);
                 }
@@ -61,7 +63,7 @@ pub fn frames(
             }
         }
     }
-    Ok(shown)
+    Ok((shown, streams.into_iter().map(Draft::finish).collect()))
 }
 
 impl Stream {
@@ -72,33 +74,37 @@ impl Stream {
         body: [u8; 32],
         principal: Principal,
         sign: &mut Sign<'_>,
-    ) -> Option<Frame> {
-        self.lend(|stream, order| {
-            if order.room.silenced() {
-                return None;
-            }
-            let deletes: Vec<[u8; 32]> = order.room.deletes().map(|(digest, ..)| *digest).collect();
-            let mut writes = Some(writes);
-            let frame = order.room.compose(
-                &mut |_| (writes.take().unwrap_or_default(), Vec::new(), Vec::new()),
-                body,
-                (principal.writer, principal.counter),
-                deletes,
-                (sign, &mut &order.facts),
-            );
-            stream.sent(order, &frame);
-            Some(frame)
-        })
-        .0
-        .flatten()
+    ) -> Result<Option<Frame>, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| {
+                if order.room.silenced() {
+                    return None;
+                }
+                let deletes: Vec<[u8; 32]> =
+                    order.room.deletes().map(|(digest, ..)| *digest).collect();
+                let mut writes = Some(writes);
+                let frame = order.room.compose(
+                    &mut |_| (writes.take().unwrap_or_default(), Vec::new(), Vec::new()),
+                    body,
+                    (principal.writer, principal.counter),
+                    deletes,
+                    (sign, &mut &order.facts),
+                );
+                stream.sent(order, &frame);
+                Some(frame)
+            })?
+            .0)
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub fn answered(&mut self, principal: Principal) -> Moved {
-        self.order(|room, _| room.answered(&principal.writer, principal.counter))
-            .1
+    pub fn answered(&mut self, principal: Principal) -> Result<Moved, storage::StorageError> {
+        Ok(self
+            .order(|room, _| room.answered(&principal.writer, principal.counter))?
+            .1)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Forked
     pub(super) fn sent(&mut self, order: &mut Order<'_, '_>, frame: &Frame) {
         order.facts.framed();
@@ -108,16 +114,23 @@ impl Stream {
             self.cross(order, link, frame);
         }
     }
+}
 
+impl Stream {
     /// docs/spec/sync/link.yaml, Framed
-    pub fn spell(&mut self, frame: &Frame) -> Vec<Named> {
-        self.lend(|_, order| order.spoken(&frame.header, &frame.writes))
-            .0
-            .unwrap_or_default()
+    pub fn spell(&mut self, frame: &Frame) -> Result<Vec<Named>, storage::StorageError> {
+        Ok(self
+            .lend(|_, order| order.spoken(&frame.header, &frame.writes))?
+            .0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Room
     pub(super) fn cross(&mut self, order: &mut Order<'_, '_>, link: u32, frame: &Frame) {
+        if !self.connected(link) {
+            return;
+        }
         let Some(account) = self.links.get(&link).map(|far| far.author.account) else {
             return;
         };
@@ -125,19 +138,18 @@ impl Stream {
             self.counts.withheld += 1;
             return;
         }
-        let Some(far) = self.links.get_mut(&link) else {
+        let Some(greeted) = self.greeted(link) else {
             return;
         };
         let header = &frame.header;
         let anchor = (header.era.successions, header.anchor);
-        let log = match far.greeted {
+        let log = match greeted {
             Greeted::Held { first, .. } if header.era.successions < first => return,
             Greeted::Held { log, .. } => Some(log),
-            Greeted::Awaited => None,
+            Greeted::Unopened | Greeted::Awaited => None,
         };
         if log.is_none_or(|log| anchor > log) {
-            far.ahead
-                .insert((anchor.0, anchor.1, header.author, header.turn));
+            self.ahead(link, (anchor.0, anchor.1, header.author, header.turn), true);
             self.counts.ahead += 1;
             return;
         }
@@ -161,18 +173,26 @@ impl Stream {
             }),
         });
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Forked
-    pub fn take(&mut self, link: Option<u32>, frame: &Frame) -> Taken {
-        self.lend(|stream, order| {
-            let taken = stream.taking(order, link, frame);
-            stream.proving(order);
-            taken
-        })
-        .0
-        .unwrap_or(Taken::Held)
+    pub fn take(
+        &mut self,
+        link: Option<u32>,
+        frame: &Frame,
+    ) -> Result<Taken, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| {
+                let taken = stream.taking(order, link, frame);
+                stream.proving(order);
+                taken
+            })?
+            .0)
     }
+}
 
+impl Draft<'_> {
     pub(super) fn taking(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -206,15 +226,7 @@ impl Stream {
             return taken;
         }
         let author = packed(header.author);
-        if let Some(link) = link
-            && self
-                .routes
-                .route(author)
-                .is_none_or(|route| route.via.is_none())
-        {
-            self.routes.chose(author, Some(link));
-        }
-        self.routes.placed(author, header.turn);
+        self.out.edit(Change::Placed(author, header.turn, link));
         let others: Vec<u32> = self
             .links
             .keys()
@@ -229,20 +241,16 @@ impl Stream {
                 self.counts.withheld += 1;
                 continue;
             }
-            if far.takes.contains(&header.author) {
+            if self.takes(other, header.author) {
                 self.cross(order, other, frame);
-            } else if let Some(heads) = self.heads.durable(
-                other,
-                Head {
-                    author,
-                    turn: header.turn,
-                },
-            ) {
-                self.counts.heads += 1;
-                self.out.push(Out::Send {
-                    link: other,
-                    message: Box::new(Message::Heads { heads }),
-                });
+            } else {
+                self.out.edit(Change::Durable(
+                    other,
+                    Head {
+                        author,
+                        turn: header.turn,
+                    },
+                ));
             }
         }
         taken
@@ -283,21 +291,27 @@ impl Stream {
         let takers: Vec<u32> = self
             .links
             .iter()
-            .filter(|(_, far)| far.takes.contains(&header.author))
+            .filter(|(link, _)| self.takes(**link, header.author))
             .map(|(link, _)| *link)
             .collect();
         for link in takers {
             self.cross(order, link, &frame);
         }
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Departed
-    pub fn departure(&mut self, table: &str, row: &str) -> Option<Named> {
-        self.lend(|_, order| Self::departing(order, table, row))
-            .0
-            .flatten()
+    pub fn departure(
+        &mut self,
+        table: &str,
+        row: &str,
+    ) -> Result<Option<Named>, storage::StorageError> {
+        Ok(self.lend(|_, order| Draft::departing(order, table, row))?.0)
     }
+}
 
+impl Draft<'_> {
     fn departing(order: &Order<'_, '_>, table: &str, row: &str) -> Option<Named> {
         let Presence::Here(epoch) = order.stands(table, row).0 else {
             return None;
@@ -358,10 +372,12 @@ impl Stream {
             .map(|((table, row), digest)| (table.clone(), row.clone(), *digest))
             .collect();
         for (table, row, departure) in arrived {
-            Self::arrival(&table, &row, departure, named);
+            Stream::arrival(&table, &row, departure, named);
         }
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Departed
     pub fn arrival(table: &str, row: &str, departure: [u8; 32], named: &mut Vec<Named>) {
         for write in named
@@ -384,7 +400,9 @@ impl Stream {
             },
         );
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn stated(order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
         let arrived: BTreeSet<(&str, &str)> = named
@@ -405,12 +423,16 @@ impl Stream {
             })
             .collect()
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Departed
-    pub fn lost(&mut self) -> Vec<[u8; 32]> {
-        self.lend(|_, order| order.lost()).0.unwrap_or_default()
+    pub fn lost(&mut self) -> Result<Vec<[u8; 32]>, storage::StorageError> {
+        Ok(self.lend(|_, order| order.lost())?.0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected
     pub fn lost_in(
         &mut self,
@@ -418,18 +440,22 @@ impl Stream {
     ) -> Result<(Vec<[u8; 32]>, Moved), storage::StorageError> {
         self.lend_in(event, |_, order| order.lost())
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Departed
     pub fn withdraw(
         &mut self,
         departure: &[u8; 32],
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Option<Frame> {
-        self.lend(|stream, order| stream.withdrawn(order, departure, sign))
-            .0
-            .flatten()
+    ) -> Result<Option<Frame>, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| stream.withdrawn(order, departure, sign))?
+            .0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected
     pub fn withdraw_in(
         &mut self,
@@ -462,23 +488,20 @@ impl Stream {
         };
         self.framing(order, &[withdrawal], Principal::default(), sign)
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Ranked
     #[cfg(feature = "counters")]
-    pub fn land(&mut self, rows: &[(&str, &str, &[super::wired::Unit])]) -> Moved {
-        match self
-            .store()
-            .rooms()
-            .event(|event| self.land_in(event, rows))
-        {
-            Ok(moved) => moved,
-            Err(error) => {
-                self.unreported.get_or_insert(error);
-                Moved::default()
-            }
-        }
+    pub fn land(
+        &mut self,
+        rows: &[(&str, &str, &[super::wired::Unit])],
+    ) -> Result<Moved, storage::StorageError> {
+        Ok(self.lend(|_, order| order.land(rows))?.1)
     }
+}
 
+impl Draft<'_> {
     pub fn land_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -489,27 +512,29 @@ impl Stream {
         }
         Ok(self.lend_in(event, |_, order| order.land(rows))?.1)
     }
+}
 
+impl Stream {
     /// docs/spec/sync/link.yaml, Framed
-    pub fn number(&mut self, named: &[Named]) -> Vec<Write> {
-        self.lend(|_, order| {
-            named
-                .iter()
-                .filter_map(|write| {
-                    Some(Write {
-                        cell: order.facts.cell(
-                            (&write.table, &write.row, &write.field),
-                            write.own,
-                            write.epoch,
-                            true,
-                        )?,
-                        effect: write.effect,
+    pub fn number(&mut self, named: &[Named]) -> Result<Vec<Write>, storage::StorageError> {
+        Ok(self
+            .lend(|_, order| {
+                named
+                    .iter()
+                    .filter_map(|write| {
+                        Some(Write {
+                            cell: order.facts.cell(
+                                (&write.table, &write.row, &write.field),
+                                write.own,
+                                write.epoch,
+                                true,
+                            )?,
+                            effect: write.effect,
+                        })
                     })
-                })
-                .collect()
-        })
-        .0
-        .unwrap_or_default()
+                    .collect()
+            })?
+            .0)
     }
 
     /// docs/spec/sync/peers.yaml, Projected
@@ -517,12 +542,14 @@ impl Stream {
         &mut self,
         record: Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
-    ) -> Vec<Named> {
-        self.lend(|_, order| Self::projected(order, record, ours))
-            .0
-            .unwrap_or_default()
+    ) -> Result<Vec<Named>, storage::StorageError> {
+        Ok(self
+            .lend(|_, order| Draft::projected(order, record, ours))?
+            .0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn projected(
         order: &Order<'_, '_>,
@@ -532,19 +559,23 @@ impl Stream {
         let named = Named::project((push, written, held), ours);
         Self::stated(order, &named)
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Ranked, Room
     pub fn frame(
         &mut self,
         named: &[Named],
         principal: Principal,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Option<Frame> {
-        self.lend(|stream, order| stream.framing(order, named, principal, sign))
-            .0
-            .flatten()
+    ) -> Result<Option<Frame>, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| stream.framing(order, named, principal, sign))?
+            .0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Projected
     pub fn framing(
         &mut self,

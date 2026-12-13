@@ -2,11 +2,12 @@
 
 use storage::room::{Order, Room};
 
+use super::reading::{Draft, Effect};
 use super::types::Message;
 use super::wired::Told;
 use super::{
-    Author, BTreeMap, BTreeSet, Far, Greeted, Inbound, Key, Moved, Out, Records, Route, Stream,
-    Tip, packed,
+    Author, BTreeMap, BTreeSet, Far, Greeted, Key, Moved, Out, Owed, Packet, Records, Route,
+    Stream, Tip, packed,
 };
 
 impl Stream {
@@ -53,35 +54,47 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Link, Gated
-    pub fn linked(&mut self, link: u32, key: &Key) -> Moved {
-        self.lend(|stream, order| stream.linking(order, link, key))
-            .1
+    pub fn linked(&mut self, link: u32, key: &Key) -> Result<Moved, storage::StorageError> {
+        self.join(link, key);
+        self.bytes(link, &[])
     }
 
-    fn linking(&mut self, order: &Order<'_, '_>, link: u32, key: &Key) {
-        let Some(author) = self
-            .members
-            .author(key)
-            .filter(|author| !order.room.convicts(*author))
-        else {
+    pub fn join(&mut self, link: u32, key: &Key) {
+        let Some(author) = self.members.author(key) else {
             self.out.push(Out::Refuse { link });
             return;
         };
-        self.superseded(author);
         self.links.insert(
             link,
             Far {
                 author,
-                greeted: Greeted::Awaited,
+                greeted: Greeted::Unopened,
                 takes: BTreeSet::new(),
                 vector: BTreeMap::new(),
                 proved: BTreeMap::new(),
                 ahead: BTreeSet::new(),
-                inbound: Inbound::default(),
+                inbound: Owed::Fresh(Packet::default()),
                 lane: false,
             },
         );
-        self.ended(author.account);
+    }
+}
+
+impl Draft<'_> {
+    pub(super) fn linking(&mut self, order: &Order<'_, '_>, link: u32) {
+        let Some(author) = self
+            .links
+            .get(&link)
+            .map(|far| far.author)
+            .filter(|author| !order.room.convicts(*author))
+        else {
+            self.out.push(Out::Refuse { link });
+            self.unlinked(link);
+            return;
+        };
+        self.out.edit(Effect::Superseded(author));
+        self.greeting(link, Greeted::Awaited);
+        self.out.edit(Effect::Ended(author.account));
         if self.withholds(order.room, author.account) {
             self.counts.withheld += 1;
             return;
@@ -130,7 +143,9 @@ impl Stream {
             });
         }
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub fn keyrings(&mut self, tips: &[Tip]) -> Result<Moved, storage::StorageError> {
         let tips: Vec<Tip> = tips
@@ -141,31 +156,39 @@ impl Stream {
         if tips == self.tips {
             return Ok(Moved::default());
         }
-        let (links, moved) = self.store().rooms().event(|event| {
-            self.lend_in(event, |stream, order| {
-                stream
-                    .links
-                    .keys()
-                    .copied()
-                    .filter(|link| stream.reaches(order.room, *link))
-                    .collect::<Vec<_>>()
-            })
+        let (links, moved) = self.lend(|stream, order| {
+            stream
+                .links
+                .keys()
+                .copied()
+                .filter(|link| stream.reaches(order.room, *link))
+                .collect::<Vec<_>>()
         })?;
         self.tips = tips;
         if !self.tips.is_empty() {
             for link in links {
-                self.send_tips(link, false);
+                self.counts.tips += 1;
+                self.out.push(Out::Send {
+                    link,
+                    message: Box::new(Message::Tips {
+                        tips: self.tips.clone(),
+                        reply: false,
+                    }),
+                });
             }
         }
         Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
-    pub fn tell(&mut self, link: u32, reply: bool) -> Moved {
-        self.lend(|stream, order| stream.tell_in(order.room, link, reply))
-            .1
+    pub fn tell(&mut self, link: u32, reply: bool) -> Result<Moved, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| stream.tell_in(order.room, link, reply))?
+            .1)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Keyrings
     fn tell_in(&mut self, room: &Room, link: u32, reply: bool) {
         if (self.tips.is_empty() && !reply) || !self.reaches(room, link) {
@@ -184,9 +207,11 @@ impl Stream {
             }),
         });
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Room, Keyrings
-    pub fn keys(&mut self, link: u32, records: Vec<Records>) {
+    pub fn keys(&mut self, link: u32, records: Vec<Records>) -> Result<(), storage::StorageError> {
         let records: Vec<Records> = records
             .into_iter()
             .filter(|records| records.root == self.ring)
@@ -202,17 +227,17 @@ impl Stream {
             .collect();
         if records.is_empty()
             || !self
-                .lend(|stream, order| stream.reaches(order.room, link))
+                .lend(|stream, order| stream.reaches(order.room, link))?
                 .0
-                .unwrap_or_default()
         {
-            return;
+            return Ok(());
         }
         self.counts.keys += records.len() as u64;
         self.out.push(Out::Send {
             link,
             message: Box::new(Message::Keys { records }),
         });
+        Ok(())
     }
 
     /// docs/spec/sync/keys.yaml, Held
@@ -222,7 +247,9 @@ impl Stream {
             std::mem::take(&mut self.brought),
         )
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Room
     pub(super) fn told(
         &mut self,
@@ -236,41 +263,46 @@ impl Stream {
             .filter(|tip| tip.root == self.ring)
             .collect();
         if let Some(length) = tips.iter().map(|tip| tip.length).max()
-            && let Some(far) = self.links.get_mut(&link)
-            && let Greeted::Held { log, .. } = &mut far.greeted
+            && let Some(Greeted::Held { log, first }) = self.greeted(link)
         {
             let length = u32::try_from(length).unwrap_or(u32::MAX);
-            *log = (*log).max((log.0, length));
+            self.greeting(
+                link,
+                Greeted::Held {
+                    log: log.max((log.0, length)),
+                    first,
+                },
+            );
             self.release(order, link);
         }
         if !tips.is_empty() {
-            self.asked.push((link, tips, reply));
+            self.out.edit(Effect::Asked((link, tips, reply)));
         }
     }
 
     /// docs/spec/sync/peers.yaml, Room, Fingers
     pub(super) fn release(&mut self, order: &mut Order<'_, '_>, link: u32) {
-        let Some(far) = self.links.get_mut(&link) else {
-            return;
-        };
-        let Greeted::Held {
+        let Some(Greeted::Held {
             log: (successions, length),
             ..
-        } = far.greeted
+        }) = self.greeted(link)
         else {
             return;
         };
-        let past =
-            far.ahead
-                .split_off(&(successions, length.saturating_add(1), Author::default(), 0));
-        let reached = std::mem::replace(&mut far.ahead, past);
-        for (_, _, author, turn) in reached {
+        let reached = self.reached(
+            link,
+            (successions, length.saturating_add(1), Author::default(), 0),
+        );
+        for key @ (_, _, author, turn) in reached {
+            self.ahead(link, key, false);
             if let Some(frame) = order.room.frame(author, turn) {
                 self.cross(order, link, &frame);
             }
         }
     }
+}
 
+impl Stream {
     pub(super) fn brought(&mut self, link: u32, records: Vec<Records>) {
         let ring = self.ring;
         self.brought.extend(
@@ -288,13 +320,19 @@ impl Stream {
                 }),
         );
     }
+}
 
+impl Draft<'_> {
     pub(super) fn reaches(&self, room: &Room, link: u32) -> bool {
-        self.links
-            .get(&link)
-            .is_some_and(|far| !self.withholds(room, far.author.account))
+        self.connected(link)
+            && self
+                .links
+                .get(&link)
+                .is_some_and(|far| !self.withholds(room, far.author.account))
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Fingers
     pub fn unlinked(&mut self, link: u32) {
         if let Some(far) = self.links.remove(&link) {

@@ -76,6 +76,7 @@ impl Room {
         };
         self.0
             .number(&[named])
+            .expect("number frame")
             .into_iter()
             .next()
             .map_or_else(CellKey::low, |write| write.cell)
@@ -91,8 +92,8 @@ impl Room {
     fn take(&mut self, frame: &Frame) -> Taken {
         self.0
             .order(|room, landings| room.take(frame, landings))
+            .expect("take frame")
             .0
-            .unwrap_or(Taken::Held)
     }
 
     fn compose(
@@ -104,7 +105,9 @@ impl Room {
             .order(|room, landings| {
                 room.compose(writes, [0; 32], ([0; 17], 0), Vec::new(), (sign, landings))
             })
+            .expect("compose frame")
             .0
+            .into()
     }
 
     fn render(&self, cell: &CellKey) -> storage::room::Rendered {
@@ -280,7 +283,8 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
     let mut room = Room::new(author(9, 1));
     drop(
         room.0
-            .order(|room, landings| room.succeed([5; 32], landings)),
+            .order(|room, landings| room.succeed([5; 32], landings))
+            .map_err(|error| error.to_string())?,
     );
     for account in 1..=size {
         let mut stuck = header(author(account, 1), 0, Vec::new(), 1);
@@ -318,7 +322,8 @@ fn stuck(size: u32) -> Result<(u64, usize), String> {
         };
         drop(
             room.0
-                .order(|room, landings| room.extend(era, [6 + at; 32], landings)),
+                .order(|room, landings| room.extend(era, [6 + at; 32], landings))
+                .map_err(|error| error.to_string())?,
         );
     }
     let waits = room.0.room(storage::room::Room::waits).unwrap_or_default();
@@ -386,7 +391,8 @@ fn buried(size: u32) -> (u64, u64) {
     let unit = one.unit.clone();
     drop(
         room.0
-            .order(|room, _| room.land(&unit, &[(one, Some((source, 0)))], Marks::default())),
+            .order(|room, _| room.land(&unit, &[(one, Some((source, 0)))], Marks::default()))
+            .expect("room event"),
     );
     let floored = work(FLOORED) - floored;
     let before = work(WALKED);
@@ -459,7 +465,11 @@ fn hello() -> Result<(), String> {
             return Err("an honest frame was not placed".to_owned());
         }
     }
-    drop(room.0.order(|room, _| room.remove(2)));
+    drop(
+        room.0
+            .order(|room, _| room.remove(2))
+            .map_err(|error| error.to_string())?,
+    );
     let vector = room.0.room(storage::room::Room::vector).unwrap_or_default();
     if vector != [(author(1, 1), 1)] {
         return Err(format!(

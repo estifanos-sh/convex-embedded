@@ -260,9 +260,10 @@ impl Bench {
         replica: [u8; 16],
     ) -> Result<(), StorageError> {
         let rooms = &mut self.rooms;
-        let moved = store
+        let (moved, landing) = store
             .rooms()
             .event(|event| rooms.projected(event, (push, written), replica))?;
+        rooms.publish(landing);
         self.moved.join(moved);
         Ok(())
     }
@@ -283,13 +284,20 @@ impl Bench {
     }
 
     /// docs/spec/sync/peers.yaml, Released
+    #[expect(
+        clippy::expect_used,
+        reason = "docs/spec/runtime/dispatch.yaml, Harness"
+    )]
     pub fn settled(
         &mut self,
         principal: remote::link::room::Principal,
         mutation_id: &str,
         rejected: bool,
     ) {
-        let moved = self.rooms.settled(principal, mutation_id, rejected);
+        let moved = self
+            .rooms
+            .settled(principal, mutation_id, rejected)
+            .expect("settle room frame");
         self.moved.join(moved);
     }
 
@@ -320,9 +328,14 @@ impl Bench {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
+    #[expect(
+        clippy::expect_used,
+        reason = "docs/spec/runtime/dispatch.yaml, Harness"
+    )]
     pub fn received(&mut self, link: u32, channel: u32, bytes: &[u8]) {
         let moved = self.rooms.received(link, channel, bytes);
         self.moved.join(moved);
+        self.read().expect("read incoming room bytes");
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
@@ -334,19 +347,25 @@ impl Bench {
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Ranked
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "docs/spec/runtime/dispatch.yaml, Harness"
+    )]
     pub fn shows(&mut self, table: &str, row: &str, field: &str) -> bool {
         self.rooms.held.values_mut().any(|room| {
             room.stream
                 .render(table, row, field)
+                .expect("render room")
                 .is_some_and(|rendered| rendered.standing.is_some())
         })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/storage/durability.md, Savepoint
-    pub fn fail(&mut self) {
+    pub fn fail(&mut self) -> Result<(), StorageError> {
         for room in self.rooms.held.values_mut() {
-            room.stream.fail();
+            room.stream.fail()?;
         }
+        Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
@@ -416,6 +435,7 @@ impl Bench {
         store: &EmbeddedStore,
         endpoint: Reach<'_>,
     ) -> Result<Vec<CoreEffect>, StorageError> {
+        self.read()?;
         let moved = self.rooms.drain(store, endpoint, &mut self.outbox)?;
         self.moved.join(moved);
         let released = self.outbox.release();
@@ -429,6 +449,17 @@ impl Bench {
             }
         }
         Ok(effects)
+    }
+
+    fn read(&mut self) -> Result<(), StorageError> {
+        for room in self.rooms.held.values_mut() {
+            let pending: Vec<_> = room.stream.pending().collect();
+            for link in pending {
+                self.rooms.reported = None;
+                self.moved.join(room.stream.bytes(link, &[])?);
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Dialed

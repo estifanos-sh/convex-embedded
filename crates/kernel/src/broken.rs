@@ -38,14 +38,6 @@ impl Broken {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/end.md, Failed
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    pub(crate) fn unread(&mut self, error: StorageError) {
-        self.noted(Err(error));
-    }
-
     /// docs/spec/runtime/kernel.yaml, Broken, Owes; docs/spec/storage/lifecycle.yaml, Owed
     pub(crate) fn step<I, L, P>(
         &mut self,

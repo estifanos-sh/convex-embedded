@@ -489,7 +489,8 @@ impl Core {
     /// docs/spec/sync/peers.yaml, Return
     fn shared(&mut self, now: Time, settlement: &RemoteMutationSettlement) {
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
-        let moved = self.peers.settled(settlement, rejected);
+        self.peers.settled(&self.store, settlement, rejected);
+        let moved = self.peers.drive(&self.store, &mut self.broken);
         self.rendered(now, moved);
     }
 
@@ -500,14 +501,10 @@ impl Core {
             return;
         }
         let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-        match self.peers.landed(&self.store, &row.table, &row.id, online) {
-            Ok(moved) => {
-                self.rendered(now, moved);
-            }
-            Err(error) => {
-                self.broken.unread(error);
-            }
-        }
+        let moved = self
+            .peers
+            .landed(&self.store, &row.table, &row.id, online, &mut self.broken);
+        self.rendered(now, moved);
     }
 
     pub(crate) fn reported(&mut self, now: Time, report: Report) {

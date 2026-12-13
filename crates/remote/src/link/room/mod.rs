@@ -11,7 +11,7 @@ use storage::push::{Image, Push};
 pub use storage::room::Room;
 pub use storage::room::{CellKey, Epoch, Presence, Proof, UnitKey};
 use storage::room::{Effect, Event, Frame, Keep, Order, Pruned, Sign, Taken, Write};
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, Owed, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
 use super::BOUND;
@@ -26,10 +26,13 @@ mod deletes;
 mod links;
 mod members;
 mod messages;
+mod reading;
 mod traffic;
 mod types;
 mod wired;
 
+pub use self::bytes::Packet;
+pub use self::reading::{Delta, Draft};
 pub use self::traffic::{Framer, Ours, frames};
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
@@ -126,6 +129,7 @@ pub struct Counts {
 /// docs/spec/sync/peers.yaml, Link, Room
 #[derive(Clone, Copy)]
 enum Greeted {
+    Unopened,
     Awaited,
     Held { log: (u32, u32), first: u32 },
 }
@@ -140,7 +144,7 @@ struct Far {
     proved: BTreeMap<Author, u32>,
     /// docs/spec/sync/peers.yaml, Room
     ahead: BTreeSet<(u32, u32, Author, u32)>,
-    inbound: Inbound,
+    inbound: Owed<Packet>,
     /// docs/spec/sync/peers.yaml, Carried
     lane: bool,
 }
@@ -150,8 +154,6 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     store: Arc<EmbeddedStore>,
     order: u64,
-    /// docs/spec/storage/durability.md, Savepoint
-    unreported: Option<StorageError>,
     /// docs/spec/sync/peers.yaml, Scope
     name: Arc<str>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings
@@ -167,16 +169,12 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Projected
     rule: Rule,
     members: Members,
-    /// docs/spec/storage/durability.md, Marker
-    kept: BTreeSet<(Author, u32)>,
     overlay: Overlay,
     witness: Witness,
     links: BTreeMap<u32, Far>,
     routes: Routes,
     heads: Heads,
     out: Vec<Out>,
-    /// docs/spec/sync/peers.yaml, Forked
-    queued: usize,
     pub counts: Counts,
     /// docs/spec/sync/peers.yaml, Released
     told: BTreeMap<(Author, u32), BTreeSet<Author>>,
@@ -261,10 +259,20 @@ impl Stream {
     ) -> Self {
         let name = named(&scope);
         let order = store.rooms().seat(Room::new(me, scope));
-        let mut stream = Self {
+        let seats: Vec<_> = members
+            .iter()
+            .map(|member| Seat {
+                root: member.root,
+                admitted: member.admitted,
+                devices: member.devices.iter().map(|device| device.key).collect(),
+            })
+            .collect();
+        let roots: Vec<_> = members.iter().map(|member| member.root).collect();
+        let mut membership = Members::default();
+        membership.seat(members);
+        Self {
             store,
             order,
-            unreported: None,
             name: Arc::from(name),
             ring,
             tips: Vec::new(),
@@ -274,32 +282,24 @@ impl Stream {
             secret: *secret,
             tables,
             rule,
-            members: Members::default(),
-            kept: BTreeSet::new(),
-            overlay: Overlay::new(ring, &[]),
-            witness: Witness::new(secret, &[]),
+            members: membership,
+            overlay: Overlay::new(ring, &seats),
+            witness: Witness::new(secret, &roots),
             links: BTreeMap::new(),
             routes: Routes::default(),
             heads: Heads::default(),
             out: Vec::new(),
-            queued: 0,
             counts: Counts::default(),
             told: BTreeMap::new(),
             lane: false,
             carrying: Vec::new(),
             handed: BTreeMap::new(),
             unhanded: false,
-        };
-        drop(stream.seat(me, members));
-        stream
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    pub fn seat(&mut self, me: Author, members: &[Member]) -> Moved {
-        let mut moved = Moved::default();
-        if self.me() != Some(me) {
-            moved = self.order(|room, _| room.restore(me)).1;
-        }
+    pub fn seat(&mut self, me: Author, members: &[Member]) -> Result<Moved, StorageError> {
         let seats: Vec<Seat> = members
             .iter()
             .map(|member| Seat {
@@ -309,21 +309,29 @@ impl Stream {
             })
             .collect();
         let roots: Vec<Key> = members.iter().map(|member| member.root).collect();
-        self.members.seat(members);
-        self.overlay.seat(&seats);
-        self.witness = Witness::new(&self.secret, &roots);
-        let seated: BTreeSet<Author> = self.members.authors().copied().collect();
-        if !self.told.is_empty() {
-            moved.join(
-                self.lend(|stream, order| {
-                    let verdicts: Vec<(Author, u32)> = stream.told.keys().copied().collect();
+        let mut seated_members = self.members.clone();
+        seated_members.seat(members);
+        let mut reading = Draft::new(self, &seated_members);
+        let store = self.store();
+        let moved = store.rooms().event(|event| {
+            Ok(reading
+                .lend_in(event, |stream, order| {
+                    if order.room.me() != me {
+                        order.room.restore(me);
+                    }
+                    let verdicts: Vec<_> = stream.told.iter().map(|(key, _)| *key).collect();
                     for key in verdicts {
                         stream.retire(order, key);
                     }
-                })
-                .1,
-            );
-        }
+                })?
+                .1)
+        })?;
+        let landing = reading.finish();
+        self.publish(landing);
+        self.members = seated_members;
+        self.overlay.seat(&seats);
+        self.witness = Witness::new(&self.secret, &roots);
+        let seated: BTreeSet<Author> = self.members.authors().copied().collect();
         let gone: Vec<u32> = self
             .links
             .iter()
@@ -335,7 +343,7 @@ impl Stream {
             self.heads.closed(link);
             self.out.push(Out::Refuse { link });
         }
-        moved
+        Ok(moved)
     }
 
     #[must_use]
@@ -345,19 +353,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Forked
     pub fn effects(&mut self) -> std::vec::Drain<'_, Out> {
-        if !self.store.rooms().seated(self.order) {
-            self.unqueue();
-        }
-        self.queued = 0;
         self.out.drain(..)
-    }
-
-    /// docs/spec/sync/peers.yaml, Forked
-    fn unqueue(&mut self) {
-        let refused = self.out.split_off(self.queued.min(self.out.len()));
-        self.out.extend(refused.into_iter().filter(|out| {
-            !matches!(out, Out::Send { message, .. } if matches!(**message, Message::Frame { .. }))
-        }));
     }
 
     /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
@@ -368,19 +364,23 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Savepoint
     fn lend<T>(
         &mut self,
-        work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
-    ) -> (Option<T>, Moved) {
+        work: impl FnOnce(&mut Draft<'_>, &mut Order<'_, '_>) -> T,
+    ) -> Result<(T, Moved), StorageError> {
         let store = Arc::clone(&self.store);
-        let done = store.rooms().event(|event| self.lend_in(event, work));
-        match done {
-            Ok((done, moved)) => (Some(done), moved),
-            Err(error) => {
-                self.unreported.get_or_insert(error);
-                (None, Moved::default())
-            }
-        }
+        let mut reading = self.reading();
+        let done = store.rooms().event(|event| reading.lend_in(event, work))?;
+        let landing = reading.finish();
+        self.publish(landing);
+        Ok(done)
     }
 
+    #[must_use]
+    pub fn reading(&self) -> Draft<'_> {
+        Draft::new(self, &self.members)
+    }
+}
+
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Room, Forked, Released; docs/spec/storage/durability.md, Marker, Savepoint
     pub fn lend_in<T>(
         &mut self,
@@ -397,12 +397,6 @@ impl Stream {
         (closing, again): (bool, &BTreeSet<(String, String)>),
         work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
     ) -> Result<(T, Moved), StorageError> {
-        if !event.lends(self.order) {
-            if !event.seated(self.order) {
-                self.unqueue();
-            }
-            self.queued = self.out.len();
-        }
         let mut moved = Moved::default();
         if !event.seated(self.order) {
             moved = self.seated(event)?.1;
@@ -424,13 +418,12 @@ impl Stream {
                 moved.join(shown);
                 Ok((done, moved))
             }
-            Err(error) => {
-                self.kept.clear();
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     #[must_use]
     pub fn store(&self) -> Arc<EmbeddedStore> {
@@ -449,30 +442,25 @@ impl Stream {
         self.store.rooms().me(self.order)
     }
 
-    /// docs/spec/storage/durability.md, Savepoint
-    pub fn fault(&mut self) -> Result<(), StorageError> {
-        self.unreported.take().map_or(Ok(()), Err)
-    }
-
     /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
-    fn peek<T>(&self, read: impl FnOnce(&Self, &Order<'_, '_>) -> T) -> Option<T> {
+    fn peek<T>(&self, read: impl FnOnce(&Self, &Order<'_, '_>) -> T) -> Result<T, StorageError> {
         self.store
             .rooms()
             .event(|event| event.order((self.order, &self.name), |order| read(self, order)))
-            .ok()
     }
 
     /// docs/spec/sync/link.yaml, Counted
     #[cfg(feature = "counters")]
-    pub fn fail(&mut self) {
-        drop(self.lend(|_, order| order.facts.fail(injected())));
+    pub fn fail(&mut self) -> Result<(), StorageError> {
+        self.lend(|_, order| order.facts.fail(injected()))
+            .map(|_| ())
     }
 
     /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     pub fn order<T>(
         &mut self,
         work: impl FnOnce(&mut Room, &mut dyn storage::room::Snapshots) -> T,
-    ) -> (Option<T>, Moved) {
+    ) -> Result<(T, Moved), StorageError> {
         self.lend(|_, order| work(order.room, &mut &order.facts))
     }
 
@@ -489,25 +477,28 @@ impl Stream {
         &mut self,
         again: &BTreeSet<(String, String)>,
         switched: &dyn Fn(&str, &str) -> bool,
-    ) -> Vec<Rendered> {
-        self.lend(|stream, order| {
-            let mut walked = 0;
-            let shown = order
-                .rows(again)
-                .into_iter()
-                .map(|(table, row)| {
-                    let cells = order.showing((&table, &row), switched(&table, &row), &mut walked);
-                    (table, row, cells)
-                })
-                .collect();
-            order.room.rendered();
-            stream.counts.rendered += walked;
-            shown
-        })
-        .0
-        .unwrap_or_default()
+    ) -> Result<Vec<Rendered>, StorageError> {
+        Ok(self
+            .lend(|stream, order| {
+                let mut walked = 0;
+                let shown = order
+                    .rows(again)
+                    .into_iter()
+                    .map(|(table, row)| {
+                        let cells =
+                            order.showing((&table, &row), switched(&table, &row), &mut walked);
+                        (table, row, cells)
+                    })
+                    .collect();
+                order.room.rendered();
+                stream.counts.rendered += walked;
+                shown
+            })?
+            .0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Released, Departed
     fn show_in(
         &mut self,
@@ -571,19 +562,21 @@ impl Stream {
     ) -> Result<Moved, StorageError> {
         Ok(self.lend_as(event, (false, rows), |_, _| ())?.1)
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Released
-    pub fn again(&mut self, rows: &BTreeSet<(String, String)>) -> Moved {
+    pub fn again(&mut self, rows: &BTreeSet<(String, String)>) -> Result<Moved, StorageError> {
         let store = Arc::clone(&self.store);
-        match store.rooms().event(|event| self.again_in(event, rows)) {
-            Ok(moved) => moved,
-            Err(error) => {
-                self.unreported.get_or_insert(error);
-                Moved::default()
-            }
-        }
+        let mut reading = self.reading();
+        let moved = store.rooms().event(|event| reading.again_in(event, rows))?;
+        let landing = reading.finish();
+        self.publish(landing);
+        Ok(moved)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Released
     pub fn holds_in(
         &mut self,
@@ -602,27 +595,29 @@ impl Stream {
         moved.join(self.lend_as(event, (true, &met), |_, _| ())?.1);
         Ok(moved)
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Released, Departed
     pub fn row_shown(
         &mut self,
         table: &str,
         row: &str,
         switched: bool,
-    ) -> Vec<(String, storage::room::Shown)> {
-        self.lend(|stream, order| {
-            let mut walked = 0;
-            let shown = order.showing((table, row), switched, &mut walked);
-            stream.counts.rendered += walked;
-            shown
-        })
-        .0
-        .unwrap_or_default()
+    ) -> Result<Vec<(String, storage::room::Shown)>, StorageError> {
+        Ok(self
+            .lend(|stream, order| {
+                let mut walked = 0;
+                let shown = order.showing((table, row), switched, &mut walked);
+                stream.counts.rendered += walked;
+                shown
+            })?
+            .0)
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub fn unshown(&mut self, table: &str, row: &str) -> Moved {
-        self.lend(|_, order| order.unshowing(table, row)).1
+    pub fn unshown(&mut self, table: &str, row: &str) -> Result<Moved, StorageError> {
+        Ok(self.lend(|_, order| order.unshowing(table, row))?.1)
     }
 
     #[must_use]
@@ -660,37 +655,41 @@ impl Stream {
         })
     }
 
-    #[must_use]
-    pub fn render(&self, table: &str, row: &str, field: &str) -> Option<storage::room::Rendered> {
+    pub fn render(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<storage::room::Rendered>, StorageError> {
         self.peek(|stream, order| {
             let cell = order.found(&stream.tables, (table, row, field))?;
             Some(order.room.render(&cell))
         })
-        .flatten()
     }
 
-    #[must_use]
-    pub fn cell(&self, table: &str, row: &str, field: &str) -> Option<CellKey> {
+    pub fn cell(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<CellKey>, StorageError> {
         self.peek(|stream, order| order.found(&stream.tables, (table, row, field)))
-            .flatten()
     }
 
     /// docs/spec/sync/peers.yaml, Departed
-    pub fn presence(&mut self, table: &str, row: &str) -> Presence {
-        self.lend(|_, order| order.stands(table, row).0)
-            .0
-            .unwrap_or(Presence::Here(None))
+    pub fn presence(&mut self, table: &str, row: &str) -> Result<Presence, StorageError> {
+        Ok(self.lend(|_, order| order.stands(table, row).0)?.0)
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub fn holds(&mut self, table: &str, row: &str) -> bool {
-        self.lend(|stream, order| order.holding(&stream.tables, table, row))
-            .0
-            .unwrap_or_default()
+    pub fn holds(&mut self, table: &str, row: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .lend(|stream, order| order.holding(&stream.tables, table, row))?
+            .0)
     }
 }
 
-impl Stream {
+impl Draft<'_> {
     /// docs/spec/storage/durability.md, Marker
     pub(super) fn keep(&mut self, frame: &Frame) {
         self.kept.insert((frame.header.author, frame.header.turn));
@@ -713,14 +712,18 @@ impl Stream {
             }
         }
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Superseded
-    pub fn claims(&mut self, named: &[Named], push: &str) -> Vec<Claim> {
-        self.lend(|stream, order| stream.claiming(order, named, push))
-            .0
-            .unwrap_or_default()
+    pub fn claims(&mut self, named: &[Named], push: &str) -> Result<Vec<Claim>, StorageError> {
+        Ok(self
+            .lend(|stream, order| stream.claiming(order, named, push))?
+            .0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Superseded
     pub fn claiming(
         &mut self,
@@ -742,21 +745,29 @@ impl Stream {
             })
             .collect()
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Superseded
-    pub fn settled(&mut self, push: &str, rejected: bool) -> Moved {
-        self.order(|room, _| room.claims_mut().settle(push, rejected))
-            .1
+    pub fn settled(&mut self, push: &str, rejected: bool) -> Result<Moved, StorageError> {
+        Ok(self
+            .order(|room, _| room.claims_mut().settle(push, rejected))?
+            .1)
     }
 
     /// docs/spec/sync/peers.yaml, Superseded
-    pub fn reclaim(&mut self, push: &str, claims: &[(&[u8], &[Place])]) -> Moved {
-        self.lend(|_, order| {
-            for (header, cells) in claims {
-                order.reclaim(push, header, cells);
-            }
-        })
-        .1
+    pub fn reclaim(
+        &mut self,
+        push: &str,
+        claims: &[(&[u8], &[Place])],
+    ) -> Result<Moved, StorageError> {
+        Ok(self
+            .lend(|_, order| {
+                for (header, cells) in claims {
+                    order.reclaim(push, header, cells);
+                }
+            })?
+            .1)
     }
 
     /// docs/spec/sync/peers.yaml, Superseded
@@ -764,7 +775,9 @@ impl Stream {
     pub fn claimants(&self) -> usize {
         self.room(|room| room.claims().len()).unwrap_or(0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Forked, Released; docs/spec/storage/durability.md, Marker
     pub(super) fn kept_in(&mut self, order: &mut Order<'_, '_>) -> Keep {
         self.prune(order);
@@ -778,7 +791,9 @@ impl Stream {
             facts: Vec::new(),
         }
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
     pub fn moves(&self) -> usize {
@@ -788,9 +803,15 @@ impl Stream {
     /// docs/spec/storage/durability.md, Savepoint
     pub fn restore(&mut self) -> Result<(u64, Moved), StorageError> {
         let store = Arc::clone(&self.store);
-        store.rooms().event(|event| self.seated(event))
+        let mut reading = self.reading();
+        let done = store.rooms().event(|event| reading.seated(event))?;
+        let landing = reading.finish();
+        self.publish(landing);
+        Ok(done)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/storage/durability.md, Savepoint; docs/spec/sync/peers.yaml, Room
     pub(super) fn seated(&mut self, event: &Event<'_, '_>) -> Result<(u64, Moved), StorageError> {
         let stored = event.stored(&self.name)?;
@@ -857,10 +878,12 @@ impl Stream {
         deletions.push(deletion);
         Ok(())
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Released
-    pub fn met(&mut self) -> BTreeSet<(String, String)> {
-        self.lend(|_, order| order.met()).0.unwrap_or_default()
+    pub fn met(&mut self) -> Result<BTreeSet<(String, String)>, StorageError> {
+        Ok(self.lend(|_, order| order.met())?.0)
     }
 }
 

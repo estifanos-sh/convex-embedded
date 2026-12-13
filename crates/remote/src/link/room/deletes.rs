@@ -2,6 +2,7 @@
 
 use storage::room::{DELETED, Fact, Keep, Order, Room};
 
+use super::reading::{Draft, Effect as Change};
 use super::types::{Deletion, Message};
 use super::wired::Wired;
 use super::{Deleted, Digest, Key, Moved, Out, Stream, Writer};
@@ -13,35 +14,37 @@ impl Stream {
         root: &Key,
         at: u32,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Moved {
-        self.lend(|stream, order| {
-            let held = stream
-                .members
-                .seated(root)
-                .is_some_and(|account| order.room.deletes().any(|(_, held, _)| held == account));
-            if held {
-                return;
-            }
-            let me = order.room.me();
-            let statement = Deletion::statement(&stream.name, root, at, me);
-            let deletion = Deletion {
-                root: *root,
-                at,
-                remover: me,
-                signature: sign(&statement),
-            };
-            stream.deleting(order, &deletion);
-        })
-        .1
+    ) -> Result<Moved, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| {
+                let held = stream.members.seated(root).is_some_and(|account| {
+                    order.room.deletes().any(|(_, held, _)| held == account)
+                });
+                if held {
+                    return;
+                }
+                let me = order.room.me();
+                let statement = Deletion::statement(&stream.name, root, at, me);
+                let deletion = Deletion {
+                    root: *root,
+                    at,
+                    remover: me,
+                    signature: sign(&statement),
+                };
+                stream.deleting(order, &deletion);
+            })?
+            .1)
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub fn delete(&mut self, deletion: &Deletion) -> bool {
-        self.lend(|stream, order| stream.deleting(order, deletion))
-            .0
-            .unwrap_or_default()
+    pub fn delete(&mut self, deletion: &Deletion) -> Result<bool, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| stream.deleting(order, deletion))?
+            .0)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Room
     pub(super) fn deleting(&mut self, order: &mut Order<'_, '_>, deletion: &Deletion) -> bool {
         let statement = match self.held(order.room, deletion) {
@@ -91,10 +94,12 @@ impl Stream {
         })
         .body(&mut out);
         room.delete(statement, account, out.finish());
-        self.silence(account);
+        self.out.edit(Change::Silence(account));
         Deleted::New(statement)
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Room, Fingers
     pub(super) fn silence(&mut self, account: u32) {
         for (link, far) in &self.links {
@@ -103,7 +108,9 @@ impl Stream {
             }
         }
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/storage/durability.md, Marker
     pub(super) fn delete_kept(order: &Order<'_, '_>, statement: [u8; 32]) {
         let entry = order
@@ -135,7 +142,9 @@ impl Stream {
             })
             .collect()
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Room
     pub fn withhold(&mut self, withheld: &[u32]) {
         for account in self.members.withhold(withheld) {
@@ -144,23 +153,24 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub fn removed(&mut self, account: u32) -> Moved {
+    pub fn removed(&mut self, account: u32) -> Result<Moved, storage::StorageError> {
         let moved = self
             .lend(|_, order| {
                 order.room.remove(account);
                 for statement in order.room.undelete(account) {
-                    Self::delete_kept(order, statement);
+                    Draft::delete_kept(order, statement);
                 }
-            })
+            })?
             .1;
         self.silence(account);
-        moved
+        Ok(moved)
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    pub fn removed_root(&mut self, root: &Key) -> Option<Moved> {
+    pub fn removed_root(&mut self, root: &Key) -> Result<Option<Moved>, storage::StorageError> {
         self.members
             .placed(root)
             .map(|account| self.removed(account))
+            .transpose()
     }
 }

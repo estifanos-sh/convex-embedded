@@ -10,7 +10,7 @@ pub(super) enum Membership {
 }
 
 /// docs/spec/sync/peers.yaml, Room
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Members {
     by_key: BTreeMap<Key, Author>,
     by_author: BTreeMap<Author, Key>,

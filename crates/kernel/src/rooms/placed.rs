@@ -1,7 +1,7 @@
 //! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
-    BTreeSet, CoreEffect, Dial, EmbeddedStore, Moved, Outbox, Principal, Reach, Rooms,
+    BTreeSet, CoreEffect, Delta, Dial, EmbeddedStore, Moved, Outbox, Principal, Reach, Rooms,
     StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
@@ -11,12 +11,12 @@ impl Rooms {
         &mut self,
         event: &storage::room::Event<'_, '_>,
         (mutation, written): (&str, storage::Writes),
-    ) -> Result<Moved, StorageError> {
+    ) -> Result<(Moved, Delta), StorageError> {
         if !self.framing() {
-            return Ok(Moved::default());
+            return Ok((Moved::default(), Delta::default()));
         }
         let Some((push, written)) = event.push(mutation, written)? else {
-            return Ok(Moved::default());
+            return Ok((Moved::default(), Delta::default()));
         };
         let replica = event.writer(push.commit_seq)?;
         self.projected(event, (&push, &written), replica)
@@ -28,18 +28,14 @@ impl Rooms {
         event: &storage::room::Event<'_, '_>,
         (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
-    ) -> Result<Moved, StorageError> {
+    ) -> Result<(Moved, Delta), StorageError> {
         self.reported = None;
         let Some(seed) = &self.seed else {
-            return Ok(Moved::default());
+            return Ok((Moved::default(), Delta::default()));
         };
         let mut pushed = Vec::new();
         let principal = Principal::replica(&replica, push.counter);
-        let mut streams: Vec<&mut Stream> = self
-            .held
-            .values_mut()
-            .map(|room| &mut room.stream)
-            .collect();
+        let streams: Vec<&Stream> = self.held.values().map(|room| &room.stream).collect();
         let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             rules.get(at).is_some_and(|rule| rule(table, row, value))
@@ -47,9 +43,9 @@ impl Rooms {
         let held = event.held(&push.held)?;
         let record = (push, written, held.as_slice());
         let mut ranked = Vec::new();
-        let mut moved = frames(
+        let (mut moved, landings) = frames(
             event,
-            &mut streams,
+            &streams,
             record,
             &ours,
             &mut |_, stream, order, named| {
@@ -106,7 +102,10 @@ impl Rooms {
             moved.rows.extend(event.ranked(held, room, *rank)?);
         }
         event.framed(&push.mutation_id, pushed)?;
-        Ok(moved)
+        Ok((
+            moved,
+            Delta(self.held.keys().cloned().zip(landings).collect()),
+        ))
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
@@ -136,16 +135,16 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        store.rooms().event(|event| {
+        self.event(store, |event, streams, _| {
             let mut moved = Moved::default();
-            for room in self.held.values_mut() {
-                let rule = room.stream.rule();
+            for (_, stream) in streams {
+                let rule = stream.rule();
                 let lands: Vec<(&str, &str, &[remote::link::room::Unit])> = images
                     .iter()
                     .filter(|(table, row, _, value)| rule(table, row, value.as_ref()))
                     .map(|(table, row, units, _)| (table.as_str(), row.as_str(), units.as_slice()))
                     .collect();
-                moved.join(room.stream.land_in(event, &lands)?);
+                moved.join(stream.land_in(event, &lands)?);
             }
             Ok(moved)
         })
@@ -184,21 +183,20 @@ impl Rooms {
         } else {
             Vec::new()
         };
-        let held = &mut self.held;
-        store.rooms().event(|event| {
+        self.event(store, |event, streams, _| {
             let mut holds = false;
             let mut moved = Moved {
                 followed,
                 ..Moved::default()
             };
-            for room in held.values_mut() {
-                let (held, shown) = room.stream.holds_in(event, table, row)?;
+            for (_, stream) in streams.iter_mut() {
+                let (held, shown) = stream.holds_in(event, table, row)?;
                 holds |= held;
                 moved.join(shown);
             }
             if event.landed(table, &id, holds)? {
-                for room in held.values_mut() {
-                    moved.join(room.stream.again_in(event, &rows)?);
+                for (_, stream) in streams {
+                    moved.join(stream.again_in(event, &rows)?);
                 }
             }
             Ok(moved)
@@ -210,12 +208,11 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        let held = &mut self.held;
-        store.rooms().event(|event| {
+        self.event(store, |event, streams, _| {
             let again: BTreeSet<(String, String)> = event.unswitch()?.into_iter().collect();
             let mut moved = Moved::default();
-            for room in held.values_mut() {
-                moved.join(room.stream.again_in(event, &again)?);
+            for (_, stream) in streams {
+                moved.join(stream.again_in(event, &again)?);
             }
             Ok(moved)
         })
@@ -323,9 +320,9 @@ impl Rooms {
         while let Some((audience, link, tips, reply)) = self.unanswered.tips.front() {
             let (records, more) = outbox.sealer.lacks(tips)?;
             if let Some(room) = self.held.get_mut(audience) {
-                room.stream.keys(*link, records);
+                room.stream.keys(*link, records)?;
                 if more && !*reply {
-                    self.unshown.join(room.stream.tell(*link, true));
+                    self.unshown.join(room.stream.tell(*link, true)?);
                 }
             }
             self.unanswered.tips.pop_front();
@@ -333,7 +330,7 @@ impl Rooms {
         while let Some((audience, link, root, ranges)) = self.unanswered.ranges.front() {
             let records = outbox.sealer.ranged(root, ranges)?;
             if let (Some(records), Some(room)) = (records, self.held.get_mut(audience)) {
-                room.stream.keys(*link, vec![records]);
+                room.stream.keys(*link, vec![records])?;
             }
             self.unanswered.ranges.pop_front();
         }
@@ -342,25 +339,24 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Departed; docs/spec/storage/durability.md, Savepoint
     pub(super) fn withdraw(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
-        let Some(seed) = &self.seed else {
-            return Ok(Moved::default());
-        };
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        let held = &mut self.held;
-        store.rooms().event(|event| {
+        self.event(store, |event, streams, seed| {
+            let Some(seed) = seed else {
+                return Ok(Moved::default());
+            };
             let mut lost: Vec<[u8; 32]> = Vec::new();
             let mut moved = Moved::default();
-            for room in held.values_mut() {
-                let (found, shown) = room.stream.lost_in(event)?;
+            for (_, stream) in streams.iter_mut() {
+                let (found, shown) = stream.lost_in(event)?;
                 lost.extend(found);
                 moved.join(shown);
             }
             for departure in lost {
-                for room in held.values_mut() {
+                for (_, stream) in streams.iter_mut() {
                     moved.join(
-                        room.stream
+                        stream
                             .withdraw_in(event, &departure, &mut |digest| seed.roomed(digest))?
                             .1,
                     );

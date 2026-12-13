@@ -303,24 +303,19 @@ impl Product {
         )
     }
 
-    /// docs/spec/storage/durability.md, Marker: what the stream took or wrote this input, kept in
-    /// the store before the turn ends.
-    fn kept(&mut self) {
-        if self.fault.is_some() {
-            return;
-        }
-        if let Err(error) = self.room.fault() {
-            self.fault = Some(format!("the store refused: {error}"));
-        }
-    }
-
     fn log(room: &mut Stream, logged: Logged) {
         match logged {
             Logged::Succeed(digest) => {
-                drop(room.order(|room, landings| room.succeed(digest, landings)));
+                drop(
+                    room.order(|room, landings| room.succeed(digest, landings))
+                        .expect("room event"),
+                );
             }
             Logged::Extend(era, digest) => {
-                drop(room.order(|room, landings| room.extend(era, digest, landings)));
+                drop(
+                    room.order(|room, landings| room.extend(era, digest, landings))
+                        .expect("room event"),
+                );
             }
         }
     }
@@ -396,7 +391,10 @@ impl Product {
             .writes
             .iter()
             .filter_map(|(cell, act)| {
-                let numbered = self.room.number(&[Self::named(*cell)]);
+                let numbered = self
+                    .room
+                    .number(&[Self::named(*cell)])
+                    .expect("number frame");
                 Some(Write {
                     cell: numbered.into_iter().next()?.cell,
                     effect: match act {
@@ -411,7 +409,9 @@ impl Product {
     /// This end's key of the world's cell `cell`, none where it holds nothing there.
     fn number(&self, cell: usize) -> Option<CellKey> {
         let named = Self::named(cell);
-        self.room.cell(&named.table, &named.row, &named.field)
+        self.room
+            .cell(&named.table, &named.row, &named.field)
+            .expect("read room cell")
     }
 
     /// The row's answer as the deployment's `Answer.rooms` writes it
@@ -513,23 +513,25 @@ impl End for Product {
     fn write(&mut self, record: &Record, principal: u32) -> Option<Frame> {
         let writes = self.writes(record);
         let seed = self.seed.as_ref();
-        let written = self.room.write(
-            writes,
-            Self::digest(Frame::digest(record.id)),
-            Self::principal(record.id),
-            &mut |header| {
-                let mut bytes = Writer::new();
-                header.encode(&mut bytes);
-                let digest = remote::link::room::digest(NAME, &bytes.finish());
-                (digest, seed.map_or([0; 64], |seed| seed.roomed(&digest)))
-            },
-        )?;
+        let written = self
+            .room
+            .write(
+                writes,
+                Self::digest(Frame::digest(record.id)),
+                Self::principal(record.id),
+                &mut |header| {
+                    let mut bytes = Writer::new();
+                    header.encode(&mut bytes);
+                    let digest = remote::link::room::digest(NAME, &bytes.finish());
+                    (digest, seed.map_or([0; 64], |seed| seed.roomed(&digest)))
+                },
+            )
+            .expect("write room frame")?;
         let header = &written.header;
         self.records
             .insert((header.author, header.turn), record.clone());
         self.taken.push(header.clone());
         self.owed.insert(record.id);
-        self.kept();
         Some(Frame {
             record: record.clone(),
             principal,
@@ -564,24 +566,27 @@ impl End for Product {
         self.records
             .insert((header.author, header.turn), frame.record.clone());
         self.taken.push(header.clone());
-        self.room.take(
-            None,
-            &rooms::Frame {
-                motions: Vec::new(),
-                values: Vec::new(),
-                header,
-                signature,
-                writes,
-            },
-        );
-        self.kept();
+        self.room
+            .take(
+                None,
+                &rooms::Frame {
+                    motions: Vec::new(),
+                    values: Vec::new(),
+                    header,
+                    signature,
+                    writes,
+                },
+            )
+            .expect("take room frame");
     }
 
     fn send(&mut self, frame: &Frame) {
         drop(
-            self.room.order(|room, _| {
-                room.send(Self::author(&self.principals, frame.author), frame.turn)
-            }),
+            self.room
+                .order(|room, _| {
+                    room.send(Self::author(&self.principals, frame.author), frame.turn)
+                })
+                .expect("room event"),
         );
     }
 
@@ -630,7 +635,11 @@ impl End for Product {
             if !self.removed.contains(principal) {
                 self.removed.push(*principal);
             }
-            drop(self.room.order(|room, _| room.remove(*principal)));
+            drop(
+                self.room
+                    .order(|room, _| room.remove(*principal))
+                    .expect("room event"),
+            );
         }
         let mut marks = Marks::default();
         for (author, mark) in answer.marks() {
@@ -652,9 +661,8 @@ impl End for Product {
                 .iter()
                 .map(|(table, row, units)| (table.as_str(), row.as_str(), units.as_slice()))
                 .collect();
-            drop(self.room.land(&lands));
+            drop(self.room.land(&lands).expect("room event"));
         }
-        self.kept();
     }
 
     /// As `kernel::Rooms::settled` answers it: the frame no longer owed, and where refused, the
@@ -675,16 +683,19 @@ impl End for Product {
             self.fault
                 .get_or_insert_with(|| format!("the store refused: {error}"));
         }
-        drop(self.room.answered(principal));
+        drop(self.room.answered(principal).expect("room event"));
         let mut said = None;
         if refused && let Some(seed) = &self.seed {
-            drop(self.room.rejected(principal, &mut |statement| {
-                let signature = seed.said(statement);
-                said = Some(signature);
-                signature
-            }));
+            drop(
+                self.room
+                    .rejected(principal, &mut |statement| {
+                        let signature = seed.said(statement);
+                        said = Some(signature);
+                        signature
+                    })
+                    .expect("room event"),
+            );
         }
-        self.kept();
         said
     }
 
@@ -698,14 +709,18 @@ impl End for Product {
             return false;
         };
         let (before, forged) = (self.room.counts.verdicts, self.room.counts.forged);
-        drop(self.room.linked(RELAYED, &Self::key(from)));
+        drop(
+            self.room
+                .linked(RELAYED, &Self::key(from))
+                .expect("room event"),
+        );
         self.room.effects().for_each(drop);
         let bytes = self.room.encode(&Message::Rejected {
             author,
             turn,
             signature,
         });
-        drop(self.room.bytes(RELAYED, &bytes));
+        drop(self.room.bytes(RELAYED, &bytes).expect("room event"));
         let acknowledged = self.room.effects().any(|out| {
             matches!(out, Out::Send { link: RELAYED, message } if matches!(*message, Message::Holds { .. }))
         });
@@ -723,7 +738,6 @@ impl End for Product {
                 author.device
             ));
         }
-        self.kept();
         taken
     }
 
@@ -746,18 +760,19 @@ impl End for Product {
             self.fault = Some(format!("the store refused: {error}"));
         }
         for principal in &self.removed {
-            drop(room.order(|room, _| room.remove(*principal)));
+            drop(
+                room.order(|room, _| room.remove(*principal))
+                    .expect("room event"),
+            );
         }
         self.room = room;
-        self.kept();
     }
 
     /// The keys seat the restored device as a new room author (docs/spec/sync/keys.yaml, Slot).
     fn restore(&mut self, author: u32) {
         self.me = Self::author(&self.principals, author);
         self.seed = Self::seed(author);
-        drop(self.room.seat(self.me, &self.members));
-        self.kept();
+        drop(self.room.seat(self.me, &self.members).expect("room event"));
     }
 
     fn render(&self, cell: usize) -> Content {

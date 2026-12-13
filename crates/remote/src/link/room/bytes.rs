@@ -2,9 +2,22 @@
 
 use storage::room::Order;
 
+use super::reading::{Draft, Effect};
 use super::types::{Message, Named};
 use super::wired::{Wired, body};
-use super::{BOUND, Moved, Next, Out, Stream};
+use super::{BOUND, Delta, Greeted, Inbound, Moved, Next, Out, Owed, StorageError, Stream};
+
+/// docs/spec/storage/lifecycle.yaml, Owed; docs/spec/sync/link.yaml, Framed
+#[derive(Default)]
+pub struct Packet {
+    buffer: Inbound,
+}
+
+impl Packet {
+    pub(super) fn consume(&mut self, at: usize, copied: &mut u64) {
+        self.buffer.consume(at, copied);
+    }
+}
 
 impl Stream {
     /// docs/spec/sync/link.yaml, Framed
@@ -31,16 +44,69 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Signed, Bounded, Checked
-    pub fn bytes(&mut self, link: u32, bytes: &[u8]) -> Moved {
-        self.counts.bytes_in += bytes.len() as u64;
-        let Some(far) = self.links.get_mut(&link) else {
-            return Moved::default();
+    pub fn bytes(&mut self, link: u32, bytes: &[u8]) -> Result<Moved, StorageError> {
+        self.append(link, bytes);
+        let Some(owed) = self.incoming(link) else {
+            return Ok(Moved::default());
         };
-        far.inbound.extend(bytes);
+        match self.read_incoming(link, owed.input()) {
+            Ok((moved, landing)) => {
+                self.returned_incoming(link, Owed::Fresh(owed.into_input()));
+                self.publish(landing);
+                Ok(moved)
+            }
+            Err(error) => {
+                let again = owed.unread(error.clone())?;
+                self.returned_incoming(link, again);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn append(&mut self, link: u32, bytes: &[u8]) {
+        self.counts.bytes_in += bytes.len() as u64;
+        if let Some(far) = self.links.get_mut(&link) {
+            let (Owed::Fresh(input) | Owed::Again { input, .. }) = &mut far.inbound;
+            input.buffer.extend(bytes);
+        }
+    }
+
+    pub fn pending(&self) -> impl Iterator<Item = u32> + '_ {
+        self.links
+            .iter()
+            .filter(|(_, far)| {
+                let buffer = &far.inbound.input().buffer;
+                matches!(far.greeted, Greeted::Unopened)
+                    || !matches!(buffer.peek(buffer.position(), BOUND).0, Next::Partial)
+            })
+            .map(|(link, _)| *link)
+    }
+
+    pub fn incoming(&mut self, link: u32) -> Option<Owed<Packet>> {
+        let far = self.links.get_mut(&link)?;
+        Some(std::mem::replace(
+            &mut far.inbound,
+            Owed::Fresh(Packet::default()),
+        ))
+    }
+
+    pub fn returned_incoming(&mut self, link: u32, owed: Owed<Packet>) {
+        if let Some(far) = self.links.get_mut(&link) {
+            far.inbound = owed;
+        }
+    }
+
+    pub fn read_incoming(&self, link: u32, input: &Packet) -> Result<(Moved, Delta), StorageError> {
+        let Some(far) = self.links.get(&link) else {
+            return Ok((Moved::default(), self.reading().finish()));
+        };
         let mut messages = Vec::new();
         let mut fault = false;
+        let mut at = input.buffer.position();
         loop {
-            match far.inbound.next(BOUND) {
+            let (next, end) = input.buffer.peek(at, BOUND);
+            at = end;
+            match next {
                 Next::Whole(body) => {
                     let Ok(wired) = Wired::decode(body, &self.name) else {
                         fault = true;
@@ -55,23 +121,29 @@ impl Stream {
                 }
             }
         }
-        far.inbound.settle(&mut self.counts.copied);
-        let mut moved = Moved::default();
-        if !messages.is_empty() {
-            let (wired, shown) =
-                self.lend(|stream, order| stream.wired(order, link, messages, fault));
-            fault = wired.unwrap_or(fault);
-            moved = shown;
-        }
-        if fault {
-            self.part(link);
-        }
-        moved
+        let mut reading = self.reading();
+        let store = self.store();
+        let moved = store.rooms().event(|event| {
+            Ok(reading
+                .lend_in(event, |stream, order| {
+                    if matches!(far.greeted, Greeted::Unopened) {
+                        stream.linking(order, link);
+                    }
+                    if stream.wired(order, link, messages, fault) {
+                        stream.part(link);
+                    }
+                    stream.out.edit(Effect::Consumed(link, at));
+                })?
+                .1)
+        })?;
+        Ok((moved, reading.finish()))
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Signed, Bounded
     pub(super) fn part(&mut self, link: u32) {
-        if self.links.contains_key(&link) {
+        if self.connected(link) {
             self.out.push(Out::Fault { link });
             self.unlinked(link);
         }
@@ -88,7 +160,7 @@ impl Stream {
         for wired in messages {
             match wired {
                 Wired::Message(message) => {
-                    if self.links.contains_key(&link) {
+                    if self.connected(link) {
                         self.message(order, link, message);
                         self.proving(order);
                     }
@@ -111,7 +183,7 @@ impl Stream {
                         fault = true;
                         break;
                     }
-                    if !self.links.contains_key(&link) {
+                    if !self.connected(link) {
                         continue;
                     }
                     match writes {

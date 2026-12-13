@@ -2,22 +2,30 @@
 
 use storage::room::{Keep, Order, Room};
 
+use super::reading::{Draft, Effect};
 use super::types::{Message, Principal, statement};
-use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Moved, Out, Stream, unpacked};
+use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Moved, Out, Stream};
 
 impl Stream {
     /// docs/spec/sync/peers.yaml, Forked
-    pub fn received(&mut self, link: u32, message: Message) -> Moved {
+    pub fn received(
+        &mut self,
+        link: u32,
+        message: Message,
+    ) -> Result<Moved, storage::StorageError> {
         if !self.links.contains_key(&link) {
-            return Moved::default();
+            return Ok(Moved::default());
         }
-        self.lend(|stream, order| {
-            stream.message(order, link, message);
-            stream.proving(order);
-        })
-        .1
+        Ok(self
+            .lend(|stream, order| {
+                stream.message(order, link, message);
+                stream.proving(order);
+            })?
+            .1)
     }
+}
 
+impl Draft<'_> {
     pub(super) fn message(&mut self, order: &mut Order<'_, '_>, link: u32, message: Message) {
         match message {
             Message::Hello { vector, log, first } => self.hello(order, link, vector, log, first),
@@ -29,8 +37,8 @@ impl Stream {
                 signature,
             } => self.heard(order, link, (author, turn), signature),
             Message::Holds { author, turn } => self.told_by(order, link, author, turn),
-            Message::Lane { up } => self.laned(link, up),
-            Message::Carried { replica, push } => self.handed(replica, *push),
+            Message::Lane { up } => self.out.edit(Effect::Lane(link, up)),
+            Message::Carried { replica, push } => self.out.edit(Effect::Handed(replica, push)),
             Message::Delete { deletion } => {
                 if !self.deleting(order, &deletion) {
                     self.counts.refused += 1;
@@ -45,7 +53,7 @@ impl Stream {
                 None => self.headed(order, &header, signature),
             },
             Message::Tips { tips, reply } => self.told(order, link, tips, reply),
-            Message::Keys { records } => self.brought(link, records),
+            Message::Keys { records } => self.out.edit(Effect::Brought(link, records)),
             Message::Proof { proof } => {
                 let (first, second) = (&proof.first, &proof.second);
                 if proof.cut().is_some()
@@ -62,15 +70,7 @@ impl Stream {
             }
             Message::Heads { heads } => {
                 for head in heads {
-                    if let Some(moved) = self.routes.heard(link, head) {
-                        self.out.push(Out::Send {
-                            link: moved.link,
-                            message: Box::new(Message::Take {
-                                author: unpacked(moved.author),
-                                from: moved.from,
-                            }),
-                        });
-                    }
+                    self.out.edit(Effect::Heard(link, head));
                 }
                 self.out.push(Out::Send {
                     link,
@@ -78,17 +78,10 @@ impl Stream {
                 });
             }
             Message::Acked => {
-                if let Some(heads) = self.heads.acked(link) {
-                    self.out.push(Out::Send {
-                        link,
-                        message: Box::new(Message::Heads { heads }),
-                    });
-                }
+                self.out.edit(Effect::Acked(link));
             }
             Message::Take { author, from } => {
-                if let Some(far) = self.links.get_mut(&link) {
-                    far.takes.insert(author);
-                }
+                self.taking_from(link, author);
                 for frame in order.room.chain(author, from) {
                     self.cross(order, link, &frame);
                 }
@@ -105,17 +98,11 @@ impl Stream {
         log: (u32, u32),
         first: u32,
     ) {
-        if self
-            .links
-            .get(&link)
-            .is_some_and(|far| matches!(far.greeted, Greeted::Held { .. }))
-        {
+        if matches!(self.greeted(link), Some(Greeted::Held { .. })) {
             self.part(link);
             return;
         }
-        if let Some(far) = self.links.get_mut(&link) {
-            far.greeted = Greeted::Held { log, first };
-        }
+        self.greeting(link, Greeted::Held { log, first });
         if !self.reaches(order.room, link) {
             return;
         }
@@ -123,13 +110,8 @@ impl Stream {
             .iter()
             .map(|(author, turn, _)| (*author, *turn))
             .collect();
-        if let Some(far) = self.links.get_mut(&link) {
-            far.ahead.clear();
-        }
         let lacked = order.room.lacks(&held);
-        if let Some(far) = self.links.get_mut(&link) {
-            far.vector = held;
-        }
+        self.greeted_vector(link, held);
         for frame in lacked {
             self.cross(order, link, &frame);
         }
@@ -184,13 +166,13 @@ impl Stream {
         let Some((_, cut)) = proof.cut() else {
             return;
         };
-        let Some(far) = self.links.get_mut(&link) else {
-            return;
-        };
-        if far.proved.get(&author).is_some_and(|sent| *sent <= cut) {
+        if !self.connected(link) {
             return;
         }
-        far.proved.insert(author, cut);
+        if self.proved(link, author).is_some_and(|sent| sent <= cut) {
+            return;
+        }
+        self.proof(link, author, cut);
         self.out.push(Out::Send {
             link,
             message: Box::new(Message::Proof {
@@ -216,8 +198,7 @@ impl Stream {
                         .is_some_and(|far| far.author == author);
                 self.prove(order, link, author);
                 if convicted {
-                    self.links.remove(&link);
-                    self.heads.closed(link);
+                    self.unlinked(link);
                     self.out.push(Out::Refuse { link });
                 }
             }
@@ -253,7 +234,7 @@ impl Stream {
             .told
             .iter()
             .filter(|((author, turn), told)| {
-                far.vector.get(author).is_some_and(|held| turn < held)
+                self.vector(link, *author).is_some_and(|held| *turn < held)
                     && !told.contains(&far.author)
             })
             .map(|(key, _)| *key)
@@ -282,14 +263,6 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub(super) fn held_by(&mut self, link: u32, author: Author, turn: u32) {
-        if let Some(far) = self.links.get_mut(&link) {
-            let held = far.vector.entry(author).or_default();
-            *held = (*held).max(turn.saturating_add(1));
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn verdicted(&self, order: &mut Order<'_, '_>, author: Author, turn: u32) {
         if self.told.contains_key(&(author, turn)) && order.room.header(author, turn).is_some() {
             order.room.reject(author, turn);
@@ -307,7 +280,8 @@ impl Stream {
             .filter(|(link, far)| {
                 Some(**link) != from
                     && !self.withholds(room, far.author.account)
-                    && far.vector.get(&author).is_some_and(|held| turn < *held)
+                    && self.connected(**link)
+                    && self.vector(**link, author).is_some_and(|held| turn < held)
             })
             .map(|(link, _)| *link)
             .collect();
@@ -336,12 +310,6 @@ impl Stream {
         }
         self.told.remove(&key);
         self.kept.insert(key);
-    }
-
-    /// docs/spec/sync/peers.yaml, Released
-    #[must_use]
-    pub fn rejections(&self) -> usize {
-        self.told.len()
     }
 
     /// docs/spec/sync/peers.yaml, Released, Signed; docs/spec/sync/keys.yaml, Slot
@@ -387,7 +355,9 @@ impl Stream {
             message: Box::new(Message::Holds { author, turn }),
         });
     }
+}
 
+impl Stream {
     /// docs/spec/sync/peers.yaml, Released
     pub fn decide(
         &mut self,
@@ -395,13 +365,15 @@ impl Stream {
         author: Author,
         turn: u32,
         signature: [u8; 64],
-    ) -> bool {
-        self.lend(|stream, order| stream.deciding(order, from, (author, turn), signature))
-            .0
-            .unwrap_or_default()
+    ) -> Result<bool, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| stream.deciding(order, from, (author, turn), signature))?
+            .0)
     }
+}
 
-    pub(super) fn deciding(
+impl Draft<'_> {
+    pub fn deciding(
         &mut self,
         order: &mut Order<'_, '_>,
         from: Option<u32>,
@@ -448,13 +420,22 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Released
     pub(super) fn told_by(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
+        let far = self.links.get(&link).map(|far| far.author);
         let Some(told) = self.told.get_mut(&(author, turn)) else {
             return;
         };
-        if let Some(far) = self.links.get(&link) {
-            told.insert(far.author);
+        if let Some(far) = far {
+            told.insert(far);
         }
         self.retire(order, (author, turn));
+    }
+}
+
+impl Stream {
+    /// docs/spec/sync/peers.yaml, Released
+    #[must_use]
+    pub fn rejections(&self) -> usize {
+        self.told.len()
     }
 
     /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/keys.yaml, Slot
@@ -462,20 +443,23 @@ impl Stream {
         &mut self,
         principal: Principal,
         sign: &mut dyn FnMut(&[u8]) -> [u8; 64],
-    ) -> Moved {
-        self.lend(|stream, order| {
-            let Some((header, _)) = order.room.principal(&principal.writer, principal.counter)
-            else {
-                return;
-            };
-            let (author, turn) = (header.author, header.turn);
-            let signature = sign(&statement(&header.digest));
-            stream.deciding(order, None, (author, turn), signature);
-            order.room.answered(&principal.writer, principal.counter);
-        })
-        .1
+    ) -> Result<Moved, storage::StorageError> {
+        Ok(self
+            .lend(|stream, order| {
+                let Some((header, _)) = order.room.principal(&principal.writer, principal.counter)
+                else {
+                    return;
+                };
+                let (author, turn) = (header.author, header.turn);
+                let signature = sign(&statement(&header.digest));
+                stream.deciding(order, None, (author, turn), signature);
+                order.room.answered(&principal.writer, principal.counter);
+            })?
+            .1)
     }
+}
 
+impl Draft<'_> {
     /// docs/spec/sync/link.yaml, Framed
     pub(super) fn named(
         &mut self,

@@ -49,6 +49,10 @@
     clippy::arc_with_non_send_sync,
     reason = "a harness end reaches its store on one thread; the store's held fields share their runs by `Rc`"
 )]
+#![expect(
+    clippy::expect_used,
+    reason = "a harness: an unexpected store failure fails its driven row"
+)]
 
 mod ends;
 mod hostile;
@@ -2053,10 +2057,14 @@ pub(super) fn framed<T>(
     work: impl FnOnce(
         &storage::room::Event<'_, '_>,
         &mut remote::link::room::Stream,
-    ) -> Result<T, storage::StorageError>,
+    ) -> Result<(T, Vec<remote::link::room::Delta>), storage::StorageError>,
 ) {
     let store = stream.store();
-    drop(store.rooms().event(|event| work(event, stream)));
+    if let Ok((_, landings)) = store.rooms().event(|event| work(event, stream)) {
+        for landing in landings {
+            stream.publish(landing);
+        }
+    }
 }
 
 /// [`framed`] over `streams`, the rooms of one end's store.
@@ -2064,11 +2072,17 @@ pub(super) fn framed_all<T>(
     streams: &mut [&mut remote::link::room::Stream],
     work: impl FnOnce(
         &storage::room::Event<'_, '_>,
-        &mut [&mut remote::link::room::Stream],
-    ) -> Result<T, storage::StorageError>,
+        &[&remote::link::room::Stream],
+    ) -> Result<(T, Vec<remote::link::room::Delta>), storage::StorageError>,
 ) {
     let Some(store) = streams.first().map(|stream| stream.store()) else {
         return;
     };
-    drop(store.rooms().event(|event| work(event, streams)));
+    let lent: Vec<_> = streams.iter().map(|stream| &**stream).collect();
+    let done = store.rooms().event(|event| work(event, &lent));
+    if let Ok((_, landings)) = done {
+        for (stream, landing) in streams.iter_mut().zip(landings) {
+            stream.publish(landing);
+        }
+    }
 }

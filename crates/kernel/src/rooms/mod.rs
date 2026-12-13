@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use crate::broken::{Broken, Took};
 use binding::{
     CoreEffect, PeersDevice, PeersLink, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser,
 };
@@ -11,7 +12,7 @@ use remote::link::fingers::Route;
 use remote::link::room::{
     Author, Device, Era, Member, Moved, Out, Principal, Room as Order, Stream, frames, units,
 };
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, Owed, StorageError};
 
 use value::{Digest, Hex, Reader, RowId, Value, Writer};
 
@@ -90,6 +91,10 @@ struct Room {
     users: BTreeMap<Digest, String>,
     stream: Stream,
 }
+
+#[must_use]
+#[derive(Default)]
+pub(crate) struct Delta(Vec<(Scope, remote::link::room::Delta)>);
 
 impl Room {
     fn member(&self, author: Author) -> Option<(&Member, &Device)> {
@@ -234,6 +239,67 @@ struct Unanswered {
 }
 
 impl Rooms {
+    pub(crate) fn publish(&mut self, landing: Delta) {
+        for (scope, landing) in landing.0 {
+            if let Some(room) = self.held.get_mut(&scope) {
+                room.stream.publish(landing);
+            }
+        }
+    }
+
+    fn event<T>(
+        &mut self,
+        store: &EmbeddedStore,
+        work: impl FnOnce(
+            &storage::room::Event<'_, '_>,
+            &mut [(Scope, remote::link::room::Draft<'_>)],
+            Option<&seal::Seed>,
+        ) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut streams: Vec<_> = self
+            .held
+            .iter()
+            .map(|(scope, room)| (scope.clone(), room.stream.reading()))
+            .collect();
+        let result = store
+            .rooms()
+            .event(|event| work(event, &mut streams, self.seed.as_ref()))?;
+        let landing = Delta(
+            streams
+                .into_iter()
+                .map(|(scope, reading)| (scope, reading.finish()))
+                .collect(),
+        );
+        self.publish(landing);
+        Ok(result)
+    }
+
+    pub(crate) fn drive(&mut self, store: &EmbeddedStore, broken: &mut Broken) {
+        for room in self.held.values_mut() {
+            let pending: Vec<_> = room.stream.pending().collect();
+            for link in pending {
+                self.reported = None;
+                let Some(owed) = room.stream.incoming(link) else {
+                    continue;
+                };
+                match broken.step(store, owed, &mut &room.stream, |input, stream, _| {
+                    stream.read_incoming(link, input)
+                }) {
+                    Took::Landed(input, (moved, landing)) => {
+                        room.stream.returned_incoming(link, Owed::Fresh(input));
+                        room.stream.publish(landing);
+                        self.unshown.join(moved);
+                    }
+                    Took::Owed(owed) => {
+                        room.stream.returned_incoming(link, owed);
+                        return;
+                    }
+                    Took::Broke => return,
+                }
+            }
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Projected
     pub(crate) fn framing(&self) -> bool {
         self.seed.is_some() && !self.held.is_empty()
@@ -251,55 +317,67 @@ impl Rooms {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.restand();
-        let mut kept = BTreeMap::new();
-        let mut moved = Moved::default();
+        let mut kept = BTreeSet::new();
         let mut opened = false;
         for mut seat in seated {
-            let mut room = match self.held.remove(&seat.scope) {
-                Some(mut room) if room.root == seat.root => {
-                    if room.members != seat.members || room.stream.me() != Some(seat.me) {
-                        moved.join(room.stream.seat(seat.me, &seat.members));
-                        room.members = seat.members;
-                    }
-                    room.users = seat.users;
-                    room
+            if self
+                .held
+                .get(&seat.scope)
+                .is_none_or(|room| room.root != seat.root)
+            {
+                let (stream, shown) = self.opened(store, &mut seat, (key, secret), online)?;
+                self.unshown.join(shown);
+                if let Some(old) = self.held.get_mut(&seat.scope) {
+                    Self::release(
+                        store,
+                        &mut old.stream,
+                        &self.carried,
+                        (&mut self.effects, &mut self.fenced),
+                        &mut self.unsent,
+                    )?;
                 }
-                replaced => {
-                    // docs/spec/sync/peers.yaml, Forked, Released
-                    if let Some(mut old) = replaced {
-                        old.stream.fault()?;
-                        Self::release(
-                            store,
-                            &mut old.stream,
-                            &self.carried,
-                            (&mut self.effects, &mut self.fenced),
-                            &mut self.unsent,
-                        )?;
-                    }
-                    self.told = None;
-                    let (stream, shown) = self.opened(store, &mut seat, (key, secret), online)?;
-                    moved.join(shown);
-                    opened = true;
+                self.told = None;
+                opened = true;
+                self.held.insert(
+                    seat.scope.clone(),
                     Room {
                         root: seat.root,
-                        members: seat.members,
-                        users: seat.users,
+                        members: seat.members.clone(),
+                        users: seat.users.clone(),
                         stream,
-                    }
-                }
+                    },
+                );
+            }
+            let Some(room) = self.held.get_mut(&seat.scope) else {
+                continue;
             };
-            moved.join(self.follow(
-                &mut room,
+            if room.members != seat.members || room.stream.me() != Some(seat.me) {
+                self.unshown.join(room.stream.seat(seat.me, &seat.members)?);
+                room.members = seat.members;
+            }
+            room.users = seat.users;
+            self.unshown.join(Self::follow(
+                self.seed.as_ref(),
+                room,
                 &seat.log,
                 &seat.removed,
                 &seat.withheld,
                 &seat.deleted,
-            ));
-            moved.join(room.stream.order(|order, _| order.answer(seat.read)).1);
-            kept.insert(seat.scope, room);
+            )?);
+            self.unshown
+                .join(room.stream.order(|order, _| order.answer(seat.read))?.1);
+            kept.insert(seat.scope);
         }
-        for mut room in std::mem::replace(&mut self.held, kept).into_values() {
-            moved.join(self.unseat(store, &mut room)?);
+        let removed: Vec<_> = self
+            .held
+            .keys()
+            .filter(|scope| !kept.contains(*scope))
+            .cloned()
+            .collect();
+        for scope in removed {
+            let moved = self.unseat(store, &scope)?;
+            self.unshown.join(moved);
+            self.held.remove(&scope);
         }
         self.ask(key);
         self.moved = true;
@@ -313,11 +391,13 @@ impl Rooms {
         for handle in gone {
             self.uncarry(handle);
         }
-        moved.join(self.unpark());
+        let moved = self.unpark();
+        self.unshown.join(moved);
         if opened && !online {
-            moved.join(self.down(store)?);
+            let moved = self.down(store)?;
+            self.unshown.join(moved);
         }
-        Ok(moved)
+        Ok(std::mem::take(&mut self.unshown))
     }
 
     /// docs/spec/sync/peers.yaml, Room
@@ -363,14 +443,14 @@ impl Rooms {
                 std::rc::Rc::clone(&seat.rule),
             ),
         );
-        let mut moved = Self::logged(&mut stream, &seat.before, &seat.log);
+        let mut moved = Self::logged(&mut stream, &seat.before, &seat.log)?;
         moved.join(stream.restore()?.1);
         moved.followed.extend(followed);
         for (handle, carried) in &self.carried {
             if carried.scope == seat.scope
                 && let Some(link) = self.links.get(&carried.link)
             {
-                moved.join(stream.linked(*handle, &link.key));
+                stream.join(*handle, &link.key);
             }
         }
         stream.dial();
@@ -378,7 +458,10 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Released
-    fn unseat(&mut self, store: &EmbeddedStore, room: &mut Room) -> Result<Moved, StorageError> {
+    fn unseat(&mut self, store: &EmbeddedStore, scope: &Scope) -> Result<Moved, StorageError> {
+        let Some(room) = self.held.get_mut(scope) else {
+            return Ok(Moved::default());
+        };
         Self::release(
             store,
             &mut room.stream,
@@ -389,26 +472,29 @@ impl Rooms {
         if self.seed.is_none() {
             return Ok(Moved::default());
         }
-        let held = &mut self.held;
-        let moved = store.rooms().event(|event| {
-            let ((again, me), mut moved) = room
-                .stream
-                .lend_in(event, |_, order| (order.met(), order.room.me()))?;
-            moved.join(room.stream.unseat_in(event)?);
+        self.event(store, |event, streams, _| {
+            let Some((_, reading)) = streams.iter_mut().find(|(at, _)| at == scope) else {
+                return Ok(Moved::default());
+            };
+            let name = reading.name().to_owned();
+            let ((again, me), mut moved) =
+                reading.lend_in(event, |_, order| (order.met(), order.room.me()))?;
+            moved.join(reading.unseat_in(event)?);
             let mut claimed = BTreeSet::new();
             if !again.is_empty() {
-                for other in held.values_mut() {
-                    let (met, shown) = other.stream.lend_in(event, |_, order| order.met())?;
+                for (at, other) in streams {
+                    if at == scope {
+                        continue;
+                    }
+                    let (met, shown) = other.lend_in(event, |_, order| order.met())?;
                     claimed.extend(met);
                     moved.join(shown);
                 }
             }
             let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
-            event.clear(room.stream.name(), me, &unclaimed)?;
+            event.clear(&name, me, &unclaimed)?;
             Ok(moved)
-        })?;
-        room.stream.fault()?;
-        Ok(moved)
+        })
     }
 
     /// docs/spec/storage/durability.md, Marker, Savepoint
@@ -419,7 +505,6 @@ impl Rooms {
         (effects, fenced): (&mut Vec<CoreEffect>, &mut Option<u32>),
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
-        stream.fault()?;
         let mut dials = Vec::new();
         if stream.fencing() {
             store.replica().fence()?;
@@ -516,33 +601,51 @@ impl Rooms {
         principal: Principal,
         mutation_id: &str,
         rejected: bool,
-    ) -> Moved {
-        self.reported = None;
-        let mut moved = Moved::default();
-        for room in self.held.values_mut() {
-            moved.join(room.stream.answered(principal));
-            moved.join(room.stream.settled(mutation_id, rejected));
-        }
-        if rejected {
-            moved.join(self.refused(principal));
-        }
-        moved
+    ) -> Result<Moved, StorageError> {
+        self.decided(principal, Some((mutation_id, rejected)))
     }
 
     /// docs/spec/sync/peers.yaml, Released, Carried
-    pub(crate) fn refused(&mut self, principal: Principal) -> Moved {
+    pub(crate) fn refused(&mut self, principal: Principal) -> Result<Moved, StorageError> {
+        self.decided(principal, None)
+    }
+
+    fn decided(
+        &mut self,
+        principal: Principal,
+        settlement: Option<(&str, bool)>,
+    ) -> Result<Moved, StorageError> {
         self.reported = None;
-        let mut moved = Moved::default();
-        let Some(seed) = &self.seed else {
-            return moved;
+        let Some(store) = self.held.values().next().map(|room| room.stream.store()) else {
+            return Ok(Moved::default());
         };
-        for room in self.held.values_mut() {
-            moved.join(
-                room.stream
-                    .rejected(principal, &mut |statement| seed.said(statement)),
-            );
-        }
-        moved
+        self.event(&store, |event, streams, seed| {
+            let mut moved = Moved::default();
+            for (_, stream) in streams {
+                moved.join(
+                    stream
+                        .lend_in(event, |stream, order| {
+                            if let Some((mutation, rejected)) = settlement {
+                                order.room.answered(&principal.writer, principal.counter);
+                                order.room.claims_mut().settle(mutation, rejected);
+                            }
+                            if settlement.is_none_or(|(_, rejected)| rejected)
+                                && let Some(seed) = seed
+                                && let Some((header, _)) =
+                                    order.room.principal(&principal.writer, principal.counter)
+                            {
+                                let (author, turn) = (header.author, header.turn);
+                                let signature =
+                                    seed.said(&remote::link::room::statement(&header.digest));
+                                stream.deciding(order, None, (author, turn), signature);
+                                order.room.answered(&principal.writer, principal.counter);
+                            }
+                        })?
+                        .1,
+                );
+            }
+            Ok(moved)
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Room

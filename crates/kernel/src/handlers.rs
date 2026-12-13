@@ -1512,7 +1512,13 @@ impl Handlers {
             }
         };
         // docs/spec/sync/peers.yaml, Projected
-        let rendered = projected.unwrap_or_default();
+        let rendered = match projected {
+            Some((rendered, landing)) => {
+                rooms.publish(landing);
+                rendered
+            }
+            None => remote::link::room::Moved::default(),
+        };
         let resolved = commit_ts;
         let bytes = match (commit_ts, finished.commit_ts) {
             (true, Some(at)) => match Value::resolve(&bytes, at) {

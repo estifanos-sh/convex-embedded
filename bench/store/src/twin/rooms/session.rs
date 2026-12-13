@@ -85,6 +85,7 @@ fn cell(cell: u32) -> Named {
 fn shown(end: &Stream, at: u32) -> Option<storage::room::Rendered> {
     let named = cell(at);
     end.render(&named.table, &named.row, &named.field)
+        .expect("render room")
 }
 
 const fn author(account: u8) -> Author {
@@ -170,10 +171,10 @@ impl World {
             key(u8::try_from(b + 1).unwrap_or(0)),
         );
         if let Some(end) = self.ends.get_mut(a) {
-            drop(end.linked(at_a, &key_b));
+            drop(end.linked(at_a, &key_b).expect("room event"));
         }
         if let Some(end) = self.ends.get_mut(b) {
-            drop(end.linked(at_b, &key_a));
+            drop(end.linked(at_b, &key_a).expect("room event"));
         }
     }
 
@@ -235,14 +236,18 @@ impl World {
             return false;
         };
         let before = stream.counts.verdicts;
-        drop(stream.received(
-            at,
-            Message::Rejected {
-                author: author(account),
-                turn,
-                signature: signer.said(&statement(&digest)),
-            },
-        ));
+        drop(
+            stream
+                .received(
+                    at,
+                    Message::Rejected {
+                        author: author(account),
+                        turn,
+                        signature: signer.said(&statement(&digest)),
+                    },
+                )
+                .expect("room event"),
+        );
         let taken = stream.counts.verdicts > before;
         self.collect(to);
         taken
@@ -267,7 +272,7 @@ impl World {
             *heard += 1;
         }
         if let Some(end) = self.ends.get_mut(to) {
-            drop(end.received(at, message));
+            drop(end.received(at, message).expect("room event"));
         }
         self.collect(to);
         true
@@ -288,20 +293,24 @@ impl World {
                     .len(),
             )
             .unwrap_or(0);
-            let writes = stream.number(&[self::cell(cell)]);
-            stream.write(
-                writes,
-                [u8::try_from(cell).unwrap_or(0); 32],
-                Principal::default(),
-                &mut |header| {
-                    let mut digest = [0; 32];
-                    digest[0] = u8::try_from(header.author.account).unwrap_or(0);
-                    digest[1] = u8::try_from(header.turn).unwrap_or(0);
-                    digest[2] = turn;
-                    digest[3] = 0xaa;
-                    (digest, [0; 64])
-                },
-            );
+            let writes = stream
+                .number(&[self::cell(cell)])
+                .expect("number room writes");
+            stream
+                .write(
+                    writes,
+                    [u8::try_from(cell).unwrap_or(0); 32],
+                    Principal::default(),
+                    &mut |header| {
+                        let mut digest = [0; 32];
+                        digest[0] = u8::try_from(header.author.account).unwrap_or(0);
+                        digest[1] = u8::try_from(header.turn).unwrap_or(0);
+                        digest[2] = turn;
+                        digest[3] = 0xaa;
+                        (digest, [0; 64])
+                    },
+                )
+                .expect("write room frame");
         }
         self.collect(end);
     }
@@ -321,11 +330,14 @@ fn withheld() -> Result<String, String> {
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
         let signer = seal::Seed::take(vec![1; 32]);
-        drop(end.deleted(&[103; 32], 0, &mut |digest| {
-            signer
-                .as_ref()
-                .map_or([0; 64], |signer| signer.roomed(digest))
-        }));
+        drop(
+            end.deleted(&[103; 32], 0, &mut |digest| {
+                signer
+                    .as_ref()
+                    .map_or([0; 64], |signer| signer.roomed(digest))
+            })
+            .map_err(|error| error.to_string())?,
+        );
     }
     world.pump();
     world.write(0, 1);
@@ -456,11 +468,14 @@ fn silenced() -> Result<String, String> {
     world.step();
     if let Some(end) = world.ends.get_mut(0) {
         let signer = seal::Seed::take(vec![1; 32]);
-        drop(end.deleted(&[103; 32], 0, &mut |digest| {
-            signer
-                .as_ref()
-                .map_or([0; 64], |signer| signer.roomed(digest))
-        }));
+        drop(
+            end.deleted(&[103; 32], 0, &mut |digest| {
+                signer
+                    .as_ref()
+                    .map_or([0; 64], |signer| signer.roomed(digest))
+            })
+            .map_err(|error| error.to_string())?,
+        );
     }
     world.collect(0);
     world.pump();
@@ -499,7 +514,10 @@ fn relayed() -> Result<String, String> {
     ));
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
-        drop(end.order(|room, landings| room.extend(Era::default(), [1; 32], landings)));
+        drop(
+            end.order(|room, landings| room.extend(Era::default(), [1; 32], landings))
+                .map_err(|error| error.to_string())?,
+        );
     }
     world.write(0, 1);
     let held_back = world.got(1, author(1));
@@ -520,7 +538,10 @@ fn relayed() -> Result<String, String> {
     ) else {
         return Err("the writer holds no frame or no link to the relayer".to_owned());
     };
-    let writes = world.ends.first_mut().map(|end| end.spell(&frame));
+    let writes = world
+        .ends
+        .first_mut()
+        .map(|end| end.spell(&frame).expect("spell frame"));
     world.flight.push_back((
         0,
         link,
@@ -550,9 +571,11 @@ fn reseated() -> Result<String, String> {
     let members = members(2);
     let mut stream = end(1, &members);
     let write = |stream: &mut Stream, digest: u8| {
-        stream.write(Vec::new(), [0; 32], Principal::default(), &mut |_| {
-            ([digest; 32], [0; 64])
-        })
+        stream
+            .write(Vec::new(), [0; 32], Principal::default(), &mut |_| {
+                ([digest; 32], [0; 64])
+            })
+            .expect("write room frame")
     };
     let Some(first) = write(&mut stream, 1) else {
         return Err("the device wrote no frame".to_owned());
@@ -561,7 +584,11 @@ fn reseated() -> Result<String, String> {
         account: 1,
         device: 2,
     };
-    drop(stream.seat(renamed, &members));
+    drop(
+        stream
+            .seat(renamed, &members)
+            .map_err(|error| error.to_string())?,
+    );
     let Some(second) = write(&mut stream, 2) else {
         return Err("the re-seated device wrote no frame".to_owned());
     };
@@ -724,7 +751,9 @@ fn projected() -> Result<String, String> {
         images: push.after_images.clone(),
         unset: Vec::new(),
     };
-    let writes = end(1, &members(2)).project((&push, &written, &[]), &ours);
+    let writes = end(1, &members(2))
+        .project((&push, &written, &[]), &ours)
+        .map_err(|error| error.to_string())?;
     let expected = 4;
     if writes.len() != expected {
         return Err(format!(
@@ -761,14 +790,17 @@ fn headed() -> Result<String, String> {
         .map(|((_, at), _)| *at)
         .ok_or("no link")?;
     if let Some(end) = world.ends.get_mut(1) {
-        drop(end.received(
-            at,
-            Message::Frame {
-                header,
-                signature,
-                writes: None,
-            },
-        ));
+        drop(
+            end.received(
+                at,
+                Message::Frame {
+                    header,
+                    signature,
+                    writes: None,
+                },
+            )
+            .map_err(|error| error.to_string())?,
+        );
     }
     let writer = author(1);
     let reader = world.ends.get(1).ok_or("no reader")?;
@@ -795,16 +827,18 @@ fn headed() -> Result<String, String> {
     let named = world
         .ends
         .first_mut()
-        .map_or_default(|end| end.spell(frame));
+        .map_or_default(|end| end.spell(frame).expect("spell frame"));
     let reader = world.ends.get_mut(1).ok_or("no reader")?;
     let keyed = storage::room::Frame {
         header: frame.header.clone(),
         signature: frame.signature,
-        writes: reader.number(&named),
+        writes: reader.number(&named).map_err(|error| error.to_string())?,
         motions: Vec::new(),
         values: named.iter().map(|write| write.value.clone()).collect(),
     };
-    let taken = reader.take(None, &keyed);
+    let taken = reader
+        .take(None, &keyed)
+        .map_err(|error| error.to_string())?;
     let standing = shown(reader, 0).unwrap_or_default().standing;
     if taken != storage::room::Taken::Placed || standing != Some((writer, 0, 0)) {
         return Err(format!(
@@ -869,7 +903,8 @@ fn summed() -> Result<String, String> {
     let writes = end(1, &members(2))
         .project((&push, &storage::Writes::default(), &[]), &|table, _, _| {
             table == "notes"
-        });
+        })
+        .map_err(|error| error.to_string())?;
     let effects: Vec<Effect> = writes.iter().map(|write| write.effect).collect();
     if effects != [Effect::Sum(2)] {
         return Err(format!(
@@ -883,13 +918,17 @@ fn claimed() -> Result<String, String> {
     let members = members(2);
     let mut ours = end(1, &members);
     let mut theirs = end(2, &members);
-    drop(ours.linked(1, &key(2)));
-    drop(theirs.linked(2, &key(1)));
+    drop(ours.linked(1, &key(2)).map_err(|error| error.to_string())?);
+    drop(
+        theirs
+            .linked(2, &key(1))
+            .map_err(|error| error.to_string())?,
+    );
     let hello: Vec<Out> = ours.effects().collect();
     for out in hello {
         if let Out::Send { message, .. } = out {
             let bytes = ours.encode(&message);
-            drop(theirs.bytes(2, &bytes));
+            drop(theirs.bytes(2, &bytes).map_err(|error| error.to_string())?);
         }
     }
     let title = |row: &str| Named {
@@ -907,19 +946,23 @@ fn claimed() -> Result<String, String> {
         writer: [2; 17],
         counter: 7,
     };
-    theirs.frame(&[title("n1")], principal, &mut |digest| {
-        signer.roomed(digest)
-    });
+    theirs
+        .frame(&[title("n1")], principal, &mut |digest| {
+            signer.roomed(digest)
+        })
+        .map_err(|error| error.to_string())?;
     let sent: Vec<Out> = theirs.effects().collect();
     for out in sent {
         if let Out::Send { message, .. } = out
             && matches!(*message, Message::Frame { .. })
         {
             let bytes = theirs.encode(&message);
-            drop(ours.bytes(1, &bytes));
+            drop(ours.bytes(1, &bytes).map_err(|error| error.to_string())?);
         }
     }
-    let claims = ours.claims(&[title("n1"), title("n2")], "m1");
+    let claims = ours
+        .claims(&[title("n1"), title("n2")], "m1")
+        .map_err(|error| error.to_string())?;
     let cells: Vec<(String, String, String)> = claims
         .iter()
         .flat_map(|claim| claim.cells.iter().cloned())
