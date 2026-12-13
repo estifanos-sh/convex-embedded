@@ -537,6 +537,7 @@ export default defineSchema({
     generations: v.number(),
     status: v.union(
       v.object({ kind: v.literal("staged") }),
+      v.object({ kind: v.literal("keyless") }),
       v.object({ kind: v.literal("keyed"), key: v.string() }),
       v.object({ kind: v.literal("succeeded"), key: v.string(), successor: v.string() }),
       v.object({ kind: v.literal("reaped") }),

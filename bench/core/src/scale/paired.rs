@@ -1619,6 +1619,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     forged(&mut world, judged)?;
     reached(&mut world, judged)?;
     founded(&mut world, dir, judged)?;
+    twinned(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -3151,6 +3152,63 @@ fn founded(world: &mut World, dir: &Path, judged: &mut Judged) -> Result<(), Str
             found.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
             if sealed { "an envelope".to_owned() } else { format!("{held:?}") },
             leaked.len(),
+        ),
+    );
+    Ok(())
+}
+
+/// `twinned`: Alice's first device creates an open vault online; her second device, which holds
+/// no link to it, finds its keyless keyring by the row it names and writes a pay there, plain
+/// (docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml, Audience, Unkeyed).
+fn twinned(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let run = format!("{RUN}-twinned");
+    world.network(0, true)?;
+    world.network(2, true)?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", Value::String(run.clone())),
+            ("open", Value::Boolean(true)),
+        ]),
+    )?;
+    world.settle()?;
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or_else(|| format!("the deployment holds no vault {run}"))?;
+    world.call(
+        2,
+        CallKind::Query,
+        "vaults:vault",
+        &object(&[("vault", vault.clone())]),
+    )?;
+    let wrote = world.call(
+        2,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(&vault, 1.0, "alice"),
+    );
+    let settled = world.settle();
+    let held = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .find(|row| row["vault"].as_str() == vault.as_str())
+        .map(|row| row["pay"].clone());
+    let plain = held
+        .as_ref()
+        .is_some_and(|pay| pay["salary"].as_f64() == Some(1.0));
+    judged.check(
+        "twinned",
+        wrote.is_ok() && settled.is_ok() && plain,
+        format!(
+            "alice's second device wrote a pay to her open vault: {}; the deployment's pay {held:?}",
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())

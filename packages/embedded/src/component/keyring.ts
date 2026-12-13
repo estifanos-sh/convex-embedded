@@ -953,13 +953,16 @@ export class Keyrings {
 
   /** {@link Succeeded}, {@link Hosted} */
   async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
-    const keyed = async (named: string) =>
+    const status = async (named: string, kind: "keyed" | "keyless") =>
       await ctx.db
         .query("keyrings")
         .withIndex("by_table_and_row_and_status", (q) =>
-          q.eq("table", table).eq("row", named).eq("status.kind", "keyed"),
+          q.eq("table", table).eq("row", named).eq("status.kind", kind),
         )
         .first();
+    // docs/spec/fields/sealed.yaml, Audience
+    const keyed = async (named: string) =>
+      (await status(named, "keyed")) ?? (await status(named, "keyless"));
     const held = await keyed(row);
     if (held !== null) return held;
     const [hosted] = await new Lineage(ctx.db).hosted([{ table, lineage: row }]);
@@ -1015,7 +1018,8 @@ export class Keyrings {
       head: ZERO,
       length: 0,
       generations: 0,
-      status: { kind: "staged" },
+      // docs/spec/fields/sealed.yaml, Audience
+      status: name.kind === "row" && !name.keyed ? { kind: "keyless" } : { kind: "staged" },
     });
     const head = await ctx.db.get("keyrings", id);
     if (head === null) throw refused(`keyring ${root} was not written`);
