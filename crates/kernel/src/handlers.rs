@@ -80,10 +80,10 @@ pub(crate) use self::registry::SealedArg;
 use self::registry::{Declared, Function, Placement, Registry, canonical};
 use self::session::{Env, Fault, Requested, Session, authored, fault, thrown_name};
 use self::sleepers::Sleepers;
-use self::state::{Finished, Grant, Replay, Reread, State};
+use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
 
-pub(crate) use self::state::Pins;
+pub(crate) use self::state::{Pins, Reread};
 
 /// docs/spec/runtime/kernel.yaml, Validated
 #[cold]
@@ -955,7 +955,7 @@ impl Handlers {
         let refused = |failure: Failure| Refused::from(Box::new(failure));
         if seals && original && !declared.sealed.is_empty() {
             cx.sealer
-                .seal(store, cx.sealing, &declared.sealed, &mut args)
+                .seal(store, cx.sealing, reread, &declared.sealed, &mut args)
                 .map_err(Refused::from)?;
         }
         if seals && original && replicated && call.kind == Kind::Mutation && cx.sealer.filing() {
@@ -964,7 +964,9 @@ impl Handlers {
                 .iter()
                 .map(|arg| arg.name.as_str())
                 .collect();
-            cx.sealer.name(store, &sealed, &args).map_err(refused)?;
+            cx.sealer
+                .name(store, reread, &sealed, &args)
+                .map_err(refused)?;
         }
         if let Some(validator) = &declared.args
             && let Some(refusal) = validator.refusal(&args, "args", &|table| {

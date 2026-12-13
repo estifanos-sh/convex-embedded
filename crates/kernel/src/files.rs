@@ -7,6 +7,7 @@ use remote::Lent;
 use storage::StorageError;
 use value::Time;
 
+use crate::handlers::Reread;
 use crate::sealer::Unread;
 use crate::{Core, failed};
 
@@ -205,7 +206,11 @@ impl Core {
         let Some(metadata) = self.stored(&mut |store| store.file().read(storage_id))? else {
             return Ok(none);
         };
-        let opening = match self.outbox.sealer.opening(&self.store, &metadata) {
+        let opened = self
+            .outbox
+            .sealer
+            .opening(&self.store, &Reread::default(), &metadata);
+        let opening = match opened {
             Ok(opening) => opening,
             Err(Unread::Unloaded) => return Ok(none),
             Err(Unread::Refused(failure)) => return Err(failure),

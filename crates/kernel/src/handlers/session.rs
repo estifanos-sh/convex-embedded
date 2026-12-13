@@ -1856,7 +1856,11 @@ impl<'a, 'e> Session<'a, 'e> {
         let Some(metadata) = self.file_metadata_of(storage_id)? else {
             return Ok(Value::Null);
         };
-        let opening = match self.env.sealer.opening(self.env.store, &metadata) {
+        let opened = self
+            .env
+            .sealer
+            .opening(self.env.store, &self.state.reread, &metadata);
+        let opening = match opened {
             Ok(opening) => opening,
             Err(Unread::Unloaded) => {
                 self.state.tracker.waiting = true;

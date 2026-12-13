@@ -347,13 +347,21 @@ impl Reread {
     #[optimize(size)]
     #[inline(never)]
     pub(crate) fn typed(&self, error: StorageError) -> Box<Failure> {
+        Box::new(self.failure(error))
+    }
+
+    /// docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Recorded
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) fn failure(&self, error: StorageError) -> Failure {
         let rereads = error.rereads();
-        let fault = Box::new(Failure::from(error));
+        let failure = Failure::from(error);
         if rereads {
             let first = self.0.take();
-            self.0.set(first.or_else(|| Some(Failure::clone(&fault))));
+            self.0.set(first.or_else(|| Some(failure.clone())));
         }
-        fault
+        failure
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded, Leased
