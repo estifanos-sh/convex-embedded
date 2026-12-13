@@ -42,12 +42,9 @@ export class Transport {
   }
 
   reference<Kind extends "query" | "mutation">(): FunctionReference<Kind> {
-    return makeFunctionReference<Kind>(`${Transport.MODULE}/${this.spelled}`);
-  }
-
-  /** `name` as Convex's function metadata spells it: a bare module's default is `module:default`. */
-  get spelled(): string {
-    return this.name.includes(":") ? this.name : `${this.name}:default`;
+    const at = this.name.indexOf(":");
+    const target = at < 0 ? `${this.name}:default` : this.name;
+    return makeFunctionReference<Kind>(`${Transport.MODULE}/${target}`);
   }
 
   get module(): string {

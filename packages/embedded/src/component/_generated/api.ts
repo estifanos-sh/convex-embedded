@@ -46,7 +46,6 @@ import type * as chunked_unpushed from "../chunked/unpushed.js";
 import type * as chunked_version from "../chunked/version.js";
 import type * as chunks from "../chunks.js";
 import type * as contracts from "../contracts.js";
-import type * as crossing from "../crossing.js";
 import type * as definitions from "../definitions.js";
 import type * as directory from "../directory.js";
 import type * as fields from "../fields.js";
@@ -179,7 +178,6 @@ const fullApi: ApiFromModules<{
   "chunked/version": typeof chunked_version;
   chunks: typeof chunks;
   contracts: typeof contracts;
-  crossing: typeof crossing;
   definitions: typeof definitions;
   directory: typeof directory;
   fields: typeof fields;

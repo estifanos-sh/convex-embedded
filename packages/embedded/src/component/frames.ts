@@ -5,14 +5,8 @@ import type { QueryCtx } from "./server";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Ranked} */
-export interface Framed {
-  readonly reference: Reference;
-  readonly bytes: ArrayBuffer;
-}
-
-/** {@link Ranked} */
 export class Frames {
-  readonly #frames = new Map<string, ReadonlyMap<string, Framed>>();
+  readonly #frames = new Map<string, ReadonlyMap<string, Reference>>();
 
   constructor(private readonly db: QueryCtx["db"]) {}
 
@@ -21,41 +15,28 @@ export class Frames {
     writer: string,
     counters: readonly number[],
     room: string,
-  ): Promise<Map<number, { rank: Held; bytes: ArrayBuffer }>> {
-    const ranks = new Map<number, { rank: Held; bytes: ArrayBuffer }>();
+  ): Promise<Map<number, Held>> {
+    const ranks = new Map<number, Held>();
     for (const counter of counters) {
-      const framed = (await this.framed(writer, counter)).get(room);
-      if (framed !== undefined)
-        ranks.set(counter, {
-          rank: Held.room(Held.roomed(room), framed.reference.rank(0)),
-          bytes: framed.bytes,
-        });
+      const reference = (await this.framed(writer, counter)).get(room);
+      if (reference !== undefined)
+        ranks.set(counter, Held.room(Held.roomed(room), reference.rank(0)));
     }
     return ranks;
   }
 
   /** {@link Ranked} */
-  know(writer: string, counter: number, frames: ReadonlyMap<string, Framed>): void {
-    this.#frames.set(`${writer}:${counter}`, frames);
-  }
-
-  /** {@link Ranked} */
-  async framed(writer: string, counter: number): Promise<ReadonlyMap<string, Framed>> {
+  async framed(writer: string, counter: number): Promise<ReadonlyMap<string, Reference>> {
     const key = `${writer}:${counter}`;
     const known = this.#frames.get(key);
     if (known !== undefined) return known;
-    const frames = new Map<string, Framed>();
+    const frames = new Map<string, Reference>();
     for (const { room, reference } of await this.db
       .query("roomRecords")
       .withIndex("by_record", (q) => q.eq("writer", writer).eq("counter", counter))
       .collect())
-      frames.set(room, Frames.decode(reference));
+      frames.set(room, Reference.decode(new Reader(new Uint8Array(reference))));
     this.#frames.set(key, frames);
     return frames;
-  }
-
-  /** {@link Ranked} */
-  static decode(this: void, bytes: ArrayBuffer): Framed {
-    return { reference: Reference.decode(new Reader(new Uint8Array(bytes))), bytes };
   }
 }

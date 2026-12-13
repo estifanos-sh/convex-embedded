@@ -33,14 +33,11 @@ import { type Ctx, type Doc, type Tabled, type Used, Versions } from "./store";
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
 /** One root operation as it committed: its name, the component functions its application called,
- * the documents it read and wrote by table, and its units: the rows a pass's step covered
- * (docs/spec/fields/log.yaml, Fence, Collected), the counters a retire step passed
- * (docs/spec/mutations/admission.yaml, Retired). */
+ * and the documents it read and wrote by table. */
 export interface Op {
   readonly name: string;
   /** A scheduled job's run, a settle's step. */
   readonly job: boolean;
-  readonly units: number;
   readonly crossed: readonly string[];
   readonly tabled: Tabled;
 }
@@ -93,10 +90,6 @@ export class Registry {
   /** The application's calls of the component, by the function called: the crossings the owner's
    * one call an operation counts (11-09), never a component function's own nested calls. */
   readonly entered = new Map<string, number>();
-  /** The component's calls of the application, each a record's step of its push
-   * (docs/spec/fields/log.yaml, Hold): their count, the bytes of their arguments and answers as
-   * Convex's JSON carries them, and the documents they read and wrote. */
-  readonly stepped = { calls: 0, bytes: 0, read: 0, written: 0 };
   /** The documents each function's calls read, by the function called, those of the calls it
    * made included. */
   readonly read = new Map<string, number>();
@@ -320,18 +313,9 @@ export class Registry {
           );
         };
         const reading = ctx.used.documentsRead;
-        const writing = ctx.used.documentsWritten;
         try {
           const answered = ranges === undefined ? await nested() : await ctx.bound(ranges, nested);
           this.#cross(called, given, answered);
-          if (this.component(name) && !this.component(called)) {
-            this.stepped.calls += 1;
-            this.stepped.bytes +=
-              JSON.stringify(convexToJson(Registry.value(given))).length +
-              JSON.stringify(convexToJson(Registry.value(answered))).length;
-            this.stepped.read += ctx.used.documentsRead - reading;
-            this.stepped.written += ctx.used.documentsWritten - writing;
-          }
           return answered;
         } catch (error) {
           restore();
@@ -414,11 +398,10 @@ export class Registry {
     }
   }
 
-  #took(name: string, job: boolean, units = 0): void {
+  #took(name: string, job: boolean): void {
     this.#ops.push({
       name,
       job,
-      units,
       crossed: this.#crossed,
       tabled: this.store.tabled,
     });
@@ -468,8 +451,6 @@ export class Registry {
     const snapshot = at !== undefined && this.store.held(at, JOBS, next._id) ? at : undefined;
     const name = String(next.name);
     const { run } = this.#handler(Registry.reference(name));
-    const marker: unknown = Reflect.get(Object(next.args), "marker");
-    const from = this.#passed(marker);
     this.ran.set(name, (this.ran.get(name) ?? 0) + 1);
     this.last = name;
     this.job = next._id;
@@ -484,13 +465,7 @@ export class Registry {
         await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
         this.jobBytes = Math.max(this.jobBytes, ctx.used.bytesWritten);
       }, snapshot);
-      this.#took(
-        name,
-        true,
-        from === undefined
-          ? this.#retired(next.args)
-          : (this.#passed(marker)?.row ?? from.rows) - from.row,
-      );
+      this.#took(name, true);
       return undefined;
     } catch (error) {
       await this.store.write(async (ctx) => {
@@ -503,37 +478,6 @@ export class Registry {
   /** Whether a job is pending. */
   get pending(): boolean {
     return this.#next() !== undefined;
-  }
-
-  /** Where the pass `marker` names resumes, and its rows: none for another job, nor once its last
-   * step deleted it (docs/spec/fields/log.yaml, Fence, Collected). */
-  #passed(marker: unknown): { row: number; rows: number } | undefined {
-    const work: unknown = this.store.docs("passes").find(({ _id }) => _id === marker)?.work;
-    const rows: unknown = Reflect.get(Object(work), "rows");
-    if (!Array.isArray(rows)) return undefined;
-    const row: unknown = Reflect.get(Object(Reflect.get(Object(work), "resume")), "row");
-    return { row: typeof row === "number" ? row : 0, rows: rows.length };
-  }
-
-  /** The counters a retire step `args` names passed: up to where the step it scheduled resumes,
-   * else its whole acknowledgement; none for another job (docs/spec/mutations/admission.yaml,
-   * Retired). */
-  #retired(args: unknown): number {
-    const writer: unknown = Reflect.get(Object(args), "writer");
-    const after: unknown = Reflect.get(Object(args), "after");
-    const acked: unknown = Reflect.get(Object(args), "acked");
-    if (typeof writer !== "string" || typeof after !== "number" || typeof acked !== "number")
-      return 0;
-    const resumed: unknown = this.store
-      .docs(JOBS)
-      .map(({ args: scheduled, state }) => ({ scheduled: Object(scheduled), state: Object(state) }))
-      .find(
-        ({ scheduled, state }) =>
-          Reflect.get(state, "kind") === "pending" &&
-          Reflect.get(scheduled, "writer") === writer &&
-          Reflect.get(scheduled, "acked") === acked,
-      )?.scheduled.after;
-    return (typeof resumed === "number" ? resumed : acked) - after;
   }
 
   #next(): Doc | undefined {

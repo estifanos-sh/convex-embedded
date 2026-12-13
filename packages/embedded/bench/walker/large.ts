@@ -3,9 +3,9 @@
  * characters each, over a counted model of the call's transaction: the shared run (`Runs.run`),
  * whose handler reads every row, writes `WRITTEN` of them whole, then calls a nested mutation
  * writing the first, the record naming the `WRITTEN` it writes as held, and its one `fields.push`
- * (`component/crossing.ts`), whose component reads chunk state only on the stale snapshot, which
- * Convex charges no transaction for, and whose folds the next step writes into their rows
- * (`Runs.#patch`, the hold). Counts the documents and bytes each reads, by the line of `src/server` that read them,
+ * (`server/carry.ts`), whose component reads chunk state only on the stale snapshot, which Convex
+ * charges no transaction for, and whose folds the run writes into their rows (`Carry.enter`, the
+ * hold). Counts the documents and bytes each reads, by the line of `src/server` that read them,
  * against the reads plain Convex makes of the same handler: each `get`, and each `patch` reading
  * its row ({@link Replay}).
  */
@@ -14,6 +14,7 @@ import { v } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { DocumentSize } from "../../src/lib/size";
@@ -26,8 +27,7 @@ import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
 import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
-import type { Step, Stepped } from "../../src/server/batch";
-import { stepOf } from "./steps";
+import type { RunRequest } from "../../src/server/batch";
 import type { Convex, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 const NUMBER = 10_002;
@@ -153,7 +153,7 @@ export class LargeCost {
     );
     const transport = new Replays(callee, false).registered();
     const wrote = new Map<string, string>();
-    const spent = (site: string): Read => (site.includes("#patch") ? hold : run);
+    const spent = (site: string): Read => (site.includes("Carry.enter") ? hold : run);
     const ctx = {
       db: {
         normalizeId: (table: string, id: string) =>
@@ -204,32 +204,100 @@ export class LargeCost {
         const name = String(Reflect.get(reference, Symbol.for("toReferencePath")) ?? "");
         const path = String(Reflect.get(reference, Symbol.for("functionName")) ?? name);
         if (path.endsWith("notes:write")) return await LargeCost.#call(transport, ctx, args);
-        return null;
+        if (name.endsWith("/chunks/hosted") || name.endsWith("/fields/rendered")) return null;
+        const heads: unknown = Reflect.get(Object(args), "heads");
+        const records = (args.records ?? []).map((_record, at) => ({
+          outcome: "merge",
+          readyThrough: at,
+          rendered: [],
+          tails: [],
+          born: [],
+          admission: null,
+        }));
+        if (heads === undefined) return { records, spent: {} };
+        return {
+          records,
+          spent: {},
+          heads: {
+            records: [],
+            landed: [],
+            woken: [],
+            entered: [...wrote].map(([rowId, value]) => ({
+              table: "notes",
+              rowId,
+              name: "body",
+              value,
+              version: { counter: 1, nonce: "0".repeat(16) },
+              present: true,
+              kind: { kind: "text" },
+            })),
+          },
+        };
       },
       scheduler: { runAfter: async () => "job" },
     };
-    const step: Step = {
-      ...stepOf(NAME, {}, 1),
+    const request: RunRequest = {
+      replicaId: "1".repeat(32),
+      replicaRoot: "1".repeat(32),
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+      epoch: null,
+      acked: 0,
+      written: [],
+      tails: [],
+      woken: [],
+      named: [],
       numbers: [{ table: "notes", number: NUMBER }],
+      unmetered: Meter.UNREAD,
+      admission: null,
+      room: 64,
+      bytes: Limit.OF.bytesRead,
+      rows: [],
       held: { writer: "1".repeat(32), forget: [], whole: true },
       born: [],
+      records: [
+        {
+          functionName: NAME,
+          args: {},
+          seq: 1,
+          pushed: {
+            functionName: NAME,
+            counter: 1,
+            clock: 1,
+            minted: 0,
+            fields: [],
+            held: ids.slice(0, WRITTEN).map((id) => ({
+              table: "notes",
+              rowId: id,
+              name: "body",
+              field: Lineage.ref("notes", id, "body"),
+              counter: 1,
+              rows: [],
+              pair: {},
+            })),
+            logicalFingerprint: "",
+            mutationTime: 1,
+            randomSeed: "0".repeat(32),
+            inserts: "",
+            schedules: [],
+            uploads: [],
+            files: [],
+            revisionCheckpoints: [],
+          },
+          need: {},
+          rows: {},
+          seen: [],
+        },
+      ],
     };
-    step.pushed.held = ids.slice(0, WRITTEN).map((id) => ({
-      table: "notes",
-      rowId: id,
-      name: "body",
-      field: Lineage.ref("notes", id, "body"),
-      counter: 1,
-      rows: [],
-      pair: {},
-    }));
     for (const [at, id] of ids.slice(0, WRITTEN).entries())
       wrote.set(id, at === 0 ? `${body(at)}!?` : `${body(at)}!`);
     const stubs: object = { ctx };
-    const stepped: Stepped = await new Runs(
+    const ran = await new Runs(
       Reflect.get(stubs, "ctx"),
       new Map([[NAME, new Replays(caller, true)]]),
-    ).run(step);
+    ).run(request);
+    if (ran.refused !== undefined || ran.ended !== undefined)
+      throw new EmbeddedInvariantError(`large: ${JSON.stringify(ran.refused ?? ran.ended)}`);
     const reserve =
       Meter.chunks(
         {
@@ -241,7 +309,7 @@ export class LargeCost {
         { fields: 0, rows: 0 },
         true,
       ).bytesRead ?? 0;
-    return { plain, run, hold, reserve, landed: stepped.held === undefined ? 0 : 1 };
+    return { plain, run, hold, reserve, landed: ran.answers.length };
   }
 
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {

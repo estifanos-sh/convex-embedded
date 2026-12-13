@@ -134,14 +134,7 @@ export interface Roomed {
     writer: string,
     counters: readonly number[],
     room: string,
-  ): Promise<ReadonlyMap<number, { readonly rank: Rank; readonly bytes: ArrayBuffer }>>;
-}
-
-/** {@link Ranked} */
-export interface Taken {
-  readonly writer: string;
-  readonly counter: number;
-  readonly reference?: ArrayBuffer;
+  ): Promise<ReadonlyMap<number, Rank>>;
 }
 
 export class Folder {
@@ -152,7 +145,7 @@ export class Folder {
   /** {@link Hold} */
   #held = false;
   /** docs/spec/sync/peers.yaml, Ranked */
-  readonly #taken: Taken[] = [];
+  readonly #taken: { writer: string; counter: number }[] = [];
   readonly #named = new Map<string, number | undefined>();
   readonly #landed: Landed[] = [];
 
@@ -162,7 +155,7 @@ export class Folder {
   ) {}
 
   /** docs/spec/sync/peers.yaml, Ranked */
-  get taken(): readonly Taken[] {
+  get taken(): readonly { writer: string; counter: number }[] {
     return this.#taken;
   }
 
@@ -391,7 +384,7 @@ export class Folder {
           break;
         applied += 1;
         last = record.counter;
-        this.#taken.push(Folder.#took(row.writer, record.counter, rooms));
+        this.#taken.push({ writer: row.writer, counter: record.counter });
         changed = true;
         if (record.retracted === true || Own.replaced(field, row)) continue;
         const ops = Records.folded(record);
@@ -405,7 +398,7 @@ export class Folder {
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
           else {
-            const rank = rooms?.get(record.counter)?.rank;
+            const rank = rooms?.get(record.counter);
             const refused = await field.apply(ops, own, judged, rank);
             if (refused !== undefined) flip = "limit";
             else if (ops.length > 0)
@@ -560,14 +553,14 @@ export class Folder {
     const own = await this.#index(field, row.writer, given);
     const rooms = await this.#rooms(row.writer, records);
     for (const record of records) {
-      this.#taken.push(Folder.#took(row.writer, record.counter, rooms));
+      this.#taken.push({ writer: row.writer, counter: record.counter });
       if (record.retracted === true) continue;
       const ops = Records.folded(record);
       await field.need(ops, own);
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
       if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
-      const rank = rooms?.get(record.counter)?.rank;
+      const rank = rooms?.get(record.counter);
       const refused = await field.apply(ops, own, judged, rank);
       if (refused !== undefined) throw new ConvexError({ code: FLIPS.limit });
       if (ops.length > 0)
@@ -582,21 +575,10 @@ export class Folder {
   }
 
   /** {@link Ranked} */
-  static #took(
-    this: void,
-    writer: string,
-    counter: number,
-    rooms: Awaited<ReturnType<Roomed["ranks"]>> | undefined,
-  ): Taken {
-    const bytes = rooms?.get(counter)?.bytes;
-    return { writer, counter, ...(bytes === undefined ? {} : { reference: bytes }) };
-  }
-
-  /** {@link Ranked} */
   async #rooms(
     writer: string,
     records: readonly Logged[],
-  ): Promise<Awaited<ReturnType<Roomed["ranks"]>> | undefined> {
+  ): Promise<ReadonlyMap<number, Rank> | undefined> {
     if (this.rooms === undefined || records.length === 0) return undefined;
     return await this.rooms.order.ranks(
       writer,

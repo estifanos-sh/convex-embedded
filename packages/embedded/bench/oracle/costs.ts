@@ -14,16 +14,12 @@ import { type Conflict, type Read, Versions } from "./store";
 import type { Failure } from "./system";
 
 /** What one operation may touch of a table: documents for the operation, for each record it
- * carries (a pass's step, each row it covers; a retire step, each counter it passes), and for each fold it runs (a push's holds, a settle's one) {@link RETIRED}, each named
+ * carries, and for each fold it runs (a push's holds, a settle's one) {@link RETIRED}, each named
  * by the rule that requires it. A table no row names allows none. */
 interface Touch {
   readonly base: number;
   readonly record: number;
   readonly retired?: true;
-  /** On a settle's step, each document it allows is read again by the patch or delete that
-   * rewrites it, as convex-backend's `patch_inner` and `delete_inner` each `get_inner`; a push's
-   * bound stays its own path's. */
-  readonly rewritten?: true;
   readonly why: string;
 }
 
@@ -39,8 +35,7 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
   receipts: {
     base: 1,
     record: 1,
-    rewritten: true,
-    why: "the writer's receipt and a record's, each read and then patched or retired (mutations/admission.yaml, Retired)",
+    why: "the writer's receipt and a record's (mutations/admission.yaml)",
   },
   replicas: { base: 1, record: 0, why: "the writer's replica (mutations/admission.yaml)" },
   contracts: { base: 1, record: 0, why: "the stamped contract (sync/reset.md, Current)" },
@@ -72,26 +67,13 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
   chunkMarkers: { base: 1, record: 0, why: "the writer's marker (fields/merge.yaml, Row)" },
   chunkHosted: { base: 0, record: 1, why: "a hosted row a record meets (fields/log.yaml, Hosted)" },
   slices: { base: 1, record: 0, why: "the row's slice (fields/log.yaml, Slice)" },
-  passes: {
-    base: 1,
-    record: 0,
-    rewritten: true,
-    why: "a pass's marker, which carries its work, read and then patched or deleted by its step (fields/log.yaml, Fence)",
-  },
+  passes: { base: 1, record: 0, why: "a fence's pass (fields/log.yaml, Fence)" },
   insertions: { base: 0, record: 1, why: "a record's insert (fields/lineage.yaml)" },
 };
 
 /** The documents a component table no row of {@link TOUCHED} names allows: the operation's own
  * rows' (a field's root, rendered and pages, a row's slice of the field log). */
 const ROWS = 2;
-
-/** The component functions a handler calls itself ({@link Costs.judge}). */
-const ASKED: ReadonlySet<string> = new Set([
-  "fields:view",
-  "fields:walk",
-  "fields:named",
-  "chunks:unfolded",
-]);
 
 /** The documents of the field's kept folds one fold reads: the oldest it retires, found and
  * deleted, and the next its walk stops at. */
@@ -143,26 +125,18 @@ export class Costs {
     );
   }
 
-  /** A component call a handler asks for itself, as a plain handler's nested query is its own:
-   * a view or walk of a field its call does not name, a lookup of an id it meets, a revision, or
-   * whether a row it reads lags its fold (fields/log.yaml, Hold). */
-  static #asked(this: void, name: string): boolean {
-    return ASKED.has(name) || name.startsWith("rev:");
-  }
-
   /** `op` judged: its crossings where it is a push or a settle's step, and the documents it read
    * and wrote of each table against what `records` records touch. */
   judge(op: Op, step: number, push: boolean, records: number): string[] {
     const out: string[] = [];
-    const machinery = op.crossed.filter((name) => !Costs.#asked(name));
-    if ((push || op.job) && machinery.length > 1) {
+    if ((push || op.job) && op.crossed.length > 1) {
       const called = new Map<string, number>();
-      for (const name of machinery) called.set(name, (called.get(name) ?? 0) + 1);
+      for (const name of op.crossed) called.set(name, (called.get(name) ?? 0) + 1);
       out.push(
         this.add(
           step,
           "crossed",
-          `${push ? "push" : `settle ${op.name}`} crosses the component: ${machinery.length} calls (${[...called].map(([name, n]) => `${name} x${n}`).join(", ")}), one allowed`,
+          `${push ? "push" : `settle ${op.name}`} crosses the component: ${op.crossed.length} calls (${[...called].map(([name, n]) => `${name} x${n}`).join(", ")}), one allowed`,
         ),
       );
     }
@@ -176,8 +150,8 @@ export class Costs {
         const bound =
           touch === undefined
             ? ROWS * carried
-            : (touch.base + touch.record * carried) *
-                (what === "read" && !push && touch.rewritten === true ? 2 : 1) +
+            : touch.base +
+              touch.record * carried +
               (touch.retired === true ? Math.max(1, holds) * RETIRED : 0);
         if (n <= bound) continue;
         out.push(

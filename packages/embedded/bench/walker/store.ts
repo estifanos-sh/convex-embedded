@@ -250,8 +250,6 @@ export class Store {
           documentsWritten: left,
           functionsScheduled: left,
           scheduledFunctionArgsBytes: left,
-          filesWritten: left,
-          fileWriteBytes: left,
         };
       },
     };

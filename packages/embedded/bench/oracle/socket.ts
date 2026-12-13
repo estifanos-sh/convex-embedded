@@ -253,9 +253,6 @@ type Counted = {
   components: Record<string, number>;
   /** The application's calls of the component among {@link components}, by name. */
   crossed: Record<string, number>;
-  /** The component's calls of the application, a record's step each: their count, bytes and
-   * documents read and written (docs/spec/fields/log.yaml, Hold). */
-  stepped: { calls: number; bytes: number; read: number; written: number };
   /** The documents each function called read, those it called included, by name. */
   reads: Record<string, number>;
   read: number;
@@ -268,7 +265,7 @@ type Counted = {
 };
 
 /** What a scheduled job's transaction spent: by name, its calls and documents. */
-type Ran = Omit<Counted, "sent" | "answered" | "segments" | "stepped"> & { name: string };
+type Ran = Omit<Counted, "sent" | "answered" | "segments"> & { name: string };
 
 class Socket {
   readonly #store: Versions;
@@ -544,7 +541,6 @@ class Socket {
       const called = new Map(this.#registry.called);
       const crossing = new Map(this.#registry.entered);
       const reading = new Map(this.#registry.read);
-      const stepping = { ...this.#registry.stepped };
       const value = await this.#registry.mutation(
         name,
         jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
@@ -562,12 +558,6 @@ class Socket {
             calls: this.#registry.calls - calls,
             components: this.#components(called),
             crossed: this.#crossed(crossing),
-            stepped: {
-              calls: this.#registry.stepped.calls - stepping.calls,
-              bytes: this.#registry.stepped.bytes - stepping.bytes,
-              read: this.#registry.stepped.read - stepping.read,
-              written: this.#registry.stepped.written - stepping.written,
-            },
             reads: this.#reads(reading),
             read: spent?.documentsRead ?? 0,
             written: spent?.documentsWritten ?? 0,

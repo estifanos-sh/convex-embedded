@@ -76,14 +76,12 @@ Calls:
     (fields/log.yaml, Snapshot), naming there the ids the run knows no lineage of
     (fields/lineage.yaml, Unhosted), and logs them under the digest their rows render to, the pairs
     it named hosting the lineages its cuts place, and hands those pairs back, so the run renders its
-    rows with no call more. A pushed record makes two nested calls: its step, handed every row it
-    names as the push's call read it in its transaction before it crossed, once for all its
-    records, for a component reads no application table and the call reads those rows already to
-    place its held fields (fields/log.yaml, Snapshot), so no record reads a row it names again; and
-    `fields/view`, which answers, in one call at the first read or verdict that needs a field it
+    rows with no call more. A pushed record makes three nested calls: `_settle:row` reads on the
+    snapshot each row it names, once, an application query, for a component reads no application
+    table; `fields/view` answers, in one call at the first read or verdict that needs a field it
     names, every field it names, each with its row's digest alone, and hands back the pairs of the
     minted ids its cuts place (fields/lineage.yaml, Rendered), so a record carries its change into
-    the component and never its row's value or its ids' lineages; and the push's step logs its writes
+    the component and never its row's value or its ids' lineages; and `fields/push` logs its writes
     after, for the handler is the application's code and runs in the application's context between
     them. A field of a row the run finds none of, the record's own insert among them, is viewed
     holding nothing: an id the record inserts names no hosted row before it runs, so it is not
@@ -96,7 +94,7 @@ Calls:
     `fields/view` in its transaction, each with its row's value and the positions of the ids the run
     knows no lineage of, which the view names from the field and its insertions, and a render on an
     older snapshot is rendered again there (fields/log.yaml, Snapshot). A Head makes no call more:
-    its run hands the push's step the value it wrote and the row's value, each id it knows the lineage
+    its run hands `fields/push` the value it wrote and the row's value, each id it knows the lineage
     of spelled as that lineage, with the positions of the ids it knows no lineage of, and the push
     names them (fields/lineage.yaml, Unhosted). A batch reads no admission before its records, each
     record's push reading its own, as Admitted designs it. A merge's run renders its row from the
@@ -109,7 +107,7 @@ Calls:
     another replicated function seats its values in its rows for the call to read
     (mutations/nested.yaml, Seated), so a nested call makes no call of the component's. A held
     field has no field log (fields/merge.yaml, Unlogged), so `fields/view` names none: a record
-    writing only held fields, at head or not, makes the push's one call alone, its fields judged on their
+    writing only held fields, at head or not, makes `fields/push` alone, its fields judged on their
     chunks.
   from:
     [
@@ -167,25 +165,31 @@ Runs:
     short of its walk keeps the views of the records after it: each record of the next run on a
     field the run before named is handed what that field's last record of it left, the base of the
     next record on that field, and renders from a view of its own (fields/log.yaml, Walk); only a record naming a row the call wrote, or one whose field's record
-    before it in the walk ran alone, is prepared again; the push's call reads every row its
-    records name once, in its transaction before it crosses, and hands each record's step its own
-    of them, those the call's earlier records wrote aside, which the step reads in the transaction
-    (fields/log.yaml, Snapshot), one `fields/walk` answers each record what its own
-    view would with the run's earlier records logged (fields/log.yaml, Walk), and the push runs
-    each record through the module's run transport, a nested step a record whose throw rolls back
-    that record alone, each under its own run, seed, clock, name and argument validation, its plain
-    effects staying in the push's transaction, and logs and folds it in that step before the next
-    record runs (fields/log.yaml, Hold), so each record is prepared on what the call's records
-    before it left, a respelled write leaving its field as its ops would and the next record on the
-    field reading what it wrote (fields/lineage.yaml, Respelled). The run is handed once the
-    call's tail of every field its records name, the tails the walk was asked with, and each record
-    those of the fields it names, raised by the rows the call logged before it; a record renders
-    from the walk's view of it where no record before it in its walk named the field or the one of
-    the call before it on the field rendered its row there unrefused, for the walk renders a later
-    record as if the ones before it rendered, and otherwise from a view on the snapshot over its
-    tails (fields/log.yaml, Snapshot, Walk), in the push's transaction. A record that throws is
-    refused with its first error, its step rolled back with every effect its handler made, and the
-    call goes on past it, so a handler runs once in a call. A run ends where a record
+    before it in the walk ran alone, is prepared again; one `_settle:rows` reads
+    every row the run names on the snapshot, which the run is handed once and each record its own
+    of, one `fields/walk` answers each record what its own
+    view would with the run's earlier records logged (fields/log.yaml, Walk), and the module's
+    run transport runs every record in one nested mutation, each under its own run, seed, clock,
+    name and argument validation, its plain effects staying in the run's transaction, and logs them
+    in one `fields/push`. The run is handed once the call's tail of every field its records name,
+    the tails the walk was asked with, and each record those of the fields it names, raised by the
+    rows the run logged before it. A record that renders, or reads a field in the transaction,
+    behind unlogged records logs them first in that push; a record renders from the walk's view of
+    it where no record before it in its walk named the field or the one of its run before it on
+    the field rendered its row there unrefused, for the walk renders a later record as if the ones
+    before it rendered, and
+    otherwise from a view on the snapshot over its tails (fields/log.yaml, Snapshot, Walk), in the
+    run's transaction, and the run goes on past it, the records after it handed the tails its push raised. A record that leaves a field
+    other than its ops would, a held field its handler left otherwise or a field whose head its push
+    compiled, ends the run after itself, the call preparing the records after it again
+    (fields/merge.yaml, Turn), a respelled write leaving its field as its ops would and the run's
+    record after it on the field reading what it wrote (fields/lineage.yaml, Respelled), and so does a record that renders a field a later record names on
+    a route other than text, whose view is from what is shown, not from what the render left
+    (fields/log.yaml, Walk). A record that
+    throws before it wrote, scheduled or stored anything ends the run before itself and is refused;
+    one that throws after it
+    wrote fails the run with its index, the records before it run again as a run and it is refused
+    with its first error, so a handler runs at most twice in a call. A run ends where a record
     would cross the line or the call's answer bytes, the line holding back each field's fold once
     a run however many of its records log to it, and holds the records its argument's bytes, as
     Convex measures them, admit; past a run of its call that ended before the records it was
@@ -193,14 +197,16 @@ Runs:
     record it was handed, twice those (the factor is any ratio above one, doubling as a Vec grows, not
     a tuned number), so however early its runs end a call hands each record a
     bounded number of times (principles.Cost); no other count of records bounds it. A field held
-    as chunks crosses into the run as its merged value: each record reads its row as the run read it
-    or as the call's record before it on the field left it, and its declared argument is handed
-    `render(S + ops)` by the push's step that runs it (fields/log.yaml, Hold); a record answers what
-    it left only when that is another value. The push reads its replica's
+    as chunks crosses into the run as no value: each record reads its row as the run read it on the
+    stale snapshot or as the run's record before it on the field left it, its declared argument as
+    its device sent it, and the run's one `fields/push`, after its last record, holds each declared
+    argument to `render(S + ops)` (fields/log.yaml, Hold): one that differs throws `argued`, the run
+    rolled back whole, and the call runs it again to that record, handed those values, that run
+    ending after the record; a record answers what it left only when that is another value. The run's `fields/push` reads its replica's
     admission once and writes it once, at its end, each record after the first admitted from what
     the one before it settled when it names the same root, identity and epoch at the next counter.
     It opens every tail its records are handed before it logs a row (fields/log.yaml, Shown) and
-    shares each field's tail across its records, the push handed it once however many of
+    shares each field's tail across its records, its `fields/push` handed it once however many of
     them name it, the tails its records hand of one field merged into one before the call
     (fields/log.yaml, Delta), so a record's prior row is the run's row before it
     on its field, held by binary search and read from nothing once the field's rows of the run's

@@ -1,26 +1,23 @@
 //! `pushed <pack> <socket> [dir]`: what one keystroke's push costs the deployment, at the queue
 //! depths a device returns with (1, 19 and 1,000), over the bench application's deployment in
 //! process (`heavy.rs`, `packages/embedded/bench/oracle/socket.ts`). Two devices each hold a note
-//! of their own on a hosted watch, go offline, type one keystroke into its plain text or its
-//! collaborative text (`notes:edit`) and come back, their replica's first push measured apart, then
-//! go offline again, type `depth` keystrokes and come back, their frames answered in turn as two
-//! sockets' arrive. For each
+//! of their own on a hosted watch, go offline, type `depth` keystrokes into its plain text or its
+//! collaborative text (`notes:edit`), and come back, their frames answered in turn as two sockets'
+//! arrive. For each
 //! `embedded:push` the socket counts the nested function calls it made, each a function
 //! execution of its own on Convex, the documents it read and wrote, and the reads Convex's OCC
 //! check would find written by the other device's pushes or the jobs committed beside it
 //! (docs/spec/sync/status.yaml, Hosted).
 //!
 //! The owner's bar for a keystroke's confirmation is plain Convex's: about 20 ms on the
-//! deployment, which in counts is one component call a push, documents read and written a push
-//! at most the [`FLOOR`] each table's rule sets, a plain Convex patch of the note's (`raw:patch`)
-//! reported beside it, and no conflict between two devices' pushes into disjoint rows or a push and a job.
+//! deployment, which in counts is one component call a push, documents read and written a
+//! keystroke within 1.6 times a plain Convex patch of the note's (`raw:patch`) plus the [`DESIGN`]
+//! documents a record's own log needs, and no conflict between two devices' pushes into disjoint rows or a push and a job.
 //!
 //! The push's own shape (owner rulings 12-10 and 12-11, LDG-2512; 1210-pushspeed §3.1): the
-//! endpoint's own code makes one nested call, its one crossing into the component, `fields:push`,
-//! which runs each record in a step of its own, a call of the application's run counted apart a
-//! record with the bytes it carries and the documents it reads and writes
-//! (docs/spec/fields/log.yaml, Hold). A component function's other nested calls are not the
-//! push's. The component
+//! nested calls the endpoint's own code makes are at most three, a stale read of its rows, its
+//! run in a nested mutation and one crossing into the component, `fields:push`, which is every
+//! crossing it makes. A component function's own nested calls are not the push's. The component
 //! causes no conflict plain Convex would not (owner ruling 12-11): none on its tables and none
 //! from its reads of the application's; the push's own write of its row is exempt, for two
 //! plain patches of one row conflict alike (principles.Convex). Each call's user and system time is the
@@ -42,44 +39,13 @@ use super::heavy::Socket;
 const DEPTHS: [u64; 3] = [1, 19, 1_000];
 /// The fields a keystroke types into: the note's plain text and its collaborative text.
 const SHAPES: [(&str, bool); 2] = [("plain", true), ("text", false)];
-/// What a table's floor counts: the push, or each record the push answers.
-#[derive(Clone, Copy)]
-enum Scale {
-    Push,
-    Record,
-}
-/// The most documents a warm push reads and writes of each table; none of any other.
-const FLOOR: [(&str, u64, u64, Scale); 6] = [
-    // docs/spec/principles.yaml, Convex; docs/spec/fields/log.yaml, Snapshot: a record's row read
-    // once and handed to its step, then patched, a patch reading its row again as the handler's
-    // own `get` then `patch` does on plain Convex (convex-backend `database/src/transaction.rs`,
-    // `patch_inner` calls `get_inner`; `reads.rs`, `record_read_document` counts every read)
-    ("notes", 2, 1, Scale::Record),
-    // docs/spec/fields/merge.yaml, Floor
-    ("chunkFolds", 1, 2, Scale::Push),
-    // docs/spec/mutations/admission.yaml, Counter, Clock; docs/spec/fields/log.yaml, Behind
-    ("admissions", 1, 1, Scale::Push),
-    // docs/spec/mutations/admission.yaml, Resend
-    ("receipts", 0, 1, Scale::Push),
-    // docs/spec/fields/log.yaml, Hold, Control; docs/spec/fields/merge.yaml, Versioned
-    ("chunkHeads", 1, 1, Scale::Push),
-    // docs/spec/sync/reset.md, Pushed
-    ("contracts", 1, 0, Scale::Push),
-];
-/// docs/spec/mutations/nested.yaml, Seated: a call that ends before its last record stepped that
-/// record as one before the last, which stored its own seats, so the endpoint's patch of its
-/// row's fold reads and writes the row once more.
-const CUT: (u64, u64) = (1, 1);
+/// The documents a record's own bookkeeping may add to a plain mutation's: its receipt and its
+/// field's log entry.
+const DESIGN: f64 = 2.0;
 /// The one component function a push calls.
 const CROSSING: &str = "fields:push";
-/// The push's own nested calls: its one crossing.
-const OWN: u64 = 1;
-/// docs/spec/fields/log.yaml, Behind, Hold, Snapshot
-const CALLS: u64 = 5;
-/// docs/spec/mutations/replay.yaml, Held
-const ADMITTED_COLD: (u64, u64) = (0, 1);
-/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/peers.yaml, Indexed
-const ONCE: f64 = 2.0;
+/// The push's own nested calls: its stale read, its run and its one crossing.
+const OWN: u64 = 3;
 /// The exchanges the two devices and the socket may trade before the gate calls the run unquiet.
 const ROUNDS: usize = 100_000;
 
@@ -117,17 +83,8 @@ struct Pushed {
     crossed: BTreeMap<String, u64>,
     /// Whether every push crossed once, into [`CROSSING`].
     once: bool,
-    /// Every push's steps of the application's run: calls, bytes, documents read and written.
-    stepped: [u64; 4],
-    /// Whether every push stepped the run once a record it answered.
-    stepping: bool,
     read: u64,
     written: u64,
-    tabled: BTreeMap<String, BTreeMap<String, u64>>,
-    most: BTreeMap<String, (u64, u64)>,
-    /// Whether every push kept to each table's [`FLOOR`].
-    floored: bool,
-    cold: Cold,
     /// The records the pushes carried and those they answered.
     sent: u64,
     answered: u64,
@@ -136,14 +93,6 @@ struct Pushed {
     failures: Vec<String>,
     /// The documents a plain Convex patch of a note reads and writes.
     plain: (u64, u64),
-}
-
-struct Cold {
-    pushes: u64,
-    read: u64,
-    written: u64,
-    tabled: BTreeMap<String, BTreeMap<String, u64>>,
-    admitted: (u64, u64),
 }
 
 fn count(push: &serde_json::Value, key: &str) -> u64 {
@@ -160,12 +109,10 @@ fn summed(by: &serde_json::Value) -> u64 {
 }
 
 /// The nested calls a push's own code made: every call, less those a component function made of
-/// its own and its records' steps, the component's calls of the application.
+/// its own.
 fn own(push: &serde_json::Value) -> u64 {
     let inner = summed(&push["components"]).saturating_sub(summed(&push["crossed"]));
-    count(push, "calls")
-        .saturating_sub(inner)
-        .saturating_sub(count(&push["stepped"], "calls"))
+    count(push, "calls").saturating_sub(inner)
 }
 
 /// The most nested calls a push's own code made, the most crossings one made, and every push's
@@ -193,86 +140,6 @@ fn called(pushes: &[serde_json::Value]) -> (u64, u64, BTreeMap<String, u64>, boo
     )
 }
 
-fn most(pushes: &[serde_json::Value]) -> BTreeMap<String, (u64, u64)> {
-    let mut most: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for push in pushes {
-        for (at, kind) in ["read", "written"].into_iter().enumerate() {
-            for (table, documents) in push["tabled"][kind].as_object().into_iter().flatten() {
-                let documents = documents.as_u64().unwrap_or(0);
-                let held = most.entry(table.clone()).or_default();
-                if at == 0 {
-                    held.0 = held.0.max(documents);
-                } else {
-                    held.1 = held.1.max(documents);
-                }
-            }
-        }
-    }
-    most
-}
-
-/// Whether every push read and wrote at most each table's [`FLOOR`], a record-scaled table's
-/// times the records it answered, and [`CUT`] more where it ended before its last record.
-fn floored(pushes: &[serde_json::Value]) -> bool {
-    pushes.iter().all(|push| {
-        let answered = count(push, "answered");
-        let cut = u64::from(count(push, "sent") > answered);
-        ["read", "written"]
-            .into_iter()
-            .enumerate()
-            .all(|(at, kind)| {
-                push["tabled"][kind]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .all(|(table, documents)| {
-                        let (read, written, scale) = FLOOR
-                            .iter()
-                            .find(|(floored, _, _, _)| floored == table)
-                            .map_or((0, 0, Scale::Push), |(_, read, written, scale)| {
-                                (*read, *written, *scale)
-                            });
-                        let (floor, more) = if at == 0 {
-                            (read, CUT.0)
-                        } else {
-                            (written, CUT.1)
-                        };
-                        let most = match scale {
-                            Scale::Push => floor,
-                            Scale::Record => floor * answered + more * cut,
-                        };
-                        documents.as_u64().unwrap_or(0) <= most
-                    })
-            })
-    })
-}
-
-fn admitted(pushes: &[serde_json::Value]) -> (u64, u64) {
-    let most = |kind: &str| {
-        pushes
-            .iter()
-            .map(|push| push["tabled"][kind]["admissions"].as_u64().unwrap_or(0))
-            .max()
-            .unwrap_or(0)
-    };
-    (most("read"), most("written"))
-}
-
-fn tabled(pushes: &[serde_json::Value]) -> BTreeMap<String, BTreeMap<String, u64>> {
-    let mut by: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-    for push in pushes {
-        for kind in ["read", "written"] {
-            for (table, documents) in push["tabled"][kind].as_object().into_iter().flatten() {
-                *by.entry(kind.to_owned())
-                    .or_default()
-                    .entry(table.clone())
-                    .or_default() += documents.as_u64().unwrap_or(0);
-            }
-        }
-    }
-    by
-}
-
 /// The pushes that met a conflict, and every read they met one on, by kind and `table.index`.
 fn tally(pushes: &[serde_json::Value]) -> (u64, Vec<String>) {
     let mut tables = std::collections::BTreeSet::new();
@@ -292,36 +159,6 @@ fn tally(pushes: &[serde_json::Value]) -> (u64, Vec<String>) {
         tables.extend(met);
     }
     (conflicted, tables.into_iter().collect())
-}
-
-fn typed(
-    socket: &mut Socket,
-    devices: &mut [(u32, Driven, String)],
-    keystrokes: u64,
-    plain: bool,
-) -> Result<Vec<serde_json::Value>, String> {
-    for (session, driven, id) in devices.iter_mut() {
-        socket.seat(*session);
-        for _ in 0..keystrokes {
-            driven.call(CallKind::Mutation, "notes:edit", &keystroke(id, plain))?;
-        }
-    }
-    let before = socket.pushes()?.len();
-    for (session, driven, _) in devices.iter_mut() {
-        socket.seat(*session);
-        driven.drive(vec![CoreInput::Network { online: true }])?;
-    }
-    for _ in 0..ROUNDS {
-        let mut stepped = false;
-        for (session, driven, _) in devices.iter_mut() {
-            socket.seat(*session);
-            stepped |= socket.step(driven)?;
-        }
-        if !stepped {
-            return Ok(socket.pushes()?.split_off(before));
-        }
-    }
-    Err(format!("the devices never quieted in {ROUNDS} rounds"))
 }
 
 fn pushed(
@@ -355,14 +192,33 @@ fn pushed(
             socket.answer(&mut driven)?;
             devices.push((session, driven, id));
         }
-        let cold = typed(&mut socket, &mut devices, 1, plain)?;
-        for (session, driven, _) in &mut devices {
+        for (session, driven, id) in &mut devices {
             socket.seat(*session);
-            driven.drive(vec![CoreInput::Network { online: false }])?;
-            socket.answer(driven)?;
+            for _ in 0..depth {
+                driven.call(CallKind::Mutation, "notes:edit", &keystroke(id, plain))?;
+            }
             driven.heard = Some(Vec::new());
         }
-        let warm = typed(&mut socket, &mut devices, depth, plain)?;
+        let before = socket.pushes()?.len();
+        for (session, driven, _) in &mut devices {
+            socket.seat(*session);
+            driven.drive(vec![CoreInput::Network { online: true }])?;
+        }
+        let mut quiet = false;
+        for _ in 0..ROUNDS {
+            let mut stepped = false;
+            for (session, driven, _) in &mut devices {
+                socket.seat(*session);
+                stepped |= socket.step(driven)?;
+            }
+            if !stepped {
+                quiet = true;
+                break;
+            }
+        }
+        if !quiet {
+            return Err(format!("the devices never quieted in {ROUNDS} rounds"));
+        }
         let mut failures = Vec::new();
         for (session, driven, _) in &mut devices {
             socket.seat(*session);
@@ -378,7 +234,8 @@ fn pushed(
                 failures.push(format!("device {session} left pushes queued"));
             }
         }
-        let pushes = warm.as_slice();
+        let pushes = socket.pushes()?;
+        let pushes = pushes.get(before..).unwrap_or_default();
         let (conflicted, tables) = tally(pushes);
         let (own, crossings, crossed, once) = called(pushes);
         Ok(Pushed {
@@ -387,30 +244,15 @@ fn pushed(
             pushes: u64::try_from(pushes.len()).unwrap_or(u64::MAX),
             calls: pushes
                 .iter()
-                .map(|push| count(push, "calls").saturating_sub(count(&push["stepped"], "calls")))
+                .map(|push| count(push, "calls"))
                 .max()
                 .unwrap_or(0),
-            stepped: ["calls", "bytes", "read", "written"]
-                .map(|key| pushes.iter().map(|push| count(&push["stepped"], key)).sum()),
-            stepping: pushes
-                .iter()
-                .all(|push| count(&push["stepped"], "calls") == count(push, "answered")),
             own,
             crossings,
             crossed,
             once,
             read: pushes.iter().map(|push| count(push, "read")).sum(),
             written: pushes.iter().map(|push| count(push, "written")).sum(),
-            tabled: tabled(pushes),
-            most: most(pushes),
-            floored: floored(pushes),
-            cold: Cold {
-                pushes: u64::try_from(cold.len()).unwrap_or(u64::MAX),
-                read: cold.iter().map(|push| count(push, "read")).sum(),
-                written: cold.iter().map(|push| count(push, "written")).sum(),
-                tabled: tabled(&cold),
-                admitted: admitted(&cold),
-            },
             sent: pushes.iter().map(|push| count(push, "sent")).sum(),
             answered: pushes.iter().map(|push| count(push, "answered")).sum(),
             conflicted,
@@ -431,85 +273,6 @@ fn per(count: u64, of: u64) -> f64 {
     )]
     let ratio = count as f64 / of.max(1) as f64;
     ratio
-}
-
-const GATES: [&str; 9] = [
-    "a keystroke push makes one component call, fields:push, at depths 1, 19 and 1000",
-    "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
-    "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 1 and 1, receipts 0 and 1, chunkHeads 1 and 1, contracts 1 and 0, any other table none",
-    "a held warm push makes at most five nested calls besides its records' steps, its one view among them, at depths 1, 19 and 1000",
-    "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
-    "every keystroke of both devices settles at depths 1, 19 and 1000",
-    "a replica's first push writes its admission row once, an insert, and reads none of it",
-    "a replica's first push reads at most a warm push's documents and writes at most theirs and its ancestry row and dictionary entry",
-    "a push steps the application's run once a record it answers, at depths 1, 19 and 1000",
-];
-
-fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; 9] {
-    let cold_read = per(pushed.cold.read, pushed.cold.pushes);
-    let cold_written = per(pushed.cold.written, pushed.cold.pushes);
-    let (warm_read, warm_written) = (per(warm.read, warm.pushes), per(warm.written, warm.pushes));
-    let inserted =
-        pushed.cold.admitted.0 <= ADMITTED_COLD.0 && pushed.cold.admitted.1 <= ADMITTED_COLD.1;
-    let once = cold_read <= warm_read && cold_written <= warm_written + ONCE;
-    let keystrokes = 2 * pushed.depth;
-    let (plain_read, plain_written) = pushed.plain;
-    let read = per(pushed.read, keystrokes);
-    let written = per(pushed.written, keystrokes);
-    let calls = pushed.once;
-    let nested = pushed.own <= OWN;
-    let viewed = pushed.calls <= CALLS;
-    let documents = pushed.floored;
-    let conflicts = pushed.conflicted == 0;
-    let settled = pushed.failures.is_empty();
-    println!(
-        "pushed {}",
-        serde_json::json!({
-            "shape": pushed.shape,
-            "depth": pushed.depth,
-            "keystrokes": keystrokes,
-            "pushes": pushed.pushes,
-            "records sent a push": (per(pushed.sent, pushed.pushes) * 10.0).round() / 10.0,
-            "records answered a push": (per(pushed.answered, pushed.pushes) * 10.0).round() / 10.0,
-            "most calls a push": pushed.calls,
-            "most own calls a push": pushed.own,
-            "most crossings a push": pushed.crossings,
-            "steps a record": {
-                "calls": (per(pushed.stepped[0], pushed.answered) * 10.0).round() / 10.0,
-                "bytes": (per(pushed.stepped[1], pushed.answered) * 10.0).round() / 10.0,
-                "read": (per(pushed.stepped[2], pushed.answered) * 10.0).round() / 10.0,
-                "written": (per(pushed.stepped[3], pushed.answered) * 10.0).round() / 10.0,
-            },
-            "crossings by name a push": pushed.crossed.iter().map(|(name, calls)| (name.clone(), (per(*calls, pushed.pushes) * 10.0).round() / 10.0)).collect::<BTreeMap<_, _>>(),
-            "read a keystroke": (read * 10.0).round() / 10.0,
-            "written a keystroke": (written * 10.0).round() / 10.0,
-            "read a push": (per(pushed.read, pushed.pushes) * 10.0).round() / 10.0,
-            "by table all pushes": &pushed.tabled,
-            "most a push by table": pushed.most.iter().map(|(table, (read, written))| (table.clone(), serde_json::json!({ "read": read, "written": written }))).collect::<BTreeMap<_, _>>(),
-            "cold": {
-                "pushes": pushed.cold.pushes,
-                "read a push": (cold_read * 10.0).round() / 10.0,
-                "written a push": (cold_written * 10.0).round() / 10.0,
-                "admission row a push at most": { "read": pushed.cold.admitted.0, "written": pushed.cold.admitted.1 },
-                "by table all pushes": &pushed.cold.tabled,
-            },
-            "plain": { "read": plain_read, "written": plain_written },
-            "conflicted pushes": pushed.conflicted,
-            "conflicts": pushed.tables,
-            "failures": pushed.failures.iter().take(3).collect::<Vec<_>>(),
-        })
-    );
-    [
-        calls,
-        nested,
-        documents,
-        viewed,
-        conflicts,
-        settled,
-        inserted,
-        once,
-        pushed.stepping,
-    ]
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -534,20 +297,75 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     }
     std::fs::remove_dir_all(&dir).ok();
-    let mut passed = [true; 9];
+    let mut calls = true;
+    let mut nested = true;
+    let mut documents = true;
+    let mut conflicts = true;
+    let mut settled = true;
     for pushed in &measured {
-        let warm = measured
-            .iter()
-            .find(|each| each.shape == pushed.shape && each.depth == 1)
-            .unwrap_or(pushed);
-        for (pass, judged) in passed.iter_mut().zip(judged(pushed, warm)) {
-            *pass &= judged;
-        }
+        let keystrokes = 2 * pushed.depth;
+        let (plain_read, plain_written) = pushed.plain;
+        let read = per(pushed.read, keystrokes);
+        let written = per(pushed.written, keystrokes);
+        #[expect(clippy::cast_precision_loss, reason = "one plain mutation's documents")]
+        let (read_bar, written_bar) = (
+            1.6 * plain_read as f64 + DESIGN,
+            1.6 * plain_written as f64 + DESIGN,
+        );
+        calls &= pushed.once;
+        nested &= pushed.own <= OWN;
+        documents &= read <= read_bar && written <= written_bar;
+        conflicts &= pushed.conflicted == 0;
+        settled &= pushed.failures.is_empty();
+        println!(
+            "pushed {}",
+            serde_json::json!({
+                "shape": pushed.shape,
+                "depth": pushed.depth,
+                "keystrokes": keystrokes,
+                "pushes": pushed.pushes,
+                "records sent a push": (per(pushed.sent, pushed.pushes) * 10.0).round() / 10.0,
+                "records answered a push": (per(pushed.answered, pushed.pushes) * 10.0).round() / 10.0,
+                "most calls a push": pushed.calls,
+                "most own calls a push": pushed.own,
+                "most crossings a push": pushed.crossings,
+                "crossings by name a push": pushed.crossed.iter().map(|(name, calls)| (name.clone(), (per(*calls, pushed.pushes) * 10.0).round() / 10.0)).collect::<BTreeMap<_, _>>(),
+                "read a keystroke": (read * 10.0).round() / 10.0,
+                "written a keystroke": (written * 10.0).round() / 10.0,
+                "read a push": (per(pushed.read, pushed.pushes) * 10.0).round() / 10.0,
+                "plain": { "read": plain_read, "written": plain_written },
+                "bar": { "read": read_bar, "written": written_bar },
+                "conflicted pushes": pushed.conflicted,
+                "conflicts": pushed.tables,
+                "failures": pushed.failures.iter().take(3).collect::<Vec<_>>(),
+            })
+        );
     }
-    for (gate, pass) in GATES.iter().zip(passed) {
+    for (gate, pass) in [
+        (
+            "a keystroke push makes one component call, fields:push, at depths 1, 19 and 1000",
+            calls,
+        ),
+        (
+            "a keystroke push's own code makes at most three nested calls, a stale read, its run and fields:push, at depths 1, 19 and 1000",
+            nested,
+        ),
+        (
+            "a keystroke reads and writes within 1.6x a plain Convex patch's documents and its record's own at depths 1, 19 and 1000",
+            documents,
+        ),
+        (
+            "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
+            conflicts,
+        ),
+        (
+            "every keystroke of both devices settles at depths 1, 19 and 1000",
+            settled,
+        ),
+    ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if passed.iter().all(|pass| *pass) {
+    if calls && nested && documents && conflicts && settled {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

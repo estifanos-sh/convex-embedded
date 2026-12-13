@@ -7,6 +7,7 @@ import { Inserts } from "./inserts";
 import { Packed } from "./packed";
 import { Paged, pagedValidator } from "./paged";
 import {
+  admissionRowValidator,
   answeredEffectsValidator,
   answerValidator,
   epochValidator,
@@ -24,14 +25,12 @@ import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/carried";
-import { droppedValidator } from "../component/sequenced/collect";
 import { roomClaimValidator, roomFrameValidator } from "../component/room";
 import { pairValidator, versionValidator } from "../component/chunked/version";
-import { enteredValidator, heldLeftValidator, placeValidator } from "../component/chunked/heads";
 import { nextValidator, statusValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Held, Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type {
   Answered,
@@ -48,7 +47,6 @@ import type {
   Hold,
   Lowered,
   Reads,
-  Snapshot,
   Unlanded,
   Written,
 } from "../../../../docs/spec/fields/log.yaml";
@@ -65,6 +63,7 @@ import type {
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Opened, Image } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
  * The wire contract id every request carries ({@link EnvelopeLaw}). Any string here, so a replica
@@ -193,6 +192,7 @@ export const failedValidator = () =>
     gone: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     claims: v.optional(v.array(roomClaimValidator())),
   });
+export type Failed = Infer<ReturnType<typeof failedValidator>>;
 
 /** {@link Run}, {@link Files}, {@link Signed}, {@link Answered}, {@link Ranked}, {@link SupersededLaw}, {@link Departed} */
 export const pushedValidator = () =>
@@ -473,6 +473,57 @@ const leftValidator = () => ({
   hosted: v.optional(v.array(v.object({ field: v.string() }))),
 });
 
+/**
+ * {@link Held}: the replica's admission row as a push call holds it and hands it to each settle,
+ * the component's id of it a string here.
+ */
+const heldValidator = () =>
+  v.union(v.null(), v.object({ ...admissionRowValidator().fields, _id: v.string() }));
+export type HeldAdmission = Infer<ReturnType<typeof heldValidator>>;
+
+const replayedValidator = () =>
+  v.object({
+    ...recordAnswerValidator().fields,
+    ...leftValidator(),
+    contexts: v.number(),
+    admission: heldValidator(),
+    /** Its held verdicts, in its held fields' order, where `fields.push` judged any. */
+    verdicts: v.optional(v.array(heldAnswerValidator())),
+    landed: v.optional(v.array(landedValidator())),
+    folded: v.optional(v.literal(true)),
+    caps: v.optional(v.bytes()),
+  });
+export type Replayed = Infer<ReturnType<typeof replayedValidator>>;
+
+const deferredValidator = () =>
+  v.object({
+    deferred: v.object({
+      push: v.object({ ...loggingValidator().fields, tails: tailsValidator() }),
+      woken: leftValidator().woken,
+      kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
+      fresh: v.array(v.object({ field: v.string(), tail: tailValidator() })),
+    }),
+    rows: v.array(changeValidator()),
+    same: recordAnswerValidator().fields.same,
+    written: leftValidator().written,
+    named: leftValidator().named,
+    numbers: leftValidator().numbers,
+    unmetered: readValidator(),
+    contexts: v.number(),
+  });
+export type Postponed = Infer<ReturnType<typeof deferredValidator>>;
+
+const preparedValidator = () =>
+  v.object({
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), row: v.any() })),
+    /** {@link Walk}: the record's walked views; none where the call walked none for it, which
+     * its run views itself. */
+    seen: v.optional(v.array(v.object({ field: v.string(), view: v.any() }))),
+    behind: v.boolean(),
+    defers: v.boolean(),
+    from: v.optional(v.array(v.object({ field: v.string(), value: v.optional(v.any()) }))),
+  });
+
 /** A held field's chunks as `embedded:pull` answers them once its control started, and as a push
  * answers them with each held member's status ({@link Indexed}). */
 export const startedValidator = () =>
@@ -596,6 +647,10 @@ export const replayValidator = () =>
     named: leftValidator().named,
     numbers: leftValidator().numbers,
     unmetered: readValidator(),
+    room: v.optional(v.number()),
+    run: v.optional(preparedValidator()),
+    /** The call's writer of its held rows and the markers its fence made durable, where its
+     * records hold any (`component/chunked/heads.ts`). */
     held: v.optional(carriedCallValidator()),
     /** The rows the call's records before it inserted, which hold nothing before the call. */
     born: v.optional(v.array(rowValidator())),
@@ -604,7 +659,9 @@ export const replayValidator = () =>
     argued: v.optional(v.array(v.object({ argument: v.string(), value: v.any() }))),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
+    admission: v.optional(heldValidator()),
   });
+export type Replay = Infer<ReturnType<typeof replayValidator>>;
 
 /**
  * A record's replay as its run reads it: the rows its call's earlier records wrote, by
@@ -612,155 +669,64 @@ export const replayValidator = () =>
  * does not name reads. A shared run holds one of each for all its records and adds to them as each
  * returns.
  */
-export type Rerun = Omit<Step, "written" | "holds" | "woken"> & {
+export type Rerun = Omit<Replay, "written" | "holds" | "woken"> & {
   readonly written: ReadonlySet<string>;
-  readonly holds: ReadonlySet<string>;
+  readonly holds?: ReadonlySet<string>;
   readonly woken: ReadonlyMap<string, string>;
 };
 
-/** {@link SeatedLaw} */
-export const owedValidator = () =>
+const usageValidator = () =>
   v.object({
-    table: v.string(),
-    id: v.string(),
-    set: v.record(v.string(), v.any()),
-    unset: v.array(v.string()),
+    documentsRead: v.optional(v.number()),
+    bytesRead: v.optional(v.number()),
+    databaseQueries: v.optional(v.number()),
+    documentsWritten: v.optional(v.number()),
+    bytesWritten: v.optional(v.number()),
+    functionsScheduled: v.optional(v.number()),
+    scheduledFunctionArgsBytes: v.optional(v.number()),
+    filesWritten: v.optional(v.number()),
+    fileWriteBytes: v.optional(v.number()),
+    filesRead: v.optional(v.number()),
+    fileReadBytes: v.optional(v.number()),
   });
 
-/** {@link Hold}, {@link SeatedLaw} */
-export const patchValidator = () =>
+/** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
+export const runValidator = () =>
   v.object({
-    rendered: v.array(
-      v.object({
-        table: v.string(),
-        rowId: v.string(),
-        field: v.string(),
-        value: v.optional(v.any()),
-      }),
-    ),
-  });
-export type Patch = Infer<ReturnType<typeof patchValidator>>;
-
-/** {@link Snapshot} */
-export const handedRowValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), row: v.any() });
-export type HandedRow = Infer<ReturnType<typeof handedRowValidator>>;
-
-/** {@link Hold} */
-export const stepValidator = () =>
-  v.object({
-    ...replayValidator().fields,
-    functionName: v.string(),
-    args: v.any(),
-    rows: v.array(handedRowValidator()),
-    minted: v.array(v.object({ id: v.string(), lineage: v.string() })),
-    left: v.array(
-      v.object({ table: v.string(), rowId: v.string(), name: v.string(), value: v.any() }),
-    ),
-    /** The fold's digests of what each held field's record is expected to leave, by the field,
-     * so a run that left it answers its digest and the value crosses no call
-     * (docs/spec/fields/lineage.yaml, Respelled). */
-    expected: v.array(
-      v.object({
-        field: v.string(),
-        digest: v.string(),
-        unminted: v.optional(v.string()),
-        spelled: v.optional(v.string()),
-      }),
-    ),
-    /** {@link Files} */
-    files: v.array(v.union(carriedValidator(), v.null())),
-    patch: patchValidator(),
-    /** {@link SeatedLaw} */
-    last: v.optional(v.literal(true)),
-  });
-export type Step = Infer<ReturnType<typeof stepValidator>>;
-
-/** {@link Hold} */
-export const steppedValidator = () =>
-  v.object({
-    push: v.object({ ...loggingValidator().fields, tails: tailsValidator() }),
-    woken: leftValidator().woken,
-    kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
-    fresh: v.array(v.object({ field: v.string(), tail: tailValidator() })),
-    /** {@link Rendered} */
-    digests: v.array(v.object({ field: v.string(), digest: v.string() })),
-    rows: v.array(changeValidator()),
-    same: recordAnswerValidator().fields.same,
-    written: leftValidator().written,
-    named: leftValidator().named,
-    numbers: leftValidator().numbers,
-    unmetered: readValidator(),
-    contexts: v.number(),
-    dropped: v.array(droppedValidator()),
-    held: v.optional(
-      v.object({
-        wrote: v.array(rowValidator()),
-        held: v.array(heldLeftValidator()),
-        left: stepValidator().fields.left,
-        spelled: v.array(v.object({ id: v.string(), lineage: v.string() })),
-        gone: v.array(rowValidator()),
-        born: v.array(rowValidator()),
-      }),
-    ),
-    owed: v.array(owedValidator()),
-  });
-export type Stepped = Infer<ReturnType<typeof steppedValidator>>;
-
-/** {@link Hold} */
-export const crossingValidator = () =>
-  v.object({
-    ...batchValidator().omit("kind", "records", "held").fields,
-    identity: v.optional(v.string()),
-    contractId: v.string(),
-    held: v.optional(heldCallValidator()),
+    ...replayValidator().omit("seq", "pushed", "run", "argued").fields,
+    first: v.optional(v.literal(true)),
+    bytes: v.number(),
+    rows: preparedValidator().fields.rows,
+    chain: preparedValidator().fields.from,
     records: v.array(
       v.object({
-        pushed: pushedValidator(),
-        /** {@link Stub} */
-        unrun: v.optional(
-          v.object({
-            error: errorValidator(),
-            gone: v.array(droppedValidator()),
-          }),
-        ),
+        functionName: v.string(),
+        args: v.any(),
+        seq: v.number(),
+        pushed: pushedValidator().omit("args"),
+        need: usageValidator(),
+        rows: usageValidator(),
+        seen: preparedValidator().fields.seen,
+        argued: replayValidator().fields.argued,
       }),
     ),
-    steps: v.array(v.object({ module: v.string(), handle: v.string() })),
-    places: pagedValidator(placeValidator()),
-    rows: pagedValidator(handedRowValidator()),
-    /** {@link Reasked} */
-    caps: v.optional(v.literal(true)),
   });
-export type CrossingArgs = Infer<ReturnType<typeof crossingValidator>>;
+export type RunRequest = Infer<ReturnType<typeof runValidator>>;
 
-/** {@link Hold} */
-export const finalValidator = () =>
+/** {@link Hosted} */
+export const ranValidator = () =>
   v.object({
-    ...patchValidator().fields,
-    owed: v.array(owedValidator()),
-    entered: pagedValidator(enteredValidator()),
-    woken: pagedValidator(rowValidator()),
-    removed: v.array(v.string()),
-    left: stepValidator().fields.left,
-    gone: v.array(rowValidator()),
-    born: v.array(rowValidator()),
-  });
-export type Final = Infer<ReturnType<typeof finalValidator>>;
-
-export const crossAnswerValidator = () =>
-  v.object({
-    answers: v.array(
-      v.object({ ...recordAnswerValidator().fields, counter: v.optional(v.number()) }),
-    ),
-    room: v.number(),
-    chunks: v.optional(pagedValidator(landedValidator())),
+    answers: v.array(replayedValidator()),
     contexts: v.number(),
-    segments: v.array(v.object({ name: v.string(), ms: v.number() })),
-    final: finalValidator(),
+    /** {@link Hosted} */
+    spent: v.record(v.string(), v.number()),
+    ended: v.optional(v.object({ at: v.number(), why: v.string() })),
+    refused: v.optional(
+      v.object({ at: v.number(), error: errorValidator(), limit: v.optional(v.string()) }),
+    ),
     caps: v.optional(v.bytes()),
   });
-export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
+export type Ran = Infer<ReturnType<typeof ranValidator>>;
 
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
@@ -894,11 +860,16 @@ export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
 
 /** What a replicated mutation's transport answers: a record's replay, deferred or not, a nested
  * call's, or a forwarded call's value. */
-export const transportedValidator = () => v.union(joinedValidator(), forwardedValidator());
+export const transportedValidator = () =>
+  v.union(replayedValidator(), deferredValidator(), joinedValidator(), forwardedValidator());
 
 /** {@link ForwardLaw} */
 export const mutationTransportValidator = () =>
-  v.union(v.object({ join: joinValidator() }), v.object({ forward: forwardValidator() }));
+  v.union(
+    v.object({ replay: replayValidator() }),
+    v.object({ join: joinValidator() }),
+    v.object({ forward: forwardValidator() }),
+  );
 
 /** {@link Claim} */
 export class Envelopes {

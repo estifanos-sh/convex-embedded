@@ -12,12 +12,14 @@ import { componentsGeneric } from "convex/server";
 import { v } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { getTimerTime } from "../../src/lib/time";
 import { Limit } from "../../src/lib/limit";
 import { Minted } from "../../src/lib/minted";
 import { DocumentSize } from "../../src/lib/size";
 import { TableNumber } from "../../src/lib/table";
+import { Meter } from "../../src/component/meter";
 import { Computed } from "../../src/server/computed";
 import { Digests } from "../../src/server/digests";
 import { Installation } from "../../src/server/installation";
@@ -26,8 +28,7 @@ import { Mutation } from "../../src/server/mutation";
 import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
 import { Same } from "../../src/server/same";
-import { type Step, stepValidator, steppedValidator } from "../../src/server/batch";
-import { stepOf } from "./steps";
+import { type RunRequest, ranValidator, runValidator } from "../../src/server/batch";
 import { Crossed } from "../../src/server/crossed";
 import type { Convex } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -121,7 +122,7 @@ export class InsertCost {
     };
   }
 
-  static #step(this: void, rows: number): Step {
+  static #request(this: void, rows: number): RunRequest {
     const ids = Array.from({ length: rows }, (_, at) => {
       const bits = new Uint8Array(16);
       new DataView(bits.buffer).setUint32(12, at + 1);
@@ -137,15 +138,49 @@ export class InsertCost {
     ids.forEach((id, n) =>
       prints.set(digests.digest(id, { run: "r", n, body: "", _id: id }, []), n * 8),
     );
-    const step: Step = {
-      ...stepOf(NAME, { run: "r", rows }, 1),
+    return {
+      replicaId: "1".repeat(32),
+      replicaRoot: "1".repeat(32),
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+      epoch: null,
+      acked: 0,
+      written: [],
+      tails: [],
+      woken: [],
+      named: [],
       numbers: [{ table: TABLE, number: NUMBER }],
+      unmetered: Meter.UNREAD,
+      admission: null,
+      room: 64,
+      bytes: Limit.OF.bytesRead,
+      rows: [],
+      records: [
+        {
+          functionName: NAME,
+          args: { run: "r", rows },
+          seq: 1,
+          pushed: {
+            functionName: NAME,
+            counter: 1,
+            clock: 1,
+            minted: rows,
+            fields: [],
+            logicalFingerprint: "",
+            mutationTime: 1,
+            randomSeed: SEED,
+            rows: prints.buffer,
+            inserts: ids.join(","),
+            schedules: [],
+            uploads: [],
+            files: [],
+            revisionCheckpoints: [],
+          },
+          need: {},
+          rows: {},
+          seen: [],
+        },
+      ],
     };
-    step.pushed.minted = rows;
-    step.pushed.randomSeed = SEED;
-    step.pushed.rows = prints.buffer;
-    step.pushed.inserts = ids.join(",");
-    return step;
   }
 
   static async #fill(
@@ -178,21 +213,25 @@ export class InsertCost {
       plain.push(getTimerTime() - began);
       const calls: Calls = { inserts: 0, reads: 0, normalized: 0, component: 0, pushed: 0 };
       const stubs: object = { ctx: InsertCost.#ctx(calls) };
-      const step = InsertCost.#step(rows);
+      const request = InsertCost.#request(rows);
       began = getTimerTime();
-      const stepped = await new Runs(Reflect.get(stubs, "ctx"), replays).run(step);
+      const answer = await new Runs(Reflect.get(stubs, "ctx"), replays).run(request);
       ran.push(getTimerTime() - began);
-      const rowsAnswered = stepped.rows;
+      if (answer.answers.length !== 1 || answer.refused !== undefined || answer.ended !== undefined)
+        throw new EmbeddedInvariantError(
+          `inserted: ${answer.answers.length} of 1 answered, ${JSON.stringify(answer.refused ?? answer.ended)}`,
+        );
+      const rowsAnswered = answer.answers[0]?.rows ?? [];
       measured = {
         calls,
         crossing: {
-          request: DocumentSize.value(Crossed.encode(stepValidator(), step)),
+          request: DocumentSize.value(Crossed.encode(runValidator(), request)),
           pushed: calls.pushed,
-          answered: DocumentSize.value(Crossed.encode(steppedValidator(), stepped)),
+          answered: DocumentSize.value(Crossed.encode(ranValidator(), answer)),
         },
         at:
           rowsAnswered.filter((change) => "at" in change).length +
-          Same.decode(stepped.same ?? []).length,
+          Same.decode(answer.answers[0]?.same ?? []).length,
       };
     }
     if (measured === undefined) throw new EmbeddedInvariantError("inserted: no round ran");

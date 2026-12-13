@@ -2,7 +2,7 @@ import type { Value } from "convex/values";
 
 import type { Doc } from "../server";
 import type { HeldVerdicts, Bare } from "../sequenced/answers";
-import type { Admitted, Entry, Logged } from "./log";
+import type { Entry } from "./log";
 import type { Framed } from "./patched";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Snap } from "./snapshot";
@@ -115,7 +115,7 @@ export interface Source {
     keep: { bytes: number; documents: number },
   ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }>;
   /** {@link Hold} */
-  log(logs: Logs, verdicts: readonly Kept[], admitted: Admitted<Logged>): Promise<void>;
+  log(logs: Logs, verdicts: readonly Kept[]): Promise<void>;
   refuse(error: unknown): Promise<Error | undefined>;
   kind(table: string, name: string): Kind | undefined;
 }

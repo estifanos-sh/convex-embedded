@@ -7,11 +7,7 @@
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "paths": {
-      "@estifanos-sh/convex-embedded/_generated/component.js": [
-        "./src/component/_generated/component.ts"
-      ],
       "@estifanos-sh/convex-embedded/browser": ["./src/browser.ts"],
-      "@estifanos-sh/convex-embedded/internal/keyrings": ["./src/keyrings/keyrings.ts"],
       "@estifanos-sh/convex-embedded/internal/local": ["./src/local/generated.ts"],
       "@estifanos-sh/convex-embedded/internal/replicated": ["./src/server/module.ts"],
       "@estifanos-sh/convex-embedded/internal/settle": ["./src/server/settled.ts"],

@@ -168,8 +168,8 @@ Replay:
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
     inserted, and it reads the `mints` pages a record's inserts reach in one index range for each
     run of consecutive pages of a prefix, so an insert spends no index range of its own. A record writing fields held as chunks (fields/merge.yaml, Holds)
-    reads its rows on the stale snapshot before its handler, the one read of them, and the push's
-    step for the record reads their `S` there before it runs (fields/log.yaml, Hold): a
+    reads its rows on the stale snapshot before its handler, the one read of them, and its run's
+    one `fields:push`, after its last record, reads their `S` there (fields/log.yaml, Hold): a
     stale answer stands only where its snapshot is the transaction's own, which Convex may choose
     older (runtime/meta.yaml, Stale), and any other ends the call before the record; a row is read
     in the transaction otherwise only by the handler that reads it and the patch that writes its
@@ -203,14 +203,20 @@ Replay:
     patch, replace or delete, and did not insert, in a table with collaborative fields
     (fields/log.yaml, Fence): one insert of a component row, which reads nothing, and its entry in
     the pass that deletes the fences it supersedes, with a pass's marker and schedule for each
-    `arrayItems` of the record's fences, counted as the run writes the row, for no plain write's fence is one the handler's metrics leave;
+    `arrayItems` of the record's fences, counted as the run writes the row, for no plain write's fence is one the handler's metrics leave; and, where the
+    record renders a field its log may write back (a written verdict, or a row its run started),
+    the module's second call (`fields.rendered`), which spends its context again;
     and its replay, alone or in a run, refuses the record `limitExceeded`, writing
     nothing, where its handler read past them, before its log starts or it defers, and again for
     that read once it logged, and a run whose last log finds no room fails at the record whose
     handler read past it, so no log crosses a limit as its module loads, which fails the
     transaction uncatchably; the device, whose meter charged its run's patch of the row, holds the
     log back from the start as its record's call logs it as the call's first, the admit's terms
-    always, for it cannot see whether the call admitted before it: a record later in its call or
+    always, for it cannot see whether the call admitted before it, and the module's second call
+    from the moment the record renders (fields/log.yaml, Deferred), which it holds once its run
+    writes a collaborative field, creates or retains a revision, or calls an application function
+    on the transaction's snapshot, for it cannot tell a merge on rows its transaction never held
+    from a write at head, and never where the record does none of these: a record later in its call or
     in a run that finds less room is cut to a call of its own, never refused there, so its verdict
     is the one it meets as a call's first. A field the push's view read started writes no start,
     and its fold reads in the transaction only its control, by the id its patch reads it by, every
@@ -225,7 +231,7 @@ Replay:
     a write plain Convex would apply is worse than a metric only a handler at the cap can see. The push holds that back before the record runs,
     through the call's end, so a record the call cannot log and hold ends the call at its boundary,
     or, as its first, settles refused, never failing the call untyped. It holds the once term as
-    the call that spends it, the push, its module's context as the build counted it
+    the call that spends it, `fields:push`, its module's context as the build counted it
     (Guarded), with what its hold and log read of the writer once; and a refusal's
     settle against the fold and hold of a record that applies, the larger of the two, for a record
     either settles refused or holds, never both; and once a record ran, the
@@ -238,8 +244,8 @@ Replay:
     the same terms: the push's context, the
     admit, the record's call's load, the replay's settle and the refusal's, its log and its fences,
     a row's once a record however often its run writes it, each insert's lineage,
-    and a held field's log and hold, their once term as the push holds it, in the push's one
-    call with what it reads of the writer once, so it never admits a record the
+    and a held field's log and hold, their once term as the push holds it, in the run's one
+    `fields:push` with what it reads of the writer once, so it never admits a record the
     deployment refuses.
   from: [Convex, principles.NoLoss]
 
@@ -342,8 +348,8 @@ Line:
 Viewed:
   rule: >-
     A push reads no held field in its transaction before a record runs: the run reads each held
-    row a record names on the stale snapshot, and the push's step for each record reads the fields' `S`
-    there before it runs (Replay), a page of fields a query, past the first only while the room
+    row a record names on the stale snapshot, and its one `fields:push` reads the fields' `S` there
+    after its last record (Replay), a page of fields a query, past the first only while the room
     left holds one more as costly as the costliest before it. So a record holds back past its
     handler only what that push spends for its held fields in the transaction (`reserve`), and the
     call starts a record only while the transaction holds that reserve and the line (Line): a
@@ -509,7 +515,7 @@ Spent:
     (`stepArgumentBytes`); `insertDocumentsWritten` and `insertBytesWritten`, the row each insert of
     a minted id into a table a collaborative value may name files beyond the row itself, its
     `insertions` row (`component/sequenced/insertions.ts`, `fields/lineage.yaml`, Filed), which the
-    record's push writes in its transaction, besides four copies of its table's
+    record's `fields/push` writes in the push's transaction, besides four copies of its table's
     name; an insert into any other table files none; and, for every insert, once a record for each
     id prefix its inserts name, the prefix's `minters` row, read, and written where no record filed
     it before, a component row; `mintBytes`, one whole `mints` page of 32 ids, read and written once
@@ -542,8 +548,8 @@ Spent:
     component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
     marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores,
     which the replay answers that file by (`component/uploads.ts`). `held*`, what a record writing
-    fields the device holds as chunks (`component/chunked/push.ts`) spends past its handler in the
-    push's step for it, every read of its view and its hold's draft on the stale snapshot
+    fields the device holds as chunks (`component/chunked/push.ts`) spends past its handler in its
+    run's one `fields:push`, every read of its view and its hold's draft on the stale snapshot
     charging nothing: once a call, the writer's admission row, read by its id and written
     (`Meter.ADMITTED`), the receipts its verdicts are kept on, the forgotten markers and the one
     wake of every row it logs; `heldRowIndexRanges`, each row a fold may write back: the patch's
@@ -557,7 +563,7 @@ Spent:
     inserted: the insert's id range holds it (Convex's database crate, `register_new_id` and
     `record_indexed_directly`, at cc67c95) (fields/log.yaml, Born).
     `heldFieldDocumentsWritten` is what one held field's hold writes past the documents of its
-    containers, which neither meter holds back: the push's hold counts them as its draft writes
+    containers, which neither meter holds back: `fields:push`'s hold counts them as its draft writes
     them, and leaves a field's records logged for the settle where they would leave the
     transaction less than what the push writes after them (fields/log.yaml, Hold). Its control, the dictionary entries of the row value's adoption and of its writer, and
     the patch of the value into its row, each once, a field the meter knows started writing the

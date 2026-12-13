@@ -9,7 +9,7 @@ import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
-import { type Answer, Folder, type Roomed, type Taken } from "./chunked/fold";
+import { type Answer, Folder, type Roomed } from "./chunked/fold";
 import { Host, type Viewed } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
@@ -331,8 +331,7 @@ export const log = mutation({
     return pagedValidator(v.id("chunkRows"));
   },
   handler: async (ctx, { verdicts, rows, forget, marked, ...args }) => {
-    const store = new ConvexStore(ctx);
-    const log = new Log(store, store);
+    const log = new Log(new ConvexStore(ctx));
     const decoded = Paged.decode(rows);
     if (marked === true) return Paged.encode(await log.insert(args.writer, decoded));
     await new Receipts(ctx.db, args.writer).hold(Paged.decode(verdicts ?? []));
@@ -479,15 +478,7 @@ export const drafted = internalQuery({
     return v.object({
       full: v.boolean(),
       answers: pagedValidator(v.object({ folded: heldValidator(), held: v.boolean() })),
-      taken: pagedValidator(
-        v.array(
-          v.object({
-            writer: v.string(),
-            counter: v.number(),
-            reference: v.optional(v.bytes()),
-          }),
-        ),
-      ),
+      taken: pagedValidator(v.array(v.object({ writer: v.string(), counter: v.number() }))),
       writes: pagedValidator(draftedValidator()),
       flips: pagedValidator(
         v.object({ writer: v.string(), counter: v.number(), code: v.string() }),
@@ -563,7 +554,7 @@ const folds = async (
   const patched = new Patched();
   const left = { bytes: 0, documents: 0 };
   const holds = new Map<string, { held: boolean; left: boolean }>();
-  const taken: Taken[][] = [];
+  const taken: { writer: string; counter: number }[][] = [];
   for (const { unstarted, left: seated, framed, logged, cuts, room, ...field } of fields) {
     const cut = through === undefined ? undefined : cuts?.[through - 1];
     const asked =

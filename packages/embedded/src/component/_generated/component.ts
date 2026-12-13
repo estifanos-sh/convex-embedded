@@ -475,6 +475,97 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     fields: {
+      admit: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          caps?: true;
+          epoch: string | null;
+          identity?: string;
+          records: Array<{ counter: number; seed: string }>;
+          replicaId: string;
+          root: string;
+        },
+        {
+          admission: null | {
+            _id: string;
+            acked?: number;
+            clock: number;
+            identity?: string;
+            readyThrough: number;
+            root?: string;
+            sealed?: true;
+            writer: string;
+          };
+          answers: Array<{
+            bare?: Array<
+              Array<{ digest: string; field: string; own?: number }>
+            >;
+            clock?: number;
+            effects?: {
+              inserts?: string;
+              revisions?: Array<{ ordinal: number; revId: string }>;
+              schedules?: Array<{ id: string; ordinal: number }>;
+              uploads?: Array<{ ordinal: number; url: string }>;
+            };
+            error?: {
+              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+              data?: any;
+              reason?: string;
+              refusal?: "limitExceeded";
+            };
+            fields?: Array<{ field: string }>;
+            held?: {
+              code?: string;
+              corrections?: Array<
+                Array<{ at: number; correction: ArrayBuffer }>
+              >;
+              each: string;
+              keyed?: Array<
+                Array<{
+                  address: Array<string>;
+                  at: number;
+                  field: string;
+                  more?: true;
+                  row: ArrayBuffer;
+                }>
+              >;
+            };
+            outcome:
+              | "merge"
+              | "head"
+              | "none"
+              | "rejected"
+              | "limitExceeded"
+              | "reclaimed"
+              | "acked"
+              | "out-of-order"
+              | "clock"
+              | "unbound"
+              | "taken"
+              | "held";
+            readyThrough: number;
+            stamp?: number;
+            wait?: {
+              backlog: number;
+              rowId: string;
+              seq: number;
+              table: string;
+              ts: bigint;
+            };
+          }>;
+          bound: boolean;
+          caps?: ArrayBuffer;
+        },
+        Name
+      >;
+      born: FunctionReference<
+        "mutation",
+        "internal",
+        { fields: Array<{ field: string; kind: any }> },
+        null,
+        Name
+      >;
       collect: FunctionReference<
         "mutation",
         "internal",
@@ -794,51 +885,216 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          acked: number;
-          asked?: Array<{ counter: number; seed: string }>;
+          admission?: null | {
+            _id: string;
+            acked?: number;
+            clock: number;
+            identity?: string;
+            readyThrough: number;
+            root?: string;
+            sealed?: true;
+            writer: string;
+          };
           caps?: true;
-          carried?: true;
-          contractId: string;
-          epoch: string | null;
-          from?: number;
-          held?: {
-            after?: bigint;
+          heads?: {
+            after: { bytesWritten: number; documentsWritten: number };
+            born: Array<Array<{ rowId: string; table: string }>>;
             forget: Array<string>;
-            members: Array<string>;
+            identity?: string;
+            places: Array<
+              Array<{
+                field: string;
+                kind: any;
+                name: string;
+                row: {
+                  bytes: number;
+                  digest: string;
+                  entries?: any;
+                  entry?: { counter: number; nonce: string };
+                  framed: {
+                    absent?: true;
+                    base: number;
+                    row: string;
+                    stored: number;
+                  };
+                  gone?: true;
+                  present: boolean;
+                  rest: number;
+                  room?: string;
+                  value: any;
+                };
+                rowId: string;
+                table: string;
+              }>
+            >;
+            records: Array<{
+              argued?: true;
+              counter: number;
+              held: Array<
+                Array<{
+                  argument?: string;
+                  counter: number;
+                  declared?: string;
+                  edit?: ArrayBuffer;
+                  emptied?: true;
+                  field: string;
+                  left:
+                    | { kind: "removed" }
+                    | { kind: "unwritten"; lifted?: true }
+                    | {
+                        digest: string;
+                        kind: "wrote";
+                        names?: true;
+                        restored?: true;
+                        spelled?: string;
+                        value?: any;
+                      };
+                  name: string;
+                  pair: {
+                    control?: { counter: number; nonce: string };
+                    row?: { counter: number; nonce: string };
+                    seed?: string;
+                  };
+                  rowId: string;
+                  rows: Array<{ address: Array<string>; row: ArrayBuffer }>;
+                  table: string;
+                }>
+              >;
+              wrote: Array<Array<{ rowId: string; table: string }>>;
+            }>;
+            spelled: Array<Array<{ id: string; lineage: string }>>;
             whole: boolean;
             writer: string;
           };
-          identity?: string;
-          partition?: string;
-          places: Array<
-            Array<{
+          records: Array<{
+            acked: number;
+            admits?: Array<{ principal: string; row: string; table: string }>;
+            adopted: Array<{
               field: string;
               kind: any;
-              name: string;
-              row: {
-                bytes: number;
-                digest: string;
-                entries?: any;
-                entry?: { counter: number; nonce: string };
-                framed: {
-                  absent?: true;
-                  base: number;
-                  row: string;
-                  stored: number;
-                };
-                gone?: true;
-                present: boolean;
-                rest: number;
-                room?: string;
-                value: any;
-              };
-              rowId: string;
-              table: string;
-            }>
-          >;
-          records: Array<{
-            pushed: {
+              owner: { name: string; rowId: string; table: string };
+              step: { digest: string; row?: ArrayBuffer };
+            }>;
+            beyond?: {
+              deleted: number;
+              files: number;
+              plain: number;
+              removed: number;
+            };
+            bump: Array<Array<{ rowId: string; table: string }>>;
+            clock: number;
+            effects?: {
+              inserts: string;
+              revisions: Array<{ ordinal: number; revId: string }>;
+              schedules: Array<{ id: string; ordinal: number }>;
+              uploads: Array<{ ordinal: number; url: string }>;
+            };
+            envelope: {
               args: any;
+              functionName: string;
+              idPaths: any;
+              inserts: string;
+              localSchedules: any;
+              logicalFingerprint: string;
+              mutationId: number;
+              mutationTime: number;
+              randomSeed: ArrayBuffer;
+              replicaId: string;
+              revisionCheckpoints: any;
+              runtime: string;
+              uploads: any;
+            };
+            epoch: string | null;
+            fence: Array<Array<{ rowId: string; table: string }>>;
+            fields: Array<{
+              at?: number;
+              cap?: string;
+              compile?: {
+                digest?: string;
+                head?: any;
+                heads?: Array<{
+                  count?: number;
+                  from?: number;
+                  path: string;
+                  table: string;
+                }>;
+                ids?: Array<{
+                  count?: number;
+                  from?: number;
+                  path: string;
+                  table: string;
+                }>;
+                written?: any;
+              };
+              field: string;
+              held?: { value?: any } | { digest: string; unmoved: boolean };
+              kind: any;
+              owner: { name: string; rowId: string; table: string };
+              refused?: true;
+              rendered?: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                    unit: number;
+                  }
+                | {
+                    key: string;
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
+              started: boolean;
+              upTo?: bigint;
+              wake?: string;
+            }>;
+            filed: Array<string>;
+            from?: number;
+            identity?: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
+            minted: number;
+            outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
+            rendering: boolean;
+            room?: {
               claims?: Array<{
                 cells: Array<{ cell: string; rowId: string; table: string }>;
                 counter: number;
@@ -850,154 +1106,177 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 };
                 writer: string;
               }>;
-              clock: number;
-              counter: number;
-              failed?: {
-                claims?: Array<{
-                  cells: Array<{ cell: string; rowId: string; table: string }>;
-                  counter: number;
-                  frame: {
-                    arrivals?: Array<{ rowId: string; table: string }>;
-                    header: ArrayBuffer;
-                    room: string;
-                    signature: ArrayBuffer;
-                  };
-                  writer: string;
-                }>;
-                error: {
-                  code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-                  data?: any;
-                  reason?: string;
-                  refusal?: "limitExceeded";
-                };
-                gone?: Array<{ rowId: string; table: string }>;
-              };
-              fields: Array<{
-                argument?: string;
-                cap?: string;
-                expected?: any;
-                field: string;
-                row: ArrayBuffer;
-                rowId: string;
-                seed?: string;
-                table: string;
-                upTo?: bigint;
-              }>;
-              files: Array<{
-                frame: Array<{ function: string; index: number }>;
-                ordinal: number;
-                storageId: string;
-              }>;
               frames?: Array<{
                 arrivals?: Array<{ rowId: string; table: string }>;
                 header: ArrayBuffer;
                 room: string;
                 signature: ArrayBuffer;
               }>;
-              functionName: string;
-              held?: Array<{
-                argument?: string;
-                counter: number;
-                edit?: ArrayBuffer;
-                emptied?: true;
-                field: string;
-                name: string;
-                pair: {
-                  control?: { counter: number; nonce: string };
-                  row?: { counter: number; nonce: string };
-                  seed?: string;
-                };
-                rowId: string;
-                rows: Array<{ address: Array<string>; row: ArrayBuffer }>;
-                table: string;
-              }>;
-              idPaths?: any;
-              inserts: string;
-              logicalFingerprint: string;
-              minted: number;
-              mutationTime: number;
-              oversize?: number;
-              randomSeed: string;
-              reads?: Array<{ rowId: string; table: string }>;
-              revisionCheckpoints: Array<
-                | {
-                    frame: Array<{ function: string; index: number }>;
-                    insert?: number;
-                    operation: "create" | "retain";
-                    ordinal: number;
-                    rowId: string;
-                    table: string;
-                  }
-                | {
-                    frame: Array<{ function: string; index: number }>;
-                    operation: "restore";
-                    ordinal: number;
-                    revision: {
-                      code?:
-                        | "EMBEDDED_REJECTED"
-                        | "EMBEDDED_INADMISSIBLE"
-                        | "EMBEDDED_REPLAY_RECLAIMED";
-                      createdAt: number;
-                      data?: any;
-                      deleted: boolean;
-                      mutationId: string;
-                      origin: "savepoint" | "rejected" | "displaced" | "delete";
-                      parentRevId?: string;
-                      revId: string;
-                      rowId: string;
-                      status: "active" | "retained";
-                      table: string;
-                      value?: any;
-                    };
-                    rowId: string;
-                    table: string;
-                  }
-              >;
-              rows?: ArrayBuffer;
-              schedules: Array<{ ordinal: number }>;
-              sealed?: Array<{
-                envelope: ArrayBuffer;
-                field: string;
-                reads: Array<ArrayBuffer>;
+              plain?: true;
+              read?: Array<string>;
+              sealed?: Array<{ handle: string; row: string; table: string }>;
+              units?: Array<{
+                cells: Array<string>;
+                room?: string;
                 rowId: string;
                 table: string;
+                unit: string;
               }>;
-              unfolded?: Array<{
-                field: string;
-                name: string;
-                rowId: string;
-                table: string;
-              }>;
-              uploads: Array<{ ordinal: number }>;
             };
-            unrun?: {
-              error: {
-                code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-                data?: any;
-                reason?: string;
-                refusal?: "limitExceeded";
-              };
-              gone: Array<{
-                fields: Array<string>;
-                rowId: string;
+            root: string;
+            rows: Array<ArrayBuffer>;
+            seq: number;
+            starts?: Array<{
+              digest: string;
+              field: string;
+              ids?: Array<{
+                count?: number;
+                from?: number;
+                path: string;
                 table: string;
               }>;
+              kind: any;
+              owner: { name: string; rowId: string; table: string };
+              written?: any;
+            }>;
+            writer: ArrayBuffer;
+          }>;
+          tails: Array<{
+            field: string;
+            tail: {
+              absorbed?: Array<{
+                after: ArrayBuffer;
+                body: string;
+                origins: Array<{
+                  first: string;
+                  left?: string;
+                  right?: string;
+                  seq: number;
+                  ts: bigint;
+                }>;
+                slot: string;
+                through: ArrayBuffer;
+                units: Array<{
+                  index: number;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+              }>;
+              covered: ArrayBuffer;
+              digest?: string;
+              fixed: ArrayBuffer;
+              ids?: Array<{ id: string; key?: string }>;
+              lists?: Array<{
+                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                slot: string;
+              }>;
+              opened?: bigint;
+              rows: Array<{
+                refused?: true;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
+              shown: ArrayBuffer;
             };
           }>;
-          replicaId: string;
-          replicaRoot: string;
-          retired?: Array<string>;
-          rows: Array<Array<{ row: any; rowId: string; table: string }>>;
-          steps: Array<{ handle: string; module: string }>;
-          waited?: { counter: number; rows: number };
         },
         {
-          answers: Array<{
+          caps?: ArrayBuffer;
+          heads?: {
+            entered: Array<
+              Array<{
+                kind: any;
+                name: string;
+                present: boolean;
+                rowId: string;
+                table: string;
+                value?: any;
+                version: { counter: number; nonce: string };
+              }>
+            >;
+            landed: Array<
+              Array<{
+                chunks:
+                  | {
+                      kind: "unstarted";
+                      own?: number;
+                      row: {
+                        digest: string;
+                        version?: { counter: number; nonce: string };
+                      };
+                    }
+                  | {
+                      chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+                      control: { counter: number; nonce: string };
+                      directory?: ArrayBuffer;
+                      kind: "started";
+                      maps: Array<ArrayBuffer>;
+                      members?: Array<{
+                        index?: number;
+                        next?: {
+                          from: number;
+                          index?: number;
+                          ready?: number;
+                          status: null | { counter: number; through?: number };
+                          writer: string;
+                        };
+                        ready?: number;
+                        sealed?: true;
+                        status: null | { counter: number; through?: number };
+                        writer: string;
+                      }>;
+                      nested: Array<{
+                        address: Array<string>;
+                        directory?: ArrayBuffer;
+                        router: ArrayBuffer;
+                      }>;
+                      own?: number;
+                      raw?: any;
+                      router: ArrayBuffer;
+                      row: {
+                        digest: string;
+                        version?: { counter: number; nonce: string };
+                      };
+                      seed: string;
+                      seeded?: { counter: number; nonce: string };
+                      status: null | { counter: number; through?: number };
+                    };
+                field: string;
+              }>
+            >;
+            records: Array<{
+              counter: number;
+              held: Array<
+                Array<{
+                  code?: string;
+                  correction?: ArrayBuffer;
+                  rows?: Array<
+                    Array<{ address: Array<string>; row: ArrayBuffer }>
+                  >;
+                  verdict: "applied" | "reminted" | "replaced" | "refused";
+                }>
+              >;
+            }>;
+            woken: Array<Array<{ rowId: string; table: string }>>;
+          };
+          records: Array<{
+            admission: null | {
+              _id: string;
+              acked?: number;
+              clock: number;
+              identity?: string;
+              readyThrough: number;
+              root?: string;
+              sealed?: true;
+              writer: string;
+            };
             bare?: Array<
               Array<{ digest: string; field: string; own?: number }>
             >;
+            born: Array<Array<string>>;
             clock?: number;
-            counter?: number;
             effects?: {
               inserts?: string;
               revisions?: Array<{ ordinal: number; revId: string }>;
@@ -1041,11 +1320,362 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               | "taken"
               | "held";
             readyThrough: number;
-            rows: Array<
-              | { at: number; fields: any }
-              | { fields?: any; rowId: string; table: string }
+            rendered: Array<{
+              cuts: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                    unit: number;
+                  }
+                | {
+                    key: string;
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
+              digest?: string;
+              field: string;
+              log: string;
+              passed: boolean;
+            }>;
+            stamp?: number;
+            tails: Array<{
+              field: string;
+              tail: {
+                absorbed?: Array<{
+                  after: ArrayBuffer;
+                  body: string;
+                  origins: Array<{
+                    first: string;
+                    left?: string;
+                    right?: string;
+                    seq: number;
+                    ts: bigint;
+                  }>;
+                  slot: string;
+                  through: ArrayBuffer;
+                  units: Array<{
+                    index: number;
+                    row: ArrayBuffer;
+                    seq: number;
+                    ts: bigint;
+                  }>;
+                }>;
+                covered: ArrayBuffer;
+                digest?: string;
+                fixed: ArrayBuffer;
+                ids?: Array<{ id: string; key?: string }>;
+                lists?: Array<{
+                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                  slot: string;
+                }>;
+                opened?: bigint;
+                rows: Array<{
+                  refused?: true;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+                shown: ArrayBuffer;
+              };
+            }>;
+            wait?: {
+              backlog: number;
+              rowId: string;
+              seq: number;
+              table: string;
+              ts: bigint;
+            };
+          }>;
+          spent: Record<string, number>;
+        },
+        Name
+      >;
+      refuse: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          admission?: null | {
+            _id: string;
+            acked?: number;
+            clock: number;
+            identity?: string;
+            readyThrough: number;
+            root?: string;
+            sealed?: true;
+            writer: string;
+          };
+          claims?: Array<{
+            cells: Array<{ cell: string; rowId: string; table: string }>;
+            counter: number;
+            frame: {
+              arrivals?: Array<{ rowId: string; table: string }>;
+              header: ArrayBuffer;
+              room: string;
+              signature: ArrayBuffer;
+            };
+            writer: string;
+          }>;
+          clock: number;
+          envelope: {
+            args: any;
+            functionName: string;
+            idPaths: any;
+            inserts: string;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          epoch: string | null;
+          error: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          from?: number;
+          gone: Array<{ fields: Array<string>; rowId: string; table: string }>;
+          held?: {
+            code?: string;
+            corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
+            each: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
             >;
-            same?: Array<number>;
+          };
+          identity?: string;
+          keyed?: Array<
+            Array<{
+              address: Array<string>;
+              at: number;
+              field: string;
+              more?: true;
+              row: ArrayBuffer;
+            }>
+          >;
+          minted: number;
+          root: string;
+          rows: Array<ArrayBuffer>;
+          writer: ArrayBuffer;
+        },
+        {
+          admission: null | {
+            _id: string;
+            acked?: number;
+            clock: number;
+            identity?: string;
+            readyThrough: number;
+            root?: string;
+            sealed?: true;
+            writer: string;
+          };
+          admitted: boolean;
+          bare?: Array<Array<{ digest: string; field: string; own?: number }>>;
+          clock?: number;
+          effects?: {
+            inserts?: string;
+            revisions?: Array<{ ordinal: number; revId: string }>;
+            schedules?: Array<{ id: string; ordinal: number }>;
+            uploads?: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          fields?: Array<{ field: string }>;
+          held?: {
+            code?: string;
+            corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
+            each: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
+          };
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock"
+            | "unbound"
+            | "taken"
+            | "held";
+          readyThrough: number;
+          stamp?: number;
+          wait?: {
+            backlog: number;
+            rowId: string;
+            seq: number;
+            table: string;
+            ts: bigint;
+          };
+        },
+        Name
+      >;
+      rendered: FunctionReference<
+        "mutation",
+        "internal",
+        { writes: Array<{ digest: string; log: string; raises: boolean }> },
+        null,
+        Name
+      >;
+      resent: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          admission: null | {
+            _id: string;
+            acked?: number;
+            clock: number;
+            identity?: string;
+            readyThrough: number;
+            root?: string;
+            sealed?: true;
+            writer: string;
+          };
+          caps?: true;
+          records: Array<{
+            acked: number;
+            clock: number;
+            envelope: {
+              args: any;
+              functionName: string;
+              idPaths: any;
+              inserts: string;
+              localSchedules: any;
+              logicalFingerprint: string;
+              mutationId: number;
+              mutationTime: number;
+              randomSeed: ArrayBuffer;
+              replicaId: string;
+              revisionCheckpoints: any;
+              runtime: string;
+              uploads: any;
+            };
+            epoch: string | null;
+            from?: number;
+            identity?: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
+            minted: number;
+            root: string;
+            rows: Array<ArrayBuffer>;
+            writer: ArrayBuffer;
+          }>;
+        },
+        {
+          answers: Array<{
+            bare?: Array<
+              Array<{ digest: string; field: string; own?: number }>
+            >;
+            clock?: number;
+            effects?: {
+              inserts?: string;
+              revisions?: Array<{ ordinal: number; revId: string }>;
+              schedules?: Array<{ id: string; ordinal: number }>;
+              uploads?: Array<{ ordinal: number; url: string }>;
+            };
+            error?: {
+              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+              data?: any;
+              reason?: string;
+              refusal?: "limitExceeded";
+            };
+            fields?: Array<{ field: string }>;
+            held?: {
+              code?: string;
+              corrections?: Array<
+                Array<{ at: number; correction: ArrayBuffer }>
+              >;
+              each: string;
+              keyed?: Array<
+                Array<{
+                  address: Array<string>;
+                  at: number;
+                  field: string;
+                  more?: true;
+                  row: ArrayBuffer;
+                }>
+              >;
+            };
+            outcome:
+              | "merge"
+              | "head"
+              | "none"
+              | "rejected"
+              | "limitExceeded"
+              | "reclaimed"
+              | "acked"
+              | "out-of-order"
+              | "clock"
+              | "unbound"
+              | "taken"
+              | "held";
+            readyThrough: number;
             stamp?: number;
             wait?: {
               backlog: number;
@@ -1056,101 +1686,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
           }>;
           caps?: ArrayBuffer;
-          chunks?: Array<
-            Array<{
-              chunks:
-                | {
-                    kind: "unstarted";
-                    own?: number;
-                    row: {
-                      digest: string;
-                      version?: { counter: number; nonce: string };
-                    };
-                  }
-                | {
-                    chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-                    control: { counter: number; nonce: string };
-                    directory?: ArrayBuffer;
-                    kind: "started";
-                    maps: Array<ArrayBuffer>;
-                    members?: Array<{
-                      index?: number;
-                      next?: {
-                        from: number;
-                        index?: number;
-                        ready?: number;
-                        status: null | { counter: number; through?: number };
-                        writer: string;
-                      };
-                      ready?: number;
-                      sealed?: true;
-                      status: null | { counter: number; through?: number };
-                      writer: string;
-                    }>;
-                    nested: Array<{
-                      address: Array<string>;
-                      directory?: ArrayBuffer;
-                      router: ArrayBuffer;
-                    }>;
-                    own?: number;
-                    raw?: any;
-                    router: ArrayBuffer;
-                    row: {
-                      digest: string;
-                      version?: { counter: number; nonce: string };
-                    };
-                    seed: string;
-                    seeded?: { counter: number; nonce: string };
-                    status: null | { counter: number; through?: number };
-                  };
-              field: string;
-            }>
-          >;
-          contexts: number;
-          final: {
-            born: Array<{ rowId: string; table: string }>;
-            entered: Array<
-              Array<{
-                kind: any;
-                name: string;
-                present: boolean;
-                rowId: string;
-                table: string;
-                value?: any;
-                version: { counter: number; nonce: string };
-              }>
-            >;
-            gone: Array<{ rowId: string; table: string }>;
-            left: Array<{
-              name: string;
-              rowId: string;
-              table: string;
-              value: any;
-            }>;
-            owed: Array<{
-              id: string;
-              set: Record<string, any>;
-              table: string;
-              unset: Array<string>;
-            }>;
-            removed: Array<string>;
-            rendered: Array<{
-              field: string;
-              rowId: string;
-              table: string;
-              value?: any;
-            }>;
-            woken: Array<Array<{ rowId: string; table: string }>>;
-          };
-          room: number;
-          segments: Array<{ ms: number; name: string }>;
         },
         Name
       >;
-      rendered: FunctionReference<
+      seal: FunctionReference<
         "mutation",
         "internal",
-        { writes: Array<{ digest: string; log: string; raises: boolean }> },
+        { identity?: string; retired: Array<string>; root: string },
         null,
         Name
       >;

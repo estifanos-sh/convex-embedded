@@ -30,7 +30,7 @@ export const workValidator = () =>
       pass: v.literal("fence"),
       snapshot: v.int64(),
       rows: v.array(v.object({ table: v.string(), rowId: v.string() })),
-      resume: v.optional(v.object({ row: v.number() })),
+      resume: v.optional(v.object({ row: v.number(), at: v.optional(v.int64()) })),
     }),
   );
 

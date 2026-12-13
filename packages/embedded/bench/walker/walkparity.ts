@@ -1,8 +1,18 @@
 import type { Value } from "convex/values";
 
+import { FirstTail } from "./firsttail";
 import { Shapes } from "./shapes";
 import { Visits } from "./visits";
-import { type Draw, digested, type Paths, type Shape, Walked, type Written } from "./walked";
+import { Handed } from "../../src/component/sequenced/handed";
+import {
+  type Draw,
+  digested,
+  type Paths,
+  type Pushed,
+  type Shape,
+  Walked,
+  type Written,
+} from "./walked";
 
 interface Plan {
   readonly shape: Shape;
@@ -102,6 +112,14 @@ export class WalkParity {
   static async rendered(runs: number, stated: boolean, folded: boolean): Promise<Tally> {
     const [together, apart] = [await Walked.open(Shapes.text), await Walked.open(Shapes.text)];
     const tally: Tally = { records: 0, pairs: 0, unequal: 0, chained: 0, groups: 0, problems: [] };
+    const tailed = (answers: Pushed["answers"]): string => {
+      let digest = "none";
+      for (const { rendered, tails } of answers) {
+        for (const each of rendered) digest = each.digest ?? digest;
+        digest = new Handed().merge(tails[0]?.tail ?? new Handed().wire).wire.digest ?? digest;
+      }
+      return digest;
+    };
     for (let run = 0; run < runs; run++) {
       const states: string[][] = [];
       for (const walked of [together, apart]) {
@@ -114,17 +132,17 @@ export class WalkParity {
           return tally;
         }
         const rendering = { at: 2, cuts, stated };
-        let tailed = "none";
+        const answers: Pushed["answers"] = [];
         if (walked === together)
-          tailed = (await walked.push(records, paths.handed, rendering)).digest ?? tailed;
+          answers.push(...(await walked.push(records, paths.handed, rendering)).answers);
         else
           for (const [at, record] of records.entries()) {
             const alone = at === 2 ? { ...rendering, at: 0 } : undefined;
-            tailed = (await walked.push([record], [paths.handed[at]], alone)).digest ?? tailed;
+            answers.push(...(await walked.push([record], [paths.handed[at]], alone)).answers);
           }
         const field = await walked.digest();
         if (folded || run === runs - 1) await walked.fold();
-        states.push([tailed, field, digested(walked.stored)]);
+        states.push([tailed(answers), field, digested(walked.stored)]);
       }
       const [one, each] = states;
       for (const [index, name] of [
@@ -160,7 +178,19 @@ export class WalkParity {
         await walked.push(shown, viewed.handed, { at: last, cuts, stated: false });
         await rows(walked, 1 + (run % 3), (held, k) => Shapes.inserted(held, draw, k));
         const records = walked.records(2);
-        if (together) await walked.push(records, [], undefined, new Set([1]));
+        if (together)
+          await walked.push(
+            records,
+            async (ctx, snapshot) => [
+              await FirstTail.sent(
+                walked.shape.kind,
+                walked.stored,
+                await walked.first(ctx, snapshot, records),
+              ),
+            ],
+            undefined,
+            new Set([1]),
+          );
         else {
           const [merge, head] = records;
           if (merge !== undefined) await walked.push([merge]);

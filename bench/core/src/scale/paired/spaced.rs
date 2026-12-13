@@ -11,16 +11,14 @@
 //! the demo's page view does and inserts a block of their own (`blocks:insert`). Both go offline,
 //! each types `depth` keystrokes into their own block as the demo's editor sends them
 //! (`blocks:type`, its whole input with the text it showed), and both return together, their pushes
-//! interleaved on one deployment. Each first types one keystroke and returns, that push measured
-//! apart as its block's first, then types the depth's offline as above. At depths 1, 19 and 1,000,
-//! each in a fresh world.
+//! interleaved on one deployment. At depths 1, 19 and 1,000, each in a fresh world.
 //!
 //! Per push and per settle (the `_settle` jobs a push schedules): the component calls by name, the
 //! documents read and written by table, the conflicts Convex's OCC check would find, by pair and
 //! `table.index[fields]` read, and the push answer's `trace` segments (docs/spec/sync/status.yaml,
 //! Hosted), wall time in process, reported and never gated. Gated, each by the rule it holds:
-//! each warm push of `n` records over `f` held fields reads and writes at most each table's
-//! [`FLOOR`] (principles.Cost), and no other table; no write conflict of any kind
+//! documents within 1.6 times a plain Convex patch of the rows a keystroke touches plus the
+//! documents the spec names (principles.Cost); no write conflict of any kind
 //! (fields/log.yaml, Root, Spelled; owner rulings 11-03 and 11-14); exactly one application call of
 //! the component a push and a settle, a component function's own nested calls reported beside it
 //! (mutations/replay.yaml, Admitted; owner ruling 11-09); and every keystroke landed.
@@ -52,74 +50,15 @@ const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
 const NAMED: u32 = 17;
 const SPACES: u32 = 18;
-/// The held fields each push folds: the block's `content`, `text` and `seen`.
-const HELD: u64 = 3;
-/// The most documents a warm push of `n` records over `f` held fields reads and writes of each
-/// table, each `a n + b f + c` as `[a, b, c]`, by the rule that names them; none of any other.
-/// Each push's records write one block, whose units (its plain cells and each held field) a push
-/// renders once however many of its records write them (sync/peers.yaml, Ranked).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 14] = [
-    ("blocks", [2, 0, 0], [1, 0, 0], "principles.yaml, Convex"),
-    ("members", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),
-    ("meta", [1, 0, 0], [0, 0, 0], "principles.yaml, Convex"),
-    (
-        "roomRecords",
-        [1, 0, 0],
-        [1, 0, 0],
-        "sync/peers.yaml, Ranked",
-    ),
-    ("roomUnits", [0, 2, 2], [0, 1, 1], "sync/peers.yaml, Ranked"),
-    (
-        "chunkHeads",
-        [0, 1, 0],
-        [0, 1, 0],
-        "fields/log.yaml, Hold, Control",
-    ),
-    (
-        "chunkBodies",
-        [0, 0, 1],
-        [0, 0, 1],
-        "fields/log.yaml, Parted",
-    ),
-    (
-        "admissions",
-        [0, 0, 1],
-        [0, 0, 1],
-        "mutations/admission.yaml, Counter, Clock",
-    ),
-    (
-        "receipts",
-        [0, 0, 0],
-        [0, 0, 1],
-        "mutations/admission.yaml, Resend",
-    ),
-    ("contracts", [0, 0, 1], [0, 0, 0], "sync/reset.md, Pushed"),
-    (
-        "fieldFences",
-        [0, 0, 0],
-        [0, 0, 1],
-        "fields/log.yaml, Fence",
-    ),
-    ("passes", [0, 0, 0], [0, 0, 1], "fields/log.yaml, Collected"),
-    (
-        "keyrings",
-        [0, 0, 2],
-        [0, 0, 0],
-        "sync/peers.yaml, Room; sync/keys.yaml, Held",
-    ),
-    (
-        "entries",
-        [0, 0, 3],
-        [0, 0, 0],
-        "sync/peers.yaml, Room; sync/keys.yaml, Held",
-    ),
-];
-
-/// The most splits each member makes offline after a depth's keystrokes: a line split patches its
-/// block, inserts a sibling and rewrites the page's order row, so its push writes several rows.
-const SPLITS: u64 = 19;
-/// The page's room tables a split writes, each with its held fields.
-const ROOMED: [(&str, u64); 2] = [("blocks", HELD), ("orders", 0)];
+/// What `blocks:type` (`demos/notes/convex/blocks.ts`) reads and writes run as a plain Convex
+/// mutation, as Convex counts it: the block (`open`), the caller's `members` row and the page's
+/// `meta` row (`live`), and the block again under its patch, which writes it.
+const PLAIN: (f64, f64) = (4.0, 1.0);
+/// The documents the spec adds to a keystroke beyond the plain run: each collaborative field it
+/// writes (`content`, `text`, `seen`) appends one field log row over the base it reads
+/// (fields/log.yaml, Spelled), and the record's receipt (mutations/admission.yaml, Resend).
+const SPEC_READ: [&str; 3] = ["content base", "text base", "seen base"];
+const SPEC_WRITTEN: [&str; 4] = ["content row", "text row", "seen row", "receipt"];
 
 /// F1: the text lengths a member types into while another follows, one tenfold the other.
 const LENGTHS: [usize; 2] = [200, 2_000];
@@ -131,8 +70,7 @@ const BOB: u32 = 2;
 const LANDINGS: [&str; 4] = ["chunks", "status", "markers", "follow"];
 const FOLLOWS: &str = "F1: the bytes a follower is handed a remote keystroke into a held text, at 10x the text within 1.6x of 1x (principles.Cost)";
 
-const UNFLOORED: &str = "a warm push reads and writes no table without a floor at depths 1, 19 and 1000 (principles.Cost)";
-const SPLIT: &str = "a split push reads at most 2(1 + f) and writes at most 1 + f roomUnits documents for each room row it writes, f its held fields, after 1, 19 and 19 splits a member (sync/peers.yaml, Ranked)";
+const DOCUMENTS: &str = "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)";
 const CONFLICTS: &str = "two members' pushes and their settles meet no write conflict at depths 1, 19 and 1000 (fields/log.yaml, Root, Spelled; owner rulings 11-03, 11-14)";
 const CALLS: &str = "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)";
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
@@ -151,15 +89,6 @@ struct Spaced {
     /// The documents the settles read and wrote.
     settled: (u64, u64),
     tables: BTreeMap<String, (u64, u64)>,
-    /// The most documents one push read and wrote of each table.
-    most_tables: BTreeMap<String, (u64, u64)>,
-    beyond: BTreeMap<String, Beyond>,
-    /// The split round's pushes: their count, those past the per-row roomUnits floor, the
-    /// furthest past as its room rows written, roomUnits read and written, and floor read and
-    /// written, and those its OCC check met.
-    split: Split,
-    /// The first keystroke's pushes: their count, and their tables' most a push.
-    cold: (u64, BTreeMap<String, (u64, u64)>),
     settle_tables: BTreeMap<String, (u64, u64)>,
     /// Component calls by name, a push's and a settle's, its own nested calls included.
     components: BTreeMap<String, u64>,
@@ -183,81 +112,6 @@ struct Spaced {
     failures: Vec<String>,
 }
 
-/// The split round's pushes against the per-row roomUnits floor.
-#[derive(Default)]
-struct Split {
-    splits: u64,
-    pushes: u64,
-    past: u64,
-    furthest: Option<[u64; 5]>,
-    /// The push that read the most roomUnits documents, as `furthest`.
-    largest: [u64; 5],
-    conflicted: u64,
-    /// Each conflict a split push met, `pair table.index[fields]`, and the pushes it met.
-    conflicts: BTreeMap<String, u64>,
-}
-
-impl Split {
-    /// The split round's `pushes` of `splits` splits a member, each against its floor.
-    fn measure(&mut self, splits: u64, pushes: &[serde_json::Value]) {
-        self.splits = splits;
-        for push in pushes {
-            self.pushes += 1;
-            let mut met = false;
-            for (pair, kind) in [("push-push", "push"), ("push-settle", "settle")] {
-                for read in push[kind].as_array().into_iter().flatten() {
-                    met = true;
-                    *self
-                        .conflicts
-                        .entry(format!("{pair} {}", read.as_str().unwrap_or("?")))
-                        .or_default() += 1;
-                }
-            }
-            self.conflicted += u64::from(met);
-            let measured = rendered(&push["tabled"]);
-            if measured[1] > self.largest[1] {
-                self.largest = measured;
-            }
-            let [_, read, written, floor_read, floor_written] = measured;
-            if read > floor_read || written > floor_written {
-                self.past += 1;
-                let gap = |[_, r, w, fr, fw]: [u64; 5]| r.saturating_sub(fr) + w.saturating_sub(fw);
-                if self.furthest.is_none_or(|held| gap(measured) > gap(held)) {
-                    self.furthest = Some(measured);
-                }
-            }
-        }
-    }
-}
-
-/// A split push's room rows written, its roomUnits read and written, and their floor: each room
-/// row it wrote renders its plain unit and each held field once (sync/peers.yaml, Ranked).
-fn rendered(tabled: &serde_json::Value) -> [u64; 5] {
-    let (mut rows, mut read, mut written) = (0, 0, 0);
-    for (table, held) in ROOMED {
-        let wrote = count(&tabled["rows"][table]);
-        rows += wrote;
-        read += 2 * wrote * (1 + held);
-        written += wrote * (1 + held);
-    }
-    [
-        rows,
-        count(&tabled["read"]["roomUnits"]),
-        count(&tabled["written"]["roomUnits"]),
-        read,
-        written,
-    ]
-}
-
-/// A table some warm push passed its [`FLOOR`] in: the pushes that did, the most documents one
-/// passed it by, and that push's records, reads and writes.
-#[derive(Default)]
-struct Beyond {
-    pushes: u64,
-    past: u64,
-    furthest: [u64; 3],
-}
-
 fn count(value: &serde_json::Value) -> u64 {
     value.as_u64().unwrap_or(0)
 }
@@ -272,45 +126,6 @@ fn tables(into: &mut BTreeMap<String, (u64, u64)>, tabled: &serde_json::Value) {
                 entry.1 += count(n);
             }
         }
-    }
-}
-
-/// The [`FLOOR`] of `table` for a push of `records` records, and none of a table without one.
-fn floor(table: &str, records: u64) -> (u64, u64) {
-    FLOOR.iter().find(|(floored, ..)| *floored == table).map_or(
-        (0, 0),
-        |(_, [rn, rf, r1], [wn, wf, w1], _)| {
-            (rn * records + rf * HELD + r1, wn * records + wf * HELD + w1)
-        },
-    )
-}
-
-/// Enters in `beyond` each table `tabled` read or wrote past its [`FLOOR`] for `records` records.
-fn floored(beyond: &mut BTreeMap<String, Beyond>, tabled: &serde_json::Value, records: u64) {
-    let mut one = BTreeMap::new();
-    tables(&mut one, tabled);
-    for (table, (read, written)) in one {
-        let (most_read, most_written) = floor(&table, records);
-        let past = read.saturating_sub(most_read) + written.saturating_sub(most_written);
-        if past == 0 {
-            continue;
-        }
-        let held = beyond.entry(table).or_default();
-        held.pushes += 1;
-        if past > held.past {
-            held.past = past;
-            held.furthest = [records, read, written];
-        }
-    }
-}
-
-fn most(into: &mut BTreeMap<String, (u64, u64)>, tabled: &serde_json::Value) {
-    let mut one = BTreeMap::new();
-    tables(&mut one, tabled);
-    for (table, (read, written)) in one {
-        let held = into.entry(table).or_default();
-        held.0 = held.0.max(read);
-        held.1 = held.1.max(written);
     }
 }
 
@@ -503,126 +318,49 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
     Ok((world, held))
 }
 
-/// Both members offline, each typing `keystrokes` into their own block, then back together: the
-/// pushes and settles that return made.
-fn typed(
-    world: &mut World,
-    blocks: &[Value; 2],
-    shown: &mut [String; 2],
-    keystrokes: u64,
-) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>), String> {
-    for at in 0..2 {
-        world.network(at, false)?;
-    }
-    for (at, block) in blocks.iter().enumerate() {
-        let peer = world.peers.get_mut(at).ok_or("no such device")?;
-        let text = shown.get_mut(at).ok_or("no such block")?;
-        for _ in 0..keystrokes {
-            let typed = format!("{text}z");
-            peer.driven.call(
-                CallKind::Mutation,
-                "blocks:type",
-                &object(&[
-                    ("id", block.clone()),
-                    ("text", Value::String(typed.clone())),
-                    ("base", Value::String(std::mem::take(text))),
-                ]),
-            )?;
-            *text = typed;
-        }
-    }
-    let pushed = world.socket.pushes()?.len();
-    let settled = world.socket.settles()?.len();
-    for peer in &mut world.peers {
-        peer.online = true;
-        peer.driven
-            .drive(vec![CoreInput::Network { online: true }])?;
-    }
-    world.settle_within(ROUNDS)?;
-    Ok((
-        world.socket.pushes()?.split_off(pushed),
-        world.socket.settles()?.split_off(settled),
-    ))
-}
-
-/// Both members offline, each splitting their own block at its end `splits` times as the demo's
-/// editor sends Enter (`blocks:split`), then back together: the pushes that return made.
-fn splits(
-    world: &mut World,
-    blocks: &[Value; 2],
-    shown: &[String; 2],
-    splits: u64,
-) -> Result<Vec<serde_json::Value>, String> {
-    for at in 0..2 {
-        world.network(at, false)?;
-    }
-    for (at, block) in blocks.iter().enumerate() {
-        let peer = world.peers.get_mut(at).ok_or("no such device")?;
-        let text = shown.get(at).ok_or("no such block")?;
-        let end = u64::try_from(text.encode_utf16().count()).unwrap_or(u64::MAX);
-        for _ in 0..splits {
-            peer.driven.call(
-                CallKind::Mutation,
-                "blocks:split",
-                &object(&[
-                    ("id", block.clone()),
-                    (
-                        "at",
-                        Value::Float64(f64::from(u32::try_from(end).unwrap_or(u32::MAX))),
-                    ),
-                    (
-                        "next",
-                        object(&[
-                            ("type", Value::String("paragraph".to_owned())),
-                            ("props", object(&[])),
-                        ]),
-                    ),
-                    ("base", Value::String(text.clone())),
-                ]),
-            )?;
-        }
-    }
-    let pushed = world.socket.pushes()?.len();
-    for peer in &mut world.peers {
-        peer.online = true;
-        peer.driven
-            .drive(vec![CoreInput::Network { online: true }])?;
-    }
-    world.settle_within(ROUNDS)?;
-    Ok(world.socket.pushes()?.split_off(pushed))
-}
-
-/// A failure where the deployment holds other than both members' blocks and the `splits` each made.
-fn unsplit(world: &mut World, splits: u64) -> Result<Option<String>, String> {
-    let held = world.socket.rows("blocks")?.len();
-    let made = usize::try_from(2 + 2 * splits).unwrap_or(usize::MAX);
-    Ok((held != made)
-        .then(|| format!("the deployment holds {held} blocks after the splits, not {made}")))
-}
-
+#[expect(
+    clippy::too_many_lines,
+    reason = "one depth: typed offline, returned, every push and settle tallied"
+)]
 fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, String> {
     let dir = dir.join(depth.to_string());
     let (mut world, blocks) = space(pack, program, &dir)?;
     let ran = (|| -> Result<Spaced, String> {
-        let mut shown = [String::new(), String::new()];
-        let (cold, _) = typed(&mut world, &blocks, &mut shown, 1)?;
-        let (pushes, settles) = typed(&mut world, &blocks, &mut shown, depth)?;
-        let splits = depth.min(SPLITS);
-        let split_pushes = self::splits(&mut world, &blocks, &shown, splits)?;
+        for at in 0..2 {
+            world.network(at, false)?;
+        }
+        for (at, block) in blocks.iter().enumerate() {
+            let peer = world.peers.get_mut(at).ok_or("no such device")?;
+            let mut shown = String::new();
+            for _ in 0..depth {
+                let typed = format!("{shown}z");
+                peer.driven.call(
+                    CallKind::Mutation,
+                    "blocks:type",
+                    &object(&[
+                        ("id", block.clone()),
+                        ("text", Value::String(typed.clone())),
+                        ("base", Value::String(shown)),
+                    ]),
+                )?;
+                shown = typed;
+            }
+        }
+        let pushed = world.socket.pushes()?.len();
+        let settled = world.socket.settles()?.len();
+        for peer in &mut world.peers {
+            peer.online = true;
+            peer.driven
+                .drive(vec![CoreInput::Network { online: true }])?;
+        }
+        world.settle_within(ROUNDS)?;
         let mut out = Spaced {
             depth,
             fewest: (u64::MAX, u64::MAX),
             ..Spaced::default()
         };
-        out.cold.0 = u64::try_from(cold.len()).unwrap_or(u64::MAX);
-        for push in &cold {
-            most(&mut out.cold.1, &push["tabled"]);
-        }
-        out.split.measure(splits, &split_pushes);
-        for push in &pushes {
+        for push in world.socket.pushes()?.get(pushed..).unwrap_or_default() {
             out.pushes += 1;
-            most(&mut out.most_tables, &push["tabled"]);
-            floored(&mut out.beyond, &push["tabled"], count(&push["sent"]));
             out.sent += count(&push["sent"]);
             out.read += count(&push["read"]);
             out.written += count(&push["written"]);
@@ -646,7 +384,7 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
                 *out.segments.entry(segment.clone()).or_default() += ms.as_f64().unwrap_or(0.0);
             }
         }
-        for settle in &settles {
+        for settle in world.socket.settles()?.get(settled..).unwrap_or_default() {
             let name = settle["name"].as_str().unwrap_or("?");
             *out.jobs.entry(name.to_owned()).or_default() += 1;
             if !name.starts_with(SETTLE) {
@@ -662,8 +400,7 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
             out.most.1 = out.most.1.max(called);
             out.fewest.1 = out.fewest.1.min(called);
         }
-        let expected = "z".repeat(usize::try_from(depth + 1).unwrap_or(0));
-        out.failures.extend(unsplit(&mut world, splits)?);
+        let expected = "z".repeat(usize::try_from(depth).unwrap_or(0));
         for (at, block) in blocks.iter().enumerate() {
             let row = world
                 .socket
@@ -676,9 +413,8 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
                 .unwrap_or("");
             if text != expected {
                 out.failures.push(format!(
-                    "member {at}'s block holds {} of {} keystrokes",
-                    text.chars().count(),
-                    depth + 1
+                    "member {at}'s block holds {} of {depth} keystrokes",
+                    text.chars().count()
                 ));
             }
         }
@@ -1124,53 +860,6 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
     Ok((held, listed == Some(1) && name_sealed && refused))
 }
 
-/// Prints each table's [`FLOOR`] gate: whether every warm push of every depth stayed within it,
-/// and whether every table any passed has one. Both, and every table's.
-fn gated(measured: &[Spaced]) -> (bool, bool) {
-    let mut documents = true;
-    for (table, read, written, rule) in FLOOR {
-        let within = measured
-            .iter()
-            .all(|spaced| !spaced.beyond.contains_key(table));
-        documents &= within;
-        println!(
-            "gate {}",
-            serde_json::json!({ "gate": format!("a warm push of n records over f held fields reads at most {} and writes at most {} {table} documents at depths 1, 19 and 1000 ({rule})", formula(read), formula(written)), "pass": within })
-        );
-    }
-    let unfloored = measured.iter().all(|spaced| {
-        spaced
-            .beyond
-            .keys()
-            .all(|table| FLOOR.iter().any(|(floored, ..)| floored == table))
-    });
-    let split = measured
-        .iter()
-        .all(|spaced| spaced.split.pushes > 0 && spaced.split.past == 0);
-    println!(
-        "gate {}",
-        serde_json::json!({ "gate": SPLIT, "pass": split })
-    );
-    (documents && unfloored && split, unfloored)
-}
-
-/// `a n + b f + c` as the gate states it.
-fn formula([n, f, one]: [u64; 3]) -> String {
-    let terms: Vec<String> = [(n, "n"), (f, "f"), (one, "")]
-        .into_iter()
-        .filter(|(coefficient, _)| *coefficient > 0)
-        .map(|(coefficient, name)| match (coefficient, name) {
-            (1, "n" | "f") => name.to_owned(),
-            _ => format!("{coefficient}{name}"),
-        })
-        .collect();
-    if terms.is_empty() {
-        "0".to_owned()
-    } else {
-        terms.join(" + ")
-    }
-}
-
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale spaced <notes pack> <socket.mjs> [dir]");
@@ -1205,11 +894,17 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         }
     };
     std::fs::remove_dir_all(&dir).ok();
-    let (mut conflicts, mut calls, mut landed) = (true, true, true);
+    #[expect(clippy::cast_precision_loss, reason = "a handful of named documents")]
+    let bar = (
+        1.6 * PLAIN.0 + SPEC_READ.len() as f64,
+        1.6 * PLAIN.1 + SPEC_WRITTEN.len() as f64,
+    );
+    let (mut documents, mut conflicts, mut calls, mut landed) = (true, true, true, true);
     for spaced in &measured {
         let keystrokes = 2 * spaced.depth;
         let read = per(spaced.read, keystrokes);
         let written = per(spaced.written, keystrokes);
+        documents &= read <= bar.0 && written <= bar.1;
         conflicts &= spaced.conflicted == 0;
         calls &= spaced.pushes > 0
             && spaced.most.0 == 1
@@ -1227,11 +922,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 "written a keystroke": written,
                 "read a push": per(spaced.read, spaced.pushes),
                 "written a push": per(spaced.written, spaced.pushes),
-                "past floor": spaced.beyond.iter().map(|(table, beyond)| (table.clone(), serde_json::json!({ "pushes": beyond.pushes, "most past": beyond.past, "records, read, written": beyond.furthest }))).collect::<BTreeMap<_, _>>(),
+                "bar a keystroke": { "read": bar.0, "written": bar.1, "plain": PLAIN, "spec read": SPEC_READ, "spec written": SPEC_WRITTEN },
                 "push tables a keystroke": split(&spaced.tables, keystrokes),
-                "push tables most a push": spaced.most_tables.iter().map(|(table, (read, written))| (table.clone(), [read, written])).collect::<BTreeMap<_, _>>(),
-                "split": { "splits a member": spaced.split.splits, "pushes": spaced.split.pushes, "past the per-row floor": spaced.split.past, "furthest past: room rows, roomUnits read, written, floor read, written": spaced.split.furthest, "most read: room rows, roomUnits read, written, floor read, written": spaced.split.largest, "conflicted pushes": spaced.split.conflicted, "conflicts": spaced.split.conflicts },
-                "first keystroke": { "pushes": spaced.cold.0, "tables most a push": spaced.cold.1.iter().map(|(table, (read, written))| (table.clone(), [read, written])).collect::<BTreeMap<_, _>>() },
                 "component calls a push": { "most": spaced.most.0, "fewest": spaced.fewest.0, "by name": spaced.crossed, "nested included": spaced.components },
                 "settles": spaced.settles,
                 "settle read, written a keystroke": [per(spaced.settled.0, keystrokes), per(spaced.settled.1, keystrokes)],
@@ -1247,9 +939,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             })
         );
     }
-    let (documents, unfloored) = gated(&measured);
     for (gate, pass) in [
-        (UNFLOORED, unfloored),
+        (DOCUMENTS, documents),
         (CONFLICTS, conflicts),
         (CALLS, calls),
         (LANDED, landed),

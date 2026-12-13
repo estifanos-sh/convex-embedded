@@ -19,19 +19,14 @@ import {
   status,
   view,
 } from "../../src/component/chunks";
-import { Heads } from "../../src/component/chunked/heads";
-import { Unpushed } from "../../src/component/chunked/unpushed";
-import { Room } from "../../src/component/room";
-import type { HeldAnswer } from "../../src/component/sequenced/answers";
-import { Paged } from "../../src/server/paged";
 import {
+  Heads,
   type HeadsAnswer,
   type HeadsArgs,
-  headsAnsweredValidator,
+  headsAnswerValidator,
   headsValidator,
-} from "./carried";
+} from "../../src/component/chunked/heads";
 import { mutation } from "../../src/component/server";
-import { Admissions } from "../../src/component/sequenced/admissions";
 import { Loads } from "../../src/component/loads";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
@@ -75,85 +70,16 @@ const named = (reference: unknown): string => {
 export class Deployment {
   /** The name a push's one crossing goes by, which the harnesses count. */
   static readonly PUSH = "fields:push";
-  /** `fields:push`'s part the held fields take: `Heads` over the call's records, each prepared
-   * and judged as `component/crossing.ts` does around a record's step, with the step's run already
-   * made by the harness (`./carried.ts`). */
+  /** `fields.push`'s part the held fields take: `Heads` over the call's records, as
+   * `component/fields.ts` runs it once it logged them. */
   static readonly #push = mutation({
     get args() {
       return { heads: headsValidator() };
     },
     get returns() {
-      return headsAnsweredValidator();
+      return headsAnswerValidator();
     },
-    handler: async (ctx, { heads }) => {
-      const records = heads.records.map(({ counter, argued, declared, wrote, held }) => ({
-        counter,
-        ...(argued === undefined ? {} : { argued }),
-        ...(declared === undefined ? {} : { declared }),
-        wrote: Paged.decode(wrote),
-        held: Paged.decode(held),
-      }));
-      const holds = new Heads(
-        ctx,
-        {
-          writer: heads.writer,
-          forget: heads.forget,
-          members: [],
-          whole: heads.whole,
-          ...(heads.identity === undefined ? {} : { identity: heads.identity }),
-        },
-        Paged.decode(heads.places),
-        records.map(({ held }) => held),
-        new Set(Paged.decode(heads.born).map(({ table, rowId }) => `${table}\u0000${rowId}`)),
-        new Room(ctx),
-      );
-      const spelled = new Map(
-        Paged.decode(heads.spelled).map(({ id, lineage }) => [id, lineage] as const),
-      );
-      const hosted = (id: string): string | undefined => spelled.get(id);
-      const admissions = new Admissions(ctx, undefined, await holds.view());
-      const answered: HeadsAnswer["records"] = [];
-      for (const record of records) {
-        const prepared = await holds.prepare(record, hosted);
-        if (prepared.kind === "refused") {
-          const { error, held } = holds.reject(record);
-          throw Unpushed.encode({ kind: "refused", counter: record.counter, error, held });
-        }
-        const argued = record.held.flatMap((_entry, at) => {
-          const head = prepared.held[at];
-          if (head?.argument === undefined || record.declared === undefined) return [];
-          return [head.digest, head.unminted, head.spelled].includes(record.declared)
-            ? []
-            : [{ argument: head.argument, value: head.expected ?? null }];
-        });
-        if (argued.length > 0)
-          throw Unpushed.encode(
-            record.argued === true
-              ? {
-                  kind: "refused",
-                  counter: record.counter,
-                  error: {
-                    code: "EMBEDDED_REJECTED",
-                    reason: "its declared arguments are not its held fields' render again",
-                  },
-                  held: record.held.map((): HeldAnswer => ({
-                    verdict: "refused",
-                    code: "EMBEDDED_REJECTED",
-                  })),
-                }
-              : { kind: "argued", counter: record.counter, values: argued },
-          );
-        answered.push({
-          counter: record.counter,
-          held: Paged.encode(
-            await holds.judge(record, prepared.held, record.held, record.wrote, hosted),
-          ),
-        });
-      }
-      const folded = await holds.log(admissions);
-      await admissions.close();
-      return { records: answered, ...folded };
-    },
+    handler: async (ctx, { heads }) => await new Heads(ctx, heads).run(),
   });
 
   /** What the application's push and pull take of the installation: the component's functions
@@ -340,7 +266,7 @@ export class Deployment {
       );
   }
 
-  /** A run's one `fields:push` of the held fields it carries (`./carried.ts`), in the caller's
+  /** A run's one `fields.push` of the held fields it carries (`server/carry.ts`), in the caller's
    * transaction behind a savepoint its throw drops, as a nested run's throw rolls it back. */
   async push(ctx: Ctx, stale: number, heads: HeadsArgs): Promise<HeadsAnswer> {
     const restore = ctx.mark();

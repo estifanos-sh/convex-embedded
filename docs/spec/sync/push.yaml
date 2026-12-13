@@ -178,8 +178,8 @@ Refused:
     Collected); so a refusal's receipt holds none of its handler's reads, and no other writer's run
     conflicts with it where plain Convex's failed mutation conflicts none. A refusal decided before
     any handler of the record ran, or once a run rolled back every effect its handler made (its
-    admission, a stub, a stray row, or its held fields' `refused` from the push's step,
-    fields/log.yaml, Hold), is filed in the call that decided it. A
+    admission, a stub, a stray row, its held fields' `refused` or a second `argued` from its run's
+    `fields:push`, fields/log.yaml, Hold), is filed in the call that decided it. A
     stub's refusal is the device's word, as an untyped failure's reason is (Untyped): a device that
     alters it refuses only its own record.
   from: [Stub, Untyped, principles.Convex, principles.NoLoss, principles.Typed]

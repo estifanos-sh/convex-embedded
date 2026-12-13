@@ -107,6 +107,11 @@ export class Meter {
     databaseQueries: 128,
   };
 
+  /** {@link Replay}, {@link Collected} */
+  static gone(this: void, named: boolean): Partial<Usage> {
+    return named ? { databaseQueries: LIMITS.staleIndexRanges } : {};
+  }
+
   /** {@link Line} */
   static readonly LINE: Partial<Usage> = Object.fromEntries(
     Limit.METRICS.map((metric): [Metric, number] => [
@@ -126,6 +131,31 @@ export class Meter {
 
   /** {@link Guarded} */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
+
+  /** {@link Replay} */
+  static admits(this: void, stamping: boolean): Partial<Usage> {
+    return {
+      documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead,
+      bytesRead: LIMITS.replayBytesRead + LIMITS.settleBytesRead,
+      databaseQueries: LIMITS.startIndexRanges + (stamping ? LIMITS.stampIndexRanges : 0),
+      ...(stamping
+        ? {
+            documentsWritten: LIMITS.stampDocumentsWritten,
+            bytesWritten: LIMITS.stampBytesWritten,
+          }
+        : {}),
+    };
+  }
+
+  /** {@link Replay}, {@link Guarded} */
+  static log(
+    this: void,
+    load: Partial<Usage>,
+    admits: Partial<Usage>,
+    records: number,
+  ): Partial<Usage> {
+    return Meter.plus(Meter.max(load, admits), Meter.times(Meter.SETTLE, records));
+  }
 
   /** {@link Owed} */
   static readonly OWED: Partial<Usage> = {

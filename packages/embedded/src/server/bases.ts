@@ -11,6 +11,7 @@ import { Meter, type Read } from "../component/meter";
 import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { hashValue } from "../lib/hash";
+import { DocumentSize } from "../lib/size";
 import { arrayBuffer } from "../component/sequenced/bytes";
 import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
@@ -23,6 +24,8 @@ import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
+import { Settles } from "./settles";
+import { Transport } from "./transport";
 import { Unminted } from "./unminted";
 import type {
   Adopted,
@@ -36,9 +39,10 @@ import type {
   Tail as TailLaw,
   Unlanded,
   Unplaced,
+  Walk,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Calls, Owned } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Calls, Owned, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
@@ -46,6 +50,18 @@ type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery"
 type Viewer = Installation["component"]["fields"]["view"];
 export type Seen = FunctionReturnType<Viewer>["fields"][number] & { readonly unseeded?: true };
 type Ask = FunctionArgs<Viewer>["fields"][number];
+
+/** {@link Walk} */
+export type Walked = Seen & { readonly again?: Cut[] };
+
+/** {@link Runs} */
+export interface Prepared {
+  readonly rows: readonly { table: string; rowId: string; row: GenericDocument | null }[];
+  readonly seen?: readonly { field: string; view: Walked }[];
+  readonly behind: boolean;
+  /** {@link Walk} */
+  readonly from?: readonly { field: string; value?: Value | undefined }[];
+}
 
 export interface RecordField {
   readonly table: string;
@@ -103,13 +119,14 @@ export class Bases {
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
+  readonly #walked = new Map<string, { rendered: Cut[]; tail: Tailed }>();
   readonly #digests = new Map<string, { value: Value | undefined; digest: string }>();
   /** {@link Unlanded} */
   readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
-  /** {@link Snapshot} */
-  readonly #snapped: ReadonlyMap<string, GenericDocument | null>;
+  #snapped: Promise<ReadonlyMap<string, GenericDocument | null>> | undefined;
   #entered = false;
+  #behind: boolean;
   #seated = false;
   #unmetered = Meter.UNREAD;
 
@@ -129,9 +146,10 @@ export class Bases {
     private readonly row: (table: string, rowId: string) => Promise<GenericDocument | null>,
     tails: readonly { field: string; tail: Tailed }[],
     private readonly inserting: string[],
-    handed: readonly { table: string; rowId: string; row: GenericDocument | null }[],
+    private readonly prepared?: Prepared,
+    private readonly log?: () => Promise<ReadonlyMap<string, Handed>>,
   ) {
-    this.#snapped = new Map(handed.map(({ table, rowId, row }) => [key(table, rowId), row]));
+    this.#behind = prepared?.behind === true;
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
@@ -304,11 +322,39 @@ export class Bases {
     rowId: string,
   ): Promise<{ row: GenericDocument | null; stale: boolean }> {
     if (this.stale(table, rowId)) {
-      const row = this.#snapped.get(key(table, rowId));
-      if (row !== undefined && row !== null) return { row, stale: true };
+      const row = (await (this.#snapped ??= this.#snap())).get(key(table, rowId));
+      if (row !== undefined && row !== null) {
+        this.#unmetered = Meter.more(this.#unmetered, {
+          databaseQueries: 1,
+          documentsRead: 1,
+          bytesRead: DocumentSize.value(row),
+        });
+        return { row, stale: true };
+      }
     }
     const id = this.ctx.db.normalizeId(table, rowId);
     return { row: id === null ? null : await this.ctx.db.get(table, id), stale: false };
+  }
+
+  /** {@link Snapshot} */
+  async stood(table: string, rowId: string): Promise<GenericDocument | null | undefined> {
+    return (await (this.#snapped ??= this.#snap())).get(key(table, rowId));
+  }
+
+  /** {@link Snapshot} */
+  async #snap(): Promise<ReadonlyMap<string, GenericDocument | null>> {
+    if (this.prepared?.seen !== undefined)
+      return new Map(this.prepared.rows.map(({ table, rowId, row }) => [key(table, rowId), row]));
+    const rows = [
+      ...this.rows,
+      ...[...this.#held].flatMap(([at, row]) => (this.#fields.has(at) ? [] : [row])),
+    ].filter(({ table, rowId }) => this.stale(table, rowId));
+    const { rows: read, at } = await Settles.read(
+      this.ctx,
+      rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    );
+    if (at !== this.ctx.meta.getSnapshotTs()) return new Map();
+    return new Map(rows.map(({ table, rowId }, at) => [key(table, rowId), read[at] ?? null]));
   }
 
   /** {@link Snapshot} */
@@ -357,9 +403,15 @@ export class Bases {
     for (const named of [...this.fields, ...beside]) {
       const row = await this.row(named.table, named.rowId);
       if (row === null && named.row === undefined) continue;
+      const from = this.prepared?.from?.find(({ field }) => field === named.ref);
       asked.push({
         named,
-        value: row === null ? undefined : Bases.#value(row, named.field),
+        value:
+          from !== undefined
+            ? from.value
+            : row === null
+              ? undefined
+              : Bases.#value(row, named.field),
         row: row !== null,
       });
     }
@@ -396,6 +448,21 @@ export class Bases {
     return asked.fields;
   }
 
+  /** {@link Snapshot}, {@link Runs} */
+  async #caught(): Promise<void> {
+    if (!this.#behind) return;
+    if (this.log === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a run's record read behind records no push logs");
+    Transport.why("logged");
+    const handed = await this.log();
+    for (const { ref } of this.fields) {
+      const held = handed.get(ref);
+      if (held !== undefined)
+        this.#tails.set(ref, (this.#tails.get(ref) ?? new Handed()).merge(held.wire));
+    }
+    this.#behind = false;
+  }
+
   /** {@link Snapshot} */
   #kept<Viewed extends { read?: Read | undefined }>(view: Viewed): Viewed {
     if (view.read !== undefined) this.#unmetered = Meter.more(this.#unmetered, view.read);
@@ -407,11 +474,19 @@ export class Bases {
     asked: readonly { table: string; rowId: string; field: string }[],
   ): Promise<Cut[][]> {
     const named = asked.map(({ table, rowId, field }) => this.#named(table, rowId, field));
+    for (const entry of named) {
+      const walked = entry === undefined ? undefined : this.#walked.get(entry.ref);
+      if (entry === undefined || walked === undefined) continue;
+      this.#walked.delete(entry.ref);
+      this.#take(entry.ref, walked.tail);
+      this.#rendered.set(entry.ref, walked.rendered);
+    }
     const unrendered = new Map(
       named.flatMap((entry) =>
         entry === undefined || this.#rendered.has(entry.ref) ? [] : [[entry.ref, entry] as const],
       ),
     );
+    if (unrendered.size > 0) await this.#caught();
     const at = this.ctx.meta.getSnapshotTs();
     const viewing = new Map<string, Ask>();
     for (const [ref, { table, field, row }] of unrendered) {
@@ -504,9 +579,14 @@ export class Bases {
       if (named === undefined || this.#framed.has(named.ref)) continue;
       this.#framed.set(named.ref, undefined);
       if (row === null) continue;
-      framing.push({ named, value: Bases.#value(row, named.field) });
+      const from = this.prepared?.from?.find(({ field }) => field === named.ref);
+      framing.push({
+        named,
+        value: from !== undefined ? from.value : Bases.#value(row, named.field),
+      });
     }
     if (framing.length === 0) return;
+    await this.#caught();
     const seen = await this.#read(
       true,
       framing.map(({ named, value }) => ({ ...this.#asking(true, named, value), framed: true })),
@@ -547,13 +627,24 @@ export class Bases {
     const ask = (entered: boolean, of: typeof asked) =>
       of.map(({ named, value }) => this.#asking(entered, named, value));
     const answered = new Map<(typeof asked)[number], Seen>();
+    const walked = new Set<(typeof asked)[number]>();
     let pending = asked;
     let entered = false;
     while (pending.length > 0) {
-      const views = await this.#read(entered, ask(entered, pending));
+      if (entered) await this.#caught();
+      const prepared = entered ? undefined : this.prepared?.seen;
+      const seen =
+        prepared === undefined
+          ? undefined
+          : new Map(prepared.map(({ field, view }) => [field, view]));
+      const views =
+        seen === undefined
+          ? await this.#read(entered, ask(entered, pending))
+          : pending.map(({ named }) => seen.get(named.ref) ?? Bases.#missing());
       const again: (typeof asked)[number][] = [];
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
+        if (seen !== undefined) walked.add(entry);
         this.named(view.named ?? []);
         if (view.differs === true) this.#take(entry.named.ref, this.#kept(view).tail);
         if (!entered && (view.differs === true || view.unstated || view.lagged)) again.push(entry);
@@ -565,7 +656,12 @@ export class Bases {
     const out: Based[] = [];
     for (const entry of asked)
       out.push(
-        await this.#settled(entry.named, entry.value, answered.get(entry) ?? Bases.#missing()),
+        await this.#settled(
+          entry.named,
+          entry.value,
+          answered.get(entry) ?? Bases.#missing(),
+          walked.has(entry),
+        ),
       );
     return out;
   }
@@ -604,19 +700,26 @@ export class Bases {
     return { writer: arrayBuffer(writer.bytes), counter };
   }
 
-  /** {@link Rendered}, {@link Adopted} */
-  async #settled(named: Asked, value: Value | undefined, view: Seen): Promise<Based> {
+  /** {@link Walk} */
+  async #settled(
+    named: Asked,
+    value: Value | undefined,
+    view: Seen,
+    walked: boolean,
+  ): Promise<Based> {
     const { table, rowId, field, ref, ranged } = named;
     const kind = this.installation.kinds.get(table)?.get(field);
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
-    this.#take(ref, view.tail);
+    if (walked && view.rendered !== undefined)
+      this.#walked.set(ref, { rendered: view.rendered, tail: view.tail });
+    else this.#take(ref, view.tail);
     if (view.adopted !== undefined)
       this.#adopted.push({ table, rowId, field, ref, kind, step: view.adopted });
     if (view.unseeded === true) this.#unseeded.add(ref);
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
-    if (view.rendered !== undefined) this.#rendered.set(ref, view.rendered);
+    if (!walked && view.rendered !== undefined) this.#rendered.set(ref, view.rendered);
     const { started, cuts, through, below, chained } = view;
     const answered = {
       field: ref,

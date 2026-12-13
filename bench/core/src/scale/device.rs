@@ -1831,32 +1831,31 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         // The floors are the cost research's of 2026-11-26, corrected past floors.md: a replay
         // reads the push's state row and the replica's admission row under Pushed and Epoch, and
         // a page's call spends its own load and its stamp's and secret's rows beside its run's
-        // load. The replay's hold the push's one component call
-        // (docs/spec/runtime/limits/transactions.yaml, Replay): its load, 12 ranges, the
-        // component's context or the admit, 17, and the replay's and the refusal's settles, 6 each;
-        // the admit's 2 documents and 512 bytes read once, and two settle reads, 1 and 256 each.
-        // Each ceiling is 1.6x.
+        // load. The replay's are raised by the record's log the device holds back since
+        // 7c93562c1d (docs/spec/runtime/limits/transactions.yaml, Replay): the fields module's
+        // call or the admit, 17 ranges, and the settle, 6; a second replay read, 2 documents and
+        // 512 bytes, and two settle reads, 1 and 256 each. Each ceiling is 1.6x.
         let predicted = kernel::meter_predicted()?;
         for (item, name, unit, ceiling, at) in [
             (
                 "D5",
-                "replay index ranges (floor 41)",
+                "replay index ranges (floor 58)",
                 "ranges a record",
-                66,
+                92,
                 predicted.replay[0],
             ),
             (
                 "D5",
-                "replay documents read (floor 4)",
+                "replay documents read (floor 6)",
                 "documents a record",
-                6,
+                9,
                 predicted.replay[1],
             ),
             (
                 "D5",
-                "replay bytes read (floor 1024)",
+                "replay bytes read (floor 1536)",
                 "bytes a record",
-                1638,
+                2457,
                 predicted.replay[2],
             ),
             (

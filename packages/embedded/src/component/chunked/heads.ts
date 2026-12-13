@@ -1,42 +1,24 @@
-import { type Infer, type Value, v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
-import type { Room } from "../room";
-import { Matched } from "../../server/matched";
-import { Respelled as Names } from "../../server/respelled";
-import type { Doc, MutationCtx } from "../server";
-import type { Admissions } from "../sequenced/admissions";
-import type { HeldAnswer } from "../sequenced/answers";
+import type { MutationCtx } from "../server";
+import { heldAnswerValidator, type HeldAnswer } from "../sequenced/answers";
 import { ensureKind, kindValidator } from "./kind";
-import { type Prepared, type Preparation, Push } from "./push";
+import { Push } from "./push";
 import { Stale } from "./stale";
-import { digest, versionValidator } from "./version";
-import {
-  type HeldCall,
-  type HeldField,
-  heldFieldValidator,
-  landedValidator,
-  type Pushed,
-  type Step,
-  type Wrote,
-} from "../../server/batch";
+import { Unpushed } from "./unpushed";
+import { versionValidator } from "./version";
+import { heldFieldValidator, landedValidator, type Wrote } from "../../server/batch";
 import { hostedError } from "../../lib/error";
 import { Paged, pagedValidator } from "../../server/paged";
-import { type Kind, emptyValue } from "../../sequence/schema";
-import type {
-  Born,
-  Prepared as Carried,
-  Hold,
-  Woken,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Kind } from "../../sequence/schema";
+import type { Prepared as Carried, Hold, Woken } from "../../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
-type Held = Pick<Pushed, "counter" | "held">;
-
 /** {@link Carried}, {@link Respelled} */
-export const leftValidator = () =>
+const leftValidator = () =>
   v.union(
     v.object({ kind: v.literal("removed") }),
     v.object({ kind: v.literal("unwritten"), lifted: v.optional(v.literal(true)) }),
@@ -49,179 +31,180 @@ export const leftValidator = () =>
       restored: v.optional(v.literal(true)),
     }),
   );
-export type Left = Infer<ReturnType<typeof leftValidator>>;
 
-/** {@link Hold} */
-export const placeValidator = () =>
+export const headsValidator = () =>
   v.object({
-    field: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    kind: kindValidator(),
-    row: v.object({
-      value: v.any(),
-      digest: v.string(),
-      entry: v.optional(versionValidator()),
-      entries: v.optional(v.any()),
-      bytes: v.number(),
-      rest: v.number(),
-      present: v.boolean(),
-      room: v.optional(v.string()),
-      gone: v.optional(v.literal(true)),
-      framed: v.object({
-        row: v.string(),
-        base: v.number(),
-        stored: v.number(),
-        absent: v.optional(v.literal(true)),
+    writer: v.string(),
+    forget: v.array(v.string()),
+    whole: v.boolean(),
+    identity: v.optional(v.string()),
+    places: pagedValidator(
+      v.object({
+        field: v.string(),
+        table: v.string(),
+        rowId: v.string(),
+        name: v.string(),
+        kind: kindValidator(),
+        row: v.object({
+          value: v.any(),
+          digest: v.string(),
+          entry: v.optional(versionValidator()),
+          entries: v.optional(v.any()),
+          bytes: v.number(),
+          rest: v.number(),
+          present: v.boolean(),
+          room: v.optional(v.string()),
+          gone: v.optional(v.literal(true)),
+          framed: v.object({
+            row: v.string(),
+            base: v.number(),
+            stored: v.number(),
+            absent: v.optional(v.literal(true)),
+          }),
+        }),
       }),
-    }),
+    ),
+    born: pagedValidator(rowValidator()),
+    spelled: pagedValidator(v.object({ id: v.string(), lineage: v.string() })),
+    after: v.object({ bytesWritten: v.number(), documentsWritten: v.number() }),
+    records: v.array(
+      v.object({
+        counter: v.number(),
+        argued: v.optional(v.literal(true)),
+        wrote: pagedValidator(rowValidator()),
+        held: pagedValidator(
+          v.object({
+            ...heldFieldValidator().fields,
+            declared: v.optional(v.string()),
+            left: leftValidator(),
+          }),
+        ),
+      }),
+    ),
   });
-export type Place = Infer<ReturnType<typeof placeValidator>>;
-
-/** {@link Carried} */
-export const heldLeftValidator = () =>
-  v.object({
-    ...heldFieldValidator().fields,
-    left: leftValidator(),
-  });
-export type HeldLeft = Infer<ReturnType<typeof heldLeftValidator>>;
+export type HeadsArgs = Infer<ReturnType<typeof headsValidator>>;
 
 /** {@link Woken}, {@link Versioned} */
-export const enteredValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    value: v.optional(v.any()),
-    version: versionValidator(),
-    present: v.boolean(),
-    kind: kindValidator(),
-  });
-
 export const headsAnswerValidator = () =>
   v.object({
+    records: v.array(
+      v.object({ counter: v.number(), held: pagedValidator(heldAnswerValidator()) }),
+    ),
     landed: pagedValidator(landedValidator()),
     woken: pagedValidator(rowValidator()),
-    entered: pagedValidator(enteredValidator()),
+    entered: pagedValidator(
+      v.object({
+        table: v.string(),
+        rowId: v.string(),
+        name: v.string(),
+        value: v.optional(v.any()),
+        version: versionValidator(),
+        present: v.boolean(),
+        kind: kindValidator(),
+      }),
+    ),
   });
+export type HeadsAnswer = Infer<ReturnType<typeof headsAnswerValidator>>;
+
+type Entry = HeadsArgs["records"][number]["held"][number][number];
 
 /** {@link Carried}, {@link Hold} */
 export class Heads {
-  readonly #push: Push;
-  readonly #rows = new Map<string, Place["row"]>();
-  readonly #kinds = new Map<string, Kind>();
-  readonly #at = new Map<string, string>();
-
   constructor(
-    ctx: MutationCtx,
-    private readonly call: HeldCall & { identity?: string },
-    places: readonly Place[],
-    held: readonly (readonly HeldField[])[],
-    private readonly born: ReadonlySet<string>,
-    room: Room,
-  ) {
-    for (const { table, rowId, name, kind, field, row } of places) {
-      this.#kinds.set(`${table}\u0000${name}`, ensureKind(kind));
-      this.#rows.set(field, row);
-      this.#at.set(`${table}\u0000${rowId}\u0000${name}`, field);
-    }
-    this.#push = new Push(
-      new Stale(ctx, this.#rows, this.#kinds, room),
-      { writer: call.writer, forget: call.forget, members: [], whole: call.whole },
+    private readonly ctx: MutationCtx,
+    private readonly args: HeadsArgs,
+  ) {}
+
+  async run(): Promise<HeadsAnswer> {
+    const { args } = this;
+    const places = Paged.decode(args.places);
+    const kinds = new Map<string, Kind>();
+    for (const { table, name, kind } of places)
+      kinds.set(`${table}\u0000${name}`, ensureKind(kind));
+    const spelled = new Map(Paged.decode(args.spelled).map(({ id, lineage }) => [id, lineage]));
+    const hosted = (id: string): string | undefined => spelled.get(id);
+    const carried = args.records.map(({ counter, argued, wrote, held }) => ({
+      counter,
+      ...(argued === undefined ? {} : { argued }),
+      wrote: Paged.decode(wrote),
+      held: Paged.decode(held),
+    }));
+    const push = new Push(
+      new Stale(this.ctx, new Map(places.map(({ field, row }) => [field, row])), kinds),
+      { writer: args.writer, forget: args.forget, members: [], whole: args.whole },
       places.map(({ field, table, rowId, name }) => ({ field, table, rowId, name })),
-      held,
-      born,
+      carried.map(({ held }) => held),
+      new Set(Paged.decode(args.born).map(({ table, rowId }) => `${table}\u0000${rowId}`)),
     );
-  }
-
-  /** {@link Behind} */
-  async view(): Promise<Doc<"admissions"> | null> {
-    return await this.#push.admission();
-  }
-
-  /** {@link Carried} */
-  async prepare(record: Held, hosted: (id: string) => string | undefined): Promise<Preparation> {
-    return await this.#push.prepare(record, hosted);
-  }
-
-  reject(record: Held): ReturnType<Push["reject"]> {
-    return this.#push.reject(record);
-  }
-
-  /** {@link Carried} */
-  async judge(
-    record: Held,
-    prepared: readonly Prepared[],
-    held: readonly HeldLeft[],
-    wrote: readonly { table: string; rowId: string }[],
-    hosted: (id: string) => string | undefined,
-  ): Promise<HeldAnswer[]> {
-    for (const entry of held) {
-      const row = this.#rows.get(entry.field);
-      if (row === undefined) continue;
-      row.present =
-        entry.left.kind === "removed" ? false : entry.left.kind === "wrote" || row.present;
-      if (entry.left.kind !== "removed" || !this.born.has(`${entry.table}\u0000${entry.rowId}`))
-        continue;
-      const kind = this.#kinds.get(`${entry.table}\u0000${entry.name}`);
-      if (kind === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", `${entry.table}.${entry.name} is held`);
-      row.value = emptyValue(kind) ?? null;
-      row.digest = digest(row.value);
+    const records: HeadsAnswer["records"] = [];
+    for (const record of carried) {
+      const prepared = await push.prepare(record, hosted);
+      if (prepared.kind === "refused") {
+        const { error, held } = push.reject(record);
+        throw Unpushed.encode({ kind: "refused", counter: record.counter, error, held });
+      }
+      const argued = record.held.flatMap((entry, at) => {
+        const head = prepared.held[at];
+        if (head?.argument === undefined || entry.declared === undefined) return [];
+        const declared = entry.declared;
+        return [head.digest, head.unminted, head.spelled].includes(declared)
+          ? []
+          : [{ argument: head.argument, value: head.expected ?? null }];
+      });
+      if (argued.length > 0)
+        throw Unpushed.encode(
+          record.argued === true
+            ? {
+                kind: "refused",
+                counter: record.counter,
+                error: {
+                  code: "EMBEDDED_REJECTED",
+                  reason: "its declared arguments are not its held fields' render again",
+                },
+                held: record.held.map((): HeldAnswer => ({
+                  verdict: "refused",
+                  code: "EMBEDDED_REJECTED",
+                })),
+              }
+            : { kind: "argued", counter: record.counter, values: argued },
+        );
+      push.written(record.wrote);
+      const entries = new Map(
+        record.held.map(
+          (entry, at) =>
+            [`${entry.table}\u0000${entry.rowId}\u0000${entry.name}`, { entry, at }] as const,
+        ),
+      );
+      records.push({
+        counter: record.counter,
+        held: Paged.encode(
+          await push.judge(
+            record,
+            (place) => {
+              const found = entries.get(`${place.table}\u0000${place.rowId}\u0000${place.name}`);
+              const head = found === undefined ? undefined : prepared.held[found.at];
+              return found === undefined || head === undefined
+                ? undefined
+                : Heads.#wrote(found.entry, head);
+            },
+            hosted,
+          ),
+        ),
+      });
     }
-    this.#push.written(wrote);
-    const entries = new Map(
-      held.map(
-        (entry, at) =>
-          [`${entry.table}\u0000${entry.rowId}\u0000${entry.name}`, { entry, at }] as const,
-      ),
-    );
-    return await this.#push.judge(
-      record,
-      (place) => {
-        const found = entries.get(`${place.table}\u0000${place.rowId}\u0000${place.name}`);
-        const head = found === undefined ? undefined : prepared[found.at];
-        return found === undefined || head === undefined
-          ? undefined
-          : Heads.#wrote(found.entry, head);
-      },
-      hosted,
-    );
-  }
-
-  /** {@link Hold}, {@link Respelled} */
-  async shown(field: string, hosted: (id: string) => string | undefined): Promise<Value> {
-    return new Names(hosted).written(await this.#push.shown(field));
-  }
-
-  /** {@link Hold} */
-  async log(admissions: Admissions): Promise<Infer<ReturnType<typeof headsAnswerValidator>>> {
-    const { landed, woken, entered } = await this.#push.log(admissions, this.call.identity, {});
+    const { landed, woken, entered } = await push.log(args.identity, args.after);
     return {
+      records,
       landed: Paged.encode(landed),
       woken: Paged.encode(woken),
       entered: Paged.encode([...entered]),
     };
   }
 
-  /** {@link Born} */
-  left(leaving: Step["left"], local: (id: string) => string | undefined): void {
-    for (const { table, rowId, name, value } of leaving) {
-      if (!this.born.has(`${table}\u0000${rowId}`)) continue;
-      const field = this.#at.get(`${table}\u0000${local(rowId) ?? rowId}\u0000${name}`);
-      const row = field === undefined ? undefined : this.#rows.get(field);
-      if (row === undefined) continue;
-      row.value = value;
-      row.digest = digest(value);
-      row.present = true;
-    }
-  }
-
   /** {@link Carried}, {@link Respelled} */
   static #wrote(
     this: void,
-    { table, rowId, name, left }: HeldLeft,
+    { table, rowId, name, left }: Entry,
     head: { digest: string; unminted?: string; spelled?: string; moved?: true },
   ): Wrote {
     const place = { table, rowId, name };
@@ -235,23 +218,20 @@ export class Heads {
           ...(left.lifted === true ? { seated: true as const } : {}),
           ...(head.moved === true ? { kept: true as const } : {}),
         };
-      case "wrote":
-        switch (Matched.decode(left, head)) {
-          case "kept":
-            return place;
-          case "unminted":
-            return { ...place, unminted: true };
-          case "respelled":
-            return { ...place, respelled: left.digest };
-          case undefined:
-            if (left.value === undefined)
-              throw hostedError("EMBEDDED_INVARIANT", "a held write its run sent no value of");
-            return {
-              ...place,
-              written: left.value,
-              ...(left.restored === true ? { restored: true as const } : {}),
-            };
-        }
+      case "wrote": {
+        const at = left.digest;
+        if (at === head.digest) return place;
+        if (at === head.unminted) return { ...place, unminted: true };
+        if ((left.spelled ?? at) === (head.spelled ?? head.digest) && left.names !== true)
+          return { ...place, respelled: at };
+        if (left.value === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a held write its run sent no value of");
+        return {
+          ...place,
+          written: left.value,
+          ...(left.restored === true ? { restored: true as const } : {}),
+        };
+      }
     }
   }
 }

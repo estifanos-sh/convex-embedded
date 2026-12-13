@@ -572,12 +572,7 @@ export class Replay {
   #cost(records?: readonly Sent[]): void {
     for (const op of this.#registry.costs()) {
       const push = op.name === App.PUSH;
-      for (const line of this.#costs.judge(
-        op,
-        this.#step,
-        push,
-        push ? (records?.length ?? 0) : op.units,
-      ))
+      for (const line of this.#costs.judge(op, this.#step, push, push ? (records?.length ?? 0) : 0))
         this.#say(`cost: ${line}`);
     }
     for (const line of this.#costs.conflicts(this.#step)) this.#say(`cost: ${line}`);

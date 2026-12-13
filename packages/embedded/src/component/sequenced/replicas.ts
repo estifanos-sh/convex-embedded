@@ -25,7 +25,7 @@ import { Ancestry } from "./ancestry";
 import { type Envelope, claimDigest } from "./claim";
 import { Receipts } from "./receipts";
 import { Secret } from "./secret";
-import type { Admissions, Settled as SettledRow } from "./admissions";
+import type { Admissions } from "./admissions";
 import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
 import { hostedError } from "../../lib/error";
 import type { internal } from "../_generated/api";
@@ -75,7 +75,7 @@ export class Replicas {
   private constructor(
     private readonly db: MutationCtx["db"],
     private readonly scheduler: MutationCtx["scheduler"],
-    private readonly row: SettledRow | null,
+    private readonly row: Admission,
     private readonly writer: Writer,
     private readonly claimed: Claimed,
     private readonly receipt: Receipt | null,
@@ -83,10 +83,10 @@ export class Replicas {
     private readonly unbound = false,
   ) {}
 
-  #settled: SettledRow | undefined;
+  #settled: NonNullable<Admission> | undefined;
 
   /** {@link Held} */
-  get admission(): SettledRow | null {
+  get admission(): Admission {
     return this.#settled ?? this.row;
   }
 
@@ -330,8 +330,7 @@ export class Replicas {
     ctx: MutationCtx,
     claimed: Claimed,
     owner: Admissions,
-    held: SettledRow | null | undefined,
-    viewed?: Doc<"admissions"> | null,
+    held: Admission | undefined,
   ): Promise<Replicas> {
     const { db } = ctx;
     const { envelope } = claimed;
@@ -346,11 +345,9 @@ export class Replicas {
     if (held === undefined) {
       const [, found] = await Promise.all([
         Replicas.#stamped(ctx, claimed.epoch),
-        // docs/spec/mutations/admission.yaml, Bound
-        viewed ?? Replicas.row(db, writer.hex),
+        Replicas.row(db, writer.hex),
       ]);
       row = found === null ? null : Replicas.#held(found);
-      if (found !== null) owner.found(found);
       bound = await Replicas.binds(db, found, claimed.root, claimed.identity);
     }
     if (row !== null && row.writer !== writer.hex)
@@ -500,13 +497,9 @@ export class Replicas {
         clock: held.clock,
         ...(retires ? { acked } : {}),
       };
-      this.owner.insert(inserted);
-      this.#settled = inserted;
+      this.#settled = { _id: await this.db.insert("admissions", inserted), ...inserted };
       await new Ancestry(this.db).file(root, this.writer, identity, this.claimed);
-    } else {
-      this.owner.settle(held);
-      this.#settled = { ...this.row, ...held };
-    }
+    } else this.#settled = this.owner.owe(this.row, held);
     if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, after, acked });
     await this.owner.receipts(hex).file(kept);
     return Replicas.#receipted(kept, counter);

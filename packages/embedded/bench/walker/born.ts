@@ -13,17 +13,18 @@ import { componentsGeneric, makeFunctionReference } from "convex/server";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
+import { Meter } from "../../src/component/meter";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
 import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
-import type { Step } from "../../src/server/batch";
-import { stepOf } from "./steps";
+import type { RunRequest } from "../../src/server/batch";
 import type { Born, Inserted } from "../../../../docs/spec/fields/log.yaml";
 
 const NUMBER = 10_003;
@@ -117,14 +118,57 @@ export class BornCheck {
       },
       scheduler: { runAfter: async () => "job" },
     };
-    const step: Step = {
-      ...stepOf(NAME, {}, 1),
+    const request: RunRequest = {
+      replicaId: "1".repeat(32),
+      replicaRoot: "1".repeat(32),
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+      epoch: null,
+      acked: 0,
+      written: [],
+      tails: [],
+      woken: [],
+      named: [],
       numbers: [{ table: "notes", number: NUMBER }],
+      unmetered: Meter.UNREAD,
+      admission: null,
+      room: 64,
+      bytes: Limit.OF.bytesRead,
+      rows: [],
+      records: [
+        {
+          functionName: NAME,
+          args: {},
+          seq: 1,
+          pushed: {
+            functionName: NAME,
+            counter: 1,
+            clock: 1,
+            minted: 0,
+            fields: [],
+            logicalFingerprint: "",
+            mutationTime: 1,
+            randomSeed: "0".repeat(32),
+            inserts: "",
+            schedules: [],
+            uploads: [],
+            files: [],
+            revisionCheckpoints: [],
+          },
+          need: {},
+          rows: {},
+          seen: [],
+        },
+      ],
     };
     const stubs: object = { ctx };
-    await new Runs(Reflect.get(stubs, "ctx"), new Map([[NAME, new Replays(mutation, true)]])).run(
-      step,
-    );
+    const ran = await new Runs(
+      Reflect.get(stubs, "ctx"),
+      new Map([[NAME, new Replays(mutation, true)]]),
+    ).run(request);
+    if (ran.answers.length !== 1 || ran.refused !== undefined || ran.ended !== undefined)
+      throw new EmbeddedInvariantError(
+        `born: ${ran.answers.length} of 1 answered, ${JSON.stringify(ran.refused ?? ran.ended)}`,
+      );
     const kept = [...stored.values()].filter(({ body }) => body === "x").length;
     return { kept, patches };
   }

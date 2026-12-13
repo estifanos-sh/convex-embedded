@@ -42,14 +42,11 @@ Seated:
     (fields/log.yaml, Inserted), is stored back to the value it held, in that same body, one more revision of its row in the
     record's transaction, which invalidates every subscription that reads it and conflicts with any
     concurrent reader, only where a device behind on a field it named did not write it. A seat of a
-    field held as chunks is not stored back by its record: the push's step folds the field
-    from the value the row held before the run, and the push endpoint patches the row once with what
-    the push answers, the fold's value where shown and its version entry where entered, and every other
+    field held as chunks is not stored back by its record: the run's `fields:push` folds the field
+    from the value the row held before the run, and the run patches the row once with what it
+    answers, the fold's value where shown and its version entry where entered, and every other
     held field the run's records left back to what the row held before the run (fields/log.yaml,
-    Hold), in the same patch as the plain patches the call's last record made of the row, which that
-    record's run leaves unwritten for it, or until its handler reads, writes or calls again, which
-    writes them first; a record before the last stores its own as its step ends, so a row the run's
-    records wrote costs one write a record. A nested
+    Hold). A nested
     call carries in its arguments how far its caller has counted, and for a device's record its
     counter, clock and seed, and of its files and the revision checkpoints no call has taken, a
     restore's revision among them, those the call and its own calls made (Framed), which cross each

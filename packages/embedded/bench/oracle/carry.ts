@@ -34,9 +34,9 @@ import {
   mutationTransportValidator,
   type Pushed,
   type RecordAnswer,
+  type Replayed,
   type SentRecord,
-  type Stepped,
-  steppedValidator,
+  transportedValidator,
 } from "../../src/server/batch";
 import { Crossed } from "../../src/server/crossed";
 import { Inserts } from "../../src/server/inserts";
@@ -48,10 +48,9 @@ import { Receipts } from "../../src/component/sequenced/receipts";
 import { Rows } from "../../src/component/sequenced/dropped";
 import type { Bare, Receipt } from "../../src/component/sequenced/answers";
 import { LIMITS } from "../../src/lib/limits";
-import type { Left } from "../../src/component/chunked/heads";
+import type { HeadsAnswer, HeadsArgs } from "../../src/component/chunked/heads";
 import { Unpushed } from "../../src/component/chunked/unpushed";
-import { Writer } from "../../src/sequence/writer";
-import { Carried as Run, type HeadsAnswer, type HeadsArgs } from "./carried";
+import { Carry as Run } from "../../src/server/carry";
 import { memberKey } from "../../src/server/capture";
 import { Missed } from "../../src/server/missed";
 import { Packed } from "../../src/server/packed";
@@ -69,6 +68,7 @@ const ITEMS: Value = [
 ];
 const NONE = { fields: 0, rows: 0 };
 /** What a record's handler left of a held field, as its run hands it to `fields.push`. */
+type Left = HeadsArgs["records"][number]["held"][number][number]["left"];
 const UNWRITTEN: Left = { kind: "unwritten" };
 /** A held field's kind and the items without ids its rows hold, which `render(S)` stamps. */
 export interface Shape {
@@ -420,7 +420,7 @@ export class Carry {
         held: entries.map((entry) => ({ ...entry, left: left(entry) })),
       });
     }
-    const args = run.take();
+    const args = run.take({ bytesWritten: 0, documentsWritten: 0 });
     const answer = await deployment.push(ctx, ctx.version, args);
     await run.enter(answer);
     return { answer, args };
@@ -1078,42 +1078,20 @@ export class Carry {
       },
     };
     const crossed = Crossed.encode(mutationTransportValidator(), transport);
-    const rowsOf = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
-    const stepped: Stepped = {
-      push: {
-        writer: Writer.replica(WRITER).bytes.slice().buffer,
-        root: WRITER,
-        envelope: new Envelopes(WRITER, CURRENT_WIRE_CONTRACT_ID).encode(decoded),
-        clock: 1,
-        minted: inserted.length,
-        rows: [],
-        acked: 0,
-        epoch: null,
-        outcome: "none",
-        effects: { inserts: Taken.encode(inserted), schedules: [], uploads: [], revisions: [] },
-        filed: [TABLE],
-        seq: 1,
-        fields: [],
-        rendering: false,
-        fence: Paged.encode(rowsOf),
-        bump: Paged.encode(rowsOf),
-        adopted: [],
-        tails: [],
-      },
-      woken: [],
-      kinds: [],
-      fresh: [],
-      digests: [],
-      rows: changes,
+    const replayed: Replayed = {
+      ...answer,
       written,
+      tails: [],
+      woken: [],
+      born: [],
       named: [],
       numbers: [],
       unmetered: { databaseQueries: 0, documentsRead: 0, bytesRead: 0 },
       contexts: 1,
-      dropped: [],
-      owed: [],
+      admission: null,
     };
-    const returned = Crossed.encode(steppedValidator(), stepped);
+    const returned = Crossed.encode(transportedValidator(), replayed);
+    const rowsOf = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
     const fields = inserted.map(({ id }) => Lineage.ref(TABLE, id, "f0"));
     const push = {
       flat: Versions.most({
@@ -1173,9 +1151,9 @@ export class Carry {
         decoded: same(Crossed.decode(mutationTransportValidator(), crossed), transport),
       },
       replayed: {
-        flat: Versions.most(stepped),
+        flat: Versions.most(replayed),
         sent: Versions.most(returned),
-        decoded: same(Crossed.decode(steppedValidator(), returned), stepped),
+        decoded: same(Crossed.decode(transportedValidator(), returned), replayed),
       },
       bytes: DocumentSize.value([sent, answered, crossed, returned]),
     };
