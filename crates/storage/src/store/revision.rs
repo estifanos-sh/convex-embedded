@@ -361,7 +361,7 @@ impl Txn<'_> {
                             REVISIONS,
                             &row.document_id,
                             commit_seq,
-                            *at,
+                            (*at, now_ms),
                             false,
                         )? {
                             self.rev_await(row, *at, now_ms)?;

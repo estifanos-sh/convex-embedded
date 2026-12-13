@@ -1617,6 +1617,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     rooted(&mut world, judged)?;
     keyless(&mut world, judged)?;
     forged(&mut world, judged)?;
+    reached(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -2703,6 +2704,50 @@ fn computed(world: &mut World, judged: &mut Judged) -> Result<serde_json::Value,
         ),
     );
     Ok(before)
+}
+
+/// docs/spec/sync/pages.yaml, Release: alice creates a vault offline, its membership row naming the
+/// id her device minted; once the create settles, its answer carrying neither row back, and she
+/// watches the vault, her `vaults:add` by the vault's hosted id runs on her device and finds her
+/// membership row.
+fn reached(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(1, true)?;
+    world.network(0, false)?;
+    let run = "paired-reached".to_owned();
+    let minted = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String(run.clone()))]),
+    )?;
+    world.network(0, true)?;
+    world.settle()?;
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or("the deployment holds no vault of the run")?;
+    world.watch(0, &vault)?;
+    let added = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:add",
+        &object(&[
+            ("vault", vault.clone()),
+            ("user", Value::String("bob".to_owned())),
+        ]),
+    );
+    judged.check(
+        "reached",
+        vault != minted && added.is_ok(),
+        format!(
+            "alice's vault minted {minted:?}, hosted {vault:?}; her add by the hosted id: {}",
+            added.map_or_else(|error| error, |_| "added".to_owned())
+        ),
+    );
+    Ok(())
 }
 
 /// `argued`: Alice adds a salary she passes as a sealed argument to secret 1's sealed pay in one

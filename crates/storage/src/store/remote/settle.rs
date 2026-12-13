@@ -316,7 +316,7 @@ impl Txn<'_> {
                     table,
                     row_id,
                     settlement.expected_commit_seq,
-                    at,
+                    (at, settlement.now_ms),
                     born.contains(&(table, row_id)),
                 )? {
                     continue;
@@ -340,7 +340,7 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
         expected_commit_seq: i64,
-        at: i64,
+        (at, now_ms): (i64, i64),
         born: bool,
     ) -> Result<bool, StorageError> {
         if self
@@ -349,8 +349,29 @@ impl Txn<'_> {
         {
             return Ok(false);
         }
-        let Some(head) = self.remote_doc_read(table, local_id)? else {
-            return Ok(false);
+        // docs/spec/sync/pages.yaml, Release
+        let head = match self.remote_doc_read(table, local_id)? {
+            Some(head) => head,
+            None if born => {
+                let Some(hosted) = self
+                    .id_read(table, local_id)?
+                    .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+                else {
+                    return Ok(false);
+                };
+                RowHead {
+                    table: table.to_owned(),
+                    local_document_id: local_id.to_owned(),
+                    current_rev_id: "main".to_owned(),
+                    server_document_id: hosted,
+                    held: false,
+                    born,
+                    server_base: None,
+                    logical_clock: at,
+                    updated_time: now_ms,
+                }
+            }
+            None => return Ok(false),
         };
         self.clear_pending_row(table, local_id)?;
         self.fields_kept_apply(table, local_id)?;
