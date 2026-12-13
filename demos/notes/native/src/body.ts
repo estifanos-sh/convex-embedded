@@ -64,7 +64,6 @@ type Frame = {
 type Laid = {
   readonly frames: Frame[];
   readonly seen: Set<BlockId>;
-  readonly hidden: Set<BlockId>;
   readonly skipped: Set<BlockId>;
   walked: Entry[];
 };
@@ -388,12 +387,15 @@ export class Body {
   #outline: readonly OrderRow[] | undefined;
   #read: readonly (readonly Row[])[] | undefined;
   #laid: Laid | undefined;
-  readonly #home = new Map<BlockId, number>();
   #index = new Map<string, number>();
   #uploads: Upload[] = [];
   #serial: Promise<unknown> = Promise.resolve();
   #focusing: { id: BlockId; caret: Caret } | undefined;
   #copied: Row[] = [];
+  readonly #outlineWatch: {
+    onUpdate(callback: () => void): () => void;
+    localQueryResult(): readonly OrderRow[] | undefined;
+  };
   readonly #pages: Pages<Row>;
   readonly #stops: (() => void)[] = [];
 
@@ -407,6 +409,7 @@ export class Body {
   ) {
     this.#sealed = sealed ? { space, written: new Written() } : null;
     this.lead = new Lead(this, this.#sealed);
+    this.#outlineWatch = client.watchQuery(api.pages.outline, { id: page });
     this.#pages = new Pages(
       (paginationOpts: PaginationOptions) =>
         new Opener(client.watchQuery(api.pages.blocks, { id: page, paginationOpts })),
@@ -416,23 +419,6 @@ export class Body {
 
   static open(space: Id<"spaces">, page: Id<"pages">, sealed: boolean): Body {
     const body = new Body(space, page, sealed);
-    const outline = client.watchQuery(api.pages.outline, { id: page });
-    const readOutline = (): void => {
-      try {
-        const rows = outline.localQueryResult();
-        if (rows === undefined || rows === body.#outline) return;
-        body.#outline = rows;
-        body.#order = [];
-        body.#children = new Map();
-        for (const row of rows)
-          if (row.parent === undefined) body.#order = row.blocks;
-          else body.#children.set(row.parent, row.blocks);
-      } catch (error) {
-        body.refused.write(error);
-        return;
-      }
-      body.#whole();
-    };
     const row = client.watchQuery(api.pages.get, { id: page });
     const readTitle = (): void => {
       try {
@@ -442,12 +428,13 @@ export class Body {
         return;
       }
     };
+    const sync = (): void => body.#sync();
     body.#stops.push(
       row.onUpdate(readTitle),
-      outline.onUpdate(readOutline),
-      body.#pages.subscribe(() => body.#paged()),
+      body.#outlineWatch.onUpdate(sync),
+      body.#pages.subscribe(sync),
     );
-    readOutline();
+    body.#sync();
     readTitle();
     return body;
   }
@@ -466,19 +453,42 @@ export class Body {
     return this.#blocks.get(id);
   }
 
-  #paged(): void {
+  #sync(): void {
+    while (this.#pages.snapshot.status === "CanLoadMore" && this.#pages.loadMore()) {}
+    let rows: readonly OrderRow[] | undefined;
+    try {
+      rows = this.#outlineWatch.localQueryResult();
+    } catch (error) {
+      this.refused.write(error);
+      return;
+    }
+    const outlineMoved = rows !== undefined && rows !== this.#outline;
+    if (outlineMoved && rows !== undefined) {
+      this.#outline = rows;
+      this.#order = [];
+      this.#children = new Map();
+      for (const row of rows)
+        if (row.parent === undefined) this.#order = row.blocks;
+        else this.#children.set(row.parent, row.blocks);
+    }
     const snapshot = this.#pages.snapshot;
     if (snapshot.status === "Failed") return this.refused.write(snapshot.error);
     const { pages, status } = snapshot;
-    if (status === "CanLoadMore") {
-      this.#pages.loadMore();
-      return;
-    }
     if (status === "LoadingFirstPage") return;
     this.whole.write(status === "Exhausted");
     const before = this.#read;
+    const pagesMoved =
+      before === undefined ||
+      before.length !== pages.length ||
+      pages.some((page, at) => page !== before[at]);
+    if (!outlineMoved && !pagesMoved) return;
     this.#read = pages;
-    if (before === undefined || this.#order === undefined || pages.length < before.length)
+    if (
+      outlineMoved ||
+      before === undefined ||
+      this.#order === undefined ||
+      pages.length < before.length
+    )
       return this.#whole();
     let placed = false;
     for (const [at, was] of before.entries()) {
@@ -490,7 +500,7 @@ export class Body {
       for (const row of page) {
         const block = this.#blocks.get(row._id);
         if (block === undefined) return this.#whole();
-        if (this.#home.get(row._id) !== at || block.row === row) continue;
+        if (block.row === row) continue;
         if (!sameStanding(block.row, row)) placed = true;
         block.read(row);
       }
@@ -504,8 +514,11 @@ export class Body {
     let landed = false;
     for (let at = from; at < pages.length; at++)
       for (const row of pages[at] ?? []) {
-        if (this.#home.has(row._id)) continue;
-        this.#home.set(row._id, at);
+        const existing = this.#blocks.get(row._id);
+        if (existing !== undefined) {
+          existing.read(row);
+          continue;
+        }
         this.#blocks.set(row._id, new Block(row, this.#sealed));
         this.#arrived(row._id);
         landed ||= this.#laid?.skipped.has(row._id) === true;
@@ -520,20 +533,18 @@ export class Body {
   #whole(): void {
     const pages = this.#read;
     if (this.#order === undefined || pages === undefined) return;
-    this.#home.clear();
-    for (const [at, page] of pages.entries())
-      for (const row of page) if (!this.#home.has(row._id)) this.#home.set(row._id, at);
-    const rows = pages.flatMap((page, at) => page.filter((row) => this.#home.get(row._id) === at));
-    const held = new Set<BlockId>(rows.map((row) => row._id));
-    for (const row of rows) {
-      const block = this.#blocks.get(row._id);
-      if (block === undefined) {
-        this.#blocks.set(row._id, new Block(row, this.#sealed));
-        this.#arrived(row._id);
-      } else {
-        block.read(row);
+    const held = new Set<BlockId>();
+    for (const page of pages)
+      for (const row of page) {
+        held.add(row._id);
+        const block = this.#blocks.get(row._id);
+        if (block === undefined) {
+          this.#blocks.set(row._id, new Block(row, this.#sealed));
+          this.#arrived(row._id);
+        } else {
+          block.read(row);
+        }
       }
-    }
     for (const id of this.#blocks.keys()) {
       if (held.has(id)) continue;
       this.#blocks.delete(id);
@@ -560,26 +571,23 @@ export class Body {
     const order = this.#order;
     if (order === undefined) return;
     const was = this.entries.get();
-    const byId = new Map<string, Block>();
-    for (const block of this.#blocks.values()) byId.set(block.id, block);
     let last: string | undefined;
     for (let at = was.length - 1; at >= 0 && last === undefined; at--) {
       const entry = was[at];
-      if (entry?.kind === "block" && byId.has(entry.key)) last = entry.key;
+      if (entry?.kind === "block" && this.#blocks.has(entry.id)) last = entry.id;
     }
     const previous = new Map(was.map((entry) => [entry.key, entry]));
     const laid: Laid = {
       frames: [{ ids: order, at: 0, parent: null, depth: 0, number: 0 }],
       seen: new Set(),
-      hidden: new Set(),
       skipped: new Set(),
       walked: [],
     };
     this.#pending(laid, null, 0, previous);
     const cut = this.#lay(laid, last, previous);
     if (cut !== undefined) laid.walked.length = cut;
-    const next = this.#kept(was, laid.walked, laid.seen, laid.hidden, byId);
-    this.#laid = next === laid.walked && cut === undefined ? laid : undefined;
+    const next = laid.walked;
+    this.#laid = cut === undefined ? laid : undefined;
     this.#headed();
     if (next.length === was.length && next.every((entry, at) => entry === was[at])) return;
     this.#index = new Map(next.map((entry, at) => [entry.id, at]));
@@ -665,8 +673,8 @@ export class Body {
       );
       this.#pending(laid, id, depth, previous);
       const children = this.#children.get(id) ?? [];
-      if (row.type === "toggleListItem" && folded.has(id)) this.#hide(laid, children);
-      else frames.push({ ids: children, at: 0, parent: id, depth: depth + 1, number: 0 });
+      if (row.type !== "toggleListItem" || !folded.has(id))
+        frames.push({ ids: children, at: 0, parent: id, depth: depth + 1, number: 0 });
     }
     return passed ? undefined : missing;
   }
@@ -687,41 +695,6 @@ export class Body {
           : { kind: "upload", id: key, key, depth, upload },
       );
     }
-  }
-
-  #hide(laid: Laid, ids: readonly BlockId[]): void {
-    for (const id of ids) {
-      if (laid.hidden.has(id)) continue;
-      laid.hidden.add(id);
-      this.#hide(laid, this.#children.get(id) ?? []);
-    }
-  }
-
-  #kept(
-    current: readonly Entry[],
-    next: Entry[],
-    seen: ReadonlySet<BlockId>,
-    hidden: ReadonlySet<BlockId>,
-    blocks: ReadonlyMap<string, Block>,
-  ): Entry[] {
-    const after = new Map<string | undefined, Entry[]>();
-    let anchor: string | undefined;
-    for (const entry of current) {
-      if (entry.kind === "upload") continue;
-      const block = blocks.get(entry.key);
-      if (block === undefined || hidden.has(block.id)) continue;
-      if (seen.has(block.id)) {
-        anchor = block.id;
-        continue;
-      }
-      const list = after.get(anchor) ?? [];
-      list.push({ ...entry, id: block.id });
-      after.set(anchor, list);
-    }
-    if (after.size === 0) return next;
-    const kept = [...(after.get(undefined) ?? [])];
-    for (const entry of next) kept.push(entry, ...(after.get(entry.id) ?? []));
-    return kept;
   }
 
   toggle(id: BlockId): void {

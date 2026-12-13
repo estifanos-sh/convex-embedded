@@ -1,4 +1,5 @@
 import { EmbeddedError, type ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+import type { FunctionReturnType } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
 
 import { api } from "~convex/_generated/api";
@@ -169,13 +170,12 @@ export class Body implements Holder {
   /** The picked images this device stored, by the address their blocks name. */
   readonly #previews = new Map<string, string>();
   readonly #stops: (() => void)[] = [];
+  #outline: FunctionReturnType<typeof api.pages.outline> | undefined;
   #order: readonly BlockId[] | undefined;
   /** The children each block with an order row lists, as the outline last answered. */
   #children = new Map<BlockId, readonly BlockId[]>();
   /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #pages: readonly (readonly BlockRow[])[] | undefined;
-  /** The page each row is read from: the first that holds it, as a row can stand in two a moment. */
-  readonly #home = new Map<BlockId, number>();
   #index = new Map<BlockId, number>();
   /** Every intent, run one after another in the order they were made. */
   #intents: Promise<unknown> = Promise.resolve();
@@ -219,36 +219,36 @@ export class Body implements Holder {
 
   open(): void {
     const outline = this.client.watchQuery(api.pages.outline, { id: this.page });
-    const readOutline = (): void => {
-      try {
-        const rows = outline.localQueryResult();
-        if (rows === undefined) return;
-        this.#order = [];
-        this.#children = new Map();
-        for (const row of rows)
-          if (row.parent === undefined) this.#order = row.blocks;
-          else this.#children.set(row.parent, row.blocks);
-        this.#read();
-      } catch (error) {
-        this.failed(error);
-      }
-    };
-    this.#stops.push(outline.onUpdate(readOutline));
-    readOutline();
     const pages = new Pages<BlockRow>(
       (paginationOpts) =>
         this.client.watchQuery(api.pages.blocks, { id: this.page, paginationOpts }),
       PAGE,
     );
-    const readPages = (): void => {
+    const sync = (): void => {
+      while (pages.snapshot.status === "CanLoadMore" && pages.loadMore()) {}
+      let rows: FunctionReturnType<typeof api.pages.outline> | undefined;
+      try {
+        rows = outline.localQueryResult();
+      } catch (error) {
+        this.failed(error);
+        return;
+      }
+      const outlineMoved = rows !== undefined && rows !== this.#outline;
+      if (outlineMoved && rows !== undefined) {
+        this.#outline = rows;
+        this.#order = [];
+        this.#children = new Map();
+        for (const row of rows)
+          if (row.parent === undefined) this.#order = row.blocks;
+          else this.#children.set(row.parent, row.blocks);
+      }
       const snapshot = pages.snapshot;
       if (snapshot.status === "Failed") return this.failed(snapshot.error);
-      if (snapshot.status === "CanLoadMore") pages.loadMore();
       if (snapshot.status !== "Exhausted") return this.#withheld();
-      this.#paged(snapshot.pages);
+      this.#paged(snapshot.pages, outlineMoved);
     };
-    this.#stops.push(pages.subscribe(readPages));
-    readPages();
+    this.#stops.push(outline.onUpdate(sync), pages.subscribe(sync));
+    sync();
   }
 
   /** Settles once every keystroke and intent made so far is written. */
@@ -574,22 +574,32 @@ export class Body implements Holder {
    * and page, so only the pages that moved are read, and the list is laid out again only when a
    * row's place in it changed. A row that joined, left or moved between rows reads every page.
    */
-  #paged(pages: readonly (readonly BlockRow[])[]): void {
+  #paged(pages: readonly (readonly BlockRow[])[], outlineMoved: boolean): void {
     const before = this.#pages;
+    const pagesMoved =
+      before === undefined ||
+      before.length !== pages.length ||
+      pages.some((page, at) => page !== before[at]);
+    if (!outlineMoved && !pagesMoved) return;
     this.#pages = pages;
-    if (before === undefined || this.#order === undefined || pages.length !== before.length)
-      return this.#whole(pages);
+    if (
+      outlineMoved ||
+      before === undefined ||
+      this.#order === undefined ||
+      pages.length !== before.length
+    )
+      return this.#read();
     let placed = false;
     for (const [at, page] of pages.entries()) {
       const was = before[at];
       if (page === was) continue;
-      if (was === undefined || page.length !== was.length) return this.#whole(pages);
+      if (was === undefined || page.length !== was.length) return this.#read();
       for (const [index, row] of page.entries())
-        if (row._id !== was[index]?._id) return this.#whole(pages);
+        if (row._id !== was[index]?._id) return this.#read();
       for (const row of page) {
         const block = this.#blocks.get(row._id);
-        if (block === undefined) return this.#whole(pages);
-        if (this.#home.get(row._id) !== at || block.row === row) continue;
+        if (block === undefined) return this.#read();
+        if (block.row === row) continue;
         if (!Body.#same(block.row, row)) placed = true;
         block.read(row);
       }
@@ -603,14 +613,6 @@ export class Body implements Holder {
     return left.type === right.type && opened(left).props.start === opened(right).props.start;
   }
 
-  /** Every row of `pages`, each once, read whole. */
-  #whole(pages: readonly (readonly BlockRow[])[]): void {
-    this.#home.clear();
-    for (const [at, page] of pages.entries())
-      for (const row of page) if (!this.#home.has(row._id)) this.#home.set(row._id, at);
-    this.#read();
-  }
-
   /**
    * The rows as the editor shows them, taken once both reads answered: each from the pages' latest
    * answer, never a copy kept from an earlier one, which the writes since would have outdated.
@@ -619,13 +621,14 @@ export class Body implements Holder {
     const order = this.#order;
     const pages = this.#pages;
     if (order === undefined || pages === undefined) return;
-    const rows = pages.flatMap((page, at) => page.filter((row) => this.#home.get(row._id) === at));
-    const held = new Set<BlockId>(rows.map((row) => row._id));
-    for (const row of rows) {
-      const block = this.#blocks.get(row._id);
-      if (block === undefined) this.#blocks.set(row._id, new Block(this, row, this.blocks));
-      else block.read(row);
-    }
+    const held = new Set<BlockId>();
+    for (const page of pages)
+      for (const row of page) {
+        held.add(row._id);
+        const block = this.#blocks.get(row._id);
+        if (block === undefined) this.#blocks.set(row._id, new Block(this, row, this.blocks));
+        else block.read(row);
+      }
     for (const id of this.#blocks.keys()) if (!held.has(id)) this.#blocks.delete(id);
     this.#layout();
     if (this.#hold.kind === "answered" && this.#hold.landed()) this.#settled();
@@ -633,35 +636,6 @@ export class Body implements Holder {
     if ([...selected].some((id) => !held.has(id)))
       this.selected.write(new Set([...selected].filter((id) => held.has(id))));
     this.loaded.write(true);
-  }
-
-  /**
-   * Keeps in `next` the blocks `current` showed whose rows are still held but which no order
-   * reaches: the outline and the pages answer apart, so a row moved reads for a moment
-   * as under no order, and dropping it would take its input, and the caret, out of the page.
-   */
-  #kept(
-    current: readonly Entry[],
-    next: Entry[],
-    seen: ReadonlySet<BlockId>,
-    hidden: ReadonlySet<BlockId>,
-  ): Entry[] {
-    const after = new Map<BlockId | undefined, Entry[]>();
-    let anchor: BlockId | undefined;
-    for (const entry of current) {
-      if (!this.#blocks.has(entry.id) || hidden.has(entry.id)) continue;
-      if (seen.has(entry.id)) {
-        anchor = entry.id;
-        continue;
-      }
-      const list = after.get(anchor) ?? [];
-      list.push(entry);
-      after.set(anchor, list);
-    }
-    if (after.size === 0) return next;
-    const kept = [...(after.get(undefined) ?? [])];
-    for (const entry of next) kept.push(entry, ...(after.get(entry.id) ?? []));
-    return kept;
   }
 
   /** The entries in the list's order, a collapsed toggle hiding what is under it. */
@@ -703,11 +677,10 @@ export class Body implements Holder {
     }
     if (this.#focus !== undefined && hidden.has(this.#focus.id)) this.#focus = undefined;
     const current = this.entries.get();
-    const next = this.#kept(current, walked, seen, hidden);
     const same =
-      current.length === next.length &&
+      current.length === walked.length &&
       current.every((entry, at) => {
-        const other = next[at];
+        const other = walked[at];
         return (
           other !== undefined &&
           entry.id === other.id &&
@@ -718,8 +691,8 @@ export class Body implements Holder {
         );
       });
     if (same) return;
-    this.#index = new Map(next.map((entry, at) => [entry.id, at]));
-    this.entries.write(next);
+    this.#index = new Map(walked.map((entry, at) => [entry.id, at]));
+    this.entries.write(walked);
   }
 
   #status(): void {

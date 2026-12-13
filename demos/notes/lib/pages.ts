@@ -26,28 +26,31 @@ type PageState<Item> =
   | { readonly kind: "answered"; readonly result: PaginationResult<Item> }
   | { readonly kind: "failed"; readonly error: unknown };
 
-/** One page's watch and the latest answer it gave. */
+function samePages<Item>(
+  left: readonly (readonly Item[])[],
+  right: readonly (readonly Item[])[],
+): boolean {
+  return left.length === right.length && left.every((page, at) => page === right[at]);
+}
+
+/** One page's watch, read live from the client's staged transition snapshot. */
 class Page<Item> {
-  state: PageState<Item> = { kind: "asked" };
   readonly #stop: () => void;
 
-  get result(): PaginationResult<Item> | undefined {
-    return this.state.kind === "answered" ? this.state.result : undefined;
+  constructor(
+    private readonly watch: PageWatch<Item>,
+    changed: () => void,
+  ) {
+    this.#stop = watch.onUpdate(changed);
   }
 
-  constructor(watch: PageWatch<Item>, changed: () => void) {
-    const read = (): void => {
-      try {
-        const result = watch.localQueryResult();
-        if (result === undefined || result === this.result) return;
-        this.state = { kind: "answered", result };
-      } catch (error) {
-        this.state = { kind: "failed", error };
-      }
-      changed();
-    };
-    this.#stop = watch.onUpdate(read);
-    read();
+  read(): PageState<Item> {
+    try {
+      const result = this.watch.localQueryResult();
+      return result === undefined ? { kind: "asked" } : { kind: "answered", result };
+    } catch (error) {
+      return { kind: "failed", error };
+    }
   }
 
   close(): void {
@@ -65,6 +68,7 @@ export class Pages<Item> {
   #pages: Page<Item>[] = [];
   #listeners = new Set<() => void>();
   #snapshot: PagesSnapshot<Item> = { pages: [], status: "LoadingFirstPage" };
+  #told: PagesSnapshot<Item> = this.#snapshot;
 
   constructor(
     private readonly open: (paginationOpts: PaginationOptions) => PageWatch<Item>,
@@ -72,6 +76,7 @@ export class Pages<Item> {
   ) {}
 
   get snapshot(): PagesSnapshot<Item> {
+    this.#sync();
     return this.#snapshot;
   }
 
@@ -89,9 +94,15 @@ export class Pages<Item> {
 
   /** Asks for the page after the last one; `false` while that one has not answered or none is left. */
   readonly loadMore = (): boolean => {
-    const result = this.#pages.at(-1)?.result;
-    if (result === undefined || result.isDone) return false;
-    this.#pages.push(this.#page(result.continueCursor));
+    let last: PaginationResult<Item> | undefined;
+    for (const page of this.#pages) {
+      const state = page.read();
+      if (state.kind !== "answered") return false;
+      last = state.result;
+      if (last.isDone) return false;
+    }
+    if (last === undefined) return false;
+    this.#pages.push(this.#page(last.continueCursor));
     this.#changed();
     return true;
   };
@@ -105,34 +116,52 @@ export class Pages<Item> {
     return new Page(this.open({ cursor, numItems: this.numItems }), () => this.#changed());
   }
 
-  #changed(): void {
+  #sync(): void {
+    if (this.#pages.length === 0) return;
     const pages: (readonly Item[])[] = [];
     // As Convex's `usePaginatedQuery`: the pages in order up to the first still loading.
-    let loading = false;
-    for (const page of this.#pages) {
-      const state = page.state;
+    let partial = false;
+    let first: PaginationResult<Item> | undefined;
+    let last: PaginationResult<Item> | undefined;
+    for (const [at, page] of this.#pages.entries()) {
+      const state = page.read();
       if (state.kind === "failed") {
-        this.#snapshot = { pages, status: "Failed", error: state.error };
-        for (const listener of this.#listeners) listener();
+        const previous = this.#snapshot;
+        if (
+          previous.status !== "Failed" ||
+          !Object.is(previous.error, state.error) ||
+          !samePages(previous.pages, pages)
+        ) {
+          this.#snapshot = { pages, status: "Failed", error: state.error };
+        }
         return;
       }
       if (state.kind === "asked") {
-        loading = true;
+        partial = true;
         break;
       }
+      if (at === 0) first = state.result;
+      last = state.result;
       pages.push(state.result.page);
+      if (state.result.isDone) break;
     }
-    const first = this.#pages[0]?.result;
-    const last = this.#pages.at(-1)?.result;
     const status: PagesStatus =
       first === undefined
         ? "LoadingFirstPage"
-        : loading || last === undefined
+        : partial || last === undefined
           ? "LoadingMore"
           : last.isDone
             ? "Exhausted"
             : "CanLoadMore";
+    const previous = this.#snapshot;
+    if (previous.status === status && samePages(previous.pages, pages)) return;
     this.#snapshot = { pages, status };
+  }
+
+  #changed(): void {
+    this.#sync();
+    if (this.#snapshot === this.#told) return;
+    this.#told = this.#snapshot;
     for (const listener of this.#listeners) listener();
   }
 }
