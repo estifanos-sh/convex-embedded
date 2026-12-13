@@ -586,6 +586,10 @@ fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Pla
         .map_err(|error| host_error(format!("no placed reference: {error}")))?;
     Ok(Once::new(
         Box::new(move |result: Result<crate::Placed, Failure>| {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "docs/spec/runtime/host.yaml, Placed"
+            )]
             vm.attach_current_thread(|env| -> jni::errors::Result<()> {
                 let (graph, schema, store, error) = match &result {
                     Ok(placed) => (
