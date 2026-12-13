@@ -56,8 +56,6 @@ export type Stroke = { readonly key: string; readonly shift: boolean };
 /** A block where the list shows it: how deep, under which parent, and its number in a list. */
 export type Entry = {
   readonly id: BlockId;
-  /** The block's first id, kept while its row is refiled under its hosted id. */
-  readonly key: string;
   readonly parent: BlockId | null;
   readonly depth: number;
   readonly number: number;
@@ -174,14 +172,6 @@ export class Body implements Holder {
   #order: readonly BlockId[] | undefined;
   /** The children each block with an order row lists, as the outline last answered. */
   #children = new Map<BlockId, readonly BlockId[]>();
-  /**
-   * The blocks shown under an id this device minted, this editor's or an earlier one's (before a
-   * reload or a reopen), each watched for the id it is filed under once its insert settles.
-   */
-  readonly #made = new Map<
-    BlockId,
-    { stop: () => void; answer: () => BlockId | null | undefined; block?: Block; left?: true }
-  >();
   /** The pages the rows were last read from, each the same array while none of its rows moved. */
   #pages: readonly (readonly BlockRow[])[] | undefined;
   /** The page each row is read from: the first that holds it, as a row can stand in two a moment. */
@@ -270,8 +260,6 @@ export class Body implements Holder {
   async close(): Promise<void> {
     await this.flush();
     for (const stop of this.#stops.splice(0)) stop();
-    for (const made of this.#made.values()) made.stop();
-    this.#made.clear();
     for (const url of this.#previews.values()) URL.revokeObjectURL(url);
     this.#previews.clear();
   }
@@ -626,9 +614,6 @@ export class Body implements Holder {
   /**
    * The rows as the editor shows them, taken once both reads answered: each from the pages' latest
    * answer, never a copy kept from an earlier one, which the writes since would have outdated.
-   * While a shown block this device made has left them before its watch named its refiled row, only
-   * the blocks the pages show under their own ids read theirs, and that block reads its row once
-   * named.
    */
   #read(): void {
     const order = this.#order;
@@ -636,33 +621,12 @@ export class Body implements Holder {
     if (order === undefined || pages === undefined) return;
     const rows = pages.flatMap((page, at) => page.filter((row) => this.#home.get(row._id) === at));
     const held = new Set<BlockId>(rows.map((row) => row._id));
-    const unnamed = [...this.#made].flatMap(([minted, made]) => {
-      const block = this.#blocks.get(minted);
-      return made.answer() === undefined &&
-        made.left === undefined &&
-        block !== undefined &&
-        !held.has(minted)
-        ? [block]
-        : [];
-    });
-    if (unnamed.length > 0) {
-      for (const block of unnamed) block.outdated();
-      for (const row of rows) this.#blocks.get(row._id)?.read(row);
-      return;
-    }
-    const refiled = this.#refiled(held);
     for (const row of rows) {
-      const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
-      if (block === undefined) {
-        this.#blocks.set(row._id, new Block(this, row, this.blocks));
-        this.#follow(row._id);
-      } else {
-        this.#blocks.set(row._id, block);
-        block.read(row);
-      }
+      const block = this.#blocks.get(row._id);
+      if (block === undefined) this.#blocks.set(row._id, new Block(this, row, this.blocks));
+      else block.read(row);
     }
     for (const id of this.#blocks.keys()) if (!held.has(id)) this.#blocks.delete(id);
-    for (const [hosted, block] of refiled) this.#moved(block.minted, hosted);
     this.#layout();
     if (this.#hold.kind === "answered" && this.#hold.landed()) this.#settled();
     const selected = this.selected.get();
@@ -672,74 +636,8 @@ export class Body implements Holder {
   }
 
   /**
-   * The blocks whose rows this device minted and the deployment has settled: the store refiles
-   * such a row under its hosted id in one transaction (`docs/spec/storage/ids.md, Settled`), and
-   * `pages:block` answers the id a minted one is filed under now, so the block keeps its
-   * input, its text and its place.
-   */
-  #refiled(held: ReadonlySet<BlockId>): Map<BlockId, Block> {
-    const refiled = new Map<BlockId, Block>();
-    for (const [minted, made] of this.#made) {
-      made.block = this.#blocks.get(minted) ?? made.block;
-      const now = made.answer();
-      if (now === undefined || now === minted) continue;
-      if (now !== null && !held.has(now)) continue;
-      made.stop();
-      this.#made.delete(minted);
-      if (now === null) {
-        if (this.#focus?.id === minted) this.#focus = undefined;
-      } else if (made.block === undefined) this.#moved(minted, now);
-      else refiled.set(now, made.block);
-    }
-    return refiled;
-  }
-
-  /** Follows the block `id`, minted on this device, until the id it is filed under changes. */
-  #follow(id: BlockId): BlockId {
-    if (!id.includes("|") || this.#made.has(id)) return id;
-    const query = this.client.watchQuery(api.pages.block, { id });
-    const stop = query.onUpdate(() => this.#read());
-    this.#made.set(id, {
-      stop,
-      answer: () => {
-        try {
-          return query.localQueryResult();
-        } catch (error) {
-          this.failed(error);
-          return id;
-        }
-      },
-    });
-    return id;
-  }
-
-  /** A block this device made left by its own write: the pages drop it with no refile to wait for. */
-  #left(id: BlockId): void {
-    const made = this.#made.get(id);
-    if (made === undefined) return;
-    made.left = true;
-    this.#read();
-  }
-
-  /** What the body held under `minted` now names `hosted`. */
-  #moved(minted: BlockId, hosted: BlockId): void {
-    if (this.#focus?.id === minted) this.#focus = { ...this.#focus, id: hosted };
-    if (this.#caret?.id === minted) this.#caret = { ...this.#caret, id: hosted };
-    if (this.#carried?.id === minted) this.#carried = { ...this.#carried, id: hosted };
-    if (this.#owed?.at?.id === minted) this.#owed.at = { ...this.#owed.at, id: hosted };
-    if (this.#anchor === minted) this.#anchor = hosted;
-    if (this.#collapsed.delete(minted)) this.#collapsed.add(hosted);
-    const slash = this.slash.get();
-    if (slash?.id === minted) this.slash.write({ ...slash, id: hosted });
-    const selected = this.selected.get();
-    if (selected.has(minted))
-      this.selected.write(new Set([...selected].map((id) => (id === minted ? hosted : id))));
-    for (const upload of this.uploads.get()) upload.moved(minted, hosted);
-  }
-
-  /**
    * Keeps in `next` the blocks `current` showed whose rows are still held but which no order
-   * reaches: the outline and the pages answer apart, so a row moved or refiled reads for a moment
+   * reaches: the outline and the pages answer apart, so a row moved reads for a moment
    * as under no order, and dropping it would take its input, and the caret, out of the page.
    */
   #kept(
@@ -749,18 +647,15 @@ export class Body implements Holder {
     hidden: ReadonlySet<BlockId>,
   ): Entry[] {
     const after = new Map<BlockId | undefined, Entry[]>();
-    const blocks = new Map<string, Block>();
-    for (const block of this.#blocks.values()) blocks.set(block.key, block);
     let anchor: BlockId | undefined;
     for (const entry of current) {
-      const block = blocks.get(entry.key);
-      if (block === undefined || hidden.has(block.id)) continue;
-      if (seen.has(block.id)) {
-        anchor = block.id;
+      if (!this.#blocks.has(entry.id) || hidden.has(entry.id)) continue;
+      if (seen.has(entry.id)) {
+        anchor = entry.id;
         continue;
       }
       const list = after.get(anchor) ?? [];
-      list.push({ ...entry, id: block.id });
+      list.push(entry);
       after.set(anchor, list);
     }
     if (after.size === 0) return next;
@@ -793,7 +688,7 @@ export class Body implements Holder {
                 ? start
                 : 1;
         const collapsed = this.#collapsed.has(id);
-        walked.push({ id, key: block.key, parent, depth, number, collapsed });
+        walked.push({ id, parent, depth, number, collapsed });
         const children = this.#children.get(id) ?? [];
         if (collapsed) folded.push(...children);
         else walk(children, id, depth + 1);
@@ -988,15 +883,14 @@ export class Body implements Holder {
     }
     this.unslash();
     if (kind.type !== "divider") return this.set(block.id, kind.type, kind.props);
-    void this.#run(async () =>
-      this.#follow(
+    void this.#run(
+      async () =>
         await this.blocks.insert(
           { parent: this.entry(block.id)?.parent ?? null, after: block.id },
           "divider",
           {},
           { text: "", marks: [] },
         ),
-      ),
     );
   }
 
@@ -1027,7 +921,7 @@ export class Body implements Holder {
         const split = cut(text, now, at);
         const content = block.content;
         const marks = content.text === now ? rest(now, content.marks, split) : [];
-        const created = this.#follow(await this.blocks.split(block, split, next, now, marks));
+        const created = await this.blocks.split(block, split, next, now, marks);
         this.#reach(clicks, created, { start: 0, end: 0 });
       },
       () => this.#placed,
@@ -1047,7 +941,6 @@ export class Body implements Holder {
     this.#moving(
       async () => {
         await this.blocks.merge(block, into);
-        this.#left(block.id);
         this.#reach(clicks, into.id, { start: at, end: at });
       },
       () => this.#blocks.get(block.id) !== block,
@@ -1063,7 +956,6 @@ export class Body implements Holder {
     this.#moving(
       async () => {
         await this.blocks.merge(next, block);
-        this.#left(next.id);
         this.#reach(clicks, block.id, { start: at, end: at });
       },
       () => this.#blocks.get(next.id) !== next,
@@ -1153,11 +1045,14 @@ export class Body implements Holder {
     const clicks = this.#clicks;
     this.#moving(
       async () => {
-        const created = this.#follow(
-          await this.blocks.insert({ parent: null, after: last ?? null }, "paragraph", paragraph, {
+        const created = await this.blocks.insert(
+          { parent: null, after: last ?? null },
+          "paragraph",
+          paragraph,
+          {
             text: "",
             marks: [],
-          }),
+          },
         );
         this.#reach(clicks, created, { start: 0, end: 0 });
       },
@@ -1257,7 +1152,6 @@ export class Body implements Holder {
     if (ids.length === 0) return;
     void this.#run(async () => {
       await this.blocks.remove(ids);
-      for (const id of ids) this.#left(id);
     });
   }
 
@@ -1286,12 +1180,10 @@ export class Body implements Holder {
     void this.#run(async () => {
       let previous = after ?? this.#order?.at(-1) ?? null;
       for (const row of rows) {
-        const created = this.#follow(
-          await this.blocks.insert({ parent, after: previous }, row.type, row.props, {
-            text: row.text,
-            marks: row.marks,
-          }),
-        );
+        const created = await this.blocks.insert({ parent, after: previous }, row.type, row.props, {
+          text: row.text,
+          marks: row.marks,
+        });
         previous = created;
       }
       const end = rows.at(-1)?.text.length ?? 0;

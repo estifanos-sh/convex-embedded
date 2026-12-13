@@ -73,10 +73,6 @@ function looks(left: Look, right: BlockRow): boolean {
 export class Block {
   readonly look: Signal<Look>;
   readonly title: Title;
-  /** The id the block was first read under: its key while its row is refiled. */
-  readonly key: string;
-  /** The id the block was read under before its last read. */
-  #previous: Id<"blocks">;
   #row: BlockRow;
   #element: HTMLElement | null = null;
   /** The content last laid into the input: a row equal to it is not news. */
@@ -94,8 +90,6 @@ export class Block {
   ) {
     const shown = opened(row);
     this.#row = row;
-    this.key = row._id;
-    this.#previous = row._id;
     this.look = new Signal<Look>({ type: row.type, props: shown.props, table: row.table });
     this.title = new Title((edit) => blocks.type(this, edit.base, edit.next), shown.content.text);
   }
@@ -116,11 +110,6 @@ export class Block {
 
   get row(): BlockRow {
     return this.#row;
-  }
-
-  /** The id the row was filed under before its last read: its minted id once it is refiled. */
-  get minted(): Id<"blocks"> {
-    return this.#previous;
   }
 
   get element(): HTMLElement | null {
@@ -152,7 +141,6 @@ export class Block {
     if (row === this.#row && !this.#outdated) return;
     this.#outdated = false;
     if (row !== this.#row) {
-      this.#previous = this.#row._id;
       this.#row = row;
       if (!looks(this.look.get(), row))
         this.look.write({ type: row.type, props: this.props, table: row.table });

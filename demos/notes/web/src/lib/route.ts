@@ -1,4 +1,4 @@
-import type { Id } from "~convex/_generated/dataModel";
+import type { Id, TableNames } from "~convex/_generated/dataModel";
 
 /**
  * What the canvas shows: nothing chosen, a space's pages, a page, the trash, settings, or an
@@ -15,14 +15,12 @@ export type Route =
 
 const HOME: Route = { kind: "home" };
 
-/** A page id as the address names it; the device answers whether it stands. */
-function page(text: string): text is Id<"pages"> {
-  return /^[\w|-]+$/.test(text);
-}
-
-/** A space id as the address names it; the device answers whether it stands. */
-function space(text: string): text is Id<"spaces"> {
-  return /^[\w|-]+$/.test(text);
+/**
+ * An id as the address names it, opaque to the app (Convex's `Id`): the query that reads it
+ * refuses one that names no row.
+ */
+function named<T extends TableNames>(text: string): text is Id<T> {
+  return text !== "";
 }
 
 /**
@@ -35,8 +33,8 @@ export function decodeRoute(path: string, hash: string): Route {
   if (kind === "trash") return { kind: "trash" };
   if (kind === "settings") return { kind: "settings" };
   const decoded = decodeURIComponent(id ?? "");
-  if (kind === "page" && page(decoded)) return { kind: "page", id: decoded };
-  if (kind === "space" && space(decoded)) return { kind: "space", id: decoded };
+  if (kind === "page" && named<"pages">(decoded)) return { kind: "page", id: decoded };
+  if (kind === "space" && named<"spaces">(decoded)) return { kind: "space", id: decoded };
   return HOME;
 }
 
@@ -66,17 +64,6 @@ export class Router {
     if (location.pathname !== "/") history.replaceState(null, "", `/${hash}`);
     else if (location.hash !== hash) location.hash = hash;
     this.#write(route);
-  }
-
-  /**
-   * The open page `from`, made on this device, now reads as its hosted id `to`
-   * (`docs/spec/storage/ids.md`, Settled): the address names it by `to` in place, so a copied
-   * address opens it on any device, while the page stays built under `from`, which still reads it.
-   */
-  settle(from: Id<"pages">, to: Id<"pages">): void {
-    const now = this.#route;
-    if (now.kind !== "page" || now.id !== from) return;
-    history.replaceState(history.state, "", encodeRoute({ kind: "page", id: to }));
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {

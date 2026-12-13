@@ -166,7 +166,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
         <Loading />
       </div>
     );
-  return <Opened id={props.id} page={answer.page} meta={answer.meta} space={space} />;
+  return <Opened page={answer.page} meta={answer.meta} space={space} />;
 }
 
 /**
@@ -242,16 +242,11 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
 
 type Meta = { tags: string[]; locked?: boolean } | null;
 
-/**
- * A page whose row has landed: its bar, its canvas and its inspector, under the id it was opened
- * by. A page made on this device is refiled under its hosted id once its insert settles
- * (`docs/spec/storage/ids.md`, Settled), and the id it was minted under still reads it: keyed by
- * the row's own id, the editor and the title would be built again mid-keystroke.
- */
-function Opened(props: { id: Id<"pages">; page: Page; meta: Meta; space: Space }): ReactElement {
-  const { id, page, meta, space } = props;
+/** A page whose row has landed: its bar, its canvas and its inspector. */
+function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
+  const { page, meta, space } = props;
+  const id = page._id;
   const shell = useShell();
-  useEffect(() => router.settle(id, page._id), [id, page._id]);
   const shown = named(page) || "Untitled";
   useEffect(() => {
     document.title = shown;

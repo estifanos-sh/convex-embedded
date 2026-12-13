@@ -22,8 +22,7 @@ export function shown(content: Rich, text: string): Rich {
  */
 export class Written {
   /**
-   * By the id a block was first read under, which it keeps once its insert settles and it is
-   * refiled: each write of it still to return, oldest first. A write that returns drops the ones
+   * By block id: each write of it still to return, oldest first. A write that returns drops the ones
    * before it, so a block holds at most its writes in flight.
    */
   readonly #held = new Map<string, { sealed: Sealed }[]>();

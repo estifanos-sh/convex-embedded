@@ -21,19 +21,13 @@ export class Upload {
   constructor(
     private readonly blocks: Blocks,
     readonly file: File,
-    public parent: Id<"blocks"> | null,
-    public after: Id<"blocks"> | null,
+    readonly parent: Id<"blocks"> | null,
+    readonly after: Id<"blocks"> | null,
     /** The picked file's own address while it is shown, for an image. */
     readonly preview: string | undefined,
     readonly width: number,
     readonly height: number,
   ) {}
-
-  /** The block it is placed beside was refiled from `minted` to `hosted`. */
-  moved(minted: Id<"blocks">, hosted: Id<"blocks">): void {
-    if (this.parent === minted) this.parent = hosted;
-    if (this.after === minted) this.after = hosted;
-  }
 
   /** The address the image block will name. */
   get url(): string {

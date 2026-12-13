@@ -386,7 +386,7 @@ const EditorPane = memo(
             <UploadView key={upload.token} upload={upload} />
           ))}
           {entries.map((entry) => (
-            <Placed key={entry.key} uploads={placed.get(entry.id)}>
+            <Placed key={entry.id} uploads={placed.get(entry.id)}>
               <BlockView
                 id={entry.id}
                 depth={entry.depth}

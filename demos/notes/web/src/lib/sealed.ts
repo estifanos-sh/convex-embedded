@@ -44,7 +44,7 @@ export class SealedBlocks implements Blocks {
   /** `block`'s type and value, its marks laid onto `text`. */
   #value(block: Block, text: string): Sealed {
     const { row } = block;
-    const read = this.#written.value(block.key, { type: row.type, value: opened(row) });
+    const read = this.#written.value(block.id, { type: row.type, value: opened(row) });
     return { type: read.type, value: { ...read.value, content: shown(read.value.content, text) } };
   }
 
@@ -52,7 +52,7 @@ export class SealedBlocks implements Blocks {
     const { space } = this;
     const { type, value } = sealed;
     return this.#written.write(
-      block.key,
+      block.id,
       sealed,
       this.client.mutation(api.blocks.sealedWrite, { space, id: block.id, type, sealed: value }),
     );
@@ -112,7 +112,7 @@ export class SealedBlocks implements Blocks {
     const { head, tail } = cut(value.content, at, base);
     const kept = { type, value: { ...value, content: head } };
     return await this.#written.write(
-      block.key,
+      block.id,
       kept,
       this.client.mutation(api.blocks.sealedSplit, {
         space,
@@ -133,7 +133,7 @@ export class SealedBlocks implements Blocks {
       value: { ...target.value, content: joined(target.value.content, content) },
     };
     return this.#written.write(
-      into.key,
+      into.id,
       joins,
       this.client.mutation(api.blocks.sealedMerge, {
         space,
