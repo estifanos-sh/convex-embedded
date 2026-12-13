@@ -32,7 +32,21 @@ pub trait Weighed {
 
 #[cfg(feature = "counters")]
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::missing_const_for_thread_local,
+            reason = "docs/engineering/shape.yaml, Types"
+        )
+    )]
     static STEPS: Cell<u64> = const { Cell::new(0) };
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::missing_const_for_thread_local,
+            reason = "docs/engineering/shape.yaml, Types"
+        )
+    )]
     static WEIGHED: Cell<u64> = const { Cell::new(0) };
 }
 

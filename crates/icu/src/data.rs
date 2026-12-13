@@ -27,6 +27,13 @@ fn resident() -> MutexGuard<'static, Resident> {
 }
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::missing_const_for_thread_local,
+            reason = "docs/engineering/shape.yaml, Types"
+        )
+    )]
     static CURRENT: Cell<*const Reader> = const { Cell::new(ptr::null()) };
 }
 

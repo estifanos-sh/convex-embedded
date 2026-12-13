@@ -150,6 +150,13 @@ pub fn named(address: &[String], names: &[u32]) -> Result<Option<Vec<String>>, E
 
 #[cfg(feature = "counters")]
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::missing_const_for_thread_local,
+            reason = "docs/engineering/shape.yaml, Types"
+        )
+    )]
     static MATCHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 

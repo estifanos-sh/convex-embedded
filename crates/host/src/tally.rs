@@ -15,6 +15,13 @@ static CORE: AtomicU64 = AtomicU64::new(0);
 static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::missing_const_for_thread_local,
+            reason = "docs/engineering/shape.yaml, Types"
+        )
+    )]
     static SPENT: Cell<u64> = const { Cell::new(0) };
 }
 

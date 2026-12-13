@@ -707,6 +707,13 @@ fn unmap(span: *mut Span, length: usize) {
 static TURN: Region = Region::new();
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            clippy::missing_const_for_thread_local,
+            reason = "docs/engineering/shape.yaml, Types"
+        )
+    )]
     static TURNING: Cell<bool> = const { Cell::new(false) };
 }
 

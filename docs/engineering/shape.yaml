@@ -106,6 +106,8 @@ Types:
   rule: >-
     TypeScript has no `any`, non-null `!` or value `as`; Rust borrows rather than `.clone()`s,
     returns errors rather than `unwrap` or `expect`, and waives no clippy lint without a `reason`.
+    A lint that misfires on one target is waived on that target alone: on Android, which has no
+    native thread locals, `missing_const_for_thread_local` flags a `thread_local!` already `const`.
   from: [principles.Typed]
 
 Run:
