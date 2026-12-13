@@ -167,6 +167,7 @@ struct Deployment {
     own: BTreeMap<u32, String>,
     /// The user each `Authenticate` named, in order.
     named: Vec<User>,
+    carried: Vec<String>,
 }
 
 impl Deployment {
@@ -207,6 +208,7 @@ impl Deployment {
             asks: Vec::new(),
             own: BTreeMap::new(),
             named: Vec::new(),
+            carried: Vec::new(),
         }
     }
 
@@ -251,14 +253,23 @@ impl Deployment {
                 continue;
             }
             self.admitted += 1;
-            let row = record["i"]
+            self.carried
+                .push(record["s"].as_str().unwrap_or_default().to_owned());
+            let ids: Vec<&str> = record["i"]
                 .as_str()
-                .and_then(|ids| ids.split(',').next())
                 .unwrap_or_default()
-                .to_owned();
-
+                .split(',')
+                .collect();
+            let from = record["a"]["from"]
+                .as_u64()
+                .unwrap_or_else(|| u64::from(FLIGHT));
+            let rows: Vec<String> = ids.iter().enumerate().map(|(at, row)| {
+                let n = from + at as u64;
+                format!(r#"{{"table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{n},"body":"{n}:"}}}}"#)
+            }).collect();
             answers.push(format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{{"table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}}}}]],"effects":{{"inserts":[["{row}"]],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[[{}]],"effects":{{"inserts":[{}],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                rows.join(","), serde_json::to_string(&ids).unwrap_or_default()
             ));
         }
         self.responses.push(format!(
@@ -1133,6 +1144,325 @@ fn unreads(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(lost == 0)
 }
 
+struct Carried {
+    began: u64,
+    taken: bool,
+    stood: bool,
+    exact: bool,
+    key: String,
+    sent: usize,
+    missing: usize,
+    duplicate: usize,
+    pages: usize,
+    replays: usize,
+    renames: usize,
+    receipts: usize,
+}
+
+/// E12: three frozen calls, with one, two and three inserts, returned to their partition after
+/// an emptied open. Only the move from its held identity answer onward is faulted.
+/// docs/spec/storage/outbox.md, Reconcile
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fresh device's setup, move and observations"
+)]
+fn carrying(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Carried, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|store| {
+        store.identity().write(&User::A.partition(), None, None)
+    })?;
+    if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
+        return Err(failure.message);
+    }
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Attach {
+        call,
+        worker: "carry/1".to_owned(),
+        client: "carry".to_owned(),
+        generation: 1,
+        hosted: true,
+        carries: true,
+        held: false,
+        reset: false,
+        carried: Vec::new(),
+    }])?;
+    if !matches!(driven.settled(call), Some(CoreAnswer::Attached { .. })) {
+        return Err("the carrying client did not attach".to_owned());
+    }
+    driven.drive(vec![CoreInput::Jobs { local: true }])?;
+    for (at, (count, from)) in [(1, 201), (2, 211), (3, 221)].into_iter().enumerate() {
+        let call = driven.next_call();
+        let mut request = request(
+            CallKind::Mutation,
+            "watch:seed",
+            &watch_args(
+                RUN,
+                &[
+                    ("count", f64::from(count)),
+                    ("bytes", 4.0),
+                    ("from", f64::from(from)),
+                ],
+            ),
+        );
+        request.replay = Some(binding::Replay {
+            mutation_id: format!("carry-{at}"),
+            owner: "carry".to_owned(),
+            carried: false,
+        });
+        driven.drive(vec![CoreInput::Call { call, request }])?;
+        if !matches!(driven.settled(call), Some(CoreAnswer::Returned { .. })) {
+            return Err(format!("carried call {at} did not commit"));
+        }
+    }
+    let host = driven.ended();
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let schema = super::device::schema(&super::device::place(pack, &path.join("laid"))?)?;
+    let expected = {
+        let store = EmbeddedStore::open_emptied(
+            &db,
+            "",
+            super::driver::SIGNED_OUT,
+            [19; 32],
+            crate::KEY,
+            now(1000),
+        )
+        .map_err(failed)?;
+        store.migration().prepare(&schema).map_err(failed)?;
+        store
+            .identity()
+            .write(&User::A.partition(), None, None)
+            .map_err(failed)?;
+        let carried = store.outbox().carry().map_err(failed)?;
+        if carried.len() != 3
+            || carried.iter().map(|call| call.inserts.len()).sum::<usize>() != 6
+            || carried.iter().any(|call| call.receipt.is_none())
+            || store.remote().pending().read().map_err(failed)?.mutations != 0
+        {
+            return Err(
+                "the fixture did not freeze three unqueued calls, six ids and three receipts"
+                    .to_owned(),
+            );
+        }
+        store
+            .identity()
+            .write(&User::B.partition(), None, None)
+            .map_err(failed)?;
+        carried
+    };
+    let mut driven = Driven::after(host, &db, true, 20, 2000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    deployment.pushing = Delivery::InOrder;
+    deployment.holding = true;
+    let mut inputs = vec![source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    *storage::REPLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+    let before = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    *storage::UNREAD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = armed;
+    let stood = deployment
+        .identify(&mut driven)
+        .and_then(|()| {
+            for _ in 0..8 {
+                if deployment.carried.len() >= 3 {
+                    break;
+                }
+                driven.step += 60_000;
+                driven.drive(Vec::new())?;
+                deployment.settle(&mut driven)?;
+            }
+            Ok(())
+        })
+        .is_ok();
+    let taken = storage::UNREAD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .is_none();
+    let began = storage::TRANSACTIONS.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let recorded = storage::REPLAYED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .unwrap_or_default();
+    let delivered = deployment.carried.clone();
+    let mut missing = 0;
+    let mut duplicate = 0;
+    for call in &expected {
+        let received = delivered.iter().filter(|id| **id == call.id).count();
+        missing += usize::from(received == 0);
+        duplicate += received.saturating_sub(1);
+    }
+    // Observe a page on the same session without changing the faulted transaction positions.
+    let page = stood
+        && driven
+            .drive(vec![window(1, provider)])
+            .and_then(|()| deployment.settle(&mut driven))
+            .is_ok();
+    drop(driven);
+    let replays = recorded.len();
+    let renames = recorded.iter().map(|commit| commit.renames.len()).sum();
+    let receipts = recorded
+        .iter()
+        .filter(|commit| commit.receipt.is_some())
+        .count();
+    let fresh: std::collections::BTreeSet<_> = recorded
+        .iter()
+        .flat_map(|commit| commit.renames.iter().map(|(_, after)| after))
+        .collect();
+    let store = EmbeddedStore::open(
+        &db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(3000),
+    )
+    .map_err(failed)?;
+    store.migration().prepare(&schema).map_err(failed)?;
+    let pages = if page {
+        store.remote().held().list().map_err(failed)?.len()
+    } else {
+        0
+    };
+    let key = store.identity().key();
+    let mut exact = delivered.len() == 3
+        && replays == 3
+        && renames == 6
+        && fresh.len() == 6
+        && receipts == 3
+        && key == User::A.partition();
+    for call in expected {
+        let commits: Vec<_> = recorded
+            .iter()
+            .filter(|commit| commit.id == call.id)
+            .collect();
+        exact &= delivered.iter().filter(|id| **id == call.id).count() == 1 && commits.len() == 1;
+        if let Some(commit) = commits.first() {
+            exact &= commit.renames.len() == call.inserts.len();
+            for (table, old) in &call.inserts {
+                let pairs: Vec<_> = commit
+                    .renames
+                    .iter()
+                    .filter(|(before, after)| before == old && after != old)
+                    .collect();
+                exact &= pairs.len() == 1;
+                if let Some((_, after)) = pairs.first() {
+                    let old = value::RowId::decode(old).ok_or("a recorded id did not decode")?;
+                    exact &= store.id().resolve(table, old).map_err(failed)?.id() == *after;
+                }
+            }
+            if let Some((owner, id, _)) = call.receipt {
+                exact &= commit.receipt.as_ref() == Some(&(owner.clone(), id.clone()));
+                exact &= store
+                    .mutation()
+                    .receipt()
+                    .read(&owner, &id)
+                    .map_err(failed)?
+                    .is_some_and(|receipt| receipt.status == storage::MutationStatus::Committed);
+            }
+        }
+    }
+    Ok(Carried {
+        began,
+        taken,
+        stood,
+        exact,
+        key,
+        sent: delivered.len(),
+        missing,
+        duplicate,
+        pages,
+        replays,
+        renames,
+        receipts,
+    })
+}
+
+fn carries(pack: &str, dir: &Path) -> Result<bool, String> {
+    let path = dir.join("carrying");
+    let clean = carrying(pack, &path, None)?;
+    if !clean.stood || !clean.exact {
+        return Err(format!(
+            "the unfaulted carry failed: stood={}, replays={}, renames={}, receipts={}, exact={}",
+            clean.stood, clean.replays, clean.renames, clean.receipts, clean.exact
+        ));
+    }
+    let (mut ended, mut inexact, mut untaken) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut missing, mut duplicate, mut pageless, mut overlap) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut lost_calls, mut repeated_calls) = (0, 0);
+    let mut outcomes = BTreeMap::new();
+    let mut lost = 0_u64;
+    for skip in 0..clean.began {
+        let one = carrying(pack, &path, Some((skip, 1)))?;
+        lost += u64::from(!one.stood || !one.exact || !one.taken);
+        if !one.stood {
+            ended.push(skip);
+        }
+        if !one.exact {
+            inexact.push(skip);
+            *outcomes
+                .entry((
+                    one.key == User::A.partition(),
+                    one.sent,
+                    one.replays,
+                    one.renames,
+                    one.receipts,
+                ))
+                .or_insert(0_u64) += 1;
+        }
+        if !one.taken {
+            untaken.push(skip);
+        }
+        if one.missing > 0 {
+            missing.push(skip);
+        }
+        if one.duplicate > 0 {
+            duplicate.push(skip);
+        }
+        if one.pages == 0 {
+            pageless.push(skip);
+        }
+        if one.missing > 0 && one.pages == 0 {
+            overlap.push(skip);
+        }
+        lost_calls += one.missing;
+        repeated_calls += one.duplicate;
+    }
+    println!(
+        "E12 delivery split: {}",
+        serde_json::json!({
+            "missing_positions": missing, "missing_devices": missing.len(), "missing_calls": lost_calls,
+            "duplicate_positions": duplicate, "duplicate_devices": duplicate.len(), "extra_calls": repeated_calls,
+            "post_sweep_pageless_positions": pageless, "post_sweep_pageless_devices": pageless.len(),
+            "missing_pageless_positions": overlap, "missing_pageless_devices": overlap.len(),
+        })
+    );
+    let pass = ended.is_empty() && inexact.is_empty() && untaken.is_empty();
+    println!(
+        "{}",
+        super::gate(
+            "E12",
+            "a nonempty carry, each transaction failed once",
+            "devices whose store ended or whose calls, renames or receipts were not exactly once",
+            (clean.began, clean.began),
+            (lost, lost),
+            &format!(
+                "= 0, of {} transactions ended at {ended:?}, inexact at {inexact:?}, untaken at {untaken:?}; each device carries 3 calls, 6 renames and 3 receipts; incomplete devices by (partition moved, calls received, replays, renames, receipts): {outcomes:?}",
+                clean.began
+            ),
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trial {
     Unserved,
@@ -1950,19 +2280,23 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         rounds,
         rounds,
     );
-    Ok(pass)
+    Ok(pass & carries(pack, dir)?)
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale entered <pack> [dir]");
+        eprintln!("usage: bench-core scale entered <pack> [dir] [E12]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("entered-harness"),
         std::path::PathBuf::from,
     );
-    let gated = gates(pack, &dir);
+    let gated = if args.get(2).is_some_and(|row| row == "E12") {
+        carries(pack, &dir)
+    } else {
+        gates(pack, &dir)
+    };
     std::fs::remove_dir_all(&dir).ok();
     match gated {
         Ok(true) => ExitCode::SUCCESS,

@@ -28,6 +28,18 @@ pub struct Replayed {
     pub module_graph_hash: String,
 }
 
+/// docs/spec/storage/outbox.md, Reconcile
+#[cfg(feature = "counters")]
+pub struct ReplayCommit {
+    pub id: String,
+    pub renames: Vec<(String, String)>,
+    pub receipt: Option<(String, String)>,
+}
+
+/// docs/spec/storage/outbox.md, Reconcile
+#[cfg(feature = "counters")]
+pub static REPLAYED: std::sync::Mutex<Option<Vec<ReplayCommit>>> = std::sync::Mutex::new(None);
+
 impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
@@ -115,18 +127,22 @@ impl Outbox<'_> {
     }
 
     /// docs/spec/storage/ids.md, Renamed; docs/spec/storage/outbox.md, Validator, Decided
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/storage/outbox.md, Reconcile"
+    )]
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            txn.atomic(|| {
+            let recorded = txn.atomic(|| {
                 // docs/spec/storage/outbox.md, Reconcile
                 if txn.queued_push_held(&replayed.id)?.is_some() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let Some(call) = txn
                     .driver
                     .outbox_read(&mut |outbox| outbox.read(&replayed.id))?
                 else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if call.inserts.len() != replayed.inserts.len() {
                     return Err(StorageError::Unsatisfiable(
@@ -140,6 +156,17 @@ impl Outbox<'_> {
                         minted.push((recorded, fresh));
                     }
                 }
+                #[cfg(feature = "counters")]
+                let recorded = ReplayCommit {
+                    id: replayed.id.clone(),
+                    renames: minted.clone(),
+                    receipt: call
+                        .receipt
+                        .as_ref()
+                        .map(|(owner, id, _)| (owner.clone(), id.clone())),
+                };
+                #[cfg(not(feature = "counters"))]
+                let recorded = ();
                 txn.id_rename(&inserts, &minted)?;
                 let after_images = txn.replayed_images(call.images, &minted)?;
                 let mutation = replayed_receipt(call.receipt, &minted);
@@ -207,8 +234,20 @@ impl Outbox<'_> {
                     commit_ts: false,
                     mutation_result_commit_ts: false,
                 };
-                txn.commit_batch(&mut batch, options).map(|_| ())
-            })
+                txn.commit_batch(&mut batch, options)?;
+                Ok(Some(recorded))
+            })?;
+            #[cfg(feature = "counters")]
+            if let Some(recorded) = recorded
+                && let Some(commits) = &mut *REPLAYED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            {
+                commits.push(recorded);
+            }
+            #[cfg(not(feature = "counters"))]
+            let _ = recorded;
+            Ok(())
         })
     }
 }
