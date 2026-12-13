@@ -1,10 +1,12 @@
-//! `owed <pack> [dir]`: a scheduled job's settle the platform fails once ends nothing and loses
-//! nothing (docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Leased). A device
-//! holds two rows under one key, so the job `local/jobs:jobsOverwrite` schedules at once throws
-//! at its `unique` read and its lease is settled `failed` by a write of its own. The gate first
-//! counts the transactions the job's turns begin, then fails each of them once, a fresh device a
-//! transaction: at every one the store stands, and the job reads `failed` or, where the failure
-//! refused the call that schedules it, was never scheduled.
+//! `owed <pack> [dir]`: a scheduled job's turns the platform fails once end nothing and lose
+//! nothing (docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Leased). The job
+//! `local/jobs:jobsOverwrite` schedules at once overwrites the one row under its key: where a
+//! device holds two it throws at its `unique` read and is settled `failed` with that error, and
+//! where it holds one it commits. The gate first counts the transactions the job's turns begin,
+//! then fails each of them once, a fresh device a transaction: at every one the store stands, and
+//! the job reads as the job no failure touched reads, its state and its error both, the run a
+//! failed read ended run again; or, where the failure refused the call that schedules it, was
+//! never scheduled.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -19,7 +21,7 @@ use super::driver::SIGNED_OUT;
 const RUN: &str = "owed";
 
 /// What one device's job came to.
-struct Thrown {
+struct Device {
     /// The transactions the call that schedules the job, and the job's own turns, began.
     began: u64,
     /// Whether the failure the gate armed was taken.
@@ -28,7 +30,7 @@ struct Thrown {
     called: bool,
     /// Whether the store stood: no turn answered that it had failed.
     stood: bool,
-    states: Vec<ScheduledState>,
+    jobs: Vec<(ScheduledState, Option<String>)>,
 }
 
 fn arm(armed: Option<(u64, u64)>) -> Option<(u64, u64)> {
@@ -40,13 +42,19 @@ fn arm(armed: Option<(u64, u64)>) -> Option<(u64, u64)> {
     )
 }
 
-/// A device whose scheduled job throws, the transaction `armed` skips to failed once.
-fn thrown(pack: &str, dir: &Path, armed: Option<(u64, u64)>) -> Result<Thrown, String> {
+/// A device of `rows` rows under the job's key, the transaction `armed` skips to failed once.
+fn device(
+    pack: &str,
+    dir: &Path,
+    rows: usize,
+    armed: Option<(u64, u64)>,
+) -> Result<Device, String> {
     let path = dir.join("owed-job");
     let mut driven = Driven::open(pack, &path)?;
     let row = watch_args(RUN, &[("from", 0.0), ("count", 1.0), ("bytes", 8.0)]);
-    driven.call(CallKind::Mutation, "local/shapes:insert", &row)?;
-    driven.call(CallKind::Mutation, "local/shapes:insert", &row)?;
+    for _ in 0..rows {
+        driven.call(CallKind::Mutation, "local/shapes:insert", &row)?;
+    }
     let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
     arm(armed);
     let call = driven.next_call();
@@ -79,35 +87,41 @@ fn thrown(pack: &str, dir: &Path, armed: Option<(u64, u64)>) -> Result<Thrown, S
             limit: 8,
         })
         .map_err(|error| error.to_string())?;
-    Ok(Thrown {
+    Ok(Device {
         began,
         failed,
         called,
         stood,
-        states: jobs.into_iter().map(|job| job.state).collect(),
+        jobs: jobs.into_iter().map(|job| (job.state, job.error)).collect(),
     })
 }
 
-fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
-    let clean = thrown(pack, dir, None)?;
-    if !matches!(clean.states.as_slice(), [ScheduledState::Failed]) || !clean.called {
-        return Err("the job no failure touched did not read failed".to_owned());
+/// The job of a device of `rows` rows, which reads `settled` where no failure touches it.
+fn law(pack: &str, dir: &Path, rows: usize, settled: ScheduledState) -> Result<bool, String> {
+    let name = if settled == ScheduledState::Failed {
+        "throwing"
+    } else {
+        "committing"
+    };
+    let clean = device(pack, dir, rows, None)?;
+    if !matches!(clean.jobs.as_slice(), [(state, _)] if *state == settled) || !clean.called {
+        return Err(format!("the {name} job no failure touched read otherwise"));
     }
     let (mut ended, mut unsettled, mut untaken) = (0, 0, 0);
     for skip in 0..clean.began {
-        let one = thrown(pack, dir, Some((skip, 1)))?;
-        let settled = match one.states.as_slice() {
-            [ScheduledState::Failed] => true,
-            [] => !one.called,
-            _ => false,
+        let one = device(pack, dir, rows, Some((skip, 1)))?;
+        let settled = if one.jobs.is_empty() {
+            !one.called
+        } else {
+            one.jobs == clean.jobs
         };
         println!(
-            "owed: transaction {skip} of {} failed once: taken {}, called {}, the store stood {}, jobs {}, settled {settled}",
+            "owed: a {name} job, transaction {skip} of {} failed once: taken {}, called {}, the store stood {}, jobs {}, settled {settled}",
             clean.began,
             one.failed,
             one.called,
             one.stood,
-            one.states.len(),
+            one.jobs.len(),
         );
         ended += u64::from(!one.stood);
         unsettled += u64::from(one.stood && !settled);
@@ -117,7 +131,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     println!(
         "{}",
         super::gate(
-            "owed: a throwing job's turns, each transaction failed once",
+            format!("owed: a {name} job's turns, each transaction failed once"),
             "lost",
             "devices",
             (clean.began, clean.began),
@@ -127,10 +141,16 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         )
     );
     println!(
-        "owed: of {} transactions failed once, a device each: the store ended at {ended}, the job read neither failed nor unscheduled at {unsettled}, the failure was not taken at {untaken}",
+        "owed: a {name} job, of {} transactions failed once, a device each: the store ended at {ended}, the job read neither as the untouched job nor unscheduled at {unsettled}, the failure was not taken at {untaken}",
         clean.began
     );
     Ok(lost == 0)
+}
+
+fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
+    let thrown = law(pack, dir, 2, ScheduledState::Failed)?;
+    let committed = law(pack, dir, 1, ScheduledState::Complete)?;
+    Ok(thrown && committed)
 }
 
 /// `owed <pack> [dir]`: the owed laws alone.

@@ -11,9 +11,7 @@ use value::{Limits, Minted, Object, Tag, Value, Writer};
 use super::convert::{at, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
 use super::meter::{End, Interval};
-use super::session::{
-    Fault, Session, count, fault, given, invalid, page_fault, system, text, typed,
-};
+use super::session::{Fault, Session, count, fault, given, invalid, page_fault, system, text};
 use super::state::{Buffer, Search, SearchInputs, Stream, SystemRead};
 use super::tracker::Match;
 
@@ -443,7 +441,9 @@ impl Session<'_, '_> {
             .unwrap_or(&[])
         {
             if let Some(filter) = operator.get("filter") {
-                stream.filters.push(expression(filter).map_err(typed)?);
+                stream
+                    .filters
+                    .push(expression(filter).map_err(|error| self.state.reread.typed(error))?);
             } else if let Some(limit) = operator.get("limit") {
                 let limit = count(Some(limit))
                     .ok_or_else(|| invalid("limit: n must be a non-negative integer"))?;
@@ -579,7 +579,7 @@ impl Session<'_, '_> {
                 stream.index.as_deref().unwrap_or(CREATION_INDEX),
                 &interval,
             )
-            .map_err(typed)
+            .map_err(|error| self.state.reread.typed(error))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Streamed
@@ -645,7 +645,7 @@ impl Session<'_, '_> {
         self.state
             .meter
             .rows(&stream.def.name, answer.read, answer.bytes)
-            .map_err(typed)?;
+            .map_err(|error| self.state.reread.typed(error))?;
         self.state.tracker.read_range(stream.index.is_some());
         for field in &answer.disclosed {
             self.state.tracker.read(&stream.def.name, field);
@@ -660,7 +660,7 @@ impl Session<'_, '_> {
                 self.state
                     .meter
                     .held(&stream.def.name, &id)
-                    .map_err(typed)?;
+                    .map_err(|error| self.state.reread.typed(error))?;
             }
         }
         let rows = self.read_rows(&stream.def, answer.rows)?;
@@ -708,9 +708,14 @@ impl Session<'_, '_> {
             .doc()
             .count()
             .read(&def.name)
-            .map_err(typed)?;
+            .map_err(|error| self.state.reread.typed(error))?;
         if self.state.mutation {
-            total += self.env.store.run().delta(&def.name).map_err(typed)?;
+            total += self
+                .env
+                .store
+                .run()
+                .delta(&def.name)
+                .map_err(|error| self.state.reread.typed(error))?;
         }
         Ok(Value::Float64(total as f64))
     }
@@ -757,7 +762,7 @@ impl Session<'_, '_> {
             .doc()
             .search()
             .read(&spec, want)
-            .map_err(typed)?;
+            .map_err(|error| self.state.reread.typed(error))?;
         let stood = spec.after;
         inputs.filters = spec.filters;
         inputs.deleted = spec.deleted;
@@ -782,11 +787,11 @@ impl Session<'_, '_> {
             self.state
                 .meter
                 .point(&stream.def.name, &id)
-                .map_err(typed)?;
+                .map_err(|error| self.state.reread.typed(error))?;
             self.state
                 .meter
                 .read(&stream.def.name, size)
-                .map_err(typed)?;
+                .map_err(|error| self.state.reread.typed(error))?;
             self.state.tracker.doc(&stream.def.name, &id);
             let passes = stream
                 .filters
@@ -878,7 +883,7 @@ impl Session<'_, '_> {
                 .store
                 .run()
                 .overlay(&stream.def.name)
-                .map_err(typed)?;
+                .map_err(|error| self.state.reread.typed(error))?;
             for row in overlay.rows {
                 inputs.staged.push((
                     row.id,
@@ -1065,7 +1070,7 @@ impl Session<'_, '_> {
                 self.state
                     .meter
                     .paged(&stream.def.name, read.read, read.bytes)
-                    .map_err(typed)?;
+                    .map_err(|error| self.state.reread.typed(error))?;
                 self.state.tracker.read_range(stream.index.is_some());
                 for field in &read.disclosed {
                     self.state.tracker.read(&stream.def.name, field);
@@ -1099,7 +1104,7 @@ impl Session<'_, '_> {
                     stream.index.as_deref().unwrap_or(CREATION_INDEX),
                     interval,
                 )
-                .map_err(typed)?;
+                .map_err(|error| self.state.reread.typed(error))?;
         }
         let window = (self.state.tracker.windows(), stream.order == Order::Desc);
         self.track_window(
@@ -1216,7 +1221,7 @@ impl Session<'_, '_> {
             .remote()
             .doc()
             .base(&stream.def.name, local)
-            .map_err(typed)?
+            .map_err(|error| self.state.reread.typed(error))?
         else {
             return Ok(None);
         };
@@ -1512,7 +1517,13 @@ impl Session<'_, '_> {
             let mut beyond = false;
             match stream.def.name.as_str() {
                 "_storage" => {
-                    for file in self.env.store.file().page(&walk).map_err(typed)? {
+                    for file in self
+                        .env
+                        .store
+                        .file()
+                        .page(&walk)
+                        .map_err(|error| self.state.reread.typed(error))?
+                    {
                         count += 1;
                         at = Some((file.created_time, file.storage_id.clone()));
                         if self.state.effects.deletes.contains(&file.storage_id) {
@@ -1531,7 +1542,13 @@ impl Session<'_, '_> {
                     }
                 }
                 "_scheduled_functions" => {
-                    for job in self.env.store.schedule().page(&walk).map_err(typed)? {
+                    for job in self
+                        .env
+                        .store
+                        .schedule()
+                        .page(&walk)
+                        .map_err(|error| self.state.reread.typed(error))?
+                    {
                         count += 1;
                         at = Some((job.created_time, job.job_id.clone()));
                         let Some(written) = Written::decode(self.job_row(&job)) else {
@@ -1583,7 +1600,12 @@ impl Session<'_, '_> {
             let (filing, mapped);
             let local: &str = match named_id {
                 Some(minted @ value::RowId::Minted { table: owner, .. }) => {
-                    filing = self.env.store.id().resolve(owner, minted).map_err(typed)?;
+                    filing = self
+                        .env
+                        .store
+                        .id()
+                        .resolve(owner, minted)
+                        .map_err(|error| self.state.reread.typed(error))?;
                     filing.id()
                 }
                 Some(hosted) => match self.mapped(candidate, hosted)? {
@@ -1619,7 +1641,7 @@ impl Session<'_, '_> {
                     .store
                     .file()
                     .read(local)
-                    .map_err(typed)?
+                    .map_err(|error| self.state.reread.typed(error))?
                     .map(|file| file_row(&file)),
             },
             "_scheduled_functions" => match self.state.effects.schedules.get(local) {
@@ -1629,7 +1651,7 @@ impl Session<'_, '_> {
                     .store
                     .schedule()
                     .read(local)
-                    .map_err(typed)?
+                    .map_err(|error| self.state.reread.typed(error))?
                     .map(|job| self.job_row(&job)),
             },
             _ => return Err(unknown_table(table)),

@@ -8,7 +8,7 @@ use value::{Object, Value};
 use super::meter::{COUNT, METRICS, Mark, Meter, Metric, carried, filed};
 use super::registry::{Placement, canonical, component, scope_of};
 use super::revision::RESTORE;
-use super::session::{Fault, Session, fault, invalid, text, typed, unsupported};
+use super::session::{Fault, Session, authored, fault, invalid, text, unsupported};
 use super::state::{EffectsMark, Frame, Staged};
 
 /// docs/spec/runtime/dispatch.yaml, Nested
@@ -26,7 +26,7 @@ const DEPTH: usize = 8;
 #[optimize(size)]
 #[inline(never)]
 fn deep() -> Fault {
-    typed(StorageError::Exceeded(
+    authored(StorageError::Exceeded(
         "Cross component call depth limit exceeded. Do you have an infinite loop in your app?"
             .to_owned(),
     ))
@@ -105,7 +105,7 @@ impl Session<'_, '_> {
         if text(argument, "name").is_some()
             && (text(argument, "kind") == Some("mutation") || !stale)
         {
-            self.state.meter.joined().map_err(typed)?;
+            self.state.meter.joined().map_err(authored)?;
         }
         let call = self.count(argument)?;
         if text(argument, "reference") == Some(SESSION) {
@@ -134,7 +134,7 @@ impl Session<'_, '_> {
         if name == LIST {
             self.lineage(&mut args)?;
         }
-        if let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.args
+        if let Some(validator) = &self.env.registry.declared(function).map_err(authored)?.args
             && let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 self.env.store.id().hosted().number(table).ok().flatten()
             })
@@ -170,7 +170,7 @@ impl Session<'_, '_> {
                 Err(error) => {
                     self.unstart(&name, staged);
                     self.unbudget(limits, stale);
-                    return Err(typed(error));
+                    return Err(self.state.reread.typed(error));
                 }
             };
             Some((
@@ -216,7 +216,12 @@ impl Session<'_, '_> {
             .as_ref()
             .and_then(|identity| identity.get("subject"))
             .and_then(Value::as_str);
-        let user = self.env.store.identity().user().map_err(typed)?;
+        let user = self
+            .env
+            .store
+            .identity()
+            .user()
+            .map_err(|error| self.state.reread.typed(error))?;
         match (asked, user) {
             (Some(asked), Some(user)) if own == Some(asked) => {
                 let mut session = Object::with_capacity(1);
@@ -246,14 +251,23 @@ impl Session<'_, '_> {
             return Ok(());
         };
         let lineage = match value::RowId::decode(row) {
-            Some(id) => self.env.store.id().lineage(table, id).map_err(typed)?,
+            Some(id) => self
+                .env
+                .store
+                .id()
+                .lineage(table, id)
+                .map_err(|error| self.state.reread.typed(error))?,
             None => row.to_owned(),
         };
-        let kept = self.env.store.named(table).map_err(typed)?;
+        let kept = self
+            .env
+            .store
+            .named(table)
+            .map_err(|error| self.state.reread.typed(error))?;
         self.state
             .meter
             .addressed(row, kept, lineage != row, false, &[])
-            .map_err(typed)?;
+            .map_err(|error| self.state.reread.typed(error))?;
         let mut place = place.clone();
         place.insert("lineage", Value::String(lineage));
         fields.insert("where", Value::Object(place));
@@ -274,7 +288,7 @@ impl Session<'_, '_> {
             .state
             .meter
             .called(name, mutation, arguments, context, budget)
-            .map_err(typed)?;
+            .map_err(|error| self.state.reread.typed(error))?;
         Ok((arguments, limits))
     }
 
@@ -366,7 +380,7 @@ impl Session<'_, '_> {
             return Ok(());
         };
         self.state.late.get_or_insert_with(|| refusal.clone());
-        Err(typed(StorageError::Exceeded(refusal)))
+        Err(authored(StorageError::Exceeded(refusal)))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Nested
@@ -441,19 +455,28 @@ impl Session<'_, '_> {
                 .state
                 .meter
                 .answered(&frame.name)
-                .map_err(typed)
+                .map_err(|error| self.state.reread.typed(error))
                 .and_then(|()| self.carried(&frame.name, frame.call.as_ref(), mark.3));
             if let Err(error) = answered {
                 self.rolled(mark)?;
                 return Err(error);
             }
             if self.state.frames.iter().all(|held| held.mark.is_none()) {
-                self.env.store.run().release(mark.0).map_err(typed)?;
+                self.env
+                    .store
+                    .run()
+                    .release(mark.0)
+                    .map_err(|error| self.state.reread.typed(error))?;
             }
         }
         // docs/spec/mutations/nested.yaml, Returned
         if let Some(function) = self.env.registry.get(&frame.name)
-            && let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.returns
+            && let Some(validator) = &self
+                .env
+                .registry
+                .declared(function)
+                .map_err(|error| self.state.reread.typed(error))?
+                .returns
             && let Some(refusal) = validator.refusal(&result, "return value", &|table| {
                 self.env.store.id().hosted().number(table).ok().flatten()
             })
@@ -492,9 +515,17 @@ impl Session<'_, '_> {
         &mut self,
         (store, meter, effects, staged): (u32, Mark, EffectsMark, Staged),
     ) -> Result<(), Fault> {
-        self.env.store.run().rewind(store).map_err(typed)?;
+        self.env
+            .store
+            .run()
+            .rewind(store)
+            .map_err(|error| self.state.reread.typed(error))?;
         if self.state.frames.iter().all(|held| held.mark.is_none()) {
-            self.env.store.run().release(store).map_err(typed)?;
+            self.env
+                .store
+                .run()
+                .release(store)
+                .map_err(|error| self.state.reread.typed(error))?;
         }
         self.state.meter.rewind(meter);
         self.state.effects.rewind(effects);

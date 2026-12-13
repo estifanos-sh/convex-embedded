@@ -42,8 +42,16 @@ impl Broken {
         if !error.rereads() {
             return self.fail(error.into());
         }
+        self.reread(error.into());
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Broken, Leased; docs/spec/storage/end.md, Failed
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(crate) fn reread(&mut self, failure: Failure) {
         self.state = match std::mem::take(&mut self.state) {
-            State::Sound => State::Unread(error.into()),
+            State::Sound => State::Unread(failure),
             State::Reread(first) => State::Broken(first),
             held => held,
         };

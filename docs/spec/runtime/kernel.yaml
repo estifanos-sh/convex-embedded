@@ -273,7 +273,10 @@ Recorded:
     hear them (queries/watches.yaml, Rerun), and seals each sealed field of a row its pushed run
     moved to another audience again to the destination (sync/peers.yaml, Departed). A run that pushes
     a record holds to its replay's predicted spend (runtime/limits/transactions.yaml, Replay), and a
-    replay its store already settled is answered from it (runtime/tabs.yaml, Receipt).
+    replay its store already settled is answered from it (runtime/tabs.yaml, Receipt). A mutation's
+    run that committed nothing reports the first read the platform failed it (storage/end.md,
+    Failed), a fact written only where the run's own store error becomes its failure and never read
+    off the failure's code, which a handler can throw itself.
   from:
     [
       fields/disclosure.Manifest,
@@ -282,6 +285,8 @@ Recorded:
       sync/peers.Departed,
       runtime/limits/transactions.Replay,
       runtime/tabs.Receipt,
+      storage/end.Failed,
+      principles.Explicit,
     ]
 
 Awaited:
@@ -578,9 +583,23 @@ Leased:
     no due job is named while one runs or before the host runs jobs, for an input ends each of those
     waits. A host that replicates runs only the device's own functions' jobs, and the jobs the
     scheduler writes reach the watches as `_scheduled_functions` rows. The lease is one state:
-    free, run, or ended with its outcome and the time it ended, which a settlement its store failed
-    stays in until the next turn settles it at that time, no job leased before (Broken).
-  from: [runtime/calls.Scheduler, mutations/scheduler.Retention, Woken, Broken, principles.Events]
+    free, run, owed, or ended with its outcome and the time it ended, which a settlement its store
+    failed stays in until the next turn settles it at that time, no job leased before (Broken). A
+    mutation's job whose run committed nothing and reports a read the platform failed (Recorded) is
+    not settled: its lease is owed, the error handed on as unread, and the next turn runs the job
+    again under the lease it holds, a read that fails in that turn too the store's failure
+    (Broken); a store that left the job's partition frees the lease instead. An action's job holds
+    no transaction to run again and settles `failed` at its first failure.
+  from:
+    [
+      runtime/calls.Scheduler,
+      mutations/scheduler.Retention,
+      Woken,
+      Broken,
+      Recorded,
+      storage/end.Failed,
+      principles.Events,
+    ]
 
 Slotted:
   rule: >-

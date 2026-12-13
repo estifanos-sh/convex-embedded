@@ -18,9 +18,8 @@ enum Next {
 
 /// docs/spec/runtime/kernel.yaml, Leased
 struct Leased {
-    job: String,
+    job: ScheduledJob,
     partition: String,
-    kind: storage::ScheduledFunctionKind,
 }
 
 /// docs/spec/runtime/kernel.yaml, Leased
@@ -29,6 +28,8 @@ enum Lease {
     #[default]
     Free,
     Run(Leased),
+    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
+    Owed(Leased),
     Ended {
         leased: Leased,
         outcome: Outcome,
@@ -127,9 +128,12 @@ impl Schedule {
         now: Time,
         store: &EmbeddedStore,
         calls: &Calls,
-    ) -> Result<Option<(ScheduledJob, String)>, StorageError> {
+    ) -> Result<Option<(&ScheduledJob, &str)>, StorageError> {
         self.sync(calls);
         self.conclude(store, calls)?;
+        if matches!(self.leased, Lease::Owed(_)) {
+            return Ok(self.again(calls));
+        }
         let (Some(local), Lease::Free) = (self.local, &self.leased) else {
             return Ok(None);
         };
@@ -147,22 +151,49 @@ impl Schedule {
         self.written.extend(failed);
         self.written
             .extend(leased.iter().map(|job| job.job_id.clone()));
-        Ok(leased.map(|job| {
-            let partition = key.to_owned();
-            self.leased = Lease::Run(Leased {
-                job: job.job_id.clone(),
-                partition: partition.clone(),
-                kind: job.kind,
-            });
-            (job, partition)
-        }))
+        let Some(job) = leased else {
+            return Ok(None);
+        };
+        self.leased = Lease::Run(Leased {
+            job,
+            partition: key.to_owned(),
+        });
+        Ok(self.run())
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
+    fn again(&mut self, calls: &Calls) -> Option<(&ScheduledJob, &str)> {
+        match std::mem::take(&mut self.leased) {
+            Lease::Owed(leased)
+                if calls.serves(&Stand::Partition {
+                    key: leased.partition.clone(),
+                }) =>
+            {
+                self.leased = Lease::Run(leased);
+            }
+            Lease::Owed(_) => self.stale(),
+            held => self.leased = held,
+        }
+        self.run()
+    }
+
+    fn run(&self) -> Option<(&ScheduledJob, &str)> {
+        match &self.leased {
+            Lease::Run(leased) => Some((&leased.job, &leased.partition)),
+            Lease::Free | Lease::Owed(_) | Lease::Ended { .. } => None,
+        }
     }
 
     pub(crate) fn running(&self) -> Option<storage::ScheduledFunctionKind> {
-        match &self.leased {
-            Lease::Run(leased) => Some(leased.kind),
-            Lease::Free | Lease::Ended { .. } => None,
-        }
+        self.run().map(|(job, _)| job.kind)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
+    pub(crate) fn owed(&mut self) {
+        self.leased = match std::mem::take(&mut self.leased) {
+            Lease::Run(leased) => Lease::Owed(leased),
+            held => held,
+        };
     }
 
     /// docs/spec/runtime/kernel.yaml, Leased
@@ -199,9 +230,9 @@ impl Schedule {
         if calls.serves(&Stand::Partition {
             key: leased.partition.clone(),
         }) {
-            settle(store, *at, &leased.job, outcome)?;
+            settle(store, *at, &leased.job.job_id, outcome)?;
             if !matches!(outcome, Outcome::Committed) {
-                self.written.insert(leased.job.clone());
+                self.written.insert(leased.job.job_id.clone());
             }
         }
         self.leased = Lease::Free;

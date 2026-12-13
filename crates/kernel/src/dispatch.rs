@@ -430,7 +430,7 @@ impl Core {
             if let Some(commit) = ran.commit.as_mut() {
                 self.landed(now, commit);
             }
-            self.job_ended(now, &ran);
+            self.job_ended(now, ran);
             return;
         }
         let Ran { done, commit, .. } = ran;
@@ -587,13 +587,11 @@ impl Core {
                 return;
             }
         };
-        self.jobs_written();
         let Some((job, partition)) = leased else {
-            return;
+            return self.jobs_written();
         };
-        let kind = job.kind;
         let request = CallRequest {
-            kind: match kind {
+            kind: match job.kind {
                 storage::ScheduledFunctionKind::Mutation => CallKind::Mutation,
                 storage::ScheduledFunctionKind::Action => CallKind::Action,
             },
@@ -602,9 +600,11 @@ impl Core {
             stand: Stand::Any,
             internal: true,
             replay: None,
-            job: Some(job.job_id),
+            job: Some(job.job_id.clone()),
             landed: None,
         };
+        let partition = partition.to_owned();
+        self.jobs_written();
         let identity = self.calls.identity();
         let advanced = self.start_call(
             now,
@@ -618,14 +618,18 @@ impl Core {
         self.absorb(now, advanced);
     }
 
-    fn job_ended(&mut self, now: Time, ran: &Ran) {
+    fn job_ended(&mut self, now: Time, ran: Ran) {
         let Some(kind) = self.schedule.running() else {
             return;
         };
-        let outcome = match (&ran.done, kind) {
-            (Done::Returned(_), storage::ScheduledFunctionKind::Mutation) => Outcome::Committed,
-            (Done::Returned(_), storage::ScheduledFunctionKind::Action) => Outcome::Completed,
-            (done, _) => Outcome::Failed(uncaught(done)),
+        let outcome = match (&ran.done, kind, ran.reread) {
+            (Done::Returned(_), storage::ScheduledFunctionKind::Mutation, _) => Outcome::Committed,
+            (Done::Returned(_), storage::ScheduledFunctionKind::Action, _) => Outcome::Completed,
+            (_, storage::ScheduledFunctionKind::Mutation, Some(unread)) => {
+                self.schedule.owed();
+                return self.broken.reread(unread);
+            }
+            (done, _, _) => Outcome::Failed(uncaught(done)),
         };
         if let Err(error) = self
             .schedule

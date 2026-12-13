@@ -3,7 +3,7 @@
 use value::{Hex, Object, Value};
 
 use super::registry::Placement;
-use super::session::{Fault, Session, fault, text, typed};
+use super::session::{Fault, Session, authored, fault, text};
 use crate::sealer::{self, Listed, Moved, Status};
 
 impl Session<'_, '_> {
@@ -55,7 +55,7 @@ impl Session<'_, '_> {
     /// docs/spec/runtime/dispatch.yaml, Port; docs/spec/sync/keys.yaml, Unlocked
     fn waits(&mut self) -> Fault {
         self.state.tracker.waiting = true;
-        typed(storage::StorageError::Unheld(
+        authored(storage::StorageError::Unheld(
             "the device's keys".to_owned(),
         ))
     }
@@ -77,7 +77,7 @@ impl Session<'_, '_> {
             }
             Moved::Waits => {
                 self.state.keyed = true;
-                Err(typed(storage::StorageError::Unheld(
+                Err(authored(storage::StorageError::Unheld(
                     "the device's keys".to_owned(),
                 )))
             }
