@@ -38,6 +38,11 @@ pub(super) struct Budgets {
     pub(super) peer_turn: Owed<()>,
     pub(super) peer_drain: Owed<()>,
     pub(super) peer_report: Owed<()>,
+    pub(super) opened: Owed<()>,
+    pub(super) install: Owed<()>,
+    pub(super) hosted: Owed<()>,
+    pub(super) stored: Owed<()>,
+    pub(super) file: Owed<()>,
 }
 
 impl Default for Budgets {
@@ -63,6 +68,11 @@ impl Default for Budgets {
             peer_turn: Owed::Fresh(()),
             peer_drain: Owed::Fresh(()),
             peer_report: Owed::Fresh(()),
+            opened: Owed::Fresh(()),
+            install: Owed::Fresh(()),
+            hosted: Owed::Fresh(()),
+            stored: Owed::Fresh(()),
+            file: Owed::Fresh(()),
         }
     }
 }
@@ -94,7 +104,7 @@ impl Core {
         let owed = std::mem::replace(slot(&mut self.budgets), Owed::Fresh(()));
         let store = Arc::clone(&self.store);
         let attempt = broken::run(&store, owed.input(), self, |(), core, _| work(core));
-        match self.broken.finish(owed, attempt) {
+        match self.broken.finish(broken::Asked::Nobody, owed, attempt) {
             Took::Landed((), answer) => Decided::Landed(answer),
             Took::Owed(owed) => {
                 *slot(&mut self.budgets) = owed;
@@ -104,7 +114,7 @@ impl Core {
                 *slot(&mut self.budgets) = owed;
                 Decided::Refused(reason)
             }
-            Took::Broke => Decided::Broke,
+            Took::Answer(_) | Took::Broke => Decided::Broke,
         }
     }
 

@@ -455,12 +455,23 @@ impl Core {
             now,
         )?);
         let sealing = seal::Entropy::new(entropy.read());
-        let mut standing = Err(StorageError::Ended);
-        store.step(&mut |store| {
-            standing = store.identity().read();
-            Ok(())
-        })?;
-        let (standing_key, identity) = standing?;
+        // docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
+        let mut broken = broken::Broken::default();
+        let mut owed = storage::Owed::Fresh(());
+        let (standing_key, identity) = loop {
+            match broken::run(&store, owed.input(), &mut (), |(), (), step| {
+                step.identity().read()
+            }) {
+                broken::Attempt::Landed(standing) => break standing,
+                broken::Attempt::Failed(error) | broken::Attempt::Joined(error) => {
+                    owed = owed.unread(error)?;
+                    if let storage::Owed::Again { first, .. } = &owed {
+                        broken.noted(&first.clone().into());
+                    }
+                }
+                broken::Attempt::Refused(reason) => return Err(reason.error()),
+            }
+        };
         Ok(Self {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
@@ -499,7 +510,7 @@ impl Core {
             session_token: None,
             answers: Vec::new(),
             reconcile: carry::Reconcile::default(),
-            broken: broken::Broken::default(),
+            broken,
             budgets: step::Budgets::default(),
             landings: VecDeque::new(),
             receipts: receipts::Receipts::default(),
@@ -535,6 +546,18 @@ impl Core {
     /// docs/spec/storage/lifecycle.yaml, Core
     const fn moves(&mut self, moved: Phased) {
         self.phase = self.phase.next(moved);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/end.md, Failed
+    pub(crate) fn own<P>(
+        &mut self,
+        asked: broken::Asked,
+        slot: fn(&mut step::Budgets) -> &mut storage::Owed<()>,
+        read: impl FnOnce(&storage::Step<'_>) -> Result<P, StorageError>,
+    ) -> Result<Result<P, broken::Refusal>, Option<StorageError>> {
+        let store = Arc::clone(&self.store);
+        self.broken
+            .own(&store, asked, slot(&mut self.budgets), read)
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped

@@ -222,7 +222,7 @@ impl Core {
                     }
                     return;
                 }
-                Took::Broke => return,
+                Took::Answer(_) | Took::Broke => return,
             };
             self.reconcile = Reconcile::Owed {
                 partition,
@@ -367,7 +367,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/durability.md, Edges, Marker
-    pub(super) fn edge(&self) -> Result<(), StorageError> {
+    pub(super) fn edge(&mut self) -> Result<(), StorageError> {
         self.stored(&mut |store| {
             store.mutation().receipt().flush()?;
             store.replica().edge()
@@ -376,15 +376,22 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Owned
     pub(super) fn stored<T>(
-        &self,
+        &mut self,
         work: &mut dyn FnMut(&EmbeddedStore) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut answer = Err(StorageError::Ended);
-        self.store.step(&mut |store| {
-            answer = work(store);
-            Ok(())
-        })?;
-        answer
+        let took = crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.stored,
+            |step| {
+                answer = work(step);
+                Ok(())
+            },
+        ));
+        match took {
+            Ok(()) => answer,
+            Err(error) => Err(error.unwrap_or(StorageError::Ended)),
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Owes

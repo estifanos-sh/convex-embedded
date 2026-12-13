@@ -137,11 +137,23 @@ impl Core {
                 }
                 self.watches.seal(self.outbox.sealer.filed());
                 let mut active = Ok(None);
-                let read = self.store.step(&mut |store| {
-                    active = store.migration().active();
-                    Ok(())
-                });
-                self.journal.serves(call, read.and(active).ok().flatten());
+                let read = crate::broken::Broken::held(self.own(
+                    crate::broken::Asked::Somebody,
+                    |budgets| &mut budgets.install,
+                    |step| {
+                        active = step.migration().active();
+                        Ok(())
+                    },
+                ));
+                let generation = match read {
+                    Ok(()) => active.ok().flatten(),
+                    Err(Some(error)) => {
+                        self.carry();
+                        return self.outbox.settle(call, failed(&error.into()));
+                    }
+                    Err(None) => None,
+                };
+                self.journal.serves(call, generation);
                 self.carry();
                 self.outbox.settle(call, CoreAnswer::Done);
             }
@@ -153,21 +165,32 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
-    fn tried(&self, now: Time, root: &Root) -> Result<Option<String>, Failure> {
+    fn tried(&mut self, now: Time, root: &Root) -> Result<Option<String>, Failure> {
         let mut opened = Ok(None);
-        self.store.step(&mut |store| {
-            opened = store.migration().pack();
-            Ok(())
-        })?;
+        let took = crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.install,
+            |step| {
+                opened = step.migration().pack();
+                Ok(())
+            },
+        ));
+        match took {
+            Ok(()) => {}
+            Err(Some(error)) => return Err(error.into()),
+            Err(None) => return Err(Failure::from(StorageError::Ended)),
+        }
         handlers::trial(root, now, opened?.as_deref())
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
     fn record(&mut self, digest: &str) {
-        if let Err(error) = self
-            .store
-            .step(&mut |store| store.migration().pack_write(digest.as_bytes()))
-        {
+        let took = crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Nobody,
+            |budgets| &mut budgets.install,
+            |step| step.migration().pack_write(digest.as_bytes()),
+        ));
+        if let Err(Some(error)) = took {
             self.outbox.effect(&binding::CoreEffect::Trace {
                 span: "store.pack".to_owned(),
                 failure: error.into(),
@@ -179,10 +202,15 @@ impl Core {
     pub(super) fn install_refused(&mut self, now: Time, call: u32, failure: &Failure) {
         self.outbox.settle(call, failed(failure));
         let mut active = Ok(None);
-        let read = self.store.step(&mut |store| {
-            active = store.migration().active();
-            Ok(())
-        });
+        let read = crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.install,
+            |step| {
+                active = step.migration().active();
+                Ok(())
+            },
+        ));
+        let read = read.map_err(|error| error.unwrap_or(StorageError::Ended));
         match self.journal.refused(call, read.and(active)) {
             Refused::Unserved => {}
             Refused::Serves => {
@@ -196,35 +224,23 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Installed
+    /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/storage/lifecycle.yaml, Stepped
     pub(super) fn migrate(&mut self, now: Time) -> Result<Step, StorageError> {
-        let mut stepped = Ok(false);
-        self.store.step(&mut |store| {
-            let maintenance = store.maintenance();
-            let due = maintenance.due();
-            stepped = if due > 0 {
-                maintenance.step(due).map(|_| true)
-            } else {
-                Ok(false)
-            };
-            Ok(())
-        })?;
-        if stepped? {
+        let maintenance = self.store.maintenance();
+        let due = maintenance.due();
+        if due > 0 {
+            maintenance.step(due)?;
             return Ok(Step::Busy);
         }
         let Some(setup) = &mut self.setup else {
             return Ok(IDLE);
         };
-        let mut unit = Err(StorageError::Ended);
         #[cfg(feature = "counters")]
         let stepping = storage::Phase::enter("install setup");
-        let ran = self.store.step(&mut |store| {
-            unit = setup.step(store);
-            Ok(())
-        });
+        let unit = setup.step(&self.store);
         #[cfg(feature = "counters")]
         drop(stepping);
-        match ran.and(unit) {
+        match unit {
             Ok(Unit::Ran { phase, records }) => {
                 self.outbox.effect(&binding::CoreEffect::Migrated {
                     phase: phase.to_owned(),

@@ -275,11 +275,22 @@ impl Watches {
             Done::Returned(bytes) => {
                 let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
-                let job = store.step(&mut |_| {
-                    outcome = self.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
-                    self.prune(watch);
-                    Ok(())
-                });
+                let mut broken = crate::broken::Broken::default();
+                let mut slot = storage::Owed::Fresh(());
+                let job = crate::broken::Broken::held(broken.own(
+                    &store,
+                    crate::broken::Asked::Somebody,
+                    &mut slot,
+                    |_| {
+                        outcome = self.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
+                        self.prune(watch);
+                        Ok(())
+                    },
+                ));
+                let job = match job {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(error.unwrap_or(StorageError::Ended)),
+                };
                 match job.and(outcome) {
                     Ok(Ok(served)) => self.shown(watch, bytes, reads, served),
                     Ok(Err(refused)) => self.failed(watch, reads, refused, true),
@@ -289,10 +300,21 @@ impl Watches {
             done => {
                 let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
-                let job = store.step(&mut |_| {
-                    outcome = self.landed(watch, reads, scoped, lens);
-                    Ok(())
-                });
+                let mut broken = crate::broken::Broken::default();
+                let mut slot = storage::Owed::Fresh(());
+                let job = crate::broken::Broken::held(broken.own(
+                    &store,
+                    crate::broken::Asked::Somebody,
+                    &mut slot,
+                    |_| {
+                        outcome = self.landed(watch, reads, scoped, lens);
+                        Ok(())
+                    },
+                ));
+                let job = match job {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(error.unwrap_or(StorageError::Ended)),
+                };
                 match job.and(outcome) {
                     Ok(Ok(Landed::Copy(cache))) => self.shown(
                         watch,

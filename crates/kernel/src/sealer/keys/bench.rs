@@ -506,7 +506,7 @@ impl Bench {
                 verified: false,
             },
         )]);
-        crate::sealer::queued(&readers, store, &mut self.keys);
+        let _queued = crate::sealer::queued(&readers, store, &mut self.keys);
     }
 
     /// docs/spec/sync/sealer.yaml, Counted

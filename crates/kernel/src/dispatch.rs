@@ -440,7 +440,7 @@ impl Core {
                     return;
                 }
                 // docs/spec/runtime/kernel.yaml, Broken, Recorded
-                Took::Broke => {
+                Took::Answer(_) | Took::Broke => {
                     if let Some((call, answer)) = settles {
                         self.outbox.settle(call, answer);
                     }

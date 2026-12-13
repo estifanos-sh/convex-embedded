@@ -333,9 +333,10 @@ impl EmbeddedStore {
         work: &mut dyn FnMut(&super::Step<'_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         let scope = self.driver.enter()?;
-        let ran =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&super::Step(self))))
-                .map_err(|panic| self.panicked(&*panic));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            work(&super::Step::new(self, scope))
+        }))
+        .map_err(|panic| self.panicked(&*panic));
         let exit = self.driver.leave(scope);
         exit.and(ran?)
     }

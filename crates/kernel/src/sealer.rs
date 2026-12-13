@@ -525,7 +525,9 @@ impl Sealer {
                 }
             }
         }
-        self.queued(store);
+        if let Err(error) = self.queued(store) {
+            return self.fail(error.code(), error.into());
+        }
         self.reloaded |= self.held.keys().is_some();
         self.held.keys().is_some()
     }
@@ -574,10 +576,11 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Owes; docs/spec/sync/keys.yaml, Added
-    fn queued(&mut self, store: &EmbeddedStore) {
+    fn queued(&mut self, store: &EmbeddedStore) -> Result<(), storage::StorageError> {
         if let Some(keys) = self.held.keys_mut() {
-            queued(&self.readers, store, keys);
+            queued(&self.readers, store, keys)?;
         }
+        Ok(())
     }
 
     /// docs/spec/fields/sealed.yaml, Call, Unkeyed
@@ -1553,7 +1556,10 @@ impl Sealer {
         audience: &str,
         url: &str,
     ) -> Moved {
-        let name = self.audience_of(store, audience);
+        let name = match self.audience_of(store, audience) {
+            Ok(name) => name,
+            Err(error) => return Moved::Refused(error.code(), error.message()),
+        };
         let online = self.online;
         self.moving(|keys| keys.invite(entropy, name, url, online))
     }
@@ -1672,16 +1678,37 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Declared
-    fn audience_of(&self, store: &EmbeddedStore, id: &str) -> Option<(String, String)> {
+    fn audience_of(
+        &self,
+        store: &EmbeddedStore,
+        id: &str,
+    ) -> Result<Option<(String, String)>, storage::StorageError> {
         let mut tables = self.readers.values().map(|readers| readers.table.as_str());
-        let table = match RowId::decode(id)? {
-            RowId::Minted { table, .. } => tables.find(|each| *each == table)?.to_owned(),
-            RowId::Hosted { number, .. } => tables
-                .find(|each| store.id().hosted().number(each).ok().flatten() == Some(number))?
-                .to_owned(),
+        let Some(decoded) = RowId::decode(id) else {
+            return Ok(None);
         };
-        let row = hosted(store, &table, id)?;
-        Some((table, row))
+        let table = match decoded {
+            RowId::Minted { table, .. } => {
+                let Some(table) = tables.find(|each| *each == table) else {
+                    return Ok(None);
+                };
+                table.to_owned()
+            }
+            RowId::Hosted { number, .. } => {
+                let mut found = None;
+                for each in tables {
+                    if store.id().hosted().number(each)? == Some(number) {
+                        found = Some(each.to_owned());
+                        break;
+                    }
+                }
+                let Some(table) = found else {
+                    return Ok(None);
+                };
+                table
+            }
+        };
+        Ok(hosted(store, &table, id).map(|row| (table, row)))
     }
 
     /// docs/spec/sync/keys.yaml, Invited
@@ -1798,7 +1825,11 @@ impl Sealer {
 }
 
 /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
-fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut Keys) {
+fn queued(
+    readers: &BTreeMap<String, Readers>,
+    store: &EmbeddedStore,
+    keys: &mut Keys,
+) -> Result<(), storage::StorageError> {
     let envelope = store.remote().envelope();
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
     let mut named: BTreeSet<(bool, String, String, u64)> = BTreeSet::new();
@@ -1816,8 +1847,8 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
             owe(keys, store, readers, (table, member), doc, owed);
         }
     };
-    while let Ok(Some(queued)) =
-        envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))
+    while let Some(queued) =
+        envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
     {
         let push = queued.push;
         let seq = push.commit_seq.cast_unsigned();
@@ -1851,7 +1882,7 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
                     }
                     let before = match images.remove(&(table.clone(), row_id.clone())) {
                         Some(doc) => Some(doc),
-                        None => store.remote().doc().base(&table, &row_id).ok().flatten(),
+                        None => store.remote().doc().base(&table, &row_id)?,
                     };
                     if let Some(doc) = before {
                         owing(keys, &table, &row_id, &doc, (true, seq));
@@ -1866,7 +1897,7 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
                     if !inserted.contains(&(table.as_str(), row_id.as_str())) {
                         let before = match images.get(&(table.clone(), row_id.clone())) {
                             Some(doc) => Some(doc.clone()),
-                            None => store.remote().doc().base(&table, &row_id).ok().flatten(),
+                            None => store.remote().doc().base(&table, &row_id)?,
                         };
                         if let (Some(before), Some(readers)) = (before, readers.get(&table))
                             && readers.moves(&before, &value)
@@ -1883,6 +1914,7 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
         previous = Some((push.commit_seq, push.mutation_id));
     }
     keys.sweep(&named);
+    Ok(())
 }
 
 /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes

@@ -710,7 +710,12 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Mapped
     fn map_args(&mut self, asked: Asked, park: fn(Asked) -> Parked) -> Option<Asked> {
-        match mapped(&self.store, &asked.args) {
+        match mapped(
+            &mut self.broken,
+            &mut self.budgets.hosted,
+            &self.store,
+            &asked.args,
+        ) {
             Ok(Mapped::Ready(args)) => Some(asked.with(args)),
             Ok(Mapped::Queued(row)) => {
                 self.hosted.park(row, park(asked));
@@ -754,7 +759,12 @@ impl Core {
                 {
                     let path = query.path.clone();
                     let provider = crate::provider_of(&query.stand);
-                    match mapped(&self.store, &query.args) {
+                    match mapped(
+                        &mut self.broken,
+                        &mut self.budgets.hosted,
+                        &self.store,
+                        &query.args,
+                    ) {
                         Ok(Mapped::Ready(args)) => client.subscribe(watch, path, args, provider),
                         Ok(Mapped::Queued(row)) => self.hosted.park(row, Parked::Watch(watch)),
                         Ok(Mapped::Unmapped) => {
@@ -855,13 +865,26 @@ fn threw(path: &str, message: String, data: Option<Value>) -> CoreAnswer {
 }
 
 /// docs/spec/runtime/kernel.yaml, Mapped
-fn mapped(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {
+fn mapped(
+    broken: &mut crate::broken::Broken,
+    slot: &mut storage::Owed<()>,
+    store: &EmbeddedStore,
+    args: &Value,
+) -> Result<Mapped, StorageError> {
     let mut result = Err(StorageError::Ended);
-    store.step(&mut |store| {
-        result = map(store, args);
-        Ok(())
-    })?;
-    result
+    let took = crate::broken::Broken::held(broken.own(
+        store,
+        crate::broken::Asked::Somebody,
+        slot,
+        |step| {
+            result = map(step, args);
+            Ok(())
+        },
+    ));
+    match took {
+        Ok(()) => result,
+        Err(error) => Err(error.unwrap_or(StorageError::Ended)),
+    }
 }
 
 fn map(store: &EmbeddedStore, args: &Value) -> Result<Mapped, StorageError> {

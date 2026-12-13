@@ -294,7 +294,7 @@ impl Rooms {
                         room.stream.returned_incoming(link, owed);
                         return;
                     }
-                    Took::Broke => return,
+                    Took::Answer(_) | Took::Broke => return,
                 }
             }
         }

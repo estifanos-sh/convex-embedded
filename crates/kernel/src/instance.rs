@@ -17,11 +17,15 @@ impl Core {
         if setup.answered() {
             return;
         }
-        let error = self
-            .store
-            .step(&mut |store| setup.release(store))
-            .err()
-            .unwrap_or(StorageError::Closed);
+        let took = crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.install,
+            |step| setup.release(step),
+        ));
+        let Err(error) = took else {
+            return;
+        };
+        let error = error.unwrap_or(StorageError::Closed);
         self.outbox.settle(setup.call, failed(&error.into()));
     }
 
@@ -168,13 +172,13 @@ impl Core {
         let carried = std::mem::take(&mut self.carried);
         let deferred = std::mem::take(&mut self.deferred);
         let mut journal = std::mem::take(&mut self.journal);
-        let mut active = Ok(None);
-        let read = fresh.store.step(&mut |store| {
-            active = store.migration().active();
-            Ok(())
-        });
-        let (providers, unclaimed, sets, hidden, inputs) =
-            journal.replay(owed, emptied, read.and(active));
+        let active = crate::broken::Broken::held(fresh.own(
+            crate::broken::Asked::Nobody,
+            |budgets| &mut budgets.opened,
+            |step| step.migration().active(),
+        ))
+        .map_err(|error| error.unwrap_or(StorageError::Ended));
+        let (providers, unclaimed, sets, hidden, inputs) = journal.replay(owed, emptied, active);
         fresh.journal = journal;
         *self = fresh;
         for (provider, hosted) in providers {
@@ -213,20 +217,17 @@ impl Core {
         }
     }
 
+    /// docs/spec/storage/lifecycle.yaml, Stepped
     pub(super) fn maintain(&self) -> Result<Step, StorageError> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("store maintenance");
-        let mut stepped = Ok(false);
-        self.store.step(&mut |store| {
-            let maintenance = store.maintenance();
-            let due = maintenance.due();
-            stepped = if due > 0 {
-                maintenance.step(due).map(|step| step.owes())
-            } else {
-                maintenance.idle()
-            };
-            Ok(())
-        })?;
+        let maintenance = self.store.maintenance();
+        let due = maintenance.due();
+        let stepped = if due > 0 {
+            maintenance.step(due).map(|step| step.owes())
+        } else {
+            maintenance.idle()
+        };
         Ok(if stepped? { Step::Busy } else { IDLE })
     }
 }

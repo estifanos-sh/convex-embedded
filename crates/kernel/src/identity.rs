@@ -429,12 +429,8 @@ impl Identity {
         if !refresh && stage.store.identity().named(&stage.calls.standing().key) {
             return Ok(());
         }
-        let mut read = Err(StorageError::Ended);
-        stage.store.step(&mut |store| {
-            read = store.identity().read();
-            Ok(())
-        })?;
-        let (key, identity) = read?;
+        // docs/spec/storage/lifecycle.yaml, Stepped
+        let (key, identity) = stage.store.identity().read()?;
         let moved = stage.calls.stood(Tenure {
             key: key.clone(),
             identity,
@@ -459,9 +455,8 @@ impl Identity {
         let signing: Vec<u32> = self.signing.iter().copied().collect();
         #[cfg(feature = "counters")]
         self.visit(signing.len() as u64);
-        stage
-            .store
-            .step(&mut |store| store.identity().write(&self.signed_out, None, None))?;
+        // docs/spec/storage/lifecycle.yaml, Stepped
+        stage.store.identity().write(&self.signed_out, None, None)?;
         self.sync(true, stage)?;
         for provider in signing {
             if self

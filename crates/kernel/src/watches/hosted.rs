@@ -229,11 +229,22 @@ impl View {
             return;
         }
         let mut pages = Err(StorageError::Ended);
-        let ran = store.step(&mut |store| {
-            pages = store.remote().doc().pages(&entry.key);
-            Ok(())
-        });
-        match ran.and(pages) {
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        let ran = crate::broken::Broken::held(broken.own(
+            store,
+            crate::broken::Asked::Nobody,
+            &mut slot,
+            |step| {
+                pages = step.remote().doc().pages(&entry.key);
+                Ok(())
+            },
+        ));
+        let pages = match ran {
+            Ok(()) => pages,
+            Err(error) => Err(error.unwrap_or(StorageError::Ended)),
+        };
+        match pages {
             Ok(pages) => {
                 reading.paged();
                 heard.pages(watch, &mut self.heard, pages);

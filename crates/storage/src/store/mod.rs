@@ -110,13 +110,28 @@ impl DirtyHead {
 }
 
 /// docs/spec/storage/lifecycle.yaml, Stepped
-pub struct Step<'a>(&'a EmbeddedStore);
+pub struct Step<'a> {
+    store: &'a EmbeddedStore,
+    scope: crate::driver::Scope,
+}
+
+impl<'a> Step<'a> {
+    pub(crate) const fn new(store: &'a EmbeddedStore, scope: crate::driver::Scope) -> Self {
+        Self { store, scope }
+    }
+
+    /// docs/spec/storage/lifecycle.yaml, Stepped
+    #[must_use]
+    pub const fn joined(&self) -> bool {
+        matches!(self.scope, crate::driver::Scope::Nested)
+    }
+}
 
 impl std::ops::Deref for Step<'_> {
     type Target = EmbeddedStore;
 
     fn deref(&self) -> &Self::Target {
-        self.0
+        self.store
     }
 }
 

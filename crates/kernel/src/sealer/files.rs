@@ -196,18 +196,33 @@ impl Sealer {
     ) -> Result<(), Unsealed> {
         for each in attaching {
             let mut attached = Ok(());
-            let exit = store.step(&mut |_| {
-                attached = self.attach(
-                    store,
-                    entropy,
-                    &each.id,
-                    (&each.audience.0, &each.audience.1),
-                    (&each.place.0, &each.place.1),
-                );
-                Ok(())
-            });
-            exit.map_err(Failure::from)?;
-            attached?;
+            let mut broken = crate::broken::Broken::default();
+            let slot = storage::Owed::Fresh(());
+            let exit = broken.asked_step(
+                store,
+                crate::broken::Asked::Somebody,
+                slot,
+                &mut (),
+                |(), (), _| {
+                    attached = self.attach(
+                        store,
+                        entropy,
+                        &each.id,
+                        (&each.audience.0, &each.audience.1),
+                        (&each.place.0, &each.place.1),
+                    );
+                    Ok(())
+                },
+            );
+            match exit {
+                crate::broken::Took::Landed((), ()) => attached?,
+                crate::broken::Took::Answer(error) => return Err(Failure::from(error).into()),
+                crate::broken::Took::Owed(_)
+                | crate::broken::Took::Refused { .. }
+                | crate::broken::Took::Broke => {
+                    return Err(Failure::from(StorageError::Ended).into());
+                }
+            }
         }
         Ok(())
     }
@@ -416,12 +431,22 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Attached; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn name_all(store: &EmbeddedStore, naming: &[String]) -> Result<(), Failure> {
         for id in naming {
-            let mut named = Ok(false);
-            let exit = store.step(&mut |_| {
-                named = store.file().name(id);
-                Ok(())
-            });
-            exit.and(named).map_err(Failure::from)?;
+            let mut broken = crate::broken::Broken::default();
+            let slot = storage::Owed::Fresh(());
+            let exit = broken.asked_step(
+                store,
+                crate::broken::Asked::Somebody,
+                slot,
+                &mut (),
+                |(), (), _| store.file().name(id),
+            );
+            match exit {
+                crate::broken::Took::Landed((), _) => {}
+                crate::broken::Took::Answer(error) => return Err(error.into()),
+                crate::broken::Took::Owed(_)
+                | crate::broken::Took::Refused { .. }
+                | crate::broken::Took::Broke => return Err(Failure::from(StorageError::Ended)),
+            }
         }
         Ok(())
     }

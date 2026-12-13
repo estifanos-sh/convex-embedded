@@ -350,7 +350,7 @@ impl Peers {
                     self.work.push_front((key, owed));
                     return std::mem::take(&mut self.unrendered);
                 }
-                Took::Broke => return std::mem::take(&mut self.unrendered),
+                Took::Answer(_) | Took::Broke => return std::mem::take(&mut self.unrendered),
             }
         }
         self.rooms.drive(store, broken);

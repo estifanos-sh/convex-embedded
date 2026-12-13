@@ -47,7 +47,7 @@ impl Watches {
 
     /// docs/spec/queries/pagination.yaml, Reached
     pub(in super::super) fn bound(
-        &self,
+        &mut self,
         watch: Watch,
         pages: &[Paged],
         set: &mut ReadSet,
@@ -79,12 +79,30 @@ impl Watches {
             else {
                 continue;
             };
-            let key = stood(key, &read.fields, &mut |id| {
-                self.image(table, id).map(|row| match row {
-                    Some(Value::Object(row)) => Some(key_of(&row, &read.fields)),
-                    _ => None,
-                })
-            })?;
+            let table = table.to_owned();
+            let named = read.fields.clone();
+            let image = |id: &str| {
+                let mut found = Err(StorageError::Ended);
+                let mut broken = crate::broken::Broken::default();
+                let mut slot = storage::Owed::Fresh(());
+                let took = broken.own(
+                    &self.store,
+                    crate::broken::Asked::Nobody,
+                    &mut slot,
+                    |step| {
+                        found = step.doc().image(&table, id);
+                        Ok(())
+                    },
+                );
+                took.ok()
+                    .and_then(|_| found.ok())
+                    .flatten()
+                    .and_then(|row| match row {
+                        Value::Object(row) => Some(key_of(&row, &named)),
+                        _ => None,
+                    })
+            };
+            let key = stood(key, &named, &mut |id| Ok::<_, StorageError>(image(id)))?;
             let Some(window) = set.windows.get_mut(at) else {
                 continue;
             };
@@ -153,13 +171,14 @@ impl Watches {
             return false;
         };
         let view = &mut entry.view;
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "a store job that fails ends the store, whose next job reports it"
-        )]
-        store
-            .step(&mut |store| {
-                whole = retained(store, view, &key).unwrap_or(false)
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        let took = crate::broken::Broken::held(broken.own(
+            &store,
+            crate::broken::Asked::Nobody,
+            &mut slot,
+            |step| {
+                whole = retained(step, view, &key)?
                     && view.retained.as_ref().is_some_and(|kept| {
                         !kept.entry.withheld
                             && kept
@@ -170,9 +189,9 @@ impl Watches {
                                 .is_none_or(keyed)
                     });
                 Ok(())
-            })
-            .ok();
-        whole
+            },
+        ));
+        matches!(took, Ok(())) && whole
     }
 
     /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Unsettled
@@ -256,16 +275,17 @@ impl Watches {
             return;
         }
         let store = Arc::clone(&self.store);
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "a store job that fails ends the store, whose next job reports it"
-        )]
-        store
-            .step(&mut |_| {
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        let _took = crate::broken::Broken::held(broken.own(
+            &store,
+            crate::broken::Asked::Nobody,
+            &mut slot,
+            |_| {
                 self.settle(lens);
                 Ok(())
-            })
-            .ok();
+            },
+        ));
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed

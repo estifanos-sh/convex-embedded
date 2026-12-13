@@ -135,7 +135,7 @@ impl Schedule {
         }) {
             Took::Landed(_, gone) => self.written.extend(gone),
             Took::Owed(owed) | Took::Refused { owed, .. } => self.expiry = owed,
-            Took::Broke => {}
+            Took::Answer(_) | Took::Broke => {}
         }
     }
 
@@ -182,7 +182,7 @@ impl Schedule {
                 self.leased = Lease::Free(owed);
                 None
             }
-            Took::Broke => None,
+            Took::Answer(_) | Took::Broke => None,
         }
     }
 
@@ -279,7 +279,7 @@ impl Schedule {
                     self.leased = Lease::Ended(owed);
                     return;
                 }
-                Took::Broke => return,
+                Took::Answer(_) | Took::Broke => return,
             }
         }
         self.stale();
@@ -335,7 +335,7 @@ impl Schedule {
                 *next = owed;
                 Next::Stale
             }
-            Took::Broke => Next::Stale,
+            Took::Answer(_) | Took::Broke => Next::Stale,
         }
     }
 }

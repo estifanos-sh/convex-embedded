@@ -187,21 +187,31 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads
     pub(super) fn read(&mut self, request: &[u8]) -> Message {
+        let mut answers = std::mem::take(&mut self.answers);
+        let mut reply = Message::default();
         let reads = Reads {
             handlers: self.handlers.as_ref(),
             store: &self.store,
             tally: &self.tally,
             calls: &self.calls,
         };
-        let answers = &mut self.answers;
-        let mut reply = Message::default();
-        match self.store.step(&mut |_| {
-            reply = binding::answer_reads(&reads, answers, request);
-            Ok(())
-        }) {
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        let took = match crate::broken::Broken::held(broken.own(
+            &self.store,
+            crate::broken::Asked::Somebody,
+            &mut slot,
+            |_| {
+                reply = binding::answer_reads(&reads, &mut answers, request);
+                Ok(())
+            },
+        )) {
             Ok(()) => reply,
-            Err(error) => Reply::failed(&error.into()).into(),
-        }
+            Err(Some(error)) => Reply::failed(&error.into()).into(),
+            Err(None) => Reply::failed(&Failure::from(StorageError::Ended)).into(),
+        };
+        self.answers = answers;
+        took
     }
 
     /// docs/spec/runtime/kernel.yaml, Transferred
@@ -227,8 +237,14 @@ impl Core {
             return Ok(());
         }
         let stage = self.operations().stage(op).ok_or(StorageError::Ended)?;
-        self.store
-            .step(&mut |store| store.stage().append(stage, piece))
+        match crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.file,
+            |step| step.stage().append(stage, piece),
+        )) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.unwrap_or(StorageError::Ended)),
+        }
     }
 
     pub(super) fn post(
@@ -242,22 +258,45 @@ impl Core {
             return Ok(false);
         };
         let mut read = Ok(false);
-        if let Some(opening) = self.openings.get_mut(&op) {
-            // docs/spec/fields/sealed.yaml, Served
-            let Some(length) = opening.length(index) else {
+        if self.openings.contains_key(&op) {
+            let length = self
+                .openings
+                .get(&op)
+                .and_then(|opening| opening.length(index));
+            let Some(length) = length else {
                 return Ok(false);
             };
-            self.store.step(&mut |store| {
-                head(out, length);
-                read = opening.read(store, index, out);
-                Ok(())
-            })?;
+            let mut opening = self.openings.remove(&op);
+            match crate::broken::Broken::held(self.own(
+                crate::broken::Asked::Somebody,
+                |budgets| &mut budgets.file,
+                |step| {
+                    head(out, length);
+                    read = opening
+                        .as_mut()
+                        .map_or(Ok(false), |opening| opening.read(step, index, out));
+                    Ok(())
+                },
+            )) {
+                Ok(()) => {}
+                Err(error) => return Err(error.unwrap_or(StorageError::Ended)),
+            }
+            if let Some(opening) = opening {
+                self.openings.insert(op, opening);
+            }
             return read;
         }
-        self.store.step(&mut |store| {
-            read = store.file().read_chunk(content, index, out, head);
-            Ok(())
-        })?;
+        match crate::broken::Broken::held(self.own(
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.file,
+            |step| {
+                read = step.file().read_chunk(content, index, out, head);
+                Ok(())
+            },
+        )) {
+            Ok(()) => {}
+            Err(error) => return Err(error.unwrap_or(StorageError::Ended)),
+        }
         read
     }
 

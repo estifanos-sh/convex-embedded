@@ -424,7 +424,9 @@ impl Watches {
             .rows
             .iter()
             .map(|row| (row.table.as_str(), row.id.as_str()));
-        let read = Self::withholding(rows, &self.heard, &self.store);
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        let read = Self::withholding(rows, &self.heard, &self.store, &mut broken, &mut slot);
         self.delivered(change, read.as_ref().ok(), outbox)
     }
 
@@ -434,13 +436,17 @@ impl Watches {
         store: &EmbeddedStore,
         rows: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Result<Withheld, StorageError> {
-        Self::withholding(rows, &self.heard, store)
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        Self::withholding(rows, &self.heard, store, &mut broken, &mut slot)
     }
 
     fn withholding<'a>(
         rows: impl Iterator<Item = (&'a str, &'a str)>,
         heard: &Heard,
         store: &EmbeddedStore,
+        broken: &mut crate::broken::Broken,
+        slot: &mut storage::Owed<()>,
     ) -> Result<Withheld, StorageError> {
         let mut withheld = Withheld::new();
         if !heard.withholds() {
@@ -448,11 +454,20 @@ impl Watches {
         }
         for (table, id) in rows {
             let mut pages = Err(StorageError::Ended);
-            let ran = store.step(&mut |store| {
-                pages = store.remote().doc().withholding(table, id);
-                Ok(())
-            });
-            withheld.insert((table.to_owned(), id.to_owned()), ran.and(pages)?);
+            let ran = crate::broken::Broken::held(broken.own(
+                store,
+                crate::broken::Asked::Nobody,
+                slot,
+                |step| {
+                    pages = step.remote().doc().withholding(table, id);
+                    Ok(())
+                },
+            ));
+            let pages = match ran {
+                Ok(()) => pages?,
+                Err(error) => return Err(error.unwrap_or(StorageError::Ended)),
+            };
+            withheld.insert((table.to_owned(), id.to_owned()), pages);
         }
         Ok(withheld)
     }
@@ -721,8 +736,12 @@ impl Watches {
         &mut self,
         rows: impl Iterator<Item = (&'a str, &'a str)> + Clone,
     ) -> BTreeSet<Reader> {
-        let read = Self::withholding(rows.clone(), &self.heard, &self.store);
-        self.reached(rows, read.as_ref().ok())
+        let store = Arc::clone(&self.store);
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        let read = Self::withholding(rows.clone(), &self.heard, &store, &mut broken, &mut slot);
+        let held = read.as_ref().ok();
+        self.reached(rows, held)
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
@@ -767,7 +786,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    fn moved(&self, change: &mut WatchChange, table: &str, id: &str) {
+    fn moved(&mut self, change: &mut WatchChange, table: &str, id: &str) {
         let doc = if self.readers.stabs(table) {
             let Ok(doc) = self.image(table, id) else {
                 wholesale(change, table);
@@ -786,13 +805,24 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    fn image(&self, table: &str, id: &str) -> Result<Option<Value>, StorageError> {
+    fn image(&mut self, table: &str, id: &str) -> Result<Option<Value>, StorageError> {
         let mut image = Err(StorageError::Ended);
-        let ran = self.store.step(&mut |store| {
-            image = store.doc().image(table, id);
-            Ok(())
-        });
-        ran.and(image)
+        let store = Arc::clone(&self.store);
+        let mut broken = crate::broken::Broken::default();
+        let mut slot = storage::Owed::Fresh(());
+        let ran = crate::broken::Broken::held(broken.own(
+            &store,
+            crate::broken::Asked::Nobody,
+            &mut slot,
+            |step| {
+                image = step.doc().image(table, id);
+                Ok(())
+            },
+        ));
+        match ran {
+            Ok(()) => image,
+            Err(error) => Err(error.unwrap_or(StorageError::Ended)),
+        }
     }
 }
 

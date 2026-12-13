@@ -19,7 +19,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/storage/owner.yaml, Suspended
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn suspend(&self) -> Result<(), StorageError> {
+    pub fn suspend(&mut self) -> Result<(), StorageError> {
         self.edge()?;
         self.store.suspend()?;
         self.store.maintenance().uncache();

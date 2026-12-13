@@ -70,7 +70,7 @@ impl Receipts {
                 Took::Owed(owed) | Took::Refused { owed, .. } => {
                     return self.unwritten.push_front(owed);
                 }
-                Took::Broke => return,
+                Took::Answer(_) | Took::Broke => return,
             }
         }
     }
