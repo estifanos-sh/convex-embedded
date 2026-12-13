@@ -2,9 +2,9 @@ import AuthenticationServices
 import SwiftUI
 import os
 
-/// The provider's container app: a launch asks iOS to turn the provider on, which the UI test
-/// (`UITests/Sheets.swift`) answers, then lists every shared passkey in the identity store where the
-/// host has one, so the passkey sheet offers the ones another device of the user made.
+/// The provider's container app: a launch confirms the provider elected by `pluginkit -e use`
+/// (`bench/p2p/provider.ts`) is on, then lists every shared passkey in the identity store where
+/// the host has one, so the passkey sheet offers the ones another device of the user made.
 @main
 struct PasskeysApp: App {
   @State private var said = "turning on"

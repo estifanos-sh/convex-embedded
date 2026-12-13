@@ -13,21 +13,6 @@ final class Sheets: XCTestCase {
 
   override func setUp() { continueAfterFailure = false }
 
-  /// Accepts the prompt that turns the provider on, which the container app raises once launched
-  /// beside this test (`bench/p2p/provider.ts`). The app is not launched from here: under XCTest the
-  /// request never answers, even once the provider is on.
-  func testEnable() {
-    let deadline = Date().addingTimeInterval(120)
-    let prompt = springboard.buttons["Turn On"]
-    while Date() < deadline {
-      if prompt.waitForExistence(timeout: 0.5), prompt.isHittable {
-        prompt.tap()
-        return
-      }
-    }
-    XCTFail("no prompt to turn the provider on\n\(springboard.debugDescription)")
-  }
-
   /// Answers the passkey sheet the notes app raises (`NOTES_BUNDLE`), until its sign-in ends.
   func testAnswer() {
     let bundle = ProcessInfo.processInfo.environment["NOTES_BUNDLE"] ?? "TrestleInc.Embedded"

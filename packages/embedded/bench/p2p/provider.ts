@@ -140,19 +140,29 @@ export class Provider {
       udid,
       join(this.derived, "Build/Products/Debug-iphonesimulator/Passkeys.app"),
     ]);
-    const accepted = this.sheet(udid, "testEnable", {});
-    await exec("xcrun", ["simctl", "launch", udid, CONTAINER]);
-    await accepted;
+    // Elects the credential provider extension directly through PlugInKit: iOS 27.0/27.1
+    // simulators return false from `requestToTurnOnCredentialProviderExtension()` without raising
+    // a prompt, whereas `pluginkit -e use` turns the extension on headlessly.
+    await exec("xcrun", [
+      "simctl",
+      "spawn",
+      udid,
+      "pluginkit",
+      "-e",
+      "use",
+      "-i",
+      `${CONTAINER}.provider`,
+    ]);
     await this.on(udid);
   }
 
   /**
    * Launches the container app until it logs that the provider is on. iOS offers no event for
-   * the setting: `ASSettingsHelper` posts no notification when it changes, the request whose
-   * prompt was accepted never answers (iOS 27.3 simulators), and the one other reader, the
-   * credential identity store's `state()`, has no service on a simulator (error 0). A launch's own
-   * request answers only once iOS has settled the setting, about a minute after the tap, so a
-   * launch that has not answered in `RELAUNCH_MS` is replaced, within a hang guard. Bench only.
+   * the setting: `ASSettingsHelper` posts no notification when it changes, the first launch after
+   * `pluginkit -e use` can hang without answering, and the one other reader, the credential
+   * identity store's `state()`, has no service on a simulator (error 0). A later launch answers
+   * once iOS has settled the setting, so a launch that has not answered in `RELAUNCH_MS` is
+   * replaced, within a hang guard. Bench only.
    */
   private async on(udid: string): Promise<void> {
     const stream = spawn(
