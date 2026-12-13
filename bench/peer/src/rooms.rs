@@ -199,6 +199,7 @@
     reason = "a harness: an unexpected store failure fails its driven row"
 )]
 
+use remote::link::room::Resolve;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
@@ -293,6 +294,11 @@ fn end(account: u8, accounts: u8) -> Stream {
     end_on(memory(), account, accounts)
 }
 
+/// docs/spec/sync/peers.yaml, Projected
+fn unowned() -> remote::link::room::Rule {
+    std::rc::Rc::new(|_: &Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(false))
+}
+
 /// An end of account `account` among `accounts` whose order `store` holds.
 fn end_on(store: Arc<EmbeddedStore>, account: u8, accounts: u8) -> Stream {
     Stream::new(
@@ -302,10 +308,7 @@ fn end_on(store: Arc<EmbeddedStore>, account: u8, accounts: u8) -> Stream {
         author(account),
         &[account; 32],
         &members(accounts),
-        (
-            tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
-        ),
+        (tables(), unowned()),
     )
 }
 
@@ -568,10 +571,7 @@ fn copy(accounts: u8) -> Stream {
         author(1),
         &[1; 32],
         &members(accounts),
-        (
-            tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
-        ),
+        (tables(), unowned()),
     )
 }
 
@@ -1904,10 +1904,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
         author(3),
         &[3; 32],
         &seated,
-        (
-            tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
-        ),
+        (tables(), unowned()),
     );
     let taken = reopened.restore().map_err(failed)?.0;
     let after = (
@@ -3205,10 +3202,7 @@ fn bodied(store: Arc<EmbeddedStore>, account: u8) -> Stream {
         author(account),
         &[account; 32],
         &members(2),
-        (
-            tables,
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
-        ),
+        (tables, unowned()),
     )
 }
 
@@ -4696,7 +4690,9 @@ fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), Str
         &members(2),
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(true)),
+            std::rc::Rc::new(
+                |_: &Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(true),
+            ),
         ),
     );
     let mut peer = end(2, 2);
@@ -5347,7 +5343,11 @@ fn sibling() -> Stream {
         &siblings(2),
         (
             tables,
-            std::rc::Rc::new(|table: &str, _: &str, _: Option<&value::Value>| Ok(table == "logs")),
+            std::rc::Rc::new(
+                |_: &Resolve<'_>, table: &str, _: &str, _: Option<&value::Value>| {
+                    Ok(table == "logs")
+                },
+            ),
         ),
     )
 }
@@ -5614,10 +5614,7 @@ fn switched_at(dir: &Path, sibling: bool) -> Result<String, String> {
         writer,
         &[2; 32],
         &seated,
-        (
-            tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
-        ),
+        (tables(), unowned()),
     );
     joined(&store, &mut device, &mut peer)?;
     let (mut naming, mut sent) = (true, Vec::new());

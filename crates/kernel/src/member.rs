@@ -15,13 +15,16 @@ impl Core {
     #[inline(never)]
     pub(super) fn arrive(&mut self, call: u32, hosted: bool) {
         let provider = self.number(hosted);
-        self.outbox
-            .settle(&self.store, call, CoreAnswer::Provider { provider });
+        self.outbox.settle(
+            (&self.store, &mut self.broken),
+            call,
+            CoreAnswer::Provider { provider },
+        );
     }
 
     pub(super) fn number(&mut self, hosted: bool) -> u32 {
         let mut stage = stage(
-            &self.store,
+            (&self.store, &mut self.broken),
             &mut self.client,
             &mut self.calls,
             &mut self.outbox,
@@ -49,14 +52,17 @@ impl Core {
                 carried,
             } => {
                 if matches!(self.phase, Phase::Closed(_)) {
-                    self.outbox
-                        .settle(&self.store, call, failed(&Failure::from(self.refused())));
+                    self.refuse(call);
                     return;
                 }
                 if let Some(failure) = scope::foreign(&client, &carried)
                     .or_else(|| self.scope.superseded(&client, generation))
                 {
-                    return self.outbox.settle(&self.store, call, failed(&failure));
+                    return self.outbox.settle(
+                        (&self.store, &mut self.broken),
+                        call,
+                        failed(&failure),
+                    );
                 }
                 let provider = self.number(hosted);
                 let judged = self.scope.attach(&Attachment {
@@ -73,7 +79,7 @@ impl Core {
                     self.outbox.effect(&binding::CoreEffect::Attend { client });
                 }
                 self.outbox.settle(
-                    &self.store,
+                    (&self.store, &mut self.broken),
                     call,
                     CoreAnswer::Attached {
                         provider,
@@ -166,13 +172,16 @@ impl Core {
     pub(super) fn leave(&mut self, provider: u32) {
         self.journal.retired(provider);
         self.acked(provider, None);
-        if self
-            .identity
-            .retire(provider, &mut self.calls, &self.store, &mut self.outbox)
-        {
+        if self.identity.retire(
+            provider,
+            &mut self.calls,
+            (&self.store, &mut self.broken),
+            &mut self.outbox,
+        ) {
             self.idle();
         }
-        self.outbox.depart(&self.store, provider);
+        self.outbox
+            .depart((&self.store, &mut self.broken), provider);
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/auth/claims.yaml, Shown
@@ -192,7 +201,7 @@ impl Core {
     ) {
         let first = self.identity.made_as(provider) == 0;
         let mut stage = stage(
-            &self.store,
+            (&self.store, &mut self.broken),
             &mut self.client,
             &mut self.calls,
             &mut self.outbox,
@@ -252,12 +261,12 @@ impl Core {
             | CoreInput::Fence { call, .. }
                 if matches!(self.phase, Phase::Closed(_)) =>
             {
-                self.outbox
-                    .settle(&self.store, call, failed(&Failure::from(self.refused())));
+                self.refuse(call);
             }
             CoreInput::Close { call } if matches!(self.phase, Phase::Closed(_)) => {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
-                self.outbox.settle(&self.store, call, done(answer));
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, done(answer));
             }
             CoreInput::Arrive { call, hosted } => self.arrive(call, hosted),
             input @ (CoreInput::Attach { .. }
@@ -273,7 +282,8 @@ impl Core {
                 fresh,
             } => {
                 self.set_source(provider, source, fresh, None);
-                self.outbox.settle(&self.store, call, CoreAnswer::Done);
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, CoreAnswer::Done);
             }
             CoreInput::Retire { provider } => self.leave(provider),
             CoreInput::Visibility { provider, visible } => self.show(provider, visible),
@@ -315,7 +325,7 @@ impl Core {
                     .watches
                     .commit(&change, &mut self.outbox, &mut self.broken);
                 self.outbox.settle_at(
-                    &self.store,
+                    (&self.store, &mut self.broken),
                     call,
                     CoreAnswer::Committed { at: signed(at) },
                     at,
@@ -363,9 +373,10 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Found
     pub(super) fn end_firsts(&mut self) {
         if !self.carrying() {
+            let refused = failed(&self.refused().into());
             for watch in self
                 .outbox
-                .end_firsts(&self.store, &failed(&self.refused().into()))
+                .end_firsts((&self.store, &mut self.broken), &refused)
             {
                 self.watch(CoreInput::Unwatch { watch });
             }
@@ -378,9 +389,7 @@ impl Core {
                 .or_else(|| self.hosted.request(watch))
             {
                 Some(request) => self.carried.push(CoreInput::Call { call, request }),
-                None => self
-                    .outbox
-                    .settle(&self.store, call, failed(&self.refused().into())),
+                None => self.refuse(call),
             }
             self.watch(CoreInput::Unwatch { watch });
         }

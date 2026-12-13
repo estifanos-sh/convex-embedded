@@ -19,6 +19,7 @@ use self::token::Subject;
 /// docs/spec/runtime/kernel.yaml, Admitted
 pub(crate) struct Stage<'a> {
     pub(crate) store: &'a EmbeddedStore,
+    pub(crate) broken: &'a mut crate::broken::Broken,
     pub(crate) operations: &'a mut Operations,
     pub(crate) calls: &'a mut Calls,
     pub(crate) outbox: &'a mut Outbox,
@@ -189,7 +190,7 @@ impl Identity {
         &mut self,
         provider: u32,
         calls: &mut Calls,
-        store: &EmbeddedStore,
+        store: (&EmbeddedStore, &mut crate::broken::Broken),
         outbox: &mut Outbox,
     ) -> bool {
         if self.providers.remove(&provider).is_some() {
@@ -554,6 +555,11 @@ fn enter_state(signing: &mut BTreeSet<u32>, provider: u32, entry: &mut Provider,
 
 /// docs/spec/runtime/kernel.yaml, Admitted
 fn gate(claims: &mut Claims, provider: u32, gate: Gate, stage: &mut Stage<'_>) {
-    stage.calls.gate(provider, gate, stage.store, stage.outbox);
+    stage.calls.gate(
+        provider,
+        gate,
+        (stage.store, &mut *stage.broken),
+        stage.outbox,
+    );
     claims.serve(provider, gate == Gate::Admitted);
 }

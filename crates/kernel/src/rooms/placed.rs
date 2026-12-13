@@ -37,10 +37,11 @@ impl Rooms {
         let principal = Principal::replica(&replica, push.counter);
         let streams: Vec<&Stream> = self.held.values().map(|room| &room.stream).collect();
         let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
+        let resolve = |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted());
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
             rules
                 .get(at)
-                .map_or(Ok(false), |rule| rule(table, row, value))
+                .map_or(Ok(false), |rule| rule(&resolve, table, row, value))
         };
         let held = event.held(&push.held)?;
         let record = (push, written, held.as_slice());
@@ -138,12 +139,14 @@ impl Rooms {
             return Ok(Moved::default());
         }
         self.event(store, |event, streams, _| {
+            let resolve =
+                |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted());
             let mut moved = Moved::default();
             for (_, stream) in streams {
                 let rule = stream.rule();
                 let mut lands: Vec<(&str, &str, &[remote::link::room::Unit])> = Vec::new();
                 for (table, row, units, value) in &images {
-                    if rule(table, row, value.as_ref())? {
+                    if rule(&resolve, table, row, value.as_ref())? {
                         lands.push((table.as_str(), row.as_str(), units.as_slice()));
                     }
                 }
@@ -174,9 +177,11 @@ impl Rooms {
         ]);
         let followed = if online {
             let image = super::stored(store, table, row)?;
+            let resolve =
+                |table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.hosted());
             let mut ours = false;
             for room in self.held.values() {
-                if (room.stream.rule())(table, row, image.as_ref())? {
+                if (room.stream.rule())(&resolve, table, row, image.as_ref())? {
                     ours = true;
                     break;
                 }

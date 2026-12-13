@@ -65,6 +65,7 @@
 //! collaborative cell's renders walk, and the claims an own keystroke builds at a collaborative
 //! cell and over one plain cell (Released, Superseded).
 
+use remote::link::room::Resolve;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -446,10 +447,11 @@ impl Room {
         reads: bool,
     ) -> Stream {
         let secret: [u8; 32] = seed(author).try_into().unwrap_or([0; 32]);
-        let rule: remote::link::room::Rule =
-            std::rc::Rc::new(move |table: &str, _: &str, _: Option<&Value>| {
+        let rule: remote::link::room::Rule = std::rc::Rc::new(
+            move |_: &Resolve<'_>, table: &str, _: &str, _: Option<&Value>| {
                 Ok(reads && (table == NOTES || table == SPACES))
-            });
+            },
+        );
         Stream::new(
             (
                 store,

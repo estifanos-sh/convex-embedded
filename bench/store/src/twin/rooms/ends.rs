@@ -11,6 +11,7 @@
 //! own refusals are signed by its device key, and a co-member's verdict reaches it over a link
 //! from the device that relayed it, verified as the link's `Rejected` is.
 
+use remote::link::room::Resolve;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -285,8 +286,9 @@ impl Product {
         let secret = seed.map_or([0; 32], |seed| *seed.bytes());
         let key = seed.map_or([0; 32], seal::Seed::key);
         let tables = std::iter::once((TABLE.to_owned(), BTreeSet::new())).collect();
-        let rule: remote::link::room::Rule =
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false));
+        let rule: remote::link::room::Rule = std::rc::Rc::new(
+            |_: &Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(false),
+        );
         Stream::new(
             (
                 store,

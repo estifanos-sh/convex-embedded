@@ -288,6 +288,15 @@ impl<'e, 't> Event<'e, 't> {
         Self { txn }
     }
 
+    /// docs/spec/storage/ids.md, Decoded
+    pub fn resolve<'a>(
+        &self,
+        table: &str,
+        id: value::RowId<'a>,
+    ) -> Result<crate::types::Locus<'a>, StorageError> {
+        self.txn.id_resolve(table, id)
+    }
+
     #[must_use]
     pub fn seated(&self, handle: u64) -> bool {
         matches!(

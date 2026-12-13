@@ -24,8 +24,11 @@ impl Core {
         ));
         // docs/spec/storage/close.md, Settled
         let error = took.err().flatten().unwrap_or(StorageError::Closed);
-        self.outbox
-            .settle(&self.store, setup.call, failed(&error.into()));
+        self.outbox.settle(
+            (&self.store, &mut self.broken),
+            setup.call,
+            failed(&error.into()),
+        );
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Corrupt
@@ -95,9 +98,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
     pub(super) fn carry_call(&mut self, call: u32, request: binding::CallRequest) {
         if request.job.is_some() {
-            return self
-                .outbox
-                .settle(&self.store, call, failed(&self.refused().into()));
+            return self.refuse(call);
         }
         self.carried.push(CoreInput::Call { call, request });
     }
@@ -107,11 +108,13 @@ impl Core {
         let refused = failed(&self.refused().into());
         for input in std::mem::take(&mut self.carried) {
             if let CoreInput::Call { call, .. } = input {
-                self.outbox.settle(&self.store, call, refused.clone());
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, refused.clone());
             }
         }
         for (call, _) in std::mem::take(&mut self.deferred) {
-            self.outbox.settle(&self.store, call, refused.clone());
+            self.outbox
+                .settle((&self.store, &mut self.broken), call, refused.clone());
         }
     }
 
@@ -135,9 +138,11 @@ impl Core {
                 self.pack_close();
                 self.refuse_carried();
                 self.release_landings(true);
-                self.outbox
-                    .pay_all(&self.store, &failed(&indeterminate().into()));
-                self.outbox.end(&self.store);
+                self.outbox.pay_all(
+                    (&self.store, &mut self.broken),
+                    &failed(&indeterminate().into()),
+                );
+                self.outbox.end((&self.store, &mut self.broken));
                 self.hosted.stir();
                 self.outbox.effect(&binding::CoreEffect::Ended {
                     failure: error.into(),
@@ -182,7 +187,7 @@ impl Core {
         *self = fresh;
         for (provider, hosted) in providers {
             let mut stage = stage(
-                &self.store,
+                (&self.store, &mut self.broken),
                 &mut self.client,
                 &mut self.calls,
                 &mut self.outbox,

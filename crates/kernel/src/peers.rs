@@ -259,9 +259,13 @@ impl Peers {
     }
 
     /// docs/spec/sync/peers.yaml, Scope
-    pub(crate) fn answer(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
+    pub(crate) fn answer(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut crate::broken::Broken),
+        outbox: &mut Outbox,
+    ) {
         for call in self.owed.drain(..) {
-            outbox.settle(store, call, CoreAnswer::Done);
+            outbox.settle((store, &mut *broken), call, CoreAnswer::Done);
         }
     }
 
@@ -580,7 +584,7 @@ impl Peers {
             self.seated = at;
             return Ok(moved);
         };
-        let mut seated = outbox.sealer.seated((store, step), &key)?;
+        let mut seated = outbox.sealer.seated(step, &key)?;
         if open && let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
             seated.push(*account);
         }

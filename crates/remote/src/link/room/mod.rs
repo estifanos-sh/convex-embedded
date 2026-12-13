@@ -48,7 +48,11 @@ pub use storage::room::{Tables, projected};
 pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 
 /// docs/spec/sync/peers.yaml, Projected
-pub type Rule = std::rc::Rc<dyn Fn(&str, &str, Option<&Value>) -> Result<bool, StorageError>>;
+pub type Rule =
+    std::rc::Rc<dyn Fn(&Resolve<'_>, &str, &str, Option<&Value>) -> Result<bool, StorageError>>;
+
+/// docs/spec/storage/ids.md, Decoded
+pub type Resolve<'r> = dyn Fn(&str, value::RowId<'_>) -> Result<Option<String>, StorageError> + 'r;
 
 /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
 enum Deleted {
@@ -406,7 +410,7 @@ impl Draft<'_> {
         let done = event.order((self.order, &name), |order| {
             let done = work(self, order);
             self.prune(order);
-            let shown = self.show_in(order, closing, again);
+            let shown = self.show_in(event, order, closing, again);
             let keep = self.kept_in(order);
             order.facts.keep(&keep);
             read = order.facts.reads();
@@ -502,6 +506,7 @@ impl Draft<'_> {
     /// docs/spec/sync/peers.yaml, Released, Departed
     fn show_in(
         &mut self,
+        event: &Event<'_, '_>,
         order: &mut Order<'_, '_>,
         closing: bool,
         again: &BTreeSet<(String, String)>,
@@ -510,11 +515,12 @@ impl Draft<'_> {
             return Moved::default();
         }
         let rule = std::rc::Rc::clone(&self.rule);
+        let resolve = |table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.hosted());
         let (mut walked, mut rows, mut cells, mut offered, mut logged) = (0, 0, 0, 0, 0);
         let renders = order.renders(
             (&self.tables, again),
             &|_, _, switched| switched || closing,
-            &|table, id, value| Ok(closing || rule(table, id, value)?),
+            &|table, id, value| Ok(closing || rule(&resolve, table, id, value)?),
             (
                 &mut |render| {
                     rows += 1;
@@ -863,7 +869,7 @@ impl Draft<'_> {
             }
             order.reclaimed(&queued);
             self.prune(order);
-            let shown = self.show_in(order, false, &BTreeSet::new());
+            let shown = self.show_in(event, order, false, &BTreeSet::new());
             let keep = self.kept_in(order);
             order.facts.keep(&keep);
             shown

@@ -6,6 +6,7 @@ use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use storage::EmbeddedStore;
 use value::Value;
 
+use crate::broken::Broken;
 use crate::outbox::Outbox;
 
 /// docs/spec/runtime/kernel.yaml, Gated
@@ -162,7 +163,7 @@ impl Calls {
         &mut self,
         input: CoreInput,
         refused: Option<&CoreAnswer>,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
         match input {
@@ -176,11 +177,11 @@ impl Calls {
                             request,
                             arrival,
                         },
-                        store,
+                        (store, &mut *broken),
                         outbox,
                     );
                 }
-                Some(refused) => outbox.settle(store, call, refused.clone()),
+                Some(refused) => outbox.settle((store, &mut *broken), call, refused.clone()),
             },
             CoreInput::Abandon { call } => {
                 self.blocked.withdraw(call);
@@ -195,7 +196,7 @@ impl Calls {
     pub(crate) fn serve(
         &mut self,
         refused: Option<&CoreAnswer>,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) -> Vec<Ready> {
         if let Some(refused) = refused {
@@ -206,13 +207,13 @@ impl Calls {
                 .chain(self.loading.drain(..))
                 .chain(std::mem::take(&mut self.deferred).into_values())
             {
-                outbox.settle(store, waiting.call, refused.clone());
+                outbox.settle((store, &mut *broken), waiting.call, refused.clone());
             }
         }
         if std::mem::take(&mut self.landed) && !self.loading.is_empty() {
             let arrived = std::mem::take(&mut self.ready);
             for waiting in std::mem::take(&mut self.loading) {
-                self.arrive(waiting, store, outbox);
+                self.arrive(waiting, (store, &mut *broken), outbox);
             }
             self.ready.extend(arrived);
         }
@@ -371,7 +372,7 @@ impl Calls {
         &mut self,
         provider: u32,
         gate: Gate,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
         self.gates.insert(provider, gate);
@@ -380,16 +381,21 @@ impl Calls {
             return;
         }
         for waiting in self.blocked.take(provider) {
-            self.arrive(waiting, store, outbox);
+            self.arrive(waiting, (store, &mut *broken), outbox);
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    pub(crate) fn forget(&mut self, provider: u32, store: &EmbeddedStore, outbox: &mut Outbox) {
+    pub(crate) fn forget(
+        &mut self,
+        provider: u32,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
         self.gates.remove(&provider);
         self.changes = self.changes.wrapping_add(1);
         for waiting in self.blocked.take(provider) {
-            self.arrive(waiting, store, outbox);
+            self.arrive(waiting, (store, &mut *broken), outbox);
         }
     }
 
@@ -427,7 +433,12 @@ impl Calls {
         self.visits += 1;
     }
 
-    fn arrive(&mut self, waiting: Ticket, store: &EmbeddedStore, outbox: &mut Outbox) {
+    fn arrive(
+        &mut self,
+        waiting: Ticket,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
         #[cfg(feature = "counters")]
         self.visit();
         match self.verdict(&waiting.request.stand) {
@@ -439,8 +450,8 @@ impl Calls {
                 arrival: waiting.arrival,
             }),
             Verdict::Wait(provider) => self.blocked.push(provider, waiting),
-            Verdict::Left => outbox.settle(store, waiting.call, CoreAnswer::Left),
-            Verdict::Offline => outbox.settle(store, waiting.call, offline()),
+            Verdict::Left => outbox.settle((store, &mut *broken), waiting.call, CoreAnswer::Left),
+            Verdict::Offline => outbox.settle((store, &mut *broken), waiting.call, offline()),
         }
     }
 }

@@ -110,7 +110,11 @@ impl Core {
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
         let mut served = self
             .calls
-            .serve(refused.as_ref(), &self.store, &mut self.outbox)
+            .serve(
+                refused.as_ref(),
+                (&self.store, &mut self.broken),
+                &mut self.outbox,
+            )
             .into_iter();
         while let Some(ready) = served.next() {
             // docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/durability.md, Marker
@@ -224,13 +228,15 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Decided
     fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
-            return self.outbox.settle(&self.store, call, not_object());
+            return self
+                .outbox
+                .settle((&self.store, &mut self.broken), call, not_object());
         };
         let barrier = match self.stored(&mut |step| step.remote().envelope().span()) {
             Ok((_, high)) => high,
             Err(error) => {
                 return self.outbox.settle(
-                    &self.store,
+                    (&self.store, &mut self.broken),
                     call,
                     CoreAnswer::Failed {
                         failure: binding::Failure::from(error),
@@ -294,7 +300,9 @@ impl Core {
                 let provider = crate::provider_of(&request.stand);
                 self.hosted.ask(call, request.name, args, provider);
             }
-            _ => self.outbox.settle(&self.store, call, not_object()),
+            _ => self
+                .outbox
+                .settle((&self.store, &mut self.broken), call, not_object()),
         }
     }
 
@@ -304,15 +312,21 @@ impl Core {
             self.hosted.watch(watch, request, args);
         } else {
             let at = self.watches.at();
-            self.outbox
-                .publish(&self.store, watch, at, Some(not_object()));
+            self.outbox.publish(
+                (&self.store, &mut self.broken),
+                watch,
+                at,
+                Some(not_object()),
+            );
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped; docs/spec/mutations/online.yaml, Barrier; docs/spec/runtime/tabs.yaml, Hosted
     fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
-            return self.outbox.settle(&self.store, call, not_object());
+            return self
+                .outbox
+                .settle((&self.store, &mut self.broken), call, not_object());
         };
         let held = match request.replay.as_ref().filter(|replay| replay.carried) {
             Some(replay) => self.stored(&mut |store| {
@@ -325,7 +339,7 @@ impl Core {
         };
         match held {
             Ok(Some(record)) => self.outbox.settle(
-                &self.store,
+                (&self.store, &mut self.broken),
                 call,
                 answer_of(crate::handlers::answered(record)),
             ),
@@ -334,7 +348,7 @@ impl Core {
                     Ok((_, high)) => high,
                     Err(error) => {
                         return self.outbox.settle(
-                            &self.store,
+                            (&self.store, &mut self.broken),
                             call,
                             CoreAnswer::Failed {
                                 failure: binding::Failure::from(error),
@@ -349,7 +363,7 @@ impl Core {
                 self.bar(call);
             }
             Err(error) => self.outbox.settle(
-                &self.store,
+                (&self.store, &mut self.broken),
                 call,
                 CoreAnswer::Failed {
                     failure: binding::Failure::from(error),
@@ -447,7 +461,8 @@ impl Core {
                 // docs/spec/runtime/kernel.yaml, Broken, Recorded
                 Took::Answer(_) | Took::Broke => {
                     if let Some((call, answer)) = settles {
-                        self.outbox.settle(&self.store, call, answer);
+                        self.outbox
+                            .settle((&self.store, &mut self.broken), call, answer);
                     }
                 }
             }
@@ -466,13 +481,18 @@ impl Core {
             };
             if lost && commit.pushed.is_none() {
                 self.outbox.settle(
-                    &self.store,
+                    (&self.store, &mut self.broken),
                     call,
                     crate::failed(&crate::indeterminate().into()),
                 );
             } else {
-                self.outbox
-                    .settle_at(&self.store, call, answer, at, On::Device(commit.pushed));
+                self.outbox.settle_at(
+                    (&self.store, &mut self.broken),
+                    call,
+                    answer,
+                    at,
+                    On::Device(commit.pushed),
+                );
             }
         }
     }
@@ -508,8 +528,13 @@ impl Core {
         {
             trace.applied(call, mutation);
         }
-        self.outbox
-            .settle_at(&self.store, call, answer, at, On::Device(commit.pushed));
+        self.outbox.settle_at(
+            (&self.store, &mut self.broken),
+            call,
+            answer,
+            at,
+            On::Device(commit.pushed),
+        );
         #[cfg(feature = "counters")]
         self.committed();
     }
@@ -543,7 +568,9 @@ impl Core {
             Some(commit) => self
                 .landings
                 .push_back(Tail::new(commit, Some((call, answer)))),
-            None => self.outbox.settle(&self.store, call, answer),
+            None => self
+                .outbox
+                .settle((&self.store, &mut self.broken), call, answer),
         }
     }
 

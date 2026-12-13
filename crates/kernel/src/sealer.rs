@@ -6,9 +6,9 @@ mod keys;
 mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
+use remote::link::room::Resolve;
 use seal::Entropy;
 use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSpec, StorageError};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
@@ -38,7 +38,8 @@ impl Share for Shares {
 pub(crate) const KEYS: &str = "_keys";
 
 /// docs/spec/sync/peers.yaml, Projected
-pub(crate) type Hosted = Box<dyn Fn(&str, &str) -> Result<Option<String>, StorageError>>;
+pub(crate) type Hosted =
+    Box<dyn Fn(&Resolve<'_>, &str, &str) -> Result<Option<String>, StorageError>>;
 
 /// docs/spec/sync/sealer.yaml, Declared
 struct Field {
@@ -781,7 +782,11 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Walked
-    fn opened(&mut self, store: &EmbeddedStore, answer: &CoreAnswer) -> Opened {
+    fn opened(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut crate::broken::Broken),
+        answer: &CoreAnswer,
+    ) -> Opened {
         let CoreAnswer::Returned { value } = answer else {
             return Opened::Same;
         };
@@ -796,10 +801,13 @@ impl Sealer {
         };
         let mut walked = Walked::default();
         self.numbers = None;
-        let moved = crate::broken::stepped(store, |step| {
-            Ok(self.walk(step, &mut decoded, 0, &mut walked))
-        })
-        .unwrap_or_else(|error| Err(error.into()));
+        let moved = crate::broken::Broken::held(broken.own(
+            store,
+            crate::broken::Asked::Somebody,
+            &mut storage::Owed::Fresh(()),
+            |step| Ok(self.walk(step, &mut decoded, 0, &mut walked)),
+        ))
+        .unwrap_or_else(|error| Err(error.unwrap_or(StorageError::Ended).into()));
         let kept = walked.unopened > 0;
         if !walked.loading && moved.is_ok() {
             self.pending = self.pending.saturating_add(walked.unopened);
@@ -819,14 +827,17 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Walked
-    pub(crate) fn open(&mut self, store: &EmbeddedStore, value: &mut Value) -> Result<(), Failure> {
+    pub(crate) fn open(
+        &mut self,
+        store: &storage::Step<'_>,
+        value: &mut Value,
+    ) -> Result<(), Failure> {
         if !self.sealing() || self.stood.is_none() {
             return Ok(());
         }
         let mut walked = Walked::default();
         self.numbers = None;
-        crate::broken::stepped(store, |step| Ok(self.walk(step, value, 0, &mut walked)))
-            .map_err(Failure::from)??;
+        self.walk(store, value, 0, &mut walked)?;
         if walked.loading {
             return Err(unheld(
                 "a sealed value this action read waits on a key the deployment has not answered",
@@ -837,7 +848,11 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Withheld
-    pub(crate) fn deliver(&mut self, store: &EmbeddedStore, waiting: Withheld) -> Option<Withheld> {
+    pub(crate) fn deliver(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut crate::broken::Broken),
+        waiting: Withheld,
+    ) -> Option<Withheld> {
         if !self.sealing() {
             return Some(waiting);
         }
@@ -846,7 +861,7 @@ impl Sealer {
         }
         let opened = match &waiting {
             Withheld::Publish { answer, .. } | Withheld::Settle { answer, .. } => {
-                self.opened(store, answer)
+                self.opened((store, broken), answer)
             }
         };
         let (answer, kept) = match opened {
@@ -2097,7 +2112,7 @@ impl Sealer {
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn seated(
         &self,
-        (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
+        step: &storage::Step<'_>,
         device: &[u8; 32],
     ) -> Result<Vec<Seated>, StorageError> {
         let mut seated = Vec::new();
@@ -2108,7 +2123,7 @@ impl Sealer {
                 };
                 audience.1 = row;
                 seat.tables = self.tables(&audience.0);
-                seat.rule = self.ours(store, audience);
+                seat.rule = self.ours(audience);
             }
             seated.push(seat);
         }
@@ -2142,9 +2157,12 @@ impl Sealer {
         let owned: BTreeSet<String> = tables.keys().cloned().collect();
         (
             tables,
-            std::rc::Rc::new(move |table: &str, _: &str, _: Option<&Value>| {
-                Ok(owned.contains(table))
-            }),
+            std::rc::Rc::new(
+                move |_: &remote::link::room::Resolve<'_>,
+                      table: &str,
+                      _: &str,
+                      _: Option<&Value>| { Ok(owned.contains(table)) },
+            ),
         )
     }
 
@@ -2185,37 +2203,31 @@ impl Sealer {
             .filter(|(_, named)| !named.is_empty())
             .collect();
         let audience = audience.clone();
-        std::rc::Rc::new(move |table: &str, row: &str, value: Option<&Value>| {
-            if table == audience.0 && hosted(table, row)?.as_deref() == Some(audience.1.as_str()) {
-                return Ok(true);
-            }
-            let Some(Value::Object(object)) = value else {
-                return Ok(false);
-            };
-            for field in named.get(table).into_iter().flatten() {
-                if let Some(Value::String(id)) = object.get(field)
-                    && hosted(&audience.0, id)?.as_deref() == Some(audience.1.as_str())
+        std::rc::Rc::new(
+            move |resolve: &Resolve<'_>, table: &str, row: &str, value: Option<&Value>| {
+                if table == audience.0
+                    && hosted(resolve, table, row)?.as_deref() == Some(audience.1.as_str())
                 {
                     return Ok(true);
                 }
-            }
-            Ok(false)
-        })
+                let Some(Value::Object(object)) = value else {
+                    return Ok(false);
+                };
+                for field in named.get(table).into_iter().flatten() {
+                    if let Some(Value::String(id)) = object.get(field)
+                        && hosted(resolve, &audience.0, id)?.as_deref() == Some(audience.1.as_str())
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            },
+        )
     }
 
     /// docs/spec/sync/peers.yaml, Projected
-    pub(crate) fn ours(
-        &self,
-        store: &Arc<EmbeddedStore>,
-        audience: &(String, String),
-    ) -> remote::link::room::Rule {
-        let store = Arc::clone(store);
-        self.rule(
-            audience,
-            Box::new(move |table: &str, id: &str| {
-                crate::broken::stepped(&store, |step| hosted(step, table, id))
-            }),
-        )
+    pub(crate) fn ours(&self, audience: &(String, String)) -> remote::link::room::Rule {
+        self.rule(audience, Box::new(hosted_in))
     }
 
     /// docs/spec/sync/sealer.yaml, Declared
@@ -2587,15 +2599,24 @@ pub(crate) fn hosted(
     table: &str,
     id: &str,
 ) -> Result<Option<String>, StorageError> {
+    hosted_in(
+        &|table, row| Ok(store.id().resolve(table, row)?.hosted()),
+        table,
+        id,
+    )
+}
+
+/// docs/spec/storage/ids.md, Decoded
+pub(crate) fn hosted_in(
+    resolve: &Resolve<'_>,
+    table: &str,
+    id: &str,
+) -> Result<Option<String>, StorageError> {
     let Some(row) = RowId::decode(id) else {
         return Ok(None);
     };
     let hosted_id = matches!(row, RowId::Hosted { .. });
-    Ok(store
-        .id()
-        .resolve(table, row)?
-        .hosted()
-        .or_else(|| hosted_id.then(|| id.to_owned())))
+    Ok(resolve(table, row)?.or_else(|| hosted_id.then(|| id.to_owned())))
 }
 
 /// docs/spec/sync/keys.yaml, Trusted

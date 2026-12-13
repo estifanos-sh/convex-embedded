@@ -26,6 +26,7 @@
 //! - **claimed**: a write over a cell another account's frame holds placed and undecided claims
 //!   that record, by its principal, signed header and the cell in plain, and no other cell.
 
+use remote::link::room::Resolve;
 use std::collections::{BTreeMap, VecDeque};
 
 use remote::link::room::{
@@ -62,7 +63,9 @@ fn end(account: u8, members: &[Member]) -> Stream {
         members,
         (
             tables(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
+            std::rc::Rc::new(
+                |_: &Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(false),
+            ),
         ),
     )
 }

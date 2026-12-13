@@ -54,7 +54,9 @@ impl Bench {
         let tables = outbox.sealer.tables(&audience.0);
         let rule = outbox.sealer.rule(
             &audience,
-            Box::new(|_: &str, id: &str| Ok(Some(id.to_owned()))),
+            Box::new(|_: &remote::link::room::Resolve<'_>, _: &str, id: &str| {
+                Ok(Some(id.to_owned()))
+            }),
         );
         let seated = Seated {
             scope: Scope::Audience { audience },
@@ -135,7 +137,9 @@ impl Bench {
         let tables = self.outbox.sealer.tables(&audience.0);
         let rule = self.outbox.sealer.rule(
             &audience,
-            Box::new(|_: &str, id: &str| Ok(Some(id.to_owned()))),
+            Box::new(|_: &remote::link::room::Resolve<'_>, _: &str, id: &str| {
+                Ok(Some(id.to_owned()))
+            }),
         );
         let seated = Seated {
             scope: Scope::Audience { audience },

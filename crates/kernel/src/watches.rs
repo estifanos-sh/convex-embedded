@@ -157,7 +157,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn take(&mut self, input: CoreInput, outbox: &mut Outbox) {
+    pub(crate) fn take(&mut self, input: CoreInput, (outbox, broken): (&mut Outbox, &mut Broken)) {
         match input {
             CoreInput::Watch {
                 watch,
@@ -165,7 +165,7 @@ impl Watches {
                 request,
                 hosted,
             } => self.watch(watch, provider, request, hosted, outbox),
-            CoreInput::Unwatch { watch } => self.unwatch(watch, outbox),
+            CoreInput::Unwatch { watch } => self.unwatch(watch, (outbox, broken)),
             _ => {}
         }
     }
@@ -210,7 +210,7 @@ impl Watches {
     }
 
     /// docs/spec/sync/pages.yaml, Held, Closed
-    pub(crate) fn unwatch(&mut self, watch: Watch, outbox: &mut Outbox) {
+    pub(crate) fn unwatch(&mut self, watch: Watch, (outbox, broken): (&mut Outbox, &mut Broken)) {
         self.retire(watch, outbox);
         let Some(mut gone) = self.watched.remove(&watch) else {
             return;
@@ -220,7 +220,7 @@ impl Watches {
         self.queued.remove(&watch);
         self.late.remove(&watch);
         self.readers.delete(watch, &gone.reads);
-        outbox.pay(&self.store, watch);
+        outbox.pay((&self.store, broken), watch);
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -458,7 +458,7 @@ impl Watches {
                 self.late.insert(watch);
             } else {
                 let publication = self.publication(watch, signed(self.version), shown);
-                outbox.answer(&self.store, watch, publication);
+                outbox.answer((&self.store, &mut *broken), watch, publication);
             }
         }
         self.report(outbox);

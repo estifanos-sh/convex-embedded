@@ -385,7 +385,7 @@ fn operations(client: &mut ClientState) -> &mut Operations {
 }
 
 fn stage<'a>(
-    store: &'a EmbeddedStore,
+    (store, broken): (&'a EmbeddedStore, &'a mut broken::Broken),
     client: &'a mut ClientState,
     calls: &'a mut Calls,
     outbox: &'a mut Outbox,
@@ -394,6 +394,7 @@ fn stage<'a>(
 ) -> Stage<'a> {
     Stage {
         store,
+        broken,
         operations: operations(client),
         calls,
         outbox,
@@ -558,6 +559,13 @@ impl Core {
         let store = Arc::clone(&self.store);
         self.broken
             .own(&store, asked, slot(&mut self.budgets), read)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped
+    pub(crate) fn refuse(&mut self, call: u32) {
+        let refused = failed(&self.refused().into());
+        self.outbox
+            .settle((&self.store, &mut self.broken), call, refused);
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped

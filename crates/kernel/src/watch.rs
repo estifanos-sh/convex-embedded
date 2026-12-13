@@ -101,7 +101,9 @@ impl Core {
                         client.unsubscribe(watch);
                     }
                 }
-                Left::Closed(watch) => self.watches.unwatch(watch, &mut self.outbox),
+                Left::Closed(watch) => self
+                    .watches
+                    .unwatch(watch, (&mut self.outbox, &mut self.broken)),
                 Left::Stays {
                     watch,
                     scoped: Some(hosted),
@@ -127,8 +129,11 @@ impl Core {
             {
                 let at = self.watches.at();
                 let refused = failed(&crate::handlers::missing(&request.name));
-                self.outbox
-                    .answer(&self.store, watch, Some((at, Some(refused))));
+                self.outbox.answer(
+                    (&self.store, &mut self.broken),
+                    watch,
+                    Some((at, Some(refused))),
+                );
             }
             CoreInput::Watch { watch, request, .. }
                 if self
@@ -143,7 +148,9 @@ impl Core {
                     client.unsubscribe(watch);
                 }
             }
-            input => self.watches.take(input, &mut self.outbox),
+            input => self
+                .watches
+                .take(input, (&mut self.outbox, &mut self.broken)),
         }
     }
 
@@ -183,7 +190,7 @@ impl Core {
             return self.give(CoreInput::Token { op, token, failure });
         };
         let mut stage = stage(
-            &self.store,
+            (&self.store, &mut self.broken),
             &mut self.client,
             &mut self.calls,
             &mut self.outbox,

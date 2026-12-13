@@ -219,23 +219,29 @@ impl Core {
     #[inline(never)]
     pub(crate) fn start(&mut self, call: u32, options: RemoteOptions) {
         if !self.is_open() {
-            return self
-                .outbox
-                .settle(&self.store, call, failed(&Failure::from(self.refused())));
+            return self.refuse(call);
         }
         let config = match RemoteConfig::try_from(options.clone()) {
             Ok(config) => config,
-            Err(failure) => return self.outbox.settle(&self.store, call, failed(&failure)),
+            Err(failure) => {
+                return self
+                    .outbox
+                    .settle((&self.store, &mut self.broken), call, failed(&failure));
+            }
         };
         if let Some(Err(failure)) = self
             .handlers
             .as_ref()
             .map(|handlers| handlers.skew(&options))
         {
-            return self.outbox.settle(&self.store, call, failed(&failure));
+            return self
+                .outbox
+                .settle((&self.store, &mut self.broken), call, failed(&failure));
         }
         if let Err(failure) = self.outbox.sealer.label(&options.label) {
-            return self.outbox.settle(&self.store, call, failed(&failure));
+            return self
+                .outbox
+                .settle((&self.store, &mut self.broken), call, failed(&failure));
         }
         self.slot.deploy(config.deployment_url.origin().to_owned());
         self.replication.terminal = None;
@@ -244,7 +250,8 @@ impl Core {
             self.replication.options = Some(options);
             self.restart();
         }
-        self.outbox.settle(&self.store, call, CoreAnswer::Done);
+        self.outbox
+            .settle((&self.store, &mut self.broken), call, CoreAnswer::Done);
     }
 
     /// docs/spec/sync/replication.yaml, Terminal
@@ -271,7 +278,10 @@ impl Core {
         self.hosted.stir();
         match &self.client {
             ClientState::Active(_) => self.stop_client(Caller::Host(call)),
-            ClientState::Idle(_) => self.outbox.settle(&self.store, call, done(Ok(()))),
+            ClientState::Idle(_) => {
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, done(Ok(())));
+            }
         }
     }
 
@@ -543,7 +553,7 @@ impl Core {
                         }
                         let at = self.watches.sequence();
                         self.outbox.replayed(
-                            &self.store,
+                            (&self.store, &mut self.broken),
                             &settlement.mutation_id,
                             refusal(settlement),
                             at,
@@ -627,7 +637,7 @@ impl Core {
                 if self.replication.mismatched.take().is_some() {
                     self.hosted.stir();
                     let mut stage = stage(
-                        &self.store,
+                        (&self.store, &mut self.broken),
                         &mut self.client,
                         &mut self.calls,
                         &mut self.outbox,
@@ -694,7 +704,7 @@ impl Core {
             self.replication.mismatched = Some(failure);
             self.hosted.stir();
             let mut stage = stage(
-                &self.store,
+                (&self.store, &mut self.broken),
                 &mut self.client,
                 &mut self.calls,
                 &mut self.outbox,

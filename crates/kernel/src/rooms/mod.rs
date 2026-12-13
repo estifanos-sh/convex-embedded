@@ -423,6 +423,7 @@ impl Rooms {
                     .filter(|print| seat.tables.contains_key(print.table.as_ref()))
                 {
                     if (seat.rule)(
+                        &|table, id| Ok(step.id().resolve(table, id)?.hosted()),
                         &print.table,
                         &print.id,
                         stored(step, &print.table, &print.id)?.as_ref(),

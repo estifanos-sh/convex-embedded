@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
 
+use crate::broken::Broken;
 use crate::edits;
 use crate::fan::{FIRST, Fan, Named};
 use crate::journal::REPLAYED;
@@ -248,14 +249,19 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub fn settle(&mut self, store: &EmbeddedStore, call: u32, answer: CoreAnswer) {
+    pub(crate) fn settle(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        call: u32,
+        answer: CoreAnswer,
+    ) {
         if call == REPLAYED {
             self.delivered(call, answer);
             return;
         }
         let Some(Withheld::Settle { answer, .. }) = self
             .sealer
-            .deliver(store, Withheld::Settle { call, answer })
+            .deliver((store, &mut *broken), Withheld::Settle { call, answer })
         else {
             return;
         };
@@ -322,7 +328,7 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn settle_at(
         &mut self,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         call: u32,
         answer: CoreAnswer,
         at: u64,
@@ -330,7 +336,7 @@ impl Outbox {
     ) {
         let client = self.callers.get(&call).copied();
         if self.least(client).is_none_or(|oldest| oldest > at) {
-            self.settle(store, call, answer);
+            self.settle((store, &mut *broken), call, answer);
         } else {
             if let On::Device(Some(mutation)) = &on {
                 self.pushed.insert(mutation.clone(), false);
@@ -512,7 +518,11 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn depart(&mut self, store: &EmbeddedStore, client: Client) {
+    pub(crate) fn depart(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        client: Client,
+    ) {
         for (_, clients) in self.owed.values_mut() {
             clients.retain(|reached| *reached != client);
         }
@@ -521,7 +531,7 @@ impl Outbox {
             if let On::Device(Some(mutation)) = on {
                 self.pushed.remove(&mutation);
             }
-            self.settle(store, call, answer);
+            self.settle((store, &mut *broken), call, answer);
         }
         self.leave(Some(client), None);
         self.stamps.remove(&client);
@@ -530,20 +540,24 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fn answer(
         &mut self,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         watch: u32,
         publication: Option<(i64, Option<CoreAnswer>)>,
     ) {
         if let Some((at, answer)) = publication {
-            self.publish(store, watch, at, answer);
+            self.publish((store, &mut *broken), watch, at, answer);
         }
-        self.pay(store, watch);
+        self.pay((store, &mut *broken), watch);
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Shared
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/runtime/kernel.yaml, Released"
+    )]
     pub(crate) fn publish(
         &mut self,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         watch: u32,
         at: i64,
         answer: Option<CoreAnswer>,
@@ -553,9 +567,10 @@ impl Outbox {
         let answer = if let Some(answer) = answer {
             #[cfg(feature = "counters")]
             let delivering = storage::Phase::enter("publish sealer deliver");
-            let delivered = self
-                .sealer
-                .deliver(store, Withheld::Publish { watch, at, answer });
+            let delivered = self.sealer.deliver(
+                (store, &mut *broken),
+                Withheld::Publish { watch, at, answer },
+            );
             #[cfg(feature = "counters")]
             drop(delivering);
             let Some(Withheld::Publish { answer, .. }) = delivered else {
@@ -651,13 +666,15 @@ impl Outbox {
     }
 
     /// docs/spec/fields/sealed.yaml, Unkeyed
-    pub(crate) fn unsealed(&mut self, store: &EmbeddedStore) {
+    pub(crate) fn unsealed(&mut self, (store, broken): (&EmbeddedStore, &mut Broken)) {
         for waiting in self.sealer.unheld() {
             match waiting {
                 Withheld::Publish { watch, at, answer } => {
-                    self.publish(store, watch, at, Some(answer));
+                    self.publish((store, &mut *broken), watch, at, Some(answer));
                 }
-                Withheld::Settle { call, answer } => self.settle(store, call, answer),
+                Withheld::Settle { call, answer } => {
+                    self.settle((store, &mut *broken), call, answer);
+                }
             }
         }
     }
@@ -740,17 +757,21 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Found
-    pub(crate) fn end_firsts(&mut self, store: &EmbeddedStore, answer: &CoreAnswer) -> Vec<u32> {
+    pub(crate) fn end_firsts(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        answer: &CoreAnswer,
+    ) -> Vec<u32> {
         self.found.clear();
         let firsts = std::mem::take(&mut self.firsts);
         for call in firsts.values() {
-            self.settle(store, *call, answer.clone());
+            self.settle((store, &mut *broken), *call, answer.clone());
         }
         firsts.into_keys().collect()
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn pay(&mut self, store: &EmbeddedStore, watch: u32) {
+    pub(crate) fn pay(&mut self, (store, broken): (&EmbeddedStore, &mut Broken), watch: u32) {
         let Some((owed, clients)) = self.owed.remove(&watch) else {
             return;
         };
@@ -774,26 +795,30 @@ impl Outbox {
                 if let On::Device(Some(mutation)) = on {
                     self.pushed.remove(&mutation);
                 }
-                self.settle(store, call, answer);
+                self.settle((store, &mut *broken), call, answer);
             }
         }
     }
 
     /// docs/spec/storage/end.md, Watches
-    pub(crate) fn pay_all(&mut self, store: &EmbeddedStore, ended: &CoreAnswer) {
+    pub(crate) fn pay_all(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        ended: &CoreAnswer,
+    ) {
         self.lose(ended);
-        self.end_replays(store, ended);
+        self.end_replays((store, &mut *broken), ended);
         self.owed.clear();
         self.oldest.clear();
         self.owing.clear();
         self.pushed.clear();
         for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
-            self.settle(store, call, answer);
+            self.settle((store, &mut *broken), call, answer);
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/close.md, Drained
-    pub(crate) fn end(&mut self, store: &EmbeddedStore) {
+    pub(crate) fn end(&mut self, (store, broken): (&EmbeddedStore, &mut Broken)) {
         self.over = true;
         let waiting: Vec<Option<Client>> = self.waiting.keys().copied().collect();
         for client in waiting {
@@ -804,7 +829,7 @@ impl Outbox {
         self.owing.clear();
         self.pushed.clear();
         for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
-            self.settle(store, call, answer);
+            self.settle((store, &mut *broken), call, answer);
         }
     }
 
@@ -832,7 +857,7 @@ impl Outbox {
     /// docs/spec/storage/end.md, Watches
     pub(crate) fn replayed(
         &mut self,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         mutation: &str,
         refusal: Option<CoreAnswer>,
         at: u64,
@@ -841,13 +866,23 @@ impl Outbox {
             *settled = true;
         }
         if let Some((call, answer)) = self.replays.remove(mutation) {
-            self.settle_at(store, call, refusal.unwrap_or(answer), at, On::Deployment);
+            self.settle_at(
+                (store, &mut *broken),
+                call,
+                refusal.unwrap_or(answer),
+                at,
+                On::Deployment,
+            );
         }
     }
 
-    pub(crate) fn end_replays(&mut self, store: &EmbeddedStore, ended: &CoreAnswer) {
+    pub(crate) fn end_replays(
+        &mut self,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        ended: &CoreAnswer,
+    ) {
         for (call, _) in std::mem::take(&mut self.replays).into_values() {
-            self.settle(store, call, ended.clone());
+            self.settle((store, &mut *broken), call, ended.clone());
         }
     }
 

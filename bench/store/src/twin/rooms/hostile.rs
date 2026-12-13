@@ -4,6 +4,7 @@
 //! growth over frames that never place, and of a render over resets the record floor absorbs at
 //! another cell or over a record of many writes, each as a 1x/10x row. `twin rooms hostile`.
 
+use remote::link::room::Resolve;
 use std::sync::atomic::Ordering;
 
 use remote::link::room::{Motion, Named, Stream};
@@ -56,7 +57,9 @@ impl Room {
             &[],
             (
                 std::collections::BTreeMap::new(),
-                std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
+                std::rc::Rc::new(
+                    |_: &Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(false),
+                ),
             ),
         ))
     }

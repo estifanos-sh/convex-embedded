@@ -91,7 +91,7 @@ impl Core {
             |owing| &mut owing.admit,
             |core, step| {
                 let mut stage = stage(
-                    &core.store,
+                    (&core.store, &mut core.broken),
                     &mut core.client,
                     &mut core.calls,
                     &mut core.outbox,
@@ -106,7 +106,7 @@ impl Core {
     /// docs/spec/sync/auth/switch.yaml, Refused
     pub(super) fn signed_out(&mut self, session: Option<(u32, u32)>) {
         let mut stage = stage(
-            &self.store,
+            (&self.store, &mut self.broken),
             &mut self.client,
             &mut self.calls,
             &mut self.outbox,
@@ -133,8 +133,12 @@ impl Core {
         }
         let before = self.calls.moves();
         let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
-        self.calls
-            .take(input, refused.as_ref(), &self.store, &mut self.outbox);
+        self.calls.take(
+            input,
+            refused.as_ref(),
+            (&self.store, &mut self.broken),
+            &mut self.outbox,
+        );
         self.entered(before);
     }
 
@@ -285,7 +289,7 @@ impl Core {
         let installed = self.handlers.is_some();
         let before = self.calls.moves();
         let mut stage = stage(
-            &self.store,
+            (&self.store, &mut self.broken),
             &mut self.client,
             &mut self.calls,
             &mut self.outbox,
@@ -352,7 +356,7 @@ impl Core {
                 ),
             };
             self.outbox.settle(
-                &self.store,
+                (&self.store, &mut self.broken),
                 call,
                 answer.unwrap_or_else(|error| failed(&error.into())),
             );
@@ -365,7 +369,8 @@ impl Core {
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
-                self.outbox.settle(&self.store, call, done(answer.clone()));
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, done(answer.clone()));
             }
         }
     }
@@ -436,13 +441,16 @@ impl Core {
                 self.refuse_carried();
                 self.release_landings(stop.ended());
                 if stop.ended() {
-                    self.outbox
-                        .pay_all(&self.store, &failed(&indeterminate().into()));
+                    self.outbox.pay_all(
+                        (&self.store, &mut self.broken),
+                        &failed(&indeterminate().into()),
+                    );
                 }
-                self.outbox.end(&self.store);
+                self.outbox.end((&self.store, &mut self.broken));
                 let answer = closed.map(|_| ()).map_err(Failure::from);
                 for call in std::mem::take(&mut self.asked.closes) {
-                    self.outbox.settle(&self.store, call, done(answer.clone()));
+                    self.outbox
+                        .settle((&self.store, &mut self.broken), call, done(answer.clone()));
                 }
                 Decided::Landed(IDLE)
             }

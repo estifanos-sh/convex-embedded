@@ -33,6 +33,7 @@
 //! - **withheld**: an end that holds a co-member's departure and no landing keeps the row, and
 //!   holds the row's undecided frames until a signed fact decides them.
 
+use remote::link::room::Resolve;
 use std::collections::BTreeMap;
 
 use remote::link::room::{
@@ -120,7 +121,9 @@ impl World {
                     (
                         std::iter::once((TABLE.to_owned(), std::collections::BTreeSet::new()))
                             .collect(),
-                        std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| Ok(false)),
+                        std::rc::Rc::new(
+                            |_: &Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(false),
+                        ),
                     ),
                 );
                 for far in *accounts {

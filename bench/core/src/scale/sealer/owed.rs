@@ -9,6 +9,7 @@
 //! that took the ask from its stream before its store answered brings none
 //! (docs/spec/sync/peers.yaml, Keyrings).
 
+use remote::link::room::Resolve;
 use std::sync::Arc;
 
 use binding::CoreEffect;
@@ -210,7 +211,7 @@ fn far(dir: &std::path::Path, row: &str, ring: Digest) -> Result<Stream, String>
                 .into_iter()
                 .map(|table| (table.to_owned(), std::collections::BTreeSet::new()))
                 .collect(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&Value>| Ok(false)),
+            std::rc::Rc::new(|_: &Resolve<'_>, _: &str, _: &str, _: Option<&Value>| Ok(false)),
         ),
     ))
 }

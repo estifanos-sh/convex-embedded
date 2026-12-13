@@ -723,6 +723,10 @@ impl Client {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/runtime/kernel.yaml, Driven"
+    )]
     fn release(
         &mut self,
         effect: Effect,
@@ -767,7 +771,9 @@ impl Client {
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },
-            Effect::Results(results) => return self.results(results, store, outbox, watches),
+            Effect::Results(results) => {
+                return self.results(results, (store, broken), outbox, watches);
+            }
             Effect::Refused => {
                 self.report.refused = self.provider;
                 return;
@@ -801,7 +807,13 @@ impl Client {
                     Some(Caller::Host(call)) => call,
                 };
                 if let Some(asked) = self.mutations.remove(&call) {
-                    return self.mutated(asked, answer, store, outbox, watches.sequence());
+                    return self.mutated(
+                        asked,
+                        answer,
+                        (store, broken),
+                        outbox,
+                        watches.sequence(),
+                    );
                 }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some((path, _)), Ok(Answered::Action(end))) => {
@@ -812,7 +824,7 @@ impl Client {
                     }
                     (_, answer) => answered(answer),
                 };
-                outbox.settle(store, call, answer);
+                outbox.settle((store, broken), call, answer);
                 return;
             }
             Effect::Ended(ended) => {
@@ -837,7 +849,7 @@ impl Client {
     fn results(
         &self,
         results: Vec<(u64, Arc<remote::sync::FunctionResult>)>,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
         watches: &Watches,
     ) {
@@ -850,7 +862,7 @@ impl Client {
                 continue;
             };
             let answer = crate::hosted::answered(path, &result);
-            outbox.publish(store, watch, at, Some(answer));
+            outbox.publish((store, &mut *broken), watch, at, Some(answer));
         }
     }
 
@@ -859,7 +871,7 @@ impl Client {
         &mut self,
         asked: Asked,
         answer: Result<Answered, RemoteError>,
-        store: &EmbeddedStore,
+        (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
         at: u64,
     ) {
@@ -873,13 +885,13 @@ impl Client {
                         "EMBEDDED_INVARIANT",
                         "the deployment answered a forwarded call with no forwarded answer",
                     );
-                    return outbox.settle(store, call, CoreAnswer::Failed { failure });
+                    return outbox.settle((store, broken), call, CoreAnswer::Failed { failure });
                 };
                 let answer = CoreAnswer::Returned {
                     value: value.encode(),
                 };
                 self.kept(&asked, &answer);
-                outbox.settle_at(store, call, answer, at, On::Deployment);
+                outbox.settle_at((store, broken), call, answer, at, On::Deployment);
             }
             Ok(Answered::Unanswered { sent, .. }) if self.state.closed() => {
                 let end = if sent {
@@ -887,7 +899,11 @@ impl Client {
                 } else {
                     Err(RemoteError::Closed)
                 };
-                outbox.settle(store, call, crate::hosted::answer(asked.path(), end, true));
+                outbox.settle(
+                    (store, broken),
+                    call,
+                    crate::hosted::answer(asked.path(), end, true),
+                );
             }
             Ok(Answered::Unanswered { request, .. }) => {
                 self.report.unsent.push(asked.numbered(request));
@@ -896,9 +912,9 @@ impl Client {
                 let answer = crate::hosted::answer(asked.path(), Ok(end), true);
                 self.kept(&asked, &answer);
                 if matches!(answer, CoreAnswer::Returned { .. }) {
-                    outbox.settle_at(store, call, answer, at, On::Deployment);
+                    outbox.settle_at((store, broken), call, answer, at, On::Deployment);
                 } else {
-                    outbox.settle(store, call, answer);
+                    outbox.settle((store, broken), call, answer);
                 }
             }
             Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.state.closed() => {
@@ -906,9 +922,9 @@ impl Client {
             }
             Err(error) => {
                 let answer = crate::hosted::answer(asked.path(), Err(error), self.state.closed());
-                outbox.settle(store, call, answer);
+                outbox.settle((store, broken), call, answer);
             }
-            Ok(answer) => outbox.settle(store, call, answered(Ok(answer))),
+            Ok(answer) => outbox.settle((store, broken), call, answered(Ok(answer))),
         }
     }
 

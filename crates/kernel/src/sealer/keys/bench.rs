@@ -659,8 +659,11 @@ impl Bench {
     pub fn approval(&self, device: &[u8; 32]) -> Option<Result<usize, (Digest, usize)>> {
         let own = (
             remote::link::room::Tables::new(),
-            std::rc::Rc::new(|_: &str, _: &str, _: Option<&Value>| Ok(false))
-                as remote::link::room::Rule,
+            std::rc::Rc::new(
+                |_: &remote::link::room::Resolve<'_>, _: &str, _: &str, _: Option<&Value>| {
+                    Ok(false)
+                },
+            ) as remote::link::room::Rule,
         );
         match self.keys.account(device, own)? {
             crate::rooms::Approval::Approved(seated) => Some(Ok(seated.members.len())),
