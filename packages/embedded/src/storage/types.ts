@@ -226,10 +226,13 @@ export interface DocSurface {
 }
 
 /** {@link Chunked} */
+export type UploadBody = Blob | Uint8Array;
+
+/** {@link Chunked} */
 export interface BlobSurface {
   readonly url: BlobUrlSurface;
   /** {@link Chunked} */
-  write(stage: Transfer, blob: Blob): Promise<void>;
+  write(stage: Transfer, body: UploadBody): Promise<void>;
   /** {@link Chunked} */
   read(file: FileMetadata): Promise<Blob | undefined>;
 }

@@ -1,4 +1,5 @@
 import { localStorageId } from "../storage/file";
+import type { UploadBody } from "../storage/types";
 import type { Core } from "./core";
 import { UploadToken } from "./upload-token";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
@@ -10,7 +11,7 @@ export const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
 export class Uploads {
   constructor(private readonly core: Core) {}
 
-  async handle(url: string, blob: Blob, contentType: string): Promise<{ storageId: string }> {
+  async handle(url: string, body: UploadBody, contentType: string): Promise<{ storageId: string }> {
     const token = UploadToken.decode(url);
     if (!token)
       throw new EmbeddedInvalidArgumentError("Embedded upload URL is not local to this runtime.");
@@ -19,7 +20,7 @@ export class Uploads {
     const now = this.core.now();
     const stage = await store.file.stage(token);
     try {
-      await store.blob.write(stage, blob);
+      await store.blob.write(stage, body);
     } catch (error) {
       store.file.release(stage.op);
       throw error;

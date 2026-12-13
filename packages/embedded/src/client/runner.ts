@@ -1,5 +1,5 @@
 import type { UserIdentity } from "convex/server";
-import type { AuthSource, TableDef } from "../storage/types";
+import type { AuthSource, TableDef, UploadBody } from "../storage/types";
 import type { Source } from "../lib/signal";
 import type { Commit } from "./change";
 import type { ConnectionFrame } from "./connection";
@@ -71,6 +71,11 @@ export interface RunMutationOptions extends RunOptions {
   took?: () => void;
 }
 
+export interface UploadOptions extends RunOptions {
+  /** {@link Uploaded} */
+  contentType?: string;
+}
+
 /** {@link Port} */
 export interface Runner {
   readonly identity: {
@@ -98,7 +103,7 @@ export interface Runner {
     options?: RunOptions,
   ): Promise<unknown>;
   /** {@link Uploaded} */
-  upload(url: string, blob: Blob, options?: RunOptions): Promise<{ storageId: string }>;
+  upload(url: string, body: UploadBody, options?: UploadOptions): Promise<{ storageId: string }>;
   /** {@link Window} */
   readonly schema: { read(): Promise<TableDef[]> };
   /** {@link Window} {@link Port} */

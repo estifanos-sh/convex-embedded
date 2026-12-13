@@ -6,6 +6,7 @@ import type {
   RunnerPath,
   RunMutationOptions,
   RunOptions,
+  UploadOptions,
 } from "../client/runner";
 import type {
   OnUpdateCallback,
@@ -16,7 +17,7 @@ import type {
 import { functionName } from "../client/service";
 import type { ConnectionFrame } from "../client/connection";
 import type { EmbeddedRunner } from "../client/client";
-import type { AuthSource } from "../storage/types";
+import type { AuthSource, UploadBody } from "../storage/types";
 import type { FunctionReference } from "../client/functions";
 import {
   asError,
@@ -343,8 +344,8 @@ export abstract class PortRunner<L extends TypedLink<L> = Link> implements Embed
     return this.invoke("action", [functionName(ref), args, {}]);
   }
 
-  upload(url: string, blob: Blob, _options: RunOptions = {}) {
-    return this.invoke("upload", [url, blob, {}]);
+  upload(url: string, body: UploadBody, options: UploadOptions = {}) {
+    return this.invoke("upload", [url, body, options]);
   }
 
   readonly schema: Runner["schema"] = { read: () => this.invoke("schema.read", []) };

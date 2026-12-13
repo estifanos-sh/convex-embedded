@@ -116,7 +116,7 @@ public final class ConvexEmbeddedApple: NSObject {
       do {
         done(nil, try self.find(handle).exportFile(key, op: op, size: size, contentType: contentType))
       } catch {
-        done(Self.failed("EMBEDDED_RUNTIME", Self.text(error)), nil)
+        done(Self.failure(error), nil)
       }
     }
   }
@@ -139,7 +139,7 @@ public final class ConvexEmbeddedApple: NSObject {
         )
         done(nil)
       } catch {
-        done(Self.failed("EMBEDDED_RUNTIME", Self.text(error)))
+        done(Self.failure(error))
       }
     }
   }
@@ -157,7 +157,7 @@ public final class ConvexEmbeddedApple: NSObject {
         let answer = try self.find(handle).exportBlob(blobs, key: key, op: op, size: size)
         done(nil, answer?.blobId, answer?.size ?? 0)
       } catch {
-        done(Self.failed("EMBEDDED_RUNTIME", Self.text(error)), nil, 0)
+        done(Self.failure(error), nil, 0)
       }
     }
   }
@@ -201,6 +201,12 @@ public final class ConvexEmbeddedApple: NSObject {
     return store
   }
 
+  /// docs/spec/runtime/native.yaml, Failure
+  private static func failure(_ error: Error) -> String {
+    if let failure = error as? NativeStoreException, failure.bridged { return failure.reason }
+    return failed("EMBEDDED_RUNTIME", text(error))
+  }
+
   private static func text(_ error: Error) -> String {
     (error as? NativeStoreException)?.reason ?? error.localizedDescription
   }
@@ -217,9 +223,11 @@ func consume(_ buffer: inout CemBuffer, fallback: String) -> String {
 
 struct NativeStoreException: Error {
   let reason: String
+  let bridged: Bool
 
-  init(_ reason: String) {
+  init(_ reason: String, bridged: Bool = false) {
     self.reason = reason
+    self.bridged = bridged
   }
 }
 
@@ -335,10 +343,11 @@ final class Store: Owner {
       handle, op, piece.bindMemory(to: UInt8.self).baseAddress, UInt(piece.count)
     )
     guard failure.len == 0 else {
-      throw NativeStoreException(consume(
-        &failure,
-        fallback: "Rust storage could not append the download."
-      ))
+      let bridged = failure.ptr != nil
+      throw NativeStoreException(
+        consume(&failure, fallback: "Rust storage could not append the download."),
+        bridged: bridged
+      )
     }
     cem_buffer_free(failure)
   }
@@ -361,10 +370,11 @@ final class Store: Owner {
       cem_export_file(handle, op, size, pathPointer, &error)
     }
     guard error.len == 0 else {
-      throw NativeStoreException(consume(
-        &error,
-        fallback: "Rust storage could not write the file out."
-      ))
+      let bridged = error.ptr != nil
+      throw NativeStoreException(
+        consume(&error, fallback: "Rust storage could not write the file out."),
+        bridged: bridged
+      )
     }
     cem_buffer_free(error)
     return exported

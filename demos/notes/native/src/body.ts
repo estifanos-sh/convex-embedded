@@ -3,13 +3,13 @@ import type { Id } from "$convex/_generated/dataModel";
 import { image as storeImage } from "$local/attachments";
 import { cut, joined, stripped } from "$convex/lib/blocks";
 import type { FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
-import { client } from "./client";
+import { client, upload } from "./client";
 import { device, type Picked } from "./device";
-import { decodeFailure, saying, type Failure } from "./failure";
+import { decodeFailure, type Failure } from "./failure";
 import { Lead } from "./lead";
 
 /** Where a page's writes stand: all answered, `running` still owed, or one refused. */
@@ -113,6 +113,17 @@ class Opener {
 
 export function fileToken(url: string): string | undefined {
   return url.startsWith(FILES) ? decodeURIComponent(url.slice(FILES.length)) : undefined;
+}
+
+/** The storage id an upload URL's answer names, as Convex's upload answers `{ storageId }`. */
+export function decodeUploaded(input: unknown): Id<"_storage"> | undefined {
+  if (typeof input !== "object" || input === null || !("storageId" in input)) return undefined;
+  const { storageId } = input;
+  return namedStorage(storageId) ? storageId : undefined;
+}
+
+function namedStorage(id: unknown): id is Id<"_storage"> {
+  return typeof id === "string" && id !== "";
 }
 
 function cursorAfter(base: string, next: string): number {
@@ -293,18 +304,54 @@ export class Upload {
     const { picked } = this;
     try {
       const bytes = device.bytes(picked.path);
-      await client.action(storeImage, {
-        bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-        contentType: picked.contentType,
-        space: this.body.space,
-        page: this.body.page,
-        name: picked.name,
-        token: picked.token,
-        parent: this.parent,
-        after: this.after,
-        width: picked.width,
-        height: picked.height,
-      });
+      if (this.body.sealed) {
+        const url = await client.mutation(api.files.generateUploadUrl, {});
+        const answer = await upload(url, {
+          method: "POST",
+          headers: { "Content-Type": picked.contentType },
+          body: bytes,
+        });
+        const storage = answer.ok ? decodeUploaded(await answer.json()) : undefined;
+        if (storage === undefined) {
+          throw new ConvexError({ code: "NOT_UPLOADED", name: picked.name });
+        }
+        await client.mutation(api.blocks.sealedImage, {
+          space: this.body.space,
+          page: this.body.page,
+          parent: this.parent,
+          after: this.after,
+          token: picked.token,
+          file: storage,
+          type: "image",
+          sealed: {
+            content: { text: "", marks: [] },
+            props: {
+              backgroundColor: "default",
+              caption: "",
+              height: picked.height,
+              name: picked.name,
+              previewWidth: picked.width,
+              showPreview: true,
+              textAlignment: "left",
+              url: `${FILES}${encodeURIComponent(picked.token)}`,
+              width: picked.width,
+            },
+          },
+        });
+      } else {
+        await client.action(storeImage, {
+          bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+          contentType: picked.contentType,
+          space: this.body.space,
+          page: this.body.page,
+          name: picked.name,
+          token: picked.token,
+          parent: this.parent,
+          after: this.after,
+          width: picked.width,
+          height: picked.height,
+        });
+      }
     } catch (error) {
       this.state.write({ phase: "failed", failure: refusal(error) });
       return;
@@ -404,6 +451,10 @@ export class Body {
     readOutline();
     readTitle();
     return body;
+  }
+
+  get sealed(): boolean {
+    return this.#sealed !== null;
   }
 
   close(): void {
@@ -1328,15 +1379,6 @@ export class Body {
   }
 
   async pick(): Promise<void> {
-    if (this.#sealed !== null) {
-      const now = this.save.get();
-      this.save.write({
-        kind: "failed",
-        failure: saying("Images in sealed spaces upload from the web app for now."),
-        running: now.kind === "saved" ? 0 : now.running,
-      });
-      return;
-    }
     const picked = await device.pick();
     if (picked === null) return;
     const focused = this.focused.get();

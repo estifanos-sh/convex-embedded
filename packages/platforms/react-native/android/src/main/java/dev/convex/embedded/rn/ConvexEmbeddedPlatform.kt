@@ -112,7 +112,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     } catch (_: OutOfMemoryError) {
       return@perform refuse(token, heapRefusal(size))
     }
-    if (!Library.fileFill(store.handle, op, size, data)) {
+    if (!bridged { Library.fileFill(store.handle, op, size, data) }) {
       Library.settle(token, true, null, 0.0)
     } else {
       Library.settle(token, true, blobs().store(data), data.size.toDouble())
@@ -140,11 +140,13 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private fun open(handle: Long): Store =
     stores[handle] ?: throw IllegalStateException("Native store is closed.")
 
-  /// docs/spec/runtime/native.yaml, Pooled, Once
+  /// docs/spec/runtime/native.yaml, Pooled, Once, Failure
   private fun perform(token: Long, body: () -> Unit) {
     background.execute {
       try {
         body()
+      } catch (error: BridgedFailure) {
+        Library.settle(token, false, error.payload, 0.0)
       } catch (error: Throwable) {
         fail(token, error.message ?: error.javaClass.simpleName)
       }
@@ -234,7 +236,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     /// docs/spec/runtime/native.yaml, Copied; docs/spec/runtime/host.yaml, Chunked
     fun exportFile(op: Int, size: Long, contentType: String?): String? {
       val file = files.next(contentType)
-      return if (Library.exportFile(handle, op, size, file.absolutePath)) file.toURI().toString() else null
+      return if (bridged { Library.exportFile(handle, op, size, file.absolutePath) }) file.toURI().toString() else null
     }
 
     /// docs/spec/runtime/native.yaml, Resolved; docs/spec/runtime/host.yaml, Chunked
@@ -243,7 +245,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       if (data == null || offset < 0 || size < 0 || offset + size > data.size) {
         throw IllegalStateException("The Blob's bytes are no longer held.")
       }
-      Library.fileImport(handle, op, data, offset.toInt(), size.toInt(), chunk)
+      bridged { Library.fileImport(handle, op, data, offset.toInt(), size.toInt(), chunk) }
     }
 
     /// docs/spec/runtime/native.yaml, Closed
@@ -281,4 +283,16 @@ private class Files private constructor(private val directory: File) {
   companion object {
     fun open(root: File): Files = Files(File(root, UUID.randomUUID().toString()))
   }
+}
+
+/// docs/spec/runtime/native.yaml, Failure
+private class BridgedFailure(val payload: String) : RuntimeException(payload)
+
+/// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/host.yaml, Thrown
+private inline fun <T> bridged(body: () -> T): T = try {
+  body()
+} catch (error: IllegalStateException) {
+  val payload = error.message
+  if (payload != null) throw BridgedFailure(payload)
+  throw error
 }

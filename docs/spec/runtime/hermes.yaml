@@ -118,21 +118,24 @@ Urls:
 Viewed:
   rule: >-
     React Native's `Blob` is a view (`blobId`, `offset`, `size`) of bytes its native blob module
-    holds, with no `arrayBuffer` and built from no bytes, so the module moves a file's bytes between
-    that blob module and the store natively, a chunk at a time into the transfer's stage
-    (runtime/native.yaml, Blobs), and no byte of a file reaches JavaScript. A store takes only such
-    a Blob, else is refused `EMBEDDED_INVALID_ARGUMENT`, and the Blob is held while the module reads
-    it, since the blob module keeps its bytes only until Hermes collects the last Blob over them.
+    holds, with no `arrayBuffer` and built from no bytes, so the module moves a `Blob`'s bytes
+    between that blob module and the store natively, a chunk at a time into the transfer's stage
+    (runtime/native.yaml, Blobs), and no byte of a `Blob` reaches JavaScript; a `Uint8Array` body
+    streams a chunk at a time straight into the transfer's stage through the store's `TransferAppend`
+    call, the same path the other hosts use. A store takes only such a `Blob` or a `Uint8Array`, else
+    is refused `EMBEDDED_INVALID_ARGUMENT`, and a `Blob` is held while the module reads it, since the
+    blob module keeps its bytes only until Hermes collects the last `Blob` over them.
   from: [runtime/native.Blobs, principles.Cost, principles.Typed]
 
 Read:
   rule: >-
     A read hands out a Blob React Native's blob module holds, registered as its networking registers
-    one (`BlobManager`): a file whose bytes the store no longer holds whole answers none, and one
-    Android's heap cannot hold is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with the module's
-    text (files/reads.yaml, Heap). A file's bytes never change, so concurrent reads of it share one
-    export, and a read while a Blob over them lives shares those bytes through that Blob's
-    collector, as `slice` does, instead of copying the file again; they are gone once Hermes
+    one (`BlobManager`), with the opened content type `files.open` reports for a sealed file or the
+    stored metadata type for a plain file: a file whose bytes the store no longer holds whole answers
+    none, and one Android's heap cannot hold is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
+    the module's text (files/reads.yaml, Heap). A file's bytes never change, so concurrent reads of
+    it share one export, and a read while a Blob over them lives shares those bytes through that
+    Blob's collector, as `slice` does, instead of copying the file again; they are gone once Hermes
     collects the collector or every Blob over them is closed (`BlobRegistry.has`).
   from: [Viewed, files/reads.Heap, runtime/native.Exported, principles.Cost]
 

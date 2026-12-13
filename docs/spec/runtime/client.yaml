@@ -408,10 +408,12 @@ Uploaded:
     `{ storageId }` as Convex's upload flow does, so the id names the file at once; any other request
     is forwarded to the global fetch as given. It never throws for a recognized upload: a method other
     than POST is `405`, and a file the client could not store `404` with `{ error }`. A Blob body is
-    taken as it is, never read into memory. The URL's token is spent first, in the partition the
-    store stands in; the bytes stream into a stage the core lends a chunk at a time, and the file is
-    published with its metadata in one commit. The device uploads it to the deployment before any
-    write naming it is pushed (files/upload.yaml, Order).
+    taken as it is, never copied or read into memory, and a byte-buffer or string body streams as
+    bytes without building a `Blob`, so React Native's `BlobManager` restriction never blocks an
+    upload; the `Content-Type` header travels alongside the body. The URL's token is spent first, in
+    the partition the store stands in; the bytes stream into a stage the core lends a chunk at a
+    time, and the file is published with its metadata in one commit. The device uploads it to the
+    deployment before any write naming it is pushed (files/upload.yaml, Order).
   from: [files/upload.Order, files/upload.Answer, principles.Convex]
 
 Placed:

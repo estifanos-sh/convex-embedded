@@ -1,13 +1,16 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
+import type {
+  ConvexEmbeddedClient,
+  ConvexEmbeddedUploadFetch,
+} from "@estifanos-sh/convex-embedded/native";
 import type { ConnectionState } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
 import { Dimensions, Linking, Platform } from "react-native";
 
 import type { Account } from "./account";
 import type { Bodies } from "./bodies";
-import type { Block, Body } from "./body";
+import { decodeUploaded, type Block, type Body } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
 import { decodeRequest, invite, state, unlock } from "./keys";
@@ -60,6 +63,7 @@ export class Drill {
 
   constructor(
     private readonly client: ConvexEmbeddedClient,
+    private readonly upload: ConvexEmbeddedUploadFetch,
     private readonly account: Account,
     private readonly navigator: Navigator,
     private readonly joins: Joins,
@@ -222,6 +226,11 @@ export class Drill {
       });
       return;
     }
+    if (verb === "image") {
+      const [spaceName = "", pageTitle = ""] = id.split("|");
+      await this.#image(spaceName, pageTitle);
+      return;
+    }
     if (verb === "open") {
       const found = await this.#titled(id);
       await this.#open(found.page);
@@ -366,6 +375,67 @@ export class Drill {
   }
 
   /**
+   * Uploads a 1x1 PNG into `pageTitle` in `spaceName` through the app's sealed upload path
+   * (`files:generateUploadUrl`, `UploadFetch`, `blocks:sealedImage`), then verifies `_storage`
+   * holds a sealed envelope (`application/octet-stream`) and `files:resolve` opens the exact PNG
+   * bytes back as a local `file:` URL.
+   */
+  async #image(spaceName: string, pageTitle: string): Promise<void> {
+    const held = await this.#named(spaceName);
+    if (held === undefined) return device.log(`drill image failed: space ${spaceName} not found`);
+    const space = held.space._id;
+    const pages = await this.client.query(api.pages.list, { space, paginationOpts: ALL });
+    const page = pages.page.find((row) => title(row) === pageTitle)?._id;
+    if (page === undefined) return device.log(`drill image failed: page ${pageTitle} not found`);
+    const token = crypto.randomUUID();
+    const url = await this.client.mutation(api.files.generateUploadUrl, {});
+    const answer = await this.upload(url, {
+      method: "POST",
+      headers: { "Content-Type": "image/png" },
+      body: PIXEL_PNG,
+    });
+    const storage = answer.ok ? decodeUploaded(await answer.json()) : undefined;
+    if (storage === undefined) {
+      return device.log(`drill image failed: upload status ${String(answer.status)}`);
+    }
+    const blockId = await this.client.mutation(api.blocks.sealedImage, {
+      space,
+      page,
+      parent: null,
+      after: null,
+      token,
+      file: storage,
+      type: "image",
+      sealed: {
+        content: { text: "", marks: [] },
+        props: {
+          backgroundColor: "default",
+          caption: "",
+          height: 1,
+          name: "pixel.png",
+          previewWidth: 1,
+          showPreview: true,
+          textAlignment: "left",
+          url: `/__convex_embedded/file/${encodeURIComponent(token)}`,
+          width: 1,
+        },
+      },
+    });
+    const resolved = await this.client.query(api.files.resolve, { token });
+    if (typeof resolved !== "string" || !resolved.startsWith("file:")) {
+      return device.log(`drill image failed: resolve answered ${String(resolved)}`);
+    }
+    const listed = await this.client.query(api.files.list, { page });
+    const entry = listed.find((item) => item.file.token === token);
+    const read = device.bytes(decodeURIComponent(resolved.replace(/^file:(?:\/\/)?/, "")));
+    const matched =
+      read.byteLength === PIXEL_PNG.byteLength && read.every((byte, at) => byte === PIXEL_PNG[at]);
+    device.log(
+      `drill image ok block=${blockId} storage=${storage} envelope=${String(entry?.stored?.size ?? -1)} contentType=${entry?.stored?.contentType ?? "none"} url=${resolved} bytes=${String(read.byteLength)} match=${String(matched)}`,
+    );
+  }
+
+  /**
    * The held space of `name`, a private one's sealed name read with `spaces:name`, as the app
    * reads it: `spaces:list` carries no private name.
    */
@@ -478,6 +548,12 @@ export class Drill {
 
 /** The letters `exchange` appends, the `i`th write the `i`th of them, wrapping. */
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+/** A valid 1x1 RGB PNG uploaded by the `image:` drill step. */
+const PIXEL_PNG = new Uint8Array([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0,
+  0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 208, 154, 219, 15, 0, 2, 75, 1,
+  87, 73, 32, 158, 51, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+]);
 const ALL = { numItems: 200, cursor: null };
 /** The page size the harness's drills hold each list at, so a later read is the held one. */
 const HELD = { numItems: 64, cursor: null };

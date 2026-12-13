@@ -6,6 +6,7 @@ import type {
   FileMetadata,
   FileSurface,
   TransferSurface,
+  UploadBody,
 } from "./types";
 import { ObjectUrls } from "./urls";
 import type { Chunked, Reused } from "../../../../docs/spec/runtime/port.yaml";
@@ -29,9 +30,15 @@ export class WebBlobs implements BlobSurface {
     this.url = new ObjectUrls(this);
   }
 
-  async write({ op, chunk }: Transfer, blob: Blob): Promise<void> {
-    for (let at = 0; at < blob.size; at += chunk) {
-      const piece = new Uint8Array(await blob.slice(at, at + chunk).arrayBuffer());
+  async write({ op, chunk }: Transfer, body: UploadBody): Promise<void> {
+    if (body instanceof Uint8Array) {
+      for (let at = 0; at < body.byteLength; at += chunk) {
+        await this.transfer.append(op, body.subarray(at, at + chunk));
+      }
+      return;
+    }
+    for (let at = 0; at < body.size; at += chunk) {
+      const piece = new Uint8Array(await body.slice(at, at + chunk).arrayBuffer());
       await this.transfer.append(op, piece);
     }
   }

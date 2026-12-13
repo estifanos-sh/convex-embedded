@@ -19,7 +19,7 @@ import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
 import type { Report, Runner } from "./runner";
 import type { KeysReport } from "../storage/call";
-import type { AuthSource } from "../storage/types";
+import type { AuthSource, UploadBody } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
 import { Queries, type QuerySource } from "./queries";
@@ -331,7 +331,8 @@ export class EmbeddedClient implements QuerySource {
       subscribe: (listener: (state: EmbeddedConnectionState) => void): (() => void) =>
         this.ended ? () => undefined : this.state.subscribe(listener),
     },
-    upload: (url: string, blob: Blob): Promise<{ storageId: string }> => this.upload(url, blob),
+    upload: (url: string, body: UploadBody, contentType?: string): Promise<{ storageId: string }> =>
+      this.upload(url, body, contentType),
     store: {
       schema: () => this.ready((runner) => runner.schema.read()),
       rows: (table: string, cursor: string | null) =>
@@ -561,9 +562,13 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /** {@link Uploaded} */
-  private async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
+  private async upload(
+    url: string,
+    body: UploadBody,
+    contentType?: string,
+  ): Promise<{ storageId: string }> {
     const runner = await this.runner();
-    return runner.upload(url, blob);
+    return runner.upload(url, body, contentType === undefined ? undefined : { contentType });
   }
 
   /** {@link Watched} {@link Online} */

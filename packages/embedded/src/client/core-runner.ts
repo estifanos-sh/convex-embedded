@@ -1,6 +1,6 @@
 import type { StorePort } from "../storage/port";
 import type { CallRequest } from "../storage/call";
-import type { Placed, RemoteTick, StoreSchema } from "../storage/types";
+import type { Placed, RemoteTick, StoreSchema, UploadBody } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
 import { Answers } from "./answers";
@@ -18,7 +18,14 @@ import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
 import type { FunctionReference } from "./functions";
-import type { Outcome, Report, Runner, RunMutationOptions, RunOptions } from "./runner";
+import type {
+  Outcome,
+  Report,
+  Runner,
+  RunMutationOptions,
+  RunOptions,
+  UploadOptions,
+} from "./runner";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type {
@@ -349,8 +356,14 @@ export class CoreRunner implements Runner {
     }
   }
 
-  async upload(url: string, blob: Blob, _options: RunOptions = {}): Promise<{ storageId: string }> {
-    const stored = await this.uploads.handle(url, blob, blob.type);
+  async upload(
+    url: string,
+    body: UploadBody,
+    options: UploadOptions = {},
+  ): Promise<{ storageId: string }> {
+    const contentType =
+      options.contentType ?? (typeof Blob === "function" && body instanceof Blob ? body.type : "");
+    const stored = await this.uploads.handle(url, body, contentType);
     this.watches.invalidate(Change.wholesale(STORAGE_TABLES));
     return stored;
   }

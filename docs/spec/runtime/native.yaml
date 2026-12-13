@@ -80,8 +80,10 @@ Failure:
     A failure crosses the module as text of the library's one bridge (`binding::Failure::bridge`,
     `cem_failure`): an open's refusal is the typed failure record (`{code, message}`) JavaScript
     decodes, `EMBEDDED_STORAGE` for a slot the Keychain refused and `EMBEDDED_INVALID_ARGUMENT` for
-    an access group the entitlements do not grant (`keychainAccessGroup`), a blob read whose bytes
-    the platform's heap cannot hold answers its refusal's text, and a call that fails in the module
+    an access group the entitlements do not grant (`keychainAccessGroup`), a library failure from a
+    file export or blob transfer passes through unchanged as its bridged failure record so JavaScript
+    decodes it into the typed error (such as `EMBEDDED_SEALED`), a blob read whose bytes the
+    platform's heap cannot hold answers its refusal's text, and a call that fails in the module
     answers the library's `EMBEDDED_RUNTIME` reply. A boundary the library or JSI calls catches
     everything it can raise and answers that text; a turn that cannot be handed is delivered as
     that reply, and one whose text cannot be taken whole is told its prefix alone.

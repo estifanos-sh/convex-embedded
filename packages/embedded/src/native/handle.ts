@@ -1,6 +1,6 @@
 import { AppState, type NativeEventSubscription } from "react-native";
 
-import { EmbeddedClosedError, EmbeddedInvariantError } from "../lib/error";
+import { EmbeddedClosedError, EmbeddedInvariantError, storageError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 import { Writer } from "../lib/writer";
 import { writeInput, type CoreInput, type Transport } from "../storage/call";
@@ -85,13 +85,17 @@ export class StoreHandle implements Transport {
   }
 
   /** {@link Urls} */
-  exportFile(
+  async exportFile(
     key: string,
     op: number,
     size: number,
     contentType: string | null,
   ): Promise<string | null> {
-    return this.native.exportFile(this.id, key, op, size, contentType);
+    try {
+      return await this.native.exportFile(this.id, key, op, size, contentType);
+    } catch (error) {
+      throw storageError(error);
+    }
   }
 
   /** {@link Urls} */
@@ -100,19 +104,29 @@ export class StoreHandle implements Transport {
   }
 
   /** {@link Viewed} */
-  importBlob(
+  async importBlob(
     blobId: string,
     offset: number,
     size: number,
     op: number,
     chunk: number,
   ): Promise<void> {
-    return this.native.importBlob(this.id, blobId, offset, size, op, chunk);
+    try {
+      await this.native.importBlob(this.id, blobId, offset, size, op, chunk);
+    } catch (error) {
+      throw storageError(error);
+    }
   }
 
   /** {@link Read} */
   async exportBlob(key: string, op: number, size: number): Promise<BlobAnswer> {
-    const answer = record(await this.native.exportBlob(this.id, key, op, size));
+    let raw: unknown;
+    try {
+      raw = await this.native.exportBlob(this.id, key, op, size);
+    } catch (error) {
+      throw storageError(error);
+    }
+    const answer = record(raw);
     if (answer === undefined) return null;
     const refused = text(answer.refused);
     if (refused !== undefined) return { refused };
