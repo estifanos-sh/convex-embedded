@@ -572,6 +572,15 @@ impl View {
         Ok(before.items + u64::from(at.item))
     }
 
+    /// docs/spec/fields/held.yaml, Minted
+    pub fn gap(&self, handle: Handle) -> Result<(u64, u64, &Piece, u32), StorageError> {
+        let at = self.tree.find(handle).ok_or_else(|| lost("handle"))?;
+        let (before, ()) = self.tree.prefix(at);
+        let piece = self.tree.span(at);
+        let keyed = before.keyed + if piece.keyed() { u64::from(at.item) } else { 0 };
+        Ok((before.items + u64::from(at.item), keyed, piece, at.item))
+    }
+
     pub fn piece(&self, handle: Handle) -> Result<(&Piece, u32), StorageError> {
         let at = self.tree.find(handle).ok_or_else(|| lost("handle"))?;
         Ok((self.tree.span(at), at.item))

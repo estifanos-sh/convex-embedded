@@ -114,11 +114,23 @@ impl Chars {
         for counter in chosen {
             let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
             for insert in record.inserts() {
-                for k in 0..insert.len {
-                    let handle = insert.handle + k;
-                    let items = self.view.locate(handle)?;
-                    let (keyed, _) = self.view.before(items);
-                    gaps.entry(keyed).or_default().push((items, handle));
+                let end = insert.handle + insert.len;
+                let mut handle = insert.handle;
+                while handle < end {
+                    let (items, keyed, piece, item) = self.view.gap(handle)?;
+                    let n = (piece.len - item).min(end - handle);
+                    if piece.keyed() {
+                        for k in 0..n {
+                            gaps.entry(keyed + u64::from(k))
+                                .or_default()
+                                .push((items + u64::from(k), handle + k));
+                        }
+                    } else {
+                        gaps.entry(keyed)
+                            .or_default()
+                            .extend((0..n).map(|k| (items + u64::from(k), handle + k)));
+                    }
+                    handle += n;
                 }
             }
         }
@@ -232,10 +244,15 @@ impl Chars {
         let mut ops = Vec::new();
         let mut dels: Vec<Span> = Vec::new();
         for delete in record.deletes() {
-            for k in 0..delete.len {
-                let Ok((piece, item)) = self.view.piece(delete.handle + k) else {
+            let end = delete.handle + delete.len;
+            let mut handle = delete.handle;
+            while handle < end {
+                let Ok((piece, item)) = self.view.piece(handle) else {
+                    handle += 1;
                     continue;
                 };
+                let n = (piece.len - item).min(end - handle);
+                handle += n;
                 let (run, off) = self
                     .view
                     .key(piece)
@@ -243,7 +260,7 @@ impl Chars {
                 if piece.state() == State::Gap {
                     continue;
                 }
-                push(&mut dels, run, off + i64::from(item));
+                push(&mut dels, run, off + i64::from(item), n);
             }
         }
         if !dels.is_empty() {
@@ -251,13 +268,17 @@ impl Chars {
         }
         for insert in record.inserts() {
             let mut spans: Vec<Span> = Vec::new();
-            for k in 0..insert.len {
-                let (piece, item) = self.view.piece(insert.handle + k)?;
+            let end = insert.handle + insert.len;
+            let mut handle = insert.handle;
+            while handle < end {
+                let (piece, item) = self.view.piece(handle)?;
+                let n = (piece.len - item).min(end - handle);
                 let (run, off) = self
                     .view
                     .key(piece)
                     .ok_or_else(|| lost("key of a minted char"))?;
-                push(&mut spans, run, off + i64::from(item));
+                push(&mut spans, run, off + i64::from(item), n);
+                handle += n;
             }
             ops.push(Op::Insert {
                 spans,
@@ -459,17 +480,17 @@ impl Chars {
     }
 }
 
-fn push(spans: &mut Vec<Span>, run: &Run, off: i64) {
+fn push(spans: &mut Vec<Span>, run: &Run, off: i64, n: u32) {
     if let Some(last) = spans.last_mut()
         && last.run == *run
         && last.off + i64::try_from(last.len).unwrap_or(i64::MAX) == off
     {
-        last.len += 1;
+        last.len += n as usize;
         return;
     }
     spans.push(Span {
         run: Run::clone(run),
         off,
-        len: 1,
+        len: n as usize,
     });
 }
