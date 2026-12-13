@@ -323,7 +323,7 @@ private fun PageBar(
                     if (memberCanEdit) {
                         DropdownMenuItem(
                             text = { Text(if (locked) "Unlock" else "Lock") },
-                            leadingIcon = { Glyph(Icon.locked, size = 20.dp) },
+                            leadingIcon = { if (locked) Glyph(R.drawable.ic_lock_open, size = 20.dp) else Glyph(Icon.locked, size = 20.dp) },
                             onClick = {
                                 menu = false
                                 scope.launch { page.lock(!locked) }
