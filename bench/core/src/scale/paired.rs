@@ -1620,6 +1620,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     reached(&mut world, judged)?;
     founded(&mut world, dir, judged)?;
     twinned(&mut world, judged)?;
+    shared(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -3209,6 +3210,67 @@ fn twinned(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice's second device wrote a pay to her open vault: {}; the deployment's pay {held:?}",
             wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `shared`: Alice, offline, creates a sealed vault whose members are she and Bob, with its pay,
+/// in one call: her device roots the vault's keyring at the commit with every member the run owes, so
+/// the root's first generation reaches Bob and he opens the pay (docs/spec/fields/sealed.yaml,
+/// Call; docs/spec/sync/keys.yaml, Rooted, Added).
+fn shared(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let run = format!("{RUN}-shared");
+    world.network(1, true)?;
+    world.network(0, false)?;
+    let bob = world
+        .peers
+        .get(1)
+        .map_or_default(|peer| peer.user.to_owned());
+    let pay = object(&[
+        ("owner", Value::String("alice".to_owned())),
+        ("salary", Value::Float64(4242.0)),
+    ]);
+    let shared = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:share",
+        &object(&[
+            ("run", Value::String(run.clone())),
+            ("user", Value::String(bob)),
+            ("pay", pay),
+        ]),
+    );
+    world.network(0, true)?;
+    let settled = world.settle();
+    let vault = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())));
+    let ring = vault.as_ref().and_then(|vault| {
+        world
+            .socket
+            .rows("keyrings")
+            .ok()?
+            .into_iter()
+            .find(|ring| ring["row"].as_str() == vault.as_str())
+    });
+    let members = ring.as_ref().and_then(|ring| ring["members"].as_u64());
+    let opened = match &vault {
+        Some(vault) => salary(world, 1, vault),
+        None => Ok(None),
+    };
+    judged.check(
+        "shared",
+        shared.is_ok()
+            && settled.is_ok()
+            && members == Some(2)
+            && matches!(opened, Ok(Some(salary)) if (salary - 4242.0).abs() < 0.5),
+        format!(
+            "alice created a vault with bob and its pay in one call offline: {}; its ring's members {members:?}; bob's list {opened:?}",
+            shared.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
         ),
     );
     Ok(())
