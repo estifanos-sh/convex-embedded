@@ -30,14 +30,35 @@ data class Account(val user: UserId, val name: String, val token: String)
 
 class SignInRefused(message: String) : Exception(message)
 
+/** What a sign-in asks for: a typed name's passkey, or a new account's; or a passkey chosen in the field's suggestions. */
+sealed interface Asked {
+    /** What the field shows while it runs. */
+    val draft: String
+
+    data class Named(val name: String) : Asked {
+        override val draft: String
+            get() = name
+    }
+
+    /** A passkey chosen from the username field's suggestions: its assertion, whose credential names the account. */
+    data class Picked(val response: String, override val draft: String) : Asked
+}
+
 class SignIn(private val preferences: SharedPreferences, private val deployment: String) : AuthProvider<Account> {
-    var name: String? = null
+    var asked: Asked? = null
 
     val remembered: Boolean
         get() = preferences.contains(SESSION)
 
     override suspend fun login(context: Context, onIdToken: (String?) -> Unit): Result<Account> = attempt {
-        val chosen = name?.trim()?.takeIf { it.isNotEmpty() } ?: throw SignInRefused("Type a username to sign in.")
+        val chosen = when (val now = asked) {
+            is Asked.Picked -> return@attempt finish(
+                call("auth:finishSignInWithUsernamePasskey", buildJsonObject { put("response", wire(now.response, AUTHENTICATION)) }),
+                null,
+            )
+            is Asked.Named -> now.name
+            null -> throw SignInRefused("Type a username to sign in.")
+        }
         val start = call("auth:startSignInWithUsernamePasskey", buildJsonObject { put("username", chosen) }).jsonObject
         if (start["success"]?.jsonPrimitive?.contentOrNull != "true") throw SignInRefused(said(start["userError"]))
         val options = start["options"]?.toString() ?: throw SignInRefused("The deployment's passkey options are missing.")
@@ -70,11 +91,26 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
                 else -> throw SignInRefused("The passkey was not used.")
             }
             call("auth:finishSignInWithUsernamePasskey", buildJsonObject { put("response", wire(response, AUTHENTICATION)) })
-        }.jsonObject
+        }
+        finish(finished, chosen)
+    }
+
+    /**
+     * The request the username field offers among its suggestions (Android 15+): an assertion on
+     * the deployment's challenge bound to no user, so the passkey chosen names the account.
+     */
+    suspend fun autofill(): String =
+        call("auth:startAutofillSignInWithUsernamePasskey", JsonObject(emptyMap())).jsonObject["options"]?.toString()
+            ?: throw SignInRefused("The deployment's passkey options are missing.")
+
+    /** The session a `finish` mutation answered, kept; a chosen passkey's account is named by the deployment. */
+    private fun finish(answer: JsonElement, typed: String?): Account {
+        val finished = answer.jsonObject
         if (finished["status"]?.jsonPrimitive?.contentOrNull != "complete") throw SignInRefused(said(finished["userError"]))
-        val session = Session.decode(finished["tokens"], chosen) ?: throw SignInRefused("The deployment answered no session.")
+        val name = typed ?: finished.stringField("username").orEmpty()
+        val session = Session.decode(finished["tokens"], name) ?: throw SignInRefused("The deployment answered no session.")
         session.write(preferences)
-        session.account
+        return session.account
     }
 
     override suspend fun loginFromCache(onIdToken: (String?) -> Unit): Result<Account> = attempt {
@@ -101,7 +137,7 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
             }
         }
         preferences.edit().remove(SESSION).apply()
-        name = null
+        asked = null
         null
     }
 

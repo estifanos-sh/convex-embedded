@@ -94,17 +94,30 @@ class AppServices(val appContext: Context) {
     val nfcRequest = MutableStateFlow<String?>(null)
 }
 
+/** The username field's passkey request: none yet, or open on these options among the field's suggestions. */
+sealed interface Offer {
+    data object Idle : Offer
+
+    data class Open(val options: String) : Offer
+}
+
 sealed interface AuthPhase {
     data class Remembered(val pendingInvite: String? = null) : AuthPhase
 
-    data class SignedOut(val draftName: String = "", val pendingInvite: String? = null) : AuthPhase
+    data class SignedOut(
+        val draftName: String = "",
+        val pendingInvite: String? = null,
+        val offer: Offer = Offer.Idle,
+    ) : AuthPhase
 
-    data class SigningIn(val name: String, val pendingInvite: String? = null) : AuthPhase
+    /** A sign-in asked for: the button's, or a passkey chosen in the field's suggestions. */
+    data class SigningIn(val asked: Asked, val pendingInvite: String? = null) : AuthPhase
 
     data class SignInFailed(
         val draftName: String,
         val failure: Failure,
         val pendingInvite: String? = null,
+        val offer: Offer = Offer.Idle,
     ) : AuthPhase
 
     data class SignedIn(val workspace: Workspace) : AuthPhase
@@ -182,9 +195,43 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
     fun updateSignInName(next: String) {
         when (val now = _auth.value) {
             is AuthPhase.SignedOut -> _auth.value = now.copy(draftName = next)
-            is AuthPhase.SignInFailed -> _auth.value = AuthPhase.SignedOut(draftName = next, pendingInvite = now.pendingInvite)
+            is AuthPhase.SignInFailed ->
+                _auth.value = AuthPhase.SignedOut(draftName = next, pendingInvite = now.pendingInvite, offer = now.offer)
             else -> Unit
         }
+    }
+
+    /**
+     * Opens the username field's passkey request while the form shows with none: the deployment's
+     * challenge bound to no user. A sign-in asked meanwhile leaves the form, and the request with it.
+     */
+    fun offer() {
+        val now = _auth.value
+        if (now !is AuthPhase.SignedOut && now !is AuthPhase.SignInFailed) return
+        viewModelScope.launch {
+            val options = try {
+                services.signIn.autofill()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return@launch
+            }
+            when (val shown = _auth.value) {
+                is AuthPhase.SignedOut -> if (shown.offer == Offer.Idle) _auth.value = shown.copy(offer = Offer.Open(options))
+                is AuthPhase.SignInFailed -> if (shown.offer == Offer.Idle) _auth.value = shown.copy(offer = Offer.Open(options))
+                else -> Unit
+            }
+        }
+    }
+
+    /** Signs in with the passkey chosen among the username field's suggestions: its assertion, no name typed. */
+    fun picked(response: String, activity: Context) {
+        val draft = when (val now = _auth.value) {
+            is AuthPhase.SignedOut -> now.draftName
+            is AuthPhase.SignInFailed -> now.draftName
+            else -> return
+        }
+        viewModelScope.launch { ask(Asked.Picked(response, draft), activity) }
     }
 
     fun submitSignIn(activity: Context) {
@@ -197,7 +244,9 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
         viewModelScope.launch { signIn(draft, activity) }
     }
 
-    suspend fun signIn(name: String, activity: Context) {
+    suspend fun signIn(name: String, activity: Context) = ask(Asked.Named(name), activity)
+
+    private suspend fun ask(asked: Asked, activity: Context) {
         var now = _auth.value
         while (now is AuthPhase.SigningOut) {
             now.done.join()
@@ -209,16 +258,16 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
             is AuthPhase.SignedIn -> now.workspace.close()
             is AuthPhase.Remembered, is AuthPhase.SignedOut, is AuthPhase.SignInFailed -> Unit
         }
-        val entry = AuthPhase.SigningIn(name, invite)
+        val entry = AuthPhase.SigningIn(asked, invite)
         _auth.value = entry
-        services.signIn.name = name
+        services.signIn.asked = asked
         val result = try {
             client.login(activity)
         } catch (error: CancellationException) {
-            if (_auth.value === entry) _auth.value = AuthPhase.SignedOut(draftName = name, pendingInvite = invite)
+            if (_auth.value === entry) _auth.value = AuthPhase.SignedOut(draftName = asked.draft, pendingInvite = invite)
             throw error
         }
-        finishSignIn(entry, name, result)
+        finishSignIn(entry, asked.draft, result)
     }
 
     private fun finishSignIn(asked: AuthPhase, typedName: String, result: Result<Account>) {
