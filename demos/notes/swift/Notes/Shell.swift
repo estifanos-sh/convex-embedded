@@ -36,8 +36,13 @@ private struct SignInScreen: View {
   private var entered: Bool {
     switch app.auth {
     case .entry, .picked: true
-    case .restore, .signedOut, .offered, .signedIn, .exit: false
+    case .restore, .signedOut, .offered, .unregistered, .signedIn, .exit: false
     }
+  }
+
+  /// A chosen passkey had no account here: the field takes a new account's name.
+  private var unregistered: Bool {
+    if case .unregistered = app.auth { true } else { false }
   }
 
   var body: some View {
@@ -75,6 +80,9 @@ private struct SignInScreen: View {
         } action: { beside = $0 }
     }
     .onAppear { app.offer() }
+    .onChange(of: unregistered) { _, now in
+      if now { focused = true }
+    }
     // The passkey sheet makes the app inactive, never backgrounded, so a chosen passkey's
     // request is never withdrawn under it.
     .onChange(of: phase) { _, now in

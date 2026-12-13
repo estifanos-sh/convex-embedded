@@ -78,24 +78,23 @@ final class SignIn: AuthProvider {
       name = typed
       let start = try await call("auth:startSignInWithUsernamePasskey", ["username": .string(typed)])
       guard start["success"] == .bool(true), let options = start["options"] else {
-        throw Failure(message: Self.said(start["userError"]))
+        throw Self.refusal(start["userError"])
       }
       if start["step"] == .string("register") {
         let response = try await Ceremony.register(options)
         finished = try await call(
           "auth:finishSignUpWithUsernamePasskey", ["username": .string(typed), "response": response])
       } else {
-        let response = try await Ceremony.authenticate(options)
-        finished = try await call("auth:finishSignInWithUsernamePasskey", ["response": response])
+        finished = try await finish(try await Ceremony.authenticate(options))
       }
-    case .picked(let response)?:
-      finished = try await call("auth:finishSignInWithUsernamePasskey", ["response": response])
+    case .picked(let assertion)?:
+      finished = try await finish(assertion)
       name = finished["username"]?.string ?? ""
     default:
       throw CancellationError()
     }
     guard finished["status"] == .string("complete"), let session = Minted(finished["tokens"], name: name)
-    else { throw Failure(message: Self.said(finished["userError"])) }
+    else { throw Self.refusal(finished["userError"]) }
     session.write()
     return session.account
   }
@@ -103,7 +102,7 @@ final class SignIn: AuthProvider {
   /// An AutoFill-assisted assertion on the deployment's challenge bound to no user: open in the
   /// keyboard bar until a passkey is chosen there, which answers its assertion, or the calling task
   /// is cancelled.
-  func autofill() async throws -> JSON {
+  func autofill() async throws -> Assertion {
     let start = try await call("auth:startAutofillSignInWithUsernamePasskey", [:])
     guard let options = start["options"] else {
       throw Failure(message: "The deployment's passkey options are malformed.")
@@ -141,6 +140,14 @@ final class SignIn: AuthProvider {
 
   nonisolated func extractIdToken(from authResult: Account) -> String { authResult.token }
 
+  /// The `finish` mutation on an assertion. A passkey the deployment has no account for is reported
+  /// to the provider holding it, which stops offering it, as WebAuthn's `signalUnknownCredential`.
+  private func finish(_ assertion: Assertion) async throws -> JSON {
+    let finished = try await call("auth:finishSignInWithUsernamePasskey", ["response": assertion.response])
+    if finished["userError"]?["error"] == .string("UNKNOWN_CREDENTIAL") { await assertion.forget() }
+    return finished
+  }
+
   /// A public mutation through the deployment's HTTP API, as Convex Auth's own clients call its
   /// sign-in mutations: they answer before the client's socket holds a token.
   private func call(_ path: String, _ args: [String: JSON]) async throws -> JSON {
@@ -160,17 +167,51 @@ final class SignIn: AuthProvider {
     return value
   }
 
-  /// What a `userError` says to a person.
-  private static func said(_ error: JSON?) -> String {
-    switch error?["error"] {
-    case .string("USERNAME_TAKEN"): "That name is taken. Sign in with its passkey, or pick another."
-    case .string("INVALID_NAME"), .string("INVALID_USERNAME"): "Names are letters, digits, dots, dashes and underscores."
-    case .string("CANCELLED"): "The passkey was not used."
-    case .string(let code): "Sign-in failed: \(code)."
-    default: "Sign-in failed."
+  /// A `userError` as the form takes it: a passkey the deployment has no account for asks for a
+  /// new account's name, and every other refusal is said in the web app's words
+  /// (demos/notes/lib/passkey.ts), a code it has none for only under Details.
+  private static func refusal(_ error: JSON?) -> Error {
+    guard case .string(let code)? = error?["error"] else { return Failure.unsaid(code: nil) }
+    switch code {
+    case "UNKNOWN_CREDENTIAL": return UnknownPasskey()
+    case "USERNAME_TOO_SHORT": return Failure(message: "A username has at least \(count(error?["minimumLength"])) characters.")
+    case "USERNAME_TOO_LONG": return Failure(message: "A username has at most \(count(error?["maximumLength"])) characters.")
+    case "USERNAME_HAS_SURROUNDING_WHITESPACE": return Failure(message: "A username can't start or end with a space.")
+    case "USERNAME_HAS_INVALID_CHARACTERS": return Failure(message: "That username has characters a username can't have.")
+    case "USERNAME_TAKEN": return Failure(message: "That username was just taken. Try another one.")
+    case "CHALLENGE_EXPIRED": return Failure(message: "Signing in took too long. Try again.")
+    case "PROTOCOL_ERROR": return Failure(message: "This passkey request couldn't be verified. Try again.")
+    default: return Failure.unsaid(code: code)
+    }
+  }
+
+  private static func count(_ value: JSON?) -> Int {
+    if case .number(let count)? = value { Int(count) } else { 0 }
+  }
+}
+
+/// A passkey's assertion: the response its `finish` mutation takes, and the credential it used.
+struct Assertion {
+  let rp: String
+  let credential: Data
+  let response: JSON
+
+  /// Reports the credential as unknown to its provider. The report is advice the provider may act
+  /// on, and a failed one leaves the sign-in where it is, so its outcome is not read.
+  func forget() async {
+    if #available(iOS 26.2, *) {
+      try? await ASCredentialDataManager().reportUnknownPublicKeyCredential(
+        relyingPartyIdentifier: rp, credentialID: credential)
+    } else {
+      try? await ASCredentialUpdater().reportUnknownPublicKeyCredential(
+        relyingPartyIdentifier: rp, credentialID: credential)
     }
   }
 }
+
+/// A passkey chosen in the keyboard bar that the deployment holds no account for: one made against
+/// another deployment of the same `RP_ID`, or since deleted from this one.
+struct UnknownPasskey: Error {}
 
 /// The session Convex Auth minted, as the Keychain holds it.
 private struct Minted: Codable {
@@ -268,7 +309,7 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
   }
 
   /// A modal assertion, or with `autofill` one the keyboard bar offers over the username field.
-  static func authenticate(_ options: JSON, autofill: Bool = false) async throws -> JSON {
+  static func authenticate(_ options: JSON, autofill: Bool = false) async throws -> Assertion {
     guard case .string(let rp)? = options["rpId"], let challenge = bytes(options["challenge"]) else {
       throw Failure(message: "The deployment's passkey options are malformed.")
     }
@@ -290,10 +331,12 @@ private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
       "signature": .string(text(used.signature)),
     ]
     if let handle = used.userID, !handle.isEmpty { response["userHandle"] = .string(text(handle)) }
-    return .object([
-      "id": .string(id), "rawId": .string(id), "type": .string("public-key"),
-      "clientExtensionResults": .object([:]), "response": .object(response),
-    ])
+    return Assertion(
+      rp: rp, credential: used.credentialID,
+      response: .object([
+        "id": .string(id), "rawId": .string(id), "type": .string("public-key"),
+        "clientExtensionResults": .object([:]), "response": .object(response),
+      ]))
   }
 
   /// Cancelling the calling task cancels the request, which then ends with `canceled`: an
@@ -353,8 +396,8 @@ final class AppModel {
   /// Where sign-in stands. `restore`, `entry` and `picked` wait on a sign-in and end on its answer
   /// only while still the current state; `exit` waits on a sign-out, which a sign-in awaits before
   /// it starts, so it never signs out the user who signed in meanwhile. The sign-in form shows in
-  /// `signedOut` and `offered`, with the last sign-in's failure; every move out of
-  /// `offered` cancels its request.
+  /// `signedOut`, `offered` and `unregistered`, the first two with the last sign-in's failure;
+  /// every move out of `offered` cancels its request.
   enum Auth {
     /// Signing in again as the name this device signed in with last.
     case restore
@@ -366,7 +409,10 @@ final class AppModel {
     /// Continue with passkey asked for this name: its passkey, or a new account's.
     case entry(String)
     /// A passkey chosen in the keyboard bar, its assertion being verified.
-    case picked(JSON)
+    case picked(Assertion)
+    /// The form after a chosen passkey the deployment has no account for: it asks for a new
+    /// account's name, with no passkey request open to offer that passkey again.
+    case unregistered
     case signedIn(Workspace)
     /// Signing out: the task ends once the workspace closed and the client logged out.
     case exit(Task<Void, Never>)
@@ -393,7 +439,7 @@ final class AppModel {
   private var failure: Failure? {
     switch auth {
     case .signedOut(let failure), .offered(_, let failure): failure
-    case .restore, .entry, .picked, .signedIn, .exit: nil
+    case .restore, .entry, .picked, .unregistered, .signedIn, .exit: nil
     }
   }
   private let provider: SignIn
@@ -464,7 +510,7 @@ final class AppModel {
   /// request the system ended leaves the form with none open. A cancelled one changes nothing, as
   /// whoever cancelled it already moved `auth` on.
   private func autofill() async {
-    let response: JSON
+    let response: Assertion
     do {
       response = try await provider.autofill()
     } catch {
@@ -490,7 +536,7 @@ final class AppModel {
     let open: Task<Void, Never>?
     switch auth {
     case .entry, .picked, .exit, .signedIn: return
-    case .restore, .signedOut: open = nil
+    case .restore, .signedOut, .unregistered: open = nil
     case .offered(let request, _): open = request
     }
     auth = .entry(shown)
@@ -503,11 +549,14 @@ final class AppModel {
   }
 
   /// Ends a sign-in `auth` still waits on with its answer; a failed one shows on the form, which
-  /// opens its AutoFill-assisted request again.
+  /// opens its AutoFill-assisted request again, and an unknown passkey asks for a new account.
   private func settle(_ result: Result<Account, Error>) {
     switch result {
     case .success(let account):
       auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
+      return
+    case .failure(let error) where error is UnknownPasskey:
+      auth = .unregistered
       return
     // `loginFromCache` keeps the held session on a `URLError`, so `call` throws it unsaid and only a
     // new sign-in says it.
@@ -530,7 +579,7 @@ final class AppModel {
       }
       auth = .exit(done)
       await done.value
-    case .restore, .signedOut, .offered, .entry, .picked: break
+    case .restore, .signedOut, .offered, .entry, .picked, .unregistered: break
     }
   }
 }

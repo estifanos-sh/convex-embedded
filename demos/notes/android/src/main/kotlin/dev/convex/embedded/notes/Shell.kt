@@ -73,6 +73,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CredentialRequestData
 import androidx.compose.ui.semantics.contentType
@@ -101,6 +103,7 @@ fun NotesScreen(viewModel: NotesViewModel) {
                 is AuthPhase.Remembered -> Waiting()
                 is AuthPhase.SignedOut,
                 is AuthPhase.SignInFailed,
+                is AuthPhase.Unregistered,
                 is AuthPhase.SigningIn,
                 is AuthPhase.SigningOut,
                 -> SignInScreen(viewModel, phase)
@@ -216,6 +219,7 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
     val name = when (phase) {
         is AuthPhase.SignedOut -> phase.draftName
         is AuthPhase.SignInFailed -> phase.draftName
+        is AuthPhase.Unregistered -> phase.draftName
         is AuthPhase.SigningIn -> phase.asked.draft
         else -> ""
     }
@@ -231,6 +235,11 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
     val failure = when (phase) {
         is AuthPhase.SignInFailed -> phase.failure
         else -> null
+    }
+    val unregistered = phase is AuthPhase.Unregistered
+    val nameFocus = remember { FocusRequester() }
+    LaunchedEffect(unregistered) {
+        if (unregistered) nameFocus.requestFocus()
     }
     val submit = { viewModel.submitSignIn(activity) }
     val form = @Composable {
@@ -261,7 +270,7 @@ fun SignInScreen(viewModel: NotesViewModel, phase: AuthPhase) {
                     imeAction = ImeAction.Go,
                 ),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
-                modifier = Modifier.fillMaxWidth().semantics {
+                modifier = Modifier.fillMaxWidth().focusRequester(nameFocus).semantics {
                     contentType = ContentType.Username
                     if (offer is Offer.Open && Build.VERSION.SDK_INT >= 35) {
                         credentialRequest = passkeyRequest(offer.options) { viewModel.picked(it, activity) }

@@ -110,6 +110,12 @@ sealed interface AuthPhase {
         val offer: Offer = Offer.Idle,
     ) : AuthPhase
 
+    /**
+     * The form after a chosen passkey the deployment has no account for: it asks for a new
+     * account's name, with no passkey request among the field's suggestions to offer that passkey again.
+     */
+    data class Unregistered(val draftName: String = "", val pendingInvite: String? = null) : AuthPhase
+
     /** A sign-in asked for: the button's, or a passkey chosen in the field's suggestions. */
     data class SigningIn(val asked: Asked, val pendingInvite: String? = null) : AuthPhase
 
@@ -128,6 +134,7 @@ sealed interface AuthPhase {
         get() = when (this) {
             is Remembered -> pendingInvite
             is SignedOut -> pendingInvite
+            is Unregistered -> pendingInvite
             is SigningIn -> pendingInvite
             is SignInFailed -> pendingInvite
             is SigningOut -> pendingInvite
@@ -197,6 +204,7 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
             is AuthPhase.SignedOut -> _auth.value = now.copy(draftName = next)
             is AuthPhase.SignInFailed ->
                 _auth.value = AuthPhase.SignedOut(draftName = next, pendingInvite = now.pendingInvite, offer = now.offer)
+            is AuthPhase.Unregistered -> _auth.value = now.copy(draftName = next)
             else -> Unit
         }
     }
@@ -226,18 +234,20 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
 
     /** Signs in with the passkey chosen among the username field's suggestions: its assertion, no name typed. */
     fun picked(response: String, activity: Context) {
-        val draft = when (val now = _auth.value) {
-            is AuthPhase.SignedOut -> now.draftName
-            is AuthPhase.SignInFailed -> now.draftName
+        val (draft, offer) = when (val now = _auth.value) {
+            is AuthPhase.SignedOut -> now.draftName to now.offer
+            is AuthPhase.SignInFailed -> now.draftName to now.offer
             else -> return
         }
-        viewModelScope.launch { ask(Asked.Picked(response, draft), activity) }
+        if (offer !is Offer.Open) return
+        viewModelScope.launch { ask(Asked.Picked(response, offer.options, draft), activity) }
     }
 
     fun submitSignIn(activity: Context) {
         val draft = when (val now = _auth.value) {
             is AuthPhase.SignedOut -> now.draftName.trim()
             is AuthPhase.SignInFailed -> now.draftName.trim()
+            is AuthPhase.Unregistered -> now.draftName.trim()
             else -> return
         }
         if (draft.isEmpty()) return
@@ -256,7 +266,7 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
         when (now) {
             is AuthPhase.SigningIn, is AuthPhase.SigningOut -> return
             is AuthPhase.SignedIn -> now.workspace.close()
-            is AuthPhase.Remembered, is AuthPhase.SignedOut, is AuthPhase.SignInFailed -> Unit
+            is AuthPhase.Remembered, is AuthPhase.SignedOut, is AuthPhase.SignInFailed, is AuthPhase.Unregistered -> Unit
         }
         val entry = AuthPhase.SigningIn(asked, invite)
         _auth.value = entry
@@ -287,14 +297,16 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
                 AuthPhase.SignedIn(opened)
             },
             { err ->
-                if (asked is AuthPhase.Remembered) {
-                    AuthPhase.SignedOut(pendingInvite = invite)
-                } else {
-                    val failure = when (err) {
-                        is SignInRefused -> Failure.Said(err.message.orEmpty())
-                        else -> explain(err)
+                when {
+                    asked is AuthPhase.Remembered -> AuthPhase.SignedOut(pendingInvite = invite)
+                    err is UnknownPasskey -> AuthPhase.Unregistered(pendingInvite = invite)
+                    else -> {
+                        val failure = when (err) {
+                            is SignInRefused -> err.failure
+                            else -> explain(err)
+                        }
+                        AuthPhase.SignInFailed(draftName = typedName, failure = failure, pendingInvite = invite)
                     }
-                    AuthPhase.SignInFailed(draftName = typedName, failure = failure, pendingInvite = invite)
                 }
             },
         )
@@ -307,6 +319,7 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
             is AuthPhase.SignedOut -> _auth.value = now.copy(pendingInvite = text)
             is AuthPhase.SigningIn -> _auth.value = now.copy(pendingInvite = text)
             is AuthPhase.SignInFailed -> _auth.value = now.copy(pendingInvite = text)
+            is AuthPhase.Unregistered -> _auth.value = now.copy(pendingInvite = text)
             is AuthPhase.SigningOut -> _auth.value = now.copy(pendingInvite = text)
         }
     }
@@ -327,7 +340,9 @@ class NotesViewModel(val services: AppServices) : ViewModel() {
                 now.workspace.close()
                 done.join()
             }
-            is AuthPhase.Remembered, is AuthPhase.SignedOut, is AuthPhase.SignInFailed, is AuthPhase.SigningIn -> Unit
+            is AuthPhase.Remembered, is AuthPhase.SignedOut, is AuthPhase.SignInFailed, is AuthPhase.Unregistered,
+            is AuthPhase.SigningIn,
+            -> Unit
         }
     }
 

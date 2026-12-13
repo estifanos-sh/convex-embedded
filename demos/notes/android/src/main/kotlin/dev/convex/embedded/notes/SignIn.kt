@@ -8,8 +8,10 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
+import androidx.credentials.SignalUnknownCredentialRequest
 import androidx.credentials.exceptions.CreateCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.publickeycredential.SignalCredentialStateException
 import dev.convex.android.AuthProvider
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -20,15 +22,22 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 data class Account(val user: UserId, val name: String, val token: String)
 
-class SignInRefused(message: String) : Exception(message)
+class SignInRefused(val failure: Failure) : Exception(failure.message) {
+    constructor(message: String) : this(Failure.Said(message))
+}
+
+/** A passkey chosen in the field's suggestions that the deployment holds no account for: one made against another deployment of the same `RP_ID`, or since deleted from this one. */
+class UnknownPasskey : Exception()
 
 /** What a sign-in asks for: a typed name's passkey, or a new account's; or a passkey chosen in the field's suggestions. */
 sealed interface Asked {
@@ -40,8 +49,8 @@ sealed interface Asked {
             get() = name
     }
 
-    /** A passkey chosen from the username field's suggestions: its assertion, whose credential names the account. */
-    data class Picked(val response: String, override val draft: String) : Asked
+    /** A passkey chosen from the username field's suggestions: its assertion on `options`, whose credential names the account. */
+    data class Picked(val response: String, val options: String, override val draft: String) : Asked
 }
 
 class SignIn(private val preferences: SharedPreferences, private val deployment: String) : AuthProvider<Account> {
@@ -52,15 +61,12 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
 
     override suspend fun login(context: Context, onIdToken: (String?) -> Unit): Result<Account> = attempt {
         val chosen = when (val now = asked) {
-            is Asked.Picked -> return@attempt finish(
-                call("auth:finishSignInWithUsernamePasskey", buildJsonObject { put("response", wire(now.response, AUTHENTICATION)) }),
-                null,
-            )
+            is Asked.Picked -> return@attempt finish(finishAssertion(context, now.options, now.response), null)
             is Asked.Named -> now.name
             null -> throw SignInRefused("Type a username to sign in.")
         }
         val start = call("auth:startSignInWithUsernamePasskey", buildJsonObject { put("username", chosen) }).jsonObject
-        if (start["success"]?.jsonPrimitive?.contentOrNull != "true") throw SignInRefused(said(start["userError"]))
+        if (start["success"]?.jsonPrimitive?.contentOrNull != "true") throw refusal(start["userError"])
         val options = start["options"]?.toString() ?: throw SignInRefused("The deployment's passkey options are missing.")
         val manager = CredentialManager.create(context)
         val finished = if (start["step"]?.jsonPrimitive?.contentOrNull == "register") {
@@ -90,9 +96,31 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
                 is PublicKeyCredential -> credential.authenticationResponseJson
                 else -> throw SignInRefused("The passkey was not used.")
             }
-            call("auth:finishSignInWithUsernamePasskey", buildJsonObject { put("response", wire(response, AUTHENTICATION)) })
+            finishAssertion(context, options, response)
         }
         finish(finished, chosen)
+    }
+
+    /**
+     * The `finish` mutation on an assertion made on `options`. A passkey the deployment has no
+     * account for is signalled unknown to the provider holding it, which stops offering it. The
+     * signal is advice the provider may act on, and a failed one leaves the sign-in where it is.
+     */
+    private suspend fun finishAssertion(context: Context, options: String, response: String): JsonElement {
+        val finished = call("auth:finishSignInWithUsernamePasskey", buildJsonObject { put("response", wire(response, AUTHENTICATION)) })
+        val rp = Json.parseToJsonElement(options).stringField("rpId")
+        val credential = Json.parseToJsonElement(response).stringField("rawId")
+        if (finished.jsonObject["userError"].stringField("error") == "UNKNOWN_CREDENTIAL" && rp != null && credential != null) {
+            val signal = buildJsonObject {
+                put("rpId", rp)
+                put("credentialId", credential)
+            }
+            try {
+                CredentialManager.create(context).signalCredentialState(SignalUnknownCredentialRequest(signal.toString()))
+            } catch (_: SignalCredentialStateException) {
+            }
+        }
+        return finished
     }
 
     /**
@@ -106,7 +134,7 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
     /** The session a `finish` mutation answered, kept; a chosen passkey's account is named by the deployment. */
     private fun finish(answer: JsonElement, typed: String?): Account {
         val finished = answer.jsonObject
-        if (finished["status"]?.jsonPrimitive?.contentOrNull != "complete") throw SignInRefused(said(finished["userError"]))
+        if (finished["status"]?.jsonPrimitive?.contentOrNull != "complete") throw refusal(finished["userError"])
         val name = typed ?: finished.stringField("username").orEmpty()
         val session = Session.decode(finished["tokens"], name) ?: throw SignInRefused("The deployment answered no session.")
         session.write(preferences)
@@ -221,13 +249,26 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
             }
         }
 
-        fun said(error: JsonElement?): String =
+        /**
+         * A `userError` as the form takes it: a passkey the deployment has no account for asks for a
+         * new account's name, and every other refusal is said in the web app's words
+         * (demos/notes/lib/passkey.ts), a code it has none for only under Details.
+         */
+        fun refusal(error: JsonElement?): Exception =
             when (val code = error.stringField("error")) {
-                "USERNAME_TAKEN" -> "That name is taken. Sign in with its passkey, or pick another."
-                "INVALID_NAME", "INVALID_USERNAME" -> "Names are letters, digits, dots, dashes and underscores."
-                null -> "Sign-in failed."
-                else -> "Sign-in failed: $code."
+                "UNKNOWN_CREDENTIAL" -> UnknownPasskey()
+                "USERNAME_TOO_SHORT" -> SignInRefused("A username has at least ${count(error, "minimumLength")} characters.")
+                "USERNAME_TOO_LONG" -> SignInRefused("A username has at most ${count(error, "maximumLength")} characters.")
+                "USERNAME_HAS_SURROUNDING_WHITESPACE" -> SignInRefused("A username can’t start or end with a space.")
+                "USERNAME_HAS_INVALID_CHARACTERS" -> SignInRefused("That username has characters a username can’t have.")
+                "USERNAME_TAKEN" -> SignInRefused("That username was just taken. Try another one.")
+                "CHALLENGE_EXPIRED" -> SignInRefused("Signing in took too long. Try again.")
+                "PROTOCOL_ERROR" -> SignInRefused("This passkey request couldn’t be verified. Try again.")
+                else -> SignInRefused(Failure.Unsaid(code))
             }
+
+        fun count(error: JsonElement?, key: String): Int =
+            ((error as? JsonObject)?.get(key) as? JsonPrimitive)?.doubleOrNull?.toInt() ?: 0
 
         suspend fun <T> attempt(work: suspend () -> T): Result<T> =
             try {
