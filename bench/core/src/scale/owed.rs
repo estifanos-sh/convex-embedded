@@ -950,6 +950,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     let receipt = ended_receipt(pack, dir)?;
     let flush = ended_flush(pack, dir)?;
     let reconcile = ended_reconcile(pack, dir)?;
+    let owners = owners(pack, dir)?;
     Ok(thrown
         && committed
         && acted
@@ -959,7 +960,8 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         && closed
         && receipt
         && flush
-        && reconcile)
+        && reconcile
+        && owners)
 }
 
 /// A leader scope whose ended client's tracked mutation is refused by `Core::close`: the turn
@@ -1202,6 +1204,108 @@ fn ended_flush(pack: &str, dir: &Path) -> Result<bool, String> {
         )
     );
     Ok(wrong == 0)
+}
+
+/// A read the platform fails once under a call a host asked (docs/spec/storage/end.md, Failed):
+/// that call fails `EMBEDDED_STORAGE`, nothing is written in its place, the store serves on and
+/// the next call reads again. One device a class: a host's query and a sealed file's name.
+fn owners(pack: &str, dir: &Path) -> Result<bool, String> {
+    let read = owner_read(pack, dir)?;
+    let named = owner_name(pack, dir)?;
+    Ok(read && named)
+}
+
+fn owned(name: &str, wrong: u64) -> bool {
+    println!(
+        "{}",
+        super::gate(
+            format!(
+                "owed: {name}, its read failed once: answered other than EMBEDDED_STORAGE, the store did not serve on, or the next call did not read again"
+            ),
+            "wrong",
+            "devices",
+            (1, 1),
+            (wrong, wrong),
+            "= 0",
+            wrong == 0
+        )
+    );
+    wrong == 0
+}
+
+/// Whether `answer` is the failure storage/end.md, Failed gives a call whose read failed: the
+/// call's own, or thrown into an action's handler that did not catch it.
+fn unread(answer: Option<&CoreAnswer>) -> bool {
+    matches!(answer, Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) if failure.code.as_deref() == Some("EMBEDDED_STORAGE"))
+}
+
+/// A host's `local/shapes:point` whose first transaction fails once.
+fn owner_read(pack: &str, dir: &Path) -> Result<bool, String> {
+    let path = dir.join("owed-owner-read");
+    std::fs::remove_dir_all(&path).ok();
+    let mut driven = Driven::open(pack, &path)?;
+    driven.call(CallKind::Mutation, INSERT, &row())?;
+    let mut args = Object::new();
+    args.insert("run", Value::String(RUN.to_owned()));
+    args.insert("n", Value::Float64(0.0));
+    let asked = Value::Object(args);
+    arm(Some((0, 1)));
+    let call = driven.next_call();
+    let stood = driven
+        .drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Query, "local/shapes:point", &asked),
+        }])
+        .is_ok();
+    let took = arm(None).is_none();
+    let answer = driven.settled(call);
+    let answered =
+        !took || unread(answer.as_ref()) || matches!(answer, Some(CoreAnswer::Returned { .. }));
+    let again = driven
+        .call(CallKind::Query, "local/shapes:point", &asked)?
+        .is_some();
+    println!(
+        "owed: a host read, its first transaction failed once: taken {took}, answered as Failed says {answered}, the store stood {stood}, the next ask read again {again}"
+    );
+    Ok(owned(
+        "a host read",
+        u64::from(!(answered && stood && again)),
+    ))
+}
+
+/// A sealed file's name whose store step fails once.
+fn owner_name(pack: &str, dir: &Path) -> Result<bool, String> {
+    let path = dir.join("owed-owner-name");
+    std::fs::remove_dir_all(&path).ok();
+    let mut driven = Driven::open(pack, &path)?;
+    let attached = |n: f64| {
+        let mut bytes = Object::new();
+        bytes.insert("bytes", Value::Bytes(b"owed-name".to_vec()));
+        bytes.insert("run", Value::String(RUN.to_owned()));
+        bytes.insert("n", Value::Float64(n));
+        Value::Object(bytes)
+    };
+    arm(Some((0, 1)));
+    let call = driven.next_call();
+    let stood = driven
+        .drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Action, "local/files:fileAttached", &attached(0.0)),
+        }])
+        .is_ok();
+    let took = arm(None).is_none();
+    let answer = driven.settled(call);
+    let answered = unread(answer.as_ref()) || matches!(answer, Some(CoreAnswer::Returned { .. }));
+    let again = driven
+        .call(CallKind::Action, "local/files:fileAttached", &attached(1.0))?
+        .is_some();
+    println!(
+        "owed: a sealed name, its store step failed once: taken {took}, answered as Failed says {answered}, the store stood {stood}, the next name landed {again}"
+    );
+    Ok(owned(
+        "a sealed name",
+        u64::from(!(answered && stood && again)),
+    ))
 }
 
 /// `owed <pack> [dir]`: the owed laws alone.
