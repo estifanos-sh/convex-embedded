@@ -650,7 +650,7 @@ impl Run {
         after_images_commit_ts: bool,
     ) -> Option<CommitPush> {
         let push = self.push.as_ref()?;
-        let args = self.args.take()?;
+        let mut args = self.args.take()?;
         let local_schedules = effects
             .schedules
             .iter()
@@ -661,10 +661,15 @@ impl Run {
             checkpoints: revision_checkpoints,
             files,
             sealed,
+            args: sealed_args,
         } = effects
             .pushed
             .take()
             .map_or_else(RunPushed::default, |pushed| *pushed);
+        // docs/spec/fields/sealed.yaml, Call
+        if let Some(sealed_args) = sealed_args {
+            args = sealed_args;
+        }
         let now_ms = crate::clock::millis(self.time);
         Some(CommitPush {
             mutation_id: push.mutation_id.clone(),

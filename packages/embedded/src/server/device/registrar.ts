@@ -13,7 +13,6 @@ import { asObjectValidator } from "convex/values";
 import { declaredKinds, describedSealed, redactedFields, sealedArguments } from "../../schema/meta";
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../mutation";
-import { SealedArgs } from "../sealed";
 import type { QueryDefinition } from "../query";
 import type { Registrar } from "../replicated";
 
@@ -46,12 +45,11 @@ export class Device implements Registrar {
 
   mutation<Visibility extends FunctionVisibility, Ctx>(
     base: MutationBuilder<GenericDataModel, Visibility>,
-    installation: Installation,
+    _installation: Installation,
     definition: MutationDefinition<Ctx>,
   ): RegisteredMutation<Visibility, never, unknown> {
     const handler = definition.handler as MutationHandler;
     const args = asObjectValidator(definition.args ?? {});
-    const sealed = args.kind === "object" ? new SealedArgs(args.fields) : undefined;
     const registered = base({
       get args() {
         return args.kind === "object" ? redactedFields(args.fields) : (definition.args ?? {});
@@ -60,13 +58,7 @@ export class Device implements Registrar {
       handler,
     });
     const described = Object.assign(registered, {
-      __embeddedHandler:
-        sealed === undefined
-          ? definition.handler
-          : async (ctx: Parameters<MutationHandler>[0], authored: Record<string, unknown>) => {
-              await sealed.ensure(ctx.db, installation.placements.keyed, authored);
-              return handler(ctx, authored);
-            },
+      __embeddedHandler: definition.handler,
       __embeddedPlacement: "replicated" as const,
     });
     return Object.defineProperties(described, {

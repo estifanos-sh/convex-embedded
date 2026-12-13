@@ -8,7 +8,7 @@ import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
 import { encodeValidator, sealedArguments } from "../schema/meta";
 import type { EmbeddedSchemaPlacements } from "../schema/define";
-import type { Audience, Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Call, Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
 
 const TAG = 16;
 
@@ -58,6 +58,14 @@ export class SealedArgs {
     }
   }
 
+  /** {@link Call} */
+  envelopes(authored: Record<string, unknown>): ArrayBuffer[] {
+    return this.#named.flatMap(({ name }) => {
+      const value = authored[name];
+      return value instanceof ArrayBuffer ? [value] : [];
+    });
+  }
+
   /** {@link Audience} */
   async #keyless(
     db: GenericDatabaseReader<GenericDataModel>,
@@ -66,7 +74,8 @@ export class SealedArgs {
     row: unknown,
   ): Promise<boolean> {
     const validator = this.fields[audience];
-    if (validator?.kind !== "id" || typeof row !== "string") return false;
+    if (validator === undefined) return true;
+    if (validator.kind !== "id" || typeof row !== "string") return false;
     const table = validator.tableName;
     const marked = keyed[table];
     const id = db.normalizeId(table, row);

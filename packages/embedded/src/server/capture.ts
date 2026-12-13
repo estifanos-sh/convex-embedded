@@ -56,6 +56,7 @@ import type {
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
+import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
@@ -291,6 +292,7 @@ export class Capture implements HostedWriter {
         const held = fieldValue(value, field);
         if (held !== undefined) assignField(value, field, await this.#named(table, field, held));
       }
+    await this.#plain(table, value, null);
     bounded(value, (shortest) => this.idLength(table, shortest));
     const id = await this.turn.after(() => this.writer().insert(table, value));
     this.#inserted.set(id, value);
@@ -298,6 +300,27 @@ export class Capture implements HostedWriter {
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
+  }
+
+  /** {@link Audience} */
+  async #plain(
+    table: string,
+    value: Record<string, unknown>,
+    current: GenericDocument | null,
+  ): Promise<void> {
+    for (const sealed of this.installation.sealed.get(table) ?? []) {
+      const held = value[sealed.field];
+      if (held === undefined || held instanceof ArrayBuffer) continue;
+      const row = value[sealed.audience] ?? current?.[sealed.audience];
+      const keyed = this.installation.placements.keyed[sealed.table];
+      const id = typeof row === "string" ? this.real.normalizeId(sealed.table, row) : null;
+      const audience = id === null ? null : await this.real.get(sealed.table, id);
+      if (keyed === undefined || audience === null || audience[keyed.field] === keyed.keyed)
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `${table}.${sealed.field} holds a plain value in a keyed audience: only a keyless audience's sealed field is plain.`,
+        );
+    }
   }
 
   /** {@link Assigned} */
@@ -333,6 +356,7 @@ export class Capture implements HostedWriter {
       return;
     }
     this.ledger.track(table, id, true, false);
+    await this.#plain(table, value, current);
     const plain = this.plainValue(table, value);
     this.#cell(table, id, Object.keys(plain));
     this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));

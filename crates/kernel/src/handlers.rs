@@ -916,7 +916,7 @@ impl Handlers {
         declared: &Declared,
         call: &Call<'_>,
         given: Option<Value>,
-    ) -> Result<(Value, Vec<u8>), Refused> {
+    ) -> Result<(Value, Vec<u8>, crate::sealer::Marked), Refused> {
         let store = cx.store;
         let mut args = match given {
             Some(args) => args,
@@ -971,11 +971,11 @@ impl Handlers {
         let original =
             call.options.job.is_none() && (!call.options.internal || call.options.push.is_some());
         let refused = |failure: Failure| Refused::from(Box::new(failure));
-        let mut attaching = Vec::new();
+        let (mut attaching, mut marked) = (Vec::new(), Vec::new());
         if seals && original && !declared.sealed.is_empty() {
-            attaching = cx
+            (attaching, marked) = cx
                 .sealer
-                .seal(store, cx.sealing, &declared.sealed, &mut args)
+                .seal(store, &declared.sealed, &mut args)
                 .map_err(Refused::from)?;
         }
         let mut naming = Vec::new();
@@ -1000,7 +1000,7 @@ impl Handlers {
             .map_err(Refused::from)?;
         crate::sealer::Sealer::name_all(store, &naming).map_err(refused)?;
         let bytes = args.encode();
-        Ok((args, bytes))
+        Ok((args, bytes, marked))
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
@@ -1068,7 +1068,7 @@ impl Handlers {
         };
         let replicated = placement != Placement::Local;
         let prepared = Self::arguments(cx, true, replicated, declared, call, given);
-        let (args, bytes) = match prepared {
+        let (args, bytes, marked) = match prepared {
             Ok(args) => args,
             Err(refused) => {
                 return Ran {
@@ -1110,7 +1110,9 @@ impl Handlers {
         }
         for (envelope, place) in argued {
             state.kept.place(&envelope, place);
+            state.kept.argued(&envelope);
         }
+        state.kept.argue(&args, marked);
         let mut time = cx.now.wall_ms();
         if call.kind == Kind::Mutation {
             let given = (&args, merged.as_slice(), paths.as_slice());
@@ -1385,45 +1387,134 @@ impl Handlers {
         Ok(decoded)
     }
 
+    /// docs/spec/fields/sealed.yaml, Image
+    fn patched(
+        cx: &mut Context<'_>,
+        (table, id, root): (&str, &str, bool),
+        field: &str,
+        value: Value,
+    ) -> Result<(), crate::sealer::Unsealed> {
+        let mut fields = Object::with_capacity(1);
+        fields.insert(field, value);
+        cx.store
+            .run()
+            .write(
+                &RunWrite::Patch {
+                    table: table.to_owned(),
+                    id: id.to_owned(),
+                    unset: Vec::new(),
+                    time: None,
+                    root,
+                },
+                RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &Value::Object(fields).encode(),
+            )
+            .map(drop)
+            .map_err(|error| crate::sealer::Unsealed::from(*authored(error)))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call
+    fn argued(
+        cx: &mut Context<'_>,
+        kept: &crate::sealer::Kept,
+        written: &[Written<'_>],
+        args: &mut Option<Value>,
+    ) -> Result<Argued, crate::sealer::Unsealed> {
+        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
+        let mut argued: Argued = FxHashMap::default();
+        for (n, argument, plain) in kept.arguments() {
+            let (table, field) = (&argument.placed.0, &argument.placed.1);
+            let named = match &argument.audience {
+                Some(row) => match cx.sealer.audience_table(table, field) {
+                    Some(audience) => crate::sealer::named(cx.store, &audience, row)
+                        .map_err(staged)?
+                        .map(|row| (audience, row)),
+                    None => None,
+                },
+                None => written
+                    .iter()
+                    .find(|each| each.4 == n)
+                    .or_else(|| written.first())
+                    .and_then(|each| each.5.clone()),
+            };
+            let Some(audience) = named else {
+                return Err(crate::sealer::refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!(
+                        "sealed argument {} names no audience, and its run wrote no sealed value to a row of one",
+                        argument.name
+                    ),
+                )
+                .into());
+            };
+            let value = cx
+                .sealer
+                .seal_argument(cx.store, cx.sealing, (table, field), &audience.1, plain)?
+                .map_or_else(|| plain.clone(), Value::Bytes);
+            if let Some(Value::Object(object)) = args.as_mut() {
+                object.insert(argument.name.as_str(), value.clone());
+            }
+            argued.insert(n, (value, audience));
+        }
+        Ok(argued)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/peers.yaml, Departed
+    fn resealed(
+        cx: &mut Context<'_>,
+        audienced: Vec<(String, String, Value, bool)>,
+        images: &mut Vec<storage::SealedImage>,
+    ) -> Result<(), crate::sealer::Unsealed> {
+        let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
+        let patch = Self::patched;
+        for (table, id, before, root) in audienced {
+            let Some(row) = cx.store.run().read(&table, &id).map_err(staged)? else {
+                continue;
+            };
+            let Ok(after) = Value::decode(&row.row) else {
+                continue;
+            };
+            for (field, met, envelope) in cx
+                .sealer
+                .reseal(cx.store, cx.sealing, &table, &before, &after)?
+            {
+                patch(
+                    cx,
+                    (&table, &id, root),
+                    &field,
+                    Value::Bytes(envelope.clone()),
+                )?;
+                images.push(storage::SealedImage {
+                    table: table.clone(),
+                    row: id.clone(),
+                    field,
+                    reads: vec![value::Domain::VALUE.hash(&met)],
+                    envelope,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Image; docs/spec/sync/peers.yaml, Departed
     #[inline(never)]
     fn sealed(
         cx: &mut Context<'_>,
         state: &mut State,
-    ) -> Result<Vec<storage::SealedImage>, crate::sealer::Unsealed> {
+    ) -> Result<(Vec<storage::SealedImage>, Option<Value>), crate::sealer::Unsealed> {
         let audienced = std::mem::take(&mut state.audienced);
-        let kept = std::mem::take(&mut state.kept);
-        if state.replay.is_none() || (audienced.is_empty() && kept.written.is_empty()) {
-            return Ok(Vec::new());
+        let mut kept = std::mem::take(&mut state.kept);
+        if state.replay.is_none() {
+            return Ok((Vec::new(), None));
         }
         let staged = |error: StorageError| crate::sealer::Unsealed::from(*authored(error));
         let mut images = Vec::new();
-        let patch = |cx: &mut Context<'_>,
-                     (table, id, root): (&str, &str, bool),
-                     field: &str,
-                     value: Value|
-         -> Result<(), crate::sealer::Unsealed> {
-            let mut fields = Object::with_capacity(1);
-            fields.insert(field, value);
-            cx.store
-                .run()
-                .write(
-                    &RunWrite::Patch {
-                        table: table.to_owned(),
-                        id: id.to_owned(),
-                        unset: Vec::new(),
-                        time: None,
-                        root,
-                    },
-                    RunRoom {
-                        read: usize::MAX,
-                        written: usize::MAX,
-                    },
-                    &Value::Object(fields).encode(),
-                )
-                .map(drop)
-                .map_err(staged)
-        };
+        let patch = Self::patched;
+        let mut args = kept.args();
+        let mut written: Vec<Written<'_>> = Vec::with_capacity(kept.written.len());
         for (table, id, field) in &kept.written {
             let Some(row) = cx.store.run().read(table, id).map_err(staged)? else {
                 continue;
@@ -1431,11 +1522,56 @@ impl Handlers {
             let Ok(after) = Value::decode(&row.row) else {
                 continue;
             };
-            let Some(Value::Bytes(held)) = after.get(field) else {
+            let Some(n) = after.get(field).and_then(|held| match held {
+                Value::Bytes(held) => crate::sealer::marked(held),
+                _ => None,
+            }) else {
                 continue;
             };
-            let Some((plain, reads)) = crate::sealer::marked(held).and_then(|n| kept.plain(n))
-            else {
+            let audience = cx
+                .sealer
+                .audience_at(cx.store, (table, field), &after)
+                .map_err(crate::sealer::Unsealed::from)?;
+            written.push((table, id, field, after, n, audience));
+        }
+        let argued = Self::argued(cx, &kept, &written, &mut args)?;
+        for (table, id, field, after, n, audience) in written {
+            if let Some((value, at)) = argued.get(&n) {
+                if audience.as_ref() == Some(at) {
+                    patch(cx, (table, id, true), field, value.clone())?;
+                    continue;
+                }
+                let Value::Bytes(envelope) = value else {
+                    return Err(crate::sealer::refused(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!("{table}.{field} is written a keyless audience's argument in another audience"),
+                    )
+                    .into());
+                };
+                let Some(plain) = kept.plain(n).map(|(plain, _)| plain) else {
+                    continue;
+                };
+                let Some(sealed) =
+                    cx.sealer
+                        .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?
+                else {
+                    return Err(crate::sealer::refused(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!("{table}.{field} is written a keyed audience's argument in a keyless one"),
+                    )
+                    .into());
+                };
+                patch(cx, (table, id, true), field, Value::Bytes(sealed.clone()))?;
+                images.push(storage::SealedImage {
+                    table: table.clone(),
+                    row: id.clone(),
+                    field: field.clone(),
+                    reads: vec![value::Domain::VALUE.hash(envelope)],
+                    envelope: sealed,
+                });
+                continue;
+            }
+            let Some((plain, reads)) = kept.plain(n) else {
                 continue;
             };
             let sealed =
@@ -1464,33 +1600,8 @@ impl Handlers {
                 envelope,
             });
         }
-        for (table, id, before, root) in audienced {
-            let Some(row) = cx.store.run().read(&table, &id).map_err(staged)? else {
-                continue;
-            };
-            let Ok(after) = Value::decode(&row.row) else {
-                continue;
-            };
-            for (field, met, envelope) in cx
-                .sealer
-                .reseal(cx.store, cx.sealing, &table, &before, &after)?
-            {
-                patch(
-                    cx,
-                    (&table, &id, root),
-                    &field,
-                    Value::Bytes(envelope.clone()),
-                )?;
-                images.push(storage::SealedImage {
-                    table: table.clone(),
-                    row: id.clone(),
-                    field,
-                    reads: vec![value::Domain::VALUE.hash(&met)],
-                    envelope,
-                });
-            }
-        }
-        Ok(images)
+        Self::resealed(cx, audienced, &mut images)?;
+        Ok((images, args))
     }
 
     /// docs/spec/runtime/kernel.yaml, Recorded
@@ -1560,7 +1671,7 @@ impl Handlers {
                 return Ran::done(other);
             }
         };
-        let sealed = match Self::sealed(cx, &mut state) {
+        let (sealed, sealed_args) = match Self::sealed(cx, &mut state) {
             Ok(sealed) => sealed,
             Err(unsealed) => {
                 failure(cx);
@@ -1574,6 +1685,7 @@ impl Handlers {
         let (pushed, mut carried) = state.pushed();
         if let Some(carried) = carried.as_mut() {
             carried.sealed = sealed;
+            carried.args = sealed_args;
         }
         let (files, file_deletes) = state.effects.files_kept();
         let effects = RunEffects {
@@ -1856,7 +1968,7 @@ impl Handlers {
                 })
                 .map(|args| (args, function.placement)),
         };
-        let ((_, bytes), placement) = prepared?;
+        let ((_, bytes, _), placement) = prepared?;
         self.next += 1;
         let run = self.next;
         let request = self.request_id();
@@ -2399,3 +2511,16 @@ impl Handlers {
         session::file_bytes(cx.store, &metadata)
     }
 }
+
+/// docs/spec/fields/sealed.yaml, Call
+type Argued = FxHashMap<u32, (Value, (String, String))>;
+
+/// docs/spec/fields/sealed.yaml, Call, Image
+type Written<'a> = (
+    &'a String,
+    &'a String,
+    &'a String,
+    Value,
+    u32,
+    Option<(String, String)>,
+);

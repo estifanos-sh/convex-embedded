@@ -199,6 +199,30 @@ impl Keys {
         Ok(moved)
     }
 
+    /// docs/spec/sync/keys.yaml, Rooted, Hosted; docs/spec/fields/sealed.yaml, Call
+    pub(crate) fn root_row(
+        &mut self,
+        entropy: &mut Entropy,
+        name: &(String, String),
+        keyed: bool,
+    ) -> Result<(), seal::SealError> {
+        let rooting = self
+            .rootings
+            .values()
+            .any(|rooting| rooting.name.as_ref() == Some(name));
+        let held = self
+            .audiences
+            .get(name)
+            .is_some_and(|audience| !audience.ring.entries.is_empty());
+        let Some(account) = self.account.as_ref().map(|account| account.root) else {
+            return Ok(());
+        };
+        if rooting || held {
+            return Ok(());
+        }
+        self.root_audience(entropy, (name, keyed), account, &[], Vec::new(), None)
+    }
+
     /// docs/spec/sync/keys.yaml, Rooted, Paged
     #[expect(
         clippy::too_many_lines,

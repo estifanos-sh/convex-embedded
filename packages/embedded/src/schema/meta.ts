@@ -144,10 +144,6 @@ export function sealedArguments(fields: PropertyValidators): Record<string, Veil
   for (const [name, field] of Object.entries(fields)) {
     const sealing = sealedMeta.decode(field);
     if (sealing === undefined) continue;
-    if (fields[sealing.audience] === undefined)
-      throw new EmbeddedDefinitionError(
-        `sealed argument ${name} names audience ${sealing.audience}, which the function's arguments do not declare`,
-      );
     sealed[name] = sealing;
   }
   return sealed;

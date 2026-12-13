@@ -150,6 +150,22 @@ export const write = replicated.mutation({
   },
 });
 
+/**
+ * A sealed vault of `run`, its caller its first member and its row 1 holding `pay`: one call, the
+ * pay sealed at the commit to the vault the call creates (docs/spec/fields/sealed.yaml, Call).
+ */
+export const found = replicated.mutation({
+  args: { run: v.string(), pay },
+  handler: async (ctx, { run, pay }) => {
+    const user = await getAuthUserId(ctx);
+    if (user === null) throw new ConvexError({ code: "NOT_SIGNED_IN" });
+    const vault = await ctx.db.insert("vaults", { run, kind: "sealed" });
+    await ctx.db.insert("vaultMembers", { vault, user });
+    await ctx.db.insert("secrets", { vault, n: 1, pay });
+    return vault;
+  },
+});
+
 /** Moves `secret` into `vault`, writing its `vault` alone: its device seals the pay again to that
  * vault's members (docs/spec/sync/peers.yaml, Departed). */
 export const relocate = replicated.mutation({

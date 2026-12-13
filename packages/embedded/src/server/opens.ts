@@ -1,16 +1,28 @@
 import { hostedError } from "../lib/error";
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import type { Opened } from "../../../../docs/spec/fields/sealed.yaml";
+import { Hex } from "../lib/hex";
+import type { Call, Opened } from "../../../../docs/spec/fields/sealed.yaml";
 
 const MARK = [0, 0x6f] as const;
 
 /** {@link Opened} */
 export class Opens {
   readonly #reads: Uint8Array[][] = [];
+  /** {@link Call} */
+  readonly #argued = new Set<string>();
 
   get count(): number {
     return this.#reads.length;
+  }
+
+  /** {@link Call} */
+  argue(envelopes: readonly ArrayBuffer[]): void {
+    const hasher = new Hasher(Domain.VALUE);
+    for (const envelope of envelopes)
+      this.#argued.add(
+        Hex.encode(hasher.reset(Domain.VALUE).fixed(new Uint8Array(envelope)).finish()),
+      );
   }
 
   /** {@link Opened} */
@@ -24,11 +36,13 @@ export class Opens {
       );
     const hasher = new Hasher(Domain.VALUE);
     this.#reads.push(
-      inputs.flatMap((input) =>
-        input instanceof ArrayBuffer
-          ? [hasher.reset(Domain.VALUE).fixed(new Uint8Array(input)).finish()]
-          : [],
-      ),
+      inputs.flatMap((input) => {
+        if (!(input instanceof ArrayBuffer)) return [];
+        const opened = this.reads(input);
+        if (opened !== undefined) return opened;
+        const digest = hasher.reset(Domain.VALUE).fixed(new Uint8Array(input)).finish();
+        return this.#argued.has(Hex.encode(digest)) ? [] : [digest];
+      }),
     );
     const bytes = new Uint8Array(6);
     bytes.set(MARK);

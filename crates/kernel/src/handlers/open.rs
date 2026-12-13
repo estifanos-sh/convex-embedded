@@ -41,7 +41,16 @@ impl Session<'_, '_> {
                 opened.push(input.clone());
                 continue;
             };
-            reads.push(Domain::VALUE.hash(envelope));
+            // docs/spec/fields/sealed.yaml, Call, Opened
+            if let Some((plain, read)) = marked(envelope).and_then(|n| self.state.kept.plain(n)) {
+                reads.extend_from_slice(read);
+                opened.push(plain.clone());
+                continue;
+            }
+            let digest = Domain::VALUE.hash(envelope);
+            if !self.state.kept.unread(&digest) {
+                reads.push(digest);
+            }
             let Some(place) = self.state.kept.placed(envelope).cloned() else {
                 opened.push(input.clone());
                 continue;

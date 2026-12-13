@@ -1618,6 +1618,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     keyless(&mut world, judged)?;
     forged(&mut world, judged)?;
     reached(&mut world, judged)?;
+    founded(&mut world, dir, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -3080,6 +3081,99 @@ fn forged(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         ),
     );
     Ok(())
+}
+
+/// `founded`: Alice, offline, creates a vault and writes its row 1's pay in one call
+/// (`vaults:found`), the pay a sealed argument whose audience is the vault the call creates. Her
+/// device seals it at the run's commit to that vault, so the call commits offline and her list reads
+/// it at once; online the deployment holds an envelope. The plaintext persists nowhere: no file of her
+/// store and no trace holds its owner (docs/spec/fields/sealed.yaml, Call).
+fn founded(world: &mut World, dir: &Path, judged: &mut Judged) -> Result<(), String> {
+    const OWNER: &str = "founded-owner-7331";
+    let run = format!("{RUN}-founded");
+    world.network(1, true)?;
+    world.network(0, false)?;
+    let pay = object(&[
+        ("owner", Value::String(OWNER.to_owned())),
+        ("salary", Value::Float64(7331.25)),
+    ]);
+    let found = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:found",
+        &object(&[("run", Value::String(run.clone())), ("pay", pay)]),
+    );
+    let minted = found.as_ref().ok().cloned().unwrap_or(Value::Null);
+    let offline = salary(world, 0, &minted);
+    let unsent = scanned(&dir.join("alice"), OWNER)?;
+    world.network(0, true)?;
+    let settled = world.settle();
+    let hosted = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(ToOwned::to_owned));
+    let held = hosted.as_ref().and_then(|hosted| {
+        world
+            .socket
+            .rows("secrets")
+            .ok()?
+            .into_iter()
+            .find(|row| row["vault"].as_str() == Some(hosted.as_str()))
+            .map(|row| row["pay"].clone())
+    });
+    let sealed = held.as_ref().is_some_and(|pay| pay.get("$bytes").is_some());
+    let online = match &hosted {
+        Some(hosted) => salary(world, 0, &Value::String(hosted.clone())),
+        None => Ok(None),
+    };
+    let mut leaked = scanned(&dir.join("alice"), OWNER)?;
+    leaked.extend(unsent);
+    let traced = world
+        .peers
+        .iter()
+        .flat_map(|peer| peer.traces.iter())
+        .filter(|trace| trace.contains(OWNER))
+        .count();
+    let at = |listed: &Result<Option<f64>, String>| matches!(listed, Ok(Some(salary)) if (salary - 7331.25).abs() < 0.01);
+    judged.check(
+        "founded",
+        found.is_ok()
+            && at(&offline)
+            && settled.is_ok()
+            && sealed
+            && at(&online)
+            && leaked.is_empty()
+            && traced == 0,
+        format!(
+            "alice created a vault and its pay offline in one call: {}; her list offline {offline:?}; online the deployment's pay {}, her list {online:?}; {} file(s) of her store, offline or after, and {traced} trace(s) hold the plaintext {leaked:?}",
+            found.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+            if sealed { "an envelope".to_owned() } else { format!("{held:?}") },
+            leaked.len(),
+        ),
+    );
+    Ok(())
+}
+
+/// The files under `root` whose bytes hold `needle`.
+fn scanned(root: &Path, needle: &str) -> Result<Vec<String>, String> {
+    let mut files = vec![root.to_path_buf()];
+    let mut leaked = Vec::new();
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).map_err(|error| error.to_string())? {
+                files.push(entry.map_err(|error| error.to_string())?.path());
+            }
+        } else if std::fs::read(&path)
+            .map_err(|error| error.to_string())?
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+        {
+            leaked.push(path.display().to_string());
+        }
+    }
+    Ok(leaked)
 }
 
 /// `superseded`: Alice raises secret 1 offline; meanwhile the deployment's own write sets its pay

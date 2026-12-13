@@ -29,6 +29,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       drop: "mutation",
       files: "query",
       forge: "mutation",
+      found: "mutation",
       hand: "mutation",
       ledger: "mutation",
       list: "query",

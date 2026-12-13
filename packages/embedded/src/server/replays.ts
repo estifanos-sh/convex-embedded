@@ -421,6 +421,7 @@ export class Replays {
       await Replays.#authored(run.source, pushed.fields),
     );
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
+    run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
     await new Tagged(pushed.randomSeed).run(async () => {
       const began = marks?.now() ?? 0;
       try {

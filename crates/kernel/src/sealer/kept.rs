@@ -1,6 +1,6 @@
 //! docs/spec/fields/sealed.yaml, Opened, Image
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Digest, Domain, Value};
 
 /// docs/spec/fields/sealed.yaml, Opened, Suited
@@ -28,6 +28,13 @@ pub(crate) struct Place {
     pub(crate) field: String,
 }
 
+/// docs/spec/fields/sealed.yaml, Call
+pub(crate) struct Argument {
+    pub(crate) name: String,
+    pub(crate) audience: Option<String>,
+    pub(crate) placed: (String, String),
+}
+
 /// docs/spec/fields/sealed.yaml, Opened
 #[derive(Default)]
 enum Phase {
@@ -37,10 +44,19 @@ enum Phase {
     Open(Vec<Digest>),
 }
 
+/// docs/spec/fields/sealed.yaml, Call
+pub(crate) type Marked = Vec<(Argument, Value)>;
+
 /// docs/spec/fields/sealed.yaml, Opened, Image
 #[derive(Default)]
 pub(crate) struct Kept {
     opened: Vec<(Value, Vec<Digest>)>,
+    /// docs/spec/fields/sealed.yaml, Call
+    arguments: Vec<(u32, Argument)>,
+    /// docs/spec/fields/sealed.yaml, Call
+    args: Option<Value>,
+    /// docs/spec/fields/sealed.yaml, Call, Opened
+    argued: FxHashSet<Digest>,
     places: FxHashMap<Digest, Place>,
     phase: Phase,
     /// docs/spec/fields/sealed.yaml, Image
@@ -56,6 +72,42 @@ impl Kept {
     /// docs/spec/fields/sealed.yaml, Opened
     pub(crate) fn placed(&self, envelope: &[u8]) -> Option<&Place> {
         self.places.get(&Domain::VALUE.hash(envelope))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call
+    pub(crate) fn argue(&mut self, args: &Value, marked: Marked) {
+        if marked.is_empty() {
+            return;
+        }
+        self.args = Some(args.clone());
+        for (argument, plain) in marked {
+            let n = u32::try_from(self.opened.len()).unwrap_or(u32::MAX);
+            self.opened.push((plain, Vec::new()));
+            self.arguments.push((n, argument));
+        }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call
+    pub(crate) fn arguments(&self) -> impl Iterator<Item = (u32, &Argument, &Value)> + '_ {
+        self.arguments.iter().filter_map(|(n, argument)| {
+            let (plain, _) = self.opened.get(usize::try_from(*n).ok()?)?;
+            Some((*n, argument, plain))
+        })
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call
+    pub(crate) fn args(&mut self) -> Option<Value> {
+        self.args.take()
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call, Opened
+    pub(crate) fn argued(&mut self, envelope: &[u8]) {
+        self.argued.insert(Domain::VALUE.hash(envelope));
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call, Opened
+    pub(crate) fn unread(&self, digest: &Digest) -> bool {
+        self.argued.contains(digest)
     }
 
     /// docs/spec/fields/sealed.yaml, Opened

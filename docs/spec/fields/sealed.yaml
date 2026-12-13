@@ -262,19 +262,26 @@ Unindexed:
 Call:
   rule: >-
     A replicated mutation's sealed arguments, the ones its argument validator declares `e.sealed`,
-    are sealed by the device at the call, before its handler runs: each plaintext is checked
-    against the inner validator (a value it refuses is `EMBEDDED_INVALID_ARGUMENT`, never quoting
-    it) and, where the verified root of the named audience argument's row states it keyless
-    (Audience; sync/keys.yaml, Generation), left plain, never decided by the row's keyed field,
-    which the deployment can write; otherwise
-    encoded in the binary codec and sealed to the keyring that row
-    roots, under this device's sender key of its newest generation; the record, the outbox and
-    every replay carry only the envelope, and a record replayed is never sealed again. A call a
-    worker makes under its page's receipt (runtime/tabs.yaml, Receipt), the first time or carried
-    to a later term, holds the page's plaintext and is sealed as the application's call is. A device-run
-    action's `ctx.runMutation` of a replicated mutation records a push of its own and seals as the
-    application's call does, since the action's arguments are the user's plaintext; a mutation's
-    nested call never seals: a plaintext there is a literal of code the deployment holds.
+    are checked by the device at the call against the inner validator (a value it refuses is
+    `EMBEDDED_INVALID_ARGUMENT`, never quoting it) and sealed at the run's commit, not before its
+    handler runs, so one call creates an audience row and the sealed values it holds, offline as
+    online. The handler sees each as the opaque `Sealed<T>` every handler sees (Blind), held in
+    the run's memory alone, and computes over it with `ctx.open` (Opened). At the commit each is
+    sealed to the audience its declared audience argument names, or, where it declares none, to
+    the audience of the row its run wrote it to (a run that wrote it to no such row is refused
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing), a row its own run inserted rooted then by the id
+    the device minted (sync/keys.yaml, Hosted); where that row's verified root states it keyless
+    (Audience; sync/keys.yaml, Generation) it is left plain, never decided by the row's keyed
+    field, which the deployment can write; otherwise encoded in the binary codec and sealed to the
+    keyring that row roots, under this device's sender key of its newest generation, and written
+    in every field the run stored it in. The record, the outbox and every replay carry only that
+    envelope, a run that throws stores nothing of it, and a record replayed is never sealed again.
+    A call a worker makes under its page's receipt (runtime/tabs.yaml, Receipt), the first time or
+    carried to a later term, holds the page's plaintext and is sealed as the application's call
+    is. A device-run action's `ctx.runMutation` of a replicated mutation records a push of its own
+    and seals as the application's call does, since the action's arguments are the user's
+    plaintext; a mutation's nested call never seals: a plaintext there is a literal of code the
+    deployment holds.
   from: [Envelope, Blind, runtime/tabs.Receipt, principles.NoLoss]
 
 Unkeyed:
@@ -372,12 +379,13 @@ Redacted:
     Convex registers a sealed argument as `v.any()`, so its argument validation never prints a
     value at it, and the deployment decodes each one as an envelope of this layout before the
     handler runs, a hosted call's and a record's replay alike, or else admits it as a plain value
-    only where the audience argument names a row its table's `e.keyed` field states keyless
-    (Audience), checked against the inner validator as Convex checks an argument
+    only where the audience argument names a row its table's `e.keyed` field states keyless, or
+    the argument declares no audience argument (Audience, Call), checked against the inner validator as Convex checks an argument
     (`EMBEDDED_INVALID_ARGUMENT` where it refuses), whether or not the handler writes it: anything
     else is refused
     `EMBEDDED_INVALID_ARGUMENT` with a message that never quotes it, storing and scheduling
-    nothing. A plain Convex caller (an HTTP client, `npx convex run`, a hosted function) cannot
+    nothing; a plain value its run writes to a sealed field of a keyed audience row is refused
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing. A plain Convex caller (an HTTP client, `npx convex run`, a hosted function) cannot
     seal, so a sealed mutation is called from an Embedded client.
   from: [Call, principles.Typed]
 

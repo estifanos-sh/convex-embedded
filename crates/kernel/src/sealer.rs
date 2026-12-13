@@ -14,7 +14,7 @@ use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSp
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
-pub(crate) use kept::{Kept, Place, marked};
+pub(crate) use kept::{Kept, Marked, Place, marked};
 #[cfg(feature = "counters")]
 pub use keys::Bench;
 pub use keys::Share;
@@ -663,15 +663,15 @@ impl Sealer {
     /// docs/spec/fields/sealed.yaml, Call, Unkeyed
     #[inline(never)]
     pub(crate) fn seal(
-        &mut self,
+        &self,
         store: &storage::Step<'_>,
-        entropy: &mut Entropy,
         sealed: &[crate::handlers::SealedArg],
         args: &mut Value,
-    ) -> Result<Vec<Attachment>, Unsealed> {
+    ) -> Result<(Vec<Attachment>, Marked), Unsealed> {
         let mut attaching = Vec::new();
+        let mut marked = Vec::new();
         let Value::Object(object) = args else {
-            return Ok(attaching);
+            return Ok((attaching, marked));
         };
         for crate::handlers::SealedArg {
             name: argument,
@@ -713,8 +713,25 @@ impl Sealer {
                 )
                 .into());
             }
-            let row = match object.get(audience).and_then(Value::as_str) {
-                Some(row) => named(store, &declared.table, row).map_err(Failure::from)?,
+            let named_row = object
+                .get(audience)
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            if !declared.file {
+                let n = u32::try_from(marked.len()).unwrap_or(u32::MAX);
+                marked.push((
+                    kept::Argument {
+                        name: argument.clone(),
+                        audience: named_row,
+                        placed: (table.clone(), field.clone()),
+                    },
+                    plain.clone(),
+                ));
+                object.insert(argument.as_str(), Value::Bytes(kept::mark(n)));
+                continue;
+            }
+            let row = match named_row {
+                Some(row) => named(store, &declared.table, &row).map_err(Failure::from)?,
                 None => None,
             };
             let Some(row) = row else {
@@ -726,50 +743,15 @@ impl Sealer {
                     loading: self.online,
                 });
             };
-            if declared.file {
-                let Some(id) = plain.as_str() else {
-                    continue;
-                };
+            if let Some(id) = plain.as_str() {
                 attaching.push(Attachment {
                     id: id.to_owned(),
                     audience: (declared.table.clone(), row),
                     place: (table.clone(), field.clone()),
                 });
-                continue;
-            }
-            let asking = self.online;
-            let Some(keys) = self.held.keys_mut() else {
-                return Err(match self.unloaded() {
-                    Ok(()) => Unsealed {
-                        failure: Box::new(unheld(
-                            "this device holds no key of the signed-in user's account",
-                        )),
-                        loading: true,
-                    },
-                    Err(failure) => failure.into(),
-                });
-            };
-            let resolved = resolved(store, keys, &declared.table).map_err(Failure::from)?;
-            let resolve = |_: &str, row: &str| resolved.get(row).cloned();
-            let audience = (declared.table.as_str(), row.as_str());
-            let unsealed = |unsealed| unsealed_of(&unsealed, &declared.table, &row);
-            // docs/spec/fields/sealed.yaml, Audience, Call
-            if !keys.keyless(audience, &resolve, asking).map_err(unsealed)? {
-                let encoded = plain.encode();
-                let envelope = keys
-                    .seal(
-                        entropy,
-                        audience,
-                        (table, field),
-                        &encoded,
-                        &resolve,
-                        asking,
-                    )
-                    .map_err(unsealed)?;
-                object.insert(argument.as_str(), Value::Bytes(envelope));
             }
         }
-        Ok(attaching)
+        Ok((attaching, marked))
     }
 
     /// docs/spec/sync/sealer.yaml, Walked
@@ -1291,6 +1273,9 @@ impl Sealer {
                 let Some(Value::Bytes(envelope)) = args.get(&argument.name) else {
                     return None;
                 };
+                if marked(envelope).is_some() {
+                    return None;
+                }
                 let (table, field) = argument.placed.as_ref()?;
                 let declared = self
                     .fields
@@ -1363,6 +1348,81 @@ impl Sealer {
         })
     }
 
+    /// docs/spec/fields/sealed.yaml, Call, Image
+    pub(crate) fn audience_at(
+        &self,
+        store: &storage::Step<'_>,
+        (table, field): (&str, &str),
+        row: &Value,
+    ) -> Result<Option<(String, String)>, Failure> {
+        let Some(declared) = self
+            .fields
+            .get(table)
+            .and_then(|fields| fields.iter().find(|held| held.name == field))
+        else {
+            return Ok(None);
+        };
+        let Some(id) = row.get(&declared.audience).and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let named = match named(store, &declared.table, id)? {
+            Some(named) => Some(named),
+            None => inserted(store, &declared.table, id)?.map(|_| id.to_owned()),
+        };
+        Ok(named.map(|named| (declared.table.clone(), named)))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call
+    pub(crate) fn audience_table(&self, table: &str, field: &str) -> Option<String> {
+        self.fields
+            .get(table)?
+            .iter()
+            .find(|held| held.name == field)
+            .map(|declared| declared.table.clone())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call
+    pub(crate) fn seal_argument(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        (table, field): (&str, &str),
+        audience: &str,
+        plain: &Value,
+    ) -> Result<Option<Vec<u8>>, Unsealed> {
+        let field_audience = self
+            .fields
+            .get(table)
+            .and_then(|fields| fields.iter().find(|held| held.name == field))
+            .map_or_else(String::new, |declared| declared.audience.clone());
+        let mut row = value::Object::with_capacity(1);
+        row.insert(field_audience.as_str(), Value::String(audience.to_owned()));
+        self.seal_written(store, entropy, (table, field), &Value::Object(row), plain)
+    }
+
+    /// docs/spec/sync/keys.yaml, Rooted, Generation; docs/spec/fields/sealed.yaml, Call
+    fn root_inserted(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        audience: &str,
+        row: &str,
+    ) -> Result<Option<String>, Unsealed> {
+        let Some(doc) = inserted(store, audience, row).map_err(Failure::from)? else {
+            return Ok(None);
+        };
+        let keyed = self
+            .keyed_tables
+            .get(audience)
+            .is_none_or(|(field, keyed)| doc.get(field) == Some(keyed));
+        let Some(keys) = self.held.keys_mut() else {
+            return Ok(None);
+        };
+        keys.root_row(entropy, &(audience.to_owned(), row.to_owned()), keyed)
+            .map_err(|error| unloaded(&error))?;
+        Ok(Some(row.to_owned()))
+    }
+
     /// docs/spec/fields/sealed.yaml, Image, Unkeyed
     pub(crate) fn seal_written(
         &mut self,
@@ -1397,7 +1457,10 @@ impl Sealer {
         }
         let audience = declared.table.clone();
         let row = match row.get(&declared.audience).and_then(Value::as_str) {
-            Some(row) => named(store, &audience, row).map_err(Failure::from)?,
+            Some(row) => match named(store, &audience, row).map_err(Failure::from)? {
+                Some(named) => Some(named),
+                None => self.root_inserted(store, entropy, &audience, row)?,
+            },
             None => None,
         };
         let Some(row) = row else {
@@ -2493,6 +2556,21 @@ pub(crate) fn named(
         return Ok(Some(filed.id().to_owned()));
     }
     hosted(store, table, id)
+}
+
+/// docs/spec/fields/sealed.yaml, Call; docs/spec/storage/ids.md, Minted
+fn inserted(
+    store: &storage::Step<'_>,
+    table: &str,
+    id: &str,
+) -> Result<Option<Value>, StorageError> {
+    if value::Minted::decode(id).is_none_or(|minted| minted.table != table) {
+        return Ok(None);
+    }
+    Ok(store
+        .run()
+        .read(table, id)?
+        .and_then(|row| Value::decode(&row.row).ok()))
 }
 
 /// docs/spec/sync/sealer.yaml, Noted
