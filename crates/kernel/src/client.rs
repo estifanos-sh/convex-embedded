@@ -15,6 +15,7 @@ use remote::{
 use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
 
+use crate::broken::Broken;
 use crate::hosted::Asked;
 use crate::outbox::{On, Outbox};
 use crate::watches::Watches;
@@ -206,9 +207,9 @@ impl Client {
         &mut self,
         now: Time,
         moved: remote::link::room::Moved,
-        (outbox, watches): (&mut Outbox, &mut Watches),
+        (outbox, watches, broken): (&mut Outbox, &mut Watches, &mut Broken),
     ) {
-        watches.placed(&moved.rows, outbox);
+        watches.placed(&moved.rows, outbox, broken);
         if moved.placed.is_empty() && moved.left.is_empty() && moved.followed.is_empty() {
             return;
         }
@@ -216,7 +217,7 @@ impl Client {
         self.driver.placed(now, moved.placed);
         self.driver.left(now, moved.left);
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches);
+            self.release(effect, outbox, watches, broken);
         }
     }
 
@@ -230,11 +231,11 @@ impl Client {
         &mut self,
         now: Time,
         (below, asked): (Option<u64>, Option<u64>),
-        (outbox, watches): (&mut Outbox, &mut Watches),
+        (outbox, watches, broken): (&mut Outbox, &mut Watches, &mut Broken),
     ) {
         self.driver.share(now, below, asked);
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches);
+            self.release(effect, outbox, watches, broken);
         }
     }
 
@@ -264,10 +265,11 @@ impl Client {
         records: Vec<remote::Carry>,
         outbox: &mut Outbox,
         watches: &mut Watches,
+        broken: &mut Broken,
     ) {
         self.driver.carry(now, records);
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches);
+            self.release(effect, outbox, watches, broken);
         }
     }
 
@@ -579,6 +581,7 @@ impl Client {
         now: Time,
         outbox: &mut Outbox,
         watches: &mut Watches,
+        broken: &mut Broken,
         brought: Vec<Arrived<'_>>,
     ) {
         let mut frames = VecDeque::from(brought);
@@ -610,9 +613,10 @@ impl Client {
                     },
                     outbox,
                     watches,
+                    broken,
                 );
             } else if let Some((_, input)) = self.waiting.pop_front() {
-                self.input(now, input, outbox, watches);
+                self.input(now, input, outbox, watches, broken);
             } else {
                 break;
             }
@@ -628,12 +632,19 @@ impl Client {
                 .panicked(RemoteExit::panic(payload.as_ref(), None));
         }
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches);
+            self.release(effect, outbox, watches, broken);
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven
-    fn input(&mut self, now: Time, input: Input<'_>, outbox: &mut Outbox, watches: &mut Watches) {
+    fn input(
+        &mut self,
+        now: Time,
+        input: Input<'_>,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+        broken: &mut Broken,
+    ) {
         // docs/spec/runtime/kernel.yaml, Driven
         let input = match input {
             Input::Call {
@@ -650,6 +661,7 @@ impl Client {
                     },
                     outbox,
                     watches,
+                    broken,
                 );
                 return;
             }
@@ -668,7 +680,7 @@ impl Client {
                 .panicked(RemoteExit::panic(payload.as_ref(), None));
         }
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches);
+            self.release(effect, outbox, watches, broken);
         }
     }
 
@@ -712,7 +724,13 @@ impl Client {
         }
     }
 
-    fn release(&mut self, effect: Effect, outbox: &mut Outbox, watches: &mut Watches) {
+    fn release(
+        &mut self,
+        effect: Effect,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+        broken: &mut Broken,
+    ) {
         let effect = match effect {
             Effect::Connect {
                 socket,
@@ -756,7 +774,7 @@ impl Client {
             }
             Effect::Log { route, logged } => return self.logged(route, &logged),
             Effect::Tick(tick) => {
-                watches.remote(&tick, outbox);
+                watches.remote(&tick, outbox, broken);
                 if tick.reconnected {
                     self.report.connections = self.report.connections.saturating_add(1);
                 }
@@ -768,7 +786,7 @@ impl Client {
             }
             Effect::Answer { call, answer } => {
                 let call = match Caller::decode(call) {
-                    None => return self.unaddressable(outbox, watches),
+                    None => return self.unaddressable(outbox, watches, broken),
                     Some(Caller::Nobody) => return,
                     Some(Caller::Identity) => {
                         let Some(answer) = Read::decode(answer) else {
@@ -907,14 +925,14 @@ impl Client {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn unaddressable(&mut self, outbox: &mut Outbox, watches: &mut Watches) {
+    fn unaddressable(&mut self, outbox: &mut Outbox, watches: &mut Watches, broken: &mut Broken) {
         self.driver.panicked(RemoteExit {
             code: "EMBEDDED_INVARIANT",
             message: "an id exceeds the host wire's range".to_owned(),
             ending: remote::Halt::Terminal,
         });
         for effect in self.driver.effects() {
-            self.release(effect, outbox, watches);
+            self.release(effect, outbox, watches, broken);
         }
     }
 }

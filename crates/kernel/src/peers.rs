@@ -15,7 +15,6 @@ use crate::client::Client;
 use crate::outbox::Outbox;
 use crate::rooms::{Approval, Reach, Rooms};
 use crate::slot::Slot;
-use crate::watches::Watches;
 
 /// docs/spec/runtime/kernel.yaml, Listened
 #[derive(Default)]
@@ -360,11 +359,9 @@ impl Peers {
     /// docs/spec/sync/peers.yaml, Carried
     pub(crate) fn carry(
         &mut self,
-        now: value::Time,
         store: &EmbeddedStore,
         client: &mut Client,
-        (outbox, watches): (&mut Outbox, &mut Watches),
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<remote::Carry>, StorageError> {
         for answer in client.carried() {
             if answer.rejected {
                 self.room_work(
@@ -376,11 +373,7 @@ impl Peers {
                 );
             }
         }
-        let carrying = self.rooms.custody(store, client.connected())?;
-        if !carrying.is_empty() {
-            client.carry(now, carrying, outbox, watches);
-        }
-        Ok(())
+        self.rooms.custody(store, client.connected())
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened

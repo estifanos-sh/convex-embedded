@@ -258,6 +258,7 @@ impl Watches {
         watch: Watch,
         outcome: Option<(Done, Option<Value>, &Reads)>,
         lens: &Lens<'_>,
+        broken: &mut crate::broken::Broken,
     ) -> Shown {
         let Some((done, value, reads)) = outcome else {
             return Shown::Unloaded;
@@ -273,20 +274,18 @@ impl Watches {
 
         match done {
             Done::Returned(bytes) => {
-                let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
-                let mut broken = crate::broken::Broken::default();
-                let mut slot = storage::Owed::Fresh(());
-                let job = crate::broken::Broken::held(broken.own(
-                    &store,
+                let job = self.stepped(
+                    broken,
                     crate::broken::Asked::Somebody,
-                    &mut slot,
-                    |_| {
-                        outcome = self.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
-                        self.prune(watch);
+                    |budgets| &mut budgets.formed,
+                    |watches, _| {
+                        outcome =
+                            watches.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
+                        watches.prune(watch);
                         Ok(())
                     },
-                ));
+                );
                 let job = match job {
                     Ok(()) => Ok(()),
                     Err(error) => Err(error.unwrap_or(StorageError::Ended)),
@@ -298,19 +297,16 @@ impl Watches {
                 }
             }
             done => {
-                let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
-                let mut broken = crate::broken::Broken::default();
-                let mut slot = storage::Owed::Fresh(());
-                let job = crate::broken::Broken::held(broken.own(
-                    &store,
+                let job = self.stepped(
+                    broken,
                     crate::broken::Asked::Somebody,
-                    &mut slot,
-                    |_| {
-                        outcome = self.landed(watch, reads, scoped, lens);
+                    |budgets| &mut budgets.formed,
+                    |watches, _| {
+                        outcome = watches.landed(watch, reads, scoped, lens);
                         Ok(())
                     },
-                ));
+                );
                 let job = match job {
                     Ok(()) => Ok(()),
                     Err(error) => Err(error.unwrap_or(StorageError::Ended)),

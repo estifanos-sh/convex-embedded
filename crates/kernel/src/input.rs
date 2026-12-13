@@ -187,7 +187,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads
     pub(super) fn read(&mut self, request: &[u8]) -> Message {
-        let mut answers = std::mem::take(&mut self.answers);
+        let answers = &mut self.answers;
         let mut reply = Message::default();
         let reads = Reads {
             handlers: self.handlers.as_ref(),
@@ -195,23 +195,18 @@ impl Core {
             tally: &self.tally,
             calls: &self.calls,
         };
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
-        let took = match crate::broken::Broken::held(broken.own(
+        match crate::broken::Broken::held(self.broken.own(
             &self.store,
             crate::broken::Asked::Somebody,
-            &mut slot,
+            &mut self.budgets.file,
             |_| {
-                reply = binding::answer_reads(&reads, &mut answers, request);
+                reply = binding::answer_reads(&reads, answers, request);
                 Ok(())
             },
         )) {
             Ok(()) => reply,
-            Err(Some(error)) => Reply::failed(&error.into()).into(),
-            Err(None) => Reply::failed(&Failure::from(StorageError::Ended)).into(),
-        };
-        self.answers = answers;
-        took
+            Err(error) => Reply::failed(&error.unwrap_or(StorageError::Ended).into()).into(),
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Transferred

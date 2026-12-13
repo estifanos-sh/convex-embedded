@@ -626,8 +626,14 @@ impl Core {
                 None
             };
             let lens = lens(self.handlers.as_ref(), &self.calls, self.client.active());
-            self.watches
-                .ran(due.watch, due.run, outcome, &lens, &mut self.outbox);
+            self.watches.ran(
+                due.watch,
+                due.run,
+                outcome,
+                &lens,
+                &mut self.outbox,
+                &mut self.broken,
+            );
         }
     }
 
@@ -652,7 +658,8 @@ impl Core {
                     .map(|job| system_row("_scheduled_jobs", job))
                     .collect(),
             };
-            self.watches.commit(&change, &mut self.outbox);
+            self.watches
+                .commit(&change, &mut self.outbox, &mut self.broken);
         }
     }
 

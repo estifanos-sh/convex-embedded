@@ -13,9 +13,10 @@ use std::sync::Arc;
 
 use binding::{CallRequest, CoreInput, WatchChange, WatchedDoc};
 use remote::{ChangedRow, RemoteTick, TickEvent};
-use storage::{EmbeddedStore, RowKey, StorageError};
+use storage::{EmbeddedStore, Owed, RowKey, StorageError};
 use value::Value;
 
+use crate::broken::{Asked, Broken};
 use crate::handlers::{Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
@@ -41,6 +42,31 @@ struct Watched {
     reads: ReadSet,
     view: View,
     kept: Option<Kept>,
+}
+
+/// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
+struct Budgets {
+    withheld: Owed<()>,
+    image: Owed<()>,
+    heard: Owed<()>,
+    whole: Owed<()>,
+    settled: Owed<()>,
+    bound: Owed<()>,
+    formed: Owed<()>,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            withheld: Owed::Fresh(()),
+            image: Owed::Fresh(()),
+            heard: Owed::Fresh(()),
+            whole: Owed::Fresh(()),
+            settled: Owed::Fresh(()),
+            bound: Owed::Fresh(()),
+            formed: Owed::Fresh(()),
+        }
+    }
 }
 
 /// docs/spec/queries/watches.yaml, Kept
@@ -72,6 +98,7 @@ pub(crate) struct Watches {
     behind: BTreeMap<RowKey, Vec<String>>,
     /// docs/spec/queries/watches.yaml, Late
     late: BTreeSet<Watch>,
+    budgets: Budgets,
     #[cfg(feature = "counters")]
     kept_visits: u64,
     #[cfg(feature = "counters")]
@@ -117,6 +144,7 @@ impl Watches {
             runs: 0,
             behind: BTreeMap::new(),
             late: BTreeSet::new(),
+            budgets: Budgets::default(),
             #[cfg(feature = "counters")]
             kept_visits: 0,
             #[cfg(feature = "counters")]
@@ -322,8 +350,9 @@ impl Watches {
         outcome: Option<(Done, Option<Value>, Reads)>,
         lens: &Lens<'_>,
         outbox: &mut Outbox,
+        broken: &mut Broken,
     ) {
-        self.finished(watch, run, outcome, false, lens, outbox);
+        self.finished(watch, run, outcome, false, lens, (outbox, broken));
     }
 
     /// docs/spec/queries/watches.yaml, Kept
@@ -334,7 +363,7 @@ impl Watches {
         outcome: Option<(Done, Option<Value>, Reads)>,
         replayed: bool,
         lens: &Lens<'_>,
-        outbox: &mut Outbox,
+        (outbox, broken): (&mut Outbox, &mut Broken),
     ) {
         if self
             .watched
@@ -357,18 +386,22 @@ impl Watches {
                 };
                 #[cfg(feature = "counters")]
                 let evaluating = storage::Phase::enter("watch evaluated");
-                let mut shown = self.evaluated(watch, Some((done, value, &reads)), lens);
+                let mut shown = self.evaluated(watch, Some((done, value, &reads)), lens, broken);
                 #[cfg(feature = "counters")]
                 drop(evaluating);
                 let mut set = reads.set;
-                if let Err(error) = self.bound(watch, &reads.pages, &mut set, replayed) {
+                if let Err(error) = self.bound(watch, &reads.pages, &mut set, replayed, broken) {
                     shown = hosted::Shown::Error(binding::CoreAnswer::Failed {
                         failure: binding::Failure::from(error),
                     });
                 }
                 (shown, set, kept)
             }
-            None => (self.evaluated(watch, None, lens), ReadSet::empty(), None),
+            None => (
+                self.evaluated(watch, None, lens, broken),
+                ReadSet::empty(),
+                None,
+            ),
         };
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
@@ -402,7 +435,12 @@ impl Watches {
         }
         #[cfg(feature = "counters")]
         let hearing = storage::Phase::enter("watch heard");
-        entry.view.hear(watch, &mut self.heard, &self.store);
+        entry.view.hear(
+            watch,
+            &mut self.heard,
+            &self.store,
+            (broken, &mut self.budgets.heard),
+        );
         #[cfg(feature = "counters")]
         drop(hearing);
         let holds = awaits && self.holds(watch, &shown);
@@ -419,15 +457,18 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn commit(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
+    pub(crate) fn commit(
+        &mut self,
+        change: &WatchChange,
+        outbox: &mut Outbox,
+        broken: &mut Broken,
+    ) -> u64 {
         let rows = change
             .rows
             .iter()
             .map(|row| (row.table.as_str(), row.id.as_str()));
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
-        let read = Self::withholding(rows, &self.heard, &self.store, &mut broken, &mut slot);
-        self.delivered(change, read.as_ref().ok(), outbox)
+        let read = self.withholding(broken, rows);
+        self.delivered(change, read.as_ref(), outbox)
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched, Recorded
@@ -436,40 +477,53 @@ impl Watches {
         store: &EmbeddedStore,
         rows: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Result<Withheld, StorageError> {
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
-        Self::withholding(rows, &self.heard, store, &mut broken, &mut slot)
+        Self::withheld_by(rows, &self.heard, store)
     }
 
+    /// docs/spec/runtime/kernel.yaml, Watched, Broken
     fn withholding<'a>(
+        &mut self,
+        broken: &mut Broken,
+        rows: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Option<Withheld> {
+        if !self.heard.withholds() {
+            return Some(Withheld::new());
+        }
+        let heard = &self.heard;
+        broken.read(&self.store, &mut self.budgets.withheld, |step| {
+            Self::withheld_by(rows, heard, step)
+        })
+    }
+
+    fn withheld_by<'a>(
         rows: impl Iterator<Item = (&'a str, &'a str)>,
         heard: &Heard,
         store: &EmbeddedStore,
-        broken: &mut crate::broken::Broken,
-        slot: &mut storage::Owed<()>,
     ) -> Result<Withheld, StorageError> {
         let mut withheld = Withheld::new();
         if !heard.withholds() {
             return Ok(withheld);
         }
         for (table, id) in rows {
-            let mut pages = Err(StorageError::Ended);
-            let ran = crate::broken::Broken::held(broken.own(
-                store,
-                crate::broken::Asked::Nobody,
-                slot,
-                |step| {
-                    pages = step.remote().doc().withholding(table, id);
-                    Ok(())
-                },
-            ));
-            let pages = match ran {
-                Ok(()) => pages?,
-                Err(error) => return Err(error.unwrap_or(StorageError::Ended)),
-            };
+            let pages = store.remote().doc().withholding(table, id)?;
             withheld.insert((table.to_owned(), id.to_owned()), pages);
         }
         Ok(withheld)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/lifecycle.yaml, Owed
+    fn stepped<P>(
+        &mut self,
+        broken: &mut Broken,
+        asked: Asked,
+        slot: fn(&mut Budgets) -> &mut Owed<()>,
+        read: impl FnOnce(&mut Self, &storage::Step<'_>) -> Result<P, StorageError>,
+    ) -> Result<P, Option<StorageError>> {
+        let mut owed = std::mem::replace(slot(&mut self.budgets), Owed::Fresh(()));
+        let store = Arc::clone(&self.store);
+        let took = Broken::held(broken.own(&store, asked, &mut owed, |step| read(self, step)));
+        *slot(&mut self.budgets) = owed;
+        took
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -496,7 +550,12 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/sync/peers.yaml, Released
-    pub(crate) fn placed(&mut self, rows: &[(String, String)], outbox: &mut Outbox) {
+    pub(crate) fn placed(
+        &mut self,
+        rows: &[(String, String)],
+        outbox: &mut Outbox,
+        broken: &mut Broken,
+    ) {
         if rows.is_empty() {
             return;
         }
@@ -505,15 +564,15 @@ impl Watches {
             rows: Vec::new(),
         };
         for (table, id) in rows {
-            self.moved(&mut change, table, id);
+            self.moved(&mut change, table, id, broken);
         }
-        self.commit(&change, outbox);
+        self.commit(&change, outbox, broken);
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
-        self.deliver(tick.events.iter().flat_map(|event| {
-            match event {
+    pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox, broken: &mut Broken) {
+        self.deliver(
+            tick.events.iter().flat_map(|event| match event {
                 TickEvent::Revision(revision) => {
                     vec![(revision.table.as_str(), revision.local_document_id.as_str())]
                 }
@@ -528,11 +587,12 @@ impl Watches {
                     })
                     .collect(),
                 _ => Vec::new(),
-            }
-        }));
+            }),
+            broken,
+        );
         self.turned(tick);
         self.followed(tick, outbox);
-        self.kept(tick, outbox);
+        self.kept(tick, outbox, broken);
         self.named(&tick.named, outbox);
         if self.watched.is_empty() {
             return;
@@ -562,7 +622,7 @@ impl Watches {
                 wholesale(into, table);
             } else if fields.is_empty() {
                 if reported.insert((*written, table, id)) {
-                    self.moved(into, table, id);
+                    self.moved(into, table, id, broken);
                 }
             } else {
                 into.rows.push(WatchedDoc {
@@ -578,7 +638,7 @@ impl Watches {
             if let TickEvent::Revision(revision) = event {
                 let (table, id) = (&revision.table, &revision.local_document_id);
                 if reported.insert((false, table, id)) {
-                    self.moved(&mut change, table, id);
+                    self.moved(&mut change, table, id, broken);
                 }
             }
         }
@@ -610,7 +670,7 @@ impl Watches {
     }
 
     /// docs/spec/queries/watches.yaml, `OwnWrites`
-    fn kept(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
+    fn kept(&mut self, tick: &RemoteTick, outbox: &mut Outbox, broken: &mut Broken) {
         let rows: Vec<&RowKey> = tick
             .events
             .iter()
@@ -629,6 +689,7 @@ impl Watches {
         let mut hit = self.deliver(
             rows.iter()
                 .map(|row| (row.table.as_str(), row.document_id.as_str())),
+            broken,
         );
         hit.retain(|watch| self.waits(*watch));
         let tables: BTreeSet<&str> = rows.iter().map(|row| row.table.as_str()).collect();
@@ -735,13 +796,10 @@ impl Watches {
     fn deliver<'a>(
         &mut self,
         rows: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+        broken: &mut Broken,
     ) -> BTreeSet<Reader> {
-        let store = Arc::clone(&self.store);
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
-        let read = Self::withholding(rows.clone(), &self.heard, &store, &mut broken, &mut slot);
-        let held = read.as_ref().ok();
-        self.reached(rows, held)
+        let read = self.withholding(broken, rows.clone());
+        self.reached(rows, read.as_ref())
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
@@ -786,9 +844,13 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    fn moved(&mut self, change: &mut WatchChange, table: &str, id: &str) {
+    fn moved(&mut self, change: &mut WatchChange, table: &str, id: &str, broken: &mut Broken) {
         let doc = if self.readers.stabs(table) {
-            let Ok(doc) = self.image(table, id) else {
+            // docs/spec/runtime/kernel.yaml, Broken
+            let image = broken.read(&self.store, &mut self.budgets.image, |step| {
+                step.doc().image(table, id)
+            });
+            let Some(doc) = image else {
                 wholesale(change, table);
                 return;
             };
@@ -802,27 +864,6 @@ impl Watches {
             doc,
             fields: None,
         });
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Watched
-    fn image(&mut self, table: &str, id: &str) -> Result<Option<Value>, StorageError> {
-        let mut image = Err(StorageError::Ended);
-        let store = Arc::clone(&self.store);
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
-        let ran = crate::broken::Broken::held(broken.own(
-            &store,
-            crate::broken::Asked::Nobody,
-            &mut slot,
-            |step| {
-                image = step.doc().image(table, id);
-                Ok(())
-            },
-        ));
-        match ran {
-            Ok(()) => image,
-            Err(error) => Err(error.unwrap_or(StorageError::Ended)),
-        }
     }
 }
 

@@ -207,7 +207,13 @@ impl View {
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn hear(&mut self, watch: Watch, heard: &mut Heard, store: &EmbeddedStore) {
+    pub(super) fn hear(
+        &mut self,
+        watch: Watch,
+        heard: &mut Heard,
+        store: &EmbeddedStore,
+        (broken, slot): (&mut crate::broken::Broken, &mut storage::Owed<()>),
+    ) {
         heard.edits(watch, self.edits.filed());
         let Some((entry, reading)) = self
             .retained
@@ -228,28 +234,13 @@ impl View {
         if !reading.unpaged() {
             return;
         }
-        let mut pages = Err(StorageError::Ended);
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
-        let ran = crate::broken::Broken::held(broken.own(
-            store,
-            crate::broken::Asked::Nobody,
-            &mut slot,
-            |step| {
-                pages = step.remote().doc().pages(&entry.key);
-                Ok(())
-            },
-        ));
-        let pages = match ran {
-            Ok(()) => pages,
-            Err(error) => Err(error.unwrap_or(StorageError::Ended)),
-        };
+        let pages = broken.read(store, slot, |step| step.remote().doc().pages(&entry.key));
         match pages {
-            Ok(pages) => {
+            Some(pages) => {
                 reading.paged();
                 heard.pages(watch, &mut self.heard, pages);
             }
-            Err(_) => heard.unread(watch),
+            None => heard.unread(watch),
         }
     }
 
@@ -528,7 +519,12 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Formed
     #[inline(never)]
-    pub(crate) fn took(&mut self, lens: &Lens<'_>, outbox: &mut Outbox) {
+    pub(crate) fn took(
+        &mut self,
+        lens: &Lens<'_>,
+        outbox: &mut Outbox,
+        broken: &mut crate::broken::Broken,
+    ) {
         if self.hosts.moved.is_empty()
             && self.hosts.results.is_empty()
             && self.hosts.refused.is_empty()
@@ -543,7 +539,7 @@ impl Watches {
         if self.hosts.scoped.is_empty() {
             return;
         }
-        self.settled(lens);
+        self.settled(lens, broken);
         let mut again = BTreeSet::new();
         let online = self.online();
         for key in results.iter().chain(&refused) {
@@ -577,7 +573,7 @@ impl Watches {
             }
         }
         for watch in again {
-            self.landing(watch, lens, outbox);
+            self.landing(watch, lens, outbox, broken);
         }
         for watch in std::mem::take(&mut self.hosts.copied) {
             self.again(watch);

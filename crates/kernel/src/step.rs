@@ -224,9 +224,16 @@ impl Core {
         let rendered = !moved.is_empty();
         match &mut self.client {
             ClientState::Active(client) => {
-                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+                client.placed(
+                    now,
+                    moved,
+                    (&mut self.outbox, &mut self.watches, &mut self.broken),
+                );
             }
-            ClientState::Idle(_) => self.watches.placed(&moved.rows, &mut self.outbox),
+            ClientState::Idle(_) => {
+                self.watches
+                    .placed(&moved.rows, &mut self.outbox, &mut self.broken);
+            }
         }
         rendered
     }
@@ -272,7 +279,7 @@ impl Core {
             return;
         };
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
-        self.watches.write(&lens, client);
+        self.watches.write(&lens, client, &mut self.broken);
         client.list(now, self.peers.listing());
         client.home(now, self.peers.rooms.asks());
         let sealer = &self.outbox.sealer;
@@ -280,7 +287,11 @@ impl Core {
             sealer.withheld(step)
         });
         if let Some(withheld) = shared {
-            client.share(now, (withheld, None), (&mut self.outbox, &mut self.watches));
+            client.share(
+                now,
+                (withheld, None),
+                (&mut self.outbox, &mut self.watches, &mut self.broken),
+            );
         }
         let wanting = (self.broken).read(&self.store, &mut self.budgets.wanting, |step| {
             step.fields().wanting()
@@ -290,7 +301,13 @@ impl Core {
         }
         let (reads, appends, reloaded) = self.outbox.sealer.wanted();
         client.keyrings(now, reads, appends, reloaded);
-        client.run(now, &mut self.outbox, &mut self.watches, frames);
+        client.run(
+            now,
+            &mut self.outbox,
+            &mut self.watches,
+            &mut self.broken,
+            frames,
+        );
         self.peers.moved(client.listed());
         // docs/spec/sync/keys.yaml, Held
         let (sealer, sealing) = (&mut self.outbox.sealer, &mut self.sealing);
@@ -307,7 +324,7 @@ impl Core {
                 client.share(
                     now,
                     (now_withheld, None),
-                    (&mut self.outbox, &mut self.watches),
+                    (&mut self.outbox, &mut self.watches, &mut self.broken),
                 );
             }
         }
@@ -316,7 +333,11 @@ impl Core {
             peers.keyrings(sealing, outbox)
         });
         let linked = linked.is_some_and(|(linked, moved)| {
-            client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+            client.placed(
+                now,
+                moved,
+                (&mut self.outbox, &mut self.watches, &mut self.broken),
+            );
             linked
         });
         let keyed = turned == Some(true) || linked;
@@ -330,15 +351,27 @@ impl Core {
             }
         }
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
-        self.watches.took(&lens, &mut self.outbox);
+        self.watches.took(&lens, &mut self.outbox, &mut self.broken);
         self.watches.report(&mut self.outbox);
         let moved = self.peers.land(&self.store, client, &mut self.broken);
-        client.placed(now, moved, (&mut self.outbox, &mut self.watches));
-        self.broken
-            .read(&self.store, &mut self.budgets.peer_carry, |store| {
-                self.peers
-                    .carry(now, store, client, (&mut self.outbox, &mut self.watches))
-            });
+        client.placed(
+            now,
+            moved,
+            (&mut self.outbox, &mut self.watches, &mut self.broken),
+        );
+        let peers = &mut self.peers;
+        let carrying = (self.broken).read(&self.store, &mut self.budgets.peer_carry, |store| {
+            peers.carry(store, client)
+        });
+        if let Some(carrying) = carrying.filter(|carrying| !carrying.is_empty()) {
+            client.carry(
+                now,
+                carrying,
+                &mut self.outbox,
+                &mut self.watches,
+                &mut self.broken,
+            );
+        }
         let report = client.report();
         let down = (report.tick.as_ref()).is_some_and(|tick| tick.connected == Some(false));
         self.reported(now, report);
@@ -468,7 +501,8 @@ impl Core {
             tables: vec![sealer::KEYS.to_owned()],
             rows: Vec::new(),
         };
-        self.watches.commit(&change, &mut self.outbox);
+        self.watches
+            .commit(&change, &mut self.outbox, &mut self.broken);
         self.calls.landed();
         rooting || self.watches.owing() || self.calls.owed()
     }

@@ -309,7 +309,9 @@ impl Core {
             }
             CoreInput::Commit { call, change } => {
                 self.replication.owe();
-                let at = self.watches.commit(&change, &mut self.outbox);
+                let at = self
+                    .watches
+                    .commit(&change, &mut self.outbox, &mut self.broken);
                 self.outbox.settle_at(
                     call,
                     CoreAnswer::Committed { at: signed(at) },

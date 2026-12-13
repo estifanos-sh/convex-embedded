@@ -18,7 +18,13 @@ use super::{Last, Lens, Ran, keyed, retained};
 
 impl Watches {
     /// docs/spec/queries/watches.yaml, Kept
-    pub(super) fn landing(&mut self, watch: Watch, lens: &Lens<'_>, outbox: &mut Outbox) {
+    pub(super) fn landing(
+        &mut self,
+        watch: Watch,
+        lens: &Lens<'_>,
+        outbox: &mut Outbox,
+        broken: &mut crate::broken::Broken,
+    ) {
         let written = self.hosts.copied.remove(&watch);
         let kept = self
             .watched
@@ -27,7 +33,7 @@ impl Watches {
             .filter(|kept| {
                 !self.queued.contains(&watch)
                     && !kept.reads.set.reaches(&self.sealing)
-                    && (!written || self.whole(watch))
+                    && (!written || self.whole(watch, broken))
             });
         let Some(kept) = kept else {
             #[cfg(feature = "counters")]
@@ -41,7 +47,7 @@ impl Watches {
             Some((Done::Returned(kept.bytes), kept.value, kept.reads)),
             true,
             lens,
-            outbox,
+            (outbox, broken),
         );
     }
 
@@ -52,7 +58,9 @@ impl Watches {
         pages: &[Paged],
         set: &mut ReadSet,
         kept: bool,
+        broken: &mut crate::broken::Broken,
     ) -> Result<(), StorageError> {
+        let store = Arc::clone(&self.store);
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return Ok(());
         };
@@ -81,28 +89,21 @@ impl Watches {
             };
             let table = table.to_owned();
             let named = read.fields.clone();
-            let image = |id: &str| {
-                let mut found = Err(StorageError::Ended);
-                let mut broken = crate::broken::Broken::default();
-                let mut slot = storage::Owed::Fresh(());
-                let took = broken.own(
-                    &self.store,
-                    crate::broken::Asked::Nobody,
-                    &mut slot,
-                    |step| {
-                        found = step.doc().image(&table, id);
-                        Ok(())
-                    },
-                );
-                took.ok()
-                    .and_then(|_| found.ok())
-                    .flatten()
-                    .and_then(|row| match row {
-                        Value::Object(row) => Some(key_of(&row, &named)),
-                        _ => None,
-                    })
-            };
-            let key = stood(key, &named, &mut |id| Ok::<_, StorageError>(image(id)))?;
+            let budget = &mut self.budgets.bound;
+            // docs/spec/queries/watches.yaml, Unreturned
+            let key = stood(key, &named, &mut |id| {
+                let image = crate::broken::Broken::held(broken.own(
+                    &store,
+                    crate::broken::Asked::Somebody,
+                    budget,
+                    |step| step.doc().image(&table, id),
+                ))
+                .map_err(|error| error.unwrap_or(StorageError::Ended))?;
+                Ok::<_, StorageError>(image.and_then(|row| match row {
+                    Value::Object(row) => Some(key_of(&row, &named)),
+                    _ => None,
+                }))
+            })?;
             let Some(window) = set.windows.get_mut(at) else {
                 continue;
             };
@@ -155,7 +156,7 @@ impl Watches {
     }
 
     /// docs/spec/queries/watches.yaml, Kept
-    pub(super) fn whole(&mut self, watch: Watch) -> bool {
+    pub(super) fn whole(&mut self, watch: Watch, broken: &mut crate::broken::Broken) -> bool {
         let store = Arc::clone(&self.store);
         let mut whole = false;
         let Some(entry) = self.watched.get_mut(&watch) else {
@@ -171,12 +172,10 @@ impl Watches {
             return false;
         };
         let view = &mut entry.view;
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
         let took = crate::broken::Broken::held(broken.own(
             &store,
             crate::broken::Asked::Nobody,
-            &mut slot,
+            &mut self.budgets.whole,
             |step| {
                 whole = retained(step, view, &key)?
                     && view.retained.as_ref().is_some_and(|kept| {
@@ -225,9 +224,14 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    pub(crate) fn write(&mut self, lens: &Lens<'_>, client: &mut Client) {
+    pub(crate) fn write(
+        &mut self,
+        lens: &Lens<'_>,
+        client: &mut Client,
+        broken: &mut crate::broken::Broken,
+    ) {
         if !self.hosts.scoped.is_empty() {
-            self.settled(lens);
+            self.settled(lens, broken);
         }
         let whole = std::mem::take(&mut self.hosts.fresh);
         if !whole && !self.hosts.scope.moved() {
@@ -270,22 +274,19 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
-    pub(super) fn settled(&mut self, lens: &Lens<'_>) {
+    pub(super) fn settled(&mut self, lens: &Lens<'_>, broken: &mut crate::broken::Broken) {
         if self.hosts.pending.is_empty() && self.hosts.identity.as_deref() == Some(lens.partition) {
             return;
         }
-        let store = Arc::clone(&self.store);
-        let mut broken = crate::broken::Broken::default();
-        let mut slot = storage::Owed::Fresh(());
-        let _took = crate::broken::Broken::held(broken.own(
-            &store,
+        let _settled = self.stepped(
+            broken,
             crate::broken::Asked::Nobody,
-            &mut slot,
-            |_| {
-                self.settle(lens);
+            |budgets| &mut budgets.settled,
+            |watches, _| {
+                watches.settle(lens);
                 Ok(())
             },
-        ));
+        );
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
