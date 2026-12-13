@@ -1,5 +1,13 @@
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  Keyboard,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackHeaderRightView, ScreenStackItem } from "react-native-screens";
 
@@ -162,7 +170,9 @@ export function TopBar({
  * `done` is iOS's Done: a Material bottom sheet closes by its drag or its scrim. iOS's native sheet
  * sizes and places a ScrollView that is its content's direct child over whatever sits beside it,
  * so the head stays a view of its own and the scroll and the footer share one body; that sheet
- * moves for no keyboard, so the body takes the part of it the keyboard covers as padding.
+ * moves for no keyboard, so the body takes the part of it the keyboard covers as padding. The
+ * keyboard's height measures that part: a sheet's own layout starts at its top, never at its place
+ * in the window, so a measure in the window says nothing about where the keyboard falls on it.
  */
 export function Sheet({
   screen,
@@ -187,25 +197,27 @@ export function Sheet({
   const insets = useSafeAreaInsets();
   const close = () => navigator.dismissed(screen);
   const dialog = full && !ios;
-  const body = useRef<ComponentRef<typeof View>>(null);
-  const [covered, setCovered] = useState(0);
+  const window = useWindowDimensions();
+  const [keyboard, setKeyboard] = useState(0);
+  const [width, setWidth] = useState(0);
   useEffect(() => {
     if (!ios) return;
-    const moved = Keyboard.addListener("keyboardWillChangeFrame", (event) => {
-      body.current?.measureInWindow((_x, y, _width, height) => {
-        Keyboard.scheduleLayoutAnimation(event);
-        setCovered(Math.max(0, y + height - event.endCoordinates.screenY - insets.bottom));
-      });
+    const shown = Keyboard.addListener("keyboardWillShow", (event) => {
+      Keyboard.scheduleLayoutAnimation(event);
+      setKeyboard(event.endCoordinates.height);
     });
     const hidden = Keyboard.addListener("keyboardWillHide", (event) => {
       Keyboard.scheduleLayoutAnimation(event);
-      setCovered(0);
+      setKeyboard(0);
     });
     return () => {
-      moved.remove();
+      shown.remove();
       hidden.remove();
     };
-  }, [insets.bottom]);
+  }, []);
+  // An edge-attached sheet (a phone's) ends at the window's foot, under the keyboard; a floating
+  // form sheet (an iPad's) is one UIKit moves clear of the keyboard itself.
+  const covered = width === window.width ? Math.max(0, keyboard - insets.bottom) : 0;
 
   return (
     <ScreenStackItem
@@ -245,7 +257,10 @@ export function Sheet({
           </View>
         </View>
       )}
-      <View ref={body} style={[styles.sheetBody, { paddingBottom: covered }]}>
+      <View
+        onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+        style={[styles.sheetBody, { paddingBottom: covered }]}
+      >
         <ScrollView
           contentContainerStyle={[styles.sheetContent, { paddingBottom: insets.bottom + space.xl }]}
           keyboardShouldPersistTaps="handled"
