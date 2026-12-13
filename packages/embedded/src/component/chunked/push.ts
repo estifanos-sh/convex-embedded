@@ -17,7 +17,7 @@ import type { Doc } from "../server";
 import { Folds as Chunked } from "./folds";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
-import { Log, type Entry } from "./log";
+import { type Admitted, Log, type Entry, type Logged as Admission } from "./log";
 import { type Logged, Records, writerTie } from "./records";
 import { type Snap, Snapshot, spelled } from "./snapshot";
 import { FIRST, type Pair, type Version, digest } from "./version";
@@ -162,7 +162,7 @@ export class Push {
   readonly #edits = new Map<string, Edited[]>();
   readonly #ops = new Map<string, ArrayBuffer[]>();
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
-  #viewed: Map<string, Viewed> | undefined;
+  #viewed: { readonly fields: Map<string, Viewed>; readonly writer: Snap } | undefined;
   readonly #causes = new Map<number, string>();
   readonly #admits = new Map<number, Admit>();
   readonly #rows = new Map<string, Set<string>>();
@@ -260,8 +260,24 @@ export class Push {
     return this.born.has(`${place.table}\u0000${place.rowId}`);
   }
 
-  /** {@link Behind}, {@link Snapshot}, {@link Born} */
-  async #view(): Promise<Map<string, Viewed>> {
+  /** {@link Born} */
+  #bare(field: string, writer: Snap): Viewed {
+    const { value, digest } = this.source.stored(field);
+    return {
+      value,
+      digest,
+      snap: Snapshot.join(Snapshot.born(field, this.call.writer, this.source.now), writer),
+      bytes: 0,
+      current: true,
+    };
+  }
+
+  /** {@link Behind}, {@link Snapshot} */
+  async admission(): Promise<Doc<"admissions"> | null> {
+    return await new Snapshot((await this.#read()).writer).admission(this.call.writer);
+  }
+
+  async #read(): Promise<{ readonly fields: Map<string, Viewed>; readonly writer: Snap }> {
     if (this.#viewed !== undefined) return this.#viewed;
     const read = this.places.filter((place) => !this.#born(place));
     const checked = await this.source.check({
@@ -279,26 +295,17 @@ export class Push {
           current: true,
         });
     }
-    const now = this.source.now;
-    for (const place of this.places) {
-      const kind = this.source.kind(place.table, place.name);
-      if (kind === undefined || !this.#born(place)) continue;
-      const { value, digest } = this.source.stored(place.field);
-      viewed.set(place.field, {
-        value,
-        digest,
-        snap: Snapshot.join(Snapshot.born(place.field, this.call.writer, now), checked.writer),
-        bytes: 0,
-        current: true,
-      });
-    }
-    this.#viewed = viewed;
-    return viewed;
+    this.#viewed = { fields: viewed, writer: checked.writer };
+    return this.#viewed;
   }
 
+  /** {@link Born} */
   async #open(held: Place, kind: Kind): Promise<Held> {
     const place = { field: held.field, table: held.table, rowId: held.rowId, name: held.name };
-    const checked = (await this.#view()).get(held.field);
+    const read = await this.#read();
+    const checked = this.#born(place)
+      ? this.#bare(held.field, read.writer)
+      : read.fields.get(held.field);
     if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
     const asked = {
       field: held.field,
@@ -497,6 +504,13 @@ export class Push {
   static async #render(this: void, holding: Held): Promise<Value> {
     holding.shown ??= await holding.head.render();
     return holding.shown;
+  }
+
+  /** {@link Respelled} */
+  async shown(field: string): Promise<Value> {
+    const holding = this.#fields.get(field);
+    if (holding === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unprepared");
+    return await Push.#render(holding);
   }
 
   static #digest(this: void, holding: Held, value: Value): string {
@@ -953,6 +967,7 @@ export class Push {
 
   /** {@link Hold}, {@link Holds}, {@link Woken}, {@link Behind}, {@link Adopted}, {@link Replay} */
   async log(
+    admitted: Admitted<Admission>,
     identity?: string,
     after: Partial<Usage> = {},
   ): Promise<{ landed: Landed[]; woken: Wake[]; entered: readonly Entered[] }> {
@@ -1013,6 +1028,7 @@ export class Push {
           ...(through === undefined ? {} : { held: through }),
         },
         verdicts,
+        admitted,
       )
       .catch(async (error: unknown) => {
         throw (await this.source.refuse(error)) ?? error;

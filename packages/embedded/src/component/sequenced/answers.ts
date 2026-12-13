@@ -181,13 +181,6 @@ export const admissionRowValidator = () =>
   });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;
 
-export const admittedValidator = () =>
-  v.object({
-    ...answerValidator().fields,
-    admitted: v.boolean(),
-    admission: admissionValidator(),
-  });
-
 export const cursorValidator = () => v.object({ ts: v.int64(), seq: v.number() });
 
 /** {@link Feed}, {@link Diverged}, {@link Reread} */

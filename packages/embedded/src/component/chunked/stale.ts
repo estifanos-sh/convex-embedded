@@ -1,12 +1,12 @@
 import type { FunctionReturnType } from "convex/server";
 
 import { api, internal } from "../_generated/api";
-import type { Doc, Id, MutationCtx } from "../server";
+import type { Doc, MutationCtx } from "../server";
 import { Meter } from "../meter";
 import { Room } from "../room";
 import { Receipts } from "../sequenced/receipts";
 import { Folder } from "./fold";
-import { Log } from "./log";
+import { type Admitted, Log, type Logged } from "./log";
 import { ConvexStore, type Chunked, type Fields } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Version } from "./version";
@@ -36,13 +36,11 @@ const CHUNKED: readonly Chunked[] = [
 
 /** {@link Behind}, {@link Hold}, {@link StaleLaw} */
 export class Stale implements Source {
-  /** {@link Hold} */
-  #admitted: Id<"admissions"> | undefined;
-
   constructor(
     private readonly ctx: MutationCtx,
     private readonly rows: ReadonlyMap<string, Row>,
     private readonly kinds: ReadonlyMap<string, Kind>,
+    private readonly room: Room,
   ) {}
 
   get now(): bigint {
@@ -73,7 +71,6 @@ export class Stale implements Source {
       );
       if (rest.at !== this.now) throw Unpushed.encode({ kind: "unsnapshot" });
       read ??= rest;
-      this.#admitted ??= this.#admission(rest.writer.admissions);
       const next = Paged.decode(answered);
       if (next.length === 0 && page.length > 0)
         throw hostedError("EMBEDDED_INVARIANT", "a push's view answered no field");
@@ -184,8 +181,7 @@ export class Stale implements Source {
         const { each, row } = one;
         if (!answer.held) throw Unpushed.encode({ kind: "held" });
         held.add(each.place.field);
-        if (row.room !== undefined)
-          await new Room(this.ctx).folded(each.place, taken[at] ?? [], row.room);
+        if (row.room !== undefined) await this.room.folded(each.place, taken[at] ?? [], row.room);
         const { folded } = answer;
         if (folded.kind !== "folded" || !folded.entered) continue;
         const { table, rowId, name } = each.place;
@@ -217,26 +213,15 @@ export class Stale implements Source {
   }
 
   /** {@link Hold} */
-  async log(logs: Logs, verdicts: readonly Kept[]): Promise<void> {
+  async log(logs: Logs, verdicts: readonly Kept[], admitted: Admitted<Logged>): Promise<void> {
     await new Receipts(this.ctx.db, logs.writer).hold(verdicts);
-    const admitted =
-      this.#admitted === undefined ? null : await this.ctx.db.get("admissions", this.#admitted);
-    await new Log(new ConvexStore(this.ctx)).write(
-      {
-        ...logs,
-        forget: logs.forget.flatMap((id) => {
-          const marker = this.ctx.db.normalizeId("chunkMarkers", id);
-          return marker === null ? [] : [marker];
-        }),
-      },
-      true,
-      admitted?.writer === logs.writer ? admitted : undefined,
-    );
-  }
-
-  #admission(docs: readonly unknown[]): Id<"admissions"> | undefined {
-    const id: unknown = Reflect.get(Object(docs[0]), "_id");
-    return (typeof id === "string" && this.ctx.db.normalizeId("admissions", id)) || undefined;
+    await new Log(new ConvexStore(this.ctx), admitted).write({
+      ...logs,
+      forget: logs.forget.flatMap((id) => {
+        const marker = this.ctx.db.normalizeId("chunkMarkers", id);
+        return marker === null ? [] : [marker];
+      }),
+    });
   }
 
   async refuse(error: unknown): Promise<Error | undefined> {

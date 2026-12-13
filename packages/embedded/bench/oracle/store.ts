@@ -267,7 +267,12 @@ export type Used = Record<
 >;
 
 /** Documents read and written, by table. */
-export type Tabled = { read: Record<string, number>; written: Record<string, number> };
+export type Tabled = {
+  read: Record<string, number>;
+  written: Record<string, number>;
+  /** The distinct documents a committed write wrote, by table. */
+  rows?: Record<string, number>;
+};
 
 /** One transaction: reads at its version, writes into tables it copied from it. */
 class Txn {
@@ -388,7 +393,7 @@ class Txn {
     };
   }
 
-  charge(kind: keyof Tabled, table: string): void {
+  charge(kind: "read" | "written", table: string): void {
     this.tabled[kind][table] = (this.tabled[kind][table] ?? 0) + 1;
   }
 
@@ -921,7 +926,12 @@ export class Versions implements HostedIds {
       );
     this.footprint = { reads: txn.reads, writes: txn.writes };
     this.spent = txn.used;
-    this.tabled = txn.tabled;
+    const rows: Record<string, number> = {};
+    for (const key of new Set(txn.writes.map(({ table, id }) => `${table}\u0000${id}`))) {
+      const table = key.split("\u0000")[0] ?? "";
+      rows[table] = (rows[table] ?? 0) + 1;
+    }
+    this.tabled = { ...txn.tabled, rows };
   }
 
   /** Every version after `version` undone, as if the mutations that committed them never ran. */

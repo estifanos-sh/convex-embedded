@@ -1374,6 +1374,46 @@ theorem judged_holds (step : St → Op → Option St) (s : St) (records : List (
     obtain ⟨stepped, tail⟩ := agrees
     simp [foldOps, stepped, lastWritten, ih v tail]
 
+/-- The push's records in turn (`fields/log.yaml, Hold`): each run is handed the state the
+records before it left, its input, and answers its op and the state its run left. -/
+def handed : St → List (St → Op × St) → List (St × Op × St)
+  | _, [] => []
+  | s, r :: rs => (s, (r s).1, (r s).2) :: handed (r s).2 rs
+
+/-- A record's compile, diffed from the value its run was handed, steps that value to the one
+its run left (`fields/merge.yaml, Merged, Head`). -/
+def Compiles (step : St → Op → Option St) (runs : List (St → Op × St)) : Prop :=
+  ∀ r ∈ runs, ∀ x, step x (r x).1 = some (r x).2
+
+/-- Model A: every record of the push ran on the value the fold reaches before it, and the fold
+reaches each record in turn and flips none (`handed_merged`). -/
+theorem handed_merged (step : St → Op → Option St) (s : St) (runs : List (St → Op × St))
+    (compiles : Compiles step runs) :
+    (∀ pre x o v post, handed s runs = pre ++ (x, o, v) :: post →
+      foldOps step s (pre.map (·.2.1)) = some x) ∧
+    foldOps step s ((handed s runs).map (·.2.1)) =
+      some (lastWritten s ((handed s runs).map (·.2))) := by
+  induction runs generalizing s with
+  | nil =>
+    refine ⟨fun pre x o v post h => ?_, rfl⟩
+    cases pre <;> simp [handed] at h
+  | cons r rs ih =>
+    have here : step s (r s).1 = some (r s).2 := compiles r (by simp) s
+    have rest : Compiles step rs := fun q hq => compiles q (by simp [hq])
+    obtain ⟨inputs, folds⟩ := ih (r s).2 rest
+    refine ⟨fun pre x o v post h => ?_, ?_⟩
+    · cases pre with
+      | nil =>
+        simp [handed] at h
+        obtain ⟨hx, -, -, -⟩ := h
+        simp [foldOps, hx]
+      | cons p pre =>
+        simp [handed] at h
+        obtain ⟨hp, htail⟩ := h
+        subst hp
+        simp [foldOps, here, inputs pre x o v post htail]
+    · simp [handed, foldOps, here, lastWritten, folds]
+
 end Ends
 
 /-! ## A write after a reopen while a held view waits filed (lane wheldreopen)

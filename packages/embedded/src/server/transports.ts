@@ -8,7 +8,7 @@ import {
 import { v } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
-import { ranValidator, runValidator } from "./batch";
+import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
 import { Mutation } from "./mutation";
 import { Queried } from "./queried";
@@ -84,10 +84,10 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
       get args() {
         return { [Transport.FIELD]: v.any() };
       },
-      handler: async (ctx: Ctx, { [Transport.FIELD]: run }: Record<string, unknown>) =>
+      handler: async (ctx: Ctx, { [Transport.FIELD]: step }: Record<string, unknown>) =>
         Crossed.encode(
-          ranValidator(),
-          await new Runs(ctx, replaying).run(Crossed.decode(runValidator(), run)),
+          steppedValidator(),
+          await new Runs(ctx, replaying).run(Crossed.decode(stepValidator(), step)),
         ),
     });
   }

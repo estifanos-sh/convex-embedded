@@ -126,16 +126,13 @@ Cut:
     `closed_one`, `cut_closed`, `landed_cut`, `rendered_cut`, `pending_cut`, `rendered_closed`,
     `rendered_one`, `answered_one`; torn otherwise, `split_torn`, `hosted_counters`). In a push, a
     record's run writing a held field it does not name writes it through the hosted path (fields/log.yaml,
-    Hosted), below every later record of the call: the run ends before the first later record
-    holding the field, and the next run's `fields:push` reads the field on what that write left,
-    never adopting it as an outside write nor starting the field a second time; a chunk row keys at
-    its record's place in the push (fields/log.yaml, Cursor). No record of the call before that
-    write folds above it: a run's `fields:push` folds its records only after its run
-    (fields/log.yaml, Hold), so a write over a field an earlier record of the call logged would
-    stand on `S` without them and fold below them; the record's run rolls back instead, the
-    records of its run before it run again, and the call answers those and ends before it, and its
-    device pushes it again on what they left, as Convex runs a mutation on what the last one
-    committed (sync/push.yaml, Carried). A row's held fields land at one bound, its settle and its
+    Hosted), below every later record of the call: the push's step folds the record's write as its
+    run returns, and the step of each later record holding the field prepares it on what that write
+    left, never adopting it as an outside write nor starting the field a second time; a chunk row
+    keys at its record's place in the push (fields/log.yaml, Cursor). No record of the call before
+    that write folds above it: each record's step folds it before the next record runs
+    (fields/log.yaml, Hold), so the write stands on `S` with every earlier record of the call, as
+    Convex runs a mutation on what the last one committed. A row's held fields land at one bound, its settle and its
     hold folding them together (fields/log.yaml, Slice, Hold).
   from: [principles.Convex, principles.Deterministic, Record, Frontier, fields/log.Cursor]
   checked: [torn, pending, row]

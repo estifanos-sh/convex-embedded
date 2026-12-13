@@ -14,7 +14,8 @@ import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { decodeNamed, decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
 import { Replicas } from "./sequenced/replicas";
-import { Frames } from "./frames";
+import { type Framed, Frames } from "./frames";
+import type { Taken } from "./chunked/fold";
 import type { Doc, Id, MutationCtx } from "./server";
 import type {
   Departed,
@@ -110,6 +111,13 @@ const REFERENCE = 60;
 export class Room {
   readonly #keys = new Map<string, { key: CryptoKey; era: Era } | null>();
   readonly #frames: Frames;
+  /** {@link Ranked} */
+  #units:
+    | Map<
+        string,
+        { held: Doc<"roomUnits"> | null; row: Omit<Doc<"roomUnits">, "_id" | "_creationTime"> }
+      >
+    | undefined;
 
   constructor(private readonly ctx: MutationCtx) {
     this.#frames = new Frames(ctx.db);
@@ -118,6 +126,7 @@ export class Room {
   /** {@link Ranked} */
   async admit(writer: string, counter: number, frames: readonly RoomFrame[]): Promise<Verified[]> {
     const out: Verified[] = [];
+    const known = new Map<string, Framed>();
     for (const frame of frames) {
       const verified = await this.#verify(frame);
       if (
@@ -142,8 +151,14 @@ export class Room {
           digest: verified.digest,
           reference: verified.bytes,
         });
+      for (const { room, reference } of [
+        ...held,
+        { room: verified.room, reference: verified.bytes },
+      ])
+        known.set(room, Frames.decode(reference));
       out.push(verified);
     }
+    if (frames.length > 0) this.#frames.know(writer, counter, known);
     return out;
   }
 
@@ -329,14 +344,14 @@ export class Room {
   }
 
   /** {@link Ranked} */
-  async references(
-    taken: readonly { writer: string; counter: number }[],
-    room: string,
-  ): Promise<Rendered[]> {
+  async references(taken: readonly Taken[], room: string): Promise<Rendered[]> {
     const scope = decodeNamed(room);
     const out: Rendered[] = [];
-    for (const { writer, counter } of taken) {
-      const reference = (await this.#frames.framed(writer, counter)).get(room);
+    for (const { writer, counter, reference: handed } of taken) {
+      const reference =
+        handed === undefined
+          ? (await this.#frames.framed(writer, counter)).get(room)?.reference
+          : Frames.decode(handed).reference;
       out.push({
         writer,
         counter,
@@ -351,14 +366,14 @@ export class Room {
     writer: string,
     counters: readonly number[],
     room: string,
-  ): Promise<Map<number, Held>> {
+  ): Promise<Map<number, { rank: Held; bytes: ArrayBuffer }>> {
     return await this.#frames.ranks(writer, counters, room);
   }
 
   /** {@link Ranked} */
   async folded(
     { table, rowId, name }: { table: string; rowId: string; name: string },
-    taken: readonly { writer: string; counter: number }[],
+    taken: readonly Taken[],
     room: string,
   ): Promise<void> {
     if (taken.length > 0)
@@ -373,10 +388,16 @@ export class Room {
   ): Promise<void> {
     const last = records.at(-1);
     if (last === undefined) return;
-    const held = await this.ctx.db
-      .query("roomUnits")
-      .withIndex("by_unit", (q) => q.eq("table", table).eq("rowId", rowId).eq("unit", unit))
-      .unique();
+    const key = `${table}\u0000${rowId}\u0000${unit}`;
+    const rendered = this.#units?.get(key);
+    const stored =
+      rendered === undefined
+        ? await this.ctx.db
+            .query("roomUnits")
+            .withIndex("by_unit", (q) => q.eq("table", table).eq("rowId", rowId).eq("unit", unit))
+            .unique()
+        : rendered.held;
+    const held = rendered === undefined ? stored : rendered.row;
     const marks =
       held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
     for (const { frame } of records)
@@ -425,8 +446,23 @@ export class Room {
       }).slice().buffer,
       cells: cellsOut,
     };
-    if (held === null) await this.ctx.db.insert("roomUnits", row);
-    else await this.ctx.db.replace("roomUnits", held._id, row);
+    if (this.#units !== undefined) this.#units.set(key, { held: stored, row });
+    else if (stored === null) await this.ctx.db.insert("roomUnits", row);
+    else await this.ctx.db.replace("roomUnits", stored._id, row);
+  }
+
+  /** {@link Ranked} */
+  defer(): void {
+    this.#units ??= new Map();
+  }
+
+  /** {@link Ranked} */
+  async close(): Promise<void> {
+    const units = [...(this.#units?.values() ?? [])];
+    this.#units = undefined;
+    for (const { held, row } of units)
+      if (held === null) await this.ctx.db.insert("roomUnits", row);
+      else await this.ctx.db.replace("roomUnits", held._id, row);
   }
 
   /** {@link Ranked} */

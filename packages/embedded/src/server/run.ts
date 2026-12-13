@@ -61,8 +61,6 @@ export interface Replayed {
   readonly replay: Rerun;
   readonly files: readonly Filed[];
   readonly source: (capture: () => Capture) => Bases;
-  /** {@link Replay} */
-  readonly logging: Partial<Usage>;
 }
 
 /** {@link RunLaw} */
@@ -218,6 +216,7 @@ export class Run {
     await this.#settled();
     await this.#collect();
     await this.capture.seat();
+    await this.capture.flush();
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
     const { restores } = this.capture;
@@ -255,6 +254,7 @@ export class Run {
   /** {@link Seated} */
   async close(): Promise<void> {
     await this.capture.seat([], true);
+    await this.capture.flush();
     await this.#collect();
     this.#refuse();
   }
@@ -280,21 +280,19 @@ export class Run {
   }
 
   /** {@link Replay}, {@link Fence} */
-  #owing(logged = false): Partial<Usage> {
-    const logging = this.replayed?.logging;
-    if (logging === undefined) return Meter.fences(this.capture.fences);
+  #owing(): Partial<Usage> {
+    if (this.replayed === undefined) return Meter.fences(this.capture.fences);
     const unread = this.#holds.filter(({ rowId }) => !this.capture.ledger.wrote(rowId)).length;
-    return Meter.plus(logged ? {} : Meter.plus(logging, Meter.fences(this.capture.fences)), {
+    return Meter.plus(Meter.fences(this.capture.fences), {
       databaseQueries: unread * LIMITS.heldRowIndexRanges,
     });
   }
 
   /** {@link Replay} */
-  async owe(logged: boolean, rendering = false): Promise<void> {
-    const rendered = this.installation.loads.of(this.installation.component.fields.rendered);
+  async owe(): Promise<void> {
     Meter.held(
       await this.ctx.meta.getTransactionMetrics(),
-      Meter.plus(this.#owing(logged), rendering && !logged ? rendered : {}),
+      Meter.plus(this.#owing(), this.capture.unwritten),
     );
   }
 
@@ -329,6 +327,7 @@ export class Run {
       (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
       [];
     await this.capture.seat(views);
+    await this.capture.flush();
   }
 
   #hold(counters: Counters): void {

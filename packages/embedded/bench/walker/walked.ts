@@ -1,20 +1,31 @@
 import type { Value } from "convex/values";
 
 import { digest, fold, push, walk } from "../../src/component/fields";
-import { Replays } from "../../src/server/replays";
+import { Meter } from "../../src/component/meter";
 import { type Cut, applyCuts } from "../../src/component/sequenced/cut";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
 import { stamp, Author } from "../../src/component/sequenced/author";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { Domain } from "../../src/lib/domain";
+import { EmbeddedInvariantError } from "../../src/lib/error";
 import { hashValue } from "../../src/lib/hash";
 import { Fold } from "../../src/sequence/fold/field";
 import { Row } from "../../src/sequence/fold/row";
 import { Frontier } from "../../src/sequence/fold/frontier";
 import { Writer } from "../../src/sequence/writer";
 import type { Kind } from "../../src/sequence/schema";
-import { Envelopes } from "../../src/server/batch";
+import {
+  type CrossAnswer,
+  type CrossingArgs,
+  Envelopes,
+  type Stepped,
+  stepValidator,
+  steppedValidator,
+} from "../../src/server/batch";
+import { Crossed } from "../../src/server/crossed";
+import { Paged } from "../../src/server/paged";
+import { Transport } from "../../src/server/transport";
 import { Ran } from "./ran";
 import { Store } from "./store";
 import type { Visits } from "./visits";
@@ -73,10 +84,9 @@ export interface Pushed {
   readonly reads: number;
   readonly waves: number;
   readonly written: number;
-  readonly answers: {
-    tails: { field: string; tail: Tailed }[];
-    rendered: { digest?: string }[];
-  }[];
+  readonly answers: CrossAnswer["answers"];
+  /** The digest the last of the push's log rows carries, where one rendered. */
+  readonly digest?: string;
 }
 
 interface Viewed {
@@ -419,82 +429,117 @@ export class Walked {
       written: this.waves.written,
     };
     let at = 0;
-    const out: { records: Pushed["answers"] } = await this.store.run(async (ctx, snapshot) => {
+    const out: CrossAnswer = await this.store.run(async (ctx, snapshot) => {
       at = stamp(snapshot);
       const tails = typeof handed === "function" ? await handed(ctx, snapshot) : handed;
-      return await handler(
-        push,
-        ctx,
-        Replays.pushing(
-          records.map((written, at) => {
-            const { counter, clock } = written;
-            const renders = rendering?.at === at;
-            const rendered = renders ? applyCuts(this.stored, rendering.cuts) : undefined;
-            return {
-              writer: DEVICE.bytes.slice().buffer,
-              root: REPLICA,
-              envelope: new Envelopes(REPLICA, CURRENT_WIRE_CONTRACT_ID).encode({
-                functionName: "notes:edit",
-                args: { id: OWNER.rowId },
-                counter,
-                clock,
-                minted: 8,
-                fields: [],
-                logicalFingerprint: "walked",
-                mutationTime: 1,
-                randomSeed: "seed",
-                inserts: "",
-                schedules: [],
-                uploads: [],
-                files: [],
-                revisionCheckpoints: [],
-              }),
-              clock,
-              minted: 8,
-              rows: [Walked.sent(written).encode().slice().buffer],
-              acked: (records[0]?.counter ?? 0) - 1,
-              epoch: null,
-              outcome: "merge",
-              effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
-              filed: [],
-              seq: counter + 1,
-              fields: [
-                {
-                  field: REF,
-                  owner: OWNER,
-                  kind: this.shape.kind,
-                  started: true,
-                  at: 0,
-                  ...(heads.has(at)
-                    ? {
-                        compile: {
-                          head: written.before,
-                          digest: digested(written.before),
-                          written: written.after,
-                        },
-                      }
-                    : {}),
-                  ...(renders
-                    ? {
-                        rendered: rendering.cuts,
-                        ...(rendering.stated ? { digest: digested(rendered) } : {}),
-                        held: {
-                          digest: digested(rendered),
-                          unmoved: digested(rendered) === digested(this.stored),
-                        },
-                      }
-                    : {}),
-                },
-              ],
-              rendering: renders || heads.has(at),
-              fence: [],
-              bump: [],
-              tails: [{ field: REF, tail: tails[at] ?? EMPTY }],
-              adopted: [],
-            };
-          }),
-        ),
+      const envelope = ({ counter, clock }: Written) => ({
+        functionName: "notes:edit",
+        args: { id: OWNER.rowId },
+        counter,
+        clock,
+        minted: 8,
+        fields: [],
+        logicalFingerprint: "walked",
+        mutationTime: 1,
+        randomSeed: "seed",
+        inserts: "",
+        schedules: [],
+        uploads: [],
+        files: [],
+        revisionCheckpoints: [],
+      });
+      const logs = new Map(
+        records.map((written, at) => {
+          const { counter, clock } = written;
+          const renders = rendering?.at === at;
+          const rendered = renders ? applyCuts(this.stored, rendering.cuts) : undefined;
+          const log: Stepped["push"] = {
+            writer: DEVICE.bytes.slice().buffer,
+            root: REPLICA,
+            envelope: new Envelopes(REPLICA, CURRENT_WIRE_CONTRACT_ID).encode(envelope(written)),
+            clock,
+            minted: 8,
+            rows: [Walked.sent(written).encode().slice().buffer],
+            acked: (records[0]?.counter ?? 0) - 1,
+            epoch: null,
+            outcome: "merge",
+            effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
+            filed: [],
+            seq: counter + 1,
+            fields: [
+              {
+                field: REF,
+                owner: OWNER,
+                kind: this.shape.kind,
+                started: true,
+                at: 0,
+                ...(heads.has(at)
+                  ? {
+                      compile: {
+                        head: written.before,
+                        digest: digested(written.before),
+                        written: written.after,
+                      },
+                    }
+                  : {}),
+                ...(renders
+                  ? {
+                      rendered: rendering.cuts,
+                      ...(rendering.stated ? { digest: digested(rendered) } : {}),
+                      held: {
+                        digest: digested(rendered),
+                        unmoved: digested(rendered) === digested(this.stored),
+                      },
+                    }
+                  : {}),
+              },
+            ],
+            rendering: renders || heads.has(at),
+            fence: [],
+            bump: [],
+            tails: [{ field: REF, tail: tails[at] ?? EMPTY }],
+            adopted: [],
+          };
+          return [counter, log];
+        }),
       );
+      const crossing: CrossingArgs = {
+        epoch: null,
+        replicaId: REPLICA,
+        replicaRoot: REPLICA,
+        acked: (records[0]?.counter ?? 0) - 1,
+        contractId: CURRENT_WIRE_CONTRACT_ID,
+        records: records.map((written) => ({ pushed: envelope(written) })),
+        steps: [{ module: new Transport("notes:edit").module, handle: "function://walked" }],
+        places: Paged.encode([]),
+        rows: Paged.encode([]),
+      };
+      const stepping = {
+        ...ctx,
+        runMutation: async (_handle: unknown, args: unknown): Promise<unknown> => {
+          const step = Crossed.decode(stepValidator(), Reflect.get(Object(args), Transport.FIELD));
+          const log = logs.get(step.pushed.counter);
+          if (log === undefined)
+            throw new EmbeddedInvariantError(`walked: a step of no record ${step.pushed.counter}`);
+          const stepped: Stepped = {
+            push: log,
+            woken: [],
+            kinds: [],
+            fresh: [],
+            digests: [],
+            rows: [],
+            written: [],
+            named: [],
+            numbers: [],
+            unmetered: Meter.UNREAD,
+            contexts: 0,
+            dropped: [],
+            owed: [],
+          };
+          return Crossed.encode(steppedValidator(), stepped);
+        },
+      };
+      return await handler(push, stepping, crossing);
     });
     if (rendering !== undefined) this.stored = applyCuts(this.stored, rendering.cuts);
     for (const { row } of records.filter(({ headed }) => headed === true)) {
@@ -517,11 +562,18 @@ export class Walked {
       this.#since.push(learned);
       this.#seen = row.counter;
     }
+    const counters = new Set(records.map(({ counter }) => counter));
+    const digest = [...this.store.table("fieldLog").values()]
+      .filter((doc) => doc.writer === DEVICE.hex && counters.has(Number(doc.counter)))
+      .map((doc) => doc.digest)
+      .filter((held): held is string => typeof held === "string")
+      .at(-1);
     return {
       reads: this.waves.reads - before.reads,
       waves: this.waves.waves - before.waves,
       written: this.waves.written - before.written,
-      answers: out.records,
+      answers: out.answers,
+      ...(digest === undefined ? {} : { digest }),
     };
   }
 

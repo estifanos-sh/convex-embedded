@@ -117,11 +117,6 @@ impl Session<'_, '_> {
     #[inline(never)]
     pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, Fault> {
         let stale = argument.get("useStaleSnapshot").and_then(Value::as_bool) == Some(true);
-        if text(argument, "name").is_some()
-            && (text(argument, "kind") == Some("mutation") || !stale)
-        {
-            self.state.meter.joined().map_err(authored)?;
-        }
         let call = self.count(argument)?;
         if text(argument, "reference") == Some(SESSION) {
             return self.session(argument);

@@ -10,18 +10,17 @@ import { componentsGeneric } from "convex/server";
 import { v } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
-import { Meter } from "../../src/component/meter";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
 import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
-import type { RunRequest } from "../../src/server/batch";
+import type { Step, Stepped } from "../../src/server/batch";
+import { carried, stepOf } from "./steps";
 import type { Spelled } from "../../../../docs/spec/storage/ids.md";
 
 const NUMBER = 10_001;
@@ -105,57 +104,24 @@ export class AttachedCost {
       }),
       scheduler: {},
     };
-    const request: RunRequest = {
-      replicaId: "1".repeat(32),
-      replicaRoot: "1".repeat(32),
-      contractId: CURRENT_WIRE_CONTRACT_ID,
-      epoch: null,
-      acked: 0,
-      written: [],
-      tails: [],
-      woken: [],
-      named: [],
-      numbers: [{ table: "attachments", number: NUMBER }],
-      unmetered: Meter.UNREAD,
-      admission: null,
-      room: 64,
-      bytes: Limit.OF.bytesRead,
-      rows: [],
-      records: files.map((file, at) => ({
-        functionName: NAME,
-        args: { file },
-        seq: at + 1,
-        pushed: {
-          functionName: NAME,
-          counter: at + 1,
-          clock: at + 1,
-          minted: 0,
-          fields: [],
-          logicalFingerprint: "",
-          mutationTime: at + 1,
-          randomSeed: "0".repeat(32),
-          inserts: "",
-          schedules: [],
-          uploads: [],
-          files: [],
-          revisionCheckpoints: [],
-        },
-        need: {},
-        rows: {},
-        seen: [],
-      })),
-    };
     const stubs: object = { ctx };
-    const ran = await new Runs(
+    const runs = new Runs(
       Reflect.get(stubs, "ctx"),
       new Map([[NAME, new Replays(mutation, true)]]),
-    ).run(request);
-    const refused =
-      ran.refused === undefined
-        ? ran.ended === undefined
-          ? undefined
-          : `ended ${JSON.stringify(ran.ended)}`
-        : `record ${ran.refused.at} refused ${JSON.stringify(ran.refused.error)}`;
+    );
+    const numbers = [{ table: "attachments", number: NUMBER }];
+    let before: { step: Step; stepped: Stepped } | undefined;
+    let refused: string | undefined;
+    for (const [at, file] of files.entries()) {
+      const own = { ...stepOf(NAME, { file }, at + 1), numbers };
+      const step = before === undefined ? own : carried(own, before.step, before.stepped);
+      try {
+        before = { step, stepped: await runs.run(step) };
+      } catch (error) {
+        refused = `record ${at} refused ${error instanceof Error ? error.message : String(error)}`;
+        break;
+      }
+    }
     return { applied, refused, asked: asked / records };
   }
 

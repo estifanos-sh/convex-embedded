@@ -12,18 +12,17 @@ import { v } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
-import { Meter } from "../../src/component/meter";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
 import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
-import type { RunRequest } from "../../src/server/batch";
+import type { Step, Stepped } from "../../src/server/batch";
+import { stepOf } from "./steps";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
 const NUMBER = 10_002;
@@ -141,58 +140,16 @@ export class LiftedCheck {
       },
       scheduler: { runAfter: async () => "job" },
     };
-    const request: RunRequest = {
-      replicaId: "1".repeat(32),
-      replicaRoot: "1".repeat(32),
-      contractId: CURRENT_WIRE_CONTRACT_ID,
-      epoch: null,
-      acked: 0,
-      written: [],
-      tails: [],
-      woken: [],
-      named: [],
+    const step: Step = {
+      ...stepOf(NAME, {}, 1),
       numbers: [{ table: "notes", number: NUMBER }],
-      unmetered: Meter.UNREAD,
-      admission: null,
-      room: 64,
-      bytes: Limit.OF.bytesRead,
-      rows: [],
-      records: [
-        {
-          functionName: NAME,
-          args: {},
-          seq: 1,
-          pushed: {
-            functionName: NAME,
-            counter: 1,
-            clock: 1,
-            minted: 0,
-            fields: [],
-            logicalFingerprint: "",
-            mutationTime: 1,
-            randomSeed: "0".repeat(32),
-            inserts: "",
-            schedules: [],
-            uploads: [],
-            files: [],
-            revisionCheckpoints: [],
-          },
-          need: {},
-          rows: {},
-          seen: [],
-        },
-      ],
     };
     const stubs: object = { ctx };
-    const ran = await new Runs(
+    const stepped: Stepped = await new Runs(
       Reflect.get(stubs, "ctx"),
       new Map([[NAME, new Replays(caller, true)]]),
-    ).run(request);
-    if (ran.answers.length !== 1 || ran.refused !== undefined || ran.ended !== undefined)
-      throw new EmbeddedInvariantError(
-        `lifted: ${ran.answers.length} of 1 answered, ${JSON.stringify(ran.refused ?? ran.ended)}`,
-      );
-    const answered: unknown = Reflect.get(Object(ran.answers[0]), "written");
+    ).run(step);
+    const answered: unknown = stepped.written;
     const wrote = Array.isArray(answered) ? answered : [];
     const wanted = nested === "stamp" ? "b" : "c";
     return {
