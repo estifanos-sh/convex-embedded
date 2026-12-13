@@ -1256,7 +1256,9 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     "--profile",
     "trace",
   );
-  // The bench application's pack, which the packer writes beside its functions.
+  // The bench application's pack, which the packer writes beside its functions, from a schema
+  // read through the package's build, so the package is built from this tree first.
+  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
   await deviceArtifacts();
   await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
     cwd: workspace.package,
@@ -1594,7 +1596,9 @@ const main = async (): Promise<void> => {
         judge(`bench-peer ${args[0] ?? ""}`, code);
       }
       // Two principals' real cores sharing a room over the deployment's own code in process
-      // (`bench/core/src/scale/paired.rs`): the bench application's pack and the socket.
+      // (`bench/core/src/scale/paired.rs`): the bench application's pack and the socket. Its
+      // schema is read through the package's build, so the package is built from this tree first.
+      await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
       await deviceArtifacts();
       // The build stamps the signed pack's key into the generated contract, which
       // `tools/generate.ts` writes without one: the tree is left as generate leaves it.
