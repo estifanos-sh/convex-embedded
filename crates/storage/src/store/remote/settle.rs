@@ -217,13 +217,18 @@ impl Txn<'_> {
                 projection.logical_clock,
             )?;
         }
+        let born = ids
+            .iter()
+            .map(|mapping| (mapping.table.as_str(), mapping.local_document_id.as_str()))
+            .collect::<FxHashSet<_>>();
         let mut projection =
-            self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
+            self.remote_settle_applied(projections, &born, settlement.expected_commit_seq)?;
         dropped_rows.append(&mut projection.committed);
         projection.committed = dropped_rows;
         projection.committed.extend(self.remote_settle_uncarried(
             settlement,
             projections,
+            &born,
             settling,
         )?);
         // docs/spec/mutations/revisions.yaml, Archive
@@ -250,6 +255,7 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
         projections: &[AuthoritativeRow],
+        born: &FxHashSet<(&str, &str)>,
         settling: &super::super::revision::Subject<'_>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let Some(envelope) = settling.envelope else {
@@ -311,6 +317,7 @@ impl Txn<'_> {
                     row_id,
                     settlement.expected_commit_seq,
                     at,
+                    born.contains(&(table, row_id)),
                 )? {
                     continue;
                 }
@@ -334,6 +341,7 @@ impl Txn<'_> {
         local_id: &str,
         expected_commit_seq: i64,
         at: i64,
+        born: bool,
     ) -> Result<bool, StorageError> {
         if self
             .dirty_updated(table, local_id)?
@@ -349,6 +357,7 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let head = RowHead {
             held: false,
+            born: head.born || born,
             logical_clock: head.logical_clock.max(at),
             ..head
         };
@@ -381,9 +390,14 @@ impl Txn<'_> {
             return Ok(());
         }
         let accepted = self.origin_answered_row(&member.table, local_id)?;
+        let saved_held = accepted.as_ref().is_some_and(|(_, held)| *held);
         let live = accepted.is_some();
-        let restored =
-            self.adopt_accepted_row(&member.table, local_id, accepted, head.updated_time)?;
+        let restored = self.adopt_accepted_row(
+            &member.table,
+            local_id,
+            accepted.map(|(row, _)| row),
+            head.updated_time,
+        )?;
         if restored
             .as_ref()
             .is_none_or(|restored| restored.rows.is_empty())
@@ -393,7 +407,9 @@ impl Txn<'_> {
         projection.committed.extend(restored);
         if live {
             self.origin_base_forget(&member.table, local_id)?;
-            self.remote_doc_write(&RowHead { held: true, ..head })?;
+            if saved_held {
+                self.remote_doc_write(&RowHead { held: true, ..head })?;
+            }
         }
         Ok(())
     }
@@ -486,8 +502,11 @@ impl Txn<'_> {
         }
         self.held_stood(targets)?;
         committed.extend(self.rev_list_retained(settling, refused, &reroots, settlement.now_ms)?);
-        let authoritative =
-            self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
+        let authoritative = self.remote_settle_applied(
+            projections,
+            &FxHashSet::default(),
+            settlement.expected_commit_seq,
+        )?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
         self.remote_push_complete(settlement.mutation_id, settlement.expected_commit_seq)?;
@@ -584,11 +603,13 @@ impl Txn<'_> {
                 lacks: "projection head",
             });
         }
-        let accepted_row = if projection.is_some() {
-            self.origin_accepted_row(table, local_id)?
+        let accepted = if projection.is_some() {
+            self.origin_kept_base(table, local_id, true)?
         } else {
             None
         };
+        let saved_held = accepted.as_ref().is_some_and(|(_, held)| *held);
+        let accepted_row = accepted.map(|(row, _)| row);
         let reroot = if !retain {
             None
         } else if self.room_rowed(table, local_id)? {
@@ -605,7 +626,7 @@ impl Txn<'_> {
         };
         let hosted = projection.filter(|_| accepted_row.is_some());
         let restored = self.adopt_accepted_row(table, local_id, accepted_row, now_ms)?;
-        if let Some(head) = hosted.as_ref().filter(|head| !head.held) {
+        if let Some(head) = hosted.as_ref().filter(|head| saved_held && !head.held) {
             self.remote_doc_write(&RowHead {
                 held: true,
                 ..head.clone()

@@ -362,6 +362,7 @@ impl Txn<'_> {
                             &row.document_id,
                             commit_seq,
                             *at,
+                            false,
                         )? {
                             self.rev_await(row, *at, now_ms)?;
                         }

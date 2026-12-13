@@ -10,11 +10,20 @@ use value::Value;
 use super::adopt_batch;
 
 #[derive(Clone, Copy)]
-pub(in super::super) enum Delivered {
+pub(in super::super) enum Delivered<'a> {
     Page,
     /// docs/spec/sync/pages.yaml, Adopt
     Adopted,
-    Settled,
+    Settled(&'a FxHashSet<(&'a str, &'a str)>),
+}
+
+impl Delivered<'_> {
+    pub(super) fn is_born(self, table: &str, local_id: &str) -> bool {
+        match self {
+            Self::Settled(born) => born.contains(&(table, local_id)),
+            Self::Page | Self::Adopted => false,
+        }
+    }
 }
 
 impl Txn<'_> {
@@ -196,7 +205,7 @@ impl Txn<'_> {
     pub(in super::super) fn remote_doc_page_write(
         &self,
         records: Vec<Cow<'_, AuthoritativeRow>>,
-        from: Delivered,
+        from: Delivered<'_>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
@@ -230,7 +239,7 @@ impl Txn<'_> {
             // docs/spec/sync/pages.yaml, Echo
             if self.row_has_pending_edit(&record.table, &local_id)? {
                 if !matches!(order, RecordOrder::Stale) {
-                    self.remote_doc_base_write(&record, &local_id)?;
+                    self.remote_doc_base_write(&record, &local_id, from)?;
                 }
                 if let Some(commit) =
                     self.delete_stale_projection_rows(&record.table, &stale_document_ids)?
@@ -257,6 +266,7 @@ impl Txn<'_> {
                             Some(existing),
                             existing.current_rev_id.clone(),
                         );
+                        head.born |= record.row.is_some() && from.is_born(&record.table, &local_id);
                         head.updated_time = existing.updated_time;
                         if head != *existing {
                             self.remote_doc_write(&head)?;
@@ -272,10 +282,12 @@ impl Txn<'_> {
                     let mut head =
                         Self::projection_head(&record, &local_id, previous, "main".to_owned());
                     // docs/spec/sync/push.yaml, Answered
-                    head.held &= !matches!(from, Delivered::Settled)
+                    head.held &= !matches!(from, Delivered::Settled(_))
                         || existing
                             .as_ref()
                             .is_some_and(|head| head.held && head.server_base.is_some());
+                    // docs/spec/sync/pages.yaml, Release
+                    head.born |= !deleted && from.is_born(&record.table, &local_id);
                     let mut row = record.to_mut().row.take();
                     if let Some(row) = row.as_mut() {
                         self.fields_overlay(&record.table, &local_id, row)?;

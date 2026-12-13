@@ -162,7 +162,7 @@ impl Core {
         client.home(now, self.peers.rooms.asks());
         let shared = match self.outbox.sealer.withheld(&self.store) {
             Ok(withheld) => {
-                client.share(now, withheld, None);
+                client.share(now, (withheld, None), (&mut self.outbox, &mut self.watches));
                 Some(withheld)
             }
             Err(error) => {
@@ -188,7 +188,11 @@ impl Core {
         if let Some(withheld) = shared {
             match self.outbox.sealer.withheld(&self.store) {
                 Ok(now_withheld) if now_withheld != withheld => {
-                    client.share(now, now_withheld, None);
+                    client.share(
+                        now,
+                        (now_withheld, None),
+                        (&mut self.outbox, &mut self.watches),
+                    );
                 }
                 Ok(_) => {}
                 Err(error) => {

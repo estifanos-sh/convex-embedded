@@ -370,12 +370,15 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         let rows = [n, 10 * n].map(|rows| i64::try_from(rows).unwrap_or(i64::MAX));
         for (step, small, large, bound, holds) in [
             if matches!(order, Order::Released) {
+                // docs/spec/sync/pages.yaml, Release: rows this device inserted stay held past
+                // release even when no held page lists them yet, taking the deployment's creation
+                // time once a page lands.
                 (
                     "released: rows held",
                     at.first[0],
                     at_m.first[0],
-                    "= 0",
-                    at.first[0] == 0 && at_m.first[0] == 0,
+                    "= k",
+                    at.first[0] == rows[0] && at_m.first[0] == rows[1],
                 )
             } else {
                 (

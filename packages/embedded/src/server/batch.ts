@@ -61,6 +61,7 @@ import type {
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
@@ -493,6 +494,7 @@ const replayedValidator = () =>
     verdicts: v.optional(v.array(heldAnswerValidator())),
     landed: v.optional(v.array(landedValidator())),
     folded: v.optional(v.literal(true)),
+    caps: v.optional(v.bytes()),
   });
 export type Replayed = Infer<ReturnType<typeof replayedValidator>>;
 
@@ -595,6 +597,15 @@ export const landedValidator = () =>
   v.object({ field: v.string(), chunks: v.union(unstartedValidator(), startedValidator()) });
 export type Landed = Infer<ReturnType<typeof landedValidator>>;
 
+/** {@link Reasked} */
+export const grantedValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    caps: v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() })),
+  });
+export type Granted = Infer<ReturnType<typeof grantedValidator>>;
+
 /** {@link Carried}, {@link Hosted} */
 export const batchAnswerValidator = () =>
   v.object({
@@ -602,6 +613,8 @@ export const batchAnswerValidator = () =>
     room: v.number(),
     /** {@link Paged} */
     chunks: v.optional(pagedValidator(landedValidator())),
+    /** {@link Reasked} */
+    grants: v.optional(pagedValidator(grantedValidator())),
     /** {@link Hosted} */
     trace: v.object({
       segments: v.array(v.object({ name: v.string(), ms: v.number() })),
@@ -714,6 +727,7 @@ export const ranValidator = () =>
     refused: v.optional(
       v.object({ at: v.number(), error: errorValidator(), limit: v.optional(v.string()) }),
     ),
+    caps: v.optional(v.bytes()),
   });
 export type Ran = Infer<ReturnType<typeof ranValidator>>;
 

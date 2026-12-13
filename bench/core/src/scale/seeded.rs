@@ -375,8 +375,6 @@ fn drove(
             id = Some(at);
         }
         Case::Split => {
-            driven.drive(vec![CoreInput::Network { online: false }])?;
-            socket.answer(driven)?;
             let note = born(driven, run, "", 0, None)?;
             driven.call(
                 CallKind::Mutation,
@@ -394,7 +392,6 @@ fn drove(
             )?;
             socket.heard = Some(Vec::new());
             driven.heard = Some(Vec::new());
-            driven.drive(vec![CoreInput::Network { online: true }])?;
             socket.answer(driven)?;
             id = Some(hosted(socket, run)?);
         }

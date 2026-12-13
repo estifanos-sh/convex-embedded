@@ -131,6 +131,7 @@ export interface Logs {
   readonly handed: ReadonlyMap<string, Handed>;
   /** What the push answered of the run's held fields, where the run carried any. */
   readonly heads?: HeadsAnswer;
+  readonly caps?: ArrayBuffer;
 }
 /**
  * A replicated mutation's transport: the internal mutation that runs the same handler for a
@@ -687,9 +688,12 @@ export class Replays {
       if (rendering) await this.#folds(ctx, capture, [], held?.left ?? []);
       return { deferred, ...(await left()) };
     }
-    const { logged, heads } =
+    const needsCaps = new Inserts(pushed.inserts)
+      .entries()
+      .some(({ table }) => (this.installation.kinds.get(table)?.size ?? 0) > 0);
+    const { logged, heads, caps } =
       log === undefined
-        ? await Replays.#push(ctx, component, args, replay.admission, held)
+        ? await Replays.#push(ctx, component, args, replay.admission, held, needsCaps)
         : await log(args);
     if (logged === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a field push answered no record");
@@ -702,11 +706,12 @@ export class Replays {
     }
     if (heads !== undefined) await held?.enter(heads);
     await run.owe(true);
-    return Replays.carried(
+    const replayed = Replays.carried(
       Replays.logged({ deferred, ...(await left()) }, logged, digests),
       pushed.counter,
       heads,
     );
+    return caps === undefined ? replayed : { ...replayed, caps };
   }
 
   /** {@link Delta}, {@link Carried}: a record replayed alone, its one `fields.push`, with its held
@@ -718,17 +723,20 @@ export class Replays {
     args: LogEntry,
     admission: Rerun["admission"],
     held: Carry | undefined,
-  ): Promise<{ logged?: Logged; heads?: HeadsAnswer }> {
+    caps: boolean,
+  ): Promise<{ logged?: Logged; heads?: HeadsAnswer; caps?: ArrayBuffer }> {
     const heads =
       held?.carried === true ? held.take({ bytesWritten: 0, documentsWritten: 0 }) : undefined;
     const answered = await ctx.runMutation(component.fields.push, {
       ...Replays.pushing([args]),
       ...(admission === undefined ? {} : { admission }),
       ...(heads === undefined ? {} : { heads }),
+      ...(caps ? { caps: true as const } : {}),
     });
     return {
       ...(answered.records[0] === undefined ? {} : { logged: answered.records[0] }),
       ...(answered.heads === undefined ? {} : { heads: answered.heads }),
+      ...(answered.caps === undefined ? {} : { caps: answered.caps }),
     };
   }
 

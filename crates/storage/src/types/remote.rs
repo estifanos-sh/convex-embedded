@@ -28,6 +28,8 @@ pub struct RowHead {
     pub server_document_id: String,
     /// docs/spec/storage/layout.md, Accepted
     pub held: bool,
+    /// docs/spec/sync/pages.yaml, Release
+    pub born: bool,
     /// docs/spec/storage/layout.md, Accepted
     pub server_base: Option<String>,
     pub logical_clock: i64,

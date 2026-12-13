@@ -1011,10 +1011,13 @@ pub enum AuthoritativeChange {
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
 /// docs/spec/sync/push.yaml, Answered, Carried
+pub(crate) type RowGrant = (String, String, Vec<(String, String, i64)>);
+
 pub(crate) struct Batched {
     pub(crate) answers: Vec<RecordAnswer>,
     pub(crate) room: usize,
     pub(crate) landed: Vec<(String, value::Shared)>,
+    pub(crate) grants: Vec<RowGrant>,
     pub(crate) trace: Hosted,
 }
 
@@ -1117,7 +1120,7 @@ impl RecordAnswer {
         let batch = Spans::exact(
             shared.bytes(),
             "batch answer",
-            &["answers", "room", "chunks", "trace"],
+            &["answers", "room", "chunks", "grants", "trace"],
         )?;
         let room = batch.index("room")?;
         let trace = Hosted::decode(batch.required("trace")?)?;
@@ -1139,10 +1142,20 @@ impl RecordAnswer {
                 part(shared, each.required("chunks")?)?,
             ));
         }
+        let mut grants = Vec::new();
+        for each in batch.paged("grants")? {
+            let each = Spans::exact(each, "birth grant", &["table", "rowId", "caps"])?;
+            let caps = each
+                .array("caps")?
+                .map(crate::pull::decode_grant)
+                .collect::<RemoteResult<Vec<_>>>()?;
+            grants.push((each.string("table")?, each.string("rowId")?, caps));
+        }
         Ok(Batched {
             answers,
             room,
             landed,
+            grants,
             trace,
         })
     }

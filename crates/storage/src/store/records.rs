@@ -263,6 +263,7 @@ fn head(full: bool) -> RowHead {
         current_rev_id: "rev".to_owned(),
         server_document_id: format!("hosted:{full}"),
         held: full,
+        born: full,
         server_base: text(full, "base"),
         logical_clock: 3,
         updated_time: 2,

@@ -1032,6 +1032,7 @@ export const admit = mutation({
       root: v.string(),
       epoch: epochValidator(),
       records: v.array(v.object({ counter: v.number(), seed: v.string() })),
+      caps: v.optional(v.literal(true)),
     };
   },
   get returns() {
@@ -1039,6 +1040,7 @@ export const admit = mutation({
       bound: v.boolean(),
       answers: v.array(answerValidator()),
       admission: admissionValidator(),
+      caps: v.optional(v.bytes()),
     });
   },
   handler: async (ctx, args) => await Replicas.admit(ctx, args),
@@ -1115,12 +1117,19 @@ export const refuse = mutation({
  * records went again. */
 export const resent = mutation({
   get args() {
-    return { records: v.array(v.object(claimedValidator())), admission: admissionValidator() };
+    return {
+      records: v.array(v.object(claimedValidator())),
+      admission: admissionValidator(),
+      caps: v.optional(v.literal(true)),
+    };
   },
   get returns() {
-    return v.array(answerValidator());
+    return v.object({
+      answers: v.array(answerValidator()),
+      caps: v.optional(v.bytes()),
+    });
   },
-  handler: async (ctx, { records, admission }) => {
+  handler: async (ctx, { records, admission, caps }) => {
     const admissions = new Admissions(ctx, admission);
     const answers: Infer<ReturnType<typeof answerValidator>>[] = [];
     for (const record of records) {
@@ -1129,7 +1138,11 @@ export const resent = mutation({
         throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
       answers.push(answered);
     }
-    return answers;
+    const key =
+      caps === true && answers.some((answer) => (answer.effects?.inserts ?? "").length > 0)
+        ? (await Secret.open(ctx.db)).caps.slice().buffer
+        : undefined;
+    return { answers, ...(key === undefined ? {} : { caps: key }) };
   },
 });
 
@@ -1141,6 +1154,7 @@ export const push = mutation({
       tails: tailsValidator(),
       admission: v.optional(admissionValidator()),
       heads: v.optional(headsValidator()),
+      caps: v.optional(v.literal(true)),
     };
   },
   get returns() {
@@ -1148,9 +1162,10 @@ export const push = mutation({
       records: v.array(loggedAnswerValidator()),
       spent: v.record(v.string(), v.number()),
       heads: v.optional(headsAnswerValidator()),
+      caps: v.optional(v.bytes()),
     });
   },
-  handler: async (ctx, { records, tails: handed, admission, heads }) => {
+  handler: async (ctx, { records, tails: handed, admission, heads, caps }) => {
     const out: Infer<ReturnType<typeof loggedAnswerValidator>>[] = [];
     const spent = new Spent();
     const snapshot = ctx.meta.getSnapshotTs();
@@ -1182,11 +1197,21 @@ export const push = mutation({
     const closing = spent.now();
     await admissions.close();
     spent.add("close", closing);
-    if (heads === undefined) return { records: out, ...spent.wire };
+    const key =
+      caps === true
+        ? ((await admissions.capabilities()).key ?? (await Secret.open(ctx.db)).caps.slice().buffer)
+        : undefined;
+    if (heads === undefined)
+      return { records: out, ...spent.wire, ...(key === undefined ? {} : { caps: key }) };
     const holding = spent.now();
     const held = await new Heads(ctx, heads).run();
     spent.add("heads", holding);
-    return { records: out, ...spent.wire, heads: held };
+    return {
+      records: out,
+      ...spent.wire,
+      heads: held,
+      ...(key === undefined ? {} : { caps: key }),
+    };
   },
 });
 

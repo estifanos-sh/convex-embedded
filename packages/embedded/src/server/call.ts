@@ -16,6 +16,7 @@ import {
   type WireContractId,
 } from "../contract/wire";
 import { Hex } from "../lib/digest";
+import { Seal } from "../lib/seal";
 import { hostedError } from "../lib/error";
 import { Digests } from "./digests";
 import { Same } from "./same";
@@ -28,6 +29,7 @@ import { containerCount } from "../sequence/schema";
 import {
   type Batch,
   type BatchAnswer,
+  type Granted,
   type HeldAdmission,
   type HeldAnswer,
   type Landed,
@@ -44,6 +46,7 @@ import {
 import { Crossed } from "./crossed";
 import { Judged, LETTER } from "../component/sequenced/judged";
 import { Inserts } from "./inserts";
+import { Taken } from "../component/sequenced/taken";
 import { Paged } from "./paged";
 import { Bases } from "./bases";
 import { Chain } from "./chain";
@@ -86,6 +89,7 @@ import type {
 import type { Cut } from "../../../../docs/spec/fields/merge.yaml";
 import type { Partitioned, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
+import type { Reasked } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
   Line,
   Replay,
@@ -186,6 +190,9 @@ export class Call {
   readonly #argued = new Map<number, readonly Argued[]>();
   /** {@link Born}: the fields born in the call its runs answered. */
   readonly #landed: Landed[] = [];
+  /** {@link Reasked} */
+  #caps: ArrayBuffer | undefined;
+  readonly #bornGrants = new Map<string, { table: string; rowId: string }>();
   /** A record its held fields refused, by its counter, which the call refuses in its turn. */
   readonly #rejects = new Map<number, { error: Refused; held: readonly HeldAnswer[] }>();
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -362,7 +369,7 @@ export class Call {
     const { request } = this;
     if ((request.asked ?? []).length === 0) return true;
     const admitting = this.#marks.now();
-    const { bound, answers, admission } = await this.#guarded.runMutation(
+    const { bound, answers, admission, caps } = await this.#guarded.runMutation(
       this.installation.component.fields.admit,
       {
         replicaId: request.replicaId,
@@ -370,10 +377,12 @@ export class Call {
         root: request.replicaRoot,
         epoch: request.epoch,
         records: request.asked ?? [],
+        ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
       },
     );
     this.#marks.add("admit", admitting);
     if (!bound) return false;
+    this.#caps ??= caps;
     this.#admission = admission;
     this.#through = admission?.readyThrough;
     // docs/spec/runtime/limits/transactions.yaml, Whole
@@ -386,6 +395,7 @@ export class Call {
         break;
       }
       this.#answer({ ...told, rows: [] });
+      this.#noteAskedInserts(told.effects?.inserts);
       if (Outcome.cuts(told.outcome, { kind: "asked" }))
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
     }
@@ -653,6 +663,7 @@ export class Call {
     }
     this.#marks.add("run", running);
     this.#marks.merge(done.spent, "run");
+    this.#caps ??= done.caps;
     this.#reach =
       done.answers.length < records.length
         ? 2 * Math.max(1, done.answers.length)
@@ -944,12 +955,57 @@ export class Call {
         room,
         trace,
       };
+    const grants = this.#grants();
     return {
       answers: this.#answers.map((answer, at) => encodeAnswer(answer, counters[at])),
       room,
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
+      ...(grants.length === 0 ? {} : { grants: Paged.encode(grants) }),
       trace,
     };
+  }
+
+  /** {@link Reasked} */
+  #grants(): Granted[] {
+    if (this.#caps === undefined || this.#bornGrants.size === 0) return [];
+    const seal = new Seal(new Uint8Array(this.#caps));
+    const upTo = this.ctx.meta.getSnapshotTs();
+    const out: Granted[] = [];
+    for (const { table, rowId } of this.#bornGrants.values()) {
+      const fields = this.installation.kinds.get(table);
+      if (fields === undefined || fields.size === 0) continue;
+      out.push({
+        table,
+        rowId,
+        caps: [...fields.keys()].map((field) => ({
+          field,
+          cap: seal.cap(this.#identity, Lineage.ref(table, rowId, field), upTo),
+          upTo,
+        })),
+      });
+    }
+    return out;
+  }
+
+  #noteInserts(pushed: Entry, effects: string | undefined): void {
+    if (effects === undefined || effects.length === 0 || this.installation.kinds.size === 0) return;
+    for (const { table, id } of new Inserts(pushed.inserts).taken(effects))
+      if ((this.installation.kinds.get(table)?.size ?? 0) > 0)
+        this.#bornGrants.set(Call.#at({ table, rowId: id }), { table, rowId: id });
+  }
+
+  #noteAskedInserts(effects: string | undefined): void {
+    if (effects === undefined || effects.length === 0 || this.installation.kinds.size === 0) return;
+    for (const id of Taken.decode(effects)) {
+      if (id === null) continue;
+      for (const [table, fields] of this.installation.kinds) {
+        if (fields.size === 0) continue;
+        if (this.ctx.db.normalizeId(table, id) !== null) {
+          this.#bornGrants.set(Call.#at({ table, rowId: id }), { table, rowId: id });
+          break;
+        }
+      }
+    }
   }
 
   /** {@link Hosted} */
@@ -1017,10 +1073,20 @@ export class Call {
     this.#lineages.clear();
     const records = [];
     for (const pushed of resent) records.push(await this.#claimed(pushed));
-    const answers = await this.#guarded.runMutation(this.installation.component.fields.resent, {
-      records,
-      admission,
-    });
+    const needsCaps = resent.some((pushed) =>
+      new Inserts(pushed.inserts)
+        .entries()
+        .some(({ table }) => (this.installation.kinds.get(table)?.size ?? 0) > 0),
+    );
+    const { answers, caps } = await this.#guarded.runMutation(
+      this.installation.component.fields.resent,
+      {
+        records,
+        admission,
+        ...(needsCaps ? { caps: true as const } : {}),
+      },
+    );
+    this.#caps ??= caps;
     let answered = 0;
     for (const [each, told] of answers.entries()) {
       if (answered > 0 && this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes) {
@@ -1028,6 +1094,8 @@ export class Call {
         break;
       }
       this.#answer({ ...told, rows: [] });
+      const pushed = resent[each];
+      if (pushed !== undefined) this.#noteInserts(pushed, told.effects?.inserts);
       answered += 1;
       if (Outcome.cuts(told.outcome, { kind: "pushed" })) {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
@@ -1096,8 +1164,11 @@ export class Call {
       contexts: _contexts,
       hosted: _hosted,
       admission,
+      caps,
       ...replied
     } = replayed;
+    this.#caps ??= caps;
+    this.#noteInserts(pushed, replayed.effects?.inserts);
     this.#admission = admission;
     for (const each of landed ?? []) this.#landed.push(each);
     const named =

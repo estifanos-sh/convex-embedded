@@ -156,7 +156,7 @@ impl Txn<'_> {
         };
         let Some(head) = self
             .remote_doc_read(table, local_id)?
-            .filter(|head| head.held)
+            .filter(|head| head.held || head.born)
         else {
             return Ok(());
         };
@@ -622,7 +622,9 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<value::Value>, StorageError> {
-        self.origin_kept_row(table, local_id, true)
+        Ok(self
+            .origin_kept_base(table, local_id, true)?
+            .map(|(row, _)| row))
     }
 
     /// docs/spec/sync/pages.yaml, Applied
@@ -630,16 +632,16 @@ impl Txn<'_> {
         &self,
         table: &str,
         local_id: &str,
-    ) -> Result<Option<value::Value>, StorageError> {
-        self.origin_kept_row(table, local_id, false)
+    ) -> Result<Option<(value::Value, bool)>, StorageError> {
+        self.origin_kept_base(table, local_id, false)
     }
 
-    fn origin_kept_row(
+    pub(super) fn origin_kept_base(
         &self,
         table: &str,
         local_id: &str,
         applied: bool,
-    ) -> Result<Option<value::Value>, StorageError> {
+    ) -> Result<Option<(value::Value, bool)>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(
@@ -651,7 +653,7 @@ impl Txn<'_> {
         })?;
         drop(identity);
         if let Some(Origin::RemoteProjection {
-            head: Some(_),
+            head: Some(head),
             row,
             applied: written,
             ..
@@ -663,10 +665,12 @@ impl Txn<'_> {
                 return Ok(None);
             };
             self.refs_named(&mut row)?;
-            return Ok(Some(row));
+            return Ok(Some((row, head.held)));
         }
         match self.remote_doc_read(table, local_id)? {
-            Some(head) => self.documents_accepted_row(&head),
+            Some(head) => Ok(self
+                .documents_accepted_row(&head)?
+                .map(|row| (row, head.held))),
             None => Ok(None),
         }
     }

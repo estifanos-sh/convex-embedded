@@ -134,6 +134,7 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
         .text(&head.current_rev_id)
         .flag(head.held)
+        .flag(head.born)
         .opt_packed(head.server_base.as_deref())
         .int(head.updated_time)
         .int(head.logical_clock)
@@ -149,6 +150,7 @@ fn head_decode(mapping: IdMap, bytes: &[u8]) -> Result<RowHead, StorageError> {
         current_rev_id: values.text()?,
         server_document_id,
         held: values.flag()?,
+        born: values.flag()?,
         server_base: values.opt_packed()?,
         updated_time: values.int()?,
         logical_clock: values.int()?,

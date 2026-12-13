@@ -168,6 +168,7 @@ mod agreed;
 mod answered;
 mod archived;
 mod auth;
+mod born;
 mod bounded;
 mod burst;
 mod carried;
@@ -411,6 +412,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("collected") => collected::run(&args[1..]),
         Some("retitled") => retitled::run(&args[1..]),
         Some("seeded") => seeded::run(&args[1..]),
+        Some("born") => born::run(&args[1..]),
         Some("signed") => signed::run(&args[1..]),
         Some("archived") => archived::run(&args[1..]),
         Some("restored") => restored::run(&args[1..]),

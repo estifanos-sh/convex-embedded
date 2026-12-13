@@ -128,10 +128,26 @@ export const members = replicated.query({
       .collect(),
 });
 
-/** Writes row `n` of `vault`, its pay sealed to the vault's members. */
+/**
+ * Writes row `n` of `vault`, its pay sealed to the vault's members. With `checked`, reads the
+ * caller's membership and the vault row first, throwing `NOT_FOUND` if either is absent, as
+ * `spaces:seal` reads the rows `spaces:create` inserted.
+ */
 export const write = replicated.mutation({
-  args: { vault: v.id("vaults"), n: v.number(), pay },
-  handler: async (ctx, { vault, n, pay }) => await ctx.db.insert("secrets", { vault, n, pay }),
+  args: { vault: v.id("vaults"), n: v.number(), pay, checked: v.optional(v.boolean()) },
+  handler: async (ctx, { vault, n, pay, checked }) => {
+    if (checked === true) {
+      const caller = await getAuthUserId(ctx);
+      const member = await ctx.db
+        .query("vaultMembers")
+        .withIndex("by_vault_and_user", (q) => q.eq("vault", vault).eq("user", caller ?? ""))
+        .unique();
+      if (member === null) throw new ConvexError({ code: "NOT_FOUND", id: vault });
+      if ((await ctx.db.get("vaults", vault)) === null)
+        throw new ConvexError({ code: "NOT_FOUND", id: vault });
+    }
+    return await ctx.db.insert("secrets", { vault, n, pay });
+  },
 });
 
 /** Moves `secret` into `vault`, writing its `vault` alone: its device seals the pay again to that

@@ -224,9 +224,17 @@ impl Client {
         self.driver.wanted(now);
     }
 
-    /// docs/spec/sync/peers.yaml, Return
-    pub(crate) fn share(&mut self, now: Time, below: Option<u64>, asked: Option<u64>) {
+    /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Ordered
+    pub(crate) fn share(
+        &mut self,
+        now: Time,
+        (below, asked): (Option<u64>, Option<u64>),
+        (outbox, watches): (&mut Outbox, &mut Watches),
+    ) {
         self.driver.share(now, below, asked);
+        for effect in self.driver.effects() {
+            self.release(effect, outbox, watches);
+        }
     }
 
     pub(crate) fn listed(&mut self) -> bool {

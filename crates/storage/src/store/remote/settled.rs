@@ -84,6 +84,12 @@ impl Txn<'_> {
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<(), StorageError> {
         if !self.membership_row_has_edge(member)? && !self.result_member_disclosed(member, &[])? {
+            if self
+                .remote_projection_read(&member.table, &member.server_document_id)?
+                .is_some_and(|head| head.born)
+            {
+                return Ok(());
+            }
             self.membership_projection_delete(member, projection)?;
             Ok(())
         } else {
@@ -152,6 +158,12 @@ impl Txn<'_> {
             self.origin_units_drop(&member.table, &member.server_document_id)?;
         }
         self.fields_row_left(&member.table, &local_id)?;
+        if let Some(mut head) = self.remote_doc_read(&member.table, &local_id)?
+            && head.born
+        {
+            head.born = false;
+            self.remote_doc_write(&head)?;
+        }
         projection.committed.push(commit);
         Ok(true)
     }

@@ -479,6 +479,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          caps?: true;
           epoch: string | null;
           identity?: string;
           records: Array<{ counter: number; seed: string }>;
@@ -554,6 +555,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
           }>;
           bound: boolean;
+          caps?: ArrayBuffer;
         },
         Name
       >;
@@ -893,6 +895,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             sealed?: true;
             writer: string;
           };
+          caps?: true;
           heads?: {
             after: { bytesWritten: number; documentsWritten: number };
             born: Array<Array<{ rowId: string; table: string }>>;
@@ -1180,6 +1183,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
         },
         {
+          caps?: ArrayBuffer;
           heads?: {
             entered: Array<
               Array<{
@@ -1586,6 +1590,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             sealed?: true;
             writer: string;
           };
+          caps?: true;
           records: Array<{
             acked: number;
             clock: number;
@@ -1622,59 +1627,66 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             writer: ArrayBuffer;
           }>;
         },
-        Array<{
-          bare?: Array<Array<{ digest: string; field: string; own?: number }>>;
-          clock?: number;
-          effects?: {
-            inserts?: string;
-            revisions?: Array<{ ordinal: number; revId: string }>;
-            schedules?: Array<{ id: string; ordinal: number }>;
-            uploads?: Array<{ ordinal: number; url: string }>;
-          };
-          error?: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          fields?: Array<{ field: string }>;
-          held?: {
-            code?: string;
-            corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
-            each: string;
-            keyed?: Array<
-              Array<{
-                address: Array<string>;
-                at: number;
-                field: string;
-                more?: true;
-                row: ArrayBuffer;
-              }>
+        {
+          answers: Array<{
+            bare?: Array<
+              Array<{ digest: string; field: string; own?: number }>
             >;
-          };
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock"
-            | "unbound"
-            | "taken"
-            | "held";
-          readyThrough: number;
-          stamp?: number;
-          wait?: {
-            backlog: number;
-            rowId: string;
-            seq: number;
-            table: string;
-            ts: bigint;
-          };
-        }>,
+            clock?: number;
+            effects?: {
+              inserts?: string;
+              revisions?: Array<{ ordinal: number; revId: string }>;
+              schedules?: Array<{ id: string; ordinal: number }>;
+              uploads?: Array<{ ordinal: number; url: string }>;
+            };
+            error?: {
+              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+              data?: any;
+              reason?: string;
+              refusal?: "limitExceeded";
+            };
+            fields?: Array<{ field: string }>;
+            held?: {
+              code?: string;
+              corrections?: Array<
+                Array<{ at: number; correction: ArrayBuffer }>
+              >;
+              each: string;
+              keyed?: Array<
+                Array<{
+                  address: Array<string>;
+                  at: number;
+                  field: string;
+                  more?: true;
+                  row: ArrayBuffer;
+                }>
+              >;
+            };
+            outcome:
+              | "merge"
+              | "head"
+              | "none"
+              | "rejected"
+              | "limitExceeded"
+              | "reclaimed"
+              | "acked"
+              | "out-of-order"
+              | "clock"
+              | "unbound"
+              | "taken"
+              | "held";
+            readyThrough: number;
+            stamp?: number;
+            wait?: {
+              backlog: number;
+              rowId: string;
+              seq: number;
+              table: string;
+              ts: bigint;
+            };
+          }>;
+          caps?: ArrayBuffer;
+        },
         Name
       >;
       seal: FunctionReference<

@@ -111,9 +111,13 @@ Unrevoked:
 
 Reasked:
   rule: >-
-    A held field's `chunks` read goes under the capability the store holds for its row. Before a
-    page handed one, it is not asked: it waits on its row, and one of two events ends the wait. A
-    page answer carrying the row hands the capability, and the read goes under it. The device going
+    A held field's `chunks` read goes under the capability the store holds for its row. A row this
+    device inserted grants its collaborative fields to this device by its birth: the push answer
+    that settles the insert hands their capabilities, durable in the store like a page's, so this
+    device's own writes to that row do not wait for a page before reading its chunks. Before a page
+    or birth settlement handed one, it is not asked: it waits on its row, and one of two events
+    ends the wait. A page or birth settlement carrying the row hands the capability, and the read
+    goes under it. The device going
     offline (the host reporting the network down, or the session ending) refuses the read unheld, as
     a field held only as a manifest is refused offline (sync/pages.yaml, Held), and its records wait
     on it no more (fields/log.yaml, Unlanded); a page later carrying the row asks it under the

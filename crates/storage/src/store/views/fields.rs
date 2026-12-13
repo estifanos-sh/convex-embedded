@@ -7,6 +7,7 @@ use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
 
 type Unlogged = (Vec<CommitResult>, Vec<RetainedRevision>);
+type RowGrant = (String, String, Vec<(String, String, i64)>);
 
 scoped! {
     Fields
@@ -291,6 +292,22 @@ impl Fields<'_> {
         self.store.read(|txn| {
             let row = txn.fields_row_now(table, row)?;
             txn.fields_seeded(&(table.to_owned(), row, field.to_owned()))
+        })
+    }
+
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub fn grants(&self, grants: &[RowGrant]) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                for (table, server_row, caps) in grants {
+                    if let Some(row) = txn.id_hosted(table, server_row)?
+                        && txn.doc_has(table, &row.local_id)?
+                    {
+                        txn.fields_grants(table, &row.local_id, caps)?;
+                    }
+                }
+                Ok(())
+            })
         })
     }
 

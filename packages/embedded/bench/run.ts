@@ -1409,6 +1409,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core spaced keystroke", core, ["scale", "spaced", notes, socket, join(stores, "spaced")]],
     ["core removed held text", core, ["scale", "removed", pack, socket, join(stores, "removed")]],
     ["core seeded", core, ["scale", "seeded", pack, socket, join(stores, "seeded")]],
+    ["core born", core, ["scale", "born", pack, socket, join(stores, "born")]],
     ["core settled child", core, ["scale", "child", pack, socket, join(stores, "child")]],
     ["core archived", core, ["scale", "archived", pack, socket, join(stores, "archived")]],
     ["core restored", core, ["scale", "restored", pack, socket, join(stores, "restored")]],
@@ -1683,6 +1684,19 @@ const main = async (): Promise<void> => {
         { cwd: workspace.package },
       );
       judge("signed", signed);
+      // A row inserted online stays held for a local-only sealed call (`bench/core/src/scale/born.rs`).
+      const born = await workspace.run(
+        join(workspace.target, "trace/bench-core"),
+        [
+          "scale",
+          "born",
+          join(workspace.package, "bench/linear/convex/_embedded/contract.pack"),
+          join(workspace.package, "node_modules/.cache/oracle-build/socket.mjs"),
+          mkdtempSync(join(workspace.scratch, "born-")),
+        ],
+        { cwd: workspace.package },
+      );
+      judge("born", born);
       // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
       // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
       const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [

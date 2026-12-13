@@ -55,6 +55,8 @@ struct Call {
     whole: bool,
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Batched
     landed: Vec<(String, value::Shared)>,
+    /// docs/spec/fields/feeds.yaml, Reasked
+    grants: Vec<crate::push::RowGrant>,
     /// docs/spec/sync/remote.yaml, Batched
     went: VecDeque<Entry>,
     /// docs/spec/sync/reclaim.yaml, Fresh
@@ -90,6 +92,7 @@ impl Call {
             held: held.is_some() && holds,
             whole: held.is_some_and(|held| held.whole),
             landed: Vec::new(),
+            grants: Vec::new(),
             retired,
             sealing,
         }
@@ -1363,6 +1366,14 @@ impl PushLane {
         reclaimed: Option<u64>,
         committed_at: Option<Timestamp>,
     ) -> RemoteResult<()> {
+        if let Some(call) = &mut self.call
+            && !call.grants.is_empty()
+        {
+            let grants = std::mem::take(&mut call.grants);
+            session
+                .store
+                .write(|store| Ok(store.fields().grants(&grants)?))?;
+        }
         if let Some(held) = self.held.as_mut() {
             Self::took(held, &mut self.watch, session)?;
         }
@@ -1526,11 +1537,13 @@ impl PushLane {
             answers,
             room,
             landed,
+            grants,
             trace,
         } = RecordAnswer::decode_batch(&value, call.sent.iter().map(|sent| &**sent))?;
         tick.hosted.push(trace);
         call.room = room;
         call.landed = landed;
+        call.grants = grants;
         call.reply = Reply::Read {
             answers: answers.into(),
             at: committed_at,

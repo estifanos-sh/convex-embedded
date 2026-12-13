@@ -121,6 +121,14 @@ export class Runs {
         if (Runs.#refuses(tail)) unshown.add(field);
       }
     };
+    let caps: ArrayBuffer | undefined;
+    const needsCaps =
+      first !== undefined &&
+      records.some(({ pushed }) =>
+        new Inserts(pushed.inserts)
+          .entries()
+          .some(({ table }) => (first.installation.kinds.get(table)?.size ?? 0) > 0),
+      );
     const log = async (record?: LogEntry): Promise<Logs> => {
       const held = pending.splice(0);
       fences = {};
@@ -139,11 +147,14 @@ export class Runs {
         records: logged,
         spent,
         heads: judged,
+        caps: answeredCaps,
       } = await guarded.runMutation(first.installation.component.fields.push, {
         ...Replays.pushing(pushed),
         ...(admission === undefined ? {} : { admission }),
         ...(carried === undefined ? {} : { heads: carried }),
+        ...(caps === undefined && needsCaps ? { caps: true as const } : {}),
       });
+      if (answeredCaps !== undefined) caps = answeredCaps;
       if (judged !== undefined) heads = judged;
       if (judged !== undefined && record === undefined) await carry?.enter(judged);
       admission = logged.at(-1)?.admission ?? admission;
@@ -397,6 +408,7 @@ export class Runs {
       spent,
       ...(ended === undefined ? {} : { ended }),
       ...(refused === undefined ? {} : { refused }),
+      ...(caps === undefined ? {} : { caps }),
     };
   }
 

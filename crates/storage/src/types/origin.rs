@@ -286,6 +286,7 @@ impl Origin {
                 .text(&head.current_rev_id)
                 .packed(&head.server_document_id)
                 .flag(head.held)
+                .flag(head.born)
                 .opt_packed(head.server_base.as_deref()))
             .int(head.logical_clock)
             .int(head.updated_time)
@@ -412,6 +413,7 @@ impl Origin {
         let current_rev_id = values.text()?;
         let server_document_id = values.packed()?;
         let held = values.flag()?;
+        let born = values.flag()?;
         let server_base = values.opt_packed()?;
         let row = values.opt_value()?;
         let logical_clock = values.int()?;
@@ -423,6 +425,7 @@ impl Origin {
                 current_rev_id,
                 server_document_id,
                 held,
+                born,
                 server_base,
                 logical_clock,
                 updated_time,

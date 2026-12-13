@@ -23,6 +23,13 @@
     "cause": "bar 9.4 read, 5.6 written a keystroke (blocks:type plain 4 and 1, plus three field log bases, three rows and a receipt); measured 28.5/24.5 at depth 1, 20.8/11.7 at 19, 16.3/10.6 at 1000 (815.2 read a push of 50.3 records): roomUnits 4.2 a keystroke at 1000 (room.ts render), fieldLog 2.0 (the rich body's log row and its base), roomRecords 1.0; a rich text's record logs and settles on the field log"
   },
   {
+    "side": "scale",
+    "harness": "core parity collect",
+    "gate": "a patch of 3968 rows applies where plain Convex patches 4000 in one mutation",
+    "owner": "wpushone",
+    "cause": "batch push on 3968-row patch runs 132 index range reads (120 deployment + 12 cloud LOAD_INDEX_RANGES); max rows fitting in one push is 3963 (LDG-2512)"
+  },
+  {
     "side": "deployment",
     "class": "calls cost crossed | push crosses the component",
     "seed": 1,

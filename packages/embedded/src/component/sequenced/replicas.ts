@@ -24,6 +24,7 @@ import { Hex } from "../../lib/digest";
 import { Ancestry } from "./ancestry";
 import { type Envelope, claimDigest } from "./claim";
 import { Receipts } from "./receipts";
+import { Secret } from "./secret";
 import type { Admissions } from "./admissions";
 import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
 import { hostedError } from "../../lib/error";
@@ -161,8 +162,14 @@ export class Replicas {
       root: string;
       epoch: string | null;
       records: readonly { counter: number; seed: string }[];
+      caps?: true | undefined;
     },
-  ): Promise<{ bound: boolean; answers: Answered[]; admission: Admission }> {
+  ): Promise<{
+    bound: boolean;
+    answers: Answered[];
+    admission: Admission;
+    caps?: ArrayBuffer;
+  }> {
     const { db } = ctx;
     const writer = Writer.replica(asked.replicaId);
     const [, row] = await Promise.all([
@@ -186,26 +193,31 @@ export class Replicas {
     const found: (Receipt | null)[] = [];
     for (const { counter } of asked.records)
       found.push(counter <= readyThrough ? await receipts.find(counter, row?.acked) : null);
+    const answers = asked.records.map(({ counter, seed }, at): Answered => {
+      const receipt = found[at];
+      const admit = Replicas.#admit(
+        counter,
+        readyThrough,
+        receipt,
+        (held) =>
+          Hex.encode(new Uint8Array(held.seed)) === Hex.encode(new TextEncoder().encode(seed))
+            ? "receipted"
+            : "taken",
+        { sealed: row?.sealed === true },
+      );
+      return (
+        Replicas.#answered(Outcome.admit({ kind: "asked" }, admit), readyThrough) ?? Replicas.#ran()
+      );
+    });
+    const caps =
+      asked.caps === true && answers.some((answer) => (answer.effects?.inserts ?? "").length > 0)
+        ? (await Secret.open(db)).caps.slice().buffer
+        : undefined;
     return {
       bound: true,
-      answers: asked.records.map(({ counter, seed }, at): Answered => {
-        const receipt = found[at];
-        const admit = Replicas.#admit(
-          counter,
-          readyThrough,
-          receipt,
-          (held) =>
-            Hex.encode(new Uint8Array(held.seed)) === Hex.encode(new TextEncoder().encode(seed))
-              ? "receipted"
-              : "taken",
-          { sealed: row?.sealed === true },
-        );
-        return (
-          Replicas.#answered(Outcome.admit({ kind: "asked" }, admit), readyThrough) ??
-          Replicas.#ran()
-        );
-      }),
+      answers,
       admission,
+      ...(caps === undefined ? {} : { caps }),
     };
   }
 

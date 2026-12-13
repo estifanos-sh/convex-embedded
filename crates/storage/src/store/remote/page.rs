@@ -371,6 +371,7 @@ impl Txn<'_> {
     pub(in super::super) fn remote_settle_applied(
         &self,
         projections: &[AuthoritativeRow],
+        born: &FxHashSet<(&str, &str)>,
         expected_commit_seq: i64,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut applicable = Vec::with_capacity(projections.len());
@@ -391,7 +392,7 @@ impl Txn<'_> {
                 .dirty_updated(&projection.table, &local_id)?
                 .is_some_and(|updated| updated != expected_commit_seq)
             {
-                self.remote_doc_base_write(projection, &local_id)?;
+                self.remote_doc_base_write(projection, &local_id, Delivered::Settled(born))?;
                 continue;
             }
             if self.row_has_pending_edit(&projection.table, &local_id)? {
@@ -414,7 +415,7 @@ impl Txn<'_> {
         }
         let mut result = self.remote_doc_page_write(
             applicable.into_iter().map(Cow::Borrowed).collect(),
-            Delivered::Settled,
+            Delivered::Settled(born),
         )?;
         for (table, local_id, now_ms, accepted) in settled {
             let accepted = if self.remote_doc_read(&table, &local_id)?.is_some() {

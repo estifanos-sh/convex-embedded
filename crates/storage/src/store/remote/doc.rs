@@ -6,17 +6,20 @@ use crate::types::HeldRow;
 use std::borrow::Cow;
 
 use super::Deletion;
+use super::adopt::Delivered;
 
 impl Txn<'_> {
     pub(in super::super) fn remote_doc_base_write(
         &self,
         record: &AuthoritativeRow,
         local_id: &str,
+        from: Delivered<'_>,
     ) -> Result<(), StorageError> {
         let mut record = Cow::Borrowed(record);
         self.localize(&mut record)?;
         let existing = self.remote_doc_read(&record.table, local_id)?;
         let logical_clock = record.clock(existing.as_ref());
+        let is_born = record.row.is_some() && from.is_born(&record.table, local_id);
         let head = RowHead {
             table: record.table.clone(),
             local_document_id: local_id.to_owned(),
@@ -24,9 +27,19 @@ impl Txn<'_> {
                 .as_ref()
                 .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone()),
             server_document_id: record.server_document_id.clone(),
-            held: existing.as_ref().is_none_or(|state| {
-                state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
-            }),
+            held: match from {
+                Delivered::Settled(_) => existing.as_ref().is_some_and(|state| {
+                    state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
+                }),
+                Delivered::Page | Delivered::Adopted => existing.as_ref().is_none_or(|state| {
+                    state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
+                }),
+            },
+            born: if record.row.is_none() {
+                false
+            } else {
+                is_born || existing.as_ref().is_some_and(|state| state.born)
+            },
             server_base: Some(record.plain_hash.clone()),
             logical_clock,
             updated_time: record.received_time,
