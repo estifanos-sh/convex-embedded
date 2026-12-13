@@ -28,7 +28,7 @@ zeroize = { workspace = true }
 libc = { workspace = true }
 
 # `sync_file_range`, which std does not expose: a step starts the writeback the freeze orders.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+[target.'cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 libc = { workspace = true }
 
 [lints]

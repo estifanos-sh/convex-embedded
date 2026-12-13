@@ -112,7 +112,10 @@ Filed:
     An order makes every write before it precede every later write on any file without making it
     durable: `F_BARRIERFSYNC` on Apple, whose `fcntl` reads only the descriptor its file holds open
     for the call, a sync elsewhere. A start begins writing a range back without waiting and claims
-    nothing: `sync_file_range` with `SYNC_FILE_RANGE_WRITE` on Linux and Android, nothing elsewhere.
+    nothing: the `sync_file_range` system call by its number, with `SYNC_FILE_RANGE_WRITE` (2 in
+    Linux's include/uapi/linux/fs.h), on Linux and Android on x86_64 and aarch64, since the libc
+    crate declares the call for Linux alone; nothing elsewhere, 32-bit Android included, whose call
+    (`sync_file_range2`) takes its arguments in another order.
     A directory's files are created at once, their names ordered by
     one barrier of the directory (storage/durability.md, Names), and a file that held no bytes is
     opened only by its first write. Files in memory, for a platform with no durable storage, keep

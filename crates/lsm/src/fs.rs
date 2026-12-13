@@ -160,15 +160,26 @@ fn barrier(file: &fs::File) -> std::io::Result<()> {
 /// docs/spec/storage/maintenance.md, Ordered
 fn writeback(file: &fs::File, at: u64, len: u64) -> std::io::Result<()> {
     cfg_select! {
-        any(target_os = "linux", target_os = "android") => {
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+        ) => {
             use std::os::fd::AsRawFd;
+            /// docs/spec/storage/lsm.yaml, Filed
+            const SYNC_FILE_RANGE_WRITE: libc::c_uint = 2;
             let (Ok(at), Ok(len)) = (libc::off64_t::try_from(at), libc::off64_t::try_from(len))
             else {
                 return Ok(());
             };
             // SAFETY: docs/spec/storage/maintenance.md, Ordered
             if unsafe {
-                libc::sync_file_range(file.as_raw_fd(), at, len, libc::SYNC_FILE_RANGE_WRITE)
+                libc::syscall(
+                    libc::SYS_sync_file_range,
+                    file.as_raw_fd(),
+                    at,
+                    len,
+                    SYNC_FILE_RANGE_WRITE,
+                )
             } == -1
             {
                 return Err(std::io::Error::last_os_error());
