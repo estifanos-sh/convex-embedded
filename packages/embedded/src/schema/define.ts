@@ -568,6 +568,7 @@ function projectTableForServer(
     }
     result = index.declare(result);
   }
+  // docs/spec/mutations/commit/timestamps.yaml, Staged
   const staged = stagedValidator(table);
   if (staged === undefined) return result;
   if (staged.kind !== "object" && mergeFieldsForValidator(table.validator).length > 0)

@@ -432,6 +432,7 @@ export class Log {
       const spelled = Log.spelling(doc);
       bytes += spelled.byteLength;
       docs += 1;
+      // docs/spec/runtime/limits/fields.yaml, Feed
       const exempt = rows.length === 0 && holding && room.taken !== true;
       if (!exempt && (bytes > room.bytes || over(named.size))) return false;
       if (!(await showing.knows(doc))) {

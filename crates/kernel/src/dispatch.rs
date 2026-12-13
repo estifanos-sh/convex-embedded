@@ -177,7 +177,7 @@ impl Core {
         self.absorb(now, advanced);
     }
 
-    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Unheld; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
         let deployment = ran.unheld

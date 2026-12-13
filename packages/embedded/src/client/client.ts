@@ -300,6 +300,7 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Surface} */
   get url(): string {
+    // docs/spec/errors/unsupported.yaml, Url
     if (this.hosted === undefined) throw new EmbeddedOfflineError();
     return this.hosted.url;
   }

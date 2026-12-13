@@ -422,6 +422,7 @@ export function redacted(
   requestId?: string,
 ): { readonly message: string; readonly data?: Value } {
   if (error instanceof RedactedError) return { message: error.message };
+  // docs/spec/errors/redaction.yaml, Always
   console.error(error);
   const message =
     requestId === undefined ? "Server Error" : `[Request ID: ${requestId}] Server Error`;

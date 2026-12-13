@@ -29,6 +29,7 @@ import type {
   Started as Begun,
 } from "../../../../docs/spec/fields/log.yaml";
 import type {
+  Component,
   Convex,
   Guarded,
   Line,
@@ -92,7 +93,7 @@ const SIZED = /(Arguments for .+ are|return value is) too large \(actual: /;
 export class Meter {
   static readonly UNREAD: Read = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
-  /** {@link Settle}, {@link Replay}, {@link Guarded} */
+  /** {@link Settle}, {@link Replay}, {@link Guarded}, {@link Component} */
   static readonly SETTLE: Partial<Usage> = {
     documentsRead: LIMITS.settleDocumentsRead,
     bytesRead: LIMITS.settleBytesRead,

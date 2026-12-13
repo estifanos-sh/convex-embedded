@@ -66,6 +66,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const encoded = args.value === undefined ? undefined : Revisions.encoding(args.value);
     const revision = {
       revId,
+      // docs/spec/mutations/revisions.yaml, Mutation
       mutationId: args.replay?.mutationId ?? crypto.randomUUID(),
       table: args.table,
       rowId: args.rowId,

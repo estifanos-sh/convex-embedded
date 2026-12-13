@@ -157,6 +157,7 @@ export class Packer {
       await rm(out, { force: true, recursive: true });
     }
     const manifest = await readFile(path.join(dir, "manifest"));
+    // docs/spec/runtime/pack/place.yaml, Stale
     if (`sha256:${manifest.subarray(0, 32).toString("hex")}` !== CURRENT_RUNTIME_CONTRACT_ID)
       throw new EmbeddedDefinitionError(
         `The pack compiler (${Packer.binary()}) was built for another engine than this package's; run \`node tools/build.ts packer\` in a checkout to rebuild it.`,

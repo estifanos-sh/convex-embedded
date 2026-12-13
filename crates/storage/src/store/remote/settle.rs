@@ -254,7 +254,7 @@ impl Txn<'_> {
         Ok(projection)
     }
 
-    /// docs/spec/mutations/settlement.yaml, Written
+    /// docs/spec/mutations/settlement.yaml, Written; docs/spec/mutations/replay.yaml, Untouched
     pub(super) fn remote_settle_uncarried(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -407,7 +407,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/mutations/admission.yaml, Empty; docs/spec/fields/log.yaml, Unlisted
+    /// docs/spec/mutations/admission.yaml, Empty; docs/spec/fields/log.yaml, Unlisted; docs/spec/mutations/revisions.yaml, When
     pub(super) fn remote_push_archive(
         &self,
         settlement: &RemoteSettlementWrite,

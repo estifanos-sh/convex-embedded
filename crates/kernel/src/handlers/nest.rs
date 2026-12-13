@@ -451,6 +451,7 @@ impl Session<'_, '_> {
                 self.env.store.run().release(mark.0).map_err(typed)?;
             }
         }
+        // docs/spec/mutations/nested.yaml, Returned
         if let Some(function) = self.env.registry.get(&frame.name)
             && let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.returns
             && let Some(refusal) = validator.refusal(&result, "return value", &|table| {

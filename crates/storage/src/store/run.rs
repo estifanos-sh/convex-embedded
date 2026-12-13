@@ -1767,6 +1767,7 @@ fn stage_check(
             Limits::OBJECT_FIELDS
         )));
     }
+    // docs/spec/runtime/limits/local.yaml, Values
     let row = Value::Object(fields);
     if let Some(nested) = DocumentSize::nested(row.nesting()) {
         return Err(exceeded(nested));

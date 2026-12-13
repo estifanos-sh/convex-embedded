@@ -106,6 +106,7 @@ export class Receipts {
   async file(receipt: Receipt): Promise<void> {
     const bytes = DocumentSize.value(receipt);
     const last = this.#filed.at(-1);
+    // docs/spec/runtime/limits/fields.yaml, Batch
     if (
       last !== undefined &&
       (last.counter + 1 !== receipt.counter ||

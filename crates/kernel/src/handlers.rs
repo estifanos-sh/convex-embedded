@@ -1264,6 +1264,7 @@ impl Handlers {
                 "the handler returned bytes that are not a value",
             ))
         };
+        // docs/spec/mutations/commit/timestamps.yaml, Refused
         if !allow_pending {
             match Value::pending(bytes) {
                 Ok(false) => {}

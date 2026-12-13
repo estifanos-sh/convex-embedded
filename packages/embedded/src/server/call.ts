@@ -376,6 +376,7 @@ export class Call {
     if (!bound) return false;
     this.#admission = admission;
     this.#through = admission?.readyThrough;
+    // docs/spec/runtime/limits/transactions.yaml, Whole
     for (const told of answers) {
       if (
         this.#answers.length > 0 &&
@@ -756,6 +757,7 @@ export class Call {
     }
     const limit = failing === undefined ? await Runs.limit(this.#meter, error) : failing.limit;
     if (shared && failing === undefined && (limit === undefined || at === 0)) throw error;
+    // docs/spec/mutations/replay.yaml, Budget
     if (limit !== undefined && at > 0) return "cut";
     const refusal = failing?.error ?? (await Runs.refusal(this.ctx, error, limit));
     if (failing === undefined && Call.#unadmitted(error) === pushed.counter) {

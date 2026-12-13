@@ -20,6 +20,7 @@ export class Inserts {
     }));
   }
 
+  // docs/spec/mutations/replay.yaml, Extra
   static match(
     this: void,
     expected: readonly { ordinal: number; table: string; localId?: string | undefined }[],

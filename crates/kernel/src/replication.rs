@@ -355,6 +355,7 @@ impl Core {
         client.pull(progress);
     }
 
+    /// docs/spec/mutations/settlement.yaml, Started
     fn open_client(&mut self, now: Time) {
         let Some(options) = self.replication.options.clone() else {
             return;

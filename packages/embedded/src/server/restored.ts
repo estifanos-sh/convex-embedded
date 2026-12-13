@@ -3,6 +3,7 @@ import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /** {@link Patch} */
 export class Restored {
+  // docs/spec/mutations/revisions.yaml, History
   static fields(
     saved: Record<string, unknown>,
     current: Record<string, unknown>,

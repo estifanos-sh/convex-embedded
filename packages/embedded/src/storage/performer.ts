@@ -299,6 +299,7 @@ export class Performer {
             answer?.reject(embeddedFailure(effect.answer.failure));
           else answer?.resolve(effect.answer);
         };
+        // docs/spec/mutations/settlement.yaml, Urls
         if (answer?.ordered === true) {
           transition.defer(hand);
           transition.defer(settle);
