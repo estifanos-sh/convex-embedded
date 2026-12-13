@@ -1767,7 +1767,7 @@ fn rawed() -> Out<Value> {
     };
     reopen(&mut fields)?;
     let reopened = read(&mut fields)? == oops;
-    let five = Containers::seed(Kind::Count, &value::Value::Float64(5.0), NAME).map_err(held)?;
+    let five = Containers::seed(Kind::Count, &value::Value::Float64(5.0)).map_err(held)?;
     let adopted = Hosted::new(&five);
     device
         .transition(
@@ -1871,7 +1871,7 @@ fn larges() -> Vec<(&'static str, Kind, value::Value, value::Value)> {
 /// showing the edit; counted along the way.
 fn large(name: &str, kind: &Kind, value: &value::Value, added: &value::Value) -> Out<Value> {
     const NAME: &str = "large";
-    let mut field = Field::seed(kind, Some(value), NAME).map_err(held)?;
+    let mut field = Field::seed(kind, Some(value)).map_err(held)?;
     let seeded_raw = field.raw().is_some();
     let seeded = field.read().map_err(held)? == *value;
     let flush = field.flush().map_err(held)?;
@@ -2507,7 +2507,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
     let mut hasher = value::Hasher::new(value::Domain::PLAIN);
     hasher.value(&value::Value::Array(Vec::new()));
     let digest = value::Hex::encode(&hasher.finish());
-    let adopted = sequence::Writer::adopt(NAME, (0, ""), digest.get(..32).unwrap_or(&digest));
+    let adopted = sequence::Writer::adopt((0, ""), digest.get(..32).unwrap_or(&digest));
     hosted.name(0, adopted.tie());
     let mut heads = Vec::new();
     for (index, wrote) in [(1_u32, vec![1_i64]), (2, vec![1, 2])] {
@@ -2582,7 +2582,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         };
         fields.insert(
             NAME.to_owned(),
-            Field::seed(&kind, Some(&value::Value::Array(Vec::new())), NAME).map_err(held)?,
+            Field::seed(&kind, Some(&value::Value::Array(Vec::new()))).map_err(held)?,
         );
         device.hold(NAME);
         let first = Transition {
@@ -2609,7 +2609,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
             .transition(&mut fields, paged)
             .map_err(|e| e.to_string())?;
     }
-    let mut seeded = Field::seed(&kind, Some(&rendered), NAME).map_err(held)?;
+    let mut seeded = Field::seed(&kind, Some(&rendered)).map_err(held)?;
     seeded.write_as(own).map_err(held)?;
     let version = seeded.sequence();
     let counter = seeded
@@ -3035,7 +3035,7 @@ fn objects(tree: bool) -> Out<Value> {
     let mut hasher = value::Hasher::new(value::Domain::PLAIN);
     hasher.value(&value::Value::Array(Vec::new()));
     let digest = value::Hex::encode(&hasher.finish());
-    let adopted = sequence::Writer::adopt(NAME, (0, ""), digest.get(..32).unwrap_or(&digest));
+    let adopted = sequence::Writer::adopt((0, ""), digest.get(..32).unwrap_or(&digest));
     hosted.name(0, adopted.tie());
     let first = |_: &value::Value| value::Value::Array(vec![object(None, 1)]);
     let heads = wrote(&mut hosted, &kind, Vec::new(), 1, &[&first])
@@ -3086,7 +3086,7 @@ fn objects(tree: bool) -> Out<Value> {
     };
     let mut fields = Fields::new();
     let mut device = Held::new(own);
-    let mut seeded = Field::seed(&kind, Some(&rendered), NAME).map_err(held)?;
+    let mut seeded = Field::seed(&kind, Some(&rendered)).map_err(held)?;
     seeded.write_as(own).map_err(held)?;
     let mut counters = Vec::new();
     for v in [3, 6] {
@@ -3246,7 +3246,7 @@ fn retracted_bare() -> Out<Value> {
     let own = writer(3);
     let mut fields = Fields::new();
     let mut device = Held::new(own);
-    let mut seeded = Field::seed(&kind, Some(&list(&[1])), NAME).map_err(held)?;
+    let mut seeded = Field::seed(&kind, Some(&list(&[1]))).map_err(held)?;
     seeded.write_as(own).map_err(held)?;
     let seed = Page {
         row: None,

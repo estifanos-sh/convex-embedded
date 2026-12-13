@@ -594,8 +594,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let kind = self.fields_kind(table, field)?;
         if crate::fields::Names::unnamed(&kind, value) {
-            let name = super::reference(table, document_id, field);
-            let shown = Field::seed(&kind, Some(value), &name)?.read()?;
+            let shown = Field::seed(&kind, Some(value))?.read()?;
             if shown != *value {
                 let place = (table.to_owned(), document_id.to_owned(), field.to_owned());
                 rendered.push((place, shown));
@@ -614,7 +613,7 @@ impl Txn<'_> {
         let seed = self
             .doc_before(table, row)?
             .and_then(|mut doc| doc.remove(field));
-        holds.hold(name, Field::seed(&kind, seed.as_ref(), name)?);
+        holds.hold(name, Field::seed(&kind, seed.as_ref())?);
         holds.places.insert(
             name.to_owned(),
             HeldPlace {
@@ -1096,7 +1095,7 @@ impl Txn<'_> {
                 let Some(Field::Kinds(containers)) = holds.fields.get_mut(name) else {
                     continue;
                 };
-                for unkeyed in containers.respelled(&rename, name)? {
+                for unkeyed in containers.respelled(&rename)? {
                     let rejection = refusing(&unkeyed.refusal);
                     holds.unkeyed.push((name.clone(), unkeyed.counter));
                     holds.reject(Rejected {
@@ -1503,7 +1502,7 @@ impl Txn<'_> {
                 let seed = self
                     .doc_before(table, id)?
                     .and_then(|mut doc| doc.remove(field));
-                let seeded = Field::seed(&kind, seed.as_ref(), &name)?;
+                let seeded = Field::seed(&kind, seed.as_ref())?;
                 let named = seeded.origin();
                 if !inserted
                     && !placed

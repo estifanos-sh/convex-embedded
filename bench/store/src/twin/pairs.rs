@@ -308,7 +308,7 @@ pub(super) fn pairs() -> Out<bool> {
     let schema = Kind::List.schema();
     let mut exact = true;
     for case in cases() {
-        let mut deployment = Deployment::new(schema.clone(), NAME, case.seeded.clone());
+        let mut deployment = Deployment::new(schema.clone(), case.seeded.clone());
         let mut device = Device::new(&schema, &case.seeded, 1, &dir)?;
         deployment.name(1, device.writer.tie());
         deployment.plain(&mut |_| case.moved.clone())?;
@@ -367,7 +367,7 @@ pub(super) fn rekey(kind: Kind, size: usize, records: usize, foreign: bool) -> O
             })
             .collect(),
     );
-    let mut deployment = Deployment::new(schema.clone(), NAME, seeded.clone());
+    let mut deployment = Deployment::new(schema.clone(), seeded.clone());
     let mut device = Device::new(&schema, &seeded, 1, &dir)?;
     deployment.name(1, device.writer.tie());
     if foreign {
@@ -439,7 +439,7 @@ pub(super) fn repointed() -> Out<String> {
             })
             .collect(),
     );
-    let mut deployment = Deployment::new(schema.clone(), NAME, seeded.clone());
+    let mut deployment = Deployment::new(schema.clone(), seeded.clone());
     let mut device = Device::new(&schema, &seeded, 1, &dir)?;
     deployment.name(1, device.writer.tie());
     deployment.start()?;

@@ -23,11 +23,10 @@ export class Authors {
     return derived(new Hasher(Domain.AUTHOR).text("hosted").text(this.field));
   }
 
-  /** {@link Reseeded} */
+  /** {@link Deployed} {@link Reseeded} */
   adopt(version: Version, digest: string, again = 0): Writer {
     const hasher = new Hasher(Domain.AUTHOR)
       .text("adopt")
-      .text(this.field)
       .text(`${version.counter}`)
       .text(version.nonce)
       .text(digest);

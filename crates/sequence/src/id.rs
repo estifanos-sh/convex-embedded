@@ -27,11 +27,10 @@ impl Writer {
 
     /// docs/spec/fields/ids.yaml, Deployed
     #[must_use]
-    pub fn adopt(field: &str, (counter, nonce): (u64, &str), digest: &str) -> Self {
+    pub fn adopt((counter, nonce): (u64, &str), digest: &str) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
         hasher
             .bytes(b"adopt")
-            .bytes(field.as_bytes())
             .bytes(counter.to_string().as_bytes())
             .bytes(nonce.as_bytes())
             .bytes(digest.as_bytes());

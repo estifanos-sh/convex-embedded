@@ -40,7 +40,7 @@ pub struct Rendition {
 
 impl Field {
     /// docs/spec/fields/log.yaml, Raw
-    pub fn seed(kind: &Kind, value: Option<&Value>, field: &str) -> Result<Self, StorageError> {
+    pub fn seed(kind: &Kind, value: Option<&Value>) -> Result<Self, StorageError> {
         let origin = |value: Option<&Value>| match value {
             Some(value) => digest(value),
             None => digest(&kind.empty().unwrap_or(Value::Null)),
@@ -60,7 +60,6 @@ impl Field {
             (_, Some(value)) => Ok(Self::Kinds(Box::new(Containers::seed(
                 kind.clone(),
                 value,
-                field,
             )?))),
             (_, None) => {
                 let mut empty = Containers::empty(kind.clone())?;

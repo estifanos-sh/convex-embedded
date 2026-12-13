@@ -269,7 +269,7 @@ fn drain(keystrokes: usize, prefill: usize, seed: u32, landed_first: bool) -> Ou
     let dir = scratch("drain");
     std::fs::remove_dir_all(&dir).ok();
     let schema = Kind::Text.schema();
-    let mut deployment = Deployment::new(schema.clone(), NAME, Value::String(String::new()));
+    let mut deployment = Deployment::new(schema.clone(), Value::String(String::new()));
     deployment.outside(&mut |_| prefilled(prefill))?;
     let row = deployment.value.clone();
     let mut typist = Device::new(&schema, &row, 1, &dir)?;
@@ -337,7 +337,7 @@ fn minted(keystrokes: usize, prefill: usize) -> Out<String> {
     std::fs::remove_dir_all(&dir).ok();
     let schema = Kind::Text.schema();
     let empty = Value::String(String::new());
-    let mut deployment = Deployment::new(schema.clone(), NAME, empty.clone());
+    let mut deployment = Deployment::new(schema.clone(), empty.clone());
     let mut typist = Device::new(&schema, &empty, 1, &dir)?;
     let mut returning = Device::new(&schema, &empty, 2, &dir)?;
     deployment.name(1, typist.writer.tie());

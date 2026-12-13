@@ -2476,8 +2476,7 @@ fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
     let none = BTreeSet::new();
     let mut room = Room::new(&store, 3);
-    let reference = storage::reference(NOTES, &x, "body");
-    let mut body = Authored::seeded("body", 1, &rich(&text), &reference)?;
+    let mut body = Authored::seeded("body", 1, &rich(&text))?;
     text.push('y');
     let (counter, rows) = body.write(&rich(&text))?;
     let record = held_push(&x, "body", counter);
@@ -2695,7 +2694,7 @@ fn claimed_collaborative() -> Ran<Vec<String>> {
         let x = row(0);
         let mut text = "x".repeat(100);
         let mut room = Room::new(&memory(), 3);
-        let mut theirs = Authored::seeded("body", 1, &rich(&text), "")?;
+        let mut theirs = Authored::seeded("body", 1, &rich(&text))?;
         for _ in 0..keystrokes {
             text.push('y');
             let (written, rows) = theirs.write(&rich(&text))?;
@@ -2707,7 +2706,7 @@ fn claimed_collaborative() -> Ran<Vec<String>> {
             );
         }
         let mut mine = "z".repeat(50);
-        let mut own = Authored::seeded("body", 0, &rich(&mine), "")?;
+        let mut own = Authored::seeded("body", 0, &rich(&mine))?;
         let (mut made, mut cells) = (0_usize, 0_usize);
         let signer = seal::Seed::take(seed(author(1))).ok_or("queried: no signer")?;
         for at in 0..keystrokes {
@@ -3026,12 +3025,12 @@ struct Authored {
 
 impl Authored {
     fn new(name: &'static str, end: usize) -> Ran<Self> {
-        Self::seeded(name, end, &held_empty(name), "")
+        Self::seeded(name, end, &held_empty(name))
     }
 
-    fn seeded(name: &'static str, end: usize, seed: &Value, reference: &str) -> Ran<Self> {
+    fn seeded(name: &'static str, end: usize, seed: &Value) -> Ran<Self> {
         let kind = held_kind(name);
-        let mut field = storage::held::Field::seed(&kind, Some(seed), reference).map_err(held)?;
+        let mut field = storage::held::Field::seed(&kind, Some(seed)).map_err(held)?;
         let writer = sequence::Writer::replica(&format!("{:032x}", end + 1));
         field.write_as(writer).map_err(held)?;
         Ok(Self {
@@ -3776,8 +3775,7 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
     store.rooms().landed(NOTES, &x, false).map_err(held)?;
     let mut room = Room::new(&store, 2);
     let again = BTreeSet::from([(NOTES.to_owned(), x.clone())]);
-    let reference = storage::reference(NOTES, &x, "pages");
-    let mut pages = Authored::seeded("pages", 1, &tree, &reference)?;
+    let mut pages = Authored::seeded("pages", 1, &tree)?;
     let mut measured = std::collections::BTreeMap::new();
     for (step, (v, under)) in [(1, Some(0)), (3, Some(2))].into_iter().enumerate() {
         let at = pages.read()?;

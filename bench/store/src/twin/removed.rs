@@ -17,7 +17,7 @@ use value::{Object, Value};
 
 use super::deployment::{Deployment, held};
 use super::pairs::landed;
-use super::{Device, NAME, Out};
+use super::{Device, Out};
 
 struct Case {
     name: &'static str,
@@ -111,7 +111,7 @@ const fn verdict(exact: bool) -> &'static str {
 
 /// A removal: shown absent, absent after a reopen, again nothing, and beside a moved row.
 fn removal(case: &Case, dir: &std::path::Path) -> Out<bool> {
-    let mut deployment = Deployment::new(case.kind.clone(), NAME, case.seeded.clone());
+    let mut deployment = Deployment::new(case.kind.clone(), case.seeded.clone());
     let mut device = Device::new(&case.kind, &case.seeded, 1, dir)?;
     deployment.name(1, device.writer.tie());
     let first = wrote(&mut device, &Value::Null)?;

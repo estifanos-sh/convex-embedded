@@ -31,8 +31,26 @@ Deployed:
     their dot, so no two mint one id: each dot is one past what the field shows on the snapshot it
     compiles at (fields/log.yaml, Shown), and a commit whose dot the log already holds, a hosted
     write's or an adopt's, refuses its run (fields/log.yaml, Hosted, Adopted). A Head mints under its record's Head writer from clock 0
-    (fields/merge.yaml, Head), for the record's own clocks are its replica's.
-  from: [Writer, Counter, fields/log.Hosted, fields/log.Runs, fields/log.Shown]
+    (fields/merge.yaml, Head), for the record's own clocks are its replica's. An adoption's
+    writer, the one a first state's items are adopted under (fields/merge.yaml, Born), is
+    `0x02 ‖ H(author, lp("adopt") ‖ lp(counter) ‖ lp(nonce) ‖ lp(digest))` cut to 16 bytes, of
+    the control version it adopts at and the adopted value's digest, numbered on (`lp(again)`)
+    where its tie meets one the field holds: it names no table, column or row, so a device
+    seeding a row it inserted under the id it minted (storage/ids.md, First), any other device
+    seeding it under the hosted id and the deployment derive one writer, and a write keyed on the
+    seed before the insert settled spells the deployment's ties. Two fields whose values begin
+    alike share it, as every field a replica writes shares its writer (Owner): an id names
+    nothing outside its field.
+  from:
+    [
+      Writer,
+      Counter,
+      Owner,
+      fields/log.Hosted,
+      fields/log.Runs,
+      fields/log.Shown,
+      fields/merge.Born,
+    ]
 
 Root:
   rule: >-

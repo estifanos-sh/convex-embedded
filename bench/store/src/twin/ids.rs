@@ -136,7 +136,7 @@ fn shape(inserts: usize, every: usize, follow: bool) -> Out<String> {
         sequence::Kind::List(Box::new(sequence::Kind::Value)),
     )]);
     let empty = Value::Object(Object::with_capacity(0));
-    let mut deployment = Deployment::new(schema.clone(), NAME, empty.clone());
+    let mut deployment = Deployment::new(schema.clone(), empty.clone());
     let mut writer = Device::new(&schema, &empty, 1, &dir)?;
     let mut reader = Device::new(&schema, &empty, 2, &dir)?;
     deployment.name(1, writer.writer.tie());

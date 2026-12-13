@@ -79,7 +79,6 @@ pub(super) type Record = (u32, i64, Vec<Edited>, Option<Rank>);
 
 pub(super) struct Deployment {
     kind: Kind,
-    name: String,
     /// The row's value: the seed until the field starts, the head's render after.
     pub value: Value,
     started: bool,
@@ -188,10 +187,9 @@ pub(super) enum Ran {
 }
 
 impl Deployment {
-    pub(super) fn new(kind: Kind, name: &str, value: Value) -> Self {
+    pub(super) fn new(kind: Kind, value: Value) -> Self {
         Self {
             kind,
-            name: name.to_owned(),
             value,
             started: false,
             raw: None,
@@ -258,7 +256,7 @@ impl Deployment {
             self.value = self.render()?;
             return Ok(());
         }
-        let born = Containers::seed(self.kind.clone(), &self.value, &self.name).map_err(held)?;
+        let born = Containers::seed(self.kind.clone(), &self.value).map_err(held)?;
         self.next = born
             .containers
             .values()
@@ -293,7 +291,7 @@ impl Deployment {
         let mut hasher = value::Hasher::new(value::Domain::PLAIN);
         hasher.value(&self.value);
         let digest = value::Hex::encode(&hasher.finish());
-        let adopted = Writer::adopt(&self.name, (0, ""), digest.get(..32).unwrap_or(&digest));
+        let adopted = Writer::adopt((0, ""), digest.get(..32).unwrap_or(&digest));
         self.ties.insert(
             sequence::chunk::fold::reserve(&self.kind, &self.value),
             adopted.tie(),
@@ -641,7 +639,6 @@ impl Deployment {
         let digest = value::Hex::encode(&hasher.finish());
         let nonce = (u64::from(self.version) + 1).to_string();
         let adopter = Writer::adopt(
-            &self.name,
             (u64::from(self.version), &nonce),
             digest.get(..32).unwrap_or(&digest),
         );

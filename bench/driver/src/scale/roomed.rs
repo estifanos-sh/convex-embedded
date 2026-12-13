@@ -20,7 +20,7 @@ const TURNS: u64 = 100;
 fn turns(n: u32) -> Result<(u64, u128), String> {
     let fault = |error: remote::RemoteError| error.to_string();
     let mut fields = Fields::new();
-    let field = Field::seed(&Kind::Text, None, "").map_err(|error| error.to_string())?;
+    let field = Field::seed(&Kind::Text, None).map_err(|error| error.to_string())?;
     fields.insert(NAME.to_owned(), field);
     let mut held = Held::new(Writer::replica("roomed device"));
     held.hold(NAME);

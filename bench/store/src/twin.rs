@@ -561,7 +561,7 @@ impl Device {
 
     fn new(kind: &sequence::Kind, row: &Value, index: u32, dir: &std::path::Path) -> Out<Self> {
         let writer = Writer::replica(&format!("twin device {index}"));
-        let mut field = Field::seed(kind, Some(row), NAME).map_err(held)?;
+        let mut field = Field::seed(kind, Some(row)).map_err(held)?;
         field.write_as(writer).map_err(held)?;
         let mut held = Held::new(writer);
         held.hold(NAME);
@@ -1218,7 +1218,7 @@ impl<'a> System<'a> {
             kind,
             model,
             tokens: Tokens::new(history.keys),
-            deployment: Deployment::new(sequence::Kind::Map(Vec::new()), NAME, Value::Null),
+            deployment: Deployment::new(sequence::Kind::Map(Vec::new()), Value::Null),
             devices: Vec::new(),
             dir,
             step: 0,
@@ -1337,7 +1337,7 @@ impl<'a> System<'a> {
         let seed = self
             .tokens
             .seed(kind, self.history.size, self.history.named);
-        self.deployment = Deployment::new(self.kind.clone(), NAME, seed.clone());
+        self.deployment = Deployment::new(self.kind.clone(), seed.clone());
         self.model.send(&format!("new main {}", kind.model()))?;
         self.model
             .send(&format!("seed main {}", observe(kind, &seed)))?;

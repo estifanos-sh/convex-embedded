@@ -108,7 +108,7 @@ fn wide(value: usize) -> u64 {
 /// A field of `kind` seeded with `value`, its view folded and its seed's documents flushed, so a
 /// count after it is the write's alone.
 fn seeded(kind: Kind, value: &Value) -> Out<Containers> {
-    let mut field = Containers::seed(kind, value, "").map_err(held)?;
+    let mut field = Containers::seed(kind, value).map_err(held)?;
     field.freshen().map_err(held)?;
     field.read().map_err(held)?;
     field.flush().map_err(held)?;

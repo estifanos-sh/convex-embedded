@@ -977,7 +977,7 @@ impl Held {
             if let Some(held) = fields.get_mut(&name) {
                 held.refuse(&counters)?;
                 if let Some(holding) = self.fields.get_mut(&name) {
-                    rebirth(holding, held, &name)?;
+                    rebirth(holding, held)?;
                 }
             }
             mark(&mut self.dirty, &name);
@@ -1477,7 +1477,7 @@ impl Held {
                 continue;
             };
             if !self.deferred.contains_key(&name) {
-                rebirth(holding, field(fields, &name)?, &name)?;
+                rebirth(holding, field(fields, &name)?)?;
                 settled.extend(forget_folded(&name, holding, field(fields, &name)?)?);
             }
         }
@@ -1532,7 +1532,7 @@ impl Held {
                 settled.extend(self.unkeyed(&name, unkeyed));
             }
             if let Some(holding) = self.fields.get_mut(&name) {
-                rebirth(holding, field(fields, &name)?, &name)?;
+                rebirth(holding, field(fields, &name)?)?;
                 done.insert(name);
             }
         }
@@ -1737,7 +1737,7 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            rebirth(holding, field(fields, name)?, name)?;
+            rebirth(holding, field(fields, name)?)?;
             let pending = holding.pending.len();
             settled.extend(forget_folded(name, holding, field(fields, name)?)?);
             if holding.pending.len() != pending {
@@ -2010,7 +2010,7 @@ fn land(
 }
 
 /// docs/spec/fields/log.yaml, Unlanded
-fn rebirth(holding: &mut Hold, field: &mut Field, name: &str) -> Out<()> {
+fn rebirth(holding: &mut Hold, field: &mut Field) -> Out<()> {
     let (Some((None, answered)), Some(origin)) = (holding.answered, field.origin()) else {
         return Ok(());
     };
@@ -2035,7 +2035,7 @@ fn rebirth(holding: &mut Hold, field: &mut Field, name: &str) -> Out<()> {
             };
             seed_text(chars, own, text, digest)?;
         }
-        Field::Kinds(containers) => containers.rebirth(&value, name, (own, bare))?,
+        Field::Kinds(containers) => containers.rebirth(&value, (own, bare))?,
     }
     Ok(())
 }
@@ -2107,7 +2107,7 @@ fn bare(
         let pending = field.pending();
         return match (field, bare) {
             (Field::Kinds(containers), Some(bare)) if pending => {
-                let unkeyed = containers.reborn_spelled(name, (own, bare))?;
+                let unkeyed = containers.reborn_spelled((own, bare))?;
                 Ok((settled, unkeyed))
             }
             _ => Ok((settled, Vec::new())),
@@ -2125,7 +2125,7 @@ fn bare(
             seed_text(chars, own, text, digest)?;
             Vec::new()
         }
-        Field::Kinds(containers) => containers.reborn(&left, name, (own, bare))?,
+        Field::Kinds(containers) => containers.reborn(&left, (own, bare))?,
     };
     Ok((settled, unkeyed))
 }

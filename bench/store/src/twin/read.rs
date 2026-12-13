@@ -14,7 +14,7 @@ use value::{Object, Value};
 use super::deployment::{Deployment, held};
 use super::pairs::landed;
 use super::spread::{pushed, write};
-use super::{Device, NAME, Out};
+use super::{Device, Out};
 
 fn object(entries: Vec<(&str, Value)>) -> Value {
     let mut out = Object::with_capacity(entries.len());
@@ -101,7 +101,7 @@ pub(super) fn reads() -> Out<bool> {
     std::fs::remove_dir_all(&dir).ok();
     let schema = kind();
     let row = object(vec![("items", Value::Array(vec![n(1.0)]))]);
-    let mut deployment = Deployment::new(schema.clone(), NAME, row.clone());
+    let mut deployment = Deployment::new(schema.clone(), row.clone());
     let mut device = Device::new(&schema, &row, 1, &dir)?;
     deployment.name(1, device.writer.tie());
     let seeded = shown(&mut device, &row)?;

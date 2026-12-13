@@ -333,7 +333,7 @@ fn reopen(device: &mut Device, kind: &sequence::Kind) -> Out<()> {
 /// One case: whether every archive is the after-image its write showed.
 fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
     let kind = &shape.kind;
-    let mut deployment = Deployment::new(kind.clone(), NAME, shape.seed.clone());
+    let mut deployment = Deployment::new(kind.clone(), shape.seed.clone());
     deployment.start()?;
     let mut device = Device::new(kind, &shape.seed, 1, &dir.join("device"))?;
     deployment.name(1, device.writer.tie());

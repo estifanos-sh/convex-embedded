@@ -304,7 +304,7 @@ fn shape(
     std::fs::remove_dir_all(&dir).ok();
     let schema = nest.schema();
     let empty = nest.empty();
-    let mut deployment = Deployment::new(schema.clone(), NAME, empty.clone());
+    let mut deployment = Deployment::new(schema.clone(), empty.clone());
     let mut writer = Device::new(&schema, &empty, 1, &dir)?;
     let mut reader = Device::new(&schema, &empty, 2, &dir)?;
     deployment.name(1, writer.writer.tie());

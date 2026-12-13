@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Venue } from "./search";
+import type { Born } from "../../../docs/spec/fields/merge.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { NoLoss } from "../../../docs/spec/principles.yaml";
 import type { Named } from "../../../docs/spec/storage/ids.md";
@@ -41,7 +42,11 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * ({@link Unreturned}). Device A, as a typist presses Enter and types on, inserts a first block
  * and types into it a keystroke at a time, splits it, types into the block the split answered,
  * splits that, inserts an empty block after the last and types into it, never waiting for the
- * deployment. Once A reads `online` and `idle`, A, the deployment and B's watch must each show
+ * deployment. Then, as the web demo's typist does, it types a word into a new block, presses Enter
+ * inside it, types at the start of the block the split answered, presses Enter there and types on,
+ * still never waiting, and splits another word, waits for idle and types at the start of the
+ * block that split answered: each of those writes reaches text the device adopted into a block it
+ * inserted, before its insert settled or before the field landed ({@link Born}). Once A reads `online` and `idle`, A, the deployment and B's watch must each show
  * exactly the blocks typed, in the body's order and with every keystroke, each ending on its event,
  * and no write of A's settles refused ({@link NoLoss}): its `lost` counts the refused writes and
  * the blocks any side shows wrong. Then the
@@ -120,7 +125,30 @@ export class BlocksCheck {
     await typing(third, "", "");
     const fourth = String(await a.mutation(insert, { paper, after: third, text: "" }));
     await typing(fourth, "", "this is not actually syncing");
-    const ids = [first, second, third, fourth];
+    const leading = async (id: string, rest: string, typed: string): Promise<string> => {
+      let text = rest;
+      for (let at = 1; at <= typed.length; at++) {
+        const base = text;
+        text = typed.slice(0, at) + rest;
+        await a.mutation(type, { id, text, base });
+        writes += 1;
+      }
+      return text;
+    };
+    const alpha = String(await a.mutation(insert, { paper, after: fourth, text: "" }));
+    const soup = await typing(alpha, "", "Alphabet soup");
+    const bet = String(await a.mutation(split, { id: alpha, at: 5, base: soup }));
+    const xy = await leading(bet, "bet soup", "Xy ");
+    const gamma = String(await a.mutation(split, { id: bet, at: 3, base: xy }));
+    await leading(gamma, "bet soup", "Gamma");
+    const delta = String(await a.mutation(insert, { paper, after: gamma, text: "" }));
+    const word = await typing(delta, "", "Deltaepsilon");
+    const epsilon = String(await a.mutation(split, { id: delta, at: 5, base: word }));
+    await a.idle();
+    await leading(epsilon, "epsilon", "Zeta ");
+    writes += 5;
+    const ids = [first, second, third, fourth, alpha, bet, gamma, delta, epsilon];
+    const entered = ["Alpha", "Xy ", "Gammabet soup", "Delta", "Zeta epsilon"];
 
     const read = async (
       side: (query: typeof outline, args: Record<string, unknown>) => Promise<unknown>,
@@ -183,6 +211,7 @@ export class BlocksCheck {
       "I am king",
       "",
       "this is not actually syncing",
+      ...entered,
     ]);
 
     stage = "reset";
@@ -202,6 +231,7 @@ export class BlocksCheck {
       "I am king",
       "",
       "this is not actually syncing",
+      ...entered,
     ]);
     const dropped = await a.tamper(null);
     if (dropped !== 1) failures.push(`${stage}: ${dropped} Head'ed answers lost, not 1`);
@@ -229,7 +259,10 @@ export class BlocksCheck {
       failures.push(
         `${String(name)} ${String(mutation)} settled ${String(outcome)} ${String(code)}: ${String(cause)}`,
       );
-    const lost = refused.length + settled.wrong + reset.wrong;
+    const flipped = a.unclaimed;
+    if (flipped > 0)
+      failures.push(`${flipped} of A's writes settled and were then refused by a held field`);
+    const lost = refused.length + flipped + settled.wrong + reset.wrong;
     for (const at of new Set(minted))
       failures.push(
         `${at}: B's watch answered ${minted.filter((was) => was === at).length} outlines naming a minted id`,
@@ -257,7 +290,7 @@ export class BlocksCheck {
         failures,
         lost,
         intended: { rejected: 0 },
-        happened: { rejected: refused.length },
+        happened: { rejected: refused.length + flipped },
       },
     };
     if (out !== undefined) {

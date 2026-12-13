@@ -138,7 +138,7 @@ pub(super) fn spreads() -> Out<bool> {
         ("inner", n(1.0)),
         ("items", Value::Array(vec![n(1.0)])),
     ]);
-    let mut deployment = Deployment::new(schema.clone(), NAME, row.clone());
+    let mut deployment = Deployment::new(schema.clone(), row.clone());
     let mut device = Device::new(&schema, &row, 1, &dir)?;
     deployment.name(1, device.writer.tie());
     // A held field holding no pending record reads as its row's document, which names no item's

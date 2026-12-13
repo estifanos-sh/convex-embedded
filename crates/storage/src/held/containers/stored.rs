@@ -23,13 +23,13 @@ use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
     /// docs/spec/fields/log.yaml, Raw
-    pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
+    pub fn seed(kind: Kind, value: &Value) -> Result<Self, StorageError> {
         let mut hasher = Hasher::new(Domain::PLAIN);
         hasher.value(value);
         let digest = hasher.finish();
         let origin = digest.first_chunk().copied().map(u128::from_be_bytes);
         let digest = Hex::encode(&digest);
-        let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
+        let adopter = Writer::adopt((0, ""), digest.get(..32).unwrap_or(&digest));
         let index = sequence::chunk::fold::reserve(&kind, value);
         let mut seeded = Self::laid(kind, value, (adopter.tie(), index), &mut 0)?;
         let named = seeded.names(value);

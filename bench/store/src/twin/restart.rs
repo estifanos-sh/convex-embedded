@@ -224,8 +224,7 @@ fn held_note(dir: &Path, seed: u32, shape: Shape, which: usize) -> Out<(Note, St
     note.store
         .fields()
         .held(std::slice::from_ref(&name), |holds| {
-            let mut held =
-                storage::held::Field::seed(&held_kind(which), Some(&held_first(which)), &name)?;
+            let mut held = storage::held::Field::seed(&held_kind(which), Some(&held_first(which)))?;
             held.started();
             holds.fields.insert(name.clone(), held);
             holds.places.insert(

@@ -373,10 +373,9 @@ impl Containers {
     pub fn rebirth(
         &mut self,
         value: &Value,
-        field: &str,
         (own, bare): (Option<u32>, Option<(u32, u32)>),
     ) -> Result<(), StorageError> {
-        let first = Self::seed(self.kind.clone(), value, field)?;
+        let first = Self::seed(self.kind.clone(), value)?;
         if first.raw.is_some() {
             return Ok(());
         }
@@ -401,10 +400,9 @@ impl Containers {
     pub fn reborn(
         &mut self,
         value: &Value,
-        field: &str,
         (own, bare): (Option<u32>, Option<(u32, u32)>),
     ) -> Result<Vec<Unkeyed>, StorageError> {
-        let first = Self::seed(self.kind.clone(), value, field)?;
+        let first = Self::seed(self.kind.clone(), value)?;
         if first.raw.is_some() {
             return Ok(Vec::new());
         }
@@ -429,20 +427,18 @@ impl Containers {
     /// docs/spec/fields/log.yaml, Born
     pub fn reborn_spelled(
         &mut self,
-        field: &str,
         (own, bare): (Option<u32>, (u32, u32)),
     ) -> Result<Vec<Unkeyed>, StorageError> {
         let mut value =
             fold::render(&self.kind, &self.shown(&Layer::new())).map_err(crate::fields::engine)?;
         self.spell(&mut value, bare);
-        self.reborn(&value, field, (own, Some(bare)))
+        self.reborn(&value, (own, Some(bare)))
     }
 
     /// docs/spec/fields/merge.yaml, Assigned
     pub fn respelled(
         &mut self,
         renamed: &dyn Fn(&str) -> Option<String>,
-        field: &str,
     ) -> Result<Vec<Unkeyed>, StorageError> {
         if !self.seeded() || self.raw.is_some() || self.origin.is_none_or(|origin| origin.named) {
             return Ok(Vec::new());
@@ -452,7 +448,7 @@ impl Containers {
         if !value.rename(renamed) {
             return Ok(Vec::new());
         }
-        self.reborn(&value, field, (None, None))
+        self.reborn(&value, (None, None))
     }
 
     /// docs/spec/fields/log.yaml, Unlanded

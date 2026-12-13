@@ -106,7 +106,7 @@ fn sent(at: Option<u64>) -> String {
 /// One kind's case, the device landing the field's first state before the re-key or first landing
 /// the raw answer (`fresh`): what it asked at each landing, and whether its views were the row's.
 fn run(case: &Case, dir: &std::path::Path, fresh: bool) -> Out<String> {
-    let mut deployment = Deployment::new(case.kind.clone(), NAME, case.seed.clone());
+    let mut deployment = Deployment::new(case.kind.clone(), case.seed.clone());
     deployment.start()?;
     let mut device = Device::new(&case.kind, &case.seed, 1, dir)?;
     deployment.name(1, device.writer.tie());
