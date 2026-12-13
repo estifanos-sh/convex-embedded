@@ -35,7 +35,7 @@ fn split(pack: &str, path: &Path, skip: Option<u64>) -> Result<Split, String> {
     inputs.push(window(1, provider));
     driven.drive(inputs)?;
     deployment.settle(&mut driven)?;
-    deployment.split = true;
+    deployment.pages = super::Pages::Halves;
     for (query, request) in &deployment.queries {
         match request["kind"].as_str() {
             Some("open") => {

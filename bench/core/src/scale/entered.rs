@@ -126,13 +126,18 @@ enum Delivery {
     Late,
 }
 
+enum Pages {
+    Whole(u32),
+    Halves,
+}
+
 struct Deployment {
     socket: u32,
     version: (u64, u64, u64),
     next: (u64, u64),
     clock: u64,
     user: User,
-    a_rows: u32,
+    pages: Pages,
     served: Served,
     queries: BTreeMap<u64, serde_json::Value>,
     updates: Vec<String>,
@@ -171,7 +176,6 @@ struct Deployment {
     /// The user each `Authenticate` named, in order.
     named: Vec<User>,
     carried: Vec<String>,
-    split: bool,
 }
 
 impl Deployment {
@@ -182,7 +186,7 @@ impl Deployment {
             next: (0, 0),
             clock: 0,
             user: User::Nobody,
-            a_rows: 2,
+            pages: Pages::Whole(2),
             served: Served::default(),
             queries: BTreeMap::new(),
             updates: Vec::new(),
@@ -213,7 +217,6 @@ impl Deployment {
             own: BTreeMap::new(),
             named: Vec::new(),
             carried: Vec::new(),
-            split: false,
         }
     }
 
@@ -288,7 +291,10 @@ impl Deployment {
 
     fn rows(&self, user: User) -> std::ops::Range<u32> {
         match user {
-            User::A => 1..self.a_rows + 1,
+            User::A => match self.pages {
+                Pages::Whole(rows) => 1..rows + 1,
+                Pages::Halves => 1..3,
+            },
             User::B => 101..104,
             User::Nobody => 0..0,
         }
@@ -357,8 +363,8 @@ impl Deployment {
                 self.asked += 1;
                 self.page(self.user)
             }
-            Some("rerun") if self.split => children::halves(),
-            Some("rows") if self.split => {
+            Some("rerun") if matches!(self.pages, Pages::Halves) => children::halves(),
+            Some("rows") if matches!(self.pages, Pages::Halves) => {
                 if request["at"] == 0 {
                     r#"{"split":true}"#.to_owned()
                 } else {
@@ -1214,6 +1220,20 @@ struct Carried {
     receipts: usize,
 }
 
+#[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
+fn matched<T: Copy + PartialEq + std::fmt::Debug>(
+    fault: Option<(u64, u64)>,
+    field: std::fmt::Arguments<'_>,
+    got: T,
+    expected: T,
+) -> bool {
+    if got == expected {
+        return true;
+    }
+    eprintln!("E13 {fault:?} {field}: got {got:?}, expected {expected:?}");
+    false
+}
+
 /// E13: three frozen calls, with one, two and three inserts, returned to their partition after
 /// an emptied open. Only the move from its held identity answer onward is faulted.
 /// docs/spec/storage/outbox.md, Reconcile
@@ -1386,40 +1406,81 @@ fn carrying(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Carrie
         0
     };
     let key = store.identity().key();
-    let mut exact = delivered.len() == 3
-        && replays == 3
-        && renames == 6
-        && fresh.len() == 6
-        && receipts == 3
-        && key == User::A.partition();
+    let mut exact = matched(
+        armed,
+        format_args!("(deliveries, replays, renames, distinct targets, receipts, partition)"),
+        (
+            delivered.len(),
+            replays,
+            renames,
+            fresh.len(),
+            receipts,
+            &key,
+        ),
+        (3, 3, 6, 6, 3, &User::A.partition()),
+    );
     for call in expected {
         let commits: Vec<_> = recorded
             .iter()
             .filter(|commit| commit.id == call.id)
             .collect();
-        exact &= delivered.iter().filter(|id| **id == call.id).count() == 1 && commits.len() == 1;
+        exact &= matched(
+            armed,
+            format_args!("{} (deliveries, commits)", call.id),
+            (
+                delivered.iter().filter(|id| **id == call.id).count(),
+                commits.len(),
+            ),
+            (1, 1),
+        );
         if let Some(commit) = commits.first() {
-            exact &= commit.renames.len() == call.inserts.len();
+            exact &= matched(
+                armed,
+                format_args!("{} renames", call.id),
+                commit.renames.len(),
+                call.inserts.len(),
+            );
             for (table, old) in &call.inserts {
                 let pairs: Vec<_> = commit
                     .renames
                     .iter()
                     .filter(|(before, after)| before == old && after != old)
                     .collect();
-                exact &= pairs.len() == 1;
+                exact &= matched(
+                    armed,
+                    format_args!("{table}/{old} distinct renames in {:?}", commit.renames),
+                    pairs.len(),
+                    1,
+                );
                 if let Some((_, after)) = pairs.first() {
                     let old = value::RowId::decode(old).ok_or("a recorded id did not decode")?;
-                    exact &= store.id().resolve(table, old).map_err(failed)?.id() == *after;
+                    exact &= matched(
+                        armed,
+                        format_args!("{table}/{old:?} durable target"),
+                        store.id().resolve(table, old).map_err(failed)?.id(),
+                        after.as_str(),
+                    );
                 }
             }
             if let Some((owner, id, _)) = call.receipt {
-                exact &= commit.receipt.as_ref() == Some(&(owner.clone(), id.clone()));
-                exact &= store
+                exact &= matched(
+                    armed,
+                    format_args!("{} replay receipt", call.id),
+                    commit.receipt.as_ref(),
+                    Some(&(owner.clone(), id.clone())),
+                );
+                let status = store
                     .mutation()
                     .receipt()
                     .read(&owner, &id)
                     .map_err(failed)?
-                    .is_some_and(|receipt| receipt.status == storage::MutationStatus::Committed);
+                    .map(|receipt| receipt.status);
+                exact &= matched(
+                    armed,
+                    format_args!("{owner}/{id} durable receipt"),
+                    status,
+                    Some(storage::MutationStatus::Committed),
+                );
             }
         }
     }
@@ -1582,7 +1643,7 @@ fn filed(pack: &str, dir: &Path, trial: Trial) -> Result<Filed, String> {
     driven.drive(inputs)?;
     deployment.settle(&mut driven)?;
     if matches!(trial, Trial::Refreshed | Trial::Refused | Trial::Kept) {
-        deployment.a_rows = if trial == Trial::Kept { 3 } else { 2 };
+        deployment.pages = Pages::Whole(if trial == Trial::Kept { 3 } else { 2 });
         deployment.token = match trial {
             Trial::Kept => Some(User::A.token(2)),
             Trial::Refused => None,
@@ -2347,12 +2408,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("entered-harness"),
         std::path::PathBuf::from,
     );
-    let gated = match args.get(2).map(String::as_str) {
-        Some("E11") => unreads(pack, &dir),
-        Some("E13") => carries(pack, &dir),
-        Some("E14") => children::sweep(pack, &dir),
-        _ => gates(pack, &dir),
-    };
+    let frozen = dir.join("fixture");
+    let gated = super::device::place(pack, &frozen).and_then(|_| {
+        let pack = frozen.to_string_lossy();
+        match args.get(2).map(String::as_str) {
+            Some("E11") => unreads(&pack, &dir),
+            Some("E13") => carries(&pack, &dir),
+            Some("E14") => children::sweep(&pack, &dir),
+            _ => gates(&pack, &dir),
+        }
+    });
     std::fs::remove_dir_all(&dir).ok();
     match gated {
         Ok(true) => ExitCode::SUCCESS,
