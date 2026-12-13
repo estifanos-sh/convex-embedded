@@ -53,7 +53,7 @@ class Derived {
       const fields = mergeFields.get(name);
       return fields === undefined
         ? undefined
-        : new Map([...fields].map(([field, definition]) => [field, Kinds.of(definition)]));
+        : new Map([...fields].map(([field, definition]) => [field, Kinds.encode(definition)]));
     });
     this.kinds = kinds;
     this.walks = new Lookup(names, (name) => {

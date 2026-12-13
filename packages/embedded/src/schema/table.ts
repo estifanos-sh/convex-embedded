@@ -1,6 +1,6 @@
 import { defineTable } from "convex/server";
 import type { TableDefinition } from "convex/server";
-import { v } from "convex/values";
+import { asObjectValidator, v } from "convex/values";
 import type { GenericValidator, ObjectType, Validator, VObject } from "convex/values";
 
 import { versionValidator } from "../component/chunked/version";
@@ -116,16 +116,20 @@ function place<V extends GenericValidator, Placement extends EmbeddedTablePlacem
 
 /** {@link Replicated} */
 function documentValidator(document: EmbeddedDocument | EmbeddedFields): GenericValidator {
-  return convexValidator(document) ? document : v.object(document);
+  return asObjectValidator(document);
 }
 
 export const tableMark = new Annotated<EmbeddedTablePlacement>("convex-embedded:table");
 
-/** {@link Marked} */
-export function convexValidator(value: unknown): value is GenericValidator {
+function isConvexValidator(value: unknown): value is GenericValidator {
   return (
     typeof value === "object" && value !== null && Reflect.get(value, "isConvexValidator") === true
   );
+}
+
+/** {@link Marked} */
+export function decodeValidator(value: unknown): GenericValidator | undefined {
+  return isConvexValidator(value) ? value : undefined;
 }
 
 /** {@link Replicated} */

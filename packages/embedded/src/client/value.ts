@@ -32,8 +32,26 @@ export interface Frozen {
   shareable: boolean;
 }
 
-/** {@link Checked} */
+/** {@link Checked} {@link Copied} */
 export class Value {
+  #aliasable = true;
+  #binary = false;
+  #pending = false;
+  #deepest = 0;
+  /** {@link Checked} */
+  #nesting = 0;
+  /** {@link Checked} */
+  readonly #trail: (string | number)[] = [];
+  #root = "";
+  /** {@link Fits} */
+  #fitted = 0;
+
+  private constructor(
+    private readonly size?: DocumentSize,
+    private readonly copying: Copy = "copy",
+    private readonly merged?: ReadonlySet<string>,
+  ) {}
+
   /** {@link Checked} */
   static wellFormed(text: string): boolean {
     return !LONE_SURROGATE.test(text);
@@ -50,9 +68,28 @@ export class Value {
   /** {@link Checked} */
   static json(value: unknown): JSONValue {
     if (value === undefined) return null;
-    const walk: Walk = new Walk();
+    const walk: Value = new Value();
     walk.verify(value, "value", 0);
     return Value.convexJson(value);
+  }
+
+  /** {@link Checked} */
+  static decodeJson(value: unknown): JSONValue {
+    if (
+      value === null ||
+      typeof value === "boolean" ||
+      typeof value === "number" ||
+      typeof value === "string"
+    )
+      return value;
+    if (Array.isArray(value)) return value.map((entry: unknown) => Value.decodeJson(entry));
+    const fields = record(value);
+    if (fields === undefined) throw new EmbeddedInvalidArgumentError("expected a JSON value");
+    const out: Record<string, JSONValue> = {};
+    for (const [key, entry] of Object.entries(fields)) {
+      if (entry !== undefined) Value.put(out, key, Value.decodeJson(entry));
+    }
+    return out;
   }
 
   /** {@link Checked} */
@@ -78,31 +115,53 @@ export class Value {
   static convexJson(value: unknown): JSONValue {
     if (Array.isArray(value)) return value.map((entry: unknown) => Value.convexJson(entry));
     const fields = Value.plain(value);
-    if (fields === undefined || value === null) return convexToJson(value as ConvexValue);
+    if (fields === undefined || value === null) {
+      if (
+        value === null ||
+        typeof value === "bigint" ||
+        typeof value === "number" ||
+        typeof value === "boolean" ||
+        typeof value === "string" ||
+        value instanceof ArrayBuffer ||
+        value instanceof CommitTsPlaceholder
+      )
+        return convexToJson(value);
+      if (value === commitTsPlaceholder) return { $commitTs: null };
+      if (value === undefined)
+        throw new EmbeddedInvalidArgumentError(
+          "undefined is not a valid Convex value. To learn about Convex's supported types, see https://docs.convex.dev/using/types.",
+          true,
+        );
+      Value.unsupportedRoot(value);
+    }
     const out: Record<string, JSONValue> = {};
     const keys = Object.keys(fields).sort(compare);
     for (const key of keys) {
       const entry = fields[key];
-      if (entry !== undefined) Value.put(out, key, Value.convexJson(entry));
+      if (entry !== undefined) {
+        const refusal = fieldRefusal(key);
+        if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal, true);
+        Value.put(out, key, Value.convexJson(entry));
+      }
     }
     return out;
   }
 
   /** {@link Checked} */
   static verify(value: unknown, path: string): void {
-    const walk: Walk = new Walk();
+    const walk: Value = new Value();
     walk.verify(value, path, 0);
   }
 
   /** {@link Copied} */
   static check(value: unknown, settled?: string, level = 0, copying: Copy = "copy"): ConvexValue {
     if (value === undefined) return null;
-    const walk: Walk = new Walk(undefined, copying);
-    const copied = walk.visit(value, "value", level, true);
-    walk.visited(copied);
-    if (settled !== undefined && walk.pending) Value.unsettled(settled);
+    const walk: Value = new Value(undefined, copying);
+    const copied = walk.#visitAt(value, "value", level, true);
+    walk.#visited(copied);
+    if (settled !== undefined && walk.#pending) Value.unsettled(settled);
     if (copied === value) return copied;
-    if (walk.aliasable) Value.freeze(copied);
+    if (walk.#aliasable) Value.freeze(copied);
     return copied;
   }
 
@@ -114,9 +173,9 @@ export class Value {
     readonly nesting: number;
   } {
     const size = new DocumentSize();
-    const walk: Walk = new Walk(size);
-    walk.visit(fields, "value", 0, false);
-    return { bytes: size.document, own: size.bytes, nesting: walk.nesting };
+    const walk: Value = new Value(size);
+    walk.#visitAt(fields, "value", 0, false);
+    return { bytes: size.document, own: size.bytes, nesting: walk.#nesting };
   }
 
   /** {@link Checked} */
@@ -179,8 +238,8 @@ export class Value {
 
   /** {@link Copied} */
   static freeze(value: unknown): Frozen & { readonly depth: number } {
-    const walk = new Walk();
-    return { bytes: walk.freeze(value, 0), shareable: !walk.binary, depth: walk.deepest };
+    const walk = new Value();
+    return { bytes: walk.#freeze(value, 0), shareable: !walk.#binary, depth: walk.#deepest };
   }
 
   /** {@link Sorted} */
@@ -288,31 +347,6 @@ export class Value {
       ? fields
       : undefined;
   }
-}
-
-/** {@link Copied} */
-class Walk {
-  aliasable = true;
-  binary = false;
-  pending = false;
-  views = false;
-  deepest = 0;
-  /** {@link Checked} */
-  nesting = 0;
-  /** {@link Checked} */
-  readonly #trail: (string | number)[] = [];
-  #root = "";
-
-  /** {@link Fits} */
-  #fitted = 0;
-
-  /** {@link Copied} */
-
-  constructor(
-    private readonly size?: DocumentSize,
-    private readonly copying: Copy = "copy",
-    private readonly merged?: ReadonlySet<string>,
-  ) {}
 
   /** {@link Checked} */
   #path(): string {
@@ -322,7 +356,7 @@ class Walk {
   }
 
   /** {@link Checked} */
-  static crowded(count: number): never {
+  private static crowded(count: number): never {
     throw new EmbeddedInadmissibleError("limitExceeded", {
       message: `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`,
       convex: true,
@@ -330,11 +364,25 @@ class Walk {
   }
 
   /** {@link Checked} */
-  private static nested(path: string): never {
+  private static tooNested(path: string): never {
     throw new EmbeddedInadmissibleError("limitExceeded", {
       message: `${path}: Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`,
       convex: true,
     });
+  }
+
+  /** {@link Checked} */
+  private static unsupportedRoot(value: unknown): never {
+    const prototype: { constructor?: { name?: string } } | null =
+      value !== null && typeof value === "object" ? Object.getPrototypeOf(value) : null;
+    const type = prototype?.constructor?.name;
+    const name =
+      value instanceof Set ? "Set" : value instanceof Map ? "Map" : type ? `${type} ` : "";
+    const shown = value instanceof Set || value instanceof Map ? [...value] : value;
+    throw new EmbeddedInvalidArgumentError(
+      `${name}${Value.shown(shown)} is not a supported Convex type.`,
+      true,
+    );
   }
 
   /** {@link Checked} */
@@ -345,7 +393,7 @@ class Walk {
       value instanceof Set ? "Set" : value instanceof Map ? "Map" : type ? `${type} ` : "";
     const shown = value instanceof Set || value instanceof Map ? [...value] : value;
     throw new EmbeddedInvalidArgumentError(
-      `${name}${Walk.shown(shown)} is not a supported Convex type (present at path ${path}). To learn about Convex's supported types, see https://docs.convex.dev/using/types.`,
+      `${name}${Value.shown(shown)} is not a supported Convex type (present at path ${path}). To learn about Convex's supported types, see https://docs.convex.dev/using/types.`,
       true,
     );
   }
@@ -371,12 +419,12 @@ class Walk {
     return text.slice(0, end) + rest;
   }
 
-  verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
-    this.visit(value, path, depth, false);
+  private verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
+    this.#visitAt(value, path, depth, false);
   }
 
   /** {@link Checked} {@link Copied} */
-  visit(value: unknown, path: string, depth: number, copy: boolean): unknown {
+  #visitAt(value: unknown, path: string, depth: number, copy: boolean): unknown {
     this.#root = path;
     this.#trail.length = 0;
     return this.#visit(value, depth, copy);
@@ -387,7 +435,7 @@ class Walk {
     this.size?.node(value);
     if (value === null) return value;
     if (value === commitTsPlaceholder) {
-      this.pending = true;
+      this.#pending = true;
       return value;
     }
     switch (typeof value) {
@@ -414,22 +462,21 @@ class Walk {
         break;
       case "function":
       case "symbol":
-        Walk.unsupported(value, this.#path());
+        Value.unsupported(value, this.#path());
       default:
         throw new EmbeddedInvalidArgumentError(
           `${this.#path()} is not a valid Convex value: unexpected ${typeof value}`,
         );
     }
     if (value instanceof ArrayBuffer) {
-      this.aliasable = false;
+      this.#aliasable = false;
       return copy ? Value.clone(value) : value;
     }
-    if (depth >= LIMITS.valueNesting) Walk.nested(this.#path());
-    this.nesting = Math.max(this.nesting, depth + 1);
+    if (depth >= LIMITS.valueNesting) Value.tooNested(this.#path());
+    this.#nesting = Math.max(this.#nesting, depth + 1);
     const view = Reflect.get(value, Value.view) === true;
-    if (view) this.views = true;
     const frozen = Object.isFrozen(value);
-    if (!frozen) this.aliasable = false;
+    if (!frozen) this.#aliasable = false;
     const shared = (frozen || this.copying === "share") && !view;
     if (Array.isArray(value)) {
       if (this.#fitted === 0 && value.length > LIMITS.arrayItems) {
@@ -456,11 +503,11 @@ class Walk {
       return out ?? value;
     }
     const fields = Value.plain(value);
-    if (!fields) Walk.unsupported(value, this.#path());
+    if (!fields) Value.unsupported(value, this.#path());
     const keys = Object.keys(fields);
     if (this.#fitted === 0 && keys.length > LIMITS.objectFields) {
       const count = keys.filter((key) => fields[key] !== undefined).length;
-      if (count > LIMITS.objectFields) Walk.crowded(count);
+      if (count > LIMITS.objectFields) Value.crowded(count);
     }
     let out: Record<string, unknown> | undefined = copy && !shared ? {} : undefined;
     for (let index = 0; index < keys.length; index += 1) {
@@ -469,7 +516,7 @@ class Walk {
       const entry = fields[key];
       if (entry === undefined) {
         // docs/spec/runtime/client.yaml, Copied
-        if (copy) out ??= this.prefix(fields, keys, index);
+        if (copy) out ??= this.#prefix(fields, keys, index);
         continue;
       }
       if (key.length > LIMITS.fieldNameLength)
@@ -487,7 +534,7 @@ class Walk {
       const next = this.#visit(entry, depth + 1, copy && !fitted);
       this.#trail.pop();
       if (fitted) this.#fitted -= 1;
-      if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
+      if (out === undefined && next !== entry) out = this.#prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
     }
     if (out !== undefined && this.copying === "freeze") Object.freeze(out);
@@ -495,10 +542,10 @@ class Walk {
   }
 
   /** {@link Checked} */
-  visited(_value: unknown): asserts _value is ConvexValue {}
+  #visited(_value: unknown): asserts _value is ConvexValue {}
 
   /** {@link Copied} */
-  private prefix(
+  #prefix(
     fields: Record<string, unknown>,
     keys: readonly string[],
     end: number,
@@ -513,7 +560,7 @@ class Walk {
     return out;
   }
 
-  freeze(value: unknown, level: number): number {
+  #freeze(value: unknown, level: number): number {
     if (value === undefined || value === null) return 16;
     switch (typeof value) {
       case "boolean":
@@ -528,18 +575,18 @@ class Walk {
     }
     if (value === commitTsPlaceholder) return 16;
     if (value instanceof ArrayBuffer) {
-      this.binary = true;
+      this.#binary = true;
       return 24 + value.byteLength;
     }
-    this.deepest = Math.max(this.deepest, level + 1);
+    this.#deepest = Math.max(this.#deepest, level + 1);
     let bytes: number;
     if (Array.isArray(value)) {
       bytes = 32 + value.length * 8;
-      for (const entry of value) bytes += this.freeze(entry, level + 1);
+      for (const entry of value) bytes += this.#freeze(entry, level + 1);
     } else {
       bytes = 48;
       for (const [key, entry] of Object.entries(value)) {
-        bytes += 24 + key.length * 2 + this.freeze(entry, level + 1);
+        bytes += 24 + key.length * 2 + this.#freeze(entry, level + 1);
       }
     }
     Object.freeze(value);

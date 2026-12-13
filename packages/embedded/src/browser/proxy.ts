@@ -31,7 +31,7 @@ import type {
   RuntimeIdentity,
   WorkerResponse,
 } from "../worker/protocol";
-import { PortRunner, type Link as PortLink, type RunnerState } from "../worker/port";
+import { PortRunner, type TypedLink, type RunnerState } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Carrier } from "./carrier";
@@ -104,7 +104,7 @@ export interface BrowserGlobal {
 }
 
 /** {@link Generations} {@link Leader} {@link Failover} */
-interface Link extends PortLink {
+interface Link extends TypedLink<Link> {
   owner: boolean;
   /** {@link Departed} */
   departed: boolean;

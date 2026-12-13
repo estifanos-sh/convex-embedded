@@ -32,7 +32,7 @@ export class Inputs {
       path.join(root, "package.json"),
       path.join(root, "tsconfig.json"),
       path.join(convexDir, "tsconfig.json"),
-      Packer.binary(),
+      new Packer().binary,
     ];
     for (let at = root; ; at = path.dirname(at)) {
       const found = LOCKFILES.map((name) => path.join(at, name));

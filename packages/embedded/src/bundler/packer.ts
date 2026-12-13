@@ -86,7 +86,14 @@ export interface Packed {
 /** {@link Compiled} {@link Owned} */
 export class Packer {
   /** {@link Compiled} */
-  static binary(): string {
+  readonly binary: string;
+
+  constructor() {
+    this.binary = Packer.#binary();
+  }
+
+  /** {@link Compiled} */
+  static #binary(this: void): string {
     const named = process.env.CONVEX_EMBEDDED_PACKER;
     if (named !== undefined && named !== "") return named;
     const platform = `@estifanos-sh/convex-embedded-${target()}`;
@@ -104,7 +111,7 @@ export class Packer {
   }
 
   /** {@link Compiled} {@link Signed} {@link SignedSealed} */
-  static async pack(
+  async pack(
     bundle: Bundle,
     node: Readonly<Record<string, readonly string[]>>,
     dir: string,
@@ -143,7 +150,7 @@ export class Packer {
       await writeFile(path.join(out, "schema"), store);
       const key = path.join(out, "key");
       if (seed !== undefined) await writeFile(key, seed, { mode: 0o600 });
-      await run(Packer.binary(), [
+      await run(this.binary, [
         dir,
         DEVICE_ENTRY,
         js,
@@ -160,7 +167,7 @@ export class Packer {
     // docs/spec/runtime/pack/place.yaml, Stale
     if (`sha256:${manifest.subarray(0, 32).toString("hex")}` !== CURRENT_RUNTIME_CONTRACT_ID)
       throw new EmbeddedDefinitionError(
-        `The pack compiler (${Packer.binary()}) was built for another engine than this package's; run \`node tools/build.ts packer\` in a checkout to rebuild it.`,
+        `The pack compiler (${this.binary}) was built for another engine than this package's; run \`node tools/build.ts packer\` in a checkout to rebuild it.`,
       );
     const digest = createHash("sha256").update(manifest).digest("hex");
     const named = `${digest}.manifest`;

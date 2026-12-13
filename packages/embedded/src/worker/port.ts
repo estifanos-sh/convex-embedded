@@ -75,25 +75,30 @@ export interface Port {
   postMessage(message: WorkerRequest): void;
 }
 
-export type LinkState =
+export type LinkState<L = BaseLink> =
   | { kind: "unsent" }
   | { kind: "sent" }
   | { kind: "ended"; error: Error }
-  | { kind: "promoted"; error: Error; next: Link };
+  | { kind: "promoted"; error: Error; next: L };
 
-/** {@link Page} */
-export interface Link {
+export interface BaseLink {
   /** {@link Receipt} */
   acknowledged?: string[];
-  state: LinkState;
   ready: Promise<void>;
   readonly runnerId: string;
   readonly port: Port;
 }
 
-interface PendingRequest {
+export interface TypedLink<L extends BaseLink> extends BaseLink {
+  state: LinkState<L>;
+}
+
+/** {@link Page} */
+export interface Link extends TypedLink<Link> {}
+
+interface PendingRequest<L> {
   reject(error: unknown, carried?: boolean): void;
-  link: Link | undefined;
+  link: L | undefined;
   /** {@link Suspended} */
   readonly kept: boolean;
   mutationId: string | undefined;
@@ -142,7 +147,7 @@ export type Frame = WorkerRequest extends infer R
   : never;
 
 /** {@link PortLaw} {@link Relayed} */
-export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunner {
+export abstract class PortRunner<L extends TypedLink<L> = Link> implements EmbeddedRunner {
   protected state: RunnerState<L> = { kind: "unopened" };
   readonly local = { configured: false };
   protected nextId = 1;
@@ -150,9 +155,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected client = randomId("client");
   private nextWatchId = 1;
   protected observed = false;
-  private readonly pending = new Map<number, PendingRequest>();
+  private readonly pending = new Map<number, PendingRequest<L>>();
   /** {@link Taken} */
-  private readonly untaken = new Set<PendingRequest>();
+  private readonly untaken = new Set<PendingRequest<L>>();
   /** {@link Taken} */
   private behind: { link: L; turn: Turn }[] = [];
   protected readonly watches = new Map<number, Watch>();
@@ -276,7 +281,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       });
       const link =
         state.kind === "live" && this.ended(state.link) === undefined ? state.link : undefined;
-      const pending: PendingRequest = {
+      const pending: PendingRequest<L> = {
         kept: true,
         link,
         mutationId,
@@ -304,7 +309,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /** {@link Page} */
-  protected ended(link: Link): Error | undefined {
+  protected ended(link: L): Error | undefined {
     const { state } = link;
     return state.kind === "ended" || state.kind === "promoted" ? state.error : undefined;
   }
@@ -473,7 +478,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     if (ended !== undefined) return Promise.reject(ended);
     return new Promise((resolve, reject) => {
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
-      const pending: PendingRequest = {
+      const pending: PendingRequest<L> = {
         kept: false,
         link,
         mutationId: undefined,
@@ -488,7 +493,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     });
   }
 
-  private post(pending: PendingRequest): void {
+  private post(pending: PendingRequest<L>): void {
     pending.posted = true;
     if (pending.mutationId !== undefined) this.untaken.add(pending);
     try {
@@ -500,7 +505,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /** {@link Taken} */
-  private forget(pending: PendingRequest): void {
+  private forget(pending: PendingRequest<L>): void {
     this.pending.delete(pending.request.id);
     this.untaken.delete(pending);
     if (pending.link !== undefined) this.catchUp(pending.link);
@@ -521,7 +526,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
           this.state.kind === "closed"
         )
           throw error;
-        each = state.next as L;
+        each = state.next;
       }
     }
   }
@@ -573,7 +578,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /** {@link Stranded}, {@link Terminated} */
-  private reject(pending: PendingRequest, error: Error, carried: boolean): void {
+  private reject(pending: PendingRequest<L>, error: Error, carried: boolean): void {
     this.forget(pending);
     if (
       pending.mutationId !== undefined &&
@@ -629,7 +634,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /** {@link Tokens} */
-  private reinstall(link: L, fresh: boolean): PendingRequest | undefined {
+  private reinstall(link: L, fresh: boolean): PendingRequest<L> | undefined {
     if (this.installed === undefined) return undefined;
     const waiting = this.reinstalled ?? Promise.withResolvers<void>();
     this.reinstalled = undefined;
@@ -640,7 +645,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     link: L,
     fresh: boolean,
     waiting: PromiseWithResolvers<void>,
-  ): PendingRequest {
+  ): PendingRequest<L> {
     const installed = this.installed;
     const request: WorkerRequest = {
       fresh,
@@ -648,7 +653,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       op: "install",
       source: installed?.source !== undefined,
     };
-    const pending: PendingRequest = {
+    const pending: PendingRequest<L> = {
       kept: false,
       link,
       mutationId: undefined,
@@ -688,7 +693,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       string,
       { resolve(value: unknown): void; reject(error: unknown): void }
     >();
-    const links = new Set<Link>();
+    const links = new Set<L>();
     for (const [id, pending] of this.pending) {
       if (pending.mutationId?.startsWith(old) !== true) continue;
       this.pending.delete(id);
@@ -758,7 +763,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected leased(_link: L): void {}
 
   /** {@link Receipt} */
-  protected deliver(link: Link, request: WorkerRequest): void {
+  protected deliver(link: L, request: WorkerRequest): void {
     const { acknowledged } = link;
     link.acknowledged = undefined;
     link.port.postMessage(acknowledged === undefined ? request : { ...request, acknowledged });
@@ -849,7 +854,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /** {@link Plain} */
-  private static hear(pending: PendingRequest, outcome: Outcome): void {
+  private static hear<L>(pending: PendingRequest<L>, outcome: Outcome): void {
     const { settled } = pending;
     pending.settled = undefined;
     settled?.(outcome);
@@ -886,13 +891,13 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /** {@link Taken} */
-  private awaits(link: Link): boolean {
+  private awaits(link: L): boolean {
     for (const pending of this.untaken) if (pending.link === link) return true;
     return false;
   }
 
   /** {@link Taken} */
-  private catchUp(link: Link): void {
+  private catchUp(link: L): void {
     if (this.behind.length === 0 || this.awaits(link)) return;
     const caught = this.behind.filter((each) => each.link === link);
     this.behind = this.behind.filter((each) => each.link !== link);

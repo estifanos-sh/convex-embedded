@@ -80,12 +80,12 @@ export class Plan {
     const pushed = request.records[at];
     if (pushed === undefined) return false;
     if (
-      Transport.module(pushed.functionName) !==
-      Transport.module(request.records[from]?.functionName ?? "")
+      new Transport(pushed.functionName).module !==
+      new Transport(request.records[from]?.functionName ?? "").module
     )
       return false;
     const inserted = new Set(
-      request.records.slice(from, at).flatMap(({ inserts }) => Inserts.minted(inserts)),
+      request.records.slice(from, at).flatMap(({ inserts }) => new Inserts(inserts).minted),
     );
     return (
       Plan.#unrun(pushed, through, this.lineages, this.installation.manifest, inserted) ===
@@ -95,7 +95,7 @@ export class Plan {
 
   async prepare(from: number, room: number, through: number): Promise<void> {
     const { request, lineages } = this;
-    const module = Transport.module(request.records[from]?.functionName ?? "");
+    const module = new Transport(request.records[from]?.functionName ?? "").module;
     const key = ({ table, rowId }: { table: string; rowId: string }): string =>
       `${table}\u0000${rowId}`;
     const inserted = new Set<string>();
@@ -111,7 +111,7 @@ export class Plan {
         for (const id of behind) inserted.add(id);
         behind = [];
         const unrun =
-          Transport.module(pushed.functionName) !== module
+          new Transport(pushed.functionName).module !== module
             ? "module"
             : Plan.#unrun(pushed, through, lineages, this.installation.manifest, inserted);
         if (unrun !== undefined) return { stop: unrun };
@@ -128,7 +128,7 @@ export class Plan {
         }
         if (fields.some((row) => this.written.has(key(row)))) return { stop: "written" };
         if (fields.some((row) => this.#missing.has(key(row)))) return { stop: "missing" };
-        const inserting = Inserts.minted(pushed.inserts);
+        const inserting = new Inserts(pushed.inserts).minted;
         behind = inserting;
         const held = await lineages.bindFields(pushed.held ?? []);
         return {

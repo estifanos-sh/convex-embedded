@@ -8,16 +8,22 @@ export interface Matched {
 
 /** {@link InsertsLaw} */
 export class Inserts {
-  static minted(this: void, text: string): string[] {
-    return text.length === 0 ? [] : text.split(",");
+  constructor(readonly text: string) {}
+
+  get minted(): string[] {
+    return this.text.length === 0 ? [] : this.text.split(",");
   }
 
-  static decode(this: void, text: string): { ordinal: number; table: string; localId: string }[] {
-    return Inserts.minted(text).map((localId, ordinal) => ({
+  entries(): { ordinal: number; table: string; localId: string }[] {
+    return this.minted.map((localId, ordinal) => ({
       ordinal,
       table: localId.slice(0, localId.length - Minted.SUFFIX),
       localId,
     }));
+  }
+
+  static decode(this: void, text: string): { ordinal: number; table: string; localId: string }[] {
+    return new Inserts(text).entries();
   }
 
   // docs/spec/mutations/replay.yaml, Extra
@@ -45,15 +51,11 @@ export class Inserts {
   }
 
   /** {@link InsertsLaw} */
-  static taken(
-    this: void,
-    minted: string,
-    text: string,
-  ): { ordinal: number; table: string; id: string; localId: string }[] {
-    const ids = Taken.decode(text);
+  taken(effects: string): { ordinal: number; table: string; id: string; localId: string }[] {
+    const ids = Taken.decode(effects);
     const taken: { ordinal: number; table: string; id: string; localId: string }[] = [];
     if (ids.length === 0) return taken;
-    for (const { ordinal, table, localId } of Inserts.decode(minted)) {
+    for (const { ordinal, table, localId } of this.entries()) {
       const id = ids[ordinal];
       if (id !== undefined && id !== null) taken.push({ ordinal, table, id, localId });
     }

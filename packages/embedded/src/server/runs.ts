@@ -334,8 +334,7 @@ export class Runs {
         chain.step(record, from);
         for (const { table, rowId, name } of record.pushed.held ?? [])
           logs.add(Lineage.ref(table, rowId, name));
-        const took = Inserts.taken(
-          record.pushed.inserts,
+        const took = new Inserts(record.pushed.inserts).taken(
           ("deferred" in replayed ? replayed.deferred.push.effects : replayed.effects)?.inserts ??
             "",
         );
@@ -354,7 +353,8 @@ export class Runs {
           inserted.set(localId, { table, id, lineage: localId });
         }
         const made = new Set(took.map(({ localId }) => localId));
-        for (const id of Inserts.minted(record.pushed.inserts)) if (!made.has(id)) untaken.add(id);
+        for (const id of new Inserts(record.pushed.inserts).minted)
+          if (!made.has(id)) untaken.add(id);
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);
         if ("deferred" in replayed) {

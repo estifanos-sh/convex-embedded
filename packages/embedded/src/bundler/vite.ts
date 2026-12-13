@@ -1,7 +1,6 @@
 import type { UnpluginOptions } from "unplugin";
 
-import type { ShellWorker } from "./shell";
-import { convexEmbeddedUnplugin } from "./unplugin";
+import { viteUnplugin } from "./unplugin";
 import type { ConvexEmbeddedPluginOptions } from "./unplugin";
 import type { Configured, Declared, Found } from "../../../../docs/spec/runtime/bundler.yaml";
 import type { Emitted } from "../../../../docs/spec/runtime/shell.yaml";
@@ -21,10 +20,7 @@ type Plugin = NonNullable<UnpluginOptions["vite"]> & VitePlugin;
 /** {@link Configured} {@link Found} {@link Emitted} */
 export function convexEmbedded(options?: ConvexEmbeddedPluginOptions): VitePlugin[] {
   // docs/spec/runtime/bundler.yaml, Declared
-  const plugin = convexEmbeddedUnplugin.vite(options) as Plugin & {
-    api: { shell: ShellWorker };
-  };
-  const { shell: worker } = plugin.api;
+  const { plugin, worker } = viteUnplugin(options);
   // docs/spec/runtime/bundler.yaml, Precached
   const shell: Plugin = {
     name: "convex-embedded:shell",

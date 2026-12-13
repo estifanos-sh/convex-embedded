@@ -2,7 +2,7 @@ import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import { randomId } from "../lib/random";
 import type { AuthSource } from "../storage/types";
 import { runtimeScope } from "../worker/identity";
-import { PortRunner, type Link as PortLink } from "../worker/port";
+import { PortRunner, type TypedLink } from "../worker/port";
 import type {
   EmbeddedWorker,
   RemoteInit,
@@ -15,7 +15,7 @@ import type { Carried, Superseded } from "../../../../docs/spec/runtime/tabs.yam
 import type { Leased } from "../../../../docs/spec/runtime/browser.yaml";
 import type { Stamped } from "../../../../docs/spec/storage/stage.yaml";
 
-interface Link extends PortLink {
+interface Link extends TypedLink<Link> {
   readonly worker: EmbeddedWorker;
   readonly stop: () => void;
   readonly gone: AbortController;

@@ -1,1 +1,2 @@
-export { defineEmbedded, Embedded, Module } from "./define";
+export { defineEmbedded, Embedded } from "./define";
+export { Module } from "./module";

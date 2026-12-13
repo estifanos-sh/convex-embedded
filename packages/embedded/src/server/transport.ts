@@ -28,6 +28,8 @@ export class Transport {
 
   static readonly BENCH_WHY = Transport.flag("EMBEDDED_BENCH_WHY");
 
+  constructor(readonly name: string) {}
+
   static why(this: void, ...parts: readonly (string | number)[]): void {
     if (Transport.BENCH_WHY) console.log("embedded-bench-why", ...parts);
   }
@@ -39,26 +41,23 @@ export class Transport {
     return typeof env === "object" && env !== null && Reflect.get(env, name) === "1";
   }
 
-  static reference<Kind extends "query" | "mutation">(
-    this: void,
-    name: string,
-  ): FunctionReference<Kind> {
-    const at = name.indexOf(":");
-    const target = at < 0 ? `${name}:default` : name;
+  reference<Kind extends "query" | "mutation">(): FunctionReference<Kind> {
+    const at = this.name.indexOf(":");
+    const target = at < 0 ? `${this.name}:default` : this.name;
     return makeFunctionReference<Kind>(`${Transport.MODULE}/${target}`);
   }
 
-  static module(this: void, name: string): string {
-    const at = name.indexOf(":");
-    return at < 0 ? name : name.slice(0, at);
+  get module(): string {
+    const at = this.name.indexOf(":");
+    return at < 0 ? this.name : this.name.slice(0, at);
   }
 
-  static run(this: void, module: string): FunctionReference<"mutation"> {
-    return makeFunctionReference<"mutation">(`${Transport.MODULE}/${module}:${Transport.RUN}`);
+  get run(): FunctionReference<"mutation"> {
+    return makeFunctionReference<"mutation">(`${Transport.MODULE}/${this.module}:${Transport.RUN}`);
   }
 
-  static target(this: void, name: string): string {
-    return name.slice(Transport.MODULE.length + 1);
+  get target(): string {
+    return this.name.slice(Transport.MODULE.length + 1);
   }
 
   /** {@link Members} */
@@ -71,7 +70,7 @@ export class Transport {
     const { meta } = ctx;
     const getFunctionMetadata = async (): Promise<FunctionMetadata> => {
       const transport = await meta.getFunctionMetadata();
-      return { ...transport, name: name ?? Transport.target(transport.name), visibility };
+      return { ...transport, name: name ?? new Transport(transport.name).target, visibility };
     };
     return { ...ctx, meta: { ...meta, getFunctionMetadata } };
   }

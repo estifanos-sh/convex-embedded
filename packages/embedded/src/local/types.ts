@@ -83,7 +83,8 @@ export type LocalBuilder<
 > = <
   ArgsValidator extends PropertyValidators | void | GenericValidator,
   ReturnsValidator extends PropertyValidators | GenericValidator | void,
-  ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
+  ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> =
+    ReturnValueForOptionalValidator<ReturnsValidator>,
   OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
     DefaultArgsForOptionalValidator<ArgsValidator>,
 >(definition: {

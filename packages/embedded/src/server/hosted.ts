@@ -10,7 +10,7 @@ import type {
 import { errorMessage, hostedError } from "../lib/error";
 import { Expression } from "./expression";
 
-import { jsonToConvex, type JSONValue } from "convex/values";
+import { jsonToConvex } from "convex/values";
 
 import { Filter } from "../client/filter";
 import { Value } from "../client/value";
@@ -70,14 +70,24 @@ interface Source {
   read: readonly string[];
 }
 
-type Rebuild = (range: RangeCallback) => HostedQuery;
+type Target =
+  | { kind: "initial"; inner: HostedQuery; make: () => HostedQuery }
+  | { kind: "indexed"; inner: Query<GenericTableInfo>; make: () => Query<GenericTableInfo> }
+  | {
+      kind: "ordered";
+      inner: OrderedQuery<GenericTableInfo>;
+      make: () => OrderedQuery<GenericTableInfo>;
+    };
+
+type Rebuild =
+  | { kind: "indexed"; build: (range: RangeCallback) => Query<GenericTableInfo> }
+  | { kind: "ordered"; build: (range: RangeCallback) => OrderedQuery<GenericTableInfo> };
 
 export class ProjectedQuery implements HostedQuery {
   constructor(
     private readonly capture: Capture,
     private readonly table: string,
-    private inner: HostedQuery,
-    private make: () => HostedQuery,
+    private target: Target,
     private readonly source: Source = {
       index: "by_creation_time",
       range: Range.record(undefined),
@@ -85,22 +95,37 @@ export class ProjectedQuery implements HostedQuery {
       predicates: [],
       read: [],
     },
-    private rebuild: Rebuild | null = (range) =>
-      make().withIndex("by_creation_time", range) as HostedQuery,
+    private readonly rebuild: Rebuild | null = target.kind === "initial"
+      ? {
+          kind: "indexed",
+          build: (range) => target.make().withIndex("by_creation_time", range),
+        }
+      : null,
   ) {}
 
   fullTableScan(): Query<GenericTableInfo> {
-    return this.next((query) => query.fullTableScan(), {}, this.rebuild);
+    if (this.target.kind !== "initial") this.invalidChain("fullTableScan");
+    const { inner, make } = this.target;
+    return this.next(
+      { kind: "indexed", inner: inner.fullTableScan(), make: () => make().fullTableScan() },
+      {},
+      this.rebuild,
+    );
   }
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
+    if (this.target.kind !== "initial") this.invalidChain("withIndex", ...args);
     const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
-    const make = this.make;
+    const { inner, make } = this.target;
     return this.next(
-      (query) => query.withIndex(args[0], args[1]),
+      {
+        kind: "indexed",
+        inner: inner.withIndex(args[0], args[1]),
+        make: () => make().withIndex(args[0], args[1]),
+      },
       { index: args[0], range },
-      (bound) => make().withIndex(args[0], bound) as HostedQuery,
+      { kind: "indexed", build: (bound) => make().withIndex(args[0], bound) },
     );
   }
 
@@ -108,17 +133,59 @@ export class ProjectedQuery implements HostedQuery {
     ...args: Parameters<HostedQuery["withSearchIndex"]>
   ): OrderedQuery<GenericTableInfo> {
     ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
-    return this.next((query) => query.withSearchIndex(args[0], args[1]), {}, null);
+    if (this.target.kind !== "initial") this.invalidChain("withSearchIndex", ...args);
+    const { inner, make } = this.target;
+    return this.next(
+      {
+        kind: "ordered",
+        inner: inner.withSearchIndex(args[0], args[1]),
+        make: () => make().withSearchIndex(args[0], args[1]),
+      },
+      {},
+      null,
+    );
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
-    return this.next((query) => query.order(order), { order });
+    if (this.target.kind === "ordered") this.invalidChain("order", order);
+    const { inner, make } = this.target;
+    const before = this.rebuild;
+    const rebuilt: Rebuild | null =
+      before === null
+        ? null
+        : before.kind === "indexed"
+          ? { kind: "ordered", build: (range) => before.build(range).order(order) }
+          : before;
+    return this.next(
+      { kind: "ordered", inner: inner.order(order), make: () => make().order(order) },
+      { order },
+      rebuilt,
+    );
   }
 
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
-    this.inner = this.inner.filter(predicate);
-    const make = this.make;
-    this.make = () => make().filter(predicate);
+    if (this.target.kind === "initial") {
+      const { inner, make } = this.target;
+      this.target = {
+        kind: "initial",
+        inner: inner.filter(predicate),
+        make: () => make().filter(predicate),
+      };
+    } else if (this.target.kind === "indexed") {
+      const { inner, make } = this.target;
+      this.target = {
+        kind: "indexed",
+        inner: inner.filter(predicate),
+        make: () => make().filter(predicate),
+      };
+    } else {
+      const { inner, make } = this.target;
+      this.target = {
+        kind: "ordered",
+        inner: inner.filter(predicate),
+        make: () => make().filter(predicate),
+      };
+    }
     const encoded = Filter.encode(predicate);
     const expression = Expression.decode(encoded);
     const test = (row: GenericDocument): boolean => {
@@ -146,7 +213,7 @@ export class ProjectedQuery implements HostedQuery {
     const page =
       this.capture.reads === undefined
         ? await this.capture.turn.after(
-            async () => await this.capture.paginated(() => this.inner.paginate(options)),
+            async () => await this.capture.paginated(() => this.target.inner.paginate(options)),
           )
         : await this.capture.turn.after(() => this.sought(boundary, options));
     const measure = this.capture.measure();
@@ -163,7 +230,7 @@ export class ProjectedQuery implements HostedQuery {
   async collect(): Promise<GenericDocument[]> {
     return await this.capture.projectRows(
       this.table,
-      await this.capture.turn.after(() => this.inner.collect()),
+      await this.capture.turn.after(() => this.target.inner.collect()),
       this.#met,
     );
   }
@@ -171,7 +238,7 @@ export class ProjectedQuery implements HostedQuery {
   async take(n: number): Promise<GenericDocument[]> {
     return this.capture.projectRows(
       this.table,
-      await this.capture.turn.after(() => this.inner.take(n)),
+      await this.capture.turn.after(() => this.target.inner.take(n)),
       this.#met,
     );
   }
@@ -179,27 +246,27 @@ export class ProjectedQuery implements HostedQuery {
   async first(): Promise<GenericDocument | null> {
     return this.capture.project(
       this.table,
-      await this.capture.turn.after(() => this.inner.first()),
+      await this.capture.turn.after(() => this.target.inner.first()),
       this.#met,
     );
   }
 
   async unique(): Promise<GenericDocument | null> {
-    const rows = await this.capture.turn.after(() => this.inner.take(2));
+    const rows = await this.capture.turn.after(() => this.target.inner.take(2));
     const [first, second] = rows;
     if (first !== undefined && second !== undefined) {
       const ids = [first._id, second._id].map((id) => (typeof id === "string" ? id : ""));
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `unique() query returned more than one result from table ${this.table}:
- [${ids.join(", ")}, ...]`,
+  [${ids.join(", ")}, ...]`,
       );
     }
     return this.capture.project(this.table, first ?? null, this.#met);
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
-    const rows = this.inner[Symbol.asyncIterator]();
+    const rows = this.target.inner[Symbol.asyncIterator]();
     let open = true;
     try {
       for (;;) {
@@ -225,12 +292,15 @@ export class ProjectedQuery implements HostedQuery {
     if (rebuild === null) {
       this.capture.journal();
       if (boundary === undefined || !first)
-        return await this.capture.paginated(() => this.inner.paginate(options));
+        return await this.capture.paginated(() => this.target.inner.paginate(options));
       const { fields, near } = await this.position(boundary);
       this.capture.start({ cursor: null, near: near.slice().buffer });
       return await this.capture.paginated(async () => {
-        const skip = await this.before(this.make(), fields, near);
-        const read = await this.inner.paginate({ ...options, numItems: options.numItems + skip });
+        const skip = await this.before(this.target.make(), fields, near);
+        const read = await this.target.inner.paginate({
+          ...options,
+          numItems: options.numItems + skip,
+        });
         return { ...read, page: read.page.slice(skip) };
       });
     }
@@ -321,7 +391,7 @@ export class ProjectedQuery implements HostedQuery {
     };
     const budget = await this.capture.walk(this.table);
     for (const range of seek.stages())
-      for await (const row of rebuild(range)) {
+      for await (const row of rebuild.build(range)) {
         const bytes = DocumentSize.value(row);
         budget.read(bytes);
         if (!seek.past(row)) continue;
@@ -361,7 +431,7 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   private async before(
-    query: HostedQuery,
+    query: OrderedQuery<GenericTableInfo>,
     fields: readonly string[],
     near: Uint8Array,
   ): Promise<number> {
@@ -423,7 +493,7 @@ export class ProjectedQuery implements HostedQuery {
     const named = new Map<string, unknown>(
       boundary.values.map((entry) => [
         entry.field,
-        "value" in entry ? jsonToConvex(entry.value as JSONValue) : undefined,
+        "value" in entry ? jsonToConvex(Value.decodeJson(entry.value)) : undefined,
       ]),
     );
     const key: unknown[] = [];
@@ -445,24 +515,22 @@ export class ProjectedQuery implements HostedQuery {
     return { at: IndexKey.encode(key), exact: false, key };
   }
 
-  private next(
-    step: (query: HostedQuery) => Query<GenericTableInfo> | OrderedQuery<GenericTableInfo>,
-    source: Partial<Source> = {},
-    rebuild?: Rebuild | null,
-  ): ProjectedQuery {
-    const make = this.make;
-    const before = this.rebuild;
+  private next(target: Target, source: Partial<Source>, rebuild: Rebuild | null): ProjectedQuery {
     return new ProjectedQuery(
       this.capture,
       this.table,
-      step(this.inner) as HostedQuery,
-      () => step(make()) as HostedQuery,
+      target,
       { ...this.source, ...source },
-      rebuild !== undefined
-        ? rebuild
-        : before === null
-          ? null
-          : (range) => step(before(range)) as HostedQuery,
+      rebuild,
+    );
+  }
+
+  private invalidChain(method: string, ...args: unknown[]): never {
+    const fn: unknown = Reflect.get(this.target.inner, method);
+    if (typeof fn === "function") fn.apply(this.target.inner, args);
+    throw hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      "A query can only be chained once and can't be chained after iteration begins.",
     );
   }
 }

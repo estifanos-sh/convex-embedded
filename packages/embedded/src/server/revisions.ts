@@ -114,7 +114,7 @@ export class Revisions<
             .map((key) => [key, undefined]),
         ),
         ...revision.value,
-        ...Restored.fields(revision.value, current, new Set(merged?.keys())),
+        ...new Restored(current, new Set(merged?.keys())).fields(revision.value),
       });
     return { ...revision, rowId: id };
   }

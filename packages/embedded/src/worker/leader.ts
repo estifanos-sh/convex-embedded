@@ -1,7 +1,7 @@
 import { record } from "../lib/record";
 import { EmbeddedError, EmbeddedInvariantError, IndeterminateMutationError } from "../lib/error";
 import type { Span } from "../client/trace";
-import { assertSameRuntimeIdentity } from "./identity";
+import { ensureSameRuntimeIdentity } from "./identity";
 import type { AuthSource } from "../storage/types";
 import type { Carried, Fate } from "../storage/call";
 import {
@@ -204,7 +204,7 @@ export class Leader {
 
   /** {@link LeaderLaw} {@link Runner} */
   admit(message: Attach, peer: Peer): RunnerState {
-    assertSameRuntimeIdentity(message.identity, this.identity);
+    ensureSameRuntimeIdentity(message.identity, this.identity);
     if (message.storagePath !== this.storagePath) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",

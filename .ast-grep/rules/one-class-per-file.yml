@@ -13,11 +13,6 @@ ignores:
   - packages/embedded/src/runtime/**
   - packages/embedded/src/lib/error.ts
   - packages/embedded/src/lib/domain.ts
-  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
-  - packages/embedded/src/lib/digest.ts # Hex; Hasher and Hex: src/sequence imports Hex from here
-  - packages/embedded/src/node/client.ts # ConvexEmbeddedClient
-  - packages/embedded/src/server/device/define.ts # Module
-  - packages/embedded/src/worker/identity.ts # RuntimeIdentityMismatchError
 rule:
   kind: export_statement
   has:

@@ -331,7 +331,7 @@ export class Lineages {
       )
     )
       return [];
-    const own = new Set(Inserts.minted(inserting));
+    const own = new Set(new Inserts(inserting).minted);
     const { pending, held } = this.#split(
       rows,
       (lineage) => own.has(lineage) || behind.has(lineage),
@@ -362,7 +362,7 @@ export class Lineages {
 
   /** {@link Behind} */
   number(table: string): number | undefined {
-    if (!this.#numbers.has(table)) this.#learn(table, Numbers.of(this.ctx.db, table));
+    if (!this.#numbers.has(table)) this.#learn(table, new Numbers(this.ctx.db).read(table));
     return this.#numbers.get(table);
   }
 
@@ -545,7 +545,7 @@ export class Lineages {
     const number = this.number(table);
     if (number === undefined) return undefined;
     const internal = new Uint8Array(16);
-    Minted.pack(id, Minted.split(id), internal, 0);
+    Minted.decode(id)?.pack(internal, 0);
     const hosted = TableNumber.encode(number, internal);
     this.inserted(table, hosted, id);
     return hosted;
@@ -612,7 +612,7 @@ export class Lineages {
   #inserts(lineage: string): boolean {
     const inserting = this.#inserting;
     if (inserting === undefined) return false;
-    inserting.ids ??= new Set(Inserts.minted(inserting.text));
+    inserting.ids ??= new Set(new Inserts(inserting.text).minted);
     return inserting.ids.has(lineage);
   }
 

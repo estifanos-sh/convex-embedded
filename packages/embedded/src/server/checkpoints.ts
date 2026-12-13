@@ -23,7 +23,7 @@ export class Checkpoints {
           `Duplicate revision checkpoint ordinal ${ordinal}.`,
         );
       this.#carried.set(ordinal, checkpoint);
-      const { key, place } = Locator.of(checkpoint);
+      const { key, place } = new Locator(checkpoint);
       Checkpoints.#queue(this.#named, key).ordinals.push(ordinal);
       if (place !== undefined) Checkpoints.#queue(this.#placed, place).ordinals.push(ordinal);
     }

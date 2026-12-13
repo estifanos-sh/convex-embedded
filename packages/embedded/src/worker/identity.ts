@@ -1,8 +1,8 @@
 import type { RuntimeIdentity } from "./protocol";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import { EmbeddedError } from "../lib/error";
 import { record, text } from "../lib/record";
+import { RuntimeIdentityMismatchError } from "./mismatch";
 import type { Identity } from "../../../../docs/spec/runtime/client.yaml";
 
 declare const __EMBEDDED_PACKAGE_VERSION__: string | undefined;
@@ -27,7 +27,7 @@ export class BundleIdentity {
 
   /** {@link Identity} */
   admit(identity: RuntimeIdentity): void {
-    assertSameRuntimeIdentity(identity, this.runtime(identity.storageId), bundleIdentityFields);
+    ensureSameRuntimeIdentity(identity, this.runtime(identity.storageId), bundleIdentityFields);
   }
 
   /** {@link Identity} */
@@ -47,7 +47,7 @@ export function runtimeScope(identity: RuntimeIdentity): string {
   return ["convex-embedded", "storage", safe(identity.storageId)].join(":");
 }
 
-export function assertSameRuntimeIdentity(
+export function ensureSameRuntimeIdentity(
   actual: RuntimeIdentity,
   expected: RuntimeIdentity,
   fields: ReadonlyArray<keyof RuntimeIdentity> = runtimeIdentityFields,
@@ -66,26 +66,6 @@ const bundleIdentityFields = [
 ] as const satisfies ReadonlyArray<keyof RuntimeIdentity>;
 
 const runtimeIdentityFields = bundleIdentityFields;
-
-const IDENTITY_FIELD_LABEL: Record<keyof RuntimeIdentity, string> = {
-  moduleGraphHash: "app code",
-  schemaHash: "schema",
-  packageVersion: "package",
-  contractId: "protocol",
-  storageBindingId: "storage runtime",
-  storageId: "storage",
-};
-
-export class RuntimeIdentityMismatchError extends EmbeddedError {
-  constructor(readonly mismatches: Array<keyof RuntimeIdentity>) {
-    const fields = mismatches.map((field) => IDENTITY_FIELD_LABEL[field]).join(", ");
-    super(
-      "EMBEDDED_RUNTIME",
-      `Another tab is running a different version of this embedded app (${fields}). Close or reload all tabs for this site, then reopen the app.`,
-    );
-    this.name = "ConvexEmbeddedDeploymentMismatchError";
-  }
-}
 
 export function safe(value: string): string {
   return value.replace(/[^0-9A-Z_a-z.-]/g, "_");

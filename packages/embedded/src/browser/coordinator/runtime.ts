@@ -123,7 +123,7 @@ export class Coordinator {
     // docs/spec/runtime/browser.yaml, Entered
     if (global.onmessage) return;
     const entry = new Entry((init) => {
-      assertRuntimeCapabilities();
+      ensureRuntimeCapabilities();
       return new Coordinator(
         init,
         bundle,
@@ -882,7 +882,7 @@ export function requiredLockManager(
   return locks;
 }
 
-function assertRuntimeCapabilities(): void {
+function ensureRuntimeCapabilities(): void {
   const global = typeof self === "undefined" ? undefined : self;
   const scope = globalValue("DedicatedWorkerGlobalScope");
   if (

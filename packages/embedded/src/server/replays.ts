@@ -390,7 +390,7 @@ export class Replays {
             (pairs) => capture().lineages.hand(pairs, []),
             async (table: string, rowId: string) => await capture().base(table, rowId),
             replay.tails,
-            Inserts.minted(replay.pushed.inserts),
+            new Inserts(replay.pushed.inserts).minted,
             replay.run,
             log === undefined ? undefined : async () => (await log()).handed,
           ),
@@ -399,7 +399,7 @@ export class Replays {
       opened,
     );
     const held = carry ?? Replays.#carry(ctx, this.mutation.installation, replay);
-    const minting = new Set(Inserts.minted(pushed.inserts));
+    const minting = new Set(new Inserts(pushed.inserts).minted);
     const minters = new Map([...taken].map(([id, localId]) => [localId, id] as const));
     if (held !== undefined && run.source !== undefined)
       await held.read(
@@ -420,7 +420,7 @@ export class Replays {
       await Replays.#authored(run.source, pushed.fields),
     );
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
-    await Tagged.run(pushed.randomSeed, async () => {
+    await new Tagged(pushed.randomSeed).run(async () => {
       const began = marks?.now() ?? 0;
       try {
         await run.handle(this.mutation.handler, handed);
@@ -439,7 +439,7 @@ export class Replays {
     run.uploads.finish();
     const capture = run.capture;
     const admits = await this.#admits(ctx, capture);
-    const inserts = Inserts.match(Inserts.decode(pushed.inserts), capture.ledger.inserts());
+    const inserts = Inserts.match(new Inserts(pushed.inserts).entries(), capture.ledger.inserts());
     // The rows the device's inserts took, by hosted id, go by `effects.inserts` alone (Inserts.taken).
     const took = new Set<string>();
     const minted = new Map<string, string>();
@@ -534,7 +534,7 @@ export class Replays {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: replay.replicaRoot,
-      envelope: Envelopes.of(replay.replicaId, contractId, {
+      envelope: new Envelopes(replay.replicaId, contractId).encode({
         ...pushed,
         args: await capture.lineages.bind(authored),
         functionName,

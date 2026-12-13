@@ -14,7 +14,7 @@ import type {
 } from "convex/values";
 
 import { mapOf, type Shape } from "./shape";
-import { convexValidator } from "./table";
+import { decodeValidator } from "./table";
 import {
   Annotated,
   audienceMeta,
@@ -88,6 +88,12 @@ function count(): EmbeddedValue<VFloat64> {
   return annotate(v.number(), { merge: { kind: "count" } });
 }
 
+function isObjectValidator(
+  fields: PropertyValidators | VObject<Record<string, unknown>, PropertyValidators, "required">,
+): fields is VObject<Record<string, unknown>, PropertyValidators, "required"> {
+  return decodeValidator(fields) !== undefined;
+}
+
 /** {@link Kinds} {@link Empty} */
 function object<Fields extends PropertyValidators>(
   fields: Fields,
@@ -98,7 +104,7 @@ function object<T extends VObject<Record<string, unknown>, PropertyValidators, "
 function object(
   fields: PropertyValidators | VObject<Record<string, unknown>, PropertyValidators, "required">,
 ): EmbeddedValue<VObject<Record<string, unknown>, PropertyValidators, "required">> {
-  const validator = convexValidator(fields) ? fields : v.object(fields);
+  const validator = isObjectValidator(fields) ? fields : v.object(fields);
   return annotate(validator, {
     merge: { kind: "object", validator: encodeValidator(validator), shape: mapOf(validator) },
   });
@@ -198,7 +204,7 @@ function sealed<T extends GenericValidator & { isOptional: "required" }>(
   audience: string,
 ): SealedValidator<T["type"]>;
 function sealed(validator: GenericValidator, audience: string): GenericValidator {
-  if (!convexValidator(validator))
+  if (decodeValidator(validator) === undefined)
     throw new EmbeddedDefinitionError("e.sealed takes a Convex validator");
   if (validator.isOptional === "optional")
     throw new EmbeddedDefinitionError("e.sealed takes a required validator; wrap it in v.optional");
@@ -222,7 +228,7 @@ function readers(audience: string): VString {
 function audience<TableName extends string>(
   validator: VId<GenericId<TableName>, "required">,
 ): VId<GenericId<TableName>, "required"> {
-  if (!convexValidator(validator) || validator.kind !== "id")
+  if (decodeValidator(validator)?.kind !== "id")
     throw new EmbeddedDefinitionError("e.audience takes a v.id of the audience table");
   return marked(validator, audienceMeta, { table: validator.tableName });
 }

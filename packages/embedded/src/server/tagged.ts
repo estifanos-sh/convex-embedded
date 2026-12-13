@@ -6,8 +6,14 @@ const TIMERS = ["time", "timeLog", "timeEnd"] as const;
 
 /** {@link Logs} */
 export class Tagged {
-  static async run<T>(id: string, work: () => Promise<T>): Promise<T> {
-    const tag = `${WIRE_SURFACE.recordTag}${id}`;
+  readonly #tag: string;
+
+  constructor(id: string) {
+    this.#tag = `${WIRE_SURFACE.recordTag}${id}`;
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    const tag = this.#tag;
     const plain = [...WRITES, ...TIMERS].map((method) => [method, console[method]] as const);
     for (const method of WRITES) console[method] = console[method].bind(console, tag);
     for (const method of TIMERS) {

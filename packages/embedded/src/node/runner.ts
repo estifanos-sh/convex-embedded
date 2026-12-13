@@ -4,7 +4,7 @@ import { failed } from "../client/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../client/client";
 import { asError, EmbeddedClosedError, EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import { randomId } from "../lib/random";
-import { PortRunner, type Link } from "../worker/port";
+import { PortRunner, type TypedLink } from "../worker/port";
 import type { RuntimeIdentity, WorkerResponse } from "../worker/protocol";
 import type { Application } from "./application";
 import type { Ended, Erased, Released, Spawned } from "../../../../docs/spec/runtime/node.yaml";
@@ -29,7 +29,7 @@ export interface ThreadRunnerInit {
 }
 
 /** {@link Failure} */
-interface ThreadLink extends Link {
+interface ThreadLink extends TypedLink<ThreadLink> {
   readonly thread: Thread;
   /** {@link Ended} */
   readonly exited: Promise<void>;

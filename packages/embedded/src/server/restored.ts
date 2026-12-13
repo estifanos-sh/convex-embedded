@@ -3,31 +3,34 @@ import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
 /** {@link Patch} */
 export class Restored {
-  // docs/spec/mutations/revisions.yaml, History
-  static fields(
-    saved: Record<string, unknown>,
+  readonly #held = new Set<string>();
+
+  constructor(
     current: Record<string, unknown>,
-    collaborative: ReadonlySet<string>,
-  ): Record<string, unknown> {
-    const held = new Set<string>();
-    for (const field of collaborative) Restored.#held(current[field], held);
+    private readonly collaborative: ReadonlySet<string>,
+  ) {
+    for (const field of collaborative) Restored.#scan(current[field], this.#held);
+  }
+
+  // docs/spec/mutations/revisions.yaml, History
+  fields(saved: Record<string, unknown>): Record<string, unknown> {
     return Object.fromEntries(
-      [...collaborative]
+      [...this.collaborative]
         .filter((field) => field in saved)
-        .map((field) => [field, Restored.#named(saved[field], held)]),
+        .map((field) => [field, Restored.#named(saved[field], this.#held)]),
     );
   }
 
-  static #held(value: unknown, held: Set<string>): void {
+  static #scan(value: unknown, held: Set<string>): void {
     if (Array.isArray(value)) {
-      for (const item of value) Restored.#held(item, held);
+      for (const item of value) Restored.#scan(item, held);
       return;
     }
     const entries = record(value);
     if (entries === undefined) return;
     for (const [key, entry] of Object.entries(entries)) {
       if (key === "_id" && typeof entry === "string") held.add(entry);
-      else Restored.#held(entry, held);
+      else Restored.#scan(entry, held);
     }
   }
 

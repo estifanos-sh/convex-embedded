@@ -86,9 +86,7 @@ export class Queried {
       try {
         const rows = ran.capture.read(ran.value);
         const returned = Answer.disclosed(ran.value, rows);
-        answered = await Answer.of(
-          ctx,
-          installation,
+        answered = await new Answer(ctx, installation).read(
           ran.value,
           rows,
           returned,

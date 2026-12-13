@@ -56,7 +56,7 @@ import type { Installation } from "./installation";
 import { Marks } from "./marks";
 import { Plan } from "./plan";
 import { Principal } from "./principal";
-import { assertReplicated } from "./query";
+import { ensureReplicated } from "./query";
 import { Runs } from "./runs";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
@@ -271,7 +271,7 @@ export class Call {
     if (this.#taking.length === 0) return;
     const { lineages, written, minted } = this.#known;
     for (const { inserts, taken } of this.#taking.splice(0)) {
-      const took = Inserts.taken(inserts, taken);
+      const took = new Inserts(inserts).taken(taken);
       for (const { table, id, localId } of took) {
         written.set(`${table}\u0000${id}`, { table, rowId: id });
         minted.set(id, localId);
@@ -337,7 +337,7 @@ export class Call {
   #open(): void {
     for (const { counter, inserts } of this.request.records)
       if (this.#through === undefined || counter > this.#through)
-        for (const { table, localId } of Inserts.decode(inserts))
+        for (const { table, localId } of new Inserts(inserts).entries())
           this.#inserted.add(`${table}\u0000${localId}`);
   }
 
@@ -472,7 +472,7 @@ export class Call {
     const failed = this.#carried.get(at);
     const plan = this.#plan;
     try {
-      assertReplicated(installation.manifest, pushed.functionName, "mutation");
+      ensureReplicated(installation.manifest, pushed.functionName, "mutation");
       if (Object.hasOwn(authored, Transport.FIELD))
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
@@ -534,7 +534,7 @@ export class Call {
       };
       records.push(entry);
       counters.add(record.counter);
-      for (const id of Inserts.minted(record.inserts)) behind.add(id);
+      for (const id of new Inserts(record.inserts).minted) behind.add(id);
       const refs = Call.#refs([...fields, ...Bases.beside(this.installation, fields)]);
       held.push({
         pushed: record,
@@ -547,7 +547,7 @@ export class Call {
       });
     }
     this.#bound = Number.POSITIVE_INFINITY;
-    const reference = Transport.run(Transport.module(pushed.functionName));
+    const reference = new Transport(pushed.functionName).run;
     const tailed = (): RunRequest["tails"] =>
       [...new Set(held.flatMap(({ refs }) => [...refs]))].flatMap((field) => {
         const tail = this.#tails.get(field);
@@ -993,7 +993,7 @@ export class Call {
       writer: this.#writer,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
       root: request.replicaRoot,
-      envelope: Envelopes.of(request.replicaId, this.contractId, {
+      envelope: new Envelopes(request.replicaId, this.contractId).encode({
         ...pushed,
         args,
       }),
@@ -1107,7 +1107,7 @@ export class Call {
       pushed.fields.length === 0 ? [] : Call.#refs(await this.#lineages.bindFields(pushed.fields));
     for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);
     if (this.#inserted.size > 0)
-      for (const { table, localId } of Inserts.decode(pushed.inserts))
+      for (const { table, localId } of new Inserts(pushed.inserts).entries())
         if (this.#inserted.has(Call.#at({ table, rowId: localId })))
           this.#inserted.add(Call.#at(this.#hosted({ table, rowId: localId })));
     for (const { field, tail } of read)
@@ -1151,7 +1151,8 @@ export class Call {
     const minted = this.#minted;
     if (minted.size === 0) return answered;
     const taken = new Map<string, number>();
-    for (const { id, ordinal } of Inserts.taken(pushed.inserts, effects)) taken.set(id, ordinal);
+    for (const { id, ordinal } of new Inserts(pushed.inserts).taken(effects))
+      taken.set(id, ordinal);
     const digests = new Digests(pushed.rows, minted, pushed.randomSeed, taken);
     digests.claim([
       ...Same.decode(answered.same ?? []),
@@ -1297,7 +1298,9 @@ export class Call {
     const inserted = new Set(
       pushed.held === undefined || pushed.held.length === 0
         ? []
-        : Inserts.decode(pushed.inserts).map(({ table, localId }) => `${table}\u0000${localId}`),
+        : new Inserts(pushed.inserts)
+            .entries()
+            .map(({ table, localId }) => `${table}\u0000${localId}`),
     );
     const read = { fields: new Set<string>(), rows: new Set<string>() };
     const born = { fields: new Set<string>(), rows: new Set<string>() };

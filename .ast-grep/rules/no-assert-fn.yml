@@ -10,10 +10,6 @@ files:
 ignores:
   - packages/embedded/src/**/_generated/**
   - packages/embedded/src/runtime/**
-  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
-  - packages/embedded/src/browser/coordinator/runtime.ts # 1 hit
-  - packages/embedded/src/server/query.ts # 1 hit
-  - packages/embedded/src/worker/identity.ts # 1 hit
 rule:
   any:
     - kind: function_declaration

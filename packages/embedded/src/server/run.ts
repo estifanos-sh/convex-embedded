@@ -36,7 +36,7 @@ import { applicationName, componentPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
 import type { Installation } from "./installation";
-import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
+import { ensureReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
 import { type MutationRef, RevisionCapture } from "./revision";
 import { Checkpoints } from "./checkpoints";
@@ -131,7 +131,9 @@ export class Run {
     const inserted = new Set(
       pushed === undefined || (pushed.held ?? []).length === 0
         ? []
-        : Inserts.decode(pushed.inserts).map(({ table, localId }) => memberKey(table, localId)),
+        : new Inserts(pushed.inserts)
+            .entries()
+            .map(({ table, localId }) => memberKey(table, localId)),
     );
     this.#holds = [
       ...new Map(
@@ -426,7 +428,7 @@ export class Run {
     if (this.opened.state.kind === "failed") return Promise.reject(this.opened.state.error);
     const entropy = application === undefined ? undefined : this.#stream?.word();
     try {
-      assertReplicated(this.installation.manifest, reference, "mutation");
+      ensureReplicated(this.installation.manifest, reference, "mutation");
     } catch (error) {
       return Promise.reject(error);
     }
@@ -462,7 +464,7 @@ export class Run {
   ): Promise<unknown> {
     await this.#seat();
     const name = getFunctionName(reference);
-    const transport = Transport.reference<"mutation">(name);
+    const transport = new Transport(name).reference<"mutation">();
     const metrics = await this.#guard(transport, handed);
     const standing = Meter.more(this.#standing, Run.#read(this.#owing()));
     const replay = this.#snapshot(key);

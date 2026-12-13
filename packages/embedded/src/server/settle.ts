@@ -619,8 +619,9 @@ export class Settle {
 
   static #code(this: void, error: unknown): unknown {
     if (!(error instanceof ConvexError)) return undefined;
-    const { code } = (error.data ?? {}) as { code?: unknown };
-    return code;
+    return typeof error.data === "object" && error.data !== null
+      ? Reflect.get(error.data, "code")
+      : undefined;
   }
 
   /** {@link Seeded}, {@link Capability}, {@link Unlogged} */

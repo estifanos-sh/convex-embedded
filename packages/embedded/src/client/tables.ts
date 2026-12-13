@@ -14,7 +14,7 @@ export function tables(schema: StoreSchema): Schema {
     schema.tables.map((t) => {
       const fields = (t.mergeFields ?? []).map((field): [string, Kind] => [
         field.field,
-        Kinds.of(field),
+        Kinds.encode(field),
       ]);
       return [t.name, { ...t, walk: Walk.compile(t.document, { kind: "map", fields }) }];
     }),

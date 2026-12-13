@@ -75,13 +75,11 @@ const STARTING: ConnectionFrame = { local: { status: "unopened" } };
 
 /** {@link Opened} {@link Unsupported} */
 export class BrowserWorker {
+  constructor(private readonly preload: WorkerPreload) {}
+
   /** {@link Opened} {@link Cold} */
-  static init(
-    request: InitRequest,
-    post: (message: WorkerResponse) => void,
-    preload: WorkerPreload,
-  ): Promise<Worker> {
-    const bundle = BrowserWorker.bundle(request, preload.embedded);
+  open(request: InitRequest, post: (message: WorkerResponse) => void): Promise<Worker> {
+    const bundle = BrowserWorker.bundle(request, this.preload.embedded);
     bundle.catch(() => undefined);
     return BrowserWorker.boot(
       {
@@ -90,8 +88,8 @@ export class BrowserWorker {
           observed: () => true,
           span: (span) => post({ op: "span", span }),
         },
-        program: preload.program,
-        cell: preload.cell,
+        program: this.preload.program,
+        cell: this.preload.cell,
         storagePath: request.storagePath,
         ...(request.remote === undefined ? {} : { remote: request.remote }),
       },

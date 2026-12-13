@@ -264,7 +264,11 @@ export class Capture implements HostedWriter {
   query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
     if (this.#hosted.has(table)) return this.real.query(table);
     ensureReplicatedTable(this.installation.tableNames, table);
-    return new ProjectedQuery(this, table, this.real.query(table), () => this.real.query(table));
+    return new ProjectedQuery(this, table, {
+      kind: "initial",
+      inner: this.real.query(table),
+      make: () => this.real.query(table),
+    });
   }
 
   /** {@link Shortest} */
@@ -1201,7 +1205,8 @@ export class Capture implements HostedWriter {
     const stack = [value];
     for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
       if (Array.isArray(next)) {
-        stack.push(...(next as unknown[]));
+        const items: readonly unknown[] = next;
+        stack.push(...items);
         continue;
       }
       if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;

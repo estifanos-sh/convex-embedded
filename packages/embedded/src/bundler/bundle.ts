@@ -249,7 +249,7 @@ export class Bundle {
 
   /** {@link Compiled} {@link Signed} */
   async compile(signingKey?: string, dir: string = this.generated.pack): Promise<this> {
-    this.#pack ??= await Packer.pack(this, this.#node, dir, signingKey);
+    this.#pack ??= await new Packer().pack(this, this.#node, dir, signingKey);
     return this;
   }
 

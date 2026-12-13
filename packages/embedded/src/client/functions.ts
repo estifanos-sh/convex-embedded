@@ -73,13 +73,10 @@ export interface ActionCtx<_DM extends GenericDataModel> {
 export type FunctionReference =
   | string
   | { kind: "query" | "mutation" | "action"; placement: "local" }
-  | import("convex/server").FunctionReference<"query" | "mutation" | "action", any, any, any, any>
+  | import("convex/server").FunctionReference<"query" | "mutation" | "action", FunctionVisibility>
   | import("convex/server").FunctionReference_future<
       "query" | "mutation" | "action",
-      any,
-      any,
-      any,
-      any
+      FunctionVisibility
     >;
 
 export type FunctionVisibility = "public" | "internal";

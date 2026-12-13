@@ -1,3 +1,4 @@
+import { compare } from "../lib/compare";
 import type {
   Bm25,
   Query as QueryRule,
@@ -43,9 +44,7 @@ export class Terms {
     for (const token of tokens)
       if (this.#spelled.has(token) || (this.#last !== undefined && token.startsWith(this.#last)))
         counted.set(token, (counted.get(token) ?? 0) + 1);
-    const terms = [...counted].sort(([left], [right]) =>
-      left < right ? -1 : left > right ? 1 : 0,
-    );
+    const terms = [...counted].sort(([left], [right]) => compare(left, right));
     return JSON.stringify([terms, Terms.#fieldnorm(tokens.length)]);
   }
 

@@ -19,12 +19,9 @@ interface Touched {
   place?: number;
 }
 
-interface Entry {
-  value: Value | undefined;
-  known: boolean;
-  seated: boolean;
-  order: number;
-}
+type Entry =
+  | { known: true; value: Value; seated: boolean; order: number }
+  | { known: false; seated: boolean; order: number };
 
 interface Written {
   readonly table: string;
@@ -144,8 +141,8 @@ export class Ledger {
   }
 
   *written(table: string, id: string): Generator<[string, unknown]> {
-    for (const [field, { value, known }] of this.#values.get(key(table, id))?.fields ?? [])
-      if (known) yield [field, value];
+    for (const [field, entry] of this.#values.get(key(table, id))?.fields ?? [])
+      if (entry.known) yield [field, entry.value];
   }
 
   has(table: string, id: string, field: string): boolean {
@@ -157,13 +154,13 @@ export class Ledger {
     id: string,
     field: string,
   ): Promise<{ value: Value | undefined } | undefined> {
-    const entry = this.#values.get(key(table, id))?.fields.get(field);
-    if (entry === undefined) return undefined;
-    if (!entry.known) {
-      entry.value = await this.reader(table, id, field);
-      entry.known = true;
-    }
-    return { value: entry.value };
+    const fields = this.#values.get(key(table, id))?.fields;
+    const entry = fields?.get(field);
+    if (entry === undefined || fields === undefined) return undefined;
+    if (entry.known) return { value: entry.value };
+    const value = await this.reader(table, id, field);
+    fields.set(field, { known: true, value, seated: entry.seated, order: entry.order });
+    return { value };
   }
 
   inserted(id: string): boolean {
@@ -201,7 +198,7 @@ export class Ledger {
   }
 
   async initializers(): Promise<
-    Array<{ table: string; rowId: string; field: string; value: unknown }>
+    Array<{ table: string; rowId: string; field: string; value: Value }>
   > {
     return (await this.#entries(true)).map(({ table, id, field, value }) => ({
       table,
@@ -211,21 +208,23 @@ export class Ledger {
     }));
   }
 
-  async merged(): Promise<Array<{ table: string; id: string; field: string; value: unknown }>> {
+  async merged(): Promise<Array<{ table: string; id: string; field: string; value: Value }>> {
     return await this.#entries(false);
   }
 
   async #entries(inserted: boolean) {
     this.#sort();
-    const out: Array<{ table: string; id: string; field: string; value: unknown }> = [];
+    const out: Array<{ table: string; id: string; field: string; value: Value }> = [];
     for (const { table, id, fields } of this.#values.values()) {
       if (this.#rows.get(id)?.inserted !== inserted) continue;
       for (const [field, entry] of fields) {
-        if (!entry.known) {
-          entry.value = await this.reader(table, id, field);
-          entry.known = true;
+        if (entry.known) {
+          out.push({ table, id, field, value: entry.value });
+          continue;
         }
-        out.push({ table, id, field, value: entry.value });
+        const value = await this.reader(table, id, field);
+        fields.set(field, { known: true, value, seated: entry.seated, order: entry.order });
+        out.push({ table, id, field, value });
       }
     }
     return out;
@@ -245,8 +244,10 @@ export class Ledger {
       const whole =
         !inserted || (written !== undefined && this.#rows.get(written.id)?.inserted === true);
       if (!whole && born.size === 0) return [];
-      const unseated = [...(written?.fields ?? [])].flatMap(([field, { value, seated }]) =>
-        seated || !(whole || born.has(`${row}\u0000${field}`)) ? [] : [{ field, value }],
+      const unseated = [...(written?.fields ?? [])].flatMap(([field, entry]) =>
+        entry.seated || !(whole || born.has(`${row}\u0000${field}`))
+          ? []
+          : [{ field, value: entry.known ? entry.value : undefined }],
       );
       if (written === undefined || unseated.length === 0) {
         if (whole) this.#unseated.delete(row);
@@ -322,7 +323,6 @@ export class Ledger {
       const { fields: held } = this.#written(table, rowId);
       const before = held.get(field)?.order ?? order;
       held.set(field, {
-        value: undefined,
         known: false,
         seated: true,
         order: Math.min(before, order),

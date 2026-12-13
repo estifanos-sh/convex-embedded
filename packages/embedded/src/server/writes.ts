@@ -89,9 +89,8 @@ export class Writes {
         inserted: false,
       })),
     ];
-    for (const { table, rowId, field, value, inserted } of entries) {
+    for (const { table, rowId, field, value: held, inserted } of entries) {
       const kind = this.installation.kinds.get(table)?.get(field);
-      const held = value as Value;
       const ref = Lineage.ref(table, rowId, field);
       if (held === null) {
         if (!inserted) out.push({ table, rowId, field, ref, kind, inserted, value: undefined });

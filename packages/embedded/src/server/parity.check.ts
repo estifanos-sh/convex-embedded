@@ -60,11 +60,11 @@ export const ei = replicated.mutation({
   handler: async (_c, a) => a.text,
 });
 export const ev = v.object({ t: e.text() });
-export const t3: DataModelFromSchemaDefinition<typeof schema2> = {} as never;
-
 export const t1 = defineTable({ body: v.string() });
 export const t2 = replicatedTable({ body: v.string() });
 const schema2 = defineSchema({ notes: t1 });
+declare const dm2: DataModelFromSchemaDefinition<typeof schema2>;
+export const t3: DataModelFromSchemaDefinition<typeof schema2> = dm2;
 export type Full = DataModelFromSchemaDefinition<typeof schema>;
 
 declare const embedded: EmbeddedClient;

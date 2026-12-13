@@ -176,32 +176,7 @@ export class Hasher {
   }
 }
 
-/** {@link Hashed} */
-export class Hex {
-  static encode(this: void, bytes: Uint8Array | ArrayBuffer): string {
-    let out = "";
-    for (const byte of bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes)
-      out += DIGITS[byte] ?? "";
-    return out;
-  }
-
-  /** {@link Hashed} */
-  static decode(this: void, text: string): Uint8Array | undefined {
-    if (text.length % 2 !== 0) return undefined;
-    const out = new Uint8Array(text.length / 2);
-    for (let at = 0; at < out.length; at++) {
-      const high = NIBBLES.indexOf(text[at * 2] ?? "");
-      const low = NIBBLES.indexOf(text[at * 2 + 1] ?? "");
-      if (high < 0 || low < 0) return undefined;
-      out[at] = high * 16 + low;
-    }
-    return out;
-  }
-}
-
-const NIBBLES = "0123456789abcdef";
-
-const DIGITS = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+export { Hex } from "./hex";
 
 const ROUND = new Int32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

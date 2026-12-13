@@ -1,4 +1,4 @@
-import { Hex } from "./digest";
+import { Hex } from "./hex";
 import type { Minted as Mint } from "../../../../docs/spec/storage/ids.md";
 import type { Encoded } from "../../../../docs/spec/runtime/value.yaml";
 
@@ -6,6 +6,27 @@ import type { Encoded } from "../../../../docs/spec/runtime/value.yaml";
 export class Minted {
   /** {@link Mint} */
   static readonly SUFFIX = 37;
+
+  private constructor(
+    readonly id: string,
+    readonly splitAt: number,
+  ) {}
+
+  /** {@link Mint} */
+  get table(): string {
+    return this.id.slice(0, this.splitAt);
+  }
+
+  /** {@link Mint} */
+  pack(out: Uint8Array, at: number): void {
+    Minted.pack(this.id, this.splitAt, out, at);
+  }
+
+  /** {@link Mint} */
+  static decode(this: void, text: string): Minted | undefined {
+    const split = Minted.split(text);
+    return split < 0 ? undefined : new Minted(text, split);
+  }
 
   /** {@link Mint} */
   static split(this: void, text: string): number {

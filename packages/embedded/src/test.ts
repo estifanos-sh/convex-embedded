@@ -19,7 +19,7 @@ export interface TestConvex {
   registerComponent: <ComponentApi = unknown>(
     componentPath: string,
     schema: SchemaDefinition<GenericSchema, boolean>,
-    glob: Record<string, () => Promise<any>>,
+    glob: Record<string, () => Promise<unknown>>,
   ) => ComponentApi;
 }
 

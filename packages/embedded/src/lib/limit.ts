@@ -69,30 +69,40 @@ export class Limit {
     fileReadBytes: LIMITS.fileReadBytes,
   };
 
+  constructor(
+    readonly metric: Metric,
+    readonly limit: number = Limit.OF[metric],
+  ) {}
+
   /** {@link Text} */
-  static text(metric: Metric, limit: number = Limit.OF[metric]): string {
-    const phrase = PHRASES[metric];
-    switch (metric) {
+  get text(): string {
+    const phrase = PHRASES[this.metric];
+    switch (this.metric) {
       case "documentsRead":
       case "databaseQueries":
-        return `${phrase} in a single function execution (limit: ${limit}). ${OVER_LIMIT_HELP}`;
+        return `${phrase} in a single function execution (limit: ${this.limit}). ${OVER_LIMIT_HELP}`;
       case "bytesRead":
-        return `${phrase} in a single function execution (limit: ${limit} bytes). ${OVER_LIMIT_HELP}`;
+        return `${phrase} in a single function execution (limit: ${this.limit} bytes). ${OVER_LIMIT_HELP}`;
       case "documentsWritten":
-        return `${phrase} in a single function execution (limit: ${limit})`;
+        return `${phrase} in a single function execution (limit: ${this.limit})`;
       case "bytesWritten":
-        return `${phrase} in a single function execution (limit: ${Limit.#bytes(limit)})`;
+        return `${phrase} in a single function execution (limit: ${Limit.#bytes(this.limit)})`;
       case "functionsScheduled":
-        return `${phrase} by this mutation (limit: ${limit})`;
+        return `${phrase} by this mutation (limit: ${this.limit})`;
       case "scheduledFunctionArgsBytes":
-        return `${phrase} from this mutation (limit: ${limit} bytes)`;
+        return `${phrase} from this mutation (limit: ${this.limit} bytes)`;
       case "filesWritten":
       case "filesRead":
-        return `${phrase} by this mutation (limit: ${limit})`;
+        return `${phrase} by this mutation (limit: ${this.limit})`;
       case "fileWriteBytes":
       case "fileReadBytes":
-        return `${phrase} by this mutation (limit: ${limit} bytes)`;
+        return `${phrase} by this mutation (limit: ${this.limit} bytes)`;
     }
+  }
+
+  /** {@link Text} */
+  static text(metric: Metric, limit: number = Limit.OF[metric]): string {
+    return new Limit(metric, limit).text;
   }
 
   /** {@link Text} */

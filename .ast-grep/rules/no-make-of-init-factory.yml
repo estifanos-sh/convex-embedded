@@ -11,12 +11,8 @@ ignores:
   - packages/embedded/src/**/_generated/**
   - packages/embedded/src/runtime/**
   # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
-  - packages/embedded/src/browser/runtime.ts # 1 hit
-  - packages/embedded/src/component/viewed.ts # 1 hit
   - packages/embedded/src/server/answer.ts # 1 hit
   - packages/embedded/src/server/batch.ts # 1 hit
-  - packages/embedded/src/server/kinds.ts # 1 hit
-  - packages/embedded/src/server/numbers.ts # 1 hit
   - packages/embedded/src/server/runs.ts # 1 hit
 rule:
   any:

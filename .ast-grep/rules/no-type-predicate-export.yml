@@ -11,8 +11,6 @@ files:
 ignores:
   - packages/embedded/src/**/_generated/**
   - packages/embedded/src/runtime/**
-  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
-  - packages/embedded/src/schema/table.ts # 1 hit; convexValidator narrows its caller's union of a validator and a field map, which a decoder cannot do without a cast
 rule:
   any:
     - kind: function_declaration

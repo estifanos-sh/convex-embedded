@@ -1,5 +1,6 @@
-import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
+import { jsonToConvex, type JSONValue } from "convex/values";
 
+import { Value as RuntimeValue } from "../client/value";
 import { EmbeddedError, EmbeddedInadmissibleError } from "../lib/error";
 import { record } from "../lib/record";
 import type {
@@ -71,7 +72,7 @@ export class Stage {
   write(staged: Staged): void {
     const frame = {
       path: staged.path,
-      args: convexToJson(staged.args as Value),
+      args: RuntimeValue.convexJson(staged.args),
       epoch: staged.epoch,
     };
     this.set(staged.mutationId, JSON.stringify(frame));
@@ -180,17 +181,18 @@ export class Stage {
   }
 
   private static frame(mutationId: string, text: string | null): Staged | undefined {
-    const frame = record(Stage.parsed(text));
+    const frame = Stage.jsonObject(Stage.parsed(text));
     const epoch = frame?.epoch;
     if (
       typeof frame?.path !== "string" ||
       typeof epoch !== "number" ||
-      !Number.isSafeInteger(epoch)
+      !Number.isSafeInteger(epoch) ||
+      frame.args === undefined
     )
       return undefined;
     let args: Record<string, unknown> | undefined;
     try {
-      args = record(jsonToConvex(frame.args as JSONValue));
+      args = record(jsonToConvex(frame.args));
     } catch {
       return undefined;
     }
@@ -198,7 +200,7 @@ export class Stage {
   }
 
   private static stamped(text: string | null): Stamp | undefined {
-    const stamp = record(Stage.parsed(text));
+    const stamp = Stage.jsonObject(Stage.parsed(text));
     if (stamp?.out === true) return { out: true };
     if (typeof stamp?.iss === "string" && typeof stamp.sub === "string")
       return { iss: stamp.iss, sub: stamp.sub };
@@ -206,10 +208,15 @@ export class Stage {
     return undefined;
   }
 
-  private static parsed(text: string | null): unknown {
+  private static jsonObject(value: JSONValue | undefined): Record<string, JSONValue> | undefined {
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
+  }
+
+  private static parsed(text: string | null): JSONValue | undefined {
     if (text === null) return undefined;
     try {
-      return JSON.parse(text);
+      const parsed: JSONValue = JSON.parse(text);
+      return parsed;
     } catch {
       return undefined;
     }

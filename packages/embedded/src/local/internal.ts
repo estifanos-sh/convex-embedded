@@ -122,12 +122,15 @@ export function localFacade<T extends Record<string, unknown>>(
   graphHash: string,
   exports: T,
 ): T {
-  const facade: Record<string, unknown> = {};
+  const facade: T = { ...exports };
   for (const [name, value] of Object.entries(exports)) {
     const local = Registration.decode(value);
-    facade[name] = local === undefined ? value : bound(local, `${moduleId}:${name}`, graphHash);
+    if (local !== undefined) {
+      Reflect.set(facade, name, bound(local, `${moduleId}:${name}`, graphHash));
+    }
   }
-  return Object.freeze(facade) as T;
+  Object.freeze(facade);
+  return facade;
 }
 
 function bound(local: LocalRegistration, reference: string, graphHash: string): LocalRegistration {

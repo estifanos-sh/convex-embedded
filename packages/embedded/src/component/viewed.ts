@@ -46,25 +46,20 @@ export class Locator {
   readonly key: string;
   readonly place: string | undefined;
 
-  constructor({ operation, table, rowId, place, revId }: Sought) {
-    this.key = JSON.stringify([operation, table, rowId, operation === "restore" ? revId : null]);
-    this.place =
-      operation === "restore" || place === undefined
+  constructor(sought: Sought | Checkpoint) {
+    const { operation, table, rowId } = sought;
+    const revId =
+      operation === "restore" ? ("ordinal" in sought ? sought.revision.revId : sought.revId) : null;
+    const place =
+      operation === "restore"
         ? undefined
-        : JSON.stringify([operation, table, place]);
-  }
-
-  static of(this: void, checkpoint: Checkpoint): Locator {
-    const { operation, table, rowId } = checkpoint;
-    if (operation === "restore")
-      return new Locator({ operation, table, rowId, revId: checkpoint.revision.revId });
-    const { insert } = checkpoint;
-    return new Locator({
-      operation,
-      table,
-      rowId,
-      ...(insert !== undefined && Minted.owner(rowId) === table ? { place: insert } : {}),
-    });
+        : "ordinal" in sought
+          ? sought.insert !== undefined && Minted.decode(rowId)?.table === table
+            ? sought.insert
+            : undefined
+          : sought.place;
+    this.key = JSON.stringify([operation, table, rowId, revId]);
+    this.place = place === undefined ? undefined : JSON.stringify([operation, table, place]);
   }
 }
 

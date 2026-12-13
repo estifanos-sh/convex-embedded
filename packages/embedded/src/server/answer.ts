@@ -157,6 +157,11 @@ type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage" | "meta" 
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
+  constructor(
+    private readonly ctx: Reader,
+    private readonly installation: Installation,
+  ) {}
+
   /** {@link Ranked} */
   static rooms(
     this: void,
@@ -232,6 +237,16 @@ export class Answer {
     minted: readonly Minted[],
     ask: Ask,
   ): Promise<Answered> {
+    return await new Answer(ctx, installation).read(value, rows, returned, minted, ask);
+  }
+
+  async read(
+    value: unknown,
+    rows: readonly QueryRow[],
+    returned: ReadonlySet<QueryRow>,
+    minted: readonly Minted[],
+    ask: Ask,
+  ): Promise<Answered> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
     const stored = new Map<string, StoredFile | null>();
@@ -244,7 +259,7 @@ export class Answer {
     const none: string[] = [];
     const withholds = new WithheldSum();
     const part = resultPart(value, rows, returned, minted);
-    const sized = new Sized(ctx.meta);
+    const sized = new Sized(this.ctx.meta);
     await sized.set("prints", prints.buffer);
     await sized.set("resultHash", part.resultHash);
     if (part.resultHash !== ask.result) await sized.set("part", Answer.#part(value, rows, part));
@@ -263,7 +278,7 @@ export class Answer {
         } else withholds.add(memberKey(row.table, row.rowId), printed, at * 8);
         continue;
       }
-      const files = await Answer.#stored(ctx, installation, row, stored);
+      const files = await this.#stored(row, stored);
       if (!printing) {
         await send({ row, files });
         continue;
@@ -305,31 +320,28 @@ export class Answer {
         "members",
         rows.map(({ table, rowId }) => ({ table, rowId })),
       );
-    await Answer.#files(ctx, sent, stored, sized);
-    await Answer.#roomed(ctx, installation, rows, ask.scoped ?? [], sized);
+    await this.#files(sent, stored, sized);
+    await this.#roomed(rows, ask.scoped ?? [], sized);
     return sized.answered;
   }
 
   /** {@link Ranked}, {@link Scope} */
-  static async #roomed(
-    this: void,
-    ctx: Reader,
-    installation: Installation,
+  async #roomed(
     rows: readonly QueryRow[],
     scoped: NonNullable<Ask["scoped"]>,
     sized: Sized,
   ): Promise<void> {
-    const roomed = rows.filter(({ table }) => installation.roomed(table));
+    const roomed = rows.filter(({ table }) => this.installation.roomed(table));
     const named = new Map(scoped.map((held) => [memberKey(held.table, held.rowId), held]));
     const plain = rows.flatMap(({ table, rowId }) => {
-      const held = installation.roomed(table) ? undefined : named.get(memberKey(table, rowId));
+      const held = this.installation.roomed(table) ? undefined : named.get(memberKey(table, rowId));
       return held === undefined ? [] : [held];
     });
     if (roomed.length === 0 && plain.length === 0) return;
     const units =
       roomed.length === 0
         ? []
-        : await ctx.runQuery(installation.component.rows.units, {
+        : await this.ctx.runQuery(this.installation.component.rows.units, {
             rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
           });
     await sized.set("rooms", Answer.rooms([...units, ...plain]).slice().buffer);
@@ -384,22 +396,16 @@ export class Answer {
   }
 
   /** {@link Union} */
-  static async #stored(
-    this: void,
-    ctx: Reader,
-    installation: Installation,
-    row: QueryRow,
-    stored: Map<string, StoredFile | null>,
-  ): Promise<string[]> {
+  async #stored(row: QueryRow, stored: Map<string, StoredFile | null>): Promise<string[]> {
     const ids = new Set<string>();
-    for (const reference of installation.walks.get(row.table)?.references(row.fields) ?? [])
+    for (const reference of this.installation.walks.get(row.table)?.references(row.fields) ?? [])
       if (reference.tables.includes("_storage")) ids.add(reference.id);
     const files = [];
     for (const id of [...ids].sort()) {
-      const storageId = ctx.db.system.normalizeId("_storage", id);
+      const storageId = this.ctx.db.system.normalizeId("_storage", id);
       if (storageId === null) continue;
       if (!stored.has(id)) {
-        const document = await ctx.db.system.get("_storage", storageId);
+        const document = await this.ctx.db.system.get("_storage", storageId);
         stored.set(id, document === null ? null : { storageId, document });
       }
       files.push(id);
@@ -438,9 +444,7 @@ export class Answer {
   }
 
   /** {@link Rows} */
-  static async #files(
-    this: void,
-    ctx: Reader,
+  async #files(
     sent: readonly Sent[],
     stored: ReadonlyMap<string, StoredFile | null>,
     sized: Sized,
@@ -448,7 +452,7 @@ export class Answer {
     if (stored.size === 0) return;
     for (const id of [...new Set(sent.flatMap((row) => row.files))].sort()) {
       const held = stored.get(id) ?? null;
-      const url = held === null ? null : await ctx.storage.getUrl(held.storageId);
+      const url = held === null ? null : await this.ctx.storage.getUrl(held.storageId);
       await sized.add("files", {
         storageId: id,
         file:

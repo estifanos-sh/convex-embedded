@@ -33,7 +33,7 @@ async function open(
   const embedded = import("virtual:convex-embedded");
   embedded.catch(() => undefined);
   const { BrowserWorker } = await import("./runtime");
-  return BrowserWorker.init(request, post, { embedded, program, cell: { opfs, acquired } });
+  return new BrowserWorker({ embedded, program, cell: { opfs, acquired } }).open(request, post);
 }
 
 /** {@link Reset} */

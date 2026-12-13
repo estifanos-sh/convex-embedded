@@ -306,8 +306,8 @@ export function decodeSent(sent: SentRecord): Pushed {
       "A record's prints are its fingerprint's eight bytes and eight bytes a row.",
     );
   const inserts = sent.i ?? "";
-  for (const localId of Inserts.minted(inserts))
-    if (Minted.split(localId) < 0)
+  for (const localId of new Inserts(inserts).minted)
+    if (Minted.decode(localId) === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's insert names no minted id.");
   return {
     functionName: sent.n,
@@ -862,12 +862,17 @@ export const mutationTransportValidator = () =>
 
 /** {@link Claim} */
 export class Envelopes {
-  static of(this: void, replicaId: string, contractId: string, pushed: Pushed): Envelope {
+  constructor(
+    private readonly replicaId: string,
+    private readonly contractId: string,
+  ) {}
+
+  encode(pushed: Pushed): Envelope {
     return {
-      replicaId,
+      replicaId: this.replicaId,
       mutationId: pushed.counter,
       logicalFingerprint: pushed.logicalFingerprint,
-      runtime: contractId,
+      runtime: this.contractId,
       functionName: pushed.functionName,
       args: pushed.args,
       idPaths: pushed.idPaths ?? null,
@@ -878,5 +883,9 @@ export class Envelopes {
       revisionCheckpoints: pushed.revisionCheckpoints,
       inserts: pushed.inserts,
     };
+  }
+
+  static of(this: void, replicaId: string, contractId: string, pushed: Pushed): Envelope {
+    return new Envelopes(replicaId, contractId).encode(pushed);
   }
 }

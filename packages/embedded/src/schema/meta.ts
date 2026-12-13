@@ -76,7 +76,7 @@ export function encodeValidator(validator: GenericValidator): ValidatorJSON {
       // docs/spec/runtime/schema.yaml, Exported
       return {
         type: "record",
-        keys: encodeValidator(validator.key) as RecordKeyValidatorJSON,
+        keys: encodeRecordKey(validator.key),
         values: { fieldType: encodeValidator(validator.value), optional: false },
       };
     case "union":
@@ -91,6 +91,14 @@ export function encodeValidator(validator: GenericValidator): ValidatorJSON {
     default:
       return { type: validator.kind };
   }
+}
+
+function encodeRecordKey(validator: GenericValidator): RecordKeyValidatorJSON {
+  if (validator.kind === "id") return { type: "id", tableName: validator.tableName };
+  if (validator.kind === "union")
+    return { type: "union", value: validator.members.map(encodeRecordKey) };
+  if (validator.kind === "string") return { type: "string" };
+  throw new EmbeddedDefinitionError(`record key validator cannot be ${validator.kind}`);
 }
 
 export function encodeFields(fields: PropertyValidators): Record<string, ObjectFieldType> {

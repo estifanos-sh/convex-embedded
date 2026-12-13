@@ -35,7 +35,7 @@ import {
   type EmbeddedMergeValidator,
 } from "./meta";
 import {
-  convexValidator,
+  decodeValidator,
   tableMark,
   type EmbeddedFields,
   type EmbeddedTablePlacement,
@@ -595,7 +595,7 @@ function serverFields(fields: Record<string, GenericValidator>): Record<string, 
 /** {@link Projected} */
 function stagedValidator(table: TableDefinition): GenericValidator | undefined {
   const staged: unknown = Reflect.get(table, "stagedValidator");
-  return convexValidator(staged) ? staged : undefined;
+  return decodeValidator(staged);
 }
 
 /** {@link Audience} */

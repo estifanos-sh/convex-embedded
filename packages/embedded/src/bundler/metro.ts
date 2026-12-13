@@ -65,12 +65,24 @@ type MetroMiddleware = (
 
 type MetroEnhance = (middleware: MetroMiddleware, server: unknown) => MetroMiddleware;
 
+interface MetroHandlers {
+  resolveRequest(
+    context: MetroResolverContext,
+    moduleName: string,
+    platform: string | null,
+  ): unknown;
+  enhanceMiddleware(middleware: MetroMiddleware, server: unknown): MetroMiddleware;
+}
+
 // docs/spec/runtime/bundler.yaml, Declared
 interface MetroConfigShape {
   projectRoot?: string;
   watchFolders?: readonly string[];
-  resolver?: { resolveRequest?: unknown; [key: string]: unknown };
-  server?: { enhanceMiddleware?: unknown; [key: string]: unknown };
+  resolver?: { resolveRequest?: MetroHandlers["resolveRequest"] | null; [key: string]: unknown };
+  server?: {
+    enhanceMiddleware?: MetroHandlers["enhanceMiddleware"] | null;
+    [key: string]: unknown;
+  };
 }
 
 /** {@link Shipped} */
@@ -380,13 +392,17 @@ function within(folder: string, file: string): boolean {
 }
 
 /** {@link Declared} */
-function installedEnhance(value: unknown): MetroEnhance | undefined {
-  return typeof value === "function" ? (value as MetroEnhance) : undefined;
+function installedEnhance(
+  value: MetroHandlers["enhanceMiddleware"] | null | undefined,
+): MetroEnhance | undefined {
+  return typeof value === "function" ? value : undefined;
 }
 
 /** {@link Declared} */
-function installedResolver(value: unknown): MetroResolveRequest | undefined {
-  return typeof value === "function" ? (value as MetroResolveRequest) : undefined;
+function installedResolver(
+  value: MetroHandlers["resolveRequest"] | null | undefined,
+): MetroResolveRequest | undefined {
+  return typeof value === "function" ? value : undefined;
 }
 
 async function write(file: string, contents: string): Promise<void> {

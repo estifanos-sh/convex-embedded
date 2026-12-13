@@ -12,11 +12,6 @@ ignores:
   - packages/embedded/src/**/_generated/**
   - packages/embedded/src/runtime/**
   - packages/embedded/src/lib/compare.ts
-  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
-  - packages/embedded/src/bundler/bundle.ts # 1 hit
-  - packages/embedded/src/bundler/generated.ts # 1 hit
-  - packages/embedded/src/bundler/shell.ts # 1 hit
-  - packages/embedded/src/server/terms.ts # 1 hit
 rule:
   any:
     - pattern: "$A < $B ? -1 : $A > $B ? 1 : 0"

@@ -1,4 +1,4 @@
-import { convexToJson, type JSONValue, type Value } from "convex/values";
+import type { JSONValue } from "convex/values";
 
 import { Expression, FilterBuilder } from "../runtime/context/expression";
 import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
@@ -19,7 +19,7 @@ export class Filter {
     if (value === undefined) return { $literal: { $undefined: null } };
     RuntimeValue.settled(value, "a filter value");
     try {
-      return { $literal: convexToJson(value as Value) };
+      return { $literal: RuntimeValue.convexJson(value) };
     } catch (error) {
       throw new EmbeddedInvalidArgumentError(errorMessage(error));
     }

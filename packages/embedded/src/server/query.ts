@@ -268,7 +268,7 @@ export class QueryRun {
               const nested = transported(
                 await runQuery(
                   ctx,
-                  Transport.reference<"query">(name),
+                  new Transport(name).reference<"query">(),
                   withTransport(args, {
                     installation: transport.installation,
                     stack,
@@ -324,7 +324,7 @@ export class QueryRun {
         throw new ConvexError({
           code: "EMBEDDED_INADMISSIBLE",
           refusal: "limitExceeded",
-          message: Limit.text(metric, limit),
+          message: new Limit(metric, limit).text,
         });
     }
   }
@@ -381,7 +381,7 @@ export async function invokeQueryCapture(
   try {
     returned = await runQuery(
       ctx,
-      Transport.reference<"query">(functionName),
+      new Transport(functionName).reference<"query">(),
       withTransport(args, {
         installation,
         stack: [],
@@ -509,7 +509,7 @@ function transported(value: unknown): QueryTransportResult {
 }
 
 /** {@link Unplaced} */
-export function assertReplicated(
+export function ensureReplicated(
   manifest: Placements | undefined,
   target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
   kind: "query" | "mutation",
@@ -597,7 +597,7 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
     }
     if (referencePath(reference) === referencePath(GET_SESSION))
       return await call(reference, args, options);
-    assertReplicated(manifest, reference, "query");
+    ensureReplicated(manifest, reference, "query");
     return await nested(reference, args, options);
   });
 }

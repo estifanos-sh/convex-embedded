@@ -27,7 +27,7 @@ import {
 } from "./batch";
 import type { Installation } from "./installation";
 import { Settles } from "./settles";
-import { assertReplicated } from "./query";
+import { ensureReplicated } from "./query";
 import { Principal } from "./principal";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
@@ -242,14 +242,14 @@ export class Push {
       throw replicaRefused();
     wireContractId(request.contract);
     const { functionName } = request;
-    assertReplicated(this.installation.manifest, functionName, "mutation");
+    ensureReplicated(this.installation.manifest, functionName, "mutation");
     const authored = recordOf(request.args) ?? {};
     if (Object.hasOwn(authored, Transport.FIELD))
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `Embedded mutation argument ${Transport.FIELD} is reserved.`,
       );
-    return await ctx.runMutation(Transport.reference<"mutation">(functionName), {
+    return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {
       ...authored,
       [Transport.FIELD]: { forward: {} },
     });

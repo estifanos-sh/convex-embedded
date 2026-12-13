@@ -3,7 +3,7 @@ import type { Shape } from "../schema/shape";
 import type { Kind } from "../sequence/schema";
 
 export class Kinds {
-  static of(this: void, definition: MergeField): Kind {
+  static encode(this: void, definition: MergeField): Kind {
     switch (definition.kind) {
       case "text":
       case "rich":
