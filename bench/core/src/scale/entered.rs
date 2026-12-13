@@ -1050,8 +1050,8 @@ struct Unread {
     held: Held,
 }
 
-/// E11: a first session of user `a` over a store that stands in `a`'s partition and holds no
-/// page, the transaction `armed` skips to failed once (docs/spec/storage/end.md, Failed).
+/// E11: a first session of user `a` moving a page-less store from the unauthenticated partition,
+/// the transaction `armed` skips to failed once (docs/spec/storage/end.md, Failed).
 fn unread(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Unread, String> {
     let arm = |armed| {
         std::mem::replace(
@@ -1061,9 +1061,7 @@ fn unread(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Unread, 
             armed,
         )
     };
-    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|store| {
-        store.identity().write(&User::A.partition(), None, None)
-    })?;
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
     let schema = super::device::schema(&super::device::place(pack, &path.join("laid"))?)?;
     let provider = client(&mut driven, &root)?;
     driven.others = Some(Vec::new());
