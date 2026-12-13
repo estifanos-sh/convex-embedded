@@ -1,7 +1,7 @@
 import type { Value } from "convex/values";
 
 import { Diff } from "../../sequence/diff";
-import { Key } from "../../sequence/key";
+import { keyText } from "../../sequence/key";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Faithful } from "../../../../../docs/spec/fields/log.yaml";
@@ -32,7 +32,7 @@ export function sameValue(kind: Kind, a: Value | undefined, b: Value | undefined
       return (a ?? null) === null ? (b ?? null) === null : Values.equal(a ?? null, b ?? null);
     case "set": {
       const members = (held: Value | undefined): Set<string> =>
-        new Set((Array.isArray(held) ? held : []).map((member) => Key.text(member)));
+        new Set((Array.isArray(held) ? held : []).map((member) => keyText(member)));
       const [left, right] = [members(a), members(b)];
       return left.size === right.size && [...left].every((key) => right.has(key));
     }

@@ -2,7 +2,7 @@ import type { Value } from "convex/values";
 
 import { Diff } from "../../sequence/diff";
 import { Id, Writer } from "../../sequence/id";
-import { Key } from "../../sequence/key";
+import { keyText } from "../../sequence/key";
 import { type Form, type Frontier, type Op, Ops, Row } from "../../sequence/fold/row";
 import type { Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
@@ -116,10 +116,10 @@ export class Compile {
         return;
       case "set": {
         const before = new Map(
-          (Array.isArray(head) ? head : []).map((value) => [Key.text(value), value]),
+          (Array.isArray(head) ? head : []).map((value) => [keyText(value), value]),
         );
         const after = new Map(
-          (Array.isArray(written) ? written : []).map((value) => [Key.text(value), value]),
+          (Array.isArray(written) ? written : []).map((value) => [keyText(value), value]),
         );
         for (const [key, value] of before)
           if (!after.has(key)) this.#push(path, { kind: "remove", value });

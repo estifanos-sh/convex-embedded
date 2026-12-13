@@ -5,7 +5,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/err
 import { Fits } from "./fits";
 import { Flat, type Placed } from "./flat";
 import { Id, type Writer } from "./id";
-import { Key } from "./key";
+import { encodeKey, keyText, sameKey } from "./key";
 import { type Change, child, type Edit, minted, type Path } from "./op";
 import { type Kind, Schema } from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
@@ -748,7 +748,7 @@ export class Diff {
     if (!Array.isArray(written))
       throw new EmbeddedInvalidArgumentError("a set's value is an array");
     const sorted = written
-      .map((value) => ({ key: Key.of(value), value }))
+      .map((value) => ({ key: encodeKey(value), value }))
       .sort((a, b) => Values.bytes(a.key, b.key));
     const wanted: { readonly key: Uint8Array; readonly value: Value }[] = [];
     for (const member of sorted) {
@@ -879,20 +879,20 @@ export class Diff {
         at += 1;
         if (item === undefined) return;
         if (trimming) {
-          if (front < written.length && Key.same(value, written[front] ?? null)) {
+          if (front < written.length && sameKey(value, written[front] ?? null)) {
             front += 1;
             return;
           }
           trimming = false;
         }
-        const key = Key.text(value);
+        const key = keyText(value);
         const queue = held.get(key);
         if (queue === undefined) held.set(key, [item]);
         else queue.push(item);
       });
       for (const queue of held.values()) queue.reverse();
       written.forEach((value, at) => {
-        const id = at < front ? (base[at] ?? NONE) : (held.get(Key.text(value))?.pop() ?? NONE);
+        const id = at < front ? (base[at] ?? NONE) : (held.get(keyText(value))?.pop() ?? NONE);
         nodes.push({ id, parent: NONE, value });
       });
       return nodes;

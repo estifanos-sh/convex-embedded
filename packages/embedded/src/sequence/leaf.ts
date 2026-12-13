@@ -2,7 +2,7 @@
 import type { Value } from "convex/values";
 
 import { Reader } from "../lib/reader";
-import { Key } from "./key";
+import { encodeKey } from "./key";
 import { Values } from "./values";
 import type { Keyed } from "../../../../docs/spec/fields/conflicts.yaml";
 
@@ -18,7 +18,7 @@ export class Member implements Leaf {
   ) {}
 
   static added(this: void, value: Value): Member {
-    return new Member(Key.of(value), Values.encode(value));
+    return new Member(encodeKey(value), Values.encode(value));
   }
 
   static decode(this: void, leaf: Leaf): Value {

@@ -23,7 +23,7 @@ import { Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";
 import { Slots } from "../../src/sequence/chunk/slots";
-import { Key } from "../../src/sequence/key";
+import { decodeKey, encodeKey } from "../../src/sequence/key";
 import type { Kind } from "../../src/sequence/schema";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Random, TIE } from "./chunk";
@@ -263,7 +263,7 @@ class Expected {
   static set(members: ReadonlyMap<string, boolean>): Value {
     return [...members]
       .filter(([, present]) => present)
-      .map(([member]): [Uint8Array, Value] => [Key.of(member), member])
+      .map(([member]): [Uint8Array, Value] => [encodeKey(member), member])
       .sort((a, b) => order(a[0], b[0]))
       .map(([, value]) => value);
   }
@@ -585,7 +585,7 @@ const hostile = (): Record<string, unknown> => {
   const exact = steps.reduce((sum, difference) => sum + BigInt(difference), 0n);
   const held = count.render();
   const round = (value: Value): boolean => {
-    const back = Key.decode(Key.of(value));
+    const back = decodeKey(encodeKey(value));
     return back !== undefined && same(encoded(back), encoded(value));
   };
   const named = (fields: [string, Value][]): Value => {
@@ -626,7 +626,7 @@ const hostile = (): Record<string, unknown> => {
     [0x0a, 0x00, 0x05],
     [0x07, 0x7f],
     [0x0b, 0x00, 0x00, 0x00, 0x05],
-  ].every((bytes) => Key.decode(new Uint8Array(bytes)) === undefined);
+  ].every((bytes) => decodeKey(new Uint8Array(bytes)) === undefined);
   const pendingRefused = [commitTsPlaceholder, named([["a", [commitTsPlaceholder]]])].every(
     (member) => refuses(() => new Keyeds({ kind: "set" }).diff([], [member])),
   );

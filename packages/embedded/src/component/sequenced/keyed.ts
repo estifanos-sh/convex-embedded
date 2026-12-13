@@ -1,6 +1,6 @@
 import type { Value } from "convex/values";
 
-import { Key } from "../../sequence/key";
+import { keyText } from "../../sequence/key";
 import type { Op, Row } from "../../sequence/fold/row";
 import { Schema } from "../../sequence/schema";
 import type { MutationCtx, QueryCtx } from "../server";
@@ -52,9 +52,9 @@ export function registerWrite(route: Route, op: Op, row: Row, index: number): Wr
     case "unset":
       return { ...base, key: form.key, value: undefined };
     case "add":
-      return { ...base, key: Key.text(form.value), value: form.value, member: form.value };
+      return { ...base, key: keyText(form.value), value: form.value, member: form.value };
     case "remove":
-      return { ...base, key: Key.text(form.value), value: undefined, member: form.value };
+      return { ...base, key: keyText(form.value), value: undefined, member: form.value };
     case "cell":
       return { ...base, key: CELL, value: form.value };
     case "clear":

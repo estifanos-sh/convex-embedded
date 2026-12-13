@@ -4,7 +4,7 @@ import { CommitTsPlaceholder, type Value } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Key } from "../key";
+import { decodeKey, encodeKey } from "../key";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Bits } from "./bits";
@@ -87,7 +87,7 @@ export class Keyeds {
   }
 
   static member(this: void, set: Uint8Array, value: Value): Uint8Array {
-    const key = Key.of(value);
+    const key = encodeKey(value);
     const out = new Uint8Array(set.length + key.length);
     out.set(set);
     out.set(key, set.length);
@@ -234,7 +234,7 @@ export class Keyeds {
       return at;
     }
     if (kind.kind === "set" && Array.isArray(at)) {
-      at.push(Key.decode(name) ?? unkeyed("set member that spells no value"));
+      at.push(decodeKey(name) ?? unkeyed("set member that spells no value"));
       return at;
     }
     if (kind.kind === "count" && name.length === 0) return Keyeds.#counted(value);
@@ -373,7 +373,7 @@ export class Keyeds {
     for (const member of written) {
       if (Values.pending(member))
         throw new EmbeddedInvalidArgumentError("a set member is never a commit timestamp");
-      const key = Key.of(member);
+      const key = encodeKey(member);
       const at =
         held === undefined
           ? from
@@ -395,8 +395,7 @@ export class Keyeds {
             {
               kind: "remove",
               value:
-                Key.decode(slot.name.subarray(prefix)) ??
-                unkeyed("set member that spells no value"),
+                decodeKey(slot.name.subarray(prefix)) ?? unkeyed("set member that spells no value"),
             },
           ]);
     added.sort((a, b) => Slots.order(a[0], b[0]));

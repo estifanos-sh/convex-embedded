@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import { Key } from "../key";
+import { keyText } from "../key";
 import { Values } from "../values";
 import { FLOOR, NONE, type Rows, type Seen } from "./rows";
 import type { Work } from "./work";
@@ -206,7 +206,7 @@ export class Members {
     out.collapsed = reader.bool();
     for (let at = reader.count(); at > 0; at--) {
       const value = reader.value();
-      out.keys.set(Key.text(value), Register.seeded(value));
+      out.keys.set(keyText(value), Register.seeded(value));
     }
     return out;
   }
@@ -216,7 +216,7 @@ export class Members {
   }
 
   member(value: Value): Register {
-    const key = Key.text(value);
+    const key = keyText(value);
     const held = this.keys.get(key);
     if (held !== undefined) return held;
     const made = new Register();
@@ -225,7 +225,7 @@ export class Members {
   }
 
   drop(rows: Rows, value: Value, row: number, index: number): void {
-    const key = Key.text(value);
+    const key = keyText(value);
     const register = this.keys.get(key);
     if (register === undefined) return;
     register.drop(rows, row, index);

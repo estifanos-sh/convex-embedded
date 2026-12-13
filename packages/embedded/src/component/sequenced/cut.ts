@@ -3,7 +3,7 @@ import { type Infer, v, type Value } from "convex/values";
 import { compare } from "../../lib/compare";
 import { hostedError } from "../../lib/error";
 import { decodeKind } from "../chunked/kind";
-import { Key } from "../../sequence/key";
+import { keyText } from "../../sequence/key";
 import type { Path } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
@@ -73,11 +73,11 @@ const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 const object = (value: Value | undefined): Record<string, Value | undefined> =>
   Values.object(value ?? {}) ?? {};
 
-const memberKey = (value: Value): string => Key.text(value);
+const memberKey = (value: Value): string => keyText(value);
 
 const own = (item: Value | undefined): string => {
   const fields = Values.object(item ?? null);
-  return fields === undefined ? Key.text(["plain", item ?? null]) : Key.text(["object", fields]);
+  return fields === undefined ? keyText(["plain", item ?? null]) : keyText(["object", fields]);
 };
 
 /** {@link Spliced} */

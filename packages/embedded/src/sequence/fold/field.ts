@@ -8,7 +8,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Hex } from "../../lib/digest";
 import { Diff } from "../diff";
 import { Id, type Writer } from "../id";
-import { Key } from "../key";
+import { keyText } from "../key";
 import { type Edit, type Path, type Step, child, readPath, writePath } from "../op";
 import { type Kind, Schema } from "../schema";
 import { Sorted } from "../sorted";
@@ -1357,7 +1357,7 @@ export class Fold {
         return;
       case "add":
       case "remove":
-        if (container.kind === "set") entries(container.set.keys.get(Key.text(form.value)));
+        if (container.kind === "set") entries(container.set.keys.get(keyText(form.value)));
         return;
       case "cell":
       case "clear":
