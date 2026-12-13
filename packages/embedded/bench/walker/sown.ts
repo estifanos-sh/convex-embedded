@@ -325,7 +325,7 @@ export class Keystrokes {
               {
                 field: FIELD,
                 kind: this.kind,
-                after: View.of(frontier).bytes,
+                after: new View(frontier).bytes,
                 row: Bytes.buffer(authored.encode()),
               },
             ],

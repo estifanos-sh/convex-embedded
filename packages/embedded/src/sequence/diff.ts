@@ -323,16 +323,14 @@ const leading = (unit: number): boolean => unit >= HIGH && unit < LOW;
 const trailing = (unit: number): boolean => unit >= LOW && unit <= 0xdfff;
 
 class Trim {
-  private constructor(
-    readonly old: number,
-    readonly fresh: number,
-    readonly prefix: number,
-    readonly suffix: number,
-    readonly from: number,
-    readonly to: number,
-  ) {}
+  readonly old: number;
+  readonly fresh: number;
+  readonly prefix: number;
+  readonly suffix: number;
+  readonly from: number;
+  readonly to: number;
 
-  static of(this: void, base: string, written: string): Trim {
+  constructor(base: string, written: string) {
     let prefix = 0;
     let at = 0;
     let from = 0;
@@ -356,14 +354,12 @@ class Trim {
       suffix++;
     }
     const shared = prefix + suffix;
-    return new Trim(
-      shared + count(base, at, end),
-      shared + count(written, from, to),
-      prefix,
-      suffix,
-      from,
-      to,
-    );
+    this.old = shared + count(base, at, end);
+    this.fresh = shared + count(written, from, to);
+    this.prefix = prefix;
+    this.suffix = suffix;
+    this.from = from;
+    this.to = to;
   }
 
   changes(written: string): Change[] {
@@ -377,16 +373,14 @@ class Trim {
 }
 
 class Hunk {
-  private constructor(
-    readonly prefix: number,
-    readonly suffix: number,
-    readonly rank: number,
-    readonly removed: number,
-    readonly inserted: number,
-    readonly after: number,
-  ) {}
+  readonly prefix: number;
+  readonly suffix: number;
+  readonly rank: number;
+  readonly removed: number;
+  readonly inserted: number;
+  readonly after: number;
 
-  static of(this: void, base: string, written: string): Hunk {
+  constructor(base: string, written: string) {
     let prefix = 0;
     let rank = 0;
     let previous = NaN;
@@ -438,14 +432,12 @@ class Hunk {
       prior = held;
       held = next;
     }
-    return new Hunk(
-      prefix,
-      suffix,
-      rank,
-      scalars(base, prefix, base.length - suffix),
-      inserted,
-      after,
-    );
+    this.prefix = prefix;
+    this.suffix = suffix;
+    this.rank = rank;
+    this.removed = scalars(base, prefix, base.length - suffix);
+    this.inserted = inserted;
+    this.after = after;
   }
 
   changes(written: string): Text[] {
@@ -579,7 +571,7 @@ export class Diff {
   /** {@link DiffLaw} */
   static textChanges(base: string, written: string): Text[] {
     Fits.text(written);
-    return Hunk.of(base, written).changes(written);
+    return new Hunk(base, written).changes(written);
   }
 
   /** {@link DiffLaw} */
@@ -589,7 +581,7 @@ export class Diff {
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = Values.text(Values.get(written, "text"));
-    const hunk = Hunk.of(Values.text(Values.get(base ?? {}, "text")), text);
+    const hunk = new Hunk(Values.text(Values.get(base ?? {}, "text")), text);
     const changes: Change[] = hunk.changes(text);
     const old = hunk.rank + hunk.removed + hunk.after;
     const fresh = hunk.rank + hunk.inserted + hunk.after;
@@ -707,7 +699,7 @@ export class Diff {
       case "text":
         if (typeof written !== "string")
           throw new EmbeddedInvalidArgumentError("a text field's value is a string");
-        for (const change of Trim.of(
+        for (const change of new Trim(
           fresh ? "" : (base.text(path)?.render() ?? ""),
           written,
         ).changes(written))
@@ -844,7 +836,7 @@ export class Diff {
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = Values.text(Values.get(written, "text"));
-    const trim = Trim.of(base?.render() ?? "", text);
+    const trim = new Trim(base?.render() ?? "", text);
     const first = this.clock;
     for (const change of trim.changes(text)) this.#push(path, change);
     const held: readonly Rendered[] = base?.rich?.render() ?? [];

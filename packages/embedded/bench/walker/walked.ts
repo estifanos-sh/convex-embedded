@@ -329,7 +329,7 @@ export class Walked {
       records.map((written) => ({
         field: REF,
         kind: this.shape.kind,
-        after: View.of(Walked.sent(written).frontier).bytes,
+        after: new View(Walked.sent(written).frontier).bytes,
         holds: { digest: held },
         at: snapshot,
         row: Walked.sent(written).encode().slice().buffer,

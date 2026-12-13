@@ -615,8 +615,8 @@ export class Log {
   /** {@link Frontier} */
   static closed(this: void, row: Row, prior: Row | undefined): Row {
     if (prior === undefined) return row;
-    const stated = View.of(row.frontier);
-    const joined = stated.union(View.of(prior.frontier));
+    const stated = new View(row.frontier);
+    const joined = stated.union(new View(prior.frontier));
     joined.raise(prior.writer.hex, prior.counter);
     return joined.same(stated)
       ? row

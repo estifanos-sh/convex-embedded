@@ -286,7 +286,7 @@ export const viewed = async (
     decoded === undefined ? undefined : await Log.prior(ctx.db, field, decoded, held.tail.rows);
   const lagged =
     decoded !== undefined &&
-    View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
+    new View(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
   const base = {
     ...unseeded,
     lagged,
@@ -326,7 +326,7 @@ export const viewed = async (
     return head === undefined ? answer([], { below: true }) : answer(head.cuts);
   }
   const pushed = Log.closed(decoded, prior);
-  const stated = View.of(pushed.frontier);
+  const stated = new View(pushed.frontier);
   if (await held.unstated(stated, pushed.writer.hex)) return answer([], { unstated: true });
   if (framed === true) {
     if (held.below(stated, Log.ranged(pushed))) return answer([], { below: true });
@@ -525,13 +525,13 @@ export const walk = query({
         }
         const before = prior.get(field);
         const closed = Log.closed(row, before);
-        const stated = View.of(closed.frontier);
+        const stated = new View(closed.frontier);
         why =
           held.root === null
             ? "unstarted"
             : held.scalars > STATE_SCALARS
               ? "full"
-              : View.of(row.frontier).get(author.hex) > (before?.counter ?? 0)
+              : new View(row.frontier).get(author.hex) > (before?.counter ?? 0)
                 ? "lagged"
                 : (await held.unstated(stated, author.hex))
                   ? "unstated"

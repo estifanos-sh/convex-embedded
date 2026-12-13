@@ -64,7 +64,7 @@ export class Lists {
   ): Promise<Fold> {
     const held = Lists.#held(path, rows);
     const { fold, tail } = await Lists.#load(db, field, path, kind, held, read, after);
-    const closing = View.of(fold.frontier());
+    const closing = new View(fold.frontier());
     Lists.#stood(
       fold,
       tail.map((doc) => Row.decode(Bytes.of(doc.row))),
@@ -88,7 +88,7 @@ export class Lists {
     const held = Lists.#held(path, rows);
     const { fold, mark, bytes, tail, undercut } = await Lists.#load(db, field, path, kind, held);
     await Promise.all(undercut.map((gone) => Lists.#drop(db, gone)));
-    const seeded = View.of(fold.frontier());
+    const seeded = new View(fold.frontier());
     const stored = tail.map((doc) => Row.decode(Bytes.of(doc.row)));
     Lists.#stood(fold, stored, seeded);
     Lists.#later(fold, held, seeded);
@@ -108,7 +108,7 @@ export class Lists {
           bytes: Bytes.buffer(encoded.subarray(part * PART, (part + 1) * PART)),
         }),
       );
-    const floor = View.of(seed.frontier());
+    const floor = new View(seed.frontier());
     const slot = Routes.slot(path);
     const passed = (mark?.rows ?? 0) + covered;
     await db.insert("fieldSeeded", {
@@ -199,7 +199,7 @@ export class Lists {
           seed.knows(row.writer.hex, row.counter) ||
           (row.stamp > stamp &&
             (!Log.ranged(row) ||
-              seed.past(View.of(row.frontier)).every(([writer]) => writer === row.writer.hex))),
+              seed.past(new View(row.frontier)).every(([writer]) => writer === row.writer.hex))),
       )
     );
   }
@@ -301,7 +301,7 @@ export class Lists {
     rows: readonly Row[],
   ): Fold | undefined {
     const seed = bytes === undefined ? new Fold(kind, level) : Fold.decode(kind, level, bytes);
-    const seeded = View.of(seed.frontier());
+    const seeded = new View(seed.frontier());
     try {
       for (const row of rows) Lists.#put(seed, row, seeded);
       seed.encode();
@@ -332,7 +332,7 @@ export class Lists {
   static #put(this: void, fold: Fold, row: Row, seeded: View): void {
     for (const [writer, counter] of row.frontier.entries)
       if (writer.hex !== row.writer.hex) fold.spend(writer, counter);
-    const stated = View.of(row.frontier);
+    const stated = new View(row.frontier);
     const closed = stated.union(seeded);
     fold.apply(
       closed.same(stated)
@@ -371,7 +371,7 @@ export class Lists {
     const name = (row: Row): void => {
       lowest = Math.min(lowest, row.stamp);
       if (!Log.ranged(row)) return;
-      const frontier = View.of(row.frontier);
+      const frontier = new View(row.frontier);
       for (const writer of writers)
         if (writer !== row.writer.hex)
           least.set(writer, Math.min(least.get(writer) ?? Infinity, frontier.get(writer)));

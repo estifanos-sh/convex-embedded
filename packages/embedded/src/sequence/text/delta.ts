@@ -62,14 +62,6 @@ class Cursor {
 export class Delta {
   readonly steps: Step[] = [];
 
-  static of(change: Text): Delta {
-    const delta = new Delta();
-    delta.push({ kind: "retain", n: change.rank });
-    if (change.kind === "delete") delta.push({ kind: "delete", n: change.len });
-    else delta.push({ kind: "insert", n: scalars(change.text), text: change.text });
-    return delta;
-  }
-
   push(step: Step): void {
     if (step.n === 0) return;
     const last = this.steps.at(-1);

@@ -206,7 +206,7 @@ export class Author {
       wake: named.wake,
     });
     tail.logged(row, seq, false, true);
-    return { log, passed: View.of(row.frontier).get(row.writer.hex) > shown };
+    return { log, passed: new View(row.frontier).get(row.writer.hex) > shown };
   }
 
   /** {@link Hosted} */

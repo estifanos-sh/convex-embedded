@@ -13,16 +13,14 @@ export type Held = readonly (readonly [string, number])[];
 export class View {
   readonly #highest = new Map<string, number>();
 
-  constructor(held: Held = []) {
-    for (const [writer, counter] of held) this.raise(writer, counter);
-  }
-
-  static of(this: void, frontier: Frontier): View {
-    return new View(frontier.entries.map(([writer, counter]) => [writer.hex, counter] as const));
+  constructor(held: Held | Frontier = []) {
+    if (held instanceof Frontier)
+      for (const [writer, counter] of held.entries) this.raise(writer.hex, counter);
+    else for (const [writer, counter] of held) this.raise(writer, counter);
   }
 
   static authored(this: void, row: Row): View {
-    const view = View.of(row.frontier);
+    const view = new View(row.frontier);
     view.raise(row.writer.hex, row.counter);
     return view;
   }

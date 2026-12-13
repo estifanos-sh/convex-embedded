@@ -322,7 +322,7 @@ export class Field {
     counter: number,
     pushed?: Row,
   ): Promise<{ view: View; cuts: Cut[] } | undefined> {
-    const stated = pushed === undefined ? undefined : View.of(pushed.frontier);
+    const stated = pushed === undefined ? undefined : new View(pushed.frontier);
     if (pushed !== undefined && stated !== undefined && this.below(stated, Log.ranged(pushed)))
       return undefined;
     const view = this.shown;
@@ -1004,7 +1004,7 @@ export class Field {
         : [...taken, Log.own(pending, Number.MAX_SAFE_INTEGER)];
     const { moved, since } = await this.#moved(before, after);
     const regions = this.#paged ? [] : moved.map(({ row }) => row);
-    const stated = pending === undefined ? undefined : View.of(pending.frontier);
+    const stated = pending === undefined ? undefined : new View(pending.frontier);
     const behind =
       pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
     const [cuts = []] = await this.cuts(
