@@ -25,9 +25,9 @@
   {
     "side": "scale",
     "harness": "core identity pause",
-    "gate": "E12 a nonempty carry, each transaction failed once",
+    "gate": "E13 a nonempty carry, each transaction failed once",
     "owner": "owedstream",
-    "cause": "198 of 644 fresh-device UNREAD positions leave all three carried calls undelivered after eight reconnect-clock advances (594 missing calls), with zero duplicate deliveries or store endings. Positions: 0-112, 178-190, 193-204, 245-250, 252-266, 268-306. All 198 also lack a page on the same-device post-sweep watch probe. Owedall measured the remote driver exiting on a storage error (remote driver exited: storage error), after which replication does not restart; rift/owedstream owns that continuation."
+    "cause": "198 of 644 fresh-device UNREAD positions leave all three carried calls undelivered after eight reconnect-clock advances (594 missing calls), with zero duplicate deliveries or store endings: 186 devices have their three replay records committed (six renames and three receipts), while 12 never moved partition. Positions: 0-112, 178-190, 193-204, 245-250, 252-266, 268-306. All 198 also lack a page on the same-device post-sweep watch probe. Owedall measured the remote driver exiting on a storage error (remote driver exited: storage error), after which replication does not restart; rift/owedstream owns that continuation."
   },
   {
     "side": "deployment",

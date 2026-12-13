@@ -1061,8 +1061,8 @@ struct Unread {
     held: Held,
 }
 
-/// E11: a first session of user `a` moving a page-less store from the unauthenticated partition,
-/// the transaction `armed` skips to failed once (docs/spec/storage/end.md, Failed).
+/// E11: a first session of user `a` over a store that stands in `a`'s partition and holds no
+/// page, the transaction `armed` skips to failed once (docs/spec/storage/end.md, Failed).
 fn unread(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Unread, String> {
     let arm = |armed| {
         std::mem::replace(
@@ -1072,7 +1072,9 @@ fn unread(pack: &str, path: &Path, armed: Option<(u64, u64)>) -> Result<Unread, 
             armed,
         )
     };
-    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|store| {
+        store.identity().write(&User::A.partition(), None, None)
+    })?;
     let schema = super::device::schema(&super::device::place(pack, &path.join("laid"))?)?;
     let provider = client(&mut driven, &root)?;
     driven.others = Some(Vec::new());
@@ -1159,7 +1161,7 @@ struct Carried {
     receipts: usize,
 }
 
-/// E12: three frozen calls, with one, two and three inserts, returned to their partition after
+/// E13: three frozen calls, with one, two and three inserts, returned to their partition after
 /// an emptied open. Only the move from its held identity answer onward is faulted.
 /// docs/spec/storage/outbox.md, Reconcile
 #[expect(
@@ -1436,7 +1438,7 @@ fn carries(pack: &str, dir: &Path) -> Result<bool, String> {
         repeated_calls += one.duplicate;
     }
     println!(
-        "E12 delivery split: {}",
+        "E13 delivery split: {}",
         serde_json::json!({
             "missing_positions": missing, "missing_devices": missing.len(), "missing_calls": lost_calls,
             "duplicate_positions": duplicate, "duplicate_devices": duplicate.len(), "extra_calls": repeated_calls,
@@ -1448,7 +1450,7 @@ fn carries(pack: &str, dir: &Path) -> Result<bool, String> {
     println!(
         "{}",
         super::gate(
-            "E12",
+            "E13",
             "a nonempty carry, each transaction failed once",
             "devices whose store ended or whose calls, renames or receipts were not exactly once",
             (clean.began, clean.began),
@@ -2285,17 +2287,17 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench-core scale entered <pack> [dir] [E12]");
+        eprintln!("usage: bench-core scale entered <pack> [dir] [E11|E13]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("entered-harness"),
         std::path::PathBuf::from,
     );
-    let gated = if args.get(2).is_some_and(|row| row == "E12") {
-        carries(pack, &dir)
-    } else {
-        gates(pack, &dir)
+    let gated = match args.get(2).map(String::as_str) {
+        Some("E11") => unreads(pack, &dir),
+        Some("E13") => carries(pack, &dir),
+        _ => gates(pack, &dir),
     };
     std::fs::remove_dir_all(&dir).ok();
     match gated {
