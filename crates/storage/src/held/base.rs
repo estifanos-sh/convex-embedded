@@ -427,7 +427,7 @@ const fn sees(writer: bool, version: u64, client: u32, of: Option<u32>, sequence
     sequence <= version || matches!(of, Some(of) if of == client)
 }
 
-fn continues(last: &Target, next: &Target) -> bool {
+pub(super) fn continues(last: &Target, next: &Target) -> bool {
     match (last, next) {
         (Target::Key(run, off, len), Target::Key(next_run, next_off, _)) => {
             run == next_run && off + i64::try_from(*len).unwrap_or(i64::MAX) == *next_off
@@ -439,7 +439,7 @@ fn continues(last: &Target, next: &Target) -> bool {
     }
 }
 
-fn grow(target: &mut Target, by: u64) {
+pub(super) fn grow(target: &mut Target, by: u64) {
     match target {
         Target::Key(_, _, len) | Target::Local(_, _, len) => *len += by,
     }

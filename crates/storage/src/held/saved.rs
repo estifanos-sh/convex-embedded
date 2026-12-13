@@ -10,6 +10,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text};
 use value::{Reader, Refusal, Writer as Bytes};
 
+use super::base::{continues, grow};
 use super::owners::Owners;
 use super::record::{
     Anchor, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Stage, Target, Version,
@@ -85,27 +86,25 @@ impl Chars {
     }
 
     fn targets(&self, delete: &Delete, out: &mut Vec<Target>) -> Result<(), StorageError> {
-        for k in 0..delete.len {
-            let handle = delete.handle + k;
+        let end = delete.handle + delete.len;
+        let mut handle = delete.handle;
+        while handle < end {
             let Ok((piece, _)) = self.view.piece(handle) else {
+                handle += 1;
                 continue;
             };
             let gap = piece.state() == State::Gap;
-            match self.cell(handle)?.0 {
-                Cell::Keyed { .. } if gap => {}
-                Cell::Keyed { run, off } => {
-                    if let Some(Target::Key(last, from, len)) = out.last_mut()
-                        && *last == run
-                        && *from + i64::try_from(*len).unwrap_or(0) == off
-                    {
-                        *len += 1;
-                        continue;
-                    }
-                    out.push(Target::Key(run, off, 1));
-                }
-                Cell::Local { record, index } => {
-                    out.push(Target::Local(record, index, 1));
-                }
+            let (cell, run) = self.cell(handle)?;
+            let len = run.min(end - handle);
+            handle += len;
+            let target = match cell {
+                Cell::Keyed { .. } if gap => continue,
+                Cell::Keyed { run, off } => Target::Key(run, off, u64::from(len)),
+                Cell::Local { record, index } => Target::Local(record, index, u64::from(len)),
+            };
+            match out.last_mut() {
+                Some(last) if continues(last, &target) => grow(last, u64::from(len)),
+                _ => out.push(target),
             }
         }
         Ok(())
