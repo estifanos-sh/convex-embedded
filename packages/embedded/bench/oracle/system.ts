@@ -65,7 +65,7 @@ import { Stamp } from "../../src/component/stamp";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import { Costs } from "./costs";
 import { Deployment } from "./deployment";
 import { Registry } from "./registry";

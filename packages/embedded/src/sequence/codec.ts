@@ -2,7 +2,9 @@ import type { Value } from "convex/values";
 
 import type { Reader } from "../lib/reader";
 import type { Writer as Bytes } from "../lib/writer";
-import { ID, Id, WRITER, Writer } from "./id";
+import { Id } from "./id";
+import { WRITER } from "./writer";
+import { Writer } from "./writer";
 import type { Spelled } from "../../../../docs/spec/fields/sequencer.yaml";
 
 /** {@link Spelled} */

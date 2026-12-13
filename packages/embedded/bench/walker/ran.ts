@@ -7,7 +7,7 @@ import { Handed } from "../../src/component/sequenced/handed";
 import { closedRow, logPrior } from "../../src/component/sequenced/log";
 import { Tail } from "../../src/component/sequenced/tail";
 import { stamp, Author } from "../../src/component/sequenced/author";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 
 type Asked = Parameters<typeof viewed>[2];
 type Seen = Awaited<ReturnType<typeof viewed>>;

@@ -8,13 +8,15 @@ import { readFileSync } from "node:fs";
 import { Domain } from "../../src/lib/domain";
 import { Hasher, Hex } from "../../src/lib/digest";
 import { EmbeddedError, EmbeddedInvariantError } from "../../src/lib/error";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import { decodeEdits } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Fold } from "../../src/sequence/fold/field";
-import { type Op, Frontier, Ops, Row } from "../../src/sequence/fold/row";
-import type { Id, Writer as WriterId } from "../../src/sequence/id";
+import { type Op, Row, opAnchor, opsBytes } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
+import type { Id } from "../../src/sequence/id";
+import type { Writer as WriterId } from "../../src/sequence/writer";
 import type { Path } from "../../src/sequence/op";
 import { findSeat } from "../../src/component/sequenced/seat";
 
@@ -152,7 +154,7 @@ const seatings = (fold: Fold, row: Row): Seated[] =>
       start +
       findSeat(
         walk.slice(start, right),
-        Ops.anchor(form.side, form.left, form.right),
+        opAnchor(form.side, form.left, form.right),
         form.side,
         first,
       );
@@ -292,7 +294,7 @@ export class FoldReplay {
           let authored = "refused";
           done(() => {
             authored = short(
-              Ops.bytes(
+              opsBytes(
                 fold.author(
                   frontier(event[2]),
                   [writer(event[3]), number(event[4])],
@@ -310,7 +312,7 @@ export class FoldReplay {
           const minter = writer(event[3]);
           done(() => {
             wrote = short(
-              Ops.bytes(
+              opsBytes(
                 fold.write(
                   frontier(event[2]),
                   [minter, number(event[4])],

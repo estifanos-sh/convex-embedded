@@ -1,10 +1,12 @@
+import { Seen } from "./seen";
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import { WRITER, Writer } from "../id";
+import { WRITER } from "../writer";
+import { Writer } from "../writer";
 import { type Writers, readNumber } from "../codec";
-import { Frontier } from "./row";
+import { Frontier } from "./frontier";
 import type { Work } from "./work";
 import type {
   Filter,
@@ -72,33 +74,6 @@ const past = (held: readonly number[], counter: number): number => {
   }
   return low;
 };
-
-/** {@link Filter} */
-export class Seen {
-  constructor(
-    public through: readonly number[] | undefined,
-    public own: Dot,
-    readonly unknown: readonly number[],
-  ) {}
-
-  static all(): Seen {
-    return new Seen(undefined, NOBODY, []);
-  }
-
-  get whole(): boolean {
-    return this.through === undefined;
-  }
-
-  knows(dot: Dot): boolean {
-    if (
-      (dot.writer === this.own.writer && dot.counter === this.own.counter) ||
-      this.through === undefined
-    )
-      return true;
-    const known = this.through[dot.writer];
-    return known !== undefined && dot.counter <= known;
-  }
-}
 
 export interface Lens {
   readonly slot: number;

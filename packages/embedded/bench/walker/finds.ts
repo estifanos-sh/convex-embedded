@@ -6,8 +6,10 @@
  */
 import { applyCuts } from "../../src/component/sequenced/cut";
 import { Placer, type Unit } from "../../src/component/sequenced/placed";
-import { Id, Writer } from "../../src/sequence/id";
-import { Frontier, Row } from "../../src/sequence/fold/row";
+import { Id } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
+import { Row } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
 import type { Ids } from "../../src/component/sequenced/ids";
 import type { Tree } from "../../src/component/sequenced/tree";
 import type { Intervals } from "../../../../docs/spec/fields/log.yaml";

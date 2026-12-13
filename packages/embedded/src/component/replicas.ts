@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { Writer } from "../sequence/id";
+import { Writer } from "../sequence/writer";
 import { Room } from "./room";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";

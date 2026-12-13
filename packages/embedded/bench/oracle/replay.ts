@@ -52,7 +52,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../src/
 import { Minted } from "../../src/lib/minted";
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";

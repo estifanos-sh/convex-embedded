@@ -4,8 +4,8 @@ import { hostedError } from "../../lib/error";
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
 import { LIMITS } from "../../lib/limits";
-import { Ops, Row } from "../../sequence/fold/row";
-import { Writer } from "../../sequence/id";
+import { Row, opMinted } from "../../sequence/fold/row";
+import { Writer } from "../../sequence/writer";
 import type { Kind } from "../../sequence/schema";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";
@@ -127,7 +127,7 @@ export class Author {
       const first =
         op.form.kind === "insert" || op.form.kind === "place" ? op.form.first : undefined;
       if (first === undefined) continue;
-      const spent = op.form.kind === "insert" ? scalars(op.form.text) : Ops.minted(op);
+      const spent = op.form.kind === "insert" ? scalars(op.form.text) : opMinted(op);
       if (
         first.writer.hex !== writer.hex ||
         first.clock < clock ||

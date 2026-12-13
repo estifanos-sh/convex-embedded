@@ -7,16 +7,8 @@ import type { Writers } from "../codec";
 import type { Covered } from "./keyed";
 import { type Placed, Positions, ROOT } from "./positions";
 import type { Side } from "./row";
-import {
-  FLOOR,
-  compareOrder,
-  type Lens,
-  NONE,
-  type Order,
-  type Rows,
-  type Scope,
-  type Seen,
-} from "./rows";
+import { FLOOR, compareOrder, type Lens, NONE, type Order, type Rows, type Scope } from "./rows";
+import { type Seen } from "./seen";
 import { look, type Move, type Overlay, type Place, Stance } from "./stance";
 import type { Work } from "./work";
 import type {

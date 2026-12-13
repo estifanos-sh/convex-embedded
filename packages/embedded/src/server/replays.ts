@@ -26,7 +26,7 @@ import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
-import { Writer } from "../sequence/id";
+import { Writer } from "../sequence/writer";
 import { decodeNamed } from "../sequence/room/scope";
 import { Value as Values } from "../client/value";
 import {

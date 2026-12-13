@@ -11,8 +11,9 @@ import { v } from "convex/values";
 
 import { components } from "./mount";
 import { LOG_PAGE } from "../../../src/component/sequenced/log";
-import { Writer } from "../../../src/sequence/id";
-import { Frontier, Row } from "../../../src/sequence/fold/row";
+import { Writer } from "../../../src/sequence/writer";
+import { Row } from "../../../src/sequence/fold/row";
+import { Frontier } from "../../../src/sequence/fold/frontier";
 import schema from "./schema";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;

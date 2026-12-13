@@ -1,7 +1,9 @@
 import { ConvexError, type Value } from "convex/values";
 
-import { type Id, REPLICA, Writer } from "../../sequence/id";
-import { Ops, Row } from "../../sequence/fold/row";
+import { type Id } from "../../sequence/id";
+import { REPLICA } from "../../sequence/writer";
+import { Writer } from "../../sequence/writer";
+import { Row, opRun } from "../../sequence/fold/row";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
@@ -1164,7 +1166,7 @@ export class Field {
             op.form.first.clock + Array.from(op.form.text).length - 1,
           );
         else if (row.writer.hex === deployment) {
-          const run = Ops.run(op);
+          const run = opRun(op);
           if (run?.[1].writer.hex === deployment) clocks.raise(deployment, run[1].clock);
         }
     }

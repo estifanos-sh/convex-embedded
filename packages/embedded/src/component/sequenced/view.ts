@@ -1,8 +1,10 @@
 import { compare } from "../../lib/compare";
 import { Hex } from "../../lib/digest";
 import { hostedError } from "../../lib/error";
-import { WRITER, Writer } from "../../sequence/id";
-import { Frontier, type Row } from "../../sequence/fold/row";
+import { WRITER } from "../../sequence/writer";
+import { Writer } from "../../sequence/writer";
+import { type Row } from "../../sequence/fold/row";
+import { Frontier } from "../../sequence/fold/frontier";
 import type { Filter } from "../../../../../docs/spec/fields/merge.yaml";
 
 const ENTRY = WRITER + 6;

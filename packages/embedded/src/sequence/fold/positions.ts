@@ -1,7 +1,9 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import { Id, WRITER, Writer } from "../id";
+import { Id } from "../id";
+import { WRITER } from "../writer";
+import { Writer } from "../writer";
 import { Sorted } from "../sorted";
 import { Starts } from "../starts";
 import { type At, type Kind, Tree } from "../tree";

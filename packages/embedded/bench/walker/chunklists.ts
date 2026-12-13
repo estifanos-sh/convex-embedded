@@ -12,7 +12,7 @@ import type { Value } from "convex/values";
 import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { Reader } from "../../src/lib/reader";
 import { Writer as Bytes } from "../../src/lib/writer";
-import type { Writer } from "../../src/sequence/id";
+import type { Writer } from "../../src/sequence/writer";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { type Item, ItemId } from "../../src/sequence/chunk/items";

@@ -29,8 +29,10 @@ import { Installation } from "../../src/server/installation";
 import { Chain } from "../../src/server/chain";
 import { Push } from "../../src/server/push";
 import { Transport } from "../../src/server/transport";
-import { Id, Writer } from "../../src/sequence/id";
-import { Frontier, type Op, Row } from "../../src/sequence/fold/row";
+import { Id } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
+import { type Op, Row } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
 import {
   type Ran,
   type Replayed,

@@ -1,4 +1,4 @@
-import { Writer } from "../../sequence/id";
+import { Writer } from "../../sequence/writer";
 import { Hex } from "../../lib/digest";
 import type { MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";

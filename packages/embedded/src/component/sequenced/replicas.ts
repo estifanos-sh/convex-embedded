@@ -3,7 +3,7 @@ import { ConvexError } from "convex/values";
 import { Value } from "../../client/value";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
-import { Writer } from "../../sequence/id";
+import { Writer } from "../../sequence/writer";
 import { Stamp } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type {

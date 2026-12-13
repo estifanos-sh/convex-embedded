@@ -7,10 +7,10 @@
  * frontier excluding the other's latest row: a count's view at a frontier corrects its total by
  * the rows the frontier excludes, never by every row that wrote it.
  */
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import type { Kind } from "../../src/sequence/schema";
 import { Fold } from "../../src/sequence/fold/field";
-import { Frontier } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
 import type { Positioned } from "../../../../docs/spec/fields/merge.yaml";
 
 const KIND: Kind = { kind: "list", item: { kind: "value" } };

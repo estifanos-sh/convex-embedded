@@ -4,7 +4,8 @@ import type { Value } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { checkFits, checkText } from "./fits";
 import { Flat, type Placed } from "./flat";
-import { Id, type Writer } from "./id";
+import { Id } from "./id";
+import { type Writer } from "./writer";
 import { encodeKey, keyText, sameKey } from "./key";
 import { type Change, child, type Edit, minted, type Path } from "./op";
 import {

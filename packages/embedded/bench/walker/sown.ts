@@ -21,8 +21,8 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { hashValue } from "../../src/lib/hash";
 import { DocumentSize } from "../../src/lib/size";
 import { Fold } from "../../src/sequence/fold/field";
-import { Ops, Row } from "../../src/sequence/fold/row";
-import { Writer } from "../../src/sequence/id";
+import { Row, opMinted } from "../../src/sequence/fold/row";
+import { Writer } from "../../src/sequence/writer";
 import type { Kind } from "../../src/sequence/schema";
 import { Store } from "./store";
 import type { Paged, Root } from "../../../../docs/spec/fields/log.yaml";
@@ -312,7 +312,7 @@ export class Keystrokes {
       [device.writer, device.clock],
       doc.value(scene.rich),
     );
-    device.clock += ops.reduce((sum, op) => sum + Ops.minted(op), 0);
+    device.clock += ops.reduce((sum, op) => sum + opMinted(op), 0);
     const authored = new Row(device.writer, device.counter, Number.MAX_SAFE_INTEGER, frontier, ops);
     const viewed: { readonly fields: readonly { readonly tail: Tailed }[] } = await this.store.run(
       async (ctx) =>

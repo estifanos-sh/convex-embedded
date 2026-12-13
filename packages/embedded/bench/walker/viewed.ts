@@ -8,8 +8,10 @@
 import { Domain } from "../../src/lib/domain";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { hashValue } from "../../src/lib/hash";
-import { Row, Frontier, type Op } from "../../src/sequence/fold/row";
-import { Id, Writer } from "../../src/sequence/id";
+import { Row, type Op } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
+import { Id } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import type { Kind } from "../../src/sequence/schema";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { fold, view } from "../../src/component/fields";

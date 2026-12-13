@@ -4,7 +4,7 @@ import { Meter } from "./meter";
 import { Controls } from "./sequenced/controls";
 import { ORIGIN, type Past, logPast } from "./sequenced/log";
 import { View } from "./sequenced/view";
-import { Writer } from "../sequence/id";
+import { Writer } from "../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Stamp, type Waited } from "./stamp";
 import type { Parked } from "./stamped";

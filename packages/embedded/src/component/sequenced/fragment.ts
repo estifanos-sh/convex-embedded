@@ -3,8 +3,9 @@ import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/v
 import { compare } from "../../lib/compare";
 import { Hex } from "../../lib/digest";
 import { hostedError } from "../../lib/error";
-import { Id, Writer } from "../../sequence/id";
-import { Ops, type Side } from "../../sequence/fold/row";
+import { Id } from "../../sequence/id";
+import { Writer } from "../../sequence/writer";
+import { type Side, opAnchor } from "../../sequence/fold/row";
 import type { Placed } from "../../sequence/fold/positions";
 import { findSeat } from "./seat";
 import type { View } from "./view";
@@ -430,7 +431,7 @@ export class Fragment {
         first,
         len: scalars(text),
         text,
-        anchor: Ops.anchor(side, left, right),
+        anchor: opAnchor(side, left, right),
         side,
         down: false,
         writer: dot.writer,

@@ -2,7 +2,8 @@ import type { Value } from "convex/values";
 
 import type { Cover } from "./covers";
 import type { Run } from "./positions";
-import type { Rows, Seen } from "./rows";
+import type { Rows } from "./rows";
+import type { Seen } from "./seen";
 import type { Runs } from "./runs";
 import type { Work } from "./work";
 import type { Keyed, Marks } from "../../../../../docs/spec/fields/conflicts.yaml";

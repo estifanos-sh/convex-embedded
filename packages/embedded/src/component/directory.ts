@@ -2,7 +2,7 @@ import { v } from "convex/values";
 
 import { peerRefused } from "../lib/error";
 import { Published } from "../lib/published";
-import { Writer } from "../sequence/id";
+import { Writer } from "../sequence/writer";
 import { Replicas } from "./sequenced/replicas";
 import { Keyrings } from "./keyring";
 import { homeValidator, listedValidator } from "./listed";

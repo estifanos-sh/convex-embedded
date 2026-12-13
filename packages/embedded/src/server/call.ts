@@ -23,7 +23,7 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
-import { Writer } from "../sequence/id";
+import { Writer } from "../sequence/writer";
 import { containerCount } from "../sequence/schema";
 import {
   type Batch,

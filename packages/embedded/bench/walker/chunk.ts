@@ -16,7 +16,7 @@ import type { Value } from "convex/values";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { Writer as Bytes } from "../../src/lib/writer";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, type Content, Fold } from "../../src/sequence/chunk/fold";
 import {

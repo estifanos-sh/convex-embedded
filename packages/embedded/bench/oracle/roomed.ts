@@ -45,7 +45,7 @@ import { Page } from "../../src/server/page";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { replicatedTable } from "../../src/schema/table";
 import { e } from "../../src/schema/values";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import { Registry } from "./registry";
 import { type Used, Versions } from "./store";
 import type {

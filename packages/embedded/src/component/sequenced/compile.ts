@@ -1,9 +1,11 @@
 import type { Value } from "convex/values";
 
 import { Diff } from "../../sequence/diff";
-import { Id, Writer } from "../../sequence/id";
+import { Id } from "../../sequence/id";
+import { Writer } from "../../sequence/writer";
 import { keyText } from "../../sequence/key";
-import { type Form, type Frontier, type Op, Ops, Row } from "../../sequence/fold/row";
+import { type Form, type Op, Row, opMinted, opRun } from "../../sequence/fold/row";
+import { type Frontier } from "../../sequence/fold/frontier";
 import type { Path, Step } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { PRESENCE_PATH, emptyValue, fieldKind } from "../../sequence/schema";
@@ -68,7 +70,7 @@ export class Compile {
     for (const { row } of tail)
       if (row.writer.hex === hex)
         for (const op of row.ops) {
-          const run = Ops.run(op);
+          const run = opRun(op);
           if (run?.[1].writer.hex === hex) highest = Math.max(highest, run[1].clock);
         }
     return highest + 1;
@@ -162,7 +164,7 @@ export class Compile {
         );
         const ops = fold.write(this.frontier, this.dot, [this.#minter, this.#clock], written ?? []);
         for (const op of ops) {
-          this.#clock += Ops.minted(op);
+          this.#clock += opMinted(op);
           this.ops.push({ ...op, path: [...path, ...op.path] });
         }
         return;

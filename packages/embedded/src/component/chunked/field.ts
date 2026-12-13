@@ -31,7 +31,7 @@ import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
-import { Writer } from "../../sequence/id";
+import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
 import { BOUND, Container, type Payload } from "./container";

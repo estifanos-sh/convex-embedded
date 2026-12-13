@@ -4,7 +4,7 @@ import { Domain } from "../lib/domain";
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
-import { Writer } from "../sequence/id";
+import { Writer } from "../sequence/writer";
 import { decodeNamed } from "../sequence/room/scope";
 import { Values } from "../sequence/values";
 import type { Kind } from "../sequence/schema";

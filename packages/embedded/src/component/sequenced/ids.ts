@@ -1,6 +1,7 @@
 import { hostedError } from "../../lib/error";
 import type { Doc, Id as DocId, MutationCtx, QueryCtx } from "../server";
-import { type Id, REPLICA } from "../../sequence/id";
+import { type Id } from "../../sequence/id";
+import { REPLICA } from "../../sequence/writer";
 import type { Filed, Highest, Split } from "../../../../../docs/spec/fields/log.yaml";
 
 const unfiled = (writer: string, from: string) =>

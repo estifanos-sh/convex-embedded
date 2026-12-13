@@ -2,7 +2,7 @@ import { v } from "convex/values";
 
 import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
-import { Writer } from "../sequence/id";
+import { Writer } from "../sequence/writer";
 import { query } from "./server";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 

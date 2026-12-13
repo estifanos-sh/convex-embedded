@@ -7,7 +7,8 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Hex } from "../../lib/digest";
 import { Diff } from "../diff";
-import { Id, type Writer } from "../id";
+import { Id } from "../id";
+import { type Writer } from "../writer";
 import { keyText } from "../key";
 import { type Edit, type Path, type Step, child, readPath, writePath } from "../op";
 import { type Kind, PRESENCE_PATH, emptyValue, fieldKind, itemKind, kindAt } from "../schema";
@@ -16,12 +17,32 @@ import { Values } from "../values";
 import { Writers } from "../codec";
 import { Mint } from "../mint";
 import { Jobs, type Stance } from "./jobs";
-import { Count, KeyedMap, Members, Register } from "./keyed";
+import { Register } from "./keyed";
+import { Count } from "./count";
+import { Members } from "./members";
+import { KeyedMap } from "./keyedmap";
 import { List } from "./list";
 import type { Placed } from "./positions";
 import { Reach } from "./reach";
-import { type Form, type Frontier, type Op, Ops, type Row, type Side } from "./row";
-import { type Dot, type Lens, NOBODY, NONE, PENDING, Rows, type Scope, Seen } from "./rows";
+import {
+  type Form,
+  type Op,
+  type Row,
+  type Side,
+  opAnchor,
+  opMinted,
+  opMints,
+  opNames,
+  opParent,
+  opRanged,
+  opRun,
+  opsBytes,
+  sameMint,
+  sameOp,
+} from "./row";
+import { type Frontier } from "./frontier";
+import { type Dot, type Lens, NOBODY, NONE, PENDING, Rows, type Scope } from "./rows";
+import { Seen } from "./seen";
 import type { Overlay } from "./stance";
 import type { Cover } from "./covers";
 import { type Holds, Text } from "./text";
@@ -103,7 +124,7 @@ const BENEATH = "a frontier or stamp below its snapshot's floor";
 
 const sum = (ops: readonly Op[]): number => {
   let hash = 0x811c9dc5;
-  for (const byte of Ops.bytes(ops)) hash = Math.imul(hash ^ byte, 0x01000193);
+  for (const byte of opsBytes(ops)) hash = Math.imul(hash ^ byte, 0x01000193);
   return hash >>> 0;
 };
 
@@ -444,13 +465,13 @@ export class Fold {
   #enroll(slot: number, counter: number, ops: readonly Op[]): void {
     const by = dot(slot, counter);
     for (const [index, op] of ops.entries())
-      Ops.names(op, (id, seated) => this.#named.add({ id, by, index, seated }));
+      opNames(op, (id, seated) => this.#named.add({ id, by, index, seated }));
   }
 
   #disenroll(slot: number, counter: number, ops: readonly Op[]): void {
     const by = dot(slot, counter);
     for (const [index, op] of ops.entries())
-      Ops.names(op, (id, seated) => this.#named.delete({ id, by, index, seated }));
+      opNames(op, (id, seated) => this.#named.delete({ id, by, index, seated }));
   }
 
   #enter(held: Hold): void {
@@ -861,7 +882,7 @@ export class Fold {
   }
 
   *#naming(op: Op): Generator<Alias> {
-    const run = Ops.run(op);
+    const run = opRun(op);
     if (run === undefined) return;
     for (const naming of this.#named.from({ id: run[0], by: "", index: -1, seated: false })) {
       if (Id.compare(naming.id, run[1]) > 0) return;
@@ -940,7 +961,7 @@ export class Fold {
       const reached = this.#held.get(dot(walked.slot, walked.counter));
       if (reached !== undefined) {
         this.work.walked +=
-          1 + reached.ops.reduce((runs, op) => runs + (Ops.run(op) === undefined ? 0 : 1), 0);
+          1 + reached.ops.reduce((runs, op) => runs + (opRun(op) === undefined ? 0 : 1), 0);
         const found = new Jobs();
         this.#dependents(reached, found);
         for (const job of found.ascending)
@@ -978,14 +999,14 @@ export class Fold {
     for (let index = 0; index < length; index++) {
       const was = first.ops[index];
       const now = row.ops[index];
-      if (was !== undefined && now !== undefined && Ops.same(was, now)) {
-        if (moved && Ops.ranged(was)) seat(first, index);
+      if (was !== undefined && now !== undefined && sameOp(was, now)) {
+        if (moved && opRanged(was)) seat(first, index);
         continue;
       }
-      const minting = was !== undefined && Ops.minted(was) > 0;
+      const minting = was !== undefined && opMinted(was) > 0;
       if (now !== undefined) {
-        const held = minting || Ops.minted(now) > 0;
-        if (held && (was === undefined || !Ops.sameMint(was, now))) return undefined;
+        const held = minting || opMinted(now) > 0;
+        if (held && (was === undefined || !sameMint(was, now))) return undefined;
         if (!this.#admits(now, held)) return undefined;
         this.#above(now, first, above);
       } else if (minting) return undefined;
@@ -1018,7 +1039,7 @@ export class Fold {
 
   /** {@link Replaced} */
   #above(op: Op, first: Hold, into: Hold[]): void {
-    Ops.names(op, (id, seated) => {
+    opNames(op, (id, seated) => {
       const minted = this.#minter(op, id, seated);
       if (minted === undefined) return;
       const key = dot(minted.writer, minted.counter);
@@ -1036,7 +1057,7 @@ export class Fold {
       return container?.kind === "text"
         ? container.text.minter(this.#rows, id)
         : container?.kind === "list"
-          ? row(container.list.minter(Ops.parent(op), id))
+          ? row(container.list.minter(opParent(op), id))
           : undefined;
     }
     const list = this.#list(op.path);
@@ -1058,12 +1079,12 @@ export class Fold {
     const starts = new Map<string, [number, number, number][]>();
     const visit = ([held, index]: Seat, kept: boolean): void => {
       const op = held.ops[index];
-      const run = op === undefined ? undefined : Ops.run(op);
+      const run = op === undefined ? undefined : opRun(op);
       if (op === undefined || run === undefined || op.form.kind !== "insert") return;
       if (this.#text(op.path) === undefined) return;
       const path = slot(op.path);
       const now = dot(held.slot, held.counter) === own && !kept ? row.ops[index] : undefined;
-      const moved = now !== undefined && !Ops.same(now, op);
+      const moved = now !== undefined && !sameOp(now, op);
       let impure = false;
       if (kept)
         for (const naming of this.#naming(op)) {
@@ -1078,11 +1099,11 @@ export class Fold {
       spans.push([run[0].clock, run[1].clock, runs.length]);
       runs.push({
         path,
-        was: Ops.anchor(op.form.side, op.form.left, op.form.right),
+        was: opAnchor(op.form.side, op.form.left, op.form.right),
         moved,
         now:
           moved && now?.form.kind === "insert"
-            ? Ops.anchor(now.form.side, now.form.left, now.form.right)
+            ? opAnchor(now.form.side, now.form.left, now.form.right)
             : undefined,
         impure,
       });
@@ -1176,7 +1197,7 @@ export class Fold {
       const [held, index] = seat;
       const op = held.ops[index];
       if (op === undefined || held.at === undefined) continue;
-      if (Ops.minted(op) === 0) this.#unput(op, held.at, index);
+      if (opMinted(op) === 0) this.#unput(op, held.at, index);
       else if (!this.#unseat(op)) mismatch("a row moved under a row still held");
     }
     this.#leave(first.slot, first.counter);
@@ -1190,7 +1211,7 @@ export class Fold {
       const op = held.ops[index];
       if (op === undefined || held.at === undefined) continue;
       this.work.reseated += 1;
-      if (Ops.minted(op) === 0)
+      if (opMinted(op) === 0)
         this.#put(op, this.#rows.knows(held.frontier, held.at), held.at, index, true);
       else this.#settleSeat(op, [held.at, index], covers.get(slot(op.path)) ?? []);
     }
@@ -1297,10 +1318,10 @@ export class Fold {
   /** {@link Replaced} */
   #gone(ops: readonly Op[]): boolean {
     const minted = new Set<string>();
-    for (const op of ops) Ops.mints(op, (id) => minted.add(id.key));
+    for (const op of ops) opMints(op, (id) => minted.add(id.key));
     return ops.some((op) => {
       let gone = false;
-      Ops.names(op, (id) => {
+      opNames(op, (id) => {
         gone ||= !minted.has(id.key) && !this.#present(op, id);
       });
       return gone;
@@ -1318,7 +1339,7 @@ export class Fold {
       ) ||
       this.#text(op.path)?.holds(id) === true ||
       list?.items.has(id.key) === true ||
-      list?.holdsKey(Ops.parent(op), id) === true
+      list?.holdsKey(opParent(op), id) === true
     );
   }
 

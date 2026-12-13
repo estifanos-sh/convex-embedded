@@ -1,4 +1,4 @@
-import type { Writer } from "../id";
+import type { Writer } from "../writer";
 
 export class Writers {
   readonly #index = new Map<string, number>();

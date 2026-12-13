@@ -1,6 +1,7 @@
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
-import { Writer, WRITER } from "../../sequence/id";
+import { WRITER } from "../../sequence/writer";
+import { Writer } from "../../sequence/writer";
 import type { Version } from "./version";
 import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Reseeded } from "../../../../../docs/spec/fields/log.yaml";

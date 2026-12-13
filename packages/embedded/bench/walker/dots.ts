@@ -7,9 +7,10 @@ import { ConvexError } from "convex/values";
 import { Domain } from "../../src/lib/domain";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { hashValue } from "../../src/lib/hash";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import type { Kind } from "../../src/sequence/schema";
-import { Frontier, Ops, Row } from "../../src/sequence/fold/row";
+import { Row, opMinted, opMints } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { compile, fold, hosted, view } from "../../src/component/fields";
 import schema from "../../src/component/schema";
@@ -197,8 +198,8 @@ export class DotReuse {
       if (dots.has(dot)) reused += 1;
       dots.add(dot);
       for (const op of Row.decode(new Uint8Array(doc.row)).ops) {
-        if (op.form.kind === "insert") inserted += Ops.minted(op);
-        Ops.mints(op, (id) => {
+        if (op.form.kind === "insert") inserted += opMinted(op);
+        opMints(op, (id) => {
           const key = `${id.writer.hex}:${id.clock}`;
           if (ids.has(key)) shared += 1;
           ids.add(key);

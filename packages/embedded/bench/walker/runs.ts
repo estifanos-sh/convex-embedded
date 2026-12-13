@@ -6,8 +6,10 @@ import { Fragment } from "../../src/component/sequenced/fragment";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Placer } from "../../src/component/sequenced/placed";
 import { View } from "../../src/component/sequenced/view";
-import { Id, Writer } from "../../src/sequence/id";
-import { Frontier, type Op, Row } from "../../src/sequence/fold/row";
+import { Id } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
+import { type Op, Row } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
 import type { Runs } from "../../../../docs/spec/fields/log.yaml";
 
 interface Counts {

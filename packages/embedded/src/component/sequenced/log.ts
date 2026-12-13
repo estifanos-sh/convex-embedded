@@ -1,5 +1,5 @@
 import { Row } from "../../sequence/fold/row";
-import { Writer } from "../../sequence/id";
+import { Writer } from "../../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { arrayBuffer } from "./bytes";
 import { Lineage } from "./lineage";

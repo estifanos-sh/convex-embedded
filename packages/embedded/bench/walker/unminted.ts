@@ -20,7 +20,7 @@ import { Hex } from "../../src/lib/digest";
 import { LIMITS } from "../../src/lib/limits";
 import { record } from "../../src/lib/record";
 import { Author } from "../../src/sequence/chunk/author";
-import { Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/writer";
 import type { Kind } from "../../src/sequence/schema";
 import { Unminted } from "../../src/server/unminted";
 import { type Ctx, Versions } from "../oracle/store";

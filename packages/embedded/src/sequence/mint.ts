@@ -1,5 +1,6 @@
 /** {@link Resolved} */
-import { Id, type Writer } from "./id";
+import { Id } from "./id";
+import { type Writer } from "./writer";
 import type { Edit } from "./op";
 import type { Resolved } from "../../../../docs/spec/fields/merge.yaml";
 
