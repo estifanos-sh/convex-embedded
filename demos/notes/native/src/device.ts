@@ -25,6 +25,15 @@ type DeviceModule = {
    * the Swift app's), Android's logcat (tag `drill`).
    */
   log(line: string): void;
+  /** Whether a field can offer passkeys among its suggestions: iOS, and Android 15 and later. */
+  autofillAvailable(): boolean;
+  /**
+   * Offers a passkey assertion on these WebAuthn request options (JSON) in the focused username
+   * field's suggestions: iOS's keyboard bar, Android's autofill. Answers the chosen passkey's
+   * WebAuthn JSON, or rejects `E_ABORTED` once `cancelAutofill` or the system ends it.
+   */
+  autofill(options: string): Promise<string>;
+  cancelAutofill(): Promise<void>;
   /**
    * A hardware Backspace with the caret at the start of a text field, on Android: React Native's
    * `onKeyPress` hears only a soft keyboard's, through its input connection, never a key event.
