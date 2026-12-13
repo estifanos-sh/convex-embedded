@@ -31,6 +31,7 @@ import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
 import { named } from "./commands";
 import { decodeFailure, decodeForged, decodeUnheld, detail, saying, type Failure } from "./failure";
+import { Icon } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
 import { useSpaceName } from "./space-name";
@@ -106,53 +107,94 @@ export function IconSheet({ screen, page }: { screen: string; page: Id<"pages"> 
   );
 }
 
-/** The page's tags, each removable, and a field that adds one and keeps the sheet open. */
+/**
+ * The page's tags, each removable, and a field that adds one and keeps the sheet open: on iOS a
+ * grouped list ending in the field, as Reminders edits tags; on Android Material input chips over
+ * a field at the sheet's foot, which rises with the keyboard.
+ */
 export function TagsSheet({ screen, page }: { screen: string; page: Id<"pages"> }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
+  const insets = useSafeAreaInsets();
   const read = useQuery(api.pages.get, { id: page });
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
-  const fail = (error: unknown) => setFailure(decodeFailure(error));
-  const tag = (name: string, present: boolean) =>
-    void client.mutation(api.pages.tag, { id: page, tag: name, present }).catch(fail);
+  const tag = (name: string, present: boolean) => {
+    setFailure(null);
+    client
+      .mutation(api.pages.tag, { id: page, tag: name, present })
+      .catch((error: unknown) => setFailure(decodeFailure(error)));
+  };
   const add = () => {
     const name = draft.trim();
     setDraft("");
     if (name !== "") tag(name, true);
   };
   const held = [...(read?.meta?.tags ?? [])].sort();
+  const field = (
+    <Field
+      autoCapitalize="none"
+      onChangeText={setDraft}
+      onSubmitEditing={add}
+      placeholder="Add a tag"
+      returnKeyType="done"
+      style={ios ? styles.tagField : styles.tagFooterField}
+      submitBehavior="submit"
+      value={draft}
+    />
+  );
   return (
-    <Sheet detents={[0.4, 1]} done screen={screen} title="Tags">
-      {failure === null ? null : <Banner failure={failure} />}
-      <View style={styles.tags}>
-        <Group>
+    <Sheet
+      detents={ios ? [0.4, 1] : undefined}
+      done={ios}
+      footer={
+        ios ? undefined : (
+          <View style={[styles.tagFooter, { paddingBottom: insets.bottom }]}>{field}</View>
+        )
+      }
+      screen={screen}
+      title="Tags"
+    >
+      {failure === null ? null : (
+        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
+      )}
+      {ios ? (
+        <View style={styles.tags}>
+          <Group>
+            {held.map((name) => (
+              <Row
+                key={name}
+                title={name}
+                trailing={
+                  <IconButton
+                    color={colors.content.secondary}
+                    glyph="close"
+                    label={`Remove ${name}`}
+                    onPress={() => tag(name, false)}
+                  />
+                }
+              />
+            ))}
+            {field}
+          </Group>
+        </View>
+      ) : (
+        <View style={styles.chips}>
           {held.map((name) => (
-            <Row
+            <Pressable
+              accessibilityLabel={`Remove ${name}`}
+              accessibilityRole="button"
+              android_ripple={{ color: colors.background.hover }}
               key={name}
-              title={name}
-              trailing={
-                <IconButton
-                  color={colors.content.secondary}
-                  glyph="close"
-                  label={`Remove ${name}`}
-                  onPress={() => tag(name, false)}
-                />
-              }
-            />
+              onPress={() => tag(name, false)}
+              style={styles.chip}
+            >
+              <Text style={[text.subhead, styles.ink]}>{name}</Text>
+              <Icon color={colors.content.secondary} name="close" size={18} />
+            </Pressable>
           ))}
-          <Field
-            autoCapitalize="none"
-            onChangeText={setDraft}
-            onSubmitEditing={add}
-            placeholder="Add a tag"
-            returnKeyType="done"
-            style={ios ? styles.tagField : undefined}
-            submitBehavior="submit"
-            value={draft}
-          />
-        </Group>
-      </View>
+        </View>
+      )}
     </Sheet>
   );
 }
@@ -296,7 +338,8 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
         glyph: "comment",
         run: () => navigator.push({ kind: "comments", space: page.space, page: page._id }),
       },
-      ...(editor
+      // A locked page takes no icon or tag until it is unlocked, as Swift's `page.editable` gates them.
+      ...(editor && meta?.locked !== true
         ? [
             {
               label: ios ? "Icon…" : "Icon",
@@ -308,8 +351,12 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
               glyph: "tag" as const,
               run: () => navigator.push({ kind: "tags", page: page._id }),
             },
+          ]
+        : []),
+      ...(editor
+        ? [
             {
-              label: meta?.locked === true ? "Unlock page" : "Lock page",
+              label: meta?.locked === true ? "Unlock" : "Lock",
               glyph: "locked" as const,
               run: () =>
                 void client
@@ -406,20 +453,11 @@ function Head({ body, space }: { body: Body; space: Held["space"] }) {
 function Meta({ page: read, space }: { page: NonNullable<Held["read"]>; space: Held["space"] }) {
   const styles = sheets[useScheme()];
   const last = useQuery(api.pages.edited, { id: read.page._id });
-  const { page, meta } = read;
-  const editor = space.member.role !== "viewer";
+  const { meta } = read;
   const edited =
     last === undefined || last === null
       ? null
       : `Edited ${ago(last.at, Date.now())}${last.by === null ? "" : ` by ${last.by}`}`;
-  const untag = (tag: string) =>
-    menus.show(tag, [
-      {
-        label: "Remove tag",
-        destructive: true,
-        run: () => void client.mutation(api.pages.tag, { id: page._id, tag, present: false }),
-      },
-    ]);
   const states = [
     space.space.kind === "private" ? "Private" : null,
     meta?.locked === true ? "Locked" : null,
@@ -431,9 +469,7 @@ function Meta({ page: read, space }: { page: NonNullable<Held["read"]>; space: H
       {(meta?.tags ?? []).map((tag) => (
         <Fragment key={tag}>
           {". "}
-          <Text onPress={editor ? () => untag(tag) : undefined} style={styles.tag}>
-            {tag}
-          </Text>
+          <Text style={styles.tag}>{tag}</Text>
         </Fragment>
       ))}
     </Text>
@@ -526,6 +562,28 @@ function sheet(colors: Palette) {
     tags: { paddingTop: space.md },
     /** The add field as the group's last row on iOS, as Reminders' tag list ends. */
     tagField: { backgroundColor: "transparent", borderRadius: 0 },
+    /** Material 3's input chip: 32 high, a small corner, an outline. */
+    chips: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: space.sm,
+      paddingHorizontal: space.xl,
+      paddingTop: space.sm,
+    },
+    chip: {
+      height: 32,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.sm,
+      paddingLeft: space.md,
+      paddingRight: space.sm,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.line.emphasis,
+      overflow: "hidden",
+    },
+    tagFooter: { paddingHorizontal: space.lg, paddingTop: space.sm, marginBottom: space.sm },
+    tagFooterField: { minHeight: 56 },
     ink: { color: colors.content.primary },
     /** The line under the title, which would take the title's weight and tracking from the field. */
     lead: { fontWeight: "400", letterSpacing: 0 },

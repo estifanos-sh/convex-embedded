@@ -187,6 +187,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
             page = page,
             ready = readyPhase,
             memberCanEdit = memberCanEdit,
+            editable = editable,
             scrollBehavior = scrollBehavior,
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -263,6 +264,7 @@ private fun PageBar(
     page: PageModel,
     ready: PagePhase.Ready?,
     memberCanEdit: Boolean,
+    editable: Boolean,
     scrollBehavior: TopAppBarScrollBehavior,
 ) {
     val scope = rememberCoroutineScope()
@@ -300,7 +302,7 @@ private fun PageBar(
                             page.openComments()
                         },
                     )
-                    if (memberCanEdit) {
+                    if (editable) {
                         DropdownMenuItem(
                             text = { Text("Icon") },
                             leadingIcon = { Glyph(Icon.reaction, size = 20.dp) },
@@ -317,8 +319,10 @@ private fun PageBar(
                                 page.openOverlay(PageOverlay.Tags())
                             },
                         )
+                    }
+                    if (memberCanEdit) {
                         DropdownMenuItem(
-                            text = { Text(if (locked) "Unlock page" else "Lock page") },
+                            text = { Text(if (locked) "Unlock" else "Lock") },
                             leadingIcon = { Glyph(Icon.locked, size = 20.dp) },
                             onClick = {
                                 menu = false
@@ -385,8 +389,17 @@ private fun IconSheet(page: PageModel, currentIcon: String?, close: () -> Unit) 
 private fun TagsSheet(page: PageModel, tags: List<String>, draft: String) {
     val scope = rememberCoroutineScope()
     val submit = { scope.launch { page.submitTag() } }
-    ModalBottomSheet(onDismissRequest = page::closeOverlay) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+    ModalBottomSheet(
+        onDismissRequest = page::closeOverlay,
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+    ) {
+        Column(
+            Modifier
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+        ) {
             Text("Tags", style = MaterialTheme.typography.titleLarge)
             if (tags.isNotEmpty()) {
                 FlowRow(
@@ -573,7 +586,6 @@ private fun PageHeader(
     editable: Boolean,
     writeFailure: Failure?,
 ) {
-    val scope = rememberCoroutineScope()
     val editedState by page.edited.state.collectAsStateWithLifecycle()
     val focusTarget by page.body.focusTarget.collectAsStateWithLifecycle()
     val requester = remember { FocusRequester() }
@@ -622,31 +634,13 @@ private fun PageHeader(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (tag in ready.tags) {
-                    Surface(
-                        onClick = { if (editable) scope.launch { page.tag(tag, false) } },
-                        enabled = editable,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        Row(
-                            Modifier.padding(start = 10.dp, end = if (editable) 6.dp else 10.dp, top = 3.dp, bottom = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (editable) {
-                                Glyph(
-                                    Icon.close,
-                                    size = 13.dp,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    description = "Remove $tag",
-                                )
-                            }
-                        }
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Text(
+                            tag,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
                     }
                 }
             }

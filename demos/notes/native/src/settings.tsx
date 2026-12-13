@@ -51,13 +51,16 @@ function standingWord(state: Stance): string {
 export function SettingsScreen({ screen }: { screen: string }) {
   const name = useName();
   const state = useStanding();
+  const lock = decodeLock(useQuery(keysState, {}));
   const line = sentence(state);
   return (
     <Pushed screen={screen} title="Settings">
       <Group inset={44}>
         <Row
           chevron
-          detail="Signed in on this device"
+          detail={
+            lock.kind === "locked" ? "This device isn’t added yet" : "Signed in on this device"
+          }
           leading={<Person name={name} size={32} />}
           onPress={() => navigator.push({ kind: "devices" })}
           title={name}

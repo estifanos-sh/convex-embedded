@@ -288,7 +288,7 @@ private struct IconSheet: View {
 }
 
 /// The page's tags as a list, each removed by a swipe, and a field at its end that adds one and
-/// stays focused for the next, as Reminders edits tags.
+/// stays focused for the next, as Reminders edits tags; a tag the server turned down says why here.
 private struct TagsSheet: View {
   let page: PageModel
   @Environment(\.dismiss) private var dismiss
@@ -321,7 +321,12 @@ private struct TagsSheet: View {
               }
             }
         }
+        .paper()
+        if let failure = page.failure {
+          Section { FailureRow(failure: failure) { page.failure = nil } }.paper()
+        }
       }
+      .grouped()
       .navigationTitle("Tags")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
