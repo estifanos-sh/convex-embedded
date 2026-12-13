@@ -155,7 +155,10 @@ export function TopBar({
  * A sheet over the screen that opened it: iOS's sheet with its grabber and detents on the sheet
  * base; Android's modal bottom sheet, or with `full` a full-screen dialog, Material's container for
  * a task with a list. A `title` heads it as the platform does: Cancel, the title and the one
- * action on iOS; a close, the title and the action on Android.
+ * action on iOS; a close, the title and the action on Android. `detents` are iOS's: Android's
+ * native sheet lays its content out at its highest detent and lifts it over the keyboard by no
+ * more than the room above that detent, so with any lower one the `footer` lies out of view. It
+ * rests at Material's one partial height, where the footer shows and rises with the keyboard.
  */
 export function Sheet({
   screen,
@@ -186,7 +189,7 @@ export function Sheet({
       headerConfig={{ hidden: true }}
       onDismissed={close}
       screenId={screen}
-      sheetAllowedDetents={detents}
+      sheetAllowedDetents={ios ? detents : "medium"}
       sheetCornerRadius={corner.sheet}
       sheetExpandsWhenScrolledToEdge
       sheetGrabberVisible

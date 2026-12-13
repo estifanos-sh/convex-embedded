@@ -108,13 +108,14 @@ export function IconSheet({ screen, page }: { screen: string; page: Id<"pages"> 
 }
 
 /**
- * The page's tags, each removable, and a field that adds one and keeps the sheet open: on iOS a
- * grouped list ending in the field, as Reminders edits tags; on Android Material input chips over
- * the field. The field sits in the sheet's content: a footer lies below a detent's visible part.
+ * The page's tags, each removable, over a field at the sheet's foot that adds one and keeps the
+ * sheet open, as Comments takes its draft: on iOS a grouped list, as Reminders lists tags; on
+ * Android Material input chips.
  */
 export function TagsSheet({ screen, page }: { screen: string; page: Id<"pages"> }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
+  const insets = useSafeAreaInsets();
   const read = useQuery(api.pages.get, { id: page });
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -130,24 +131,25 @@ export function TagsSheet({ screen, page }: { screen: string; page: Id<"pages"> 
     if (name !== "") tag(name, true);
   };
   const held = [...(read?.meta?.tags ?? [])].sort();
-  const field = (
-    <Field
-      autoCapitalize="none"
-      onChangeText={setDraft}
-      onSubmitEditing={add}
-      placeholder="Add a tag"
-      returnKeyType="done"
-      style={ios ? styles.tagField : styles.tagInput}
-      submitBehavior="submit"
-      value={draft}
-    />
+  const footer = (
+    <View style={[styles.tagFoot, { paddingBottom: insets.bottom }]}>
+      <Field
+        autoCapitalize="none"
+        onChangeText={setDraft}
+        onSubmitEditing={add}
+        placeholder="Add a tag"
+        returnKeyType="done"
+        submitBehavior="submit"
+        value={draft}
+      />
+    </View>
   );
   return (
-    <Sheet detents={ios ? [0.4, 1] : undefined} done={ios} screen={screen} title="Tags">
+    <Sheet detents={[0.4, 1]} done={ios} footer={footer} screen={screen} title="Tags">
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
-      {ios ? (
+      {held.length === 0 ? null : ios ? (
         <View style={styles.tags}>
           <Group>
             {held.map((name) => (
@@ -164,29 +166,23 @@ export function TagsSheet({ screen, page }: { screen: string; page: Id<"pages"> 
                 }
               />
             ))}
-            {field}
           </Group>
         </View>
       ) : (
-        <View style={styles.tagBody}>
-          {held.length === 0 ? null : (
-            <View style={styles.chips}>
-              {held.map((name) => (
-                <Pressable
-                  accessibilityLabel={`Remove ${name}`}
-                  accessibilityRole="button"
-                  android_ripple={{ color: colors.background.hover }}
-                  key={name}
-                  onPress={() => tag(name, false)}
-                  style={styles.chip}
-                >
-                  <Text style={[text.subhead, styles.ink]}>{name}</Text>
-                  <Icon color={colors.content.secondary} name="close" size={18} />
-                </Pressable>
-              ))}
-            </View>
-          )}
-          {field}
+        <View style={styles.chips}>
+          {held.map((name) => (
+            <Pressable
+              accessibilityLabel={`Remove ${name}`}
+              accessibilityRole="button"
+              android_ripple={{ color: colors.background.hover }}
+              key={name}
+              onPress={() => tag(name, false)}
+              style={styles.chip}
+            >
+              <Text style={[text.subhead, styles.ink]}>{name}</Text>
+              <Icon color={colors.content.secondary} name="close" size={18} />
+            </Pressable>
+          ))}
         </View>
       )}
     </Sheet>
@@ -554,10 +550,14 @@ function sheet(colors: Palette) {
     iconEmoji: { fontSize: 30 },
     iconNone: { alignItems: "center", paddingTop: space.md },
     tags: { paddingTop: space.md },
-    /** The add field as the group's last row on iOS, as Reminders' tag list ends. */
-    tagField: { backgroundColor: "transparent", borderRadius: 0 },
+    chips: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: space.sm,
+      paddingHorizontal: space.xl,
+      paddingTop: space.sm,
+    },
     /** Material 3's input chip: 32 high, a small corner, an outline. */
-    chips: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
     chip: {
       height: 32,
       flexDirection: "row",
@@ -570,9 +570,7 @@ function sheet(colors: Palette) {
       borderColor: colors.line.emphasis,
       overflow: "hidden",
     },
-    /** The chips over the field, near the sheet's top, where the keyboard leaves both in view. */
-    tagBody: { gap: space.lg, paddingHorizontal: space.xl, paddingTop: space.sm },
-    tagInput: { minHeight: 56 },
+    tagFoot: { paddingHorizontal: space.lg, paddingTop: space.sm, marginBottom: space.sm },
     ink: { color: colors.content.primary },
     /** The line under the title, which would take the title's weight and tracking from the field. */
     lead: { fontWeight: "400", letterSpacing: 0 },
