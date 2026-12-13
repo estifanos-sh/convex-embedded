@@ -878,23 +878,10 @@ fn chain(ring: &Ring, log: &Log, successions: u32) -> Chain {
     chain
 }
 
-/// docs/spec/sync/keys.yaml, Rooted, Hosted
-fn named_row(ring: &Ring, table: &str, row: &str, resolve: Resolve<'_>) -> String {
-    ring.entries
-        .iter()
-        .find_map(|entry| match &entry.body.op {
-            Op::Named { row } => resolve(table, row),
-            _ => None,
-        })
-        .unwrap_or_else(|| row.to_owned())
-}
-
 /// docs/spec/sync/keys.yaml, Rooted
 pub(crate) type Resolve<'r> = &'r dyn Fn(&str, &str) -> Option<String>;
 
 pub(crate) struct Keys {
-    /// docs/spec/fields/sealed.yaml, Audience
-    pub(crate) keyed_tables: BTreeMap<String, (String, Value)>,
     partition: String,
     user: String,
     device: Device,
@@ -1219,7 +1206,6 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Stood
     fn new(partition: String, user: String, device: Device) -> Self {
         Self {
-            keyed_tables: BTreeMap::new(),
             partition,
             user,
             device,
@@ -1349,7 +1335,6 @@ impl Keys {
         user: String,
         seed: &seal::Seed,
         held: KeyringsHeld,
-        resolve: Resolve<'_>,
     ) -> Result<Self, seal::SealError> {
         let mut keys = Self::new(partition, user, Device::new(seed.bytes())?);
         let mut wraps: BTreeMap<[u8; 32], Vec<KeyringWrap>> = BTreeMap::new();
@@ -1378,7 +1363,7 @@ impl Keys {
                     keys.rings.insert(root, ring);
                 }
                 Some(Name::Audience { table, row } | Name::Row { table, row, .. }) => {
-                    let named = (table.clone(), named_row(&ring, table, row, resolve));
+                    let named = (table.clone(), row.clone());
                     audiences.push((named, root, ring));
                 }
                 None => {}

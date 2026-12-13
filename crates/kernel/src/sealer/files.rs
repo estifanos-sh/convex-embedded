@@ -8,7 +8,7 @@ use storage::{CHUNK_ROOM, FileMetadata, IdMappingContent, SEALED, StorageError};
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
-use super::{Attachment, Sealer, Unsealed, refused, sealed, unheld, unsealed_of};
+use super::{Attachment, Sealer, Unsealed, hosted, refused, sealed, unheld, unsealed_of};
 
 /// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -568,7 +568,7 @@ impl Sealer {
                 continue;
             }
             let row = match doc.get(&field.audience).and_then(Value::as_str) {
-                Some(row) => super::named(store, &field.table, row)
+                Some(row) => hosted(store, &field.table, row)
                     .map_err(|error| Unread::Refused(error.into()))?,
                 None => None,
             };

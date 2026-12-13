@@ -118,9 +118,7 @@ data class SealedFieldDef(val field: String, val audience: String, val table: St
 
 data class ReadersDef(val field: String, val audience: String, val table: String, val verified: Boolean = false, val sealer: Boolean = false)
 
-data class KeyedDef(val field: String, val keyed: dev.convex.embedded.wire.Value)
-
-data class TableDef(val name: String, val placement: dev.convex.embedded.wire.Placement, val columns: List<dev.convex.embedded.wire.ColumnDef>, val indexes: List<dev.convex.embedded.wire.IndexDef>, val mergeFields: List<dev.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<dev.convex.embedded.wire.SealedFieldDef>? = null, val readers: dev.convex.embedded.wire.ReadersDef? = null, val keyed: dev.convex.embedded.wire.KeyedDef? = null, val document: String? = null, val searchIndexes: List<String>? = null)
+data class TableDef(val name: String, val placement: dev.convex.embedded.wire.Placement, val columns: List<dev.convex.embedded.wire.ColumnDef>, val indexes: List<dev.convex.embedded.wire.IndexDef>, val mergeFields: List<dev.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<dev.convex.embedded.wire.SealedFieldDef>? = null, val readers: dev.convex.embedded.wire.ReadersDef? = null, val document: String? = null, val searchIndexes: List<String>? = null)
 
 data class Schema(val hash: String, val tables: List<dev.convex.embedded.wire.TableDef>)
 
@@ -1029,17 +1027,6 @@ internal fun readReadersDef(input: Reader): ReadersDef {
   return ReadersDef(field = f_field, audience = f_audience, table = f_table, verified = f_verified, sealer = f_sealer)
 }
 
-internal fun writeKeyedDef(out: Writer, value: KeyedDef) {
-  out.str(value.field)
-  out.value(value.keyed)
-}
-
-internal fun readKeyedDef(input: Reader): KeyedDef {
-  val f_field = input.str()
-  val f_keyed = input.value()
-  return KeyedDef(field = f_field, keyed = f_keyed)
-}
-
 internal fun writeTableDef(out: Writer, value: TableDef) {
   out.str(value.name)
   writePlacement(out, value.placement)
@@ -1047,7 +1034,6 @@ internal fun writeTableDef(out: Writer, value: TableDef) {
   out.option(value.mergeFields) { o0 -> out.list(o0) { v1 -> writeMergeFieldDef(out, v1) } }
   out.option(value.sealedFields) { o0 -> out.list(o0) { v1 -> writeSealedFieldDef(out, v1) } }
   out.option(value.readers) { o0 -> writeReadersDef(out, o0) }
-  out.option(value.keyed) { o0 -> writeKeyedDef(out, o0) }
   out.option(value.document) { o0 -> out.str(o0) }
   out.list(value.indexes) { v0 -> writeIndexDef(out, v0) }
   out.option(value.searchIndexes) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
@@ -1060,11 +1046,10 @@ internal fun readTableDef(input: Reader): TableDef {
   val f_mergeFields = input.option { input.list { readMergeFieldDef(input) } }
   val f_sealedFields = input.option { input.list { readSealedFieldDef(input) } }
   val f_readers = input.option { readReadersDef(input) }
-  val f_keyed = input.option { readKeyedDef(input) }
   val f_document = input.option { input.str() }
   val f_indexes = input.list { readIndexDef(input) }
   val f_searchIndexes = input.option { input.list { input.str() } }
-  return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, sealedFields = f_sealedFields, readers = f_readers, keyed = f_keyed, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes)
+  return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, sealedFields = f_sealedFields, readers = f_readers, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes)
 }
 
 internal fun writeSchema(out: Writer, value: Schema) {

@@ -219,10 +219,9 @@ impl Keys {
             joined.insert(*root, *public);
         }
         let mut ops = vec![Op::Root {
-            name: Name::Row {
+            name: Name::Audience {
                 table: name.0.clone(),
                 row: name.1.clone(),
-                keyed: true,
             },
             member: Member {
                 kind: Kind::Account,
@@ -335,18 +334,6 @@ impl Keys {
             self.sent(call);
         }
         let (appended, _) = self.paged(paged, key.id(), last, 0, (wraps, 0));
-        // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
-        if value::Minted::decode(&name.1).is_some() {
-            self.rooted(Rooted {
-                name: Some(name.clone()),
-                root,
-                tip,
-                entries: stored.clone(),
-                opened: (key.clone(), key.holder()?),
-                wrap: wrap.clone(),
-                owed: Vec::new(),
-            })?;
-        }
         self.rootings.insert(
             appended,
             Rooted {

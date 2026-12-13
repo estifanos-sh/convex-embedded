@@ -137,10 +137,6 @@ export interface ReadersDef {
   verified?: boolean;
   sealer?: boolean;
 }
-export interface KeyedDef {
-  field: string;
-  keyed: ConvexValue;
-}
 export interface TableDef {
   name: string;
   placement: Placement;
@@ -148,7 +144,6 @@ export interface TableDef {
   mergeFields?: MergeFieldDef[];
   sealedFields?: SealedFieldDef[];
   readers?: ReadersDef;
-  keyed?: KeyedDef;
   document?: string;
   indexes: IndexDef[];
   searchIndexes?: string[];
@@ -1079,10 +1074,6 @@ function writeReadersDef(out: Writer, value: ReadersDef): void {
   out.bool(value.verified === true);
   out.bool(value.sealer === true);
 }
-function writeKeyedDef(out: Writer, value: KeyedDef): void {
-  out.str(value.field);
-  out.value(value.keyed);
-}
 function writeTableDef(out: Writer, value: TableDef): void {
   out.str(value.name);
   writePlacement(out, value.placement);
@@ -1110,11 +1101,6 @@ function writeTableDef(out: Writer, value: TableDef): void {
   else {
     out.byte(1);
     writeReadersDef(out, value.readers);
-  }
-  if (value.keyed === undefined || value.keyed === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeKeyedDef(out, value.keyed);
   }
   if (value.document === undefined || value.document === null) out.byte(0);
   else {

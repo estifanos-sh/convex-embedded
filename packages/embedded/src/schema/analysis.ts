@@ -172,17 +172,6 @@ export function decodeTable(value: unknown): TableDef | undefined {
     if (readers === undefined) return undefined;
     decoded.readers = readers;
   }
-  if (table.keyed !== undefined) {
-    const keyed = record(table.keyed);
-    const field = text(keyed?.field);
-    const value = keyed?.keyed;
-    if (
-      field === undefined ||
-      (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean")
-    )
-      return undefined;
-    decoded.keyed = { field, keyed: value };
-  }
   if (table.document !== undefined) {
     const document = decodeValidator(table.document);
     if (document === undefined) return undefined;

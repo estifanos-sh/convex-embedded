@@ -112,8 +112,6 @@ export interface TableDef {
   mergeFields?: MergeFieldDef[];
   sealedFields?: SealedFieldDef[];
   readers?: ReadersDef;
-  /** {@link Audience} */
-  keyed?: { field: string; keyed: string | number | boolean };
   document?: ValidatorJSON;
   indexes: IndexDef[];
   /** {@link Crossed} */

@@ -1614,7 +1614,6 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let raised = computed(&mut world, judged)?;
     superseded(&mut world, &raised, judged)?;
     argued(&mut world, judged)?;
-    rooted(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -2743,90 +2742,6 @@ fn argued(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice added a sealed salary of 5 to secret 1: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; her list's salary {was:?} then {now:?}",
             added.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
-        ),
-    );
-    Ok(())
-}
-
-/// `rooted`: Alice, offline, creates a vault, writes a sealed pay into it and adds Bob. Her device
-/// roots the vault's keyring under the id it minted, so it seals and opens the pay before the
-/// vault's insert settles (docs/spec/sync/keys.yaml, Rooted, Hosted; docs/spec/fields/sealed.yaml,
-/// Unkeyed). Back online, the deployment holds an envelope and her device names the hosted id
-/// (`Named`), by which Bob finds the keyring and opens the pay: his read waits on the log's
-/// entries while the wrap it answered names a generation they have not reached.
-fn rooted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
-    let run = format!("{RUN}-offline");
-    world.network(1, true)?;
-    world.network(0, false)?;
-    let created = world.call(
-        0,
-        CallKind::Mutation,
-        "vaults:create",
-        &object(&[("run", Value::String(run.clone()))]),
-    );
-    let minted = created.as_ref().ok().cloned().unwrap_or(Value::Null);
-    let wrote = world.call(
-        0,
-        CallKind::Mutation,
-        "vaults:write",
-        &row(&minted, 1.0, "alice"),
-    );
-    let offline = salary(world, 0, &minted)?;
-    let bob = world
-        .peers
-        .get(1)
-        .map_or_default(|peer| peer.user.to_owned());
-    let added = world.call(
-        0,
-        CallKind::Mutation,
-        "vaults:add",
-        &object(&[("vault", minted.clone()), ("user", Value::String(bob))]),
-    );
-    world.network(0, true)?;
-    let settled = world.settle();
-    let vault = world
-        .socket
-        .rows("vaults")?
-        .into_iter()
-        .find(|row| row["run"].as_str() == Some(run.as_str()))
-        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())));
-    let Some(vault) = vault else {
-        judged.check(
-            "rooted",
-            false,
-            format!(
-                "the deployment holds no offline vault; create {}, write {}",
-                created
-                    .as_ref()
-                    .map_or_else(Clone::clone, |_| "answered".to_owned()),
-                wrote
-                    .as_ref()
-                    .map_or_else(Clone::clone, |_| "answered".to_owned()),
-            ),
-        );
-        return Ok(());
-    };
-    let envelope = world
-        .socket
-        .rows("secrets")?
-        .into_iter()
-        .find(|row| row["vault"].as_str() == vault.as_str())
-        .is_some_and(|row| row["pay"]["$bytes"].is_string());
-    let opened = salary(world, 1, &vault);
-    judged.check(
-        "rooted",
-        wrote.is_ok()
-            && offline.is_some_and(|salary| (salary - 1.0).abs() < 0.5)
-            && added.is_ok()
-            && settled.is_ok()
-            && envelope
-            && matches!(opened, Ok(Some(salary)) if (salary - 1.0).abs() < 0.5),
-        format!(
-            "alice created a vault offline: {}; wrote a sealed pay into it: {}; her list offline {offline:?}; added bob: {}; online the deployment's pay {}; bob's list {opened:?}",
-            created.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
-            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
-            added.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
-            if envelope { "an envelope" } else { "no envelope" },
         ),
     );
     Ok(())

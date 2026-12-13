@@ -227,16 +227,6 @@ extension Wire {
     }
   }
 
-  struct KeyedDef {
-    var field: String
-    var keyed: Value
-
-    init(field: String, keyed: Value) {
-      self.field = field
-      self.keyed = keyed
-    }
-  }
-
   struct TableDef {
     var name: String
     var placement: Placement
@@ -244,19 +234,17 @@ extension Wire {
     var mergeFields: [MergeFieldDef]?
     var sealedFields: [SealedFieldDef]?
     var readers: ReadersDef?
-    var keyed: KeyedDef?
     var document: String?
     var indexes: [IndexDef]
     var searchIndexes: [String]?
 
-    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, keyed: KeyedDef? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil) {
+    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil) {
       self.name = name
       self.placement = placement
       self.columns = columns
       self.mergeFields = mergeFields
       self.sealedFields = sealedFields
       self.readers = readers
-      self.keyed = keyed
       self.document = document
       self.indexes = indexes
       self.searchIndexes = searchIndexes
@@ -1697,17 +1685,6 @@ extension Wire {
     return ReadersDef(field: f_field, audience: f_audience, table: f_table, verified: f_verified, sealer: f_sealer)
   }
 
-  static func writeKeyedDef(_ out: Writer, _ value: KeyedDef) throws {
-    out.str(value.field)
-    try out.value(value.keyed)
-  }
-
-  static func readKeyedDef(_ input: Reader) throws -> KeyedDef {
-    let f_field = try input.str()
-    let f_keyed = try input.value()
-    return KeyedDef(field: f_field, keyed: f_keyed)
-  }
-
   static func writeTableDef(_ out: Writer, _ value: TableDef) throws {
     out.str(value.name)
     try Wire.writePlacement(out, value.placement)
@@ -1715,7 +1692,6 @@ extension Wire {
     try out.option(value.mergeFields) { o0 in try out.list(o0) { v1 in try Wire.writeMergeFieldDef(out, v1) } }
     try out.option(value.sealedFields) { o0 in try out.list(o0) { v1 in try Wire.writeSealedFieldDef(out, v1) } }
     try out.option(value.readers) { o0 in try Wire.writeReadersDef(out, o0) }
-    try out.option(value.keyed) { o0 in try Wire.writeKeyedDef(out, o0) }
     try out.option(value.document) { o0 in out.str(o0) }
     try out.list(value.indexes) { v0 in try Wire.writeIndexDef(out, v0) }
     try out.option(value.searchIndexes) { o0 in try out.list(o0) { v1 in out.str(v1) } }
@@ -1728,11 +1704,10 @@ extension Wire {
     let f_mergeFields = try input.option { try input.list { try Wire.readMergeFieldDef(input) } }
     let f_sealedFields = try input.option { try input.list { try Wire.readSealedFieldDef(input) } }
     let f_readers = try input.option { try Wire.readReadersDef(input) }
-    let f_keyed = try input.option { try Wire.readKeyedDef(input) }
     let f_document = try input.option { try input.str() }
     let f_indexes = try input.list { try Wire.readIndexDef(input) }
     let f_searchIndexes = try input.option { try input.list { try input.str() } }
-    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, keyed: f_keyed, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes)
+    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes)
   }
 
   static func writeSchema(_ out: Writer, _ value: Schema) throws {

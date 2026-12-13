@@ -4,10 +4,9 @@ use storage::StorageError;
 
 use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
-    Grantee, Hex, Holdings, KEY_ID, Key, KeyringEntry, KeyringRecipient, KeyringUnsent,
-    KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Proposed, Recipient,
-    Rooted, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name, owing,
-    rescuer, text,
+    Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap, Keys, Kind,
+    Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Rooted, Value, Wrap, Wrapped, deleted,
+    encoded, gone, keyed, kind_byte, kind_name, owing, rescuer, text,
 };
 
 impl Keys {
@@ -367,7 +366,7 @@ impl Keys {
         let owed: Vec<Owed> = self.owed.values().cloned().collect();
         let mut hosts: BTreeMap<(String, String), String> = BTreeMap::new();
         for each in &owed {
-            if let Some(row) = crate::sealer::named(store, &each.table, &each.row)? {
+            if let Some(row) = crate::sealer::hosted(store, &each.table, &each.row)? {
                 hosts.insert((each.table.clone(), each.row.clone()), row);
             }
         }
@@ -379,16 +378,9 @@ impl Keys {
                 continue;
             };
             let name = (each.table.clone(), row.clone());
-            let unfiled = value::Minted::decode(&name.1).is_some()
-                && crate::sealer::hosted(store, &name.0, &name.1)?.is_none();
-            let audience = self
-                .audiences
+            self.audiences
                 .entry(name.clone())
                 .or_insert_with(Audience::new);
-            // docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml, Unkeyed
-            if audience.found == Found::Asked && unfiled {
-                audience.found = Found::Unrooted;
-            }
             if each.removed {
                 let gone = !each.members.is_empty() && gone(store, &each.members, &each.member)?;
                 moved |= self.remove(entropy, &name, each, gone).unwrap_or(false);
@@ -420,10 +412,8 @@ impl Keys {
                 (Found::Unrooted, _)
                     if audience.ring.entries.is_empty() && !audience.refused && !in_flight =>
                 {
-                    // docs/spec/sync/keys.yaml, Added; docs/spec/fields/sealed.yaml, Audience
-                    if (sealer || self.direct(&member.0))
-                        && self.keyed_row(store, &name.0, &name.1)? == Some(true)
-                    {
+                    // docs/spec/sync/keys.yaml, Added
+                    if sealer || self.direct(&member.0) {
                         rooting.entry(name).or_default().push((member, each));
                     }
                 }
@@ -488,112 +478,6 @@ impl Keys {
         Ok(self.root_owed(entropy, account, rooting) || moved)
     }
 
-    /// docs/spec/fields/sealed.yaml, Audience
-    fn keyed_row(
-        &self,
-        store: &storage::Step<'_>,
-        table: &str,
-        row: &str,
-    ) -> Result<Option<bool>, StorageError> {
-        let Some((field, keyed)) = self.keyed_tables.get(table) else {
-            return Ok(Some(true));
-        };
-        Ok(store
-            .doc()
-            .image(table, row)?
-            .map(|doc| doc.get(field) == Some(keyed)))
-    }
-
-    /// docs/spec/sync/keys.yaml, Hosted
-    pub(super) fn name_hosted(&mut self, store: &storage::Step<'_>) -> Result<bool, StorageError> {
-        let device = self.device.key();
-        let mut naming: Vec<((String, String), String)> = Vec::new();
-        for (name, audience) in &self.audiences {
-            let Some(log) = audience.ring.log.as_ref() else {
-                continue;
-            };
-            let Some(Name::Row { table, row, .. }) = audience.ring.name() else {
-                continue;
-            };
-            let signer = audience.ring.entries.first().map(|entry| entry.body.signer);
-            if log.hosted().is_some()
-                || signer != Some(device)
-                || audience.ring.proposed.is_some()
-                || !audience.ring.settled(log.length())
-            {
-                continue;
-            }
-            let Some(decoded) = value::RowId::decode(row) else {
-                continue;
-            };
-            if let Some(hosted) = store.id().resolve(table, decoded)?.hosted()
-                && hosted != *row
-            {
-                naming.push((name.clone(), hosted));
-            }
-        }
-        let mut moved = false;
-        for (name, hosted) in naming {
-            moved |= self.named_row(&name, hosted).unwrap_or(false);
-        }
-        Ok(moved)
-    }
-
-    /// docs/spec/sync/keys.yaml, Hosted
-    fn named_row(
-        &mut self,
-        name: &(String, String),
-        hosted: String,
-    ) -> Result<bool, seal::SealError> {
-        let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return Ok(false);
-        };
-        let Some(audience) = self.audiences.get(name) else {
-            return Ok(false);
-        };
-        let prev = audience
-            .ring
-            .tip()
-            .ok_or(seal::SealError::Malformed("a tip"))?;
-        let held = audience.ring.length();
-        let root = audience
-            .ring
-            .root()
-            .ok_or(seal::SealError::Malformed("a root"))?;
-        let anchor = self.position(&own)?;
-        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, Some(&anchor), vec![Op::Named { row: hosted }])?;
-        let stored: Vec<KeyringEntry> = bytes
-            .iter()
-            .map(|bytes| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: Vec::new(),
-            })
-            .collect();
-        let tip = entries
-            .last()
-            .ok_or(seal::SealError::Malformed("a naming"))?
-            .digest()?;
-        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, Vec::new(), Vec::new());
-        self.proposals.insert(appended, root);
-        if let Some(audience) = self.audiences.get_mut(name) {
-            audience.ring.proposed = Some(Proposed {
-                id: appended,
-                prev,
-                tip,
-                length,
-                entries: stored,
-                owed: Vec::new(),
-                rekeyed: None,
-                rekeys: false,
-                staging: None,
-            });
-        }
-        self.hold(name);
-        Ok(true)
-    }
-
     /// docs/spec/sync/sealer.yaml, Owes
     pub(super) fn root_owed(
         &mut self,
@@ -626,7 +510,7 @@ impl Keys {
         name: &(String, String),
         owed: &Owed,
     ) -> Result<bool, StorageError> {
-        let member = crate::sealer::named(store, &owed.members, &owed.member)?;
+        let member = crate::sealer::hosted(store, &owed.members, &owed.member)?;
         Ok(self
             .deleted
             .get(&(name.0.clone(), name.1.clone(), owed.user.clone()))
