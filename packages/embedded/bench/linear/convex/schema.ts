@@ -384,8 +384,11 @@ export default defineEmbeddedSchema({
   /** The `sealed` check's audiences: each vault's members read its rows' pay. */
   // `pages`, the audience row's own tree, which its room carries as it carries any row of its
   // own (docs/spec/sync/peers.yaml, Projected).
+  // `kind`, which decides each vault's audience keyed or keyless (docs/spec/fields/sealed.yaml,
+  // Audience): an open vault's sealed pay is plain.
   vaults: replicatedTable({
     run: v.string(),
+    kind: e.keyed(v.union(v.literal("open"), v.literal("sealed")), "sealed"),
     pages: v.optional(e.tree(v.object({ n: v.number() }))),
   }).index("by_run", ["run"]),
   vaultMembers: replicatedTable({

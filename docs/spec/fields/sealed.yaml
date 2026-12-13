@@ -264,7 +264,10 @@ Call:
     A replicated mutation's sealed arguments, the ones its argument validator declares `e.sealed`,
     are sealed by the device at the call, before its handler runs: each plaintext is checked
     against the inner validator (a value it refuses is `EMBEDDED_INVALID_ARGUMENT`, never quoting
-    it), encoded in the binary codec and sealed to the keyring the named audience argument's row
+    it) and, where the verified root of the named audience argument's row states it keyless
+    (Audience; sync/keys.yaml, Generation), left plain, never decided by the row's keyed field,
+    which the deployment can write; otherwise
+    encoded in the binary codec and sealed to the keyring that row
     roots, under this device's sender key of its newest generation; the record, the outbox and
     every replay carry only the envelope, and a record replayed is never sealed again. A call a
     worker makes under its page's receipt (runtime/tabs.yaml, Receipt), the first time or carried
@@ -329,8 +332,13 @@ Image:
   rule: >-
     The device seals each sealed value its run wrote from `ctx.open` (Opened) at the run's commit,
     to the audience the written row names then, under its newest generation, the value checked
-    against the field's inner validator first, and writes the envelope in the row; a row's move
-    seals its sealed fields again so (Audience). The record carries those envelopes as its sealed
+    against the field's inner validator first, and writes the envelope in the row; where that
+    audience row's verified root states it keyless (Audience) it writes the checked value itself and carries no
+    after-image, the deployment's replay computing it over the same plain values, and a value its
+    run computed from envelopes it opened is refused there `EMBEDDED_INVALID_ARGUMENT`, writing
+    nothing, since no replay could compute it. A row's move seals its sealed fields again so (Audience),
+    and a move between a keyed and a keyless audience row is refused `EMBEDDED_INVALID_ARGUMENT`,
+    writing nothing. The record carries those envelopes as its sealed
     after-images (`j`), each naming its row, field and the digests it was computed from, and the
     deployment's replay stores each where its run wrote the device's result. Where the row holds
     the result of a `ctx.open` that met other envelopes than the after-image names, an edit having
@@ -363,7 +371,11 @@ Redacted:
   rule: >-
     Convex registers a sealed argument as `v.any()`, so its argument validation never prints a
     value at it, and the deployment decodes each one as an envelope of this layout before the
-    handler runs, a hosted call's and a record's replay alike: anything else is refused
+    handler runs, a hosted call's and a record's replay alike, or else admits it as a plain value
+    only where the audience argument names a row its table's `e.keyed` field states keyless
+    (Audience), checked against the inner validator as Convex checks an argument
+    (`EMBEDDED_INVALID_ARGUMENT` where it refuses), whether or not the handler writes it: anything
+    else is refused
     `EMBEDDED_INVALID_ARGUMENT` with a message that never quotes it, storing and scheduling
     nothing. A plain Convex caller (an HTTP client, `npx convex run`, a hosted function) cannot
     seal, so a sealed mutation is called from an Embedded client.

@@ -33,6 +33,23 @@ export const rename = replicated.mutation({
   },
 });
 
+/** The vault `id`'s keyed field set to `open` by the deployment's own code, as a deployment that
+ * forges it would: its row root still states it keyed (docs/spec/sync/keys.yaml, Generation). */
+export const unkey = replicated.mutation({
+  args: { id: v.id("vaults") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.patch("vaults", id, { kind: "open" });
+    return null;
+  },
+});
+
+/** Takes a pay sealed to `vault` and writes nothing: a keyless vault's plain pay is checked against
+ * its inner validator where no write checks it (docs/spec/fields/sealed.yaml, Redacted). */
+export const weigh = replicated.mutation({
+  args: { vault: v.id("vaults"), pay },
+  handler: () => null,
+});
+
 /** The secret `id`'s pay set back to `pay`, an envelope it held before, so a device's queued
  * computation over the pay it replaced is superseded at its replay. */
 export const repay = replicated.mutation({

@@ -277,7 +277,7 @@ impl Bench {
                 &mut self.entropy,
                 &name,
                 (member, false),
-                (&id, Vec::new()),
+                (Some(&id), Vec::new()),
                 None,
             )
             .map_err(|error| error.to_string())?;
@@ -311,7 +311,7 @@ impl Bench {
                 &mut self.entropy,
                 &name,
                 (member, true),
-                (&id, Vec::new()),
+                (Some(&id), Vec::new()),
                 None,
             )
             .map_err(|error| error.to_string())?;

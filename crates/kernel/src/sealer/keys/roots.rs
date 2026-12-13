@@ -10,6 +10,9 @@ use super::{
     rescuer, text,
 };
 
+/// docs/spec/sync/keys.yaml, Rooted, Generation
+type Rootings = BTreeMap<((String, String), bool), Vec<(Grantee, Owed)>>;
+
 impl Keys {
     /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn send(&mut self, unsent: &KeyringUnsent, bytes: Vec<u8>) {
@@ -243,8 +246,7 @@ impl Keys {
                 root,
                 tip,
                 entries: stored,
-                opened: (key, holder),
-                wrap: own,
+                opened: Some((key, holder, own)),
                 owed: Vec::new(),
             },
         );
@@ -259,10 +261,13 @@ impl Keys {
             entries,
             tip: _,
             opened,
-            wrap,
             owed,
         } = rooting;
         let Some(name) = name else {
+            let Some((key, holder, wrap)) = opened else {
+                return Err(seal::SealError::Malformed("an account root's key"));
+            };
+            let opened = (key, holder);
             // docs/spec/sync/keys.yaml, Condition
             let ring = self.rings.entry(root).or_default();
             if ring.entries.is_empty() {
@@ -314,8 +319,11 @@ impl Keys {
             self.unkept.logs.push((root, entries));
         }
         audience.found = Found::Rooted(root);
-        audience.wrap = Wrapped::Answered(Some(wrap.clone()));
-        audience.opened.insert(0, opened);
+        if let Some((key, holder, wrap)) = opened {
+            audience.wrap = Wrapped::Answered(Some(wrap.clone()));
+            audience.opened.insert(0, (key, holder));
+            self.unkept.wraps.push(wrap);
+        }
         audience.ring.ordered = Some(Ordered {
             length: audience.ring.length(),
             owed,
@@ -323,7 +331,6 @@ impl Keys {
             rekeys: false,
         });
         self.roots.insert(root, name.clone());
-        self.unkept.wraps.push(wrap);
         self.verify_audience(&name);
         self.settle();
         Ok(())
@@ -373,7 +380,7 @@ impl Keys {
         }
         self.counted.owing += u64::try_from(owed.len()).unwrap_or(u64::MAX);
         let mut moved = false;
-        let mut rooting: BTreeMap<(String, String), Vec<(Grantee, Owed)>> = BTreeMap::new();
+        let mut rooting: Rootings = BTreeMap::new();
         for each in owed {
             let Some(row) = hosts.get(&(each.table.clone(), each.row.clone())) else {
                 continue;
@@ -422,9 +429,12 @@ impl Keys {
                 {
                     // docs/spec/sync/keys.yaml, Added; docs/spec/fields/sealed.yaml, Audience
                     if (sealer || self.direct(&member.0))
-                        && self.keyed_row(store, &name.0, &name.1)? == Some(true)
+                        && let Some(keyed) = self.keyed_row(store, &name.0, &name.1)?
                     {
-                        rooting.entry(name).or_default().push((member, each));
+                        rooting
+                            .entry((name, keyed))
+                            .or_default()
+                            .push((member, each));
                     }
                 }
                 (_, Some(log)) => {
@@ -456,17 +466,22 @@ impl Keys {
                     } else {
                         current(&member.0) || since
                     };
-                    let waiting = audience.opened.is_empty() && current(&account) && !joined;
-                    if joined || audience.opened.is_empty() {
+                    // docs/spec/sync/keys.yaml, Generation
+                    let keyless =
+                        matches!(audience.ring.name(), Some(Name::Row { keyed: false, .. }));
+                    let unopened = audience.opened.is_empty() && !keyless;
+                    let waiting = unopened && current(&account) && !joined;
+                    if joined || unopened {
                         if !waiting {
                             self.pay(each);
                         }
                         continue;
                     }
-                    let Some((id, _)) = log.key() else {
-                        continue;
+                    let id = match log.key() {
+                        Some((id, _)) => Some(*id),
+                        None if keyless => None,
+                        None => continue,
                     };
-                    let id = *id;
                     // docs/spec/sync/keys.yaml, Added
                     let via = if sealer {
                         Some(Vec::new())
@@ -479,7 +494,13 @@ impl Keys {
                         continue;
                     };
                     moved |= self
-                        .join(entropy, &name, (member, sealer), (&id, via), Some(each))
+                        .join(
+                            entropy,
+                            &name,
+                            (member, sealer),
+                            (id.as_ref(), via),
+                            Some(each),
+                        )
                         .unwrap_or(false);
                 }
                 _ => {}
@@ -599,15 +620,15 @@ impl Keys {
         &mut self,
         entropy: &mut Entropy,
         account: Digest,
-        rooting: BTreeMap<(String, String), Vec<(Grantee, Owed)>>,
+        rooting: Rootings,
     ) -> bool {
         let mut moved = false;
         // docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
-        for (name, members) in rooting {
+        for ((name, keyed), members) in rooting {
             let (members, owed): (Vec<Grantee>, Vec<Owed>) = members.into_iter().unzip();
             let staged: Vec<Debt> = owed.iter().map(owing).collect();
             if self
-                .root_audience(entropy, &name, account, &members, owed, None)
+                .root_audience(entropy, (&name, keyed), account, &members, owed, None)
                 .is_ok()
             {
                 for each in &staged {

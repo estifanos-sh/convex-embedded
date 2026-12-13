@@ -128,5 +128,5 @@ export const forge = mutationGeneric({
 /** A vault of `run` with no member, which no device holds: the `sealed` check's withheld row. */
 export const vault = mutationGeneric({
   args: { run: v.string() },
-  handler: async (ctx, { run }) => await ctx.db.insert("vaults", { run }),
+  handler: async (ctx, { run }) => await ctx.db.insert("vaults", { run, kind: "sealed" }),
 });

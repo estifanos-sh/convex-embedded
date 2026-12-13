@@ -240,8 +240,8 @@ struct Rooted {
     root: Digest,
     tip: Digest,
     entries: Vec<KeyringEntry>,
-    opened: (Key, Holder),
-    wrap: KeyringWrap,
+    /// docs/spec/sync/keys.yaml, Generation
+    opened: Option<(Key, Holder, KeyringWrap)>,
     owed: Vec<Owed>,
 }
 

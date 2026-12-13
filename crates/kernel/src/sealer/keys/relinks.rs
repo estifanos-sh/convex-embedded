@@ -3,7 +3,7 @@
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Grantee, Hex, Key, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed, Proposed,
-    Recipient, Rooted, STAGED, Value, Wrap, encoded, keyed, kind_byte, marked, text,
+    Recipient, Rooted, STAGED, Value, Wrap, encoded, kind_byte, marked, text,
 };
 
 impl Keys {
@@ -172,8 +172,9 @@ impl Keys {
             let generations = log
                 .newest()
                 .map_or_default(|newest| newest.saturating_add(1));
+            let keyed = !matches!(audience.ring.name(), Some(Name::Row { keyed: false, .. }));
             successors.push((
-                name.clone(),
+                (name.clone(), keyed),
                 members,
                 Op::Succeeds {
                     root: *log.root(),
@@ -185,8 +186,15 @@ impl Keys {
             ));
         }
         let moved = !successors.is_empty();
-        for (name, members, succeeds) in successors {
-            self.root_audience(entropy, &name, own, &members, Vec::new(), Some(succeeds))?;
+        for ((name, keyed), members, succeeds) in successors {
+            self.root_audience(
+                entropy,
+                (&name, keyed),
+                own,
+                &members,
+                Vec::new(),
+                Some(succeeds),
+            )?;
         }
         Ok(moved)
     }
@@ -199,7 +207,7 @@ impl Keys {
     pub(super) fn root_audience(
         &mut self,
         entropy: &mut Entropy,
-        name: &(String, String),
+        (name, keyed): (&(String, String), bool),
         account: Digest,
         members: &[(Digest, [u8; 32])],
         owed: Vec<Owed>,
@@ -222,7 +230,7 @@ impl Keys {
             name: Name::Row {
                 table: name.0.clone(),
                 row: name.1.clone(),
-                keyed: true,
+                keyed,
             },
             member: Member {
                 kind: Kind::Account,
@@ -231,13 +239,13 @@ impl Keys {
             public: None,
         }];
         ops.extend(succeeds);
-        for root in joined.keys().filter(|root| **root != own) {
+        for (root, public) in joined.iter().filter(|(root, _)| **root != own) {
             ops.push(Op::Add {
                 member: Member {
                     kind: Kind::Account,
                     key: *root,
                 },
-                recipient: None,
+                recipient: (!keyed).then_some(*public),
                 via: Vec::new(),
                 public: None,
             });
@@ -259,6 +267,35 @@ impl Keys {
             .first()
             .ok_or(seal::SealError::Malformed("an audience with no root"))?
             .digest()?;
+        // docs/spec/sync/keys.yaml, Generation
+        if !keyed {
+            let tip = entries
+                .last()
+                .ok_or(seal::SealError::Malformed("an audience with no root"))?
+                .digest()?;
+            let stored: Vec<KeyringEntry> = bytes
+                .iter()
+                .map(|bytes| KeyringEntry {
+                    bytes: bytes.clone(),
+                    recipients: Vec::new(),
+                })
+                .collect();
+            let appended = self.append(None, bytes, Vec::new(), Vec::new());
+            let rooting = |owed| Rooted {
+                name: Some(name.clone()),
+                root,
+                tip,
+                entries: stored.clone(),
+                opened: None,
+                owed,
+            };
+            // docs/spec/sync/keys.yaml, Hosted
+            if value::Minted::decode(&name.1).is_some() {
+                self.rooted(rooting(Vec::new()))?;
+            }
+            self.rootings.insert(appended, rooting(owed));
+            return Ok(());
+        }
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
         bytes.extend(self.signed(
@@ -307,7 +344,7 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let stored = keyed(&bytes, bytes.len().saturating_sub(1), &filed);
+        let stored = super::keyed(&bytes, bytes.len().saturating_sub(1), &filed);
         let wrap = own_wrap.ok_or(seal::SealError::Malformed("a root's own wrap"))?;
         let tip = entries
             .last()
@@ -342,8 +379,7 @@ impl Keys {
                 root,
                 tip,
                 entries: stored.clone(),
-                opened: (key.clone(), key.holder()?),
-                wrap: wrap.clone(),
+                opened: Some((key.clone(), key.holder()?, wrap.clone())),
                 owed: Vec::new(),
             })?;
         }
@@ -354,8 +390,7 @@ impl Keys {
                 root,
                 tip,
                 entries: stored,
-                opened: (key, holder),
-                wrap,
+                opened: Some((key, holder, wrap)),
                 owed,
             },
         );

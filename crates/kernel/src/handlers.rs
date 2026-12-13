@@ -1401,10 +1401,10 @@ impl Handlers {
         let patch = |cx: &mut Context<'_>,
                      (table, id, root): (&str, &str, bool),
                      field: &str,
-                     envelope: &[u8]|
+                     value: Value|
          -> Result<(), crate::sealer::Unsealed> {
             let mut fields = Object::with_capacity(1);
-            fields.insert(field, Value::Bytes(envelope.to_vec()));
+            fields.insert(field, value);
             cx.store
                 .run()
                 .write(
@@ -1438,10 +1438,24 @@ impl Handlers {
             else {
                 continue;
             };
-            let envelope =
+            let sealed =
                 cx.sealer
                     .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?;
-            patch(cx, (table, id, true), field, &envelope)?;
+            // docs/spec/fields/sealed.yaml, Audience, Image
+            let Some(envelope) = sealed else {
+                if !reads.is_empty() {
+                    return Err(crate::sealer::refused(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!(
+                            "{table}.{field} is written plain to a keyless audience from sealed values its run opened"
+                        ),
+                    )
+                    .into());
+                }
+                patch(cx, (table, id, true), field, plain.clone())?;
+                continue;
+            };
+            patch(cx, (table, id, true), field, Value::Bytes(envelope.clone()))?;
             images.push(storage::SealedImage {
                 table: table.clone(),
                 row: id.clone(),
@@ -1461,7 +1475,12 @@ impl Handlers {
                 .sealer
                 .reseal(cx.store, cx.sealing, &table, &before, &after)?
             {
-                patch(cx, (&table, &id, root), &field, &envelope)?;
+                patch(
+                    cx,
+                    (&table, &id, root),
+                    &field,
+                    Value::Bytes(envelope.clone()),
+                )?;
                 images.push(storage::SealedImage {
                     table: table.clone(),
                     row: id.clone(),

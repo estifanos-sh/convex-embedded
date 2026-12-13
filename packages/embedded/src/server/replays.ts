@@ -175,7 +175,7 @@ export class Replays {
     authored: Record<string, unknown>,
   ): Promise<Replayed | Postponed | Joined | Forwarded> {
     const { installation, declaration: declared } = this.mutation;
-    declared.sealed.ensure(authored);
+    await declared.sealed.ensure(ctx.db, installation.placements.keyed, authored);
     const room =
       "replay" in transport
         ? transport.replay.room

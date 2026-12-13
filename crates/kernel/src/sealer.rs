@@ -306,7 +306,7 @@ fn unlabelable() -> Failure {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn refused(code: &str, message: &str) -> Failure {
+pub(crate) fn refused(code: &str, message: &str) -> Failure {
     Failure::coded(code, message)
 }
 
@@ -750,17 +750,24 @@ impl Sealer {
                 });
             };
             let resolved = resolved(store, keys, &declared.table).map_err(Failure::from)?;
-            let envelope = keys
-                .seal(
-                    entropy,
-                    (&declared.table, &row),
-                    (table, field),
-                    &plain.encode(),
-                    &|_, row| resolved.get(row).cloned(),
-                    asking,
-                )
-                .map_err(|unsealed| unsealed_of(&unsealed, &declared.table, &row))?;
-            object.insert(argument.as_str(), Value::Bytes(envelope));
+            let resolve = |_: &str, row: &str| resolved.get(row).cloned();
+            let audience = (declared.table.as_str(), row.as_str());
+            let unsealed = |unsealed| unsealed_of(&unsealed, &declared.table, &row);
+            // docs/spec/fields/sealed.yaml, Audience, Call
+            if !keys.keyless(audience, &resolve, asking).map_err(unsealed)? {
+                let encoded = plain.encode();
+                let envelope = keys
+                    .seal(
+                        entropy,
+                        audience,
+                        (table, field),
+                        &encoded,
+                        &resolve,
+                        asking,
+                    )
+                    .map_err(unsealed)?;
+                object.insert(argument.as_str(), Value::Bytes(envelope));
+            }
         }
         Ok(attaching)
     }
@@ -1364,7 +1371,7 @@ impl Sealer {
         (table, field): (&str, &str),
         row: &Value,
         plain: &Value,
-    ) -> Result<Vec<u8>, Unsealed> {
+    ) -> Result<Option<Vec<u8>>, Unsealed> {
         let Some(declared) = self
             .fields
             .get(table)
@@ -1414,6 +1421,17 @@ impl Sealer {
             });
         };
         let resolved = resolved(store, keys, &audience).map_err(Failure::from)?;
+        // docs/spec/fields/sealed.yaml, Audience, Image
+        if keys
+            .keyless(
+                (&audience, &row),
+                &|_, row| resolved.get(row).cloned(),
+                asking,
+            )
+            .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))?
+        {
+            return Ok(None);
+        }
         keys.seal(
             entropy,
             (&audience, &row),
@@ -1422,6 +1440,7 @@ impl Sealer {
             &|_, row| resolved.get(row).cloned(),
             asking,
         )
+        .map(Some)
         .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))
     }
 
@@ -1464,7 +1483,7 @@ impl Sealer {
         before: &Value,
         after: &Value,
     ) -> Result<Vec<Resealed>, Unsealed> {
-        let moved: Vec<(String, String, String, String, Vec<u8>)> = self
+        let declared = self
             .fields
             .get(table)
             .into_iter()
@@ -1473,21 +1492,23 @@ impl Sealer {
             .filter_map(|field| {
                 let from = before.get(&field.audience).and_then(Value::as_str)?;
                 let to = after.get(&field.audience).and_then(Value::as_str)?;
-                let Some(Value::Bytes(envelope)) = after.get(&field.name) else {
-                    return None;
-                };
-                (from != to && before.get(&field.name) == after.get(&field.name)).then(|| {
+                let held = after.get(&field.name)?;
+                (from != to && before.get(&field.name) == Some(held)).then(|| {
+                    let envelope = match held {
+                        Value::Bytes(envelope) => Some(envelope.clone()),
+                        _ => None,
+                    };
                     (
                         field.name.clone(),
                         field.table.clone(),
                         from.to_owned(),
                         to.to_owned(),
-                        envelope.clone(),
+                        envelope,
                     )
                 })
             })
-            .collect();
-        if moved.is_empty() {
+            .collect::<Vec<_>>();
+        if declared.is_empty() {
             return Ok(Vec::new());
         }
         let asking = self.online;
@@ -1502,8 +1523,8 @@ impl Sealer {
                 Err(failure) => failure.into(),
             });
         };
-        let mut swaps = Vec::with_capacity(moved.len());
-        for (field, audience, from, to, envelope) in moved {
+        let mut moved = Vec::with_capacity(declared.len());
+        for (field, audience, from, to, envelope) in declared {
             let (Some(from), Some(to)) = (
                 named(store, &audience, &from).map_err(Failure::from)?,
                 named(store, &audience, &to).map_err(Failure::from)?,
@@ -1515,6 +1536,33 @@ impl Sealer {
                     loading: asking,
                 });
             };
+            let resolved = resolved(store, keys, &audience).map_err(Failure::from)?;
+            let resolve = |_: &str, row: &str| resolved.get(row).cloned();
+            // docs/spec/fields/sealed.yaml, Audience
+            let kinds = (
+                keys.keyless((&audience, &from), &resolve, asking)
+                    .map_err(|unsealed| unsealed_of(&unsealed, &audience, &from))?,
+                keys.keyless((&audience, &to), &resolve, asking)
+                    .map_err(|unsealed| unsealed_of(&unsealed, &audience, &to))?,
+            );
+            match (kinds, envelope) {
+                ((true, true), _) => {}
+                ((false, false), Some(envelope)) => {
+                    moved.push((field, audience, from, to, envelope));
+                }
+                _ => {
+                    return Err(refused(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!(
+                            "a move of {table}.{field} between a keyed and a keyless audience of {audience}"
+                        ),
+                    )
+                    .into());
+                }
+            }
+        }
+        let mut swaps = Vec::with_capacity(moved.len());
+        for (field, audience, from, to, envelope) in moved {
             let resolved = resolved(store, keys, &audience).map_err(Failure::from)?;
             let sealed = resealed(
                 keys,

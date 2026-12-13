@@ -5,13 +5,13 @@ import { ConvexError, v } from "convex/values";
 import { replicated, revisions } from "./_embedded/vaults";
 import { attachment, pay } from "./schema";
 
-/** A vault of `run`, its caller its first member. */
+/** A vault of `run`, its caller its first member: sealed, or `open`, its pay plain. */
 export const create = replicated.mutation({
-  args: { run: v.string() },
-  handler: async (ctx, { run }) => {
+  args: { run: v.string(), open: v.optional(v.boolean()) },
+  handler: async (ctx, { run, open }) => {
     const user = await getAuthUserId(ctx);
     if (user === null) throw new ConvexError({ code: "NOT_SIGNED_IN" });
-    const vault = await ctx.db.insert("vaults", { run });
+    const vault = await ctx.db.insert("vaults", { run, kind: open === true ? "open" : "sealed" });
     await ctx.db.insert("vaultMembers", { vault, user });
     return vault;
   },

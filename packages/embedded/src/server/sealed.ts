@@ -1,35 +1,78 @@
-import type { PropertyValidators } from "convex/values";
+import type { GenericDatabaseReader, GenericDataModel } from "convex/server";
+import type { PropertyValidators, ValidatorJSON } from "convex/values";
 
+import { validateJson } from "../client/validate";
 import { EmbeddedError, hostedError, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
-import { sealedArguments } from "../schema/meta";
-import type { Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
+import { encodeValidator, sealedArguments } from "../schema/meta";
+import type { EmbeddedSchemaPlacements } from "../schema/define";
+import type { Audience, Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
 
 const TAG = 16;
 
 /** {@link Redacted} */
 export class SealedArgs {
-  readonly #names: readonly string[];
+  readonly #named: readonly {
+    readonly name: string;
+    readonly audience: string;
+    readonly inner: ValidatorJSON;
+  }[];
 
   constructor(private readonly fields: PropertyValidators) {
-    this.#names = Object.entries(sealedArguments(fields))
+    this.#named = Object.entries(sealedArguments(fields))
       .filter(([, sealing]) => !sealing.file)
-      .map(([name]) => name);
+      .map(([name, { audience, validator }]) => ({
+        name,
+        audience,
+        inner: encodeValidator(validator),
+      }));
   }
 
-  /** {@link Redacted}, {@link Suited} */
-  ensure(authored: Record<string, unknown>): void {
-    for (const name of this.#names) {
+  /** {@link Redacted}, {@link Suited}, {@link Audience} */
+  async ensure(
+    db: GenericDatabaseReader<GenericDataModel>,
+    keyed: EmbeddedSchemaPlacements["keyed"],
+    authored: Record<string, unknown>,
+  ): Promise<void> {
+    for (const { name, audience, inner } of this.#named) {
       const value = authored[name];
       if (value === undefined && this.fields[name]?.isOptional === "optional") continue;
       if (SealedArgs.#envelope(value)) continue;
+      if (await this.#keyless(db, keyed, audience, authored[audience])) {
+        try {
+          validateJson(value, inner, name, {
+            holds: (table, id) => db.normalizeId(table, id) !== null,
+          });
+        } catch (error) {
+          if (error instanceof EmbeddedError) throw hostedError(error.code, error.message);
+          throw error;
+        }
+        continue;
+      }
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `Argument ${name} is a sealed field: an Embedded client seals it at the call, and any other value is refused unread.`,
       );
     }
+  }
+
+  /** {@link Audience} */
+  async #keyless(
+    db: GenericDatabaseReader<GenericDataModel>,
+    keyed: EmbeddedSchemaPlacements["keyed"],
+    audience: string,
+    row: unknown,
+  ): Promise<boolean> {
+    const validator = this.fields[audience];
+    if (validator?.kind !== "id" || typeof row !== "string") return false;
+    const table = validator.tableName;
+    const marked = keyed[table];
+    const id = db.normalizeId(table, row);
+    if (marked === undefined || id === null) return false;
+    const doc = await db.get(table, id);
+    return doc !== null && doc[marked.field] !== marked.keyed;
   }
 
   static #envelope(this: void, value: unknown): boolean {

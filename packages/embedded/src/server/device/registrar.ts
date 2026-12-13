@@ -46,7 +46,7 @@ export class Device implements Registrar {
 
   mutation<Visibility extends FunctionVisibility, Ctx>(
     base: MutationBuilder<GenericDataModel, Visibility>,
-    _installation: Installation,
+    installation: Installation,
     definition: MutationDefinition<Ctx>,
   ): RegisteredMutation<Visibility, never, unknown> {
     const handler = definition.handler as MutationHandler;
@@ -63,8 +63,8 @@ export class Device implements Registrar {
       __embeddedHandler:
         sealed === undefined
           ? definition.handler
-          : (ctx: Parameters<MutationHandler>[0], authored: Record<string, unknown>) => {
-              sealed.ensure(authored);
+          : async (ctx: Parameters<MutationHandler>[0], authored: Record<string, unknown>) => {
+              await sealed.ensure(ctx.db, installation.placements.keyed, authored);
               return handler(ctx, authored);
             },
       __embeddedPlacement: "replicated" as const,

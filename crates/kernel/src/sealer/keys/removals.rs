@@ -277,7 +277,7 @@ impl Keys {
                     entropy,
                     &name,
                     ((pinned, public), false),
-                    (&id, Vec::new()),
+                    (Some(&id), Vec::new()),
                     None,
                 )
                 .unwrap_or(false);

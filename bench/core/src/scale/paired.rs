@@ -1615,6 +1615,8 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     superseded(&mut world, &raised, judged)?;
     argued(&mut world, judged)?;
     rooted(&mut world, judged)?;
+    keyless(&mut world, judged)?;
+    forged(&mut world, judged)?;
     deleted(&mut world, judged)?;
     let traced: Vec<String> = world
         .peers
@@ -2827,6 +2829,209 @@ fn rooted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
             added.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
             if envelope { "an envelope" } else { "no envelope" },
+        ),
+    );
+    Ok(())
+}
+
+/// `keyless`: Alice creates an open vault, adds Bob and writes a pay into it. The vault's row
+/// states its audience keyless, so its sealed field holds the plain value: the deployment holds the
+/// pay itself, no `Key` is ever appended, and Bob reads it (docs/spec/fields/sealed.yaml, Audience;
+/// docs/spec/sync/keys.yaml, Generation).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one keyless vault's write, its rings, Bob's read and the deployment's weighing"
+)]
+fn keyless(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let run = format!("{RUN}-keyless");
+    world.network(0, true)?;
+    world.network(1, true)?;
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", Value::String(run.clone())),
+            ("open", Value::Boolean(true)),
+        ]),
+    );
+    let vault = created.as_ref().ok().cloned().unwrap_or(Value::Null);
+    let bob = world
+        .peers
+        .get(1)
+        .map_or_default(|peer| peer.user.to_owned());
+    let added = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:add",
+        &object(&[("vault", vault.clone()), ("user", Value::String(bob))]),
+    );
+    let written = row(&vault, 1.0, "alice");
+    let wrote = world.call(0, CallKind::Mutation, "vaults:write", &written);
+    let settled = world.settle();
+    let hosted = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned())));
+    let held = hosted.as_ref().and_then(|hosted| {
+        world
+            .socket
+            .rows("secrets")
+            .ok()?
+            .into_iter()
+            .find(|row| row["vault"].as_str() == hosted.as_str())
+            .map(|row| row["pay"].clone())
+    });
+    let plain = held
+        .as_ref()
+        .is_some_and(|pay| pay["salary"].as_f64() == Some(1.0));
+    let rings: Vec<serde_json::Value> = world
+        .socket
+        .rows("keyrings")?
+        .into_iter()
+        .filter(|ring| {
+            hosted
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|hosted| ring["row"].as_str() == Some(hosted))
+        })
+        .collect();
+    let keys = rings
+        .iter()
+        .filter(|ring| {
+            ring["generations"]
+                .as_u64()
+                .is_some_and(|generations| generations > 0)
+        })
+        .count();
+    let opened = match &hosted {
+        Some(hosted) => salary(world, 1, hosted),
+        None => Ok(None),
+    };
+    // docs/spec/fields/sealed.yaml, Redacted
+    let weigh = |world: &mut World, salary: serde_json::Value| {
+        world.socket.write(
+            "paired:weigh",
+            &serde_json::json!({
+                "vault": hosted.as_ref().and_then(Value::as_str),
+                "pay": { "owner": "alice", "salary": salary },
+            }),
+        )
+    };
+    let wrong = weigh(world, serde_json::json!("high"));
+    let right = weigh(world, serde_json::json!(2.0));
+    let weighed = wrong
+        .as_ref()
+        .err()
+        .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+        && right.is_ok();
+    judged.check(
+        "keyless",
+        wrote.is_ok()
+            && added.is_ok()
+            && settled.is_ok()
+            && plain
+            && keys == 0
+            && rings.len() == 1
+            && matches!(opened, Ok(Some(salary)) if (salary - 1.0).abs() < 0.5)
+            && weighed,
+        format!(
+            "alice created an open vault: {}; added bob: {}; wrote a pay: {}; the deployment's pay {held:?}; {} ring(s) of it, {keys} keyed; bob's list {opened:?}; the deployment weighed a pay whose salary is text: {}, a number: {}",
+            created.as_ref().map_or_else(Clone::clone, |_| "answered".to_owned()),
+            added.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            rings.len(),
+            wrong.as_ref().map_or_else(Clone::clone, |_| "admitted".to_owned()),
+            right.as_ref().map_or_else(Clone::clone, |_| "admitted".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `forged`: Alice creates a sealed vault and writes a pay into it; the deployment's own write then
+/// sets the vault's keyed field to `open`, and Alice writes a second pay. Her device decides keyed or
+/// keyless from the row's signed root alone, never from the field the deployment can write, so the
+/// second pay reaches the deployment sealed (docs/spec/sync/keys.yaml, Generation;
+/// docs/spec/fields/sealed.yaml, Audience).
+fn forged(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let run = format!("{RUN}-forged");
+    world.network(0, true)?;
+    world.network(1, true)?;
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String(run.clone()))]),
+    );
+    let first = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(
+            &created.as_ref().ok().cloned().unwrap_or(Value::Null),
+            1.0,
+            "alice",
+        ),
+    );
+    world.settle()?;
+    let hosted = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["run"].as_str() == Some(run.as_str()))
+        .and_then(|row| row["_id"].as_str().map(ToOwned::to_owned));
+    let Some(hosted) = hosted else {
+        judged.check(
+            "forged",
+            false,
+            "the deployment holds no forged vault".to_owned(),
+        );
+        return Ok(());
+    };
+    let unkeyed = world
+        .socket
+        .write("paired:unkey", &serde_json::json!({ "id": hosted }))
+        .map(drop)
+        .and_then(|()| world.settle());
+    let seen = world
+        .call(
+            0,
+            CallKind::Query,
+            "vaults:vault",
+            &object(&[("vault", Value::String(hosted.clone()))]),
+        )
+        .map(|row| row.get("kind").cloned());
+    let second = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(&Value::String(hosted.clone()), 2.0, "alice"),
+    );
+    let settled = world.settle();
+    let pays: Vec<serde_json::Value> = world
+        .socket
+        .rows("secrets")?
+        .into_iter()
+        .filter(|row| row["vault"].as_str() == Some(hosted.as_str()))
+        .map(|row| row["pay"].clone())
+        .collect();
+    let sealed = pays.len() == 2 && pays.iter().all(|pay| pay.get("$bytes").is_some());
+    let kind = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .find(|row| row["_id"].as_str() == Some(hosted.as_str()))
+        .map(|row| row["kind"].clone());
+    judged.check(
+        "forged",
+        first.is_ok() && unkeyed.is_ok() && second.is_ok() && settled.is_ok() && sealed,
+        format!(
+            "alice wrote a pay into a sealed vault: {}; the deployment set its kind open: {}, which alice reads as {seen:?}; her second pay: {}; the deployment's kind {kind:?}, pays {pays:?}",
+            first.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            unkeyed.as_ref().map_or_else(Clone::clone, |()| "written".to_owned()),
+            second.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())

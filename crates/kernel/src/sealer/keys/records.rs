@@ -157,14 +157,14 @@ impl Keys {
             return Err(wait("generation past its pending removal"));
         }
         let own = self.rings.get(&account);
+        // docs/spec/sync/keys.yaml, Generation
         let rotated = self
             .holdings
             .accounts
             .get(&account)
             .and_then(Log::key)
-            .is_some_and(|(_, public)| {
-                log.key().and_then(|(id, _)| log.recipient(id, &account)) != Some(public)
-            });
+            .zip(log.key())
+            .is_some_and(|((_, public), (id, _))| log.recipient(id, &account) != Some(public));
         if rotated || own.is_some_and(Ring::rekeying) {
             return Err(wait("generation past its account's removed device"));
         }

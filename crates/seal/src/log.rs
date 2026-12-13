@@ -410,9 +410,32 @@ impl Log {
         if tip != self.tip {
             return Err(SealError::split());
         }
+        self.root_admitted(held)?;
         for entry in &answer[kept..] {
             self.append(entry, held)?;
         }
+        Ok(())
+    }
+
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation
+    fn root_admitted(&mut self, held: &dyn Held) -> Result<(), SealError> {
+        if !matches!(self.name, Name::Row { keyed: false, .. }) || self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut admitted = BTreeMap::new();
+        for (signer, anchor) in &self.pending {
+            let account = self.keyless(held, signer, anchor)?;
+            admitted.insert(*signer, (account, anchor.clone()));
+        }
+        for (signer, (account, anchor)) in admitted {
+            self.reach(account, &anchor);
+            self.signed.insert((signer, 0), account);
+            for (member, _, at, _) in self.joining.iter().filter(|joining| joining.1 == signer) {
+                self.admissions.insert(*member, (account, *at));
+            }
+        }
+        self.pending.clear();
+        self.joining.clear();
         Ok(())
     }
 
@@ -1672,7 +1695,8 @@ impl Log {
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Rooted
     pub fn rooted(&self, name: &Name, account: &Digest) -> Result<(), SealError> {
-        if self.generations.is_empty() {
+        // docs/spec/sync/keys.yaml, Generation
+        if self.generations.is_empty() && !matches!(self.name, Name::Row { keyed: false, .. }) {
             return Err(SealError::unadmitted("a keyring with no key"));
         }
         if !self.names(name) {

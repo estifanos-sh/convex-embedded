@@ -223,7 +223,11 @@ function sealed(validator: GenericValidator, audience: string): GenericValidator
     );
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealed names no audience field");
   const sealing = new Veil(validator, audience);
-  return marked(sealing.file ? v.id("_storage") : v.bytes(), sealedMeta, sealing);
+  return marked(
+    sealing.file ? v.id("_storage") : v.union(v.bytes(), validator),
+    sealedMeta,
+    sealing,
+  );
 }
 
 /** {@link Audience} {@link Added} {@link Trusted} */

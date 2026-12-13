@@ -67,8 +67,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     get returns() {
       return declared.returned;
     },
-    handler: (ctx: Ctx, authored: Record<string, unknown>) => {
-      declared.sealed.ensure(authored);
+    handler: async (ctx: Ctx, authored: Record<string, unknown>) => {
+      await declared.sealed.ensure(ctx.db, installation.placements.keyed, authored);
       return run.hosted(Meter.guard(ctx, installation.loads), authored);
     },
   });

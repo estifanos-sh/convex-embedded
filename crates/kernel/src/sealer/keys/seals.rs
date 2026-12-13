@@ -23,6 +23,23 @@ impl Keys {
         audience.opened.get(&at)
     }
 
+    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/keys.yaml, Generation
+    pub(crate) fn keyless(
+        &self,
+        audience: (&str, &str),
+        resolve: Resolve<'_>,
+        asking: bool,
+    ) -> Result<bool, Unopened> {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        let rooted = self.audiences.get(&name).and_then(|held| held.ring.name());
+        if !matches!(rooted, Some(Name::Row { keyed: false, .. })) {
+            return Ok(false);
+        }
+        let account = self.account.as_ref().map(|account| account.root);
+        self.sealable(&name, account, resolve, asking)?;
+        Ok(true)
+    }
+
     /// docs/spec/fields/sealed.yaml, Call
     pub(crate) fn seal(
         &mut self,

@@ -54,7 +54,8 @@ Rooted:
     minted, and once that root's `Named` is admitted also the hosted id it names (Hosted), each
     naming the one row. A name past its bound is refused `limitExceeded`. A device
     seals to a row only under the keyring whose verified root names that row, only once that log's
-    first `Key` has admitted the entries before it, only while it admits its own account, and only
+    first `Key` has admitted the entries before it (a keyless `row` root, which holds no `Key`, is
+    admitted by its anchor as its other entries are, Generation), only while it admits its own account, and only
     when a member it trusts admitted it (Trusted).
   from: [Keyring, sync/auth/partitions.Principal, principles.Authorization]
 

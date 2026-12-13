@@ -13,7 +13,7 @@ impl Keys {
         entropy: &mut Entropy,
         name: &(String, String),
         (member, sealer): ((Digest, [u8; 32]), bool),
-        (id, via): (&[u8; KEY_ID], Vec<Digest>),
+        (id, via): (Option<&[u8; KEY_ID]>, Vec<Digest>),
         owed: Option<Owed>,
     ) -> Result<bool, seal::SealError> {
         let Some(audience) = self.audiences.get(name) else {
@@ -36,14 +36,6 @@ impl Keys {
             .ring
             .root()
             .ok_or(seal::SealError::Malformed("a root"))?;
-        let newest = *audience
-            .opened
-            .keys()
-            .next_back()
-            .ok_or(seal::SealError::Malformed("a key"))?;
-        let Some((key, _)) = audience.opened.get(&newest) else {
-            return Ok(false);
-        };
         let own = self
             .account
             .as_ref()
@@ -52,12 +44,22 @@ impl Keys {
         if !self.admits(log, &own.root, &anchor) {
             return Ok(false);
         }
-        let wrap = if sealer {
-            None
-        } else {
-            self.counted.wrapped += 1;
-            let public = self.holdings.public(&member.0, &member.1)?;
-            Some(seal::wrap(entropy, &root, &public, key)?)
+        // docs/spec/sync/keys.yaml, Generation
+        let wrap = match (sealer, id) {
+            (false, Some(id)) => {
+                let newest = *audience
+                    .opened
+                    .keys()
+                    .next_back()
+                    .ok_or(seal::SealError::Malformed("a key"))?;
+                let Some((key, _)) = audience.opened.get(&newest) else {
+                    return Ok(false);
+                };
+                self.counted.wrapped += 1;
+                let public = self.holdings.public(&member.0, &member.1)?;
+                Some((id, seal::wrap(entropy, &root, &public, key)?))
+            }
+            _ => None,
         };
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(
@@ -82,7 +84,7 @@ impl Keys {
             .collect();
         let wraps: Vec<_> = wrap
             .iter()
-            .map(|wrap| Self::wrap_row(id, Kind::Account, &member.0, &member.1, wrap))
+            .map(|(id, wrap)| Self::wrap_row(id, Kind::Account, &member.0, &member.1, wrap))
             .collect();
         let tip = entries
             .last()
