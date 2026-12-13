@@ -23,6 +23,13 @@
     "cause": "bar 9.4 read, 5.6 written a keystroke (blocks:type plain 4 and 1, plus three field log bases, three rows and a receipt); measured 28.5/24.5 at depth 1, 20.8/11.7 at 19, 16.3/10.6 at 1000 (815.2 read a push of 50.3 records): roomUnits 4.2 a keystroke at 1000 (room.ts render), fieldLog 2.0 (the rich body's log row and its base), roomRecords 1.0; a rich text's record logs and settles on the field log"
   },
   {
+    "side": "scale",
+    "harness": "core identity pause",
+    "gate": "E12 a nonempty carry, each transaction failed once",
+    "owner": "owedstream",
+    "cause": "198 of 644 fresh-device UNREAD positions leave all three carried calls undelivered after eight reconnect-clock advances (594 missing calls), with zero duplicate deliveries or store endings. Positions: 0-112, 178-190, 193-204, 245-250, 252-266, 268-306. All 198 also lack a page on the same-device post-sweep watch probe. Owedall measured the remote driver exiting on a storage error (remote driver exited: storage error), after which replication does not restart; rift/owedstream owns that continuation."
+  },
+  {
     "side": "deployment",
     "class": "calls cost crossed | push crosses the component",
     "seed": 1,
