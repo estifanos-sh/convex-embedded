@@ -285,6 +285,10 @@ impl File for CountedFile {
         self.file.order()
     }
 
+    fn start(&self, at: u64, len: u64) -> Result<(), Error> {
+        self.file.start(at, len)
+    }
+
     fn size(&self) -> Result<u64, Error> {
         self.counts.add(self.class, SIZES, 1);
         self.file.size()

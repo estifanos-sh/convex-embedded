@@ -162,6 +162,10 @@ impl File for PoolFile {
         self.slot.order()
     }
 
+    fn start(&self, at: u64, len: u64) -> Result<(), Error> {
+        self.slot.start(at + HEADER, len)
+    }
+
     fn size(&self) -> Result<u64, Error> {
         Ok(self.slot.size()?.saturating_sub(HEADER))
     }

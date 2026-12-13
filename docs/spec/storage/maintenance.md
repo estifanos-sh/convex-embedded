@@ -98,8 +98,12 @@ last syncs nothing.
 Maintenance only orders its writes (storage/durability.md, Order). While a compaction lays the
 outbox's other file (storage/outbox.md, Compact), each step first orders what it laid there since
 the last order, one piece a step, so the first order that file takes once it is current waits on a
-step's copy, never the whole; the log's own appends are ordered by the freeze that names the next
-log, as before.
+step's copy, never the whole. The log's own appends are ordered by the freeze that names the next
+log, which stays their one barrier; a step first starts writing back each step's write (`lsm::STEP`)
+appended to the current file since the last start or order (storage/lsm.yaml, Filed), so that order
+finds at most a step's bytes unwritten. Measured on Linux: ordering a piece a step instead moved
+the freeze's 2 to 4 ms onto one turn in 70 (p99 0.95 to 1.8 ms), since a sync costs the bytes it
+writes back.
 
 ## Close
 

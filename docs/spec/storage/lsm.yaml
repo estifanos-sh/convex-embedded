@@ -111,7 +111,9 @@ Filed:
     durable (the next open collects it), and a file's write is durable once a later sync returns.
     An order makes every write before it precede every later write on any file without making it
     durable: `F_BARRIERFSYNC` on Apple, whose `fcntl` reads only the descriptor its file holds open
-    for the call, a sync elsewhere. A directory's files are created at once, their names ordered by
+    for the call, a sync elsewhere. A start begins writing a range back without waiting and claims
+    nothing: `sync_file_range` with `SYNC_FILE_RANGE_WRITE` on Linux and Android, nothing elsewhere.
+    A directory's files are created at once, their names ordered by
     one barrier of the directory (storage/durability.md, Names), and a file that held no bytes is
     opened only by its first write. Files in memory, for a platform with no durable storage, keep
     bytes in fixed 64 KiB pages that never move, zeros past the end.

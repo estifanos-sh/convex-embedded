@@ -32,6 +32,10 @@ pub trait File: Send + Sync {
     fn order(&self) -> Result<(), Error> {
         self.sync()
     }
+    /// docs/spec/storage/maintenance.md, Ordered
+    fn start(&self, _at: u64, _len: u64) -> Result<(), Error> {
+        Ok(())
+    }
     fn size(&self) -> Result<u64, Error>;
     fn truncate(&self, size: u64) -> Result<(), Error>;
 }

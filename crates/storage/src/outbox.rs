@@ -2761,6 +2761,8 @@ pub(crate) struct Outbox {
     compaction: Compaction,
     /// docs/spec/storage/outbox.md, Synced
     written: bool,
+    /// docs/spec/storage/maintenance.md, Ordered
+    started: u64,
     durable: bool,
     /// docs/spec/storage/outbox.md, Compact
     pinned: [bool; 2],
@@ -3049,6 +3051,7 @@ impl Outbox {
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
             outbox.end = scanned.end;
+            outbox.started = scanned.end;
             outbox.held = size;
             outbox.index = scanned.index;
             outbox.index.rows.hold();
@@ -3157,6 +3160,7 @@ impl Outbox {
             retire: [Shelf::Live; 2],
             compaction: Compaction::Idle,
             written: false,
+            started: 0,
             durable: false,
             pinned: [true; 2],
             still: Weak::new(),
@@ -3903,6 +3907,7 @@ impl Outbox {
         match cut {
             Ok(()) => {
                 self.written = false;
+                self.started = self.end;
                 self.durable = true;
                 error
             }
@@ -4009,6 +4014,7 @@ impl Outbox {
         file.write(0, &bytes).map_err(io)?;
         self.index.passed.clear();
         self.end = FRAMES as u64;
+        self.started = FRAMES as u64;
         self.held = bytes.len() as u64;
         self.written = true;
         Ok(())
@@ -4415,6 +4421,7 @@ impl Outbox {
         self.region = (length, sum);
         self.version = VERSION;
         self.end = FRAMES as u64 + length;
+        self.started = self.end;
         self.held = self.end.max(zeroed);
         if let Some(from) = moved {
             self.retire[from] = self.retire[from].unnamed();
@@ -5119,6 +5126,7 @@ impl Outbox {
                 .sync()
                 .map_err(|_| indeterminate())?;
             self.written = false;
+            self.started = self.end;
         }
         self.fenced();
         self.empty(|file| file.sync());
@@ -5165,6 +5173,7 @@ impl Outbox {
                 .order()
                 .map_err(|_| indeterminate())?;
             self.written = false;
+            self.started = self.end;
         }
         self.fenced();
         if self.other.earlier() || self.retire.contains(&Shelf::Retired) {
@@ -5183,6 +5192,12 @@ impl Outbox {
                 .order()
                 .map_err(|_| indeterminate())?;
             region.ordered = region.at;
+        }
+        if self.end.saturating_sub(self.started) >= lsm::STEP as u64 {
+            self.files[self.current]
+                .start(self.started, self.end - self.started)
+                .map_err(|_| indeterminate())?;
+            self.started = self.end;
         }
         Ok(())
     }

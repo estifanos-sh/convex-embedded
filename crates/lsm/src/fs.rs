@@ -157,6 +157,31 @@ fn barrier(file: &fs::File) -> std::io::Result<()> {
     }
 }
 
+/// docs/spec/storage/maintenance.md, Ordered
+fn writeback(file: &fs::File, at: u64, len: u64) -> std::io::Result<()> {
+    cfg_select! {
+        any(target_os = "linux", target_os = "android") => {
+            use std::os::fd::AsRawFd;
+            let (Ok(at), Ok(len)) = (libc::off64_t::try_from(at), libc::off64_t::try_from(len))
+            else {
+                return Ok(());
+            };
+            // SAFETY: docs/spec/storage/maintenance.md, Ordered
+            if unsafe {
+                libc::sync_file_range(file.as_raw_fd(), at, len, libc::SYNC_FILE_RANGE_WRITE)
+            } == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        _ => {
+            let _ = (file, at, len);
+            Ok(())
+        }
+    }
+}
+
 impl File for FsFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
         let Some(file) = self.file.get() else {
@@ -215,6 +240,13 @@ impl File for FsFile {
             return Ok(());
         };
         barrier(file).map_err(|error| failed(&self.name, &error))
+    }
+
+    fn start(&self, at: u64, len: u64) -> Result<(), Error> {
+        let Some(file) = self.file.get() else {
+            return Ok(());
+        };
+        writeback(file, at, len).map_err(|error| failed(&self.name, &error))
     }
 
     fn size(&self) -> Result<u64, Error> {
