@@ -42,7 +42,11 @@ Broken:
     store failed it, kept as the core's one state from the first step that failed, written only
     where a step hands its store's error on, and answered by the event alone: the reply of its own
     turn where that releases no effect, else the turn it owes (Owes), which takes no input and
-    replies the failure; either ends the store on its host (storage/end.md, Turn). A read the
+    replies the failure; either ends the store on its host (storage/end.md, Turn). The turn runs
+    no stage after the step that broke it, the calls it serves, the actions it wakes, the watches,
+    the job and the store's unit alike, which the turn's own sequence reads of that one state and
+    no step does, and it settles each call it holds unstarted refused by the end's code beside
+    what it releases, for nothing of that call committed (storage/end.md, Unknown). A read the
     platform failed breaks nothing the first time (storage/end.md, Failed): a step whose owner
     still holds the work it owes hands the error on as unread, the turn traces it `store.read`
     and owes the next, and that turn's step reads again; a read that fails in that turn too is the
@@ -67,6 +71,7 @@ Broken:
       Owes,
       storage/end.Turn,
       storage/end.Failed,
+      storage/end.Unknown,
       storage/close.Steps,
       runtime/calls.Trace,
       sync/peers.Book,

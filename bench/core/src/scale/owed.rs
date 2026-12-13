@@ -12,14 +12,19 @@
 //! once: every such failure ends the store, whichever step takes it, and the turn it ended runs
 //! the job no more, so the table holds no row and the job is not complete; the host's relaunch
 //! over that store, told to run its jobs, runs the orphaned job once
-//! (docs/spec/runtime/kernel.yaml, Broken, Leased). Last, an instance that ends under the core
-//! while the job's run is owed: the reopened instance runs it once.
+//! (docs/spec/runtime/kernel.yaml, Broken, Leased). Then an instance that ends under the core
+//! while the job's run is owed: the reopened instance runs it once. Last, a host's call in a turn
+//! a step broke before starting it (docs/spec/storage/end.md, Unknown): a sign-out's read fails
+//! once, and the turn after takes a second sign-out and a mutation, each of its transactions
+//! failed once. A failure before the call's own first transaction is the second of the turn's
+//! admission, which breaks the turn: the call is settled refused `EMBEDDED_STORE_ENDED`, the
+//! store ends holding no row, and the host's next open, calling again, writes one.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use storage::{EmbeddedStore, Order, ScheduledState, Walk};
 use value::{Object, Value};
 
@@ -27,6 +32,12 @@ use super::device::{Driven, Host, now, remote_options, request, watch_args};
 use super::driver::SIGNED_OUT;
 
 const RUN: &str = "owed";
+const INSERT: &str = "local/shapes:insert";
+
+/// The arguments of the mutation that inserts one row under the job's key.
+fn row() -> Value {
+    watch_args(RUN, &[("from", 0.0), ("count", 1.0), ("bytes", 8.0)])
+}
 
 /// A job, by the mutation that schedules it at once and the rows under its key before.
 struct Case {
@@ -127,9 +138,8 @@ fn start(
         CoreInput::Jobs { local: true },
         CoreInput::Start { call, options },
     ])?;
-    let row = watch_args(RUN, &[("from", 0.0), ("count", 1.0), ("bytes", 8.0)]);
     for _ in 0..case.rows {
-        driven.call(CallKind::Mutation, "local/shapes:insert", &row)?;
+        driven.call(CallKind::Mutation, INSERT, &row())?;
     }
     kernel::OWED.store(0, Ordering::Relaxed);
     let call = driven.next_call();
@@ -153,10 +163,19 @@ struct Left {
     seed: u8,
 }
 
+/// What a host's relaunch does over the store before the store is read.
+enum Relaunch {
+    Idle,
+    /// It tells the core to run its jobs.
+    Jobs,
+    /// It calls the mutation that inserts one row.
+    Insert,
+}
+
 /// What the store `left` holds reads as, by a core its host opens over it, as a host's relaunch
-/// opens it, told to run its jobs only where `runs`: the rows under the job's key that core
-/// reads, and the store's jobs once it is gone too.
-fn read(left: Left, runs: bool) -> Result<(Left, Read), String> {
+/// opens it, after what `relaunch` does: the rows under the job's key that core reads, and the
+/// store's jobs once it is gone too.
+fn read(left: Left, relaunch: &Relaunch) -> Result<(Left, Read), String> {
     let Left {
         host,
         path,
@@ -169,13 +188,19 @@ fn read(left: Left, runs: bool) -> Result<(Left, Read), String> {
     if let Some(failure) = fresh.install(root.clone(), None, Vec::new())? {
         return Err(format!("install: {}", failure.message));
     }
-    if runs {
-        let options = remote_options(&root)?;
-        let call = fresh.next_call();
-        fresh.drive(vec![
-            CoreInput::Jobs { local: true },
-            CoreInput::Start { call, options },
-        ])?;
+    match relaunch {
+        Relaunch::Idle => {}
+        Relaunch::Jobs => {
+            let options = remote_options(&root)?;
+            let call = fresh.next_call();
+            fresh.drive(vec![
+                CoreInput::Jobs { local: true },
+                CoreInput::Start { call, options },
+            ])?;
+        }
+        Relaunch::Insert => {
+            fresh.call(CallKind::Mutation, INSERT, &row())?;
+        }
     }
     let rows = rows(&mut fresh)?;
     let step = fresh.step + 8;
@@ -222,6 +247,20 @@ fn rows(driven: &mut Driven) -> Result<i64, String> {
     Ok(i64::try_from(held.len()).unwrap_or(i64::MAX))
 }
 
+/// The store `started`'s core leaves as a host's crash ends it.
+fn left(started: Started) -> Left {
+    let Started { driven, path, root } = started;
+    let step = driven.step;
+    driven.core.crash();
+    Left {
+        host: driven.ended(),
+        path,
+        root,
+        step,
+        seed: 8,
+    }
+}
+
 /// What the device's store holds once its core is gone, read by a core never told to run jobs,
 /// and the store that core left.
 fn held(
@@ -236,16 +275,7 @@ fn held(
     } = started;
     let called = matches!(driven.settled(call), Some(CoreAnswer::Returned { .. }));
     let owed = kernel::OWED.load(Ordering::Relaxed);
-    let step = driven.step;
-    driven.core.crash();
-    let left = Left {
-        host: driven.ended(),
-        path,
-        root,
-        step,
-        seed: 8,
-    };
-    let (left, read) = read(left, false)?;
+    let (left, read) = read(left(Started { driven, path, root }), &Relaunch::Idle)?;
     let device = Device {
         began,
         failed,
@@ -303,7 +333,7 @@ fn again(pack: &str, dir: &Path, skip: u64, armed: Option<u64>) -> Result<(Devic
     let failed = arm(None).is_none();
     let stood = turned.is_ok() && driven.drive(Vec::new()).is_ok();
     let (device, left) = held(started, call, (began, failed, stood))?;
-    let (_, relaunched) = read(left, true)?;
+    let (_, relaunched) = read(left, &Relaunch::Jobs)?;
     Ok((device, relaunched))
 }
 
@@ -532,6 +562,201 @@ fn reopened(pack: &str, dir: &Path, owed: &[u64]) -> Result<bool, String> {
     ))
 }
 
+/// A provider the device's host arrived with and set, its first null token read again: the read
+/// of the token whose null answer signs the provider out.
+fn provider(driven: &mut Driven) -> Result<u32, String> {
+    let asked = |driven: &Driven| {
+        (driven.heard.iter().flatten())
+            .filter_map(|effect| match effect {
+                CoreEffect::Auth { op, .. } => Some(*op),
+                _ => None,
+            })
+            .next_back()
+    };
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Arrive {
+        call,
+        hosted: false,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = driven.settled(call) else {
+        return Err("the arrival numbered no provider".to_owned());
+    };
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Auth {
+        call,
+        provider,
+        source: true,
+        fresh: true,
+    }])?;
+    let op = asked(driven).ok_or("the set source asked no token")?;
+    driven.drive(vec![sign_out(op)])?;
+    asked(driven)
+        .filter(|again| *again != op)
+        .ok_or_else(|| "a null token was not read again".to_owned())
+}
+
+/// The null token that answers the read `op`.
+const fn sign_out(op: u32) -> CoreInput<'static> {
+    CoreInput::Token {
+        op,
+        token: None,
+        failure: None,
+    }
+}
+
+/// What the host's call came to.
+#[derive(PartialEq)]
+enum Answer {
+    Returned,
+    /// It failed, by this code.
+    Failed(Option<String>),
+    Unanswered,
+}
+
+impl Answer {
+    fn named(&self) -> &str {
+        match self {
+            Self::Returned => "returned",
+            Self::Failed(Some(code)) => code,
+            Self::Failed(None) => "failed",
+            Self::Unanswered => "unanswered",
+        }
+    }
+}
+
+/// What a device came to whose turn took a sign-out and a mutation.
+struct Admitted {
+    /// The transactions that turn began.
+    began: u64,
+    /// Whether the failure the gate armed was taken.
+    failed: bool,
+    /// Whether the store stood: no turn answered that it had failed.
+    stood: bool,
+    answer: Answer,
+    /// The rows the host's next open reads, and those it reads once it called the mutation again.
+    rows: i64,
+    again: i64,
+}
+
+/// A device with two providers, each waiting on the token that signs it out: the first one's
+/// sign-out has its first transaction failed once, which its turn's admission reads again and
+/// the next turn owes; that turn takes the second sign-out and a mutation, the transaction
+/// `armed` skips to failed once.
+fn admitted(pack: &str, dir: &Path, armed: Option<u64>) -> Result<Admitted, String> {
+    let path = dir.join("owed-job");
+    let (mut driven, root) = Driven::prepared(pack, None, &path, false, &|_| Ok(()))?;
+    if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    driven.heard = Some(Vec::new());
+    let first = provider(&mut driven)?;
+    let second = provider(&mut driven)?;
+    arm(Some((0, 1)));
+    let busy = driven.once(vec![sign_out(first)])?;
+    if arm(None).is_some() || !busy {
+        return Err("the first sign-out's read was not failed once and owed again".to_owned());
+    }
+    let call = driven.next_call();
+    let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
+    arm(armed.map(|skip| (skip, 1)));
+    let turned = driven.once(vec![
+        sign_out(second),
+        CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, INSERT, &row()),
+        },
+    ]);
+    let began = storage::TRANSACTIONS.load(Ordering::Relaxed) - before;
+    let failed = arm(None).is_none();
+    let stood = turned.is_ok() && driven.drive(Vec::new()).is_ok();
+    let answer = match driven.settled(call) {
+        Some(CoreAnswer::Returned { .. }) => Answer::Returned,
+        Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+            Answer::Failed(failure.code)
+        }
+        _ => Answer::Unanswered,
+    };
+    let (left, ended) = read(left(Started { driven, path, root }), &Relaunch::Idle)?;
+    let (_, again) = read(left, &Relaunch::Insert)?;
+    Ok(Admitted {
+        began,
+        failed,
+        stood,
+        answer,
+        rows: ended.rows,
+        again: again.rows,
+    })
+}
+
+/// A host's mutation in the turn after a sign-out's read failed, each of that turn's transactions
+/// failed once: a failure before the call's own first transaction breaks the turn before the call
+/// starts, which is refused by the end's code and wrote nothing; at every one the call is
+/// answered, its row written exactly where it returned, and the host's next open writes one more.
+fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
+    let clean = admitted(pack, dir, None)?;
+    if !clean.stood || clean.answer != Answer::Returned || clean.rows != 1 || clean.again != 2 {
+        return Err("the mutation no failure touched did not write once".to_owned());
+    }
+    let mut devices = Vec::new();
+    for armed in 0..clean.began {
+        devices.push(admitted(pack, dir, Some(armed))?);
+    }
+    let own = Answer::Failed(Some("EMBEDDED_STORAGE".to_owned()));
+    let ended = Answer::Failed(Some("EMBEDDED_STORE_ENDED".to_owned()));
+    let first = (devices.iter())
+        .position(|one| one.stood && one.answer == own)
+        .ok_or("no failed transaction was the mutation's own")?;
+    if first == 0 {
+        return Err("no transaction came before the mutation's own".to_owned());
+    }
+    let (mut unrefused, mut inexact) = (0, 0u64);
+    for (armed, one) in devices.iter().enumerate() {
+        let before = armed < first;
+        let once = one.failed
+            && one.again == one.rows + 1
+            && match one.answer {
+                Answer::Returned => one.rows == 1,
+                Answer::Failed(_) => one.rows == 0,
+                Answer::Unanswered => false,
+            };
+        let refused = !one.stood && one.answer == ended && one.rows == 0;
+        println!(
+            "owed: a mutation in the turn after a sign-out's read failed, transaction {armed} of {} failed once: before the mutation's own {before}, taken {}, the store stood {}, answered {}, rows {}, rows once called again {}, exactly once {once}, refused by the end {refused}",
+            clean.began,
+            one.failed,
+            one.stood,
+            one.answer.named(),
+            one.rows,
+            one.again,
+        );
+        unrefused += u64::from(before && !refused);
+        inexact += u64::from(!once);
+    }
+    let started = u64::try_from(first).unwrap_or(u64::MAX);
+    println!(
+        "{}",
+        super::gate(
+            "owed: a mutation in a turn its admission broke before starting it".to_owned(),
+            "not refused",
+            "devices",
+            (started, started),
+            (unrefused, unrefused),
+            "= 0",
+            unrefused == 0
+        )
+    );
+    let exact = lost(
+        "a mutation in the turn after a sign-out's read failed",
+        clean.began,
+        inexact,
+    );
+    println!(
+        "owed: of {} transactions of the turn that takes a sign-out and a mutation after a sign-out's read failed, a device each: {first} came before the mutation's own, and the mutation was not refused `EMBEDDED_STORE_ENDED` with no row and the store ended at {unrefused}; the mutation was unanswered, its row not written exactly where it returned, or the next open's call did not write one more at {inexact}",
+        clean.began
+    );
+    Ok(unrefused == 0 && exact)
+}
+
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     let (thrown, _) = law(pack, dir, &THROWS, ScheduledState::Failed, 0)?;
     let (committed, owed) = law(pack, dir, &COMMITS, ScheduledState::Complete, 1)?;
@@ -541,7 +766,8 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     let acted = acted(pack, dir)?;
     let twice = twice(pack, dir, &owed)?;
     let reopened = reopened(pack, dir, &owed)?;
-    Ok(thrown && committed && acted && twice && reopened)
+    let refused = refused(pack, dir)?;
+    Ok(thrown && committed && acted && twice && reopened && refused)
 }
 
 /// `owed <pack> [dir]`: the owed laws alone.

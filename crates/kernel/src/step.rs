@@ -32,18 +32,20 @@ impl Core {
         #[cfg(feature = "counters")]
         self.panicked();
         let step = if self.store.gate().held() || matches!(self.phase, Phase::Closed(_)) {
-            self.keep(frames);
+            self.then(|core| core.keep(frames));
             IDLE
         } else {
-            self.supervise(now);
-            self.send_hosted(now);
-            if self.reconciling() {
-                self.keep(frames);
-            } else if matches!(self.client, ClientState::Active(_)) {
-                self.online(now, frames);
-            } else {
-                self.offline(now, frames);
-            }
+            self.then(|core| core.supervise(now));
+            self.then(|core| core.send_hosted(now));
+            self.then(|core| {
+                if core.reconciling() {
+                    core.keep(frames);
+                } else if matches!(core.client, ClientState::Active(_)) {
+                    core.online(now, frames);
+                } else {
+                    core.offline(now, frames);
+                }
+            });
             self.conclude(now)
         };
         // docs/spec/runtime/kernel.yaml, Owes
@@ -54,28 +56,56 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
-        if let Err(error) = self.peers.reread(&self.store) {
-            self.broken.unread(error);
-        }
-        if let Err(error) = self.admit() {
-            self.broken.unread(error);
-        }
-        self.reconcile();
+        self.then(|core| {
+            if let Err(error) = core.peers.reread(&core.store) {
+                core.broken.unread(error);
+            }
+        });
+        self.then(|core| {
+            if let Err(error) = core.admit() {
+                core.broken.unread(error);
+            }
+        });
+        self.then(Self::reconcile);
         if self.reconciling() {
             return;
         }
-        self.stand_keys();
-        self.hold();
-        self.serve_calls(now);
-        self.run_watches(now);
-        self.wake_actions(now);
-        self.stand_keys();
-        match self.outbox.sealer.keep() {
-            Ok(true) => self.unseal(),
+        self.then(Self::stand_keys);
+        self.then(Self::hold);
+        self.then(|core| core.serve_calls(now));
+        self.then(|core| core.run_watches(now));
+        self.then(|core| core.wake_actions(now));
+        self.then(Self::stand_keys);
+        self.then(|core| match core.outbox.sealer.keep() {
+            Ok(true) => core.unseal(),
             Ok(false) => {}
-            Err(error) => self.broken.unread(error),
+            Err(error) => core.broken.unread(error),
+        });
+        self.then(|core| core.linked_keys(now));
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Turn, Broken
+    #[inline]
+    fn then(&mut self, step: impl FnOnce(&mut Self)) {
+        if !self.broke() {
+            step(self);
         }
-        self.linked_keys(now);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/close.md, Steps
+    fn broke(&self) -> bool {
+        self.broken.broke() && !self.spared()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Broken; docs/spec/storage/end.md, Unknown
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn refuse_calls(&mut self) {
+        let refused = failed(&self.refused().into());
+        for ready in self.calls.serve(Some(&refused), &mut self.outbox) {
+            self.outbox.settle(ready.call, refused.clone());
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -219,26 +249,31 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn conclude(&mut self, now: Time) -> Step {
-        if let Err(error) = self.admit() {
-            self.broken.unread(error);
-        }
-        self.settled_turn(now);
-        self.serve();
-        // docs/spec/runtime/kernel.yaml, Broken, Leased
-        if self.phase == Phase::Open && !self.reconciling() && !self.broken.broke() {
-            self.expire_jobs(now);
-            self.run_job(now);
-            self.run_watches(now);
+        self.then(|core| {
+            if let Err(error) = core.admit() {
+                core.broken.unread(error);
+            }
+        });
+        self.then(|core| core.settled_turn(now));
+        self.then(Self::serve);
+        if self.phase == Phase::Open && !self.reconciling() {
+            self.then(|core| core.expire_jobs(now));
+            self.then(|core| core.run_job(now));
+            self.then(|core| core.run_watches(now));
         }
         // docs/spec/runtime/kernel.yaml, Freed; docs/spec/files/upload.yaml, Answer
-        if self.calls.quiet()
-            && (self.hosted.quiet() || self.carrying())
-            && !self.handlers.as_ref().is_some_and(Handlers::running)
-            && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
-        {
-            self.fence();
-        }
-        self.step(now)
+        self.then(|core| {
+            if core.calls.quiet()
+                && (core.hosted.quiet() || core.carrying())
+                && !core.handlers.as_ref().is_some_and(Handlers::running)
+                && matches!(&core.client, ClientState::Idle(operations) if !operations.posting())
+            {
+                core.fence();
+            }
+        });
+        let mut step = IDLE;
+        self.then(|core| step = core.step(now));
+        step
     }
 
     /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/files/upload.yaml, Answer
@@ -339,6 +374,59 @@ impl Core {
         rooting || self.watches.owing() || self.calls.owed()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Turn, Owes
+    #[inline(never)]
+    fn turn_peers(&mut self, now: Time) -> bool {
+        let mut busy = false;
+        self.slot.stand(&self.store, &mut self.outbox);
+        self.outbox.marker(self.slot.marker(&self.store));
+        // docs/spec/runtime/kernel.yaml, Turn
+        if self.reach_keys() {
+            self.outbox.unsealed();
+            self.calls.landed();
+        }
+        if self.recovery() {
+            busy = true;
+        }
+        let online = matches!(&self.client, ClientState::Active(client) if client.connected());
+        let turned = self.peers.turn(
+            &self.store,
+            &self.slot,
+            self.replication.runtime(),
+            (&mut self.outbox, online),
+        );
+        // docs/spec/runtime/kernel.yaml, Broken
+        let turned = match turned {
+            Ok(listed) => self
+                .peers
+                .drain(&self.store, &mut self.outbox)
+                .map(|moved| (listed, moved)),
+            Err(error) => {
+                self.broken.unread(error);
+                Ok((false, Moved::default()))
+            }
+        };
+        if let Err(error) = self
+            .reports
+            .turn(&self.store, &mut self.peers, &mut self.outbox)
+        {
+            self.broken.unread(error);
+        }
+        let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
+        match turned {
+            // docs/spec/runtime/kernel.yaml, Owes
+            Ok((true, _)) if matches!(self.client, ClientState::Active(_)) => busy = true,
+            Ok((_, rendered)) if rendered || self.outbox.sealer.keyed() => {
+                busy = true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.broken.unread(error);
+            }
+        }
+        busy
+    }
+
     /// docs/spec/runtime/kernel.yaml, Turn, Slotted
     #[inline(never)]
     pub(super) fn reply(&mut self, now: Time, mut step: Step) -> Vec<u8> {
@@ -346,54 +434,11 @@ impl Core {
         self.outbox.flush(&self.store);
         self.release_firsts();
         self.coordinate();
-        if self.phase == Phase::Open {
-            self.slot.stand(&self.store, &mut self.outbox);
-            self.outbox.marker(self.slot.marker(&self.store));
-            // docs/spec/runtime/kernel.yaml, Turn
-            if self.reach_keys() {
-                self.outbox.unsealed();
-                self.calls.landed();
-            }
-            if self.recovery() {
+        self.then(|core| {
+            if core.phase == Phase::Open && core.turn_peers(now) {
                 step = Step::Busy;
             }
-            let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-            let turned = self.peers.turn(
-                &self.store,
-                &self.slot,
-                self.replication.runtime(),
-                (&mut self.outbox, online),
-            );
-            // docs/spec/runtime/kernel.yaml, Broken
-            let turned = match turned {
-                Ok(listed) => self
-                    .peers
-                    .drain(&self.store, &mut self.outbox)
-                    .map(|moved| (listed, moved)),
-                Err(error) => {
-                    self.broken.unread(error);
-                    Ok((false, Moved::default()))
-                }
-            };
-            if let Err(error) = self
-                .reports
-                .turn(&self.store, &mut self.peers, &mut self.outbox)
-            {
-                self.broken.unread(error);
-            }
-            let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
-            match turned {
-                // docs/spec/runtime/kernel.yaml, Owes
-                Ok((true, _)) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
-                Ok((_, rendered)) if rendered || self.outbox.sealer.keyed() => {
-                    step = Step::Busy;
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    self.broken.unread(error);
-                }
-            }
-        }
+        });
         // docs/spec/runtime/kernel.yaml, Broken, Owes
         if let ClientState::Active(client) = &mut self.client
             && let Some(error) = client.unread()
@@ -406,6 +451,10 @@ impl Core {
                 failure: unread,
             });
             step = Step::Busy;
+        }
+        // docs/spec/storage/end.md, Unknown
+        if self.broke() {
+            self.refuse_calls();
         }
         self.peers.answer(&mut self.outbox);
         self.outbox.flush(&self.store);
@@ -444,9 +493,14 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/close.md, Steps
     fn spare(&mut self) {
-        if self.ending() || !self.is_open() && self.broken.is(&self.refused().into()) {
+        if self.spared() {
             self.broken.clear();
         }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/close.md, Steps
+    fn spared(&self) -> bool {
+        self.ending() || !self.is_open() && self.broken.is(&self.refused().into())
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot

@@ -111,7 +111,9 @@ abandons the store and fails its pages.
 A call an instance's end leaves unanswered on its host (a throwing turn, a trap, a panic of the
 host's thread, a reply the host cannot read or hand its application) answers as the end does, but a
 mutation or a row write, which may have committed: `EMBEDDED_COMMIT_INDETERMINATE`, never a code a
-retry reads as nothing done.
+retry reads as nothing done. A call the core never started is not left to its host: the turn a step
+broke settles it refused `EMBEDDED_STORE_ENDED` before it replies its failure, a mutation too, for
+nothing of it committed (runtime/kernel.yaml, Broken).
 
 ## Events
 
