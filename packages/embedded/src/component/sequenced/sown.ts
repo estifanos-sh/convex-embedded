@@ -1,3 +1,4 @@
+import { compare } from "../../lib/compare";
 import type { QueryCtx, Doc } from "../server";
 import { Fragment, type Known, type Mark, type Run } from "./fragment";
 import { type Allowance, Log, type Past } from "./log";
@@ -38,8 +39,7 @@ export class Sown {
       if ((top ?? counter) > 0) frontier.push([writer, top ?? counter]);
       if (top !== undefined && counter > top) spent.push([writer, counter]);
     }
-    const order = ([a]: readonly [string, number], [b]: readonly [string, number]) =>
-      a < b ? -1 : a > b ? 1 : 0;
+    const order = ([a]: readonly [string, number], [b]: readonly [string, number]) => compare(a, b);
     return {
       slot: Routes.slot([]),
       upTo: Log.past(root.upTo),

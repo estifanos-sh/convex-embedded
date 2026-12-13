@@ -1,4 +1,5 @@
 import { Id } from "../../sequence/id";
+import { compare } from "../../lib/compare";
 import { hostedError } from "../../lib/error";
 import { type Op, Row } from "../../sequence/fold/row";
 import type { MutationCtx } from "../server";
@@ -64,7 +65,7 @@ export interface Group {
 }
 
 const merged = (intervals: readonly Interval[]): Interval[] => {
-  const sorted = [...intervals].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const sorted = [...intervals].sort((a, b) => compare(a[0], b[0]));
   const out: [string, string][] = [];
   for (const [lo, hi] of sorted) {
     const last = out.at(-1);

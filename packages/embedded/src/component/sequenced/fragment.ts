@@ -1,5 +1,6 @@
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
+import { compare } from "../../lib/compare";
 import { Hex } from "../../lib/digest";
 import { hostedError } from "../../lib/error";
 import { Id, Writer } from "../../sequence/id";
@@ -647,9 +648,7 @@ export class Fragment {
       rank += hi - lo;
     }
     for (const [key, [from, value]] of open) stretches.push([from, rank, key, value]);
-    stretches.sort((a, b) =>
-      a[0] !== b[0] ? a[0] - b[0] : a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0,
-    );
+    stretches.sort((a, b) => a[0] - b[0] || compare(a[2], b[2]));
     return [text, stretches, rank];
   }
 

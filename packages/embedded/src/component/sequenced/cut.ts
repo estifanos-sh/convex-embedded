@@ -1,5 +1,6 @@
 import { type Infer, v, type Value } from "convex/values";
 
+import { compare } from "../../lib/compare";
 import { hostedError } from "../../lib/error";
 import { decodeKind } from "../chunked/kind";
 import { Key } from "../../sequence/key";
@@ -272,10 +273,10 @@ export class Cuts {
         key,
         value,
       })),
-    ].sort((a, b) => a.from - b.from || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    ].sort((a, b) => a.from - b.from || compare(a.key, b.key));
     for (const { from, to, key, value } of pieces) add(from, to, key, value);
     return out
-      .sort((a, b) => a.from - b.from || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+      .sort((a, b) => a.from - b.from || compare(a.key, b.key))
       .map(({ from, key, to, value }) => ({ from, key, to, value }));
   }
 }

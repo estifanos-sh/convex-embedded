@@ -16,18 +16,6 @@ ignores:
   - packages/embedded/src/bundler/bundle.ts # 1 hit
   - packages/embedded/src/bundler/generated.ts # 1 hit
   - packages/embedded/src/bundler/shell.ts # 1 hit
-  - packages/embedded/src/component/sequenced/cut.ts # 2 hits
-  - packages/embedded/src/component/sequenced/fragment.ts # 1 hit
-  - packages/embedded/src/component/sequenced/placed.ts # 1 hit
-  - packages/embedded/src/component/sequenced/sown.ts # 1 hit
-  - packages/embedded/src/component/sequenced/view.ts # 1 hit
-  - packages/embedded/src/sequence/chunk/items.ts # 1 hit
-  - packages/embedded/src/sequence/chunk/key.ts # 1 hit
-  - packages/embedded/src/sequence/chunk/marks.ts # 1 hit
-  - packages/embedded/src/sequence/fold/field.ts # 1 hit
-  - packages/embedded/src/sequence/fold/keyed.ts # 1 hit
-  - packages/embedded/src/sequence/fold/row.ts # 1 hit
-  - packages/embedded/src/sequence/fold/rows.ts # 1 hit
   - packages/embedded/src/server/terms.ts # 1 hit
 rule:
   any:

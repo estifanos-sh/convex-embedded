@@ -1,3 +1,4 @@
+import { compare } from "../../lib/compare";
 import { Hex } from "../../lib/digest";
 import { hostedError } from "../../lib/error";
 import { WRITER, Writer } from "../../sequence/id";
@@ -41,7 +42,7 @@ export class View {
   }
 
   get held(): Held {
-    return [...this.#highest].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return [...this.#highest].sort(([a], [b]) => compare(a, b));
   }
 
   get frontier(): Frontier {
