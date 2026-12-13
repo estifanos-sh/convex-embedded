@@ -1877,7 +1877,7 @@ impl RemoteDriver {
                 tick.merge(self.rows.answered(
                     &mut self.session,
                     &mut self.pulls,
-                    result,
+                    &result,
                     waiter.front(),
                 )?);
             }

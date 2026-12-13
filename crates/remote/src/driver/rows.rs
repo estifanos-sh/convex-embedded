@@ -684,6 +684,11 @@ struct Ask {
     subscriber: Option<SubscriberId>,
 }
 
+struct Read {
+    answers: Vec<PageAnswer>,
+    inherited: BTreeMap<String, Vec<storage::PageRow>>,
+}
+
 /// docs/spec/sync/remote.yaml, Positioned
 enum Then {
     Open {
@@ -2597,26 +2602,36 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
-        result: FunctionResult,
+        result: &FunctionResult,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
-        let Some(Ask { then, subscriber }) = self.unslot(front) else {
+        let Some(ask) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
+        let read = match result {
+            FunctionResult::Value(value) => {
+                match self.prepare(session, &ask.then, value.shared()) {
+                    Ok(read) => Some(read),
+                    Err(error) => {
+                        self.slot(front, ask);
+                        return Err(error);
+                    }
+                }
+            }
+            _ => None,
+        };
+        let Ask { then, subscriber } = ask;
         self.unask(&then);
         let subscriber = subscriber.filter(|_| matches!(then, Then::Open { .. }));
-        let value = match result {
-            FunctionResult::Value(value) => value,
-            result => {
-                let standing = subscriber.map(|subscriber| {
-                    let stamp = session.base.latest_results().stamp(&subscriber);
-                    (subscriber, stamp.unwrap_or_default())
-                });
-                return self.read_refused(session, pulls, &result, then, standing);
-            }
+        let Some(read) = read else {
+            let standing = subscriber.map(|subscriber| {
+                let stamp = session.base.latest_results().stamp(&subscriber);
+                (subscriber, stamp.unwrap_or_default())
+            });
+            return self.read_refused(session, pulls, result, then, standing);
         };
-        let tick = self.read(session, pulls, then, value.shared());
+        let tick = self.read(session, pulls, then, read);
         if let Some(subscriber) = subscriber {
             self.stand(session, subscriber)?;
         }
@@ -2719,7 +2734,15 @@ impl RowsLane {
                     data,
                     seam: None,
                 };
-                return self.rerun(session, pulls, &page_id, vec![answer]);
+                return self.rerun(
+                    session,
+                    pulls,
+                    &page_id,
+                    Read {
+                        answers: vec![answer],
+                        inherited: BTreeMap::new(),
+                    },
+                );
             }
             Then::Open { open, .. } => {
                 let why = Refused::answered(&refused, (code, refusal, data), session.results_ts);
@@ -2792,7 +2815,8 @@ impl RowsLane {
                             open: Box::new(held),
                             own: false,
                         };
-                        tick.merge(self.read(session, pulls, then, value.shared())?);
+                        let read = self.prepare(session, &then, value.shared())?;
+                        tick.merge(self.read(session, pulls, then, read)?);
                     }
                     self.stand(session, subscriber)?;
                 }
@@ -2813,29 +2837,20 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, Stateless
-    fn read(
-        &mut self,
+    fn prepare(
+        &self,
         session: &mut Session,
-        pulls: &mut PullLane,
-        then: Then,
+        then: &Then,
         read: &::value::Shared,
-    ) -> RemoteResult<RemoteTick> {
+    ) -> RemoteResult<Read> {
         let snapshot = session.results_ts;
         let read = PageRead::decode(read)?;
-        let first = match &then {
-            // docs/spec/queries/watches.yaml, Behind
-            Then::Rerun { page_id } if !self.reaches(session) => {
-                self.behind = true;
-                if self
-                    .pages
-                    .get(&**page_id)
-                    .is_some_and(|page| !page.stage.answered())
-                {
-                    self.backlog.push_front(Arc::clone(page_id));
-                } else {
-                    self.backlog.push_back(Arc::clone(page_id));
-                }
-                return Ok(RemoteTick::default());
+        let first = match then {
+            Then::Rerun { .. } if !self.reaches(session) => {
+                return Ok(Read {
+                    answers: Vec::new(),
+                    inherited: BTreeMap::new(),
+                });
             }
             Then::Rerun { page_id } => Some(page_id.to_string()),
             Then::Open { .. } => None,
@@ -2851,16 +2866,77 @@ impl RowsLane {
             .into_iter()
             .map(|answer| answer.at(snapshot))
             .collect::<Vec<_>>();
+        let mut inherited = BTreeMap::new();
+        if let Then::Rerun { page_id } = then
+            && self
+                .pages
+                .get(page_id)
+                .is_some_and(|page| self.standings.contains_key(&page.scope))
+        {
+            let parent = Self::key(page_id);
+            for answer in answers.iter().skip(1) {
+                let PageAnswer::Rows { page_id, page } = answer else {
+                    continue;
+                };
+                if page.removed.is_some() {
+                    continue;
+                }
+                let carried = page
+                    .changes
+                    .iter()
+                    .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
+                    .collect::<BTreeSet<_>>();
+                let taken = page
+                    .members
+                    .iter()
+                    .filter(|member| !carried.contains(&(&*member.table, &*member.id)))
+                    .map(|member| storage::RemoteMember {
+                        table: member.table.to_string(),
+                        server_document_id: member.id.to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                if !taken.is_empty() {
+                    let took = session
+                        .store
+                        .read(|store| Ok(store.remote().held().took(&parent, &taken)?))?;
+                    inherited.insert(page_id.clone(), took);
+                }
+            }
+        }
+        Ok(Read { answers, inherited })
+    }
+
+    fn read(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        then: Then,
+        read: Read,
+    ) -> RemoteResult<RemoteTick> {
         match then {
             Then::Open { open, .. } => {
-                let owned = self.opened(*open, answers, snapshot);
+                let owned = self.opened(*open, read.answers, session.results_ts);
                 self.standing = owned
                     .iter()
                     .map(|(answer, _)| Arc::from(answer.page_id()))
                     .collect();
                 self.apply(session, pulls, owned, None)
             }
-            Then::Rerun { page_id } => self.rerun(session, pulls, &page_id, answers),
+            // docs/spec/queries/watches.yaml, Behind
+            Then::Rerun { page_id } if !self.reaches(session) => {
+                self.behind = true;
+                if self
+                    .pages
+                    .get(&page_id)
+                    .is_some_and(|page| !page.stage.answered())
+                {
+                    self.backlog.push_front(page_id);
+                } else {
+                    self.backlog.push_back(page_id);
+                }
+                Ok(RemoteTick::default())
+            }
+            Then::Rerun { page_id } => self.rerun(session, pulls, &page_id, read),
         }
     }
 
@@ -2907,8 +2983,9 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         page_id: &str,
-        answers: Vec<PageAnswer>,
+        read: Read,
     ) -> RemoteResult<RemoteTick> {
+        let Read { answers, inherited } = read;
         let mut held = self.pages.get(page_id).map(|page| page.asked());
         if let Some(page) = &mut held
             && let Some(entry) = pulls.scope.get(&page.scope)
@@ -2941,7 +3018,7 @@ impl RowsLane {
             }
             owned.push((answer, page));
         }
-        self.apply(session, pulls, owned, Some(page_id))
+        self.apply(session, pulls, owned, Some(inherited))
     }
 
     /// docs/spec/sync/remote.yaml, Refusals
@@ -3443,20 +3520,24 @@ impl RowsLane {
         replaced: bool,
         printed: Option<Box<[String]>>,
     ) -> RemoteResult<()> {
-        let Some(page) = self.pages.get_mut(&page_id) else {
-            return Ok(());
+        let args = self.watch_args(session, &page_id)?;
+        self.install_watch(session, page_id, args, replaced, printed)
+    }
+
+    fn watch_args(
+        &mut self,
+        session: &Session,
+        page_id: &Arc<str>,
+    ) -> RemoteResult<Option<crate::ConvexArgs>> {
+        let Some(page) = self.pages.get(page_id) else {
+            return Ok(None);
         };
-        if !matches!(page.seam, Some(Value::Object(_))) {
-            return Ok(());
-        }
-        let follows = self.tails.follows(session, &page_id, &page.prints)?;
-        page.followed = true;
-        let page = &**page;
-        let scoped = Self::projected(session, &page.prints)?;
         let Some(Value::Object(seam)) = &page.seam else {
-            return Ok(());
+            return Ok(None);
         };
-        let args = Span::rows(
+        let scoped = Self::projected(session, &page.prints)?;
+        let follows = self.tails.follows(session, page_id, &page.prints)?;
+        Ok(Some(Span::rows(
             seam,
             page.printed(),
             (
@@ -3467,7 +3548,21 @@ impl RowsLane {
             &follows,
             Span::withholds(&page.prints),
             &scoped,
-        );
+        )))
+    }
+
+    fn install_watch(
+        &mut self,
+        session: &mut Session,
+        page_id: Arc<str>,
+        args: Option<crate::ConvexArgs>,
+        replaced: bool,
+        printed: Option<Box<[String]>>,
+    ) -> RemoteResult<()> {
+        let (Some(page), Some(args)) = (self.pages.get_mut(&page_id), args) else {
+            return Ok(());
+        };
+        page.followed = true;
         let watch = Box::new(PageWatch {
             subscriber_id: session.pull(args)?,
             open: false,
@@ -3824,24 +3919,28 @@ impl RowsLane {
             .cloned()
             .collect::<Vec<_>>();
         pieces.sort_by_key(|piece| self.pages.get(piece).map(|held| held.position.clone()));
-        let mut printed = Vec::with_capacity(pieces.len());
-        for piece in pieces.iter().filter(|piece| *piece != page_id) {
-            printed.push((Arc::clone(piece), self.unwatch(session, piece)));
-        }
-        let result = session.base.take(subscriber);
-        printed.push((Arc::clone(page_id), self.unwatch(session, page_id)));
-        let landed = match result {
+        let landed = match session.base.latest_results().get(&subscriber) {
             Some(FunctionResult::Value(value)) => self.lands(session, value.shared(), &pieces)?,
             _ => None,
         };
         if let Some(landed) = landed {
+            for piece in pieces {
+                self.unwatch(session, &piece);
+            }
             answers.extend(landed);
             return Ok(());
         }
-        for (piece, watch) in printed {
-            self.watch(
+        let mut prepared = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            let args = self.watch_args(session, &piece)?;
+            prepared.push((piece, args));
+        }
+        for (piece, args) in prepared {
+            let watch = self.unwatch(session, &piece);
+            self.install_watch(
                 session,
                 Arc::clone(&piece),
+                args,
                 true,
                 watch.and_then(|watch| watch.printed),
             )?;
@@ -4238,7 +4337,7 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
-        split: Option<&str>,
+        mut split: Option<BTreeMap<String, Vec<storage::PageRow>>>,
     ) -> RemoteResult<RemoteTick> {
         #[cfg(feature = "counters")]
         let _apply = storage::Phase::enter("rows: apply");
@@ -4324,7 +4423,12 @@ impl RowsLane {
         pages.sort_by(|page, other| page.scope.cmp(&other.scope));
         while let Some(last) = pages.last() {
             let entry = pages.partition_point(|page| page.scope < last.scope);
-            self.stage(session, pulls, &mut pages.drain(entry..).rev(), split)?;
+            self.stage(
+                session,
+                pulls,
+                &mut pages.drain(entry..).rev(),
+                split.as_mut(),
+            )?;
         }
         Ok(tick)
     }
@@ -4398,7 +4502,7 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         unit: &mut dyn ExactSizeIterator<Item = Stash>,
-        split: Option<&str>,
+        mut split: Option<&mut BTreeMap<String, Vec<storage::PageRow>>>,
     ) -> RemoteResult<()> {
         let generation = pulls.writes.upcoming();
         let mut results = Vec::with_capacity(unit.len());
@@ -4431,20 +4535,7 @@ impl RowsLane {
             let read_at = page.read_at;
             pulls.paged.take(&page.changes)?;
             let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key)?;
-            let from = split.filter(|parent| *parent != page_id).map(Self::key);
-            if let (Some(from), storage::Membership::Whole(members)) = (from, &write.members) {
-                let carried = write
-                    .holdings
-                    .iter()
-                    .map(|holding| &holding.member)
-                    .collect::<BTreeSet<_>>();
-                let taken = members
-                    .iter()
-                    .filter(|member| !carried.contains(member))
-                    .collect::<Vec<_>>();
-                let took = session
-                    .store
-                    .read(|store| Ok(store.remote().held().took(&from, &taken)?))?;
+            if let Some(took) = split.as_mut().and_then(|rows| rows.remove(&page_id)) {
                 write.holdings.extend(took);
             }
             write.kept = kept;

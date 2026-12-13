@@ -191,7 +191,7 @@ impl HeldPage<'_> {
     pub fn took(
         &self,
         subscription: &str,
-        members: &[&RemoteMember],
+        members: &[RemoteMember],
     ) -> Result<Vec<PageRow>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -201,7 +201,7 @@ impl HeldPage<'_> {
                     let files = keys.file_row_holdings(&identity, subscription, member)?;
                     if !files.is_empty() {
                         took.push(PageRow {
-                            member: (*member).clone(),
+                            member: member.clone(),
                             grants: Vec::new(),
                             files,
                         });
