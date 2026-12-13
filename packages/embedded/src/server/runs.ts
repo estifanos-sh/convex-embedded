@@ -1,5 +1,5 @@
 import { ConvexError, type Value } from "convex/values";
-import type { GenericDataModel, GenericMutationCtx, TransactionMetrics } from "convex/server";
+import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
@@ -39,14 +39,7 @@ export class Runs {
         "EMBEDDED_INVALID_ARGUMENT",
         `Embedded mutation argument ${Transport.FIELD} is reserved.`,
       );
-    const before = Runs.#writes(await this.ctx.meta.getTransactionMetrics());
-    try {
-      return await target.replay(guarded, step.functionName, authored, step, opened);
-    } catch (error) {
-      if (Runs.#writes(await this.ctx.meta.getTransactionMetrics()) !== before)
-        throw hostedError("EMBEDDED_INVARIANT", "a record's failed step wrote");
-      throw error;
-    }
+    return await target.replay(guarded, step.functionName, authored, step, opened);
   }
 
   async #patch({ patch }: Step): Promise<void> {
@@ -67,17 +60,6 @@ export class Runs {
       if (at === null) continue;
       await db.patch(table, at, value);
     }
-  }
-
-  static #writes(this: void, metrics: TransactionMetrics): number {
-    return (
-      metrics.documentsWritten.used +
-      metrics.bytesWritten.used +
-      metrics.functionsScheduled.used +
-      metrics.scheduledFunctionArgsBytes.used +
-      metrics.filesWritten.used +
-      metrics.fileWriteBytes.used
-    );
   }
 
   static async limit(this: void, meter: Meter, error: unknown): Promise<string | undefined> {
