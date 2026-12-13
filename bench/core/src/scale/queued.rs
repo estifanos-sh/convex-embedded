@@ -68,6 +68,11 @@ impl std::ops::Index<usize> for Turn {
 /// class took.
 struct Why {
     phases: Vec<(&'static str, u64)>,
+    /// The process's page faults, minor and major, from `/proc/self/stat`.
+    faults: u64,
+    /// The thread's ns on a CPU and waiting for one, from `/proc/thread-self/schedstat`: a turn's
+    /// wall beyond the two is time it was blocked.
+    ran: [u64; 2],
     syncs: u64,
     orders: u64,
     bytes: [u64; Class::ALL.len()],
@@ -138,9 +143,31 @@ fn wrote() -> u64 {
     storage::held::WROTE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The process's minor and major page faults so far, where the host reports them.
+fn faults() -> u64 {
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| {
+            let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+            Some(fields.get(7)?.parse::<u64>().ok()? + fields.get(9)?.parse::<u64>().ok()?)
+        })
+        .unwrap_or(0)
+}
+
+/// The thread's ns on a CPU and waiting in the run queue so far, where the host reports them.
+fn ran() -> [u64; 2] {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    let mut fields = stat
+        .split_whitespace()
+        .map(|field| field.parse::<u64>().unwrap_or(0));
+    [fields.next().unwrap_or(0), fields.next().unwrap_or(0)]
+}
+
 fn turn(driven: &mut Driven, inputs: Vec<CoreInput>) -> Result<(Turn, bool), String> {
     let (before, chars, keys, pieces) = (segments(), walked(), looked(), wrote());
     let files = storage::FILES.read();
+    let faulted = faults();
+    let started = ran();
     drop(clock::taken());
     let began = Instant::now();
     let (usage, busy) = HEAP.measure(|| driven.once(inputs));
@@ -150,6 +177,11 @@ fn turn(driven: &mut Driven, inputs: Vec<CoreInput>) -> Result<(Turn, bool), Str
     phases.sort_unstable_by_key(|(_, ns)| std::cmp::Reverse(*ns));
     let why = Why {
         phases,
+        faults: faults() - faulted,
+        ran: {
+            let ended = ran();
+            [ended[0] - started[0], ended[1] - started[1]]
+        },
         syncs: after
             .iter()
             .zip(files.iter())
@@ -330,10 +362,14 @@ fn slowest(label: &str, turns: &[&Turn]) {
     for (rank, turn) in ranked.iter().take(3).enumerate() {
         let accounted: u64 = turn.why.phases.iter().map(|(_, ns)| ns).sum();
         println!(
-            "queued {label} slowest #{}: {} wall, {} in no phase, {} syncs, {} orders, bytes {}; {}",
+            "queued {label} slowest #{}: {} wall, {} on a CPU, {} waiting for one, {} in no phase, {} allocations, {} page faults, {} syncs, {} orders, bytes {}; {}",
             rank + 1,
             ms(turn[0]),
+            ms(turn.why.ran[0]),
+            ms(turn.why.ran[1]),
             ms(turn[0].saturating_sub(accounted)),
+            turn[1],
+            turn.why.faults,
             turn.why.syncs,
             turn.why.orders,
             ["log", "manifest", "segment", "arena", "outbox", "kept"]

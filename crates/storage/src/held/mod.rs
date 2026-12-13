@@ -808,6 +808,8 @@ impl Chars {
 
     /// docs/spec/fields/held.yaml, Gap
     fn collect(&mut self) -> Result<(), StorageError> {
+        #[cfg(feature = "counters")]
+        let _phase = crate::Phase::enter("held collect");
         let floor = self.floor();
         self.retained = self.retained.split_off(&(floor + 1));
         self.unarrive();

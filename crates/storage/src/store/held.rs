@@ -825,6 +825,8 @@ impl Txn<'_> {
         at: Option<i64>,
         work: &mut dyn FnMut(&mut Holds) -> Result<Shown, StorageError>,
     ) -> Result<Written, StorageError> {
+        #[cfg(feature = "counters")]
+        let _phase = crate::Phase::enter("held pass");
         let mut holds = self.holds()?;
         self.held_open(&mut holds, names)?;
         for name in names {

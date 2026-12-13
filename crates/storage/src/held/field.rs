@@ -895,6 +895,8 @@ impl Field {
         writer: Writer,
         pair: Pair,
     ) -> Result<Vec<i64>, StorageError> {
+        #[cfg(feature = "counters")]
+        let _phase = crate::Phase::enter("held mint");
         let minted = match self {
             Self::Text(chars) => chars.mint(limit, Some(writer))?.minted,
             Self::Kinds(containers) => containers.mint(limit),
@@ -1207,6 +1209,8 @@ impl Field {
 
     /// docs/spec/fields/held.yaml, Flushed
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
+        #[cfg(feature = "counters")]
+        let _phase = crate::Phase::enter("held flush");
         match self {
             Self::Text(chars) => chars.flush(),
             Self::Kinds(containers) => containers.flush(),
