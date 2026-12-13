@@ -437,7 +437,7 @@ Port:
     the answers its page was last handed (fields/base.yaml, Device), its parent span, its scheduled
     job, and whether it may name an internal function. A new owner may run again only a mutation by
     its id and receipt, a query, a flush and the identity reads and writes (runtime/tabs.yaml, Judge);
-    the rest have side effects nothing fences. The devtools window, uploads and the reports run as a
+    the rest have side effects nothing fences. The devtools window and the reports run as a
     call's provider, in that identity's partition. An error crosses with its code, refusal, name,
     message and stack and is rebuilt as the same typed error; an application's `ConvexError` crosses
     with its `data`, as does a rejected write's (mutations/revisions.yaml, Denial), and an error

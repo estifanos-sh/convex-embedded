@@ -659,7 +659,6 @@ const MADE_AS: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "query",
   "mutation",
   "action",
-  "upload",
   "rows.read",
   "rows.write",
   "rows.delete",
