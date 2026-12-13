@@ -613,6 +613,8 @@ pub(crate) struct PushLane {
     placed: Vec<storage::PlacedHeld>,
     /// docs/spec/sync/peers.yaml, Ranked
     left: Vec<storage::LeftHeld>,
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub(crate) followed: Vec<String>,
     /// docs/spec/fields/log.yaml, Unlanded
     pub(crate) keyed: bool,
     /// docs/spec/fields/sequencer.yaml, Lag
@@ -969,6 +971,9 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };
+        for name in self.followed.drain(..) {
+            held.hold(&name);
+        }
         Self::took(held, &mut self.watch, session)?;
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));

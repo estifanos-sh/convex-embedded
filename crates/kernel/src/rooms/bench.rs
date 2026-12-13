@@ -314,7 +314,7 @@ impl Bench {
         table: &str,
         row: &str,
     ) -> Result<(), StorageError> {
-        let moved = self.rooms.landed(store, table, row)?;
+        let moved = self.rooms.landed(store, table, row, self.connected)?;
         self.moved.join(moved);
         Ok(())
     }

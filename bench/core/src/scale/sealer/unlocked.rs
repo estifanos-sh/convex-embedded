@@ -577,6 +577,21 @@ fn locked(
     if keys.state().is_none_or(|(unlocked, ..)| unlocked) {
         return Err("a fresh device not locked".to_owned());
     }
+    if keys.request().is_some() {
+        return Err("an unpublished device showed a request".to_owned());
+    }
+    let device = Device::new(seed).map_err(fail)?;
+    let name = device.holder().public();
+    keys.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("published:{}", Hex::encode(name)),
+        result: Ok(Value::Null),
+    }]);
+    if keys.request().is_some() {
+        return Err("a missing public made a request visible".to_owned());
+    }
+    if !published(&mut keys, name, device.holder().published()) || keys.request().is_none() {
+        return Err("a published device showed no request".to_owned());
+    }
     Ok(keys)
 }
 
@@ -724,6 +739,11 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         result: Ok(Value::Object(answer)),
     }]);
     deployment.served(&mut fresh);
+    published(
+        &mut fresh,
+        device.holder().public(),
+        device.holder().published(),
+    );
     acted.ended = u64::from(
         refused
             && substituted

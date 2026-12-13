@@ -499,7 +499,8 @@ impl Core {
         if !row.fields.is_empty() {
             return;
         }
-        match self.peers.landed(&self.store, &row.table, &row.id) {
+        let online = matches!(&self.client, ClientState::Active(client) if client.connected());
+        match self.peers.landed(&self.store, &row.table, &row.id, online) {
             Ok(moved) => {
                 self.rendered(now, moved);
             }

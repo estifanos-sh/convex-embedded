@@ -491,7 +491,9 @@ impl Keys {
                 fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, &Value::Null))
             }
             // docs/spec/sync/keys.yaml, Approved
-            "published" => fixed::<32>(rest).is_some_and(|name| self.act_unpublished(&name)),
+            "published" => {
+                fixed::<32>(rest).is_some_and(|name| self.act_published(&name, &Value::Null))
+            }
             "escrow" => self.unescrowed(rest, refusal),
             _ => false,
         }

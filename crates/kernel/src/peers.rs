@@ -109,7 +109,7 @@ pub(crate) struct Peers {
 enum RoomWork {
     Down,
     Land(Vec<u8>),
-    Landed(String, String),
+    Landed(String, String, bool),
 }
 
 impl RoomWork {
@@ -117,7 +117,7 @@ impl RoomWork {
         match self {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
-            Self::Landed(table, row) => rooms.landed(store, table, row),
+            Self::Landed(table, row, online) => rooms.landed(store, table, row, *online),
         }
     }
 }
@@ -314,20 +314,24 @@ impl Peers {
         store: &EmbeddedStore,
         table: &str,
         row: &str,
+        online: bool,
     ) -> Result<Moved, StorageError> {
         if self.unread.is_none() {
-            let result = self.rooms.landed(store, table, row);
+            let result = self.rooms.landed(store, table, row, online);
             if let Err(error) = &result
                 && error.rereads()
             {
                 self.unread = Some((
                     store.identity().key(),
-                    VecDeque::from([RoomWork::Landed(table.to_owned(), row.to_owned())]),
+                    VecDeque::from([RoomWork::Landed(table.to_owned(), row.to_owned(), online)]),
                 ));
             }
             return result;
         }
-        self.room_work(store, RoomWork::Landed(table.to_owned(), row.to_owned()))
+        self.room_work(
+            store,
+            RoomWork::Landed(table.to_owned(), row.to_owned(), online),
+        )
     }
 
     fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) -> Result<Moved, StorageError> {

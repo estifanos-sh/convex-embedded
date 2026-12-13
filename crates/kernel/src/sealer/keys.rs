@@ -885,6 +885,8 @@ pub(crate) struct Keys {
     partition: String,
     user: String,
     device: Device,
+    /// docs/spec/sync/seal.yaml, Requested
+    publication: acts::Asked<()>,
     holdings: Holdings,
     /// docs/spec/sync/sealer.yaml, Holdings
     rings: BTreeMap<Digest, Ring>,
@@ -1207,6 +1209,7 @@ impl Keys {
             partition,
             user,
             device,
+            publication: acts::Asked::Unanswered,
             holdings: Holdings::default(),
             rings: BTreeMap::new(),
             logs: BTreeMap::new(),

@@ -209,9 +209,10 @@ impl Client {
         (outbox, watches): (&mut Outbox, &mut Watches),
     ) {
         watches.placed(&moved.rows, outbox);
-        if moved.placed.is_empty() && moved.left.is_empty() {
+        if moved.placed.is_empty() && moved.left.is_empty() && moved.followed.is_empty() {
             return;
         }
+        self.driver.followed(now, moved.followed);
         self.driver.placed(now, moved.placed);
         self.driver.left(now, moved.left);
         for effect in self.driver.effects() {

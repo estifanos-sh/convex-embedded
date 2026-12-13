@@ -157,6 +157,7 @@ impl Rooms {
         store: &EmbeddedStore,
         table: &str,
         row: &str,
+        online: bool,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
         if self.held.is_empty() {
@@ -169,10 +170,27 @@ impl Rooms {
             (table.to_owned(), row.to_owned()),
             (table.to_owned(), id.clone()),
         ]);
+        let followed = if online {
+            let image = super::stored(store, table, row)?;
+            if self
+                .held
+                .values()
+                .any(|room| (room.stream.rule())(table, row, image.as_ref()))
+            {
+                store.fields().prepare(&[(table.to_owned(), id.clone())])?
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
         let held = &mut self.held;
         store.rooms().event(|event| {
             let mut holds = false;
-            let mut moved = Moved::default();
+            let mut moved = Moved {
+                followed,
+                ..Moved::default()
+            };
             for room in held.values_mut() {
                 let (held, shown) = room.stream.holds_in(event, table, row)?;
                 holds |= held;

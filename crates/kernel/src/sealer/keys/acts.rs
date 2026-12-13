@@ -229,8 +229,9 @@ impl Keys {
                 .map(|(_, code)| code.text()),
             fingerprint: Fingerprint::new(&root).text(),
             unverified: Vec::new(),
-            request: Request::new(&self.device, &root)
-                .ok()
+            request: matches!(self.publication, Asked::Answered(Some(())))
+                .then(|| Request::new(&self.device, &root).ok())
+                .flatten()
                 .map(|request| request.text()),
         })
     }
@@ -1114,6 +1115,16 @@ impl Keys {
         &self,
         reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
     ) {
+        if self.own_root().is_some() && !self.unlocked() {
+            let name = Hex::encode(self.device.holder().public());
+            reads.insert(
+                format!("published:{name}"),
+                super::read(
+                    super::PUBLISHED,
+                    super::args(&[("name", super::text(&name))]),
+                ),
+            );
+        }
         let (kind, root, member) = match &self.act {
             Some(Act::Join { root, link, .. }) => ("link", root, link.key()),
             Some(Act::Reset { root, rescue, .. }) => ("rescue", root, rescue.key()),
@@ -1149,6 +1160,20 @@ impl Keys {
 
     /// docs/spec/sync/seal.yaml, Requested
     pub(super) fn act_published(&mut self, name: &[u8; 32], value: &value::Value) -> bool {
+        if name == self.device.holder().public() {
+            let published = value
+                .get("public")
+                .and_then(super::bytes_of)
+                .and_then(super::public_of)
+                .filter(|public| public == self.device.holder().published())
+                .map(|_| ());
+            let moved = match &self.publication {
+                Asked::Unanswered => true,
+                Asked::Answered(held) => *held != published,
+            };
+            self.publication = Asked::Answered(published);
+            return moved;
+        }
         let Some(Act::Approve {
             request, public, ..
         }) = &mut self.act
@@ -1164,21 +1189,6 @@ impl Keys {
             .and_then(super::public_of)
             .filter(|held| request.names_public(held));
         *public = Asked::Answered(published);
-        true
-    }
-
-    /// docs/spec/sync/keys.yaml, Approved
-    pub(super) fn act_unpublished(&mut self, name: &[u8; 32]) -> bool {
-        let Some(Act::Approve {
-            request, public, ..
-        }) = &mut self.act
-        else {
-            return false;
-        };
-        if request.name() != name {
-            return false;
-        }
-        *public = Asked::Answered(None);
         true
     }
 

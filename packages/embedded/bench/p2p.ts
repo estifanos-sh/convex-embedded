@@ -622,7 +622,7 @@ const latencies = (from: Host, to: Host, since: number): Array<{ ms: number; at:
     return match === null ? [] : [{ n: Number(match[1]), at: line.at }];
   });
   return wrote.flatMap(({ i, at }) => {
-    const seen = saw.find(({ n }) => n >= i);
+    const seen = saw.find(({ n }) => n === i);
     return seen === undefined ? [] : [{ ms: seen.at - at, at: seen.at }];
   });
 };
@@ -849,8 +849,6 @@ try {
         "idle",
         link,
         "offline",
-        exchange(own, theirs),
-        "idle",
       ];
       if (invited) {
         await Promise.all([a.launch(tail(mine.a, mine.b)), b.launch(tail(mine.b, mine.a))]);
@@ -868,8 +866,12 @@ try {
       await Promise.all([a.clock?.(), b.clock?.()]);
       const before = await relay.carried();
       await cut(true);
+      await backend.stop();
+      result.deploymentStopped = true;
+      await Promise.all([done(a, "offline", marks.a), done(b, "offline", marks.b)]);
       const cutAt = Date.now();
       const steps = { a: exchange(mine.a, mine.b), b: exchange(mine.b, mine.a) };
+      await Promise.all([a.launch([steps.a, "idle"]), b.launch([steps.b, "idle"])]);
       // A write still unshown when the guard ends is waited for after the return, so a run tells
       // one delayed until the deployment carries it from one lost (Principle 5).
       const ended = await Promise.allSettled([
@@ -885,6 +887,20 @@ try {
       const exchangeEnd = await relay.carried();
       const relayBytes = exchangeEnd - before;
       result.relayBytes = relayBytes;
+      const ab = latencies(a, b, 0).map((one) => one.ms);
+      const ba = latencies(b, a, 0).map((one) => one.ms);
+      result.aToB = {
+        crossed: ab.length,
+        p50: percentile(ab, 0.5),
+        p99: percentile(ab, 0.99),
+        max: percentile(ab, 1),
+      };
+      result.bToA = {
+        crossed: ba.length,
+        p50: percentile(ba, 0.5),
+        p99: percentile(ba, 0.99),
+        max: percentile(ba, 1),
+      };
       // The relay's traffic still cut and linked with nothing written, over as long as the exchange
       // took: the keepalives and probes the exchange's count also holds. A relayed write is at
       // least one datagram of the writer's frame each way it crosses, so writes relayed carry at
@@ -896,6 +912,7 @@ try {
         result.excessBytes = relayBytes - baseline;
         result.path = relayBytes - baseline > 2 * writes * 64 ? "relay" : "direct";
       }
+      await backend.restart();
       await cut(false);
       const restored = Date.now();
       await Promise.all([done(a, steps.a, marks.a), done(b, steps.b, marks.b)]);
@@ -920,18 +937,6 @@ try {
         }).length;
       const wentBack = { a: back(a), b: back(b) };
       result.wentBack = wentBack;
-      // Crossed while cut: shown before the deployment returned. A receiver whose exchange ended
-      // before the return showed every write while cut; its lines' host times carry the skew
-      // estimate, which can put the last within milliseconds past `restored`.
-      const cutFor = (at: number) => (ended[at]?.status === "fulfilled" ? Infinity : restored);
-      const ab = latencies(a, b, 0)
-        .filter((one) => one.at < cutFor(1))
-        .map((one) => one.ms);
-      const ba = latencies(b, a, 0)
-        .filter((one) => one.at < cutFor(0))
-        .map((one) => one.ms);
-      result.aToB = { crossed: ab.length, p50: percentile(ab, 0.5), max: percentile(ab, 1) };
-      result.bToA = { crossed: ba.length, p50: percentile(ba, 0.5), max: percentile(ba, 1) };
       const landed = { a: dumped(a, settled.a), b: dumped(b, settled.b) };
       result.landed = landed;
       const held = [landed.a, landed.b].flatMap((pages) => [pages[mine.a], pages[mine.b]]);
@@ -966,6 +971,7 @@ try {
     const line = JSON.stringify(result);
     process.stdout.write(`${line}\n`);
     appendFileSync(report, `${line}\n`);
+    if (result.pass !== true) process.exitCode = 1;
   }
 } finally {
   await meet?.end();

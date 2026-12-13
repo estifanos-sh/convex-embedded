@@ -581,6 +581,14 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
+    pub fn followed(&mut self, now: value::Time, names: Vec<String>) {
+        if !names.is_empty() {
+            self.pushes.followed.extend(names);
+            self.event(now, Event::Listed);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn left(&mut self, now: value::Time, left: Vec<storage::LeftHeld>) {
         if !left.is_empty() {
             self.pushes.leave(left);

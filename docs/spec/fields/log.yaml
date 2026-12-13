@@ -2338,8 +2338,10 @@ Unrendered:
 Followed:
   rule: >-
     A device follows a field from its first local write, a run's read of a field it holds no
-    value of, or a member's frame placed into a field it has not landed (sync/peers.Placed), the
-    placement itself the event that starts the follow, so a member that only watches the row
+    value of, or, for a held field of a row in a room this end holds, the row's disclosure while
+    online or the room's opening over an already disclosed row (sync/peers.Ranked). A member's
+    frame placed into a field it has not landed also starts the follow (sync/peers.Placed), the
+    disclosure, opening or placement itself the event that starts it, so a member that only watches the row
     shows the frame once its feed lands the log, never waiting for a write of its own, for as long
     as it holds the row, reading nothing while the row's pages have left
     (sync/pages.yaml, Closed); a list's read never folds. Pages never overwrite a
@@ -2383,9 +2385,12 @@ Unlanded:
     landing ends the wait, as the read's refusal does, the record then going as it stands for the
     deployment to judge; a device that reopens asks at once for every field with an unsent record,
     and one whose push stops at a waiting record asks in that turn for every field the records
-    queued behind it write. A field a co-member's room record places into is seeded from the
-    row's value so too, and its chunks asked for from that placement on, though no record of this
-    device's waits on them (sync/peers.yaml, Ranked). A record of a row a record earlier in the same call inserts, the
+    queued behind it write. A held field of a row in a room this end holds is prepared from its
+    online disclosure, or the room's opening over a row already disclosed: its canonical chunks
+    are asked for then, though no record of this device's waits on them. A field a co-member's
+    room record places into before that preparation is seeded from the row's value so too,
+    subject to the seed-digest check (sync/peers.yaml, Placed), and its chunks asked for from that
+    placement on (sync/peers.yaml, Ranked). A record of a row a record earlier in the same call inserts, the
     field holding no answer, waits for none: no transaction reads that row before the call commits
     (Born), so the field's first state is the seed of the value the insert stored, the one the
     device seeded from, and each such record goes keyed on it, carrying that value's digest as

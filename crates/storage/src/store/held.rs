@@ -603,6 +603,32 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked; docs/spec/fields/log.yaml, Followed
+    pub(crate) fn held_prepare(
+        &self,
+        rows: &[(String, String)],
+    ) -> Result<Vec<String>, StorageError> {
+        let mut names = Vec::new();
+        let mut held = self.holds()?;
+        for (table, row) in rows {
+            let runtime = self.store().runtime(table)?;
+            for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
+                if !holds(kind) || self.fields_grant(table, row, &def.field)?.is_none() {
+                    continue;
+                }
+                let name = super::reference(table, row, &def.field);
+                self.held_open(&mut held, [&name])?;
+                if !held.fields.contains_key(&name) {
+                    self.held_seeded(&mut held, &name, (table, row, &def.field))?;
+                }
+                names.push(name);
+            }
+        }
+        self.held_flush(&mut held, &names)?;
+        held.follow(&names);
+        Ok(names)
+    }
+
     fn held_seeded(
         &self,
         holds: &mut Holds,

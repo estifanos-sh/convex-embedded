@@ -21,9 +21,9 @@
 //! - `planted`: Alice plants two nodes in the vault row's own tree (`vaults:plant`), online, which
 //!   both devices show.
 //! - `unlanded`: both offline, Alice moves the tree's second node first; Bob, who never wrote the
-//!   tree, holds none of its chunks, so her record waits for them and he shows `[1, 2]` until both
-//!   return (Placed). Alice moves it back online, and Bob plants a third node the deployment then
-//!   prunes, so his device holds the tree's chunks from here on.
+//!   tree, followed its chunks when the room disclosed it, so he shows `[2, 1]` offline and after
+//!   both return (Ranked). Alice moves it back online, and Bob plants a third node the deployment
+//!   then prunes.
 //! - `offline`: both leave the deployment; each writes a sealed row (`vaults:write`), which shows
 //!   on its own device, and its frame crosses the link with its body, the insert whole to the
 //!   co-member as to every member of the room, so each device shows both rows
@@ -2333,11 +2333,10 @@ fn prune(world: &mut World, vault: &Value, n: f64) -> Result<(), String> {
 }
 
 /// `unlanded`: both offline, Alice moves the tree's second node first. Bob never wrote the tree,
-/// so he holds none of its chunks, and Alice's record is keyed on the deployment's head, not on a
-/// seed of his row: it waits, Bob showing `[1, 2]` until both return, then `[2, 1]`, never a
-/// fold over keys Alice never held. Alice then moves it back online, and Bob plants and the
-/// deployment prunes a third node online, so his device holds the tree's chunks from here on
-/// (docs/spec/sync/peers.yaml, Placed).
+/// but its online disclosure followed its canonical chunks, so her record folds offline over
+/// keys both held. Bob shows `[2, 1]` offline and after both return. Alice then moves it back
+/// online, and Bob plants and the deployment prunes a third node online
+/// (docs/spec/sync/peers.yaml, Ranked).
 fn unlanded(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
     for at in 0..2 {
         world.network(at, false)?;
@@ -2352,9 +2351,9 @@ fn unlanded(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(),
     let returned = world.peers.get(1).and_then(pages);
     judged.check(
         "unlanded",
-        wrote.is_ok() && crossed > 0 && offline == Some(vec![1, 2]) && returned == Some(vec![2, 1]),
+        wrote.is_ok() && crossed > 0 && offline == Some(vec![2, 1]) && returned == Some(vec![2, 1]),
         format!(
-            "alice moved 2 first offline: {}; {crossed} byte(s) crossed the link; bob, holding none of the tree's chunks, showed {offline:?} offline and {returned:?} once both returned",
+            "alice moved 2 first offline: {}; {crossed} byte(s) crossed the link; bob, who never wrote the tree, showed {offline:?} offline and {returned:?} once both returned",
             wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );

@@ -234,6 +234,8 @@ Requested:
     are refused `EMBEDDED_PEER_REFUSED`), holds one public a name under a principal, and answers
     `_embedded/keyrings:published` with the one a name names among the caller's own principal's
     devices, one indexed read, and no other principal's.
+    A locked device shows its request only after that read answers its own public under its name;
+    while the public is absent it keeps the subscription, whose publication answer ends the wait.
     The approving device reads it by the request's name, online, and takes it only when its name
     is the request's, so the QR still pins the key and a deployment that answers another public
     is refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing, as is a request whose public the

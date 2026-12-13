@@ -346,12 +346,15 @@ class Device {
       "pages:blocks",
       { id: other.page, paginationOpts: HELD },
       (answer) => {
-        const letters = (Device.first(answer)?.text ?? "").replace(/[^a-z]/g, "").length;
+        const content = Device.first(answer)?.text ?? "";
+        const letters = content.replace(/[^a-z]/g, "").length;
+        const expected = `-${LETTERS.repeat(Math.ceil(letters / LETTERS.length)).slice(0, letters)}`;
+        if (content !== expected) return undefined;
         if (letters > seen) {
           seen = letters;
           this.print(`saw ${seen}`);
         }
-        return seen >= n ? true : undefined;
+        return letters === n ? true : undefined;
       },
     );
     for (let at = 0; at < n; at++) {

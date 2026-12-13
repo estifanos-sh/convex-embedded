@@ -203,6 +203,7 @@ pub struct Moved {
     pub rows: Vec<(String, String)>,
     pub placed: Vec<storage::PlacedHeld>,
     pub left: Vec<storage::LeftHeld>,
+    pub followed: Vec<String>,
 }
 
 impl Moved {
@@ -211,11 +212,15 @@ impl Moved {
         self.rows.extend(other.rows);
         self.placed.extend(other.placed);
         self.left.extend(other.left);
+        self.followed.extend(other.followed);
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.placed.is_empty() && self.left.is_empty()
+        self.rows.is_empty()
+            && self.placed.is_empty()
+            && self.left.is_empty()
+            && self.followed.is_empty()
     }
 }
 
@@ -554,6 +559,7 @@ impl Stream {
             rows,
             placed: rendered.placed,
             left: rendered.left,
+            ..Moved::default()
         }
     }
 

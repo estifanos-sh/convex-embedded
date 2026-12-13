@@ -277,7 +277,7 @@ impl Rooms {
                         )?;
                     }
                     self.told = None;
-                    let (stream, shown) = self.opened(store, &mut seat, (key, secret))?;
+                    let (stream, shown) = self.opened(store, &mut seat, (key, secret), online)?;
                     moved.join(shown);
                     opened = true;
                     Room {
@@ -326,7 +326,31 @@ impl Rooms {
         store: &Arc<EmbeddedStore>,
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
+        online: bool,
     ) -> Result<(Stream, Moved), StorageError> {
+        let mut followed = Vec::new();
+        if online {
+            let mut rows = BTreeSet::new();
+            for page in store.remote().held().list()? {
+                for print in page
+                    .prints
+                    .iter()
+                    .filter(|print| seat.tables.contains_key(print.table.as_ref()))
+                {
+                    if (seat.rule)(
+                        &print.table,
+                        &print.id,
+                        stored(store, &print.table, &print.id)?.as_ref(),
+                    ) && let Some(id) = filed(store, &print.table, &print.id)?
+                    {
+                        rows.insert((print.table.to_string(), id));
+                    }
+                }
+            }
+            followed = store
+                .fields()
+                .prepare(&rows.into_iter().collect::<Vec<_>>())?;
+        }
         let mut stream = Stream::new(
             (Arc::clone(store), seat.scope.ordered()),
             seat.root,
@@ -341,6 +365,7 @@ impl Rooms {
         );
         let mut moved = Self::logged(&mut stream, &seat.before, &seat.log);
         moved.join(stream.restore()?.1);
+        moved.followed.extend(followed);
         for (handle, carried) in &self.carried {
             if carried.scope == seat.scope
                 && let Some(link) = self.links.get(&carried.link)
