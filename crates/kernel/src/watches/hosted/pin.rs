@@ -7,14 +7,15 @@ use crate::client::Client;
 use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::registry::{self};
 use crate::handlers::tracker::Paged;
-use crate::handlers::{Pins, Reads};
+use crate::handlers::{Ends, Pins, Reads};
+use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
 use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Lens, Served, at, ended_at, ends_at, following, last, past, provisional, ran,
-    same, seam, withheld,
+    Cover, Kept, Lens, Served, at, ended_at, ends_at, last, past, provisional, ran, same, seam,
+    withheld,
 };
 
 impl Watches {
@@ -186,10 +187,15 @@ impl Watches {
             return false;
         };
         let view = &entry.view;
+        let matches_end = match &view.ends {
+            Ends::Unpinned => false,
+            Ends::Copied(_) => true,
+            Ends::Named(ends) => {
+                ends.len() == 1 && ends.get(&read.key) == Some(&read.continue_cursor)
+            }
+        };
         view.end.is_none()
-            && view.ends.len() == 1
-            && (view.ends.get(&read.key) == Some(&read.continue_cursor)
-                || view.ends.contains_key(""))
+            && matches_end
             && view
                 .described
                 .as_ref()
@@ -201,76 +207,102 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(super) fn pin(&mut self, watch: Watch, reads: &Reads, served: &Served) {
+    pub(super) fn pin(
+        &mut self,
+        watch: Watch,
+        reads: &Reads,
+        served: &Served,
+        outbox: &mut Outbox,
+    ) {
         // docs/spec/queries/pagination.yaml, Reloaded
         let emptied = served
             .cache
             .as_ref()
             .is_some_and(|cache| cache.open && cache.empty);
-        let unpinned: BTreeSet<&String> = match self.watched.get(&watch) {
-            Some(entry) if emptied => reads
-                .pages
-                .iter()
-                .filter(|read| read.pinned)
-                .filter(|read| {
-                    entry
-                        .view
-                        .ends
-                        .get(&read.key)
-                        .or_else(|| entry.view.ends.get(""))
-                        .is_some_and(|end| !self.followed_at(watch, &read.key, end))
-                })
-                .map(|read| &read.key)
-                .collect(),
-            _ => BTreeSet::new(),
-        };
-        let copied_unpinned = match self.watched.get(&watch) {
-            Some(entry) if emptied && reads.pages.is_empty() => entry
-                .view
-                .ends
-                .get("")
-                .is_some_and(|end| !self.followed_at(watch, "", end)),
-            _ => false,
-        };
-        let Some(entry) = self.watched.get_mut(&watch) else {
-            return;
-        };
         let answered = served
             .cache
             .as_ref()
             .and_then(|cache| Some((!cache.open, cache.continued.clone()?)));
-        let mut ends = BTreeMap::new();
-        // docs/spec/runtime/dispatch.yaml, Copied
-        if reads.pages.is_empty() && !copied_unpinned {
-            if let Some(pinned) = entry.view.ends.get("") {
-                ends.insert(String::new(), pinned.clone());
-            } else if let Some((false, continued)) = answered.clone()
-                && (served.complete || served.pins)
-            {
-                ends.insert(String::new(), continued);
-            }
-        }
-        for read in &reads.pages {
-            if unpinned.contains(&read.key) {
-                continue;
-            }
-            if let Some(pinned) = entry.view.ends.get(&read.key) {
-                ends.insert(read.key.clone(), pinned.clone());
-                continue;
-            }
-            if read.pinned {
-                if entry.view.ends.contains_key("") {
-                    ends.insert(read.key.clone(), read.continue_cursor.clone());
+        let ends = if reads.pages.is_empty() {
+            let Some(current) = self
+                .watched
+                .get(&watch)
+                .map(|entry| entry.view.ends.clone())
+            else {
+                return;
+            };
+            // docs/spec/runtime/dispatch.yaml, Copied
+            match current {
+                Ends::Unpinned => match answered {
+                    Some((false, continued)) if served.complete || served.pins => {
+                        Ends::Copied(continued)
+                    }
+                    _ => Ends::Unpinned,
+                },
+                Ends::Copied(end) => {
+                    if emptied && !self.followed_at(watch, None, &end) {
+                        Ends::Unpinned
+                    } else {
+                        Ends::Copied(end)
+                    }
                 }
-                continue;
+                Ends::Named(mut map) => {
+                    if emptied {
+                        map.retain(|read, end| self.followed_at(watch, Some(read), end));
+                    }
+                    Ends::named(map)
+                }
             }
-            let (done, continued) = answered
-                .clone()
-                .unwrap_or_else(|| (read.is_done, read.continue_cursor.clone()));
-            if served.complete || (!done && served.pins) {
-                ends.insert(read.key.clone(), continued);
+        } else {
+            let unpinned: BTreeSet<&String> = match self.watched.get(&watch) {
+                Some(entry) if emptied => reads
+                    .pages
+                    .iter()
+                    .filter(|read| read.pinned)
+                    .filter(|read| {
+                        let pinned = match &entry.view.ends {
+                            Ends::Unpinned => None,
+                            Ends::Copied(end) => Some(end.as_str()),
+                            Ends::Named(ends) => ends.get(&read.key).map(String::as_str),
+                        };
+                        pinned.is_some_and(|end| !self.followed_at(watch, Some(&read.key), end))
+                    })
+                    .map(|read| &read.key)
+                    .collect(),
+                _ => BTreeSet::new(),
+            };
+            let Some(entry) = self.watched.get(&watch) else {
+                return;
+            };
+            let mut map = BTreeMap::new();
+            for read in &reads.pages {
+                if unpinned.contains(&read.key) {
+                    continue;
+                }
+                if let Ends::Named(prev) = &entry.view.ends
+                    && let Some(pinned) = prev.get(&read.key)
+                {
+                    map.insert(read.key.clone(), pinned.clone());
+                    continue;
+                }
+                if read.pinned {
+                    if matches!(entry.view.ends, Ends::Copied(_)) {
+                        map.insert(read.key.clone(), read.continue_cursor.clone());
+                    }
+                    continue;
+                }
+                let (done, continued) = answered
+                    .clone()
+                    .unwrap_or_else(|| (read.is_done, read.continue_cursor.clone()));
+                if served.complete || (!done && served.pins) {
+                    map.insert(read.key.clone(), continued);
+                }
             }
-        }
+            Ends::named(map)
+        };
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return;
+        };
         if ends == entry.view.ends {
             return;
         }
@@ -278,18 +310,54 @@ impl Watches {
         if entry.view.described.is_some() {
             self.keep(watch, None);
         }
-        self.ended(watch, &before);
+        self.ended(watch, &before, outbox);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(super) fn followed_at(&self, watch: Watch, read: &str, end: &str) -> bool {
+    pub(super) fn followed_at(&self, watch: Watch, read: Option<&str>, end: &str) -> bool {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return false;
         };
+        let key = match read {
+            Some(read) => at(read, end, &view.id),
+            None => seam(None, end, &view.id),
+        };
         self.hosts
             .seams
-            .get(&at(read, end, &view.id))
+            .get(&key)
             .is_some_and(|seam| seam.after.iter().any(|other| *other != watch))
+    }
+
+    pub(super) fn end_seams(ends: &Ends, id: &str) -> BTreeMap<String, bool> {
+        let mut seams = BTreeMap::new();
+        match ends {
+            Ends::Unpinned => {}
+            Ends::Copied(end) => {
+                seams.insert(seam(None, end, id), withheld(end));
+            }
+            Ends::Named(ends) => {
+                for (read, end) in ends {
+                    let is_withheld = withheld(end);
+                    for key in [at(read, end, id), provisional(read, id)] {
+                        *seams.entry(key).or_default() |= is_withheld;
+                    }
+                }
+            }
+        }
+        seams
+    }
+
+    pub(super) fn end_provisionals<'a>(
+        ends: &'a Ends,
+        id: &str,
+    ) -> BTreeMap<String, (&'a str, &'a str)> {
+        let mut out = BTreeMap::new();
+        if let Ends::Named(ends) = ends {
+            for (read, end) in ends {
+                out.insert(provisional(read, id), (read.as_str(), end.as_str()));
+            }
+        }
+        out
     }
 
     pub(in super::super) fn pins(&self, watch: Watch) -> Option<Pins> {
@@ -316,8 +384,8 @@ impl Watches {
                 );
             }
         }
-        for (read, end) in view.ends.iter().filter(|(_, end)| withheld(end)) {
-            for seam in following(read, end, &view.id) {
+        for (seam, is_withheld) in Self::end_seams(&view.ends, &view.id) {
+            if is_withheld {
                 self.closed(&seam, &mut pins.bounds);
             }
         }
@@ -334,57 +402,65 @@ impl Watches {
         for watch in &seam.after {
             if let Some(view) = self.watched.get(watch).map(|entry| &entry.view) {
                 out.extend(view.half.iter().map(|(_, end)| end.clone()));
-                out.extend(view.ends.values().cloned());
+                match &view.ends {
+                    Ends::Unpinned => {}
+                    Ends::Copied(end) => out.push(end.clone()),
+                    Ends::Named(ends) => out.extend(ends.values().cloned()),
+                }
             }
         }
     }
 
-    pub(super) fn ended(&mut self, watch: Watch, before: &BTreeMap<String, String>) {
+    pub(super) fn ended(&mut self, watch: Watch, before: &Ends, outbox: &mut Outbox) {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
         let (ends, id, start) = (view.ends.clone(), view.id.clone(), view.seam.clone());
         let half = view.half.as_ref().map(|(seam, _)| seam.clone());
-        let mut moved = false;
-        let added = ends.keys().filter(|read| !before.contains_key(*read));
-        for read in before.keys().chain(added) {
-            let (old, new) = (before.get(read), ends.get(read));
-            if old == new {
-                continue;
+        let old_seams = Self::end_seams(before, &id);
+        let new_seams = Self::end_seams(&ends, &id);
+        for seam in old_seams.keys() {
+            if !new_seams.contains_key(seam) && half.as_ref() != Some(seam) {
+                self.depart(watch, seam);
             }
-            moved = true;
-            let chained = provisional(read, &id);
-            let gone = old
-                .into_iter()
-                .flat_map(|old| [at(read, old, &id), chained.clone()]);
-            for seam in gone.filter(|seam| half.as_ref() != Some(seam)) {
-                self.depart(watch, &seam);
-            }
-            if let Some(end) = new {
-                for seam in [at(read, end, &id), chained.clone()] {
-                    let seam = self.hosts.seams.entry(seam).or_default();
-                    seam.before.insert(watch, withheld(end));
-                }
-            }
-            let pinned = new.cloned().or_else(|| self.holding(&chained, read));
-            self.repin(&chained, pinned);
         }
-        if let Some(start) = start.filter(|_| moved) {
+        for (seam, is_withheld) in &new_seams {
+            self.hosts
+                .seams
+                .entry(seam.clone())
+                .or_default()
+                .before
+                .insert(watch, *is_withheld);
+        }
+        let old_prov = Self::end_provisionals(before, &id);
+        let new_prov = Self::end_provisionals(&ends, &id);
+        for (chained, (read, _)) in &old_prov {
+            if !new_prov.contains_key(chained) {
+                let pinned = self.holding(chained, read);
+                self.repin(chained, pinned, outbox);
+            }
+        }
+        for (chained, (_, end)) in &new_prov {
+            if old_prov.get(chained).map(|(_, old)| *old) != Some(*end) {
+                self.repin(chained, Some((*end).to_owned()), outbox);
+            }
+        }
+        if let Some(start) = start.filter(|_| before != &ends) {
             self.bounded(&start, watch);
         }
     }
 
     pub(super) fn holding(&self, seam: &str, read: &str) -> Option<String> {
-        self.hosts
-            .seams
-            .get(seam)?
-            .before
-            .keys()
-            .find_map(|held| self.watched.get(held)?.view.ends.get(read).cloned())
+        self.hosts.seams.get(seam)?.before.keys().find_map(|held| {
+            match &self.watched.get(held)?.view.ends {
+                Ends::Unpinned | Ends::Copied(_) => None,
+                Ends::Named(ends) => ends.get(read).cloned(),
+            }
+        })
     }
 
     /// docs/spec/queries/pagination.yaml, Repin
-    pub(super) fn repin(&mut self, seam: &str, pinned: Option<String>) {
+    pub(super) fn repin(&mut self, seam: &str, pinned: Option<String>, outbox: &mut Outbox) {
         let Some(held) = self.hosts.seams.get_mut(seam) else {
             return;
         };
@@ -392,11 +468,12 @@ impl Watches {
             return;
         }
         held.pinned = pinned;
-        let chained: Vec<Watch> = held.after.iter().copied().collect();
-        for chained in chained {
-            self.keep(chained, None);
-            self.hosts.repinned.insert(chained);
-            self.again(chained);
+        let chained: BTreeSet<Watch> = held.after.iter().copied().collect();
+        for watch in &chained {
+            self.keep(*watch, None);
+        }
+        if !chained.is_empty() {
+            self.owe(chained, outbox);
         }
     }
 

@@ -428,7 +428,7 @@ impl Core {
                 {
                     self.replication.sessions += 1;
                 }
-                self.watches.started();
+                self.watches.started(&mut self.outbox);
                 self.hosted.started();
             }
             Err(failure) => {

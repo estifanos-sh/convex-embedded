@@ -2,8 +2,8 @@
 
 use super::super::Watches;
 use super::super::scope::{Held, Watch};
-use crate::handlers::cursor::Cursor;
 use crate::handlers::registry::{self, Placement};
+use crate::outbox::Outbox;
 use remote::RemoteSubscription;
 use std::collections::BTreeSet;
 use storage::StorageError;
@@ -13,11 +13,11 @@ use super::{Described, Last, Lens, SPAN, unpaged};
 
 impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Formed
-    pub(super) fn forget(&mut self) {
+    pub(super) fn forget(&mut self, outbox: &mut Outbox) {
         let watches: Vec<Watch> = self.watched.keys().copied().collect();
         for watch in watches {
             let was = self.hosts.scoped.contains(&watch);
-            let scoped = self.rescope(watch);
+            let scoped = self.rescope(watch, outbox);
             self.keep(watch, None);
             let healing = self
                 .watched
@@ -35,14 +35,19 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
-    pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool) -> Option<bool> {
+    pub(crate) fn scoped(
+        &mut self,
+        watch: Watch,
+        hosted: bool,
+        outbox: &mut Outbox,
+    ) -> Option<bool> {
         let entry = self.watched.get_mut(&watch)?;
         if entry.view.hosted == hosted {
             return Some(false);
         }
         entry.view.hosted = hosted;
         let was = self.hosts.scoped.contains(&watch);
-        let scoped = self.rescope(watch);
+        let scoped = self.rescope(watch, outbox);
         if scoped == was {
             return Some(false);
         }
@@ -59,17 +64,17 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
-    pub(in super::super) fn rescope(&mut self, watch: Watch) -> bool {
+    pub(in super::super) fn rescope(&mut self, watch: Watch, outbox: &mut Outbox) -> bool {
         let scoped = self.hosts.replicates
             && self
                 .watched
                 .get(&watch)
                 .is_some_and(|entry| entry.view.hosted);
-        self.enroll(watch, scoped);
+        self.enroll(watch, scoped, outbox);
         scoped
     }
 
-    pub(super) fn enroll(&mut self, watch: Watch, scoped: bool) {
+    pub(super) fn enroll(&mut self, watch: Watch, scoped: bool, outbox: &mut Outbox) {
         if scoped == self.hosts.scoped.contains(&watch) {
             return;
         }
@@ -77,13 +82,10 @@ impl Watches {
             // docs/spec/runtime/dispatch.yaml, Pinned
             if let Some(entry) = self.watched.get_mut(&watch) {
                 let before = entry.view.ends.clone();
-                entry
-                    .view
-                    .ends
-                    .retain(|_, end| Cursor::decode(end).is_some_and(|end| !end.is_end()));
-                if entry.view.ends.len() != before.len() {
+                entry.view.ends.retain_open();
+                if entry.view.ends != before {
                     self.keep(watch, None);
-                    self.ended(watch, &before);
+                    self.ended(watch, &before, outbox);
                 }
             }
             self.hosts.scoped.insert(watch);
@@ -142,6 +144,9 @@ impl Watches {
         let Some(described) = &entry.view.described else {
             if scoped {
                 self.hosts.pending.insert(watch);
+            }
+            if !unmoved && !self.stalled(watch) && self.late.remove(&watch) {
+                self.again(watch);
             }
             return;
         };

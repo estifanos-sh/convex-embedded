@@ -7,7 +7,7 @@ use crate::client::Client;
 use crate::handlers::Pins;
 use crate::handlers::cursor::Cursor;
 use crate::handlers::tracker::{Paged, ReadEnd};
-use crate::handlers::{Done, ReadSet, key_of, stood};
+use crate::handlers::{Done, Ends, ReadSet, key_of, stood};
 use crate::outbox::Outbox;
 use binding::Scalar;
 use std::sync::Arc;
@@ -66,9 +66,12 @@ impl Watches {
         };
         let mut unread = Vec::new();
         for read in pages.iter().filter(|read| !read.pinned) {
+            let named_end = match &view.ends {
+                Ends::Named(ends) => ends.get(&read.key),
+                Ends::Unpinned | Ends::Copied(_) => None,
+            };
             let Some(((at, descending), end)) = read.window.zip(
-                view.ends
-                    .get(&read.key)
+                named_end
                     .and_then(|end| Cursor::decode(end))
                     .filter(|end| end.pin.is_none() && end.past.is_empty()),
             ) else {

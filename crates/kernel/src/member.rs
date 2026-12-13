@@ -289,7 +289,7 @@ impl Core {
             }
             input @ CoreInput::Jobs { local } => {
                 let reached = self.reaches();
-                self.watches.replicates(local);
+                self.watches.replicates(local, &mut self.outbox);
                 if reached != self.reaches() {
                     self.calls.landed();
                     self.hosted.settled();

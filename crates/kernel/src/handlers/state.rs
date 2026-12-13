@@ -321,10 +321,51 @@ pub(crate) enum Finished {
     Exceeded(String),
 }
 
+/// docs/spec/runtime/dispatch.yaml, Pinned, Copied
+#[derive(Default, Clone, PartialEq, Eq)]
+pub(crate) enum Ends {
+    #[default]
+    Unpinned,
+    Copied(String),
+    Named(BTreeMap<String, String>),
+}
+
+impl Ends {
+    pub(crate) fn named(ends: BTreeMap<String, String>) -> Self {
+        if ends.is_empty() {
+            Self::Unpinned
+        } else {
+            Self::Named(ends)
+        }
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        matches!(self, Self::Unpinned)
+    }
+
+    pub(crate) fn retain_open(&mut self) {
+        let open = |end: &str| super::cursor::Cursor::decode(end).is_some_and(|end| !end.is_end());
+        match self {
+            Self::Unpinned => {}
+            Self::Copied(end) => {
+                if !open(end) {
+                    *self = Self::Unpinned;
+                }
+            }
+            Self::Named(ends) => {
+                ends.retain(|_, end| open(end));
+                if ends.is_empty() {
+                    *self = Self::Unpinned;
+                }
+            }
+        }
+    }
+}
+
 /// docs/spec/runtime/dispatch.yaml, Pinned
 #[derive(Default, Clone)]
 pub(crate) struct Pins {
-    pub(crate) ends: BTreeMap<String, String>,
+    pub(crate) ends: Ends,
     pub(crate) starts: BTreeMap<String, String>,
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) from: Vec<String>,

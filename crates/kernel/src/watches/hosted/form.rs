@@ -5,7 +5,8 @@ use super::super::retained::Hold;
 use super::super::scope::Watch;
 use super::super::{Watches, unrange};
 use crate::handlers::cursor::Cursor;
-use crate::handlers::{Done, Reads};
+use crate::handlers::{Done, Ends, Reads};
+use crate::outbox::Outbox;
 use remote::RemoteCursor;
 use std::collections::BTreeSet;
 use storage::{ColValue, StorageError};
@@ -52,11 +53,18 @@ impl Watches {
         let Ok(cursor) = &view.cursor else {
             return Ok(None);
         };
-        let mut ends = view.ends.values();
-        let (pinned, others) = (ends.next(), ends.next());
-        if others.is_some() {
-            return Ok(None);
-        }
+        let pinned = match &view.ends {
+            Ends::Unpinned => None,
+            Ends::Copied(end) => Some(end.as_str()),
+            Ends::Named(ends) => {
+                let mut values = ends.values();
+                let (first, second) = (values.next(), values.next());
+                if second.is_some() {
+                    return Ok(None);
+                }
+                first.map(String::as_str)
+            }
+        };
         // docs/spec/queries/pagination.yaml, Halves
         if let Some(end) = &view.end {
             let apart = cursor
@@ -76,9 +84,7 @@ impl Watches {
         });
         let end = match Self::boundary(
             step,
-            asked
-                .or_else(|| pinned.and_then(|end| Cursor::decode(end)))
-                .as_ref(),
+            asked.or_else(|| pinned.and_then(Cursor::decode)).as_ref(),
             touched,
         )? {
             Boundary::None | Boundary::Unmapped => None,
@@ -263,12 +269,13 @@ impl Watches {
         watch: Watch,
         outcome: Option<(Done, Option<Value>, &Reads)>,
         lens: &Lens<'_>,
+        outbox: &mut Outbox,
         broken: &mut crate::broken::Broken,
     ) -> Shown {
         let Some((done, value, reads)) = outcome else {
             return Shown::Unloaded;
         };
-        let scoped = self.rescope(watch);
+        let scoped = self.rescope(watch, outbox);
         // docs/spec/runtime/dispatch.yaml, Served
         if let Some(failure) = self.hosts.terminal.as_ref().filter(|_| scoped) {
             let shown = Shown::Error(binding::CoreAnswer::Failed {
@@ -302,7 +309,7 @@ impl Watches {
                     Err(error) => Err(error.unwrap_or(StorageError::Ended)),
                 };
                 match job.and(outcome) {
-                    Ok(Ok(served)) => self.shown(watch, bytes, reads, served),
+                    Ok(Ok(served)) => self.shown(watch, bytes, reads, served, outbox),
                     Ok(Err(refused)) => self.failed(watch, reads, refused, true),
                     Err(error) => self.failed(watch, reads, failed(error), true),
                 }
@@ -333,6 +340,7 @@ impl Watches {
                             local: false,
                             pins: true,
                         },
+                        outbox,
                     ),
                     Ok(Ok(Landed::Run(landed))) => {
                         self.failed(watch, reads, answer_of(done), landed)

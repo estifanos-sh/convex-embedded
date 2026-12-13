@@ -2,10 +2,11 @@
 
 use super::super::Watches;
 use super::super::scope::Watch;
+use crate::handlers::Ends;
 use crate::outbox::Outbox;
 use value::Domain;
 
-use super::{Last, Shown, at, following, provisional, withheld};
+use super::{Last, Shown, following, withheld};
 
 impl Watches {
     /// docs/spec/sync/pages.yaml, Stand
@@ -24,7 +25,10 @@ impl Watches {
             let Some(view) = self.watched.get(watch).map(|entry| &entry.view) else {
                 continue;
             };
-            for (read, end) in &view.ends {
+            let Ends::Named(ends) = &view.ends else {
+                continue;
+            };
+            for (read, end) in ends {
                 let [at, chained] = following(read, end, &view.id);
                 if at != seam {
                     continue;
@@ -95,7 +99,7 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    pub(in super::super) fn retire(&mut self, watch: Watch) {
+    pub(in super::super) fn retire(&mut self, watch: Watch, outbox: &mut Outbox) {
         let Some(entry) = self.watched.get(&watch) else {
             return;
         };
@@ -108,13 +112,12 @@ impl Watches {
             .and_then(|described| described.held.as_ref())
             .map(|held| held.key().to_owned());
         let filed: Vec<(String, String)> = entry.view.filed.iter().cloned().collect();
-        for (read, end) in &ends {
-            let chained = provisional(read, &id);
-            for seam in [at(read, end, &id), chained.clone()] {
-                self.depart(watch, &seam);
-            }
+        for seam in Self::end_seams(&ends, &id).keys() {
+            self.depart(watch, seam);
+        }
+        for (chained, (read, _)) in Self::end_provisionals(&ends, &id) {
             if let Some(end) = self.holding(&chained, read) {
-                self.repin(&chained, Some(end));
+                self.repin(&chained, Some(end), outbox);
             }
         }
         if let Some((seam, _)) = &half {
@@ -129,7 +132,7 @@ impl Watches {
             }
             self.depart(watch, &seam);
         }
-        self.enroll(watch, false);
+        self.enroll(watch, false, outbox);
         for (table, id) in filed {
             let Some(moving) = self.hosts.moving.get_mut(&table) else {
                 continue;

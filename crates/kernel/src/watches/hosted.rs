@@ -109,7 +109,7 @@ pub(super) struct View {
     connected: bool,
     ran: Ran,
     /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(super) ends: BTreeMap<String, String>,
+    pub(super) ends: crate::handlers::Ends,
     seam: Option<String>,
     /// docs/spec/queries/pagination.yaml, Halves
     half: Option<(String, String)>,
@@ -193,7 +193,7 @@ impl View {
             last: Last::None,
             connected: false,
             ran: Ran::Answered,
-            ends: BTreeMap::new(),
+            ends: crate::handlers::Ends::Unpinned,
             seam,
             half,
             id,
@@ -309,8 +309,6 @@ pub(super) struct Hosts {
     copied: BTreeSet<Watch>,
     /// docs/spec/queries/watches.yaml, Late
     pub(in super::super) behind: BTreeSet<String>,
-    /// docs/spec/queries/pagination.yaml, Repin
-    pub(in super::super) repinned: BTreeSet<Watch>,
     /// docs/spec/runtime/dispatch.yaml, Formed
     faults: Vec<(&'static str, binding::Failure)>,
     /// docs/spec/runtime/dispatch.yaml, Readback
@@ -348,13 +346,16 @@ fn withheld(end: &str) -> bool {
 /// docs/spec/queries/pagination.yaml, Provisional
 /// docs/spec/runtime/dispatch.yaml, Copied
 fn seam(scope: Option<&str>, text: &str, id: &str) -> String {
-    let id = if Cursor::decode(text).is_some_and(|cursor| cursor.pin.is_some()) {
-        id
-    } else {
-        ""
-    };
+    if let Some(decoded) = Cursor::decode(text) {
+        if let (None, Some(sealed)) = (&decoded.pin, &decoded.sealed) {
+            return cursor::pin(&format!("sealed\0{sealed}"));
+        }
+        let id = if decoded.pin.is_some() { id } else { "" };
+        let scope = scope.unwrap_or_default();
+        return cursor::pin(&format!("{scope}\0{text}\0{id}"));
+    }
     let scope = scope.unwrap_or_default();
-    cursor::pin(&format!("{scope}\0{text}\0{id}"))
+    cursor::pin(&format!("{scope}\0{text}\0"))
 }
 
 fn provisional(read: &str, id: &str) -> String {
@@ -432,13 +433,13 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach
-    pub(crate) fn replicates(&mut self, replicates: bool) {
+    pub(crate) fn replicates(&mut self, replicates: bool, outbox: &mut Outbox) {
         if self.hosts.replicates == replicates {
             return;
         }
         let online = self.online();
         self.hosts.replicates = replicates;
-        self.forget();
+        self.forget(outbox);
         if online != self.online() {
             self.again_all();
         }
@@ -463,10 +464,15 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    pub(crate) fn started(&mut self) {
+    pub(crate) fn started(&mut self, outbox: &mut Outbox) {
         self.hosts.fresh = true;
+        self.behind.clear();
         self.hosts.behind.clear();
-        self.forget();
+        let late = std::mem::take(&mut self.late);
+        if !late.is_empty() {
+            self.owe(late, outbox);
+        }
+        self.forget(outbox);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
@@ -588,11 +594,10 @@ impl Watches {
                 again.insert(watch);
             }
         }
-        let copied = std::mem::take(&mut self.hosts.copied);
-        if !again.is_empty() || !copied.is_empty() {
+        if !again.is_empty() || !self.hosts.copied.is_empty() {
             self.version += 1;
             let at = self.version;
-            for watch in again.iter().chain(&copied) {
+            for watch in again.iter().chain(&self.hosts.copied) {
                 if self.watched.contains_key(watch) {
                     outbox.owe(*watch, at);
                 }
@@ -601,7 +606,7 @@ impl Watches {
         for watch in again {
             self.landing(watch, lens, outbox, broken);
         }
-        for watch in copied {
+        for watch in std::mem::take(&mut self.hosts.copied) {
             self.again(watch);
         }
     }

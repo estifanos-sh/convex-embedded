@@ -102,6 +102,7 @@ impl Watches {
         bytes: Vec<u8>,
         reads: &Reads,
         served: Served,
+        outbox: &mut Outbox,
     ) -> Shown {
         let online = self.online();
         // docs/spec/queries/watches.yaml, Online
@@ -110,7 +111,7 @@ impl Watches {
             .get(&watch)
             .and_then(|entry| entry.view.described.as_ref())
             .is_some_and(|described| described.held.is_some());
-        self.pin(watch, reads, &served);
+        self.pin(watch, reads, &served, outbox);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Shown::Unloaded;
         };

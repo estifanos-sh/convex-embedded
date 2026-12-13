@@ -83,7 +83,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Joined
     pub(super) fn scoped(&mut self, watch: u32, hosted: bool) -> bool {
         self.watches
-            .scoped(watch, hosted)
+            .scoped(watch, hosted, &mut self.outbox)
             .unwrap_or_else(|| hosted && self.routing() && self.watches.replicating())
     }
 

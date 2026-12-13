@@ -674,6 +674,167 @@ fn report(label: &str, outcome: Result<Agreed, String>, failed: &mut bool) {
     }
 }
 
+fn repin_agreed(pack: &str, dir: &Path) -> Result<Agreed, String> {
+    const WIDE: u32 = 1;
+    const AFTER: u32 = 2;
+    const NARROW: u32 = 3;
+    let mut driven = Driven::opened(pack, &dir.join("repin-deadlock"), false, &|_| Ok(()))?;
+    driven.drive(vec![CoreInput::Jobs { local: false }])?;
+    let seed = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call: seed,
+        request: request(
+            CallKind::Mutation,
+            "watch:seed",
+            &object(&[
+                ("run", text("repin")),
+                ("count", number(3.0)),
+                ("bytes", number(8.0)),
+                ("from", number(0.0)),
+            ]),
+        ),
+    }])?;
+    if driven.settled(seed).is_none() {
+        return Err("repin seed never settled".to_owned());
+    }
+    let wide = object(&[
+        ("run", text("repin")),
+        (
+            "paginationOpts",
+            object(&[("numItems", number(4.0)), ("cursor", Value::Null)]),
+        ),
+    ]);
+    watch(&mut driven, WIDE, "watch:paged", &wide)?;
+    let cursor = decoded(driven.shown(WIDE))
+        .and_then(|page| page.get("continueCursor").cloned())
+        .ok_or("wide page answered no cursor")?;
+    let after = object(&[
+        ("run", text("repin")),
+        (
+            "paginationOpts",
+            object(&[("numItems", number(4.0)), ("cursor", cursor)]),
+        ),
+    ]);
+    watch(&mut driven, AFTER, "watch:paged", &after)?;
+    let narrow = object(&[
+        ("run", text("repin")),
+        (
+            "paginationOpts",
+            object(&[("numItems", number(1.0)), ("cursor", Value::Null)]),
+        ),
+    ]);
+    watch(&mut driven, NARROW, "watch:paged", &narrow)?;
+    driven.drive(vec![
+        CoreInput::Unwatch { watch: NARROW },
+        CoreInput::Unwatch { watch: AFTER },
+    ])?;
+    let bump = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call: bump,
+        request: request(
+            CallKind::Mutation,
+            "watch:bump",
+            &object(&[
+                ("run", text("repin")),
+                ("n", number(0.0)),
+                ("body", text("v1")),
+            ]),
+        ),
+    }])?;
+    let host_commit = driven.next_call();
+    driven.drive(vec![CoreInput::Commit {
+        call: host_commit,
+        change: binding::WatchChange {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        },
+    }])?;
+    if driven.settled(host_commit).is_none() {
+        let mut out = Agreed::default();
+        out.failures
+            .push("host settlement after unwatch/repin deadlocked".to_owned());
+        return Ok(out);
+    }
+    Ok(Agreed {
+        turns: 2,
+        shown: 2,
+        ..Agreed::default()
+    })
+}
+
+fn copied_seam_agreed(pack: &str, program: &str, dir: &Path) -> Result<Agreed, String> {
+    let run = "copied-seam";
+    let mut socket = Socket::open(program)?;
+    socket.write(
+        "structured:create",
+        &serde_json::json!({ "run": run, "name": run }),
+    )?;
+    for at in 0..5 {
+        socket.write(
+            "structured:add",
+            &serde_json::json!({ "run": run, "at": at, "content": format!("seed {at}") }),
+        )?;
+    }
+    let mut driven = Driven::opened(pack, &dir.join("copied-seam"), true, &|_| Ok(()))?;
+    let ran = (|| -> Result<Agreed, String> {
+        socket.answer(&mut driven)?;
+        let by_run = object(&[("run", text(run))]);
+        watch(&mut driven, OUTLINE, "structured:outline", &by_run)?;
+        watch(&mut driven, LISTING, "structured:listing", &by_run)?;
+        let first = object(&[
+            ("run", text(run)),
+            (
+                "paginationOpts",
+                object(&[("numItems", number(2.0)), ("cursor", Value::Null)]),
+            ),
+        ]);
+        watch(&mut driven, PAGE, "structured:page", &first)?;
+        socket.answer(&mut driven)?;
+        let cursor = decoded(driven.shown(PAGE))
+            .and_then(|page| page.get("continueCursor").cloned())
+            .ok_or("copied first page answered no cursor")?;
+        let next = object(&[
+            ("run", text(run)),
+            (
+                "paginationOpts",
+                object(&[("numItems", number(64.0)), ("cursor", cursor)]),
+            ),
+        ]);
+        watch(&mut driven, NEXT, "structured:page", &next)?;
+        socket.answer(&mut driven)?;
+        watch(&mut driven, HELD, "structured:held", &by_run)?;
+        socket.answer(&mut driven)?;
+        driven.turns = Some(Vec::new());
+        let mut out = Agreed::default();
+        socket.write(
+            "structured:retitle",
+            &serde_json::json!({ "run": run, "pos": 0, "remove": 0, "text": "a" }),
+        )?;
+        socket.moved(&mut driven)?;
+        socket.answer(&mut driven)?;
+        driven.drive(vec![CoreInput::Unwatch { watch: HELD }])?;
+        socket.answer(&mut driven)?;
+        for _ in 0..2 {
+            socket.write(
+                "structured:remove",
+                &serde_json::json!({ "run": run, "index": 0 }),
+            )?;
+        }
+        socket.moved(&mut driven)?;
+        socket.answer(&mut driven)?;
+        socket.write(
+            "structured:add",
+            &serde_json::json!({ "run": run, "at": 3, "content": "tail" }),
+        )?;
+        socket.moved(&mut driven)?;
+        socket.answer(&mut driven)?;
+        judge(&driven, 0, 0, &mut out, "copied-seam");
+        Ok(out)
+    })();
+    socket.close();
+    ran
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale agreed <pack> <socket> [dir]");
@@ -684,6 +845,12 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let mut failed = false;
+    report("repin", repin_agreed(pack, &dir), &mut failed);
+    report(
+        "copied",
+        copied_seam_agreed(pack, program, &dir),
+        &mut failed,
+    );
     for case in &CASES {
         report(case.name, agreed(pack, program, &dir, case), &mut failed);
         report(

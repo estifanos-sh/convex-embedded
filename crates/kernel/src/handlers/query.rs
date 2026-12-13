@@ -299,15 +299,11 @@ struct Pinned<'a> {
 
 impl Journal for Pinned<'_> {
     fn pinned(&self, key: &str) -> Option<String> {
-        self.pins
-            .ends
-            .get(key)
-            .or_else(|| {
-                (self.pins.ends.len() == 1)
-                    .then(|| self.pins.ends.get(""))
-                    .flatten()
-            })
-            .cloned()
+        match &self.pins.ends {
+            super::state::Ends::Unpinned => None,
+            super::state::Ends::Copied(end) => Some(end.clone()),
+            super::state::Ends::Named(ends) => ends.get(key).cloned(),
+        }
     }
 
     fn anchor(&self, pin: &str) -> Option<String> {
