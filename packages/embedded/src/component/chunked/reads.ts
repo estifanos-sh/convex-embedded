@@ -2,6 +2,7 @@
 import type { Doc, Id, QueryCtx } from "../server";
 import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
+import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
 import type { Applied, Hold } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -111,21 +112,27 @@ export class ConvexReads implements Reads {
     return this.ctx.db.query("chunkFolds").withIndex("by_counter", (q) => q.eq("field", field));
   }
 
-  parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]> {
+  parts(
+    field: string,
+    incs: readonly number[],
+    address?: Address,
+  ): Promise<Doc<"chunkBodies">[][]> {
+    const at = address === undefined ? undefined : [...address];
     return Promise.all(
       incs.map((inc) =>
         this.ctx.db
           .query("chunkBodies")
-          .withIndex("by_inc", (q) => q.eq("field", field).eq("inc", inc))
+          .withIndex("by_inc", (q) => q.eq("field", field).eq("address", at).eq("inc", inc))
           .collect(),
       ),
     );
   }
 
-  map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
+  map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
+    const at = address === undefined ? undefined : [...address];
     return this.ctx.db
       .query("chunkMaps")
-      .withIndex("by_inc", (q) => q.eq("field", field).eq("inc", inc))
+      .withIndex("by_inc", (q) => q.eq("field", field).eq("address", at).eq("inc", inc))
       .first();
   }
 
@@ -157,11 +164,13 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  bodies(field: string): Promise<Doc<"chunkBodies">[]> {
-    return this.ctx.db
-      .query("chunkBodies")
-      .withIndex("by_inc", (q) => q.eq("field", field).gt("inc", 0))
-      .collect();
+  async bodies(field: string): Promise<Doc<"chunkBodies">[]> {
+    return (
+      await this.ctx.db
+        .query("chunkBodies")
+        .withIndex("by_inc", (q) => q.eq("field", field))
+        .collect()
+    ).filter((doc) => doc.inc > 0 || doc.address !== undefined);
   }
 
   maps(field: string, since: number): Promise<Doc<"chunkMaps">[]> {

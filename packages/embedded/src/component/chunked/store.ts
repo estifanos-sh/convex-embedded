@@ -5,6 +5,7 @@ import type { CommitTsPlaceholder } from "convex/values";
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { Receipts } from "../sequenced/receipts";
 import { ConvexReads } from "./reads";
+import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
 import type {
   Flipped,
@@ -37,8 +38,8 @@ export interface Reads {
   readonly snapshot: bigint;
   head(field: string): Promise<Doc<"chunkHeads"> | null>;
   /** {@link Parted} */
-  parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]>;
-  map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null>;
+  parts(field: string, incs: readonly number[], address?: Address): Promise<Doc<"chunkBodies">[][]>;
+  map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null>;
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null>;
   named(field: string, index: number): Promise<Doc<"chunkNames"> | null>;
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
@@ -137,3 +138,13 @@ export class ConvexStore extends ConvexReads implements Store {
 }
 
 export const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
+
+/** docs/spec/fields/kinds.yaml, Composed */
+export const housed = (address: Address): Address | undefined =>
+  address.some((key) => key.startsWith("$")) ? address : undefined;
+
+/** docs/spec/fields/kinds.yaml, Composed */
+export const sameAddress = (held: Address | undefined, address: Address | undefined): boolean =>
+  held === undefined || address === undefined
+    ? held === address
+    : held.length === address.length && held.every((key, at) => key === address[at]);

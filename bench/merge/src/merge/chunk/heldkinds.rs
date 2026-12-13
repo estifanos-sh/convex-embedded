@@ -1446,6 +1446,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
                 router: docs.router.clone(),
                 shelves: Some(shelves.finish()),
                 docs: Vec::new(),
+                maps: Vec::new(),
             }],
             docs: docs
                 .slots
@@ -2463,6 +2464,7 @@ fn listed(hosted: &Hosted, page: Page) -> Out<Chunks> {
                 router: docs.router.clone(),
                 shelves: Some(shelves.finish()),
                 docs: Vec::new(),
+                maps: Vec::new(),
             }],
             docs: encoded,
             maps: Vec::new(),

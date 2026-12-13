@@ -4,6 +4,7 @@ import type { Doc } from "../server";
 import type { HeldVerdicts, Bare } from "../sequenced/answers";
 import type { Entry } from "./log";
 import type { Framed } from "./patched";
+import type { Address } from "../../sequence/chunk/fold";
 import type { Snap } from "./snapshot";
 import type { Owned } from "./fold";
 import type { Version } from "./version";
@@ -96,7 +97,12 @@ export interface Source {
   /** {@link Born} */
   stored(field: string): Stored;
   /** {@link Behind} */
-  bodies(field: string, incs: number[], version: Version): Promise<Doc<"chunkBodies">[] | null>;
+  bodies(
+    field: string,
+    incs: number[],
+    version: Version,
+    address?: Address,
+  ): Promise<Doc<"chunkBodies">[] | null>;
   /** {@link Patch} */
   kept(
     field: string,

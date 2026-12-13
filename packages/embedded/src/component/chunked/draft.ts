@@ -13,7 +13,9 @@ import {
   type Fields,
   type Patch,
   type Store,
+  sameAddress,
 } from "./store";
+import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -243,25 +245,33 @@ export class Draft extends ConvexReads implements Store {
     return head ?? null;
   }
 
-  override async parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]> {
-    const found = await super.parts(field, incs);
+  override async parts(
+    field: string,
+    incs: readonly number[],
+    address?: Address,
+  ): Promise<Doc<"chunkBodies">[][]> {
+    const found = await super.parts(field, incs, address);
     return incs.map((inc, at) =>
       this.#over(
         "chunkBodies",
         found[at] ?? [],
-        (doc) => doc.field === field && doc.inc === inc,
-        (doc) => [doc.field, doc.inc, doc.part],
+        (doc) => doc.field === field && sameAddress(doc.address, address) && doc.inc === inc,
+        (doc) => [doc.field, doc.address, doc.inc, doc.part],
       ),
     );
   }
 
-  override async map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
-    const found = await super.map(field, inc);
+  override async map(
+    field: string,
+    inc: number,
+    address?: Address,
+  ): Promise<Doc<"chunkMaps"> | null> {
+    const found = await super.map(field, inc, address);
     const [map] = this.#over(
       "chunkMaps",
       found === null ? [] : [found],
-      (doc) => doc.field === field && doc.inc === inc,
-      (doc) => [doc.field, doc.inc],
+      (doc) => doc.field === field && sameAddress(doc.address, address) && doc.inc === inc,
+      (doc) => [doc.field, doc.address, doc.inc],
     );
     return map ?? null;
   }
@@ -292,8 +302,8 @@ export class Draft extends ConvexReads implements Store {
     return this.#over(
       "chunkBodies",
       await super.bodies(field),
-      (doc) => doc.field === field && doc.inc > 0,
-      (doc) => [doc.field, doc.inc, doc.part],
+      (doc) => doc.field === field && (doc.inc > 0 || doc.address !== undefined),
+      (doc) => [doc.field, doc.address, doc.inc, doc.part],
     );
   }
 

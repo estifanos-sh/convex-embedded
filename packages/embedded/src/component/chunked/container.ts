@@ -6,7 +6,14 @@ import { record as recordOf } from "../../lib/record";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
-import { type Bound, type Chunks, type Content, Fold, type Next } from "../../sequence/chunk/fold";
+import {
+  type Address,
+  type Bound,
+  type Chunks,
+  type Content,
+  Fold,
+  type Next,
+} from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { Index } from "../../sequence/chunk/index";
 import { Ids } from "../../sequence/chunk/ids";
@@ -64,6 +71,8 @@ export class Container {
     private readonly field: string,
     private readonly store: Reads,
     head?: { chunk: Chunk; bytes: Uint8Array },
+    /** docs/spec/fields/kinds.yaml, Composed */
+    readonly housed?: Address,
   ) {
     this.content = Fold.content(kind);
     if (head === undefined) return;
@@ -80,6 +89,7 @@ export class Container {
     field: string,
     store: Reads,
     nested: boolean,
+    housed?: Address,
   ): Container {
     const routed = Router.read(new Reader(router));
     const content = Fold.content(kind);
@@ -98,9 +108,36 @@ export class Container {
             chunk: listed(content) ? Chunk.decodeList(head, first) : Chunk.decode(head, first),
             bytes: head,
           };
-    const read = new Container(kind, routed, index, keyed, valued, field, store, chunk);
+    const read = new Container(kind, routed, index, keyed, valued, field, store, chunk, housed);
     if (nested) read.#named = new Map();
     return read;
+  }
+
+  /** docs/spec/fields/kinds.yaml, Composed */
+  static item(this: void, kind: Kind, field: string, store: Reads, housed: Address): Container {
+    const empty = Container.empty(kind, { inc: 0 });
+    const made = new Container(
+      kind,
+      empty.router,
+      empty.index,
+      empty.directory,
+      empty.valued ?? new Valued(),
+      field,
+      store,
+      undefined,
+      housed,
+    );
+    made.#named = new Map();
+    return made;
+  }
+
+  /** docs/spec/fields/kinds.yaml, Composed */
+  get last(): Inc {
+    let last = 1;
+    for (const entry of this.router.entries) last = Math.max(last, entry.inc);
+    for (const shelf of this.index.shelves) last = Math.max(last, shelf.number);
+    for (const shelf of this.valued.shelves) last = Math.max(last, shelf.number);
+    return last;
   }
 
   static empty(this: void, kind: Kind, next: Next): Empty {
@@ -208,6 +245,7 @@ export class Container {
     const docs = await this.store.parts(
       this.field,
       unread.map(([number]) => number),
+      this.housed,
     );
     for (const [at, [number, part]] of unread.entries()) {
       const parts = docs[at];

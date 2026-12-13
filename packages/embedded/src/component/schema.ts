@@ -394,18 +394,22 @@ export default defineSchema({
   /** docs/spec/fields/log.yaml, Parted */
   chunkBodies: defineTable({
     field: v.string(),
+    /** docs/spec/fields/kinds.yaml, Composed */
+    address: v.optional(v.array(v.string())),
     inc: v.number(),
     part: v.optional(v.number()),
     chunk: v.bytes(),
-  }).index("by_inc", ["field", "inc", "part"]),
+  }).index("by_inc", ["field", "address", "inc", "part"]),
   /** docs/spec/fields/log.yaml, Repointed */
   chunkMaps: defineTable({
     field: v.string(),
+    /** docs/spec/fields/kinds.yaml, Composed */
+    address: v.optional(v.array(v.string())),
     inc: v.number(),
     version: v.number(),
     map: v.bytes(),
   })
-    .index("by_inc", ["field", "inc"])
+    .index("by_inc", ["field", "address", "inc"])
     .index("by_version", ["field", "version"]),
   /** docs/spec/fields/log.yaml, Behind */
   chunkNames: defineTable({

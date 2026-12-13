@@ -41,7 +41,8 @@
  * each item's text and an item put first, as the run reads it (the `trailed` shape), and `pin`: a row's {@link REFS} or {@link OUTLINE}
  * patched by its id with its argument, and a `parents` row inserted holding the `_id`, `ref` and
  * `parent` of the argument's item whose text is `pick`, as an application keeps an item's id in
- * another table, and `lay`: one of them patched by its id unread (the `pins` shape), and `tag`: a
+ * another table, and `lay`: one of them or {@link TASKS} patched by its id unread (the `pins`
+ * and `outlined` shapes), and `tag`: a
  * `parents` row inserted and a row's held `body` patched by its id unread, an effect beyond one
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
@@ -104,13 +105,16 @@ export const GLOSSES = [
 /** The optional held texts besides `note` that `jot` writes and no draw does (the `seeks`
  * probe's held fields). */
 export const TEXTS = ["t1", "t2", "t3", "t4", "t5", "t6"] as const;
-/** A list of objects nesting a text, which the field log holds, no draw writes, and only the
- * `planted` shape inserts. */
+/** A list of objects nesting a text and a list, which the field log holds, no draw writes, and
+ * only the `planted` shape inserts. */
 export const BLOCKS = "blocks";
-/** A list and a tree the field log holds, of items nesting a text and naming a `blocks` row, which
- * no draw writes and only the `pins` shape does. */
+/** A list and a tree the field log holds, of items nesting a text and a list and naming a `blocks`
+ * row, which no draw writes and only the `pins` shape does. */
 export const REFS = "refs";
 export const OUTLINE = "outline";
+/** A held tree of items nesting a text, which no draw writes and only the `outlined` shape does
+ * (docs/spec/fields/kinds.yaml, Composed). */
+export const TASKS = "tasks";
 /** A list of int64 grids, whose codec passes Convex's measure of it, which no draw writes and only
  * the `raw` shape does. */
 export const GRID = "grid";
@@ -120,6 +124,7 @@ export type Viewable =
   | typeof NOTE
   | (typeof TEXTS)[number]
   | typeof GRID
+  | typeof TASKS
   | "gloss"
   | (typeof GLOSSES)[number];
 export type Column = Held | "n";
@@ -156,9 +161,26 @@ const schema = defineEmbeddedSchema({
     t4: v.optional(e.text()),
     t5: v.optional(e.text()),
     t6: v.optional(e.text()),
-    blocks: v.optional(e.list(v.object({ t: e.text() }))),
-    refs: v.optional(e.list(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
-    outline: v.optional(e.tree(v.object({ t: e.text(), ref: v.optional(v.id("blocks")) }))),
+    blocks: v.optional(e.list(v.object({ t: e.text(), tags: v.optional(e.list(v.string())) }))),
+    refs: v.optional(
+      e.list(
+        v.object({
+          t: e.text(),
+          ref: v.optional(v.id("blocks")),
+          tags: v.optional(e.list(v.string())),
+        }),
+      ),
+    ),
+    outline: v.optional(
+      e.tree(
+        v.object({
+          t: e.text(),
+          ref: v.optional(v.id("blocks")),
+          tags: v.optional(e.list(v.string())),
+        }),
+      ),
+    ),
+    tasks: v.optional(e.tree(v.object({ t: e.text() }))),
     grid: v.optional(e.list(v.array(v.array(v.int64())))),
     label: v.optional(v.string()),
   }).index("by_key", ["key"]),
@@ -615,7 +637,9 @@ const notes = {
   lay: replicated.mutation({
     args: { id: v.id("notes"), field: v.string(), value: v.any() },
     handler: async (ctx, { id, field, value }) => {
-      await ctx.db.patch("notes", id, { [field === OUTLINE ? OUTLINE : REFS]: value });
+      await ctx.db.patch("notes", id, {
+        [field === OUTLINE ? OUTLINE : field === TASKS ? TASKS : REFS]: value,
+      });
       return null;
     },
   }),
@@ -853,7 +877,15 @@ export class App {
 
   constructor() {
     const kinds = this.installation.kinds.get(App.TABLE);
-    const viewed: readonly Viewable[] = [...HELDS, NOTE, ...TEXTS, GRID, "gloss", ...GLOSSES];
+    const viewed: readonly Viewable[] = [
+      ...HELDS,
+      NOTE,
+      ...TEXTS,
+      GRID,
+      TASKS,
+      "gloss",
+      ...GLOSSES,
+    ];
     this.kinds = new Map(
       viewed.map((name): [Viewable, Kind] => {
         const kind = kinds?.get(name);

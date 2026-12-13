@@ -18,7 +18,10 @@ export class HeldKind {
         return (
           kind.item.kind === "value" ||
           (kind.item.kind === "map" &&
-            kind.item.fields.every(([, inner]) => HeldKind.#entries(inner)))
+            kind.item.fields.every(
+              ([, inner]) =>
+                HeldKind.#entries(inner) || inner.kind === "text" || inner.kind === "rich",
+            ))
         );
       case "map":
         return kind.fields.every(([, inner]) => HeldKind.#keyed(inner));

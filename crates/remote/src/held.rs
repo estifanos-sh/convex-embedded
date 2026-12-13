@@ -114,6 +114,8 @@ pub struct Shape {
     pub shelves: Option<Vec<u8>>,
     /// docs/spec/fields/kinds.yaml, Composed
     pub docs: Vec<(u32, Vec<u8>)>,
+    /// docs/spec/fields/kinds.yaml, Composed; docs/spec/fields/log.yaml, Repointed
+    pub maps: Vec<Map>,
 }
 
 /// docs/spec/sync/link.yaml, Folded
@@ -2573,6 +2575,7 @@ fn land_containers(
         };
         let mut head = Head {
             router: shape.router,
+            maps: shape.maps,
             ..Head::default()
         };
         if let Some(shelves) = &shape.shelves {

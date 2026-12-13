@@ -1,6 +1,7 @@
 /** {@link Behind} */
 import type { Doc, Id } from "../server";
-import { type Held, type Snap, asked } from "./snapshot";
+import type { Address } from "../../sequence/chunk/fold";
+import { type Held, type Snap, asked, spelled } from "./snapshot";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
 import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
@@ -60,17 +61,26 @@ export class Recorded implements Reads {
     return this.#one(this.held.heads, await this.reads.head(field), asked("head", field));
   }
 
-  async parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]> {
-    const docs = await this.reads.parts(field, incs);
+  async parts(
+    field: string,
+    incs: readonly number[],
+    address?: Address,
+  ): Promise<Doc<"chunkBodies">[][]> {
+    const docs = await this.reads.parts(field, incs, address);
     for (const [at, parts] of docs.entries()) {
-      if (parts.length === 0) this.#asked.add(asked("body", field, incs[at] ?? -1));
+      if (parts.length === 0)
+        this.#asked.add(asked("body", field, incs[at] ?? -1, ...spelled(address)));
       for (const doc of parts) this.#keep(this.held.bodies, doc);
     }
     return docs;
   }
 
-  async map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
-    return this.#one(this.held.maps, await this.reads.map(field, inc), asked("map", field, inc));
+  async map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
+    return this.#one(
+      this.held.maps,
+      await this.reads.map(field, inc, address),
+      asked("map", field, inc, ...spelled(address)),
+    );
   }
 
   async name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {

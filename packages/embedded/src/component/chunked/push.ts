@@ -19,7 +19,7 @@ import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
 import { Log, type Entry } from "./log";
 import { type Logged, Records, writerTie } from "./records";
-import { type Snap, Snapshot } from "./snapshot";
+import { type Snap, Snapshot, spelled } from "./snapshot";
 import { FIRST, type Pair, type Version, digest } from "./version";
 import type { Edited } from "../../sequence/chunk/fold";
 import { Row } from "../../sequence/chunk/op";
@@ -240,12 +240,12 @@ export class Push {
 
   /** {@link Behind} */
   readonly #further: Further = {
-    bodies: async (field, incs, version) => {
+    bodies: async (field, incs, version, address) => {
       const key = (inc: number): string =>
-        `${field}\u0000${version.counter}\u0000${version.nonce}\u0000${inc}`;
+        [field, version.counter, version.nonce, inc, ...spelled(address)].join("\u0000");
       const unread = incs.filter((inc) => !this.#furthered.has(key(inc)));
       if (unread.length > 0) {
-        const docs = await this.source.bodies(field, unread, version);
+        const docs = await this.source.bodies(field, unread, version, address);
         if (docs === null) return undefined;
         const parts = new Map<number, Doc<"chunkBodies">[]>(unread.map((inc) => [inc, []]));
         for (const doc of docs) parts.get(doc.inc)?.push(doc);

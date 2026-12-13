@@ -435,6 +435,7 @@ impl Deployment {
                 router: docs.router.clone(),
                 shelves: Some(shelves.finish()),
                 docs: Vec::new(),
+                maps: Vec::new(),
             });
             if self.raw.is_some() {
                 continue;

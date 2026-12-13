@@ -1381,13 +1381,14 @@ fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
         router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
         shelves: wire.present("directory").map(shelves).transpose()?,
         docs: Vec::new(),
+        maps: Vec::new(),
     }];
     if wire.present("nested").is_some() {
         for nested in wire.array("nested")? {
             let nested = Spans::exact(
                 nested,
                 "nested container",
-                &["address", "router", "directory"],
+                &["address", "router", "directory", "docs", "maps"],
             )?;
             let mut address = Vec::new();
             for key in nested.array("address")? {
@@ -1397,11 +1398,30 @@ fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
                 address.push(key);
             }
             let router = nested.bytes("router")?;
+            // docs/spec/fields/kinds.yaml, Composed
+            let mut docs = Vec::new();
+            if nested.present("docs").is_some() {
+                for doc in nested.array("docs")? {
+                    let doc = Spans::exact(doc, "chunk", &["inc", "chunk"])?;
+                    let inc = u32::try_from(doc.count("inc")?).map_err(|_| undecoded("inc"))?;
+                    docs.push((inc, doc.bytes("chunk")?));
+                }
+            }
+            let mut maps = Vec::new();
+            if nested.present("maps").is_some() {
+                for map in nested.array("maps")? {
+                    let Ok(Value::Bytes(bytes)) = Value::decode(map) else {
+                        return Err(undecoded("map"));
+                    };
+                    maps.push(Map::read(&mut Reader::new(&bytes)).map_err(|_| undecoded("map"))?);
+                }
+            }
             containers.push(Shape {
                 address,
                 router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
                 shelves: nested.present("directory").map(shelves).transpose()?,
-                docs: Vec::new(),
+                docs,
+                maps,
             });
         }
     }

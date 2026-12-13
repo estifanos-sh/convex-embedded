@@ -5,6 +5,7 @@ import type { Applied, Behind, Born } from "../../../../../docs/spec/fields/log.
 import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc, Id } from "../server";
+import type { Address } from "../../sequence/chunk/fold";
 import type { Further } from "./further";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
@@ -45,6 +46,13 @@ export const asked = (read: string, ...args: readonly (string | number | bigint 
     ),
   ].join("\u0000");
 
+/** docs/spec/fields/kinds.yaml, Composed */
+export const spelled = (address: Address | undefined): string[] =>
+  address === undefined ? [] : [JSON.stringify(address)];
+
+const held = (field: string, inc: number, address: Address | undefined): string =>
+  [inc, field, ...spelled(address)].join(" ");
+
 /** {@link Behind} */
 export class Snapshot implements Reads {
   readonly #held: Held;
@@ -69,7 +77,7 @@ export class Snapshot implements Reads {
       counters: snap.counters ?? [],
     };
     this.#hold(this.#held.bodies);
-    for (const doc of this.#held.maps) this.#maps.set(`${doc.inc} ${doc.field}`, doc);
+    for (const doc of this.#held.maps) this.#maps.set(held(doc.field, doc.inc, doc.address), doc);
   }
 
   static join(this: void, snap: Snap, writer: Snap): Snap {
@@ -108,7 +116,7 @@ export class Snapshot implements Reads {
   #hold(docs: readonly Doc<"chunkBodies">[]): void {
     const touched = new Set<Doc<"chunkBodies">[]>();
     for (const doc of docs) {
-      const key = `${doc.inc} ${doc.field}`;
+      const key = held(doc.field, doc.inc, doc.address);
       const parts = this.#bodies.get(key) ?? [];
       parts.push(doc);
       this.#bodies.set(key, parts);
@@ -140,27 +148,38 @@ export class Snapshot implements Reads {
     return this.#one(found, asked("head", field));
   }
 
-  async parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]> {
+  async parts(
+    field: string,
+    incs: readonly number[],
+    address?: Address,
+  ): Promise<Doc<"chunkBodies">[][]> {
     const unread: number[] = [];
     for (const inc of incs)
-      if (!this.#bodies.has(`${inc} ${field}`) && !this.#asked.has(asked("body", field, inc)))
+      if (
+        !this.#bodies.has(held(field, inc, address)) &&
+        !this.#asked.has(asked("body", field, inc, ...spelled(address)))
+      )
         unread.push(inc);
     if (unread.length > 0 && this.#asked.has(asked("head", field))) unread.length = 0;
     if (unread.length > 0) {
       const control = await this.head(field);
       if (this.further === undefined || control === null)
         throw new EmbeddedInvariantError(`chunked: documents ${unread.join(", ")} unread`);
-      const docs = await this.further.bodies(field, unread, control.version);
+      const docs = await this.further.bodies(field, unread, control.version, address);
       const answered = new Set(docs?.map((doc) => doc.inc));
       if (docs === undefined || unread.some((inc) => !answered.has(inc)))
         throw new ConvexError({ embeddedUnread: true });
       this.#hold(docs);
     }
-    return incs.map((inc) => this.#bodies.get(`${inc} ${field}`) ?? []);
+    return incs.map((inc) => this.#bodies.get(held(field, inc, address)) ?? []);
   }
 
-  map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
-    return this.#one(this.#maps.get(`${inc} ${field}`), asked("map", field, inc), field);
+  map(field: string, inc: number, address?: Address): Promise<Doc<"chunkMaps"> | null> {
+    return this.#one(
+      this.#maps.get(held(field, inc, address)),
+      asked("map", field, inc, ...spelled(address)),
+      field,
+    );
   }
 
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
@@ -174,7 +193,9 @@ export class Snapshot implements Reads {
   }
 
   bodies(field: string): Promise<Doc<"chunkBodies">[]> {
-    const docs = this.#held.bodies.filter((doc) => doc.field === field && doc.inc > 0);
+    const docs = this.#held.bodies.filter(
+      (doc) => doc.field === field && (doc.inc > 0 || doc.address !== undefined),
+    );
     return this.#range(docs, asked("bodies", field), field);
   }
 

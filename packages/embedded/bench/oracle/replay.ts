@@ -38,6 +38,11 @@
 import { ConvexError, type Value, convexToJson } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
+import { Answers } from "../../src/component/chunked/answer";
+import { Snapshot, asked } from "../../src/component/chunked/snapshot";
+import { State } from "../../src/component/chunked/state";
+import { KeyMap } from "../../src/sequence/chunk/map";
+import { Reader } from "../../src/lib/reader";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { writerTie } from "../../src/component/chunked/records";
@@ -94,6 +99,7 @@ import {
   GRID,
   OUTLINE,
   REFS,
+  TASKS,
 } from "./app";
 import { Random } from "./history";
 import { Registry } from "./registry";
@@ -104,6 +110,9 @@ import { Costs } from "./costs";
 import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
+/** Characters past a chunk's bound of 4,096, which split a text's container
+ * (docs/spec/fields/log.yaml, Paged). */
+const SPLIT = 5_000;
 const REPLICA = "d1".repeat(16);
 /** The settle transport's functions. */
 const SETTLES = `${Transport.MODULE}/_settle:`;
@@ -256,7 +265,7 @@ class Stop {
 const EMPTIES = new Map<string, Value>(Object.entries(EMPTY));
 const RICHES: ReadonlySet<Viewable> = new Set(["gloss", ...GLOSSES]);
 const blank = (field: Viewable): Value =>
-  EMPTIES.get(field) ?? (RICHES.has(field) ? mirrored("") : "");
+  EMPTIES.get(field) ?? (RICHES.has(field) ? mirrored("") : field === TASKS ? [] : "");
 const buffer = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 const queried = (ctx: Ctx): ConvexReads => Reflect.construct(ConvexReads, [ctx]);
 const message = (error: unknown): string =>
@@ -4678,6 +4687,187 @@ export class Replay {
       });
     });
     return { reads, torn, first };
+  }
+
+  /**
+   * The `outlined` shape (docs/spec/fields/kinds.yaml, Composed): a row's held {@link TASKS}, a
+   * tree whose items declare a text. The device lays an item `ab` through the held path; another
+   * device, viewing the field as the deployment answers it, appends `x` to the item's text and
+   * hangs a child `c` under it; once both settle the device views the field again. Its view, the
+   * other device's write and the settled row are one value, the item's text `abx`; a read where
+   * any two differ counts under its class. The other device then builds a record over that view,
+   * `z` after the item's `a`, and holds it while the device puts {@link SPLIT} characters before
+   * `abx`, which splits the item's container past a chunk's bound (docs/spec/fields/log.yaml,
+   * Paged, Repointed). The other device lands the chunk answer the component gives after, alone,
+   * and places its held record on it: the item's text reads the split's characters then `azbx`.
+   */
+  async outlined(): Promise<Torn> {
+    return await this.#quiet(async () => {
+      const torn = new Map<string, number>();
+      const first = new Map<string, string>();
+      let reads = 0;
+      const key = this.#key();
+      const kind = this.#kind(TASKS).kind;
+      const row = (): Value => this.#rowValue(key, TASKS);
+      const judge = (where: string, held: Value, want: Value): void => {
+        reads += 1;
+        const [got, wanted] = [shown(kind, held), shown(kind, want)];
+        this.#say(`${TASKS} ${where}: ${got}, want ${wanted}`);
+        if (got === wanted) return;
+        torn.set(where, (torn.get(where) ?? 0) + 1);
+        if (!first.has(where)) first.set(where, `${got}, want ${wanted}`);
+      };
+      const lay = async (value: Value, replica: string): Promise<void> => {
+        const other = replica === OTHER;
+        if (other) this.#others += 1;
+        else this.#counter += 1;
+        const counter = other ? this.#others : this.#counter;
+        const viewed = await this.#view(key, TASKS, new Map(), new Map(), replica);
+        const id = this.#ids.get(key) ?? "";
+        await this.#push(
+          [
+            this.#sent(
+              "lay",
+              { id, field: TASKS, value },
+              counter,
+              key,
+              false,
+              [await this.#held(viewed, TASKS, value, counter)],
+              undefined,
+              () => undefined,
+            ),
+          ],
+          replica,
+        );
+        await this.#settle();
+      };
+      try {
+        await this.#guard(async () => {
+          const local = this.#local();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          await lay([{ t: "ab" }], REPLICA);
+          const seen = valueItems(
+            await (await this.#view(key, TASKS, new Map(), new Map(), OTHER)).field.render(),
+          );
+          judge("the other device's view", [...seen], row());
+          const item = seen[0];
+          if (item === undefined) this.#fail("lost", `the ${TASKS} item ab is gone`);
+          const written: Value[] = [
+            { ...valueObject(item), t: `${valueText(valueField(item, "t"))}x` },
+            { t: "c", parent: valueField(item, "_id") ?? null },
+          ];
+          await lay(written, OTHER);
+          judge("settled", row(), written);
+          judge(
+            "the device's view",
+            await (await this.#view(key, TASKS, new Map(), new Map())).field.render(),
+            row(),
+          );
+          const stale = await this.#view(key, TASKS, new Map(), new Map(), OTHER);
+          const nodes = valueItems(await stale.field.render());
+          const [top, child] = nodes;
+          if (top === undefined || child === undefined)
+            this.#fail("lost", `the ${TASKS} tree ${JSON.stringify(nodes)} lost a node`);
+          const tie = writerTie(stale.writer);
+          const minted = Field.spell(
+            stale.field.diff(
+              [{ ...valueObject(top), t: "azbx" }, child],
+              Author.device(stale.own),
+              tie,
+              this.#offs,
+            ),
+            stale.own,
+          );
+          const held = Addressed.decode(Addressed.encode(minted, tie), tie);
+          const grown = `${"y".repeat(SPLIT)}abx`;
+          await lay([{ ...valueObject(top), t: grown }, child], REPLICA);
+          judge("split", row(), [{ ...valueObject(top), t: grown }, child]);
+          judge(
+            "the other device's landing of the chunk answer",
+            await this.#landed(key, held, stale.own),
+            [{ ...valueObject(top), t: `${"y".repeat(SPLIT)}azbx` }, child],
+          );
+        });
+        return { reads, torn, first };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
+        throw error;
+      }
+    });
+  }
+
+  /** {@link TASKS} of `key` as a device that lands the component's whole chunk answer holds it,
+   * every document and re-key map from the answer alone, with `held` placed over it as `own`'s
+   * pending record (docs/spec/fields/kinds.yaml, Composed). */
+  async #landed(key: string, held: readonly Edited[], own: number): Promise<Value> {
+    const rowId = this.#ids.get(key) ?? "";
+    const ref = Lineage.ref(App.TABLE, rowId, TASKS);
+    const kind = this.#kind(TASKS);
+    const answer = await this.#store.read(
+      this.#store.now,
+      async (ctx) =>
+        await new Answers(queried(ctx)).chunks(ref, kind, this.#rowValue(key, TASKS), undefined),
+    );
+    if (answer.kind !== "started" || answer.raw !== undefined)
+      this.#fail("read", `the ${TASKS} chunk answer is ${answer.kind}`);
+    const head = this.#store.docs("chunkHeads").find((doc) => doc.field === ref);
+    if (head === undefined) this.#fail("lost", `the ${TASKS} field has no head`);
+    const nested = answer.nested.map(({ address, router, directory }) => ({
+      address,
+      router,
+      ...(directory === undefined ? {} : { directory }),
+    }));
+    const state = new State(answer.router, answer.directory, undefined, nested).encode();
+    const doc = (at: number) => ({ _id: `landed${at}`, _creationTime: 0, field: ref });
+    const housed = (address: readonly string[]) =>
+      address.some((each) => each.startsWith("$")) ? { address: [...address] } : {};
+    const declared: readonly string[] = [];
+    const bodies = [
+      ...answer.chunks.map((each) => ({ address: declared, ...each })),
+      ...answer.nested.flatMap(({ address, docs }) =>
+        (docs ?? []).map((each) => ({ address, ...each })),
+      ),
+    ].map(({ address, inc, chunk }, at) => ({
+      ...doc(at),
+      ...housed(address),
+      inc,
+      chunk: buffer(chunk),
+    }));
+    const maps = [
+      ...answer.maps.map((map) => ({ address: declared, map })),
+      ...answer.nested.flatMap(({ address, maps: held }) =>
+        (held ?? []).map((map) => ({ address, map })),
+      ),
+    ].map(({ address, map }, at) => ({
+      ...doc(bodies.length + at),
+      ...housed(address),
+      inc: KeyMap.read(new Reader(map)).inc,
+      version: 0,
+      map: buffer(map),
+    }));
+    const landed = new Snapshot({
+      snapshot: 0n,
+      heads: [{ ...head, state: buffer(state), parts: undefined }],
+      bodies,
+      maps,
+      names: [],
+      rows: [],
+      markers: [],
+      admissions: [],
+      asked: [asked("head", ref)],
+    });
+    const field = await Field.open(landed, ref, kind, { kind: "stored" });
+    if (field === undefined) this.#fail("lost", `the ${TASKS} answer opened no field`);
+    await field.need(held, own);
+    const refused = await field.apply(held, own, await field.judge(held, own));
+    if (refused !== undefined) this.#fail("refused", `the landed record: ${refused.message}`);
+    return await field.render();
   }
 
   /** `replica`'s row of its record `counter` writing `written` over `fold`, at `fold`'s frontier,

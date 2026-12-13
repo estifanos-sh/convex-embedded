@@ -1438,6 +1438,22 @@ export class Fold {
   }
 
   /** {@link Composed} */
+  static items(
+    this: void,
+    declared: Kind,
+    address: Address,
+    written: readonly Value[],
+    news: readonly (readonly [ItemId, Value])[],
+    views: Views,
+    author: Author,
+    tie: Tie,
+    counter: Counter,
+    out: Edited[],
+  ): void {
+    new Inner(declared, address).diff(written, news, views, author, tie, counter, out);
+  }
+
+  /** {@link Composed} */
   static segment(this: void, id: ItemId): string {
     return `$${id.text}`;
   }

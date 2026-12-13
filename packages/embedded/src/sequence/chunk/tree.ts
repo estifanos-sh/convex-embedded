@@ -691,8 +691,9 @@ export function correctedTree(
   counter: Counter,
   router: Router,
   declared: Kind = PLAIN,
+  news: [ItemId, Value][] = [],
 ): Op[] {
-  return treeDiff(new Reduced(view), written, author, tie, counter, router, false, declared);
+  return treeDiff(new Reduced(view), written, author, tie, counter, router, false, declared, news);
 }
 
 function treeDiff(

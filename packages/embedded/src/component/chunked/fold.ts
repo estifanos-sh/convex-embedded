@@ -16,7 +16,7 @@ import { Own } from "./own";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { Folds, type Landed } from "./folds";
-import { type Fields, type Store, stored } from "./store";
+import { type Fields, type Store, sameAddress, stored } from "./store";
 import { type Cursor, FIRST, type Pair, UNFOLDED, type Version, sameVersion } from "./version";
 import type {
   Collected,
@@ -35,6 +35,7 @@ import type {
 import type { Born, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
+import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 /** {@link Flipped} */
 export const FLIPS = {
@@ -268,9 +269,11 @@ export class Folder {
   /** {@link Reseeded} */
   async #replace(field: string, control: Stored): Promise<void> {
     for (const doc of await this.store.bodies(field))
-      if (doc.inc !== 0 && doc.inc <= control.next) await this.store.delete("chunkBodies", doc._id);
+      if (doc.address !== undefined || (doc.inc !== 0 && doc.inc <= control.next))
+        await this.store.delete("chunkBodies", doc._id);
     for (const doc of await this.store.maps(field, ALL))
-      if (doc.inc <= control.next) await this.store.delete("chunkMaps", doc._id);
+      if (doc.address !== undefined || doc.inc <= control.next)
+        await this.store.delete("chunkMaps", doc._id);
   }
 
   /** {@link Isolated} {@link Raw} {@link Reseeded} */
@@ -642,6 +645,22 @@ export class Folder {
       : undefined;
   }
 
+  /** {@link Composed} */
+  async #gone(field: Field, bodies: Bodies): Promise<void> {
+    const gone = field.gone();
+    if (gone.length === 0) return;
+    for (const { container } of gone) {
+      const item = container.housed;
+      for (const entry of container.router.entries)
+        if (entry.version > 0) bodies.delete(entry.inc, item);
+      for (const shelf of [...container.index.shelves, ...container.valued.shelves])
+        if (shelf.version > 0) bodies.delete(shelf.number, item);
+    }
+    for (const doc of await this.store.maps(field.field, ALL))
+      if (gone.some(({ container }) => sameAddress(doc.address, container.housed)))
+        await this.store.delete("chunkMaps", doc._id);
+  }
+
   /** {@link Parted} {@link Repointed} */
   async #write(
     field: Field,
@@ -654,29 +673,33 @@ export class Folder {
     const name = field.field;
     let wrote = false;
     for (const { address, folded, applied, container } of written) {
+      const item = container.housed;
       for (const chunk of folded.chunks) {
         const headed = address.length === 0 && chunk.inc === head;
         if (headed && inline) continue;
-        bodies.write(chunk.inc, container.bytes(chunk.inc));
+        bodies.write(chunk.inc, container.bytes(chunk.inc), item);
         wrote ||= headed;
       }
-      for (const ids of folded.ids) bodies.write(ids.number, container.bytes(ids.number));
-      for (const slots of folded.slots) bodies.write(slots.number, container.bytes(slots.number));
+      for (const ids of folded.ids) bodies.write(ids.number, container.bytes(ids.number), item);
+      for (const slots of folded.slots)
+        bodies.write(slots.number, container.bytes(slots.number), item);
       for (const values of applied.written)
-        bodies.write(values.number, container.bytes(values.number));
-      for (const number of applied.dropped) bodies.delete(number);
+        bodies.write(values.number, container.bytes(values.number), item);
+      for (const number of applied.dropped) bodies.delete(number, item);
       for (const map of folded.maps) {
         const out = new Bytes();
         map.write(out);
         await this.store.insert("chunkMaps", {
           field: name,
+          ...(item === undefined ? {} : { address: [...item] }),
           inc: map.inc,
           version: counter,
           map: stored(out.finish()),
         });
-        bodies.delete(map.inc);
+        bodies.delete(map.inc, item);
       }
     }
+    await this.#gone(field, bodies);
     if (head === undefined) return;
     if (inline && field.inlined !== head) bodies.delete(head);
     else if (!inline && !wrote && field.inlined === head) {

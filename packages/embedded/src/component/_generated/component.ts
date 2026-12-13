@@ -42,6 +42,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          address?: Array<string>;
           field: string;
           incs: Array<number>;
           version: { counter: number; nonce: string };
@@ -159,6 +160,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               nested: Array<{
                 address: Array<string>;
                 directory?: ArrayBuffer;
+                docs?: Array<{ chunk: ArrayBuffer; inc: number }>;
+                maps?: Array<ArrayBuffer>;
                 router: ArrayBuffer;
               }>;
               own?: number;

@@ -12,6 +12,7 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 import type { Kind } from "../../sequence/schema";
 import { Field, type Stored } from "./field";
@@ -20,6 +21,7 @@ import type { Doc } from "../server";
 import { type Folded, Folds } from "./folds";
 import type { ConvexReads } from "./reads";
 import { Records } from "./records";
+import { sameAddress } from "./store";
 import { type Version, sameVersion, unseeded } from "./version";
 
 interface Named {
@@ -67,6 +69,10 @@ export interface Nested {
   readonly address: readonly string[];
   readonly router: Uint8Array;
   readonly directory?: Uint8Array;
+  /** {@link Composed} */
+  readonly docs?: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
+  /** {@link Composed} */
+  readonly maps?: readonly Uint8Array[];
 }
 
 export interface Status {
@@ -112,55 +118,68 @@ export class Answers {
         : version.counter;
     const chunks: { inc: number; chunk: Uint8Array }[] = [];
     const nested: Nested[] = [];
+    const shipped = !raw && !sameVersion(version, control.version);
+    const mapped = !shipped || first !== undefined ? [] : await this.reads.maps(field, since);
     const [root, ...parts] = held.parts.map((part) => part.container);
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
     for (const [at, container] of [root, ...parts].entries()) {
+      const item = container.housed !== undefined;
+      const docs: { inc: number; chunk: Uint8Array }[] = item ? [] : chunks;
       if (at > 0) {
         const shelves = container.shelves;
         nested.push({
           address: held.parts[at]?.address ?? [],
           router: container.routed(),
           ...(shelves === undefined ? {} : { directory: shelves }),
+          ...(item
+            ? {
+                docs,
+                maps: mapped
+                  .filter((doc) => sameAddress(doc.address, container.housed))
+                  .map(({ map }) => new Uint8Array(map)),
+              }
+            : {}),
         });
       }
       if (raw || (sameVersion(version, control.version) && !adopted)) continue;
       for (const each of container.router.entries)
         if (each.version > since)
-          chunks.push({ inc: each.inc, chunk: await container.document(each.inc, "chunk") });
+          docs.push({ inc: each.inc, chunk: await container.document(each.inc, "chunk") });
       if (container.content === "tree" || container.content === "list")
         for (const shelf of container.index.shelves)
           if (shelf.version > since)
-            chunks.push({
+            docs.push({
               inc: shelf.number,
               chunk: await container.document(shelf.number, "ids"),
             });
       if (container.content === "keyed")
         for (const shelf of container.directory.shelves)
           if (shelf.version > since)
-            chunks.push({
+            docs.push({
               inc: shelf.number,
               chunk: await container.document(shelf.number, "slots"),
             });
       if (container.content === "marks")
         for (const shelf of container.valued.shelves)
           if (shelf.version > since)
-            chunks.push({
+            docs.push({
               inc: shelf.number,
               chunk: await container.document(shelf.number, "slots"),
             });
     }
     const directory = root.shelves;
     const routed = new Set(
-      [root, ...parts].flatMap((container) => container.router.entries.map(({ inc }) => inc)),
+      [root, ...parts]
+        .filter((container) => container.housed === undefined)
+        .flatMap((container) => container.router.entries.map(({ inc }) => inc)),
     );
-    const maps =
-      raw || sameVersion(version, control.version)
-        ? []
-        : first !== undefined
-          ? first.maps.filter(({ inc }) => !routed.has(inc)).map(({ map }) => map)
-          : (await this.reads.maps(field, since))
-              .filter(({ inc }) => !routed.has(inc))
-              .map(({ map }) => new Uint8Array(map));
+    const maps = !shipped
+      ? []
+      : first !== undefined
+        ? first.maps.filter(({ inc }) => !routed.has(inc)).map(({ map }) => map)
+        : mapped
+            .filter(({ inc, address }) => address === undefined && !routed.has(inc))
+            .map(({ map }) => new Uint8Array(map));
     return {
       kind: "started",
       ...(await this.#named(field, held.digest(value), control, entry, writer, members)),

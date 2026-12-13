@@ -146,6 +146,9 @@ const shippedValidator = () =>
         address: v.array(v.string()),
         router: v.bytes(),
         directory: v.optional(v.bytes()),
+        /** docs/spec/fields/kinds.yaml, Composed */
+        docs: v.optional(v.array(v.object({ inc: v.number(), chunk: v.bytes() }))),
+        maps: v.optional(v.array(v.bytes())),
       }),
     ),
     chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
@@ -197,6 +200,10 @@ const shipped = (
     address: [...each.address],
     router: stored(each.router),
     ...(each.directory === undefined ? {} : { directory: stored(each.directory) }),
+    ...(each.docs === undefined
+      ? {}
+      : { docs: each.docs.map((doc) => ({ inc: doc.inc, chunk: stored(doc.chunk) })) }),
+    ...(each.maps === undefined ? {} : { maps: each.maps.map(stored) }),
   })),
   chunks: answer.chunks.map((each) => ({ inc: each.inc, chunk: stored(each.chunk) })),
   maps: answer.maps.map(stored),
@@ -285,7 +292,13 @@ export const admitted = query({
 /** {@link Snapshot} */
 export const bodies = query({
   get args() {
-    return { field: v.string(), incs: v.array(v.number()), version: versionValidator() };
+    return {
+      field: v.string(),
+      incs: v.array(v.number()),
+      version: versionValidator(),
+      /** docs/spec/fields/kinds.yaml, Composed */
+      address: v.optional(v.array(v.string())),
+    };
   },
   get returns() {
     return v.union(v.null(), v.array(v.any()));
@@ -295,6 +308,7 @@ export const bodies = query({
       args.field,
       args.incs,
       args.version,
+      args.address,
     );
     return docs === undefined ? null : [...docs];
   },

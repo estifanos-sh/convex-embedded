@@ -18,7 +18,9 @@
  * flips in one of them, drawn once a run (docs/spec/fields/log.yaml, Settled); `beyond [seed]` the
  * `beyond` shape ({@link Replay.beyond}), a record inserting a row and writing two rows, one past a
  * document's bytes, read after its push and each job, drawn once a run (docs/spec/fields/log.yaml,
- * Deferred); `pins [seed]` the `pins` shape ({@link Replay.pins}), a replayed record storing the
+ * Deferred); `outlined [seed]` the `outlined` shape ({@link Replay.outlined}), an item's text in a
+ * held tree written on one device and read on another, drawn once a run
+ * (docs/spec/fields/kinds.yaml, Composed); `pins [seed]` the `pins` shape ({@link Replay.pins}), a replayed record storing the
  * ids of a list's and a tree's items its argument names in another table, held to plain Convex's
  * (docs/spec/fields/lineage.yaml, Row); `reads [seed]` the `reads` shape ({@link Replay.reads}), a replayed record reading two
  * rich texts of one row that another device's settled record moved, drawn once a run
@@ -1065,6 +1067,7 @@ class Tears {
       | "whole"
       | "labeled"
       | "relabeled"
+      | "outlined"
       | "raw" = "torn",
   ) {}
 
@@ -1215,7 +1218,8 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "pins" ||
     args[0] === "whole" ||
     args[0] === "labeled" ||
-    args[0] === "relabeled"
+    args[0] === "relabeled" ||
+    args[0] === "outlined"
   ) {
     const seed = Number(args[1] ?? 1);
     const replay = new Replay(seed);
@@ -1248,7 +1252,9 @@ const main = async (args: readonly string[]): Promise<number> => {
                                 ? await replay.labeled()
                                 : args[0] === "relabeled"
                                   ? await replay.labeled("relabel")
-                                  : await replay.torn();
+                                  : args[0] === "outlined"
+                                    ? await replay.outlined()
+                                    : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1351,6 +1357,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   labels.add(from, await new Replay(from).labeled());
   const relabels = new Tears("relabeled");
   relabels.add(from, await new Replay(from).labeled("relabel"));
+  const outlines = new Tears("outlined");
+  outlines.add(from, await new Replay(from).outlined());
   const raws = await raw(from, false);
   for (let seed = from; seed < from + count; seed += 1) {
     tears.add(seed, await new Replay(seed).torn());
@@ -1467,6 +1475,7 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...wholes.lines,
     ...labels.lines,
     ...relabels.lines,
+    ...outlines.lines,
     ...raws.lines,
   ])
     process.stdout.write(`${line}\n`);
@@ -1512,6 +1521,7 @@ const main = async (args: readonly string[]): Promise<number> => {
       wholes,
       labels,
       relabels,
+      outlines,
       raws,
     ].map((tear): [string, boolean] => [tear.name, !tear.red]),
     ["carry", carried],

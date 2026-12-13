@@ -30,7 +30,7 @@ import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
-import { Values, equalValues, valueObject } from "../../sequence/values";
+import { Values, equalValues, valueItems, valueObject } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
@@ -39,7 +39,7 @@ import type { Id } from "../server";
 import { Part } from "./part";
 import { Parts } from "./parts";
 import { type Nested, State } from "./state";
-import { type Fields, type Reads, stored } from "./store";
+import { type Fields, type Reads, housed, stored } from "./store";
 import { writerTie } from "./records";
 import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
@@ -103,9 +103,16 @@ const sized = (value: Value): number => DocumentSize.value(value) - EMPTY;
 
 const named = (address: Address): string => address.join("\u0000");
 
+/** {@link Composed} */
 const declared = (kind: Kind, address: Address): Kind => {
   let at: Kind | undefined = kind;
-  for (const key of address) at = at === undefined ? undefined : fieldKind(at, key);
+  for (const key of address)
+    at =
+      at === undefined
+        ? undefined
+        : (at.kind === "list" || at.kind === "tree") && key.startsWith("$")
+          ? at.item
+          : fieldKind(at, key);
   if (at === undefined) throw new EmbeddedInvariantError("chunked: an address its kind lacks");
   return at;
 };
@@ -154,6 +161,12 @@ export interface First {
   readonly maps: readonly { readonly inc: Inc; readonly map: Uint8Array }[];
 }
 
+/** {@link Composed} */
+interface Items {
+  news: [ItemId, Value][];
+  written: readonly Value[];
+}
+
 export interface Written {
   readonly address: Address;
   readonly folded: Folded;
@@ -163,8 +176,12 @@ export interface Written {
 
 export class Field {
   readonly #maps = new KeyMaps();
-  readonly #mapped = new Set<Inc>();
+  readonly #mapped = new Set<string>();
   readonly #parts = new Map<string, Part>();
+  /** {@link Composed} */
+  readonly #named = new Set<string>();
+  /** {@link Composed} */
+  #gone: Part[] = [];
   readonly #root: Part;
   #adopted = false;
   readonly #ties = new Map<number, Tie | undefined>();
@@ -215,6 +232,21 @@ export class Field {
         throw new EmbeddedInvariantError("chunked: a nested container its control lacks");
       this.#parts.set(named(address), new Part(address, container, this.#maps));
     }
+    for (const held of state.nested) {
+      const address = housed(held.address);
+      if (address === undefined) continue;
+      const container = Container.read(
+        declared(kind, address),
+        held.router,
+        held.directory,
+        undefined,
+        control.field,
+        store,
+        true,
+        address,
+      );
+      this.#parts.set(named(address), new Part(address, container, new KeyMaps()));
+    }
     this.#root = this.#part([]);
     this.inlined = state.head === undefined ? undefined : this.router.first;
     this.bytes = control.bytes;
@@ -222,10 +254,34 @@ export class Field {
     this.#raw = control.raw === true;
   }
 
+  /** {@link Composed} */
   #part(address: Address): Part {
     const part = this.#parts.get(named(address));
-    if (part === undefined) throw new EmbeddedInvariantError("chunked: an address its field lacks");
-    return part;
+    if (part !== undefined) return part;
+    const item = housed(address);
+    if (item === undefined) throw new EmbeddedInvariantError("chunked: an address its field lacks");
+    const made = new Part(
+      item,
+      Container.item(declared(this.kind, item), this.field, this.store, item),
+      new KeyMaps(),
+    );
+    this.#parts.set(named(item), made);
+    return made;
+  }
+
+  /** {@link Composed} */
+  #at(edited: Edited, own: number): Part {
+    const address = Fold.named(edited.address, [own]) ?? edited.address;
+    if (housed(address) !== undefined) this.#named.add(named(address));
+    return this.#part(address);
+  }
+
+  /** {@link Composed} */
+  get #composed(): boolean {
+    return Fold.addresses(this.kind).some((address) => {
+      const at = Fold.at(this.kind, address);
+      return (at.kind === "list" || at.kind === "tree") && Fold.contained(at.item).length > 0;
+    });
   }
 
   get parts(): Part[] {
@@ -472,30 +528,36 @@ export class Field {
     return chunk;
   }
 
-  async #map(inc: Inc): Promise<void> {
-    if (this.#mapped.has(inc)) return;
-    for (const part of this.#parts.values()) if (part.container.router.holds(inc)) return;
-    this.#mapped.add(inc);
+  /** {@link Composed} */
+  async #map(part: Part, inc: Inc): Promise<void> {
+    const item = part.container.housed;
+    const key = `${item === undefined ? "" : named(item)}\u0001${inc}`;
+    if (this.#mapped.has(key)) return;
+    for (const each of this.#parts.values())
+      if (each.container.housed === item && each.container.router.holds(inc)) return;
+    this.#mapped.add(key);
     const bytes =
       this.#first === undefined
-        ? (await this.store.map(this.field, inc))?.map
-        : this.#first.maps.find((each) => each.inc === inc)?.map;
+        ? (await this.store.map(this.field, inc, item))?.map
+        : item === undefined
+          ? this.#first.maps.find((each) => each.inc === inc)?.map
+          : undefined;
     if (bytes === undefined) return;
     const map = KeyMap.read(new Reader(new Uint8Array(bytes)));
-    this.#maps.insert(map);
-    for (const entry of map.entries) await this.#map(entry.inc);
+    part.maps.insert(map);
+    for (const entry of map.entries) await this.#map(part, entry.inc);
   }
 
   async need(edits: readonly Edited[], own: number): Promise<void> {
     for (const edited of edits) {
-      const part = this.#part(edited.address);
+      const part = this.#at(edited, own);
       const wanted = new Map<Inc, Payload>();
       for (const op of edited.ops)
         for (const span of op.spans) {
-          await this.#map(incOf(span.run));
+          await this.#map(part, incOf(span.run));
           for (const piece of part.fold.current(span, [own])) wanted.set(incOf(piece.run), "chunk");
         }
-      await this.#read(part.container, wanted);
+      await this.#read(part, wanted);
     }
   }
 
@@ -509,13 +571,14 @@ export class Field {
         for (const part of parts) {
           const wanted = new Map(part.container.missing);
           part.container.missing.clear();
-          await this.#read(part.container, wanted);
+          await this.#read(part, wanted);
         }
       }
     }
   }
 
-  async #read(container: Container, wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
+  async #read(part: Part, wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
+    const container = part.container;
     const unread: [Inc, Payload][] = [];
     for (const [number, holding] of wanted) {
       if (container.holds(number, holding)) continue;
@@ -527,6 +590,7 @@ export class Field {
     const docs = await this.store.parts(
       this.field,
       unread.map(([number]) => number),
+      container.housed,
     );
     const unstored: Inc[] = [];
     for (const [at, [number, holding]] of unread.entries()) {
@@ -539,16 +603,18 @@ export class Field {
     for (const [number, holding] of wanted)
       if (holding === "ids")
         for (const entry of container.idsAt(number)?.entries ?? [])
-          await this.#map(incOf(entry.run));
+          await this.#map(part, incOf(entry.run));
   }
 
   async knows(edits: readonly Edited[], own: number): Promise<boolean> {
     for (const edited of edits) {
-      const part = this.#parts.get(named(edited.address));
+      const address = Fold.named(edited.address, [own]) ?? edited.address;
+      const part =
+        housed(address) === undefined ? this.#parts.get(named(address)) : this.#part(address);
       if (part === undefined) return false;
       for (const op of edited.ops)
         for (const span of op.spans) {
-          await this.#map(incOf(span.run));
+          await this.#map(part, incOf(span.run));
           for (const piece of part.fold.current(span, [own]))
             if (!part.container.router.holds(incOf(piece.run))) return false;
         }
@@ -562,13 +628,18 @@ export class Field {
       await container.all();
       if (container.content === "list" || container.content === "tree")
         for (const ids of container.ids)
-          for (const entry of ids.entries) await this.#map(incOf(entry.run));
+          for (const entry of ids.entries) await this.#map(part, incOf(entry.run));
     }
     return this.#root.container.chunks;
   }
 
+  /** {@link Composed} */
   get #views(): Views {
-    return { view: (address) => this.#part(address).view };
+    return {
+      view: (address) =>
+        this.#parts.get(named(address))?.view ??
+        (housed(address) === undefined ? this.#part(address).view : Fold.empty()),
+    };
   }
 
   async render(): Promise<Value> {
@@ -579,6 +650,7 @@ export class Field {
   async spliced(opened: Value): Promise<Value> {
     if (this.#raw) return opened;
     if (this.#adopted) return Fold.render(this.kind, this.#views);
+    if (this.#composed) return await this.render();
     const value = await Field.named(this.kind, opened, this.control.adopted);
     const wholes = new Set<string>();
     for (;;) {
@@ -603,7 +675,7 @@ export class Field {
       const wanted = new Map<Inc, Payload>();
       for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
       for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
-      await this.#read(container, wanted);
+      await this.#read(whole, wanted);
     }
   }
 
@@ -762,7 +834,7 @@ export class Field {
     let unnamed = false;
     const tables = new Map<Inc, Map<number, Tie>>();
     for (const edited of edits) {
-      const fold = this.#part(edited.address).fold;
+      const fold = this.#at(edited, own).fold;
       for (const op of edited.ops)
         for (const span of op.spans) {
           for (const element of span.run) {
@@ -783,7 +855,7 @@ export class Field {
   #collides(edits: readonly Edited[], own: number, tie: Tie): boolean {
     const tables = new Map<Inc, Map<number, Tie>>();
     for (const edited of edits) {
-      const fold = this.#part(edited.address).fold;
+      const fold = this.#at(edited, own).fold;
       for (const op of edited.ops)
         for (const span of op.spans) {
           for (const element of span.run)
@@ -833,7 +905,7 @@ export class Field {
     let held = false;
     let bytes = this.bytes;
     for (const edited of edits) {
-      const part = this.#part(edited.address);
+      const part = this.#at(edited, own);
       const fold = part.fold;
       const taken = new Map<string, Taken>();
       for (const op of edited.ops) {
@@ -910,7 +982,8 @@ export class Field {
     const done: Part[] = [];
     try {
       for (const edited of this.#ordered(edits)) {
-        const part = this.#part(edited.address);
+        const part = this.#at(edited, own);
+        this.#dropping(part, edited.ops, own);
         const refused = part.record(edited.ops, own, rank);
         if (refused !== undefined) {
           for (const each of done) each.undo();
@@ -925,8 +998,23 @@ export class Field {
     return undefined;
   }
 
+  /** {@link Composed} */
+  #dropping(part: Part, ops: readonly Op[], own: number): void {
+    const kind = part.container.kind;
+    if (kind.kind !== "list" && kind.kind !== "tree") return;
+    const paths = Fold.contained(kind.item);
+    if (paths.length === 0) return;
+    for (const each of ops) {
+      const op = each.kind === "ahead" ? each.op : each;
+      if (op.kind !== "drop") continue;
+      const segment = Fold.segment(op.id.resolved([own]));
+      for (const path of paths) this.#named.add(named([...part.address, segment, ...path]));
+    }
+  }
+
   #ordered(edits: readonly Edited[]): Edited[] {
     const rank = (edited: Edited): number => {
+      if (housed(edited.address) !== undefined) return 2;
       const content = this.#part(edited.address).container.content;
       return content === "tree" ? 0 : content === "text" || content === "marks" ? 2 : 1;
     };
@@ -944,20 +1032,49 @@ export class Field {
     return refused;
   }
 
+  /** {@link Composed} */
   async finish(version: number): Promise<Written[]> {
     for (const part of this.#parts.values())
       await part.container.load(new Map(part.fold.reached.map((number) => [number, "slots"])));
     const next = { inc: this.next };
     const written: Written[] = [];
     for (const part of this.#parts.values()) {
+      const own = part.container.housed === undefined ? next : { inc: part.container.last };
       written.push({
         address: part.address,
-        ...part.finish(next, version),
+        ...part.finish(own, version),
         container: part.container,
       });
     }
     this.next = next.inc;
-    return written;
+    await this.#loaded(() => this.#dropped());
+    return written.filter(
+      (each) => this.#parts.get(named(each.address))?.container === each.container,
+    );
+  }
+
+  /** {@link Composed} */
+  #dropped(): void {
+    for (const name of this.#named) {
+      const part = this.#parts.get(name);
+      if (part === undefined) continue;
+      const address = part.address;
+      const at = address.findIndex((key) => key.startsWith("$"));
+      const id = ItemId.decode(address[at]?.slice(1) ?? "");
+      const parent = this.#parts.get(named(address.slice(0, at)));
+      if (id === undefined || parent === undefined || parent.fold.placed(id) !== undefined)
+        continue;
+      this.#parts.delete(name);
+      this.#gone.push(part);
+    }
+    this.#named.clear();
+  }
+
+  /** {@link Composed} */
+  gone(): Part[] {
+    const gone = this.#gone;
+    this.#gone = [];
+    return gone;
   }
 
   async value(old: Value): Promise<Value> {
@@ -975,14 +1092,33 @@ export class Field {
     counter: { next: number },
   ): Promise<Edited[]> {
     const value = await Field.named(this.kind, opened, this.control.adopted);
+    const composed = this.#composed;
+    if (composed) await this.all();
     const out: Edited[] = [];
-    for (const part of this.#parts.values()) {
-      const address = part.address;
-      const empty = emptyValue(part.container.kind) ?? null;
+    for (const address of Fold.addresses(this.kind)) {
+      const part = this.#part(address);
+      const kind = part.container.kind;
+      const empty = emptyValue(kind) ?? null;
       const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
       const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
-      const ops = await this.#corrected(part, row, now, author, tie, counter);
+      const items: Items = { news: [], written: [] };
+      const ops = await this.#corrected(part, row, now, author, tie, counter, composed, items);
       if (ops.length > 0) out.push({ address, ops });
+      if (composed && (kind.kind === "list" || kind.kind === "tree")) {
+        await this.#loaded(() =>
+          Fold.items(
+            kind.item,
+            address,
+            items.written,
+            items.news,
+            this.#views,
+            author,
+            tie,
+            counter,
+            out,
+          ),
+        );
+      }
     }
     return out;
   }
@@ -994,11 +1130,17 @@ export class Field {
     author: Author,
     tie: Tie,
     counter: { next: number },
+    composed: boolean,
+    items: Items,
   ): Promise<Op[]> {
     const container = part.container;
     const kind = container.kind;
     const old = await this.#loaded(() =>
-      this.#adopted ? Fold.value(kind, part.view) : part.spliced(row),
+      composed
+        ? Fold.value(kind, part.view, [part.address, this.#views])
+        : this.#adopted
+          ? Fold.value(kind, part.view)
+          : part.spliced(row),
     );
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
     if (container.content === "keyed") {
@@ -1010,18 +1152,21 @@ export class Field {
       const standing = await this.#loaded(() => subtrees.standing(part.fold));
       const wanted = new Map<Inc, Payload>();
       for (const node of standing) wanted.set(incOf(node.key.run), "chunk");
-      await this.#read(container, wanted);
+      await this.#read(part, wanted);
+      items.written = subtrees.written;
       return correctedTree(
         standing,
-        subtrees.written,
+        items.written,
         author,
         tie,
         counter,
         part.fold.router,
         kind.kind === "tree" ? kind.item : undefined,
+        items.news,
       );
     }
     if (equalValues(old, now)) return [];
+    if (container.content === "list") items.written = valueItems(now);
     const units = Field.#units(container.content, old, now);
     let prefix = 0;
     while (prefix < units.old && prefix < units.now && units.same(prefix, prefix)) prefix += 1;
@@ -1035,7 +1180,7 @@ export class Field {
     const wanted = new Map<Inc, Payload>();
     for (const entry of covering.entries)
       if (!container.holds(entry.inc, "chunk")) wanted.set(entry.inc, "chunk");
-    await this.#read(container, wanted);
+    await this.#read(part, wanted);
     const chunks = covering.entries.map((entry) => part.fold.chunk(entry.inc));
     const first = covering.entries[0];
     const start = first?.at ?? covering.past;
@@ -1057,6 +1202,8 @@ export class Field {
       author,
       tie,
       counter,
+      false,
+      items.news,
     );
   }
 
@@ -1165,13 +1312,13 @@ export class Field {
     for (const doc of kept.docs) {
       const part = this.#part(doc.address);
       const container = part.container;
-      await this.#read(container, new Map([[doc.inc, doc.holding]]));
+      await this.#read(part, new Map([[doc.inc, doc.holding]]));
       const stored = doc.holding === "chunk" ? container.chunk(doc.inc) : undefined;
       container.stand(doc.inc, doc.holding, new Uint8Array(doc.bytes));
       if (stored !== undefined) part.fold.stand(doc.inc, stored);
       if (doc.holding === "ids")
         for (const entry of container.idsAt(doc.inc)?.entries ?? [])
-          await this.#map(incOf(entry.run));
+          await this.#map(part, incOf(entry.run));
     }
     this.bytes = kept.bytes;
   }
@@ -1223,7 +1370,15 @@ export class Field {
         }
       }
     };
-    return edits.map((edited) => ({ address: edited.address, ops: edited.ops.map(spelled) }));
+    const address = (held: Address): Address =>
+      held.map((key) => {
+        const item = key.startsWith("$") ? ItemId.decode(key.slice(1)) : undefined;
+        return item === undefined ? key : Fold.segment(id(item));
+      });
+    return edits.map((edited) => ({
+      address: address(edited.address),
+      ops: edited.ops.map(spelled),
+    }));
   }
 
   static router(this: void, router: Router): Uint8Array {

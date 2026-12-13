@@ -114,6 +114,13 @@ const order = (a: unknown, b: unknown): number => {
       if (x[at] !== y[at]) return (x[at] ?? 0) - (y[at] ?? 0);
     return x.length - y.length;
   }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    for (let at = 0; at < Math.min(a.length, b.length); at++) {
+      const each = order(a[at], b[at]);
+      if (each !== 0) return each;
+    }
+    return a.length - b.length;
+  }
   return 0;
 };
 

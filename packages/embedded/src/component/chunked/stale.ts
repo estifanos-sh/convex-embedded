@@ -8,6 +8,7 @@ import { Receipts } from "../sequenced/receipts";
 import { Folder } from "./fold";
 import { Log } from "./log";
 import { ConvexStore, type Chunked, type Fields } from "./store";
+import type { Address } from "../../sequence/chunk/fold";
 import type { Version } from "./version";
 import type { Ask, Checked, Entered, Holds, Kept, Logs, Row, Source, Stored } from "./source";
 import { Unpushed } from "./unpushed";
@@ -100,10 +101,11 @@ export class Stale implements Source {
     field: string,
     incs: number[],
     version: Version,
+    address?: Address,
   ): Promise<Doc<"chunkBodies">[] | null> {
     return await this.ctx.runQuery(
       api.chunks.bodies,
-      { field, incs, version },
+      { field, incs, version, ...(address === undefined ? {} : { address: [...address] }) },
       { useStaleSnapshot: true },
     );
   }

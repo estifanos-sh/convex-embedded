@@ -48,7 +48,7 @@ export class Part {
   constructor(
     readonly address: Address,
     readonly container: Container,
-    private readonly maps: KeyMaps,
+    readonly maps: KeyMaps,
   ) {
     this.#before = container.router.clone();
     this.#fold = this.#open();
