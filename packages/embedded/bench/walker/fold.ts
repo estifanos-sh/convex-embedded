@@ -16,7 +16,7 @@ import { Fold } from "../../src/sequence/fold/field";
 import { type Op, Frontier, Ops, Row } from "../../src/sequence/fold/row";
 import type { Id, Writer as WriterId } from "../../src/sequence/id";
 import type { Path } from "../../src/sequence/op";
-import { Seat } from "../../src/component/sequenced/seat";
+import { findSeat } from "../../src/component/sequenced/seat";
 
 /** The schemas the harness drives, by name, as `bench/merge/src/merge/fold.rs` names them. */
 function named(name: string): Kind | undefined {
@@ -132,7 +132,7 @@ const [CORRECTED, RENDERED] = [9, 10];
 
 type Queue = [WriterId, [number, boolean][]][];
 
-/** Where `Seat.find` puts each placement of `row` in `fold`, and whether that is between its origins. */
+/** Where `seat` puts each placement of `row` in `fold`, and whether that is between its origins. */
 const seatings = (fold: Fold, row: Row): Seated[] =>
   row.ops.flatMap((op: Op): Seated[] => {
     const form = op.form;
@@ -150,7 +150,7 @@ const seatings = (fold: Fold, row: Row): Seated[] =>
       return [{ path: op.path, parent, first, seat: -1, between: false }];
     const seat =
       start +
-      Seat.find(
+      findSeat(
         walk.slice(start, right),
         Ops.anchor(form.side, form.left, form.right),
         form.side,
@@ -159,7 +159,7 @@ const seatings = (fold: Fold, row: Row): Seated[] =>
     return [{ path: op.path, parent, first, seat, between: true }];
   });
 
-/** Folds `row` in by `run` and says how many of its placements landed where `Seat.find` says. */
+/** Folds `row` in by `run` and says how many of its placements landed where `seat` says. */
 const landed = (fold: Fold, row: Row, run: () => void): string => {
   const placements = seatings(fold, row);
   const folded = done(run);

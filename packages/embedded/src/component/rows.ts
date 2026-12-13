@@ -21,7 +21,7 @@ export const span = query({
     return keysValidator();
   },
   handler: async (ctx) => {
-    const keys = await Secret.span(ctx.db);
+    const keys = (await Secret.find(ctx.db))?.span;
     if (keys === undefined) throw Stamp.unsealed();
     return keys;
   },
@@ -37,7 +37,7 @@ export const page = query({
   },
   handler: async (ctx, { rows }) => {
     await new Stamp(ctx.db).ensure();
-    const keys = await Secret.span(ctx.db);
+    const keys = (await Secret.find(ctx.db))?.span;
     if (keys === undefined) throw Stamp.unsealed();
     return rows === undefined || rows.length === 0
       ? keys

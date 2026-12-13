@@ -6,7 +6,7 @@ import { hostedError } from "../../lib/error";
 import { Id, Writer } from "../../sequence/id";
 import { Ops, type Side } from "../../sequence/fold/row";
 import type { Placed } from "../../sequence/fold/positions";
-import { Seat } from "./seat";
+import { findSeat } from "./seat";
 import type { View } from "./view";
 import { Values } from "../../sequence/values";
 import type { Seat as SeatLaw } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -499,7 +499,7 @@ export class Fragment {
         );
       }
     }
-    let seat = Seat.find(between, anchor, side, first);
+    let seat = findSeat(between, anchor, side, first);
     let at = from;
     while (seat > 0) {
       const run = this.runs[at];

@@ -7,7 +7,7 @@ import { Absorbed, type Seated } from "./absorbed";
 import type { Cut } from "./cut";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import type { Ids } from "./ids";
-import { Keys } from "./keys";
+import { MAX_KEY, MIN_KEY, between } from "./keys";
 import { Log, type Past } from "./log";
 import { Stepper } from "./stepper";
 import type { Container, Entry, Hit, Tree } from "./tree";
@@ -76,7 +76,7 @@ const merged = (intervals: readonly Interval[]): Interval[] => {
 };
 
 const within = (interval: Interval, group: Group): boolean =>
-  interval[0] < (group.hi ?? `${Keys.MAX}~`) && group.lo <= interval[1];
+  interval[0] < (group.hi ?? `${MAX_KEY}~`) && group.lo <= interval[1];
 
 const width = ({ form }: Op): number => (form.kind === "insert" ? Scalars.count(form.text) : 0);
 
@@ -187,10 +187,10 @@ export class Placer {
       if (item === undefined) return undefined;
       const [first, second] = Placer.#ends(item);
       const end = (id: Id | undefined, which: 0 | 1): string | undefined => {
-        if (id === undefined) return which === 0 ? Keys.MIN : Keys.MAX;
+        if (id === undefined) return which === 0 ? MIN_KEY : MAX_KEY;
         const by = minter(id);
         if (by === undefined) return known.get(id.key);
-        return by === at ? Keys.MAX : interval(by, seen)?.[which];
+        return by === at ? MAX_KEY : interval(by, seen)?.[which];
       };
       const [lo, hi] = [end(first, 0), end(second, 1)];
       const out: Interval | undefined =
@@ -226,7 +226,7 @@ export class Placer {
       groups.map((held) => ({
         hits: held,
         fragment: Fragment.load(held.map(({ body }) => body ?? '{"w":[],"r":[]}')),
-        lo: held[0]?.lo ?? Keys.MIN,
+        lo: held[0]?.lo ?? MIN_KEY,
         hi: held.at(-1)?.hi,
         offset: held[0]?.offset ?? 0,
         shown: held.reduce((sum, { vis }) => sum + vis, 0),
@@ -253,13 +253,13 @@ export class Placer {
       .filter((id): id is Id => id !== undefined);
     const keys = await Promise.all(named.map((id) => ids.key(id)));
     const solid = keys.flatMap((key): Interval[] => (key === undefined ? [] : [[key, key]]));
-    const hits = await tree.descend([[Keys.MIN, Keys.MAX]], solid);
+    const hits = await tree.descend([[MIN_KEY, MAX_KEY]], solid);
     await tree.load(hits);
     const fragment = Fragment.load(hits.map(({ body }) => body ?? '{"w":[],"r":[]}'));
     const group: Group = {
       hits,
       fragment,
-      lo: Keys.MIN,
+      lo: MIN_KEY,
       hi: undefined,
       offset: 0,
       shown: hits.reduce((sum, { vis }) => sum + vis, 0),
@@ -269,7 +269,7 @@ export class Placer {
     const placing = new Placer(
       tree,
       items,
-      items.map(() => [Keys.MIN, Keys.MAX] as const),
+      items.map(() => [MIN_KEY, MAX_KEY] as const),
       [group],
     );
     placing.#place();
@@ -655,7 +655,7 @@ export class Placer {
         const chunks = Placer.#chunks(runs);
         const keys = [hit.k];
         for (let part = 1; part < chunks.length; part++)
-          keys.push(Keys.between(keys[part - 1] ?? hit.k, hit.hi));
+          keys.push(between(keys[part - 1] ?? hit.k, hit.hi));
         const encoded = chunks.map((chunk) => Fragment.encode(chunk, keep, floor));
         if (encoded.length === 1 && encoded[0]?.body === hit.body) continue;
         const entries: Entry[] = [];

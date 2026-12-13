@@ -14,7 +14,6 @@ ignores:
   - packages/embedded/src/browser/runtime.ts # 1 hit
   - packages/embedded/src/component/sequenced/claim.ts # 1 hit
   - packages/embedded/src/component/sequenced/route.ts # 1 hit
-  - packages/embedded/src/component/sequenced/secret.ts # 1 hit
   - packages/embedded/src/component/viewed.ts # 1 hit
   - packages/embedded/src/sequence/chunk/text.ts # 1 hit
   - packages/embedded/src/sequence/key.ts # 1 hit

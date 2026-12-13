@@ -4,7 +4,7 @@ import { hostedError } from "../../lib/error";
 import type { Absorbed } from "./absorbed";
 import type { Field } from "./field";
 import { Fragment, type Known, type Run, Scalars } from "./fragment";
-import { Keys } from "./keys";
+import { MIN_KEY } from "./keys";
 import { Placer, type Interval, type Unit } from "./placed";
 import type { Hit, Tree } from "./tree";
 import type { View } from "./view";
@@ -153,9 +153,9 @@ export class Ranks {
   async #next(left: Id | undefined): Promise<readonly [Id | undefined, Page | undefined]> {
     for (;;) {
       const span =
-        left === undefined ? this.spans.find(({ lo }) => lo === Keys.MIN) : this.#holding([left]);
+        left === undefined ? this.spans.find(({ lo }) => lo === MIN_KEY) : this.#holding([left]);
       if (span === undefined) {
-        const key = left === undefined ? Keys.MIN : await this.#key(left);
+        const key = left === undefined ? MIN_KEY : await this.#key(left);
         await this.#load([key, key]);
         continue;
       }

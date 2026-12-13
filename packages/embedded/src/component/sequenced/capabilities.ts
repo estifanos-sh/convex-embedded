@@ -22,7 +22,7 @@ export type CapabilityRefusal = {
 export class Capabilities {
   #caps: Seal | undefined;
 
-  constructor(private readonly secret: Uint8Array | undefined) {}
+  constructor(private readonly secret: Secret | undefined) {}
 
   /** {@link Refused} */
   static async open(this: void, db: QueryCtx["db"]): Promise<Capabilities> {
@@ -32,14 +32,14 @@ export class Capabilities {
     return new Capabilities(secret);
   }
 
-  get #secret(): Uint8Array {
+  get #secret(): Secret {
     if (this.secret === undefined)
       throw new EmbeddedInvariantError("sequencer: no secret before a field");
     return this.secret;
   }
 
   cap(identity: string | undefined, field: string, upTo: bigint): string {
-    return (this.#caps ??= new Seal(Secret.caps(this.#secret))).cap(identity, field, upTo);
+    return (this.#caps ??= new Seal(this.#secret.caps)).cap(identity, field, upTo);
   }
 
   refusal(

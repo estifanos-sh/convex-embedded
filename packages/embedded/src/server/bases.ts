@@ -18,7 +18,7 @@ import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
 import { Lineage, type Named, type Positions } from "../component/sequenced/lineage";
 import { Log } from "../component/sequenced/log";
-import { Same } from "../component/sequenced/same";
+import { samePresent } from "../component/sequenced/same";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
@@ -563,7 +563,7 @@ export class Bases {
     const lineaged = restored ? this.#framed.get(named.ref) : head;
     if (restored && lineaged === undefined) return false;
     const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
-    return Same.present(kind, this.#device(table, field, value, through), expected);
+    return samePresent(kind, this.#device(table, field, value, through), expected);
   }
 
   /** {@link Patch} */

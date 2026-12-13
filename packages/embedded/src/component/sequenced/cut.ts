@@ -9,7 +9,7 @@ import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { Scalars } from "./fragment";
 import { Kept } from "./kept";
-import { Same } from "./same";
+import { sameValue } from "./same";
 import type { Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
 
 const stepValidator = () => v.union(v.string(), v.number());
@@ -170,7 +170,7 @@ export class Cuts {
   /** {@link Removed} */
   static present(this: void, kind: Kind, value: Value | undefined, present: boolean) {
     const empty = Schema.empty(kind);
-    if (empty === undefined || !Same.value(kind, value, empty)) return value;
+    if (empty === undefined || !sameValue(kind, value, empty)) return value;
     return present ? (value ?? empty) : undefined;
   }
 

@@ -2,7 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { hostedError } from "../../lib/error";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
-import { Keys } from "./keys";
+import { FIRST_KEY, MIN_KEY } from "./keys";
 import type { Dead, Moved, Paged } from "../../../../../docs/spec/fields/log.yaml";
 
 const FAN = 64;
@@ -87,7 +87,7 @@ export class Tree {
     this.#top = {
       id: undefined,
       entries: container?.entries ?? [],
-      lo: Keys.MIN,
+      lo: MIN_KEY,
       hi: undefined,
       offset: 0,
       units: 0,
@@ -113,8 +113,8 @@ export class Tree {
   ): Promise<Hit[]> {
     if (this.#top.entries.length === 0) {
       const empty: Hit = {
-        k: Keys.FIRST,
-        lo: Keys.MIN,
+        k: FIRST_KEY,
+        lo: MIN_KEY,
         hi: undefined,
         id: undefined,
         n: 0,
@@ -278,7 +278,7 @@ export class Tree {
 
   async key(rank: number): Promise<string> {
     let entries = this.container?.entries ?? [];
-    if (entries.length === 0) return Keys.FIRST;
+    if (entries.length === 0) return FIRST_KEY;
     let left = rank;
     for (let level = this.depth; ; level--) {
       let chosen = entries[entries.length - 1];
@@ -287,7 +287,7 @@ export class Tree {
         if (left < entry.vis) break;
         left -= entry.vis;
       }
-      if (chosen === undefined) return Keys.FIRST;
+      if (chosen === undefined) return FIRST_KEY;
       if (level === 1) return chosen.k;
       entries = (await this.#node(chosen.id)).entries;
     }
@@ -295,7 +295,7 @@ export class Tree {
 
   async page(key: string, before: boolean): Promise<Hit | undefined> {
     let entries: readonly Entry[] = this.#top.entries;
-    let lo = Keys.MIN;
+    let lo = MIN_KEY;
     let hi: string | undefined;
     let offset = 0;
     let units = 0;
@@ -347,7 +347,7 @@ export class Tree {
     let entries = await this.#rebuild(db, this.#top, garbage);
     let depth = this.depth;
     while (entries.length > FAN) {
-      entries = await this.#split(db, entries, depth, entries[0]?.k ?? Keys.FIRST);
+      entries = await this.#split(db, entries, depth, entries[0]?.k ?? FIRST_KEY);
       depth++;
     }
     return { slot, depth, entries: [...entries] };
@@ -369,7 +369,7 @@ export class Tree {
     ];
     if (node.id === undefined) return entries;
     garbage.push(node.id);
-    return await this.#split(db, entries, node.level, node.entries[0]?.k ?? Keys.FIRST);
+    return await this.#split(db, entries, node.level, node.entries[0]?.k ?? FIRST_KEY);
   }
 
   async #split(

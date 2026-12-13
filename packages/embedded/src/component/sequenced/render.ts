@@ -8,7 +8,7 @@ import type { Unit } from "./placed";
 import type { Logged } from "./log";
 import { Registers, type Write } from "./keyed";
 import { Routes } from "./route";
-import { Same } from "./same";
+import { sameValue } from "./same";
 import type { Adopted } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Unhosted } from "../../../../../docs/spec/fields/lineage.yaml";
@@ -92,7 +92,7 @@ export class Render {
           const value = await this.#walk(nested, [...path, step]);
           if (value === undefined) continue;
           const unset = winners.has(key) && winners.get(key)?.value === undefined;
-          if (unset && Same.value(nested, value, Schema.empty(nested))) delete out[key];
+          if (unset && sameValue(nested, value, Schema.empty(nested))) delete out[key];
           else out[key] = value;
         }
         if (

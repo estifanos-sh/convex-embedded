@@ -1408,7 +1408,7 @@ export const seed = mutation({
     await Stamp.admit(ctx);
     const minted = await Secret.find(ctx.db);
     if (minted === undefined) {
-      await Secret.make(ctx.db);
+      await Secret.open(ctx.db);
       return [];
     }
     const capabilities = new Capabilities(minted);
