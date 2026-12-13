@@ -1,82 +1,118 @@
+/**
+ * The oracle's stand-in for the push endpoint's part of a held call before each record became a
+ * step: a run's held fields carried to one `fields:push` of `Heads` alone
+ * (`component/chunked/heads.ts`), each row a record names read before its handler runs, each
+ * field born in the call, each record's held entries with what its handler declared and left,
+ * and the folds the push answers written into their rows (docs/spec/fields/log.yaml, Snapshot,
+ * Hold; docs/spec/fields/merge.yaml, Versioned). The `carry` and `system` harnesses drive `Push`
+ * through it where the product drives it through `Cross`'s steps.
+ */
 import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "convex/server";
-import type { Value } from "convex/values";
+import { type Infer, v, type Value } from "convex/values";
 
-import type { HeadsAnswer, HeadsArgs } from "../component/chunked/heads";
-import { digest } from "../component/chunked/version";
-import { record as recordOf } from "../lib/record";
-import { decodeValue } from "../runtime/context/values";
-import { DocumentSize } from "../lib/size";
-import { emptyValue } from "../sequence/schema";
-import { equalValues } from "../sequence/values";
-import { HeldKind } from "./held";
-import type { Bases } from "./bases";
-import type { Installation } from "./installation";
-import { Unpushed } from "../component/chunked/unpushed";
-import { Folds } from "./folds";
-import { Paged } from "./paged";
-import { entryOf, Settles, valueOf } from "./settles";
-import type { Born, Hold, Removed, Snapshot, Woken } from "../../../../docs/spec/fields/log.yaml";
-import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
+import {
+  headsAnswerValidator,
+  heldLeftValidator,
+  type Left,
+  type Place,
+  placeValidator,
+} from "../../src/component/chunked/heads";
+import { Unpushed } from "../../src/component/chunked/unpushed";
+import { digest } from "../../src/component/chunked/version";
+import { heldAnswerValidator } from "../../src/component/sequenced/answers";
+import { record as recordOf } from "../../src/lib/record";
+import { DocumentSize } from "../../src/lib/size";
+import { decodeValue } from "../../src/runtime/context/values";
+import { emptyValue } from "../../src/sequence/schema";
+import { equalValues } from "../../src/sequence/values";
+import { Capture, type Owed } from "../../src/server/capture";
+import { Folds } from "../../src/server/folds";
+import { HeldKind } from "../../src/server/held";
+import { Paged, pagedValidator } from "../../src/server/paged";
+import { entryOf, Settles, valueOf } from "../../src/server/settles";
+import type { Usage } from "../../src/lib/limit";
+import type { Deployment } from "./deployment";
 
-type Ctx = GenericMutationCtx<GenericDataModel>;
-type Place = HeadsArgs["places"][number][number];
+const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
+
+/** What a run carried to its one `fields:push` before each record became a step. */
+export const headsValidator = () =>
+  v.object({
+    writer: v.string(),
+    forget: v.array(v.string()),
+    whole: v.boolean(),
+    identity: v.optional(v.string()),
+    places: pagedValidator(placeValidator()),
+    born: pagedValidator(rowValidator()),
+    spelled: pagedValidator(v.object({ id: v.string(), lineage: v.string() })),
+    records: v.array(
+      v.object({
+        counter: v.number(),
+        argued: v.optional(v.literal(true)),
+        /** The digest of the record's declared argument, which the product's step hands the run as
+         * the fold's render instead (`component/crossing.ts`, `argued`). */
+        declared: v.optional(v.string()),
+        wrote: pagedValidator(rowValidator()),
+        held: pagedValidator(heldLeftValidator()),
+      }),
+    ),
+  });
+export type HeadsArgs = Infer<ReturnType<typeof headsValidator>>;
+
+export const headsAnsweredValidator = () =>
+  v.object({
+    records: v.array(
+      v.object({ counter: v.number(), held: pagedValidator(heldAnswerValidator()) }),
+    ),
+    ...headsAnswerValidator().fields,
+  });
+export type HeadsAnswer = Infer<ReturnType<typeof headsAnsweredValidator>>;
+
+type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "scheduler">;
 type Sent = HeadsArgs["records"][number];
-/** {@link Removed} */
-type Left = Sent["held"][number][number]["left"]["kind"];
-/** A record's held entries as its run leaves them, before `fields.push` takes them paged. */
 type Pushed = Omit<Sent, "wrote" | "held"> & {
   readonly wrote: readonly { table: string; rowId: string }[];
   readonly held: readonly Sent["held"][number][number][];
 };
+type Row = { table: string; rowId: string };
 
-/**
- * {@link Snapshot}, {@link Hold}: a run's held fields as it carries them to its one `fields.push`:
- * each row a record names read before the record's handler runs, each field born in the call, and
- * each record's held entries with what its handler declared and left; then each fold the push
- * answers written into its row ({@link Versioned}) and each settle it leaves woken ({@link Woken}).
- */
-export class Carry {
-  /** Each row read before a record of the run wrote it, by `table\u0000rowId`. */
+export class Carried {
   readonly #rows = new Map<string, GenericDocument | null>();
-  /** {@link Removed} */
-  readonly #places = new Map<string, { place: Omit<Place, "row">; left: Left }>();
-  readonly #born = new Map<string, { table: string; rowId: string }>();
-  /** Rows a record of the run deleted, which hold no fold. */
+  /** docs/spec/fields/log.yaml, Removed */
+  readonly #places = new Map<string, { place: Omit<Place, "row">; left: Left["kind"] }>();
+  readonly #born = new Map<string, Row>();
   readonly #gone = new Set<string>();
   readonly #spelled = new Map<string, string>();
   readonly #records: Sent[] = [];
-  /** What each record of the run left of a held field, by `table\u0000rowId\u0000name`, which a
-   * later record of the run reads as Convex's run reads its own write. */
   readonly #left = new Map<string, { table: string; rowId: string; name: string; value: Value }>();
-  /** The markers its device's fence made durable, until the run's push takes them. */
   readonly #forget: string[];
+  readonly #owed = new Map<string, Owed>();
 
   constructor(
     private readonly ctx: Ctx,
-    private readonly installation: Installation,
+    private readonly installation: Deployment["installation"],
     private readonly call: { writer: string; forget: readonly string[]; whole: boolean },
     private readonly identity: string | undefined,
-    born: readonly { table: string; rowId: string }[] = [],
+    born: readonly Row[] = [],
   ) {
-    for (const row of born) this.#born.set(Carry.#key(row), row);
+    for (const row of born) this.#born.set(Carried.#key(row), row);
     this.#forget = [...call.forget];
   }
 
-  /** Whether the run carries any held record, or markers its device's fence made durable. */
   get carried(): boolean {
     return this.#records.length > 0 || this.#forget.length > 0;
   }
 
-  /** {@link Snapshot}, {@link Born}: `rows` as `bases` reads them before the record naming them
-   * runs, each once a run: on the stale snapshot, which ends the call where it is not the
-   * transaction's own, unless the call wrote the row, a row a record of the call inserted once it
-   * holds what the insert stored. */
+  /** docs/spec/fields/log.yaml, Snapshot, Born */
   async read(
-    rows: readonly { table: string; rowId: string }[],
-    bases: Pick<Bases, "stood" | "stale">,
+    rows: readonly Row[],
+    bases: {
+      stale: (table: string, rowId: string) => boolean;
+      stood: (table: string, rowId: string) => Promise<GenericDocument | null | undefined>;
+    },
   ): Promise<void> {
     for (const row of rows) {
-      const key = Carry.#key(row);
+      const key = Carried.#key(row);
       const read = this.#rows.get(key);
       if (read !== undefined && (read !== null || !this.#born.has(key))) continue;
       const id = this.ctx.db.normalizeId(row.table, row.rowId);
@@ -90,33 +126,26 @@ export class Carry {
     }
   }
 
-  /** {@link Hold}: rows a record of the call inserted, which hold nothing before it. */
-  bear(rows: readonly { table: string; rowId: string }[]): void {
-    for (const row of rows) this.#born.set(Carry.#key(row), row);
+  bear(rows: readonly Row[]): void {
+    for (const row of rows) this.#born.set(Carried.#key(row), row);
   }
 
-  /** {@link Hold}: whether a record of the call inserted `row`, whose fields hold the run's write
-   * bare. */
-  born(row: { table: string; rowId: string }): boolean {
-    return this.#born.has(Carry.#key(row));
+  born(row: Row): boolean {
+    return this.#born.has(Carried.#key(row));
   }
 
-  /** What a record's handler left of `place`, which the run's later records read. */
   leave(place: { table: string; rowId: string; name: string }, value: Value): void {
-    this.#left.set(`${Carry.#key(place)}\u0000${place.name}`, { ...place, value });
+    this.#left.set(`${Carried.#key(place)}\u0000${place.name}`, { ...place, value });
   }
 
-  /** What the run's records left of their held fields, in the order they left it. */
   get left(): readonly { table: string; rowId: string; name: string; value: Value }[] {
     return [...this.#left.values()];
   }
 
-  /** Rows a record of the run deleted. */
-  drop(rows: readonly { table: string; rowId: string }[]): void {
-    for (const row of rows) this.#gone.add(Carry.#key(row));
+  drop(rows: readonly Row[]): void {
+    for (const row of rows) this.#gone.add(Carried.#key(row));
   }
 
-  /** Hosted ids the run found spelled as their devices minted them. */
   spell(pairs: Iterable<readonly [string, string]>): void {
     for (const [id, lineage] of pairs) this.#spelled.set(id, lineage);
   }
@@ -135,11 +164,10 @@ export class Carry {
     });
   }
 
-  /** What `fields.push` takes of the run, its records then taken. */
-  take(after: { bytesWritten: number; documentsWritten: number }): HeadsArgs {
+  take(): HeadsArgs {
     const places = [...this.#places.values()];
     const framed = this.#framed(places.map(({ place }) => place));
-    const args: HeadsArgs = {
+    return {
       writer: this.call.writer,
       forget: this.#forget.splice(0),
       whole: this.call.whole,
@@ -149,17 +177,27 @@ export class Carry {
       ),
       born: Paged.encode([...this.#born.values()]),
       spelled: Paged.encode([...this.#spelled].map(([id, lineage]) => ({ id, lineage }))),
-      after,
       records: this.#records.splice(0),
     };
-    return args;
   }
 
-  /** {@link Versioned}: each fold the push answered written into its row, its value where shown,
-   * every other held field the run left back as its row held it before the run or as its fold
-   * answered it ({@link Removed}), and each settle it leaves woken: a row read before the run
-   * holds the version entries it read, for no handler writes them and the patch reads the row in
-   * its transaction, so only a row the call inserted is read again. */
+  /** docs/spec/mutations/nested.yaml, Seated */
+  owe(owed: readonly Owed[]): void {
+    for (const patch of owed)
+      this.#owed.set(Carried.#key({ table: patch.table, rowId: patch.id }), patch);
+  }
+
+  get unwritten(): Partial<Usage> {
+    return Capture.unwritten(this.#owed.values());
+  }
+
+  async flush(): Promise<void> {
+    const owed = [...this.#owed.values()];
+    this.#owed.clear();
+    for (const { table, id, plain } of owed) await this.ctx.db.patch(table, id, plain);
+  }
+
+  /** docs/spec/fields/merge.yaml, Versioned; docs/spec/fields/log.yaml, Removed */
   async enter(answer: Pick<HeadsAnswer, "entered" | "woken">): Promise<void> {
     const patches = new Map<
       string,
@@ -172,14 +210,14 @@ export class Carry {
     >();
     const removed = new Set(
       [...this.#places.values()].flatMap(({ place, left }) =>
-        left === "removed" ? [`${Carry.#key(place)}\u0000${place.name}`] : [],
+        left === "removed" ? [`${Carried.#key(place)}\u0000${place.name}`] : [],
       ),
     );
     this.#places.clear();
     for (const { table, rowId, name, value, version, present, kind } of Paged.decode(
       answer.entered,
     )) {
-      const key = Carry.#key({ table, rowId });
+      const key = Carried.#key({ table, rowId });
       const held = patches.get(key) ?? { table, rowId, patch: {}, versions: {} };
       patches.set(key, held);
       held.versions[name] = version;
@@ -193,7 +231,7 @@ export class Carry {
       }
     }
     for (const [at, { table, rowId, name }] of this.#left) {
-      const key = Carry.#key({ table, rowId });
+      const key = Carried.#key({ table, rowId });
       const before = this.#rows.get(key);
       if (this.#born.has(key) || before === undefined || before === null) continue;
       const held = patches.get(key) ?? { table, rowId, patch: {}, versions: {} };
@@ -212,25 +250,28 @@ export class Carry {
             ? await this.ctx.db.get(table, id)
             : read;
       if (id === null || row === null) continue;
+      const owed = this.#owed.get(key);
+      this.#owed.delete(key);
       const embedded =
         Object.keys(versions).length === 0
           ? undefined
           : decodeValue({ ...recordOf(row.embedded), ...versions });
       await this.ctx.db.patch(table, id, {
+        ...owed?.plain,
         ...patch,
         ...(embedded === undefined ? {} : { embedded }),
       });
     }
+    await this.flush();
     await new Settles(this.ctx.scheduler).rows(Paged.decode(answer.woken));
   }
 
-  /** {@link Removed} */
   #row(
     { table, rowId, name, kind }: Omit<Place, "row">,
-    left: Left,
+    left: Left["kind"],
     framed: ReadonlyMap<string, { base: number; stored: number }>,
   ): Place["row"] {
-    const key = Carry.#key({ table, rowId });
+    const key = Carried.#key({ table, rowId });
     const row = this.#born.has(key) ? null : (this.#rows.get(key) ?? null);
     const held = HeldKind.decode(kind);
     const value =
@@ -258,12 +299,11 @@ export class Carry {
     };
   }
 
-  /** {@link Hold}: how each place's row stands before the push patches it, at its size as Convex
-   * measures it, every held field of the row the push holds and its version entry left out. */
+  /** docs/spec/fields/log.yaml, Hold */
   #framed(places: readonly Omit<Place, "row">[]): Map<string, { base: number; stored: number }> {
     const names = new Map<string, Set<string>>();
     for (const { table, rowId, name } of places) {
-      const key = Carry.#key({ table, rowId });
+      const key = Carried.#key({ table, rowId });
       names.set(key, (names.get(key) ?? new Set()).add(name));
     }
     const out = new Map<string, { base: number; stored: number }>();
@@ -275,7 +315,7 @@ export class Carry {
       const stored = new Map<string, number>();
       for (const name of held) {
         const value: unknown = row[name];
-        stored.set(name, value === undefined ? 0 : Carry.#size(name) + DocumentSize.value(value));
+        stored.set(name, value === undefined ? 0 : Carried.#size(name) + DocumentSize.value(value));
         delete framed[name];
         delete entries[name];
       }
@@ -291,7 +331,7 @@ export class Carry {
     return size.bytes;
   }
 
-  static #key(this: void, { table, rowId }: { table: string; rowId: string }): string {
+  static #key(this: void, { table, rowId }: Row): string {
     return `${table}\u0000${rowId}`;
   }
 }

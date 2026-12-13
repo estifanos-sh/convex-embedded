@@ -8,18 +8,17 @@ import { componentsGeneric } from "convex/server";
 import { v } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
-import { Meter } from "../../src/component/meter";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
 import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
-import type { RunRequest } from "../../src/server/batch";
+import type { Step, Stepped } from "../../src/server/batch";
+import { carried, stepOf } from "./steps";
 import { Touches } from "./touches";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -80,57 +79,20 @@ export class WrittenCost {
       }),
       scheduler: {},
     };
-    const request: RunRequest = {
-      replicaId: "1".repeat(32),
-      replicaRoot: "1".repeat(32),
-      contractId: CURRENT_WIRE_CONTRACT_ID,
-      epoch: null,
-      acked: 0,
-      written: [],
-      tails: [],
-      woken: [],
-      named: [],
-      numbers: [{ table: "notes", number: NUMBER }],
-      unmetered: Meter.UNREAD,
-      admission: null,
-      room: 64,
-      bytes: Limit.OF.bytesRead,
-      rows: [],
-      records: Array.from({ length: records }, (_, at) => ({
-        functionName: NAME,
-        args: { n: at },
-        seq: at + 1,
-        pushed: {
-          functionName: NAME,
-          counter: at + 1,
-          clock: at + 1,
-          minted: 0,
-          fields: [],
-          logicalFingerprint: "",
-          mutationTime: at + 1,
-          randomSeed: "0".repeat(32),
-          inserts: "",
-          schedules: [],
-          uploads: [],
-          files: [],
-          revisionCheckpoints: [],
-        },
-        need: {},
-        rows: {},
-        seen: [],
-      })),
-    };
     const touches = new Touches();
     const stubs: object = { ctx };
-    const ran = await new Runs(
+    const runs = new Runs(
       Reflect.get(stubs, "ctx"),
       new Map([[NAME, new Replays(mutation, true)]]),
-    ).run(request);
+    );
+    const numbers = [{ table: "notes", number: NUMBER }];
+    let before: { step: Step; stepped: Stepped } | undefined;
+    for (let at = 0; at < records; at += 1) {
+      const own = { ...stepOf(NAME, { n: at }, at + 1), numbers };
+      const step = before === undefined ? own : carried(own, before.step, before.stepped);
+      before = { step, stepped: await runs.run(step) };
+    }
     touches.close();
-    if (ran.answers.length !== records || ran.refused !== undefined || ran.ended !== undefined)
-      throw new EmbeddedInvariantError(
-        `written: ${ran.answers.length} of ${records} answered, ${JSON.stringify(ran.refused ?? ran.ended)}`,
-      );
     if (row.n !== records - 1) throw new EmbeddedInvariantError("written: the row holds another n");
     return touches.count / records;
   }

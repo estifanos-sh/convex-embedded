@@ -42,9 +42,6 @@
  *   `walker/seats.ts` does (S9);
  * - `sliced` counts the tombstones each slice of a reset clearing `d` and `10d` rows walks, as
  *   `walker/sliced.ts` does (S12);
- * - `prepared` counts the rows `_settle:rows` reads and the records `fields/walk` walks a record a
- *   push call settles, over `n` and `10n` records forced into runs of two, as `walker/prepared.ts`
- *   does (S8);
  * - `finds` counts the elements `find` visits a placing of `u` and `10u` typed units and a cut of
  *   `m` and `10m` mark stretches, as `walker/finds.ts` does (G6, G7);
  * - `collected` counts the tombstones each step of a collect pass clearing `d` and `10d`
@@ -100,12 +97,9 @@ import { ChunkParity } from "./walker/chunk";
 import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
-import { CaughtCost } from "./walker/caught";
-import { PushingCost } from "./walker/pushes";
 import { BoundCost } from "./walker/bound";
 import { SeatCost } from "./walker/seats";
 import { SliceCost } from "./walker/sliced";
-import { PreparedCost } from "./walker/prepared";
 import { FindCost } from "./walker/finds";
 import { CollectCost } from "./walker/collected";
 import { BacklogCost } from "./walker/backlog";
@@ -184,14 +178,6 @@ if (command === "scale") {
   const { lines, flat } = RunsCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
-} else if (command === "caught") {
-  const { lines, flat } = await CaughtCost.lines();
-  for (const line of lines) process.stdout.write(`${line}\n`);
-  if (!flat) process.exitCode = 1;
-} else if (command === "pushing") {
-  const { lines, flat } = PushingCost.lines();
-  for (const line of lines) process.stdout.write(`${line}\n`);
-  if (!flat) process.exitCode = 1;
 } else if (command === "walk") {
   const { lines, flat } = await WalkCost.lines(rest[0]);
   for (const line of lines) process.stdout.write(`${line}\n`);
@@ -238,10 +224,6 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "sliced") {
   const { lines, flat } = await SliceCost.lines();
-  for (const line of lines) process.stdout.write(`${line}\n`);
-  if (!flat) process.exitCode = 1;
-} else if (command === "prepared") {
-  const { lines, flat } = await PreparedCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "finds") {

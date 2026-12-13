@@ -5,9 +5,9 @@ import { commitTsPlaceholder } from "../../lib/commit";
 import { inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
-import type { Doc, Id } from "../server";
+import type { Id } from "../server";
 import type { Kept } from "./applied";
-import { type Store } from "./store";
+import type { Fields, Patch, Store } from "./store";
 import type { Pair } from "./version";
 import type { Applied, Behind, Cursor, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -41,24 +41,33 @@ export type Marked = Pick<Entry["rows"][number], "field" | "rowId" | "last">;
 
 export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
 
-export class Log {
-  constructor(private readonly store: Store) {}
+/** {@link Behind} */
+export type Logged = Pick<Fields<"admissions">, "deployed" | "logged">;
 
-  async write(
-    logging: Entry,
-    stood = true,
-    admitted?: Doc<"admissions">,
-  ): Promise<Id<"chunkRows">[]> {
-    await this.mark(logging, stood, admitted);
+/** {@link Behind} */
+export interface Admitted<R extends Logged> {
+  admitted(writer: string): Promise<R | null>;
+  owe(writer: string, row: R | null, held: Patch<"admissions">): Promise<void>;
+}
+
+export class Log<R extends Logged> {
+  constructor(
+    private readonly store: Store,
+    private readonly admissions: Admitted<R>,
+  ) {}
+
+  async write(logging: Entry, stood = true): Promise<Id<"chunkRows">[]> {
+    await this.mark(logging, stood);
     return await this.insert(logging.writer, logging.rows);
   }
 
   /** {@link Hold} */
-  async mark(logging: Marks, stood = true, admitted?: Doc<"admissions">): Promise<void> {
+  async mark(logging: Marks, stood = true): Promise<void> {
     if (
       logging.trusted !== undefined &&
       (!stood ||
-        ((await this.store.admission(logging.writer))?.logged ?? null) !== logging.trusted.logged)
+        ((await this.admissions.admitted(logging.writer))?.logged ?? null) !==
+          logging.trusted.logged)
     )
       throw new ConvexError({ embeddedUnread: true });
     for (const id of logging.forget) {
@@ -69,23 +78,17 @@ export class Log {
     let logged = logging.held;
     for (const row of logging.rows) logged = Math.max(logged ?? row.last, row.last);
     if (logging.deployed === undefined && logged === undefined) return;
-    const admission = admitted ?? (await this.store.admission(logging.writer));
+    const admission = await this.admissions.admitted(logging.writer);
     const held = {
       ...(logging.deployed === undefined ? {} : { deployed: logging.deployed }),
       ...(logged === undefined ? {} : { logged }),
     };
-    if (admission === null)
-      await this.store.insert("admissions", {
-        writer: logging.writer,
-        clock: 0,
-        readyThrough: 0,
-        ...held,
-      });
-    else if (
+    if (
+      admission === null ||
       (held.deployed !== undefined && admission.deployed !== held.deployed) ||
       (held.logged !== undefined && admission.logged !== held.logged)
     )
-      await this.store.patch("admissions", admission._id, held);
+      await this.admissions.owe(logging.writer, admission, held);
   }
 
   async insert(writer: string, rows: Entry["rows"]): Promise<Id<"chunkRows">[]> {

@@ -31,12 +31,13 @@ import {
   encodeAnswer,
   Envelopes,
   type HeldField,
-  mutationTransportValidator,
   type Pushed,
   type RecordAnswer,
-  type Replayed,
   type SentRecord,
-  transportedValidator,
+  type Step,
+  type Stepped,
+  steppedValidator,
+  stepValidator,
 } from "../../src/server/batch";
 import { Crossed } from "../../src/server/crossed";
 import { Inserts } from "../../src/server/inserts";
@@ -48,9 +49,10 @@ import { Receipts } from "../../src/component/sequenced/receipts";
 import { Rows } from "../../src/component/sequenced/dropped";
 import type { Bare, Receipt } from "../../src/component/sequenced/answers";
 import { LIMITS } from "../../src/lib/limits";
-import type { HeadsAnswer, HeadsArgs } from "../../src/component/chunked/heads";
+import type { Left } from "../../src/component/chunked/heads";
 import { Unpushed } from "../../src/component/chunked/unpushed";
-import { Carry as Run } from "../../src/server/carry";
+import { Writer } from "../../src/sequence/writer";
+import { Carried as Run, type HeadsAnswer, type HeadsArgs } from "./carried";
 import { memberKey } from "../../src/server/capture";
 import { Missed } from "../../src/server/missed";
 import { Packed } from "../../src/server/packed";
@@ -68,7 +70,6 @@ const ITEMS: Value = [
 ];
 const NONE = { fields: 0, rows: 0 };
 /** What a record's handler left of a held field, as its run hands it to `fields.push`. */
-type Left = HeadsArgs["records"][number]["held"][number][number]["left"];
 const UNWRITTEN: Left = { kind: "unwritten" };
 /** A held field's kind and the items without ids its rows hold, which `render(S)` stamps. */
 export interface Shape {
@@ -270,9 +271,9 @@ export interface Lists {
   readonly record: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
   /** Its answer, `rows`, `held`, `effects.inserts`. */
   readonly answer: { readonly flat: number; readonly sent: number };
-  /** Its replay's transport, `pushed`, `written`, `heads`. */
+  /** Its step's request, `pushed`, `written`, `born`. */
   readonly replay: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
-  /** Its replay's answer, `rows`, `written`, `effects.inserts`. */
+  /** Its step's answer, `rows`, `written`, `effects.inserts`. */
   readonly replayed: { readonly flat: number; readonly sent: number; readonly decoded: boolean };
   /** The bytes of the record, the answer, the transport and its answer as they go. */
   readonly bytes: number;
@@ -420,7 +421,7 @@ export class Carry {
         held: entries.map((entry) => ({ ...entry, left: left(entry) })),
       });
     }
-    const args = run.take({ bytesWritten: 0, documentsWritten: 0 });
+    const args = run.take();
     const answer = await deployment.push(ctx, ctx.version, args);
     await run.enter(answer);
     return { answer, args };
@@ -1058,40 +1059,68 @@ export class Carry {
     };
     const answered = encodeAnswer(answer, 1);
     const written = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
-    const transport = {
-      replay: {
-        replicaId: WRITER,
-        replicaRoot: WRITER,
-        contractId: CURRENT_WIRE_CONTRACT_ID,
-        epoch: null,
-        acked: 0,
-        seq: 1,
-        pushed: { ...pushed, inserts: decoded.inserts, held: decoded.held ?? [] },
-        written,
-        tails: [],
-        woken: [],
-        named: [],
-        numbers: [],
-        unmetered: { databaseQueries: 0, documentsRead: 0, bytesRead: 0 },
-        held: { writer: WRITER, forget: [], whole: false },
-        born: held.map(({ table, rowId }) => ({ table, rowId })),
-      },
-    };
-    const crossed = Crossed.encode(mutationTransportValidator(), transport);
-    const replayed: Replayed = {
-      ...answer,
+    const step: Step = {
+      replicaId: WRITER,
+      replicaRoot: WRITER,
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+      epoch: null,
+      acked: 0,
+      seq: 1,
+      pushed: { ...pushed, inserts: decoded.inserts, held: decoded.held ?? [] },
       written,
       tails: [],
       woken: [],
-      born: [],
+      named: [],
+      numbers: [],
+      unmetered: { databaseQueries: 0, documentsRead: 0, bytesRead: 0 },
+      held: { writer: WRITER, forget: [], whole: false },
+      born: held.map(({ table, rowId }) => ({ table, rowId })),
+      functionName: record.n,
+      args: record.a,
+      rows: [],
+      minted: [],
+      left: [],
+      expected: [],
+      files: [],
+      patch: { rendered: [] },
+    };
+    const crossed = Crossed.encode(stepValidator(), step);
+    const rowsOf = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
+    const stepped: Stepped = {
+      push: {
+        writer: Writer.replica(WRITER).bytes.slice().buffer,
+        root: WRITER,
+        envelope: new Envelopes(WRITER, CURRENT_WIRE_CONTRACT_ID).encode(decoded),
+        clock: 1,
+        minted: inserted.length,
+        rows: [],
+        acked: 0,
+        epoch: null,
+        outcome: "none",
+        effects: { inserts: Taken.encode(inserted), schedules: [], uploads: [], revisions: [] },
+        filed: [TABLE],
+        seq: 1,
+        fields: [],
+        rendering: false,
+        fence: Paged.encode(rowsOf),
+        bump: Paged.encode(rowsOf),
+        adopted: [],
+        tails: [],
+      },
+      woken: [],
+      kinds: [],
+      fresh: [],
+      digests: [],
+      rows: changes,
+      written,
       named: [],
       numbers: [],
       unmetered: { databaseQueries: 0, documentsRead: 0, bytesRead: 0 },
       contexts: 1,
-      admission: null,
+      dropped: [],
+      owed: [],
     };
-    const returned = Crossed.encode(transportedValidator(), replayed);
-    const rowsOf = inserted.map(({ id }) => ({ table: TABLE, rowId: id }));
+    const returned = Crossed.encode(steppedValidator(), stepped);
     const fields = inserted.map(({ id }) => Lineage.ref(TABLE, id, "f0"));
     const push = {
       flat: Versions.most({
@@ -1146,14 +1175,14 @@ export class Carry {
         sent: Versions.most(answered),
       },
       replay: {
-        flat: Versions.most(transport),
+        flat: Versions.most(step),
         sent: Versions.most(crossed),
-        decoded: same(Crossed.decode(mutationTransportValidator(), crossed), transport),
+        decoded: same(Crossed.decode(stepValidator(), crossed), step),
       },
       replayed: {
-        flat: Versions.most(replayed),
+        flat: Versions.most(stepped),
         sent: Versions.most(returned),
-        decoded: same(Crossed.decode(transportedValidator(), returned), replayed),
+        decoded: same(Crossed.decode(steppedValidator(), returned), stepped),
       },
       bytes: DocumentSize.value([sent, answered, crossed, returned]),
     };

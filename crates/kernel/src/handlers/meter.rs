@@ -459,8 +459,6 @@ struct Replay {
     placed: usize,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     holds: Vec<Hold>,
-    /// docs/spec/fields/log.yaml, Deferred
-    rendering: bool,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     seats: Seats,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -578,34 +576,31 @@ impl Meter {
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
         let admit = Limits::START_INDEX_RANGES + stamped * Limits::STAMP_INDEX_RANGES;
-        let log = admit.max(Self::reserved(fields)) + Limits::SETTLE_INDEX_RANGES;
         for (metric, reserved) in [
             (
                 Metric::DocumentsRead,
-                2 * Limits::REPLAY_DOCUMENTS_READ + (filed + 2) * Limits::SETTLE_DOCUMENTS_READ,
+                Limits::REPLAY_DOCUMENTS_READ + (filed + 2) * Limits::SETTLE_DOCUMENTS_READ,
             ),
             (
                 Metric::BytesRead,
-                2 * Limits::REPLAY_BYTES_READ + (filed + 2) * Limits::SETTLE_BYTES_READ,
+                Limits::REPLAY_BYTES_READ + (filed + 2) * Limits::SETTLE_BYTES_READ,
             ),
             (
                 Metric::DatabaseQueries,
-                push + admit
-                    + Limits::LOAD_INDEX_RANGES
+                push + Limits::LOAD_INDEX_RANGES
+                    + admit.max(Self::reserved(fields))
                     + context
-                    + Limits::SETTLE_INDEX_RANGES
-                    + filed * Limits::SETTLE_INDEX_RANGES
-                    + log,
+                    + (filed + 2) * Limits::SETTLE_INDEX_RANGES,
             ),
             (
                 Metric::DocumentsWritten,
-                2 * stamped * Limits::STAMP_DOCUMENTS_WRITTEN
+                stamped * Limits::STAMP_DOCUMENTS_WRITTEN
                     + Limits::REPLAY_DOCUMENTS_WRITTEN
                     + ancestry,
             ),
             (
                 Metric::BytesWritten,
-                2 * stamped * Limits::STAMP_BYTES_WRITTEN + Limits::REPLAY_BYTES_WRITTEN,
+                stamped * Limits::STAMP_BYTES_WRITTEN + Limits::REPLAY_BYTES_WRITTEN,
             ),
             (Metric::FunctionsScheduled, 1),
             (
@@ -616,23 +611,6 @@ impl Meter {
             self.predicted[metric.at()] = reserved as u64;
         }
         self.bound(&mut |pages, added| Self::mints(args, pages, added))
-    }
-
-    /// docs/spec/fields/log.yaml, Deferred
-    fn render(&mut self) -> Result<(), StorageError> {
-        let Some(replay) = self.mode.replay_mut() else {
-            return Ok(());
-        };
-        if replay.rendering {
-            return Ok(());
-        }
-        replay.rendering = true;
-        self.predict(&[(Metric::DatabaseQueries, Self::reserved(self.fields))])
-    }
-
-    /// docs/spec/fields/log.yaml, Deferred
-    pub(crate) fn joined(&mut self) -> Result<(), StorageError> {
-        self.render()
     }
 
     /// docs/spec/fields/lineage.yaml, Shared
@@ -905,7 +883,6 @@ impl Meter {
         deferred: bool,
     ) -> Result<(), StorageError> {
         if !merged.is_empty() {
-            self.render()?;
             self.bound(&mut |pages, added| Self::minted(id, pages, added))?;
         }
         for RunMerged {
@@ -1068,9 +1045,6 @@ impl Meter {
         checkpointed: bool,
         references: &[Reference],
     ) -> Result<(), StorageError> {
-        if checkpointed {
-            self.render()?;
-        }
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };

@@ -82,8 +82,7 @@ export class Collect {
   }
 
   async #held({ table, rowId, fields }: Dropped): Promise<boolean> {
-    const fence = await this.#fence(table, rowId).first();
-    if (fence !== null || (await new Controls(this.db).row(table, rowId)) !== null) return true;
+    if ((await new Controls(this.db).row(table, rowId)) !== null) return true;
     for (const field of fields)
       if (
         (await this.db
@@ -99,10 +98,12 @@ export class Collect {
     return false;
   }
 
-  #fence(table: string, rowId: string) {
-    return this.db
+  async #newest(table: string, rowId: string) {
+    return await this.db
       .query("fieldFences")
-      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId));
+      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
+      .order("desc")
+      .first();
   }
 
   /** {@link Collected} */
@@ -117,10 +118,10 @@ export class Collect {
       if (dropped === undefined) continue;
       const { table, rowId, fields } = dropped;
       const resumed = from?.row === row ? from : undefined;
-      if (resumed === undefined) {
-        if (await this.#meter.spent()) return { ...work, resume: { row, field: 0, range: 0 } };
-        if (!(await this.#held(dropped))) continue;
-      }
+      if (resumed === undefined && (await this.#meter.spent()))
+        return { ...work, resume: { row, field: 0, range: 0 } };
+      const newest = resumed === undefined ? await this.#newest(table, rowId) : null;
+      if (resumed === undefined && newest === null && !(await this.#held(dropped))) continue;
       for (let at = resumed?.field ?? 0; at < fields.length; at += 1) {
         const field = fields[at];
         if (field === undefined) continue;
@@ -141,11 +142,8 @@ export class Collect {
             }
         }
       }
-      for await (const doc of this.#fence(table, rowId)) {
-        await this.db.delete(doc._id);
-        documents += 1;
-        if (spent()) return { ...work, resume: { row, field: fields.length, range: 0 } };
-      }
+      const fence = newest ?? (await this.#newest(table, rowId));
+      if (fence !== null) await this.db.delete("fieldFences", fence._id);
       const control = await new Controls(this.db).row(table, rowId);
       if (control !== null) await this.db.delete(control._id);
     }
@@ -154,33 +152,19 @@ export class Collect {
 
   /** {@link Fence} */
   async #superseded(work: Extract<Work, { pass: "fence" }>): Promise<Work | null> {
-    let documents = 0;
     for (let row = work.resume?.row ?? 0; row < work.rows.length; row += 1) {
       const fenced = work.rows[row];
       if (fenced === undefined) continue;
       const { table, rowId } = fenced;
-      const resumed = work.resume?.row === row ? work.resume.at : undefined;
-      if (await this.#meter.spent())
-        return { ...work, resume: resumed === undefined ? { row } : { row, at: resumed } };
-      const at =
-        resumed ??
-        (
-          await this.db
-            .query("fieldFences")
-            .withIndex("by_row", (q) =>
-              q.eq("table", table).eq("rowId", rowId).lte("at", work.snapshot),
-            )
-            .order("desc")
-            .first()
-        )?.at;
-      if (typeof at !== "bigint") continue;
-      for await (const doc of this.db
+      if (await this.#meter.spent()) return { ...work, resume: { row } };
+      const newest = await this.db
         .query("fieldFences")
-        .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId).eq("at", at))) {
-        await this.db.delete(doc._id);
-        documents += 1;
-        if (documents >= STEP_DOCUMENTS) return { ...work, resume: { row, at } };
-      }
+        .withIndex("by_row", (q) =>
+          q.eq("table", table).eq("rowId", rowId).lte("at", work.snapshot),
+        )
+        .order("desc")
+        .first();
+      if (newest !== null) await this.db.delete("fieldFences", newest._id);
     }
     return null;
   }

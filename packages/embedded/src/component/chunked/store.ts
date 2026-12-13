@@ -4,6 +4,7 @@ import type { CommitTsPlaceholder } from "convex/values";
 
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { Receipts } from "../sequenced/receipts";
+import type { Admitted } from "./log";
 import { ConvexReads } from "./reads";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
@@ -79,7 +80,7 @@ export interface Store extends Reads, Writes {
   flip(writer: string, counter: number, code: string): Promise<void>;
 }
 
-export class ConvexStore extends ConvexReads implements Store {
+export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"admissions">> {
   constructor(
     private readonly writer: MutationCtx,
     rowIds?: ReadonlyMap<string, string>,
@@ -93,6 +94,20 @@ export class ConvexStore extends ConvexReads implements Store {
       .query("chunkHeads")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
+  }
+
+  admitted(writer: string): Promise<Doc<"admissions"> | null> {
+    return this.admission(writer);
+  }
+
+  async owe(
+    writer: string,
+    row: Doc<"admissions"> | null,
+    held: Patch<"admissions">,
+  ): Promise<void> {
+    if (row === null)
+      await this.insert("admissions", { writer, clock: 0, readyThrough: 0, ...held });
+    else await this.patch("admissions", row._id, held);
   }
 
   get commit(): CommitTsPlaceholder {

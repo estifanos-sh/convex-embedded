@@ -40,6 +40,7 @@ import { HeldKind } from "./held";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
 import { Budget } from "./budget";
+import type { Usage } from "../lib/limit";
 import type { Views } from "./views";
 import type {
   Born,
@@ -73,6 +74,13 @@ import type { Page } from "../../../../docs/spec/runtime/limits/transactions.yam
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
+
+export interface Owed {
+  readonly table: string;
+  readonly id: GenericId<string>;
+  readonly plain: PatchValue<GenericDocument>;
+  readonly bytes: number;
+}
 
 export function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
@@ -198,7 +206,9 @@ export class Capture implements HostedWriter {
 
   #paged = false;
   readonly meter: Meter;
-  readonly turn = new Turn();
+  readonly turn = new Turn(this);
+  /** {@link Seated} */
+  #owed: Map<string, Owed> | undefined;
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
     private readonly installation: Installation,
@@ -407,7 +417,7 @@ export class Capture implements HostedWriter {
       id.length,
     );
     this.#move(table, current, patched);
-    await this.writer().patch(table, id, plain);
+    await this.#write(table, id, plain, patched);
     this.#wrote(table, id, current === null ? undefined : patched);
   }
 
@@ -587,10 +597,11 @@ export class Capture implements HostedWriter {
       }
       if (tops.size === 0) continue;
       bounded(stored, id.length);
-      await this.writer().patch(
+      await this.#write(
         table,
         id,
         Object.fromEntries([...tops].map((top) => [top, stored[top]])),
+        stored,
       );
       this.#wrote(table, id, stored);
       put++;
@@ -612,17 +623,21 @@ export class Capture implements HostedWriter {
     for (const { table, rowId, field, value } of views)
       fieldsOf(rows, table, rowId).set(field, value);
     for (const { table, id, fields } of this.ledger.unseated(inserted, this.#born))
-      for (const { field, value } of fields)
-        fieldsOf(rows, table, id).set(
-          field,
-          value === null || value === undefined || !this.ledger.inserted(id)
-            ? (value ?? undefined)
-            : await this.#named(table, field, value),
-        );
+      for (const { field, value } of fields) {
+        if (value === null || value === undefined || !this.ledger.inserted(id)) {
+          fieldsOf(rows, table, id).set(field, value ?? undefined);
+          continue;
+        }
+        // {@link Born}
+        const named = await this.#named(table, field, value);
+        this.ledger.seed(table, id, field, named);
+        fieldsOf(rows, table, id).set(field, named);
+      }
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
     const stood = inserted ? new Set<string>() : this.#stood(rows);
     const put = await this.#put(rows, true, new Map(), stood);
-    return inserted ? put : put + (await this.#lift());
+    const lifted = inserted ? 0 : await this.#lift();
+    return put + lifted;
   }
 
   /** {@link Seated} */
@@ -780,6 +795,64 @@ export class Capture implements HostedWriter {
       });
     }
     return out;
+  }
+
+  /** {@link Seated} */
+  get owes(): boolean {
+    return (this.#owed?.size ?? 0) > 0;
+  }
+
+  /** {@link Seated} */
+  get unwritten(): Partial<Usage> {
+    return Capture.unwritten(this.#owed?.values() ?? []);
+  }
+
+  static unwritten(this: void, owed: Iterable<Owed>): Partial<Usage> {
+    let documentsWritten = 0;
+    let bytesWritten = 0;
+    for (const { bytes } of owed) {
+      documentsWritten += 1;
+      bytesWritten += bytes;
+    }
+    return { documentsWritten, bytesWritten };
+  }
+
+  /** {@link Seated} */
+  defer(): void {
+    this.#owed ??= new Map();
+  }
+
+  /** {@link Seated} */
+  async #write(
+    table: string,
+    id: GenericId<string>,
+    plain: PatchValue<GenericDocument>,
+    patched: GenericDocument,
+  ): Promise<void> {
+    if (this.#owed === undefined) return await this.writer().patch(table, id, plain);
+    const key = memberKey(table, id);
+    const held = this.#owed.get(key);
+    this.#owed.set(key, {
+      table,
+      id,
+      plain: { ...held?.plain, ...plain },
+      bytes: DocumentSize.value(patched),
+    });
+  }
+
+  /** {@link Seated} */
+  async flush(): Promise<void> {
+    if (this.#owed === undefined) return;
+    const owed = [...this.#owed.values()];
+    this.#owed.clear();
+    for (const { table, id, plain } of owed) await this.writer().patch(table, id, plain);
+  }
+
+  /** {@link Seated} */
+  release(): Owed[] {
+    const owed = [...(this.#owed?.values() ?? [])];
+    this.#owed = undefined;
+    return owed;
   }
 
   /** {@link Snapshot} */

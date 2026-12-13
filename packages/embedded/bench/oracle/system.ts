@@ -52,11 +52,11 @@ import type { Tie } from "../../src/sequence/chunk/tie";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import type { HeldField } from "../../src/server/batch";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
-import type { HeadsArgs } from "../../src/component/chunked/heads";
+import type { Left } from "../../src/component/chunked/heads";
 import { Paged } from "../../src/server/paged";
 import { Push } from "../../src/component/chunked/push";
 import { Unpushed } from "../../src/component/chunked/unpushed";
-import { Carry } from "../../src/server/carry";
+import { Carried as Carry } from "./carried";
 import { entryOf } from "../../src/server/settles";
 import { Host } from "../../src/component/chunked/hosted";
 import { Lineage } from "../../src/component/sequenced/lineage";
@@ -64,7 +64,6 @@ import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Stamp } from "../../src/component/stamp";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import { LIMITS } from "../../src/lib/limits";
 import { Writer } from "../../src/sequence/writer";
 import { Costs } from "./costs";
 import { Deployment } from "./deployment";
@@ -78,8 +77,6 @@ import { Tokens } from "./values";
 const PLACE = { table: "notes", rowId: "notes:1", name: "body" };
 /** The field as a device names it (`Lineage.ref`), which a push derives for a row it writes. */
 const FIELD = Lineage.ref(PLACE.table, PLACE.rowId, PLACE.name);
-/** What a record's handler left of the field, as its run hands it to `fields.push`. */
-type Left = HeadsArgs["records"][number]["held"][number][number]["left"];
 const STARTER = `03${"5e".repeat(16)}`;
 const EPOCH = 1_700_000_000_000;
 const SHAPES: Record<Kind, Shape> = {
@@ -476,7 +473,8 @@ export class System {
     }
     await this.#store.write(async (ctx) => {
       await stamp(ctx);
-      await new Log(written(ctx)).write({
+      const store = written(ctx);
+      await new Log(store, store).write({
         writer: STARTER,
         rows: [
           {
@@ -631,7 +629,7 @@ export class System {
       }
       case "push": {
         const began = this.#store.now;
-        await this.#push(step.d, step.stale, step.raced, undefined, false, step.full === true);
+        await this.#push(step.d, step.stale, step.raced);
         if (step.with !== undefined)
           await this.#push(step.with, step.stale, undefined, began, true);
         return;
@@ -886,14 +884,13 @@ export class System {
    * so a record seeded on the value it replaced runs at head, its ops dropped. A push `began` on
    * an older version runs its transaction on that snapshot, beside the pushes committed since, as
    * Convex runs a mutation that began before them, never before the view its records are keyed on,
-   * which the device read before it sent them. A `full` push's run leaves its hold no room. */
+   * which the device read before it sent them. */
   async #push(
     d: number,
     stale: number,
     raced?: { readonly pick: number; readonly at: number },
     began = this.#store.now,
     contended = false,
-    full = false,
   ): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
@@ -935,7 +932,7 @@ export class System {
           // An attempt OCC retries stored nothing: its row is the next attempt's to store.
           this.#taken();
           crossed = this.#deployment.crossed.length;
-          return await this.#call(ctx, device, sending, stale, whole, seed, full);
+          return await this.#call(ctx, device, sending, stale, whole, seed);
         }, now));
         break;
       } catch (error) {
@@ -1080,7 +1077,6 @@ export class System {
     stale: number,
     whole: boolean,
     seed: string,
-    full: boolean,
   ): Promise<{ outcomes: Outcome[]; view: number }> {
     const checked = Math.max(this.#born, ctx.version - stale);
     const outcomes: Outcome[] = [];
@@ -1105,17 +1101,7 @@ export class System {
       }
       const trial = model.copy();
       try {
-        const passed = await this.#pass(
-          ctx,
-          device,
-          run,
-          trial,
-          checked,
-          whole,
-          seed,
-          argued,
-          full,
-        );
+        const passed = await this.#pass(ctx, device, run, trial, checked, whole, seed, argued);
         outcomes.push(...passed);
         // As `server/call.ts` answers the record whose handler threw after its call's one run.
         const thrown = sending[from + passed.length];
@@ -1167,7 +1153,6 @@ export class System {
     whole: boolean,
     seed: string,
     argued: ReadonlyMap<number, Value>,
-    full: boolean,
   ): Promise<Outcome[]> {
     const tie = writerTie(device.writer);
     const { db } = ctx;
@@ -1233,8 +1218,9 @@ export class System {
         carry.add({
           counter: record.counter,
           ...(argued.has(record.counter) ? { argued: true as const } : {}),
+          declared,
           wrote: left.kind === "wrote" ? [{ table: PLACE.table, rowId: PLACE.rowId }] : [],
-          held: [{ ...held, declared, left }],
+          held: [{ ...held, left }],
         });
         await receipts.file({
           counter: record.counter,
@@ -1245,15 +1231,7 @@ export class System {
         ran.push({ record, effect, moved });
       }
       await receipts.close();
-      const answer = await this.#deployment.push(
-        ctx,
-        checked,
-        carry.take(
-          full
-            ? { bytesWritten: LIMITS.bytesWritten, documentsWritten: LIMITS.documentsWritten }
-            : { bytesWritten: 0, documentsWritten: 0 },
-        ),
-      );
+      const answer = await this.#deployment.push(ctx, checked, carry.take());
       await carry.enter(answer);
       return ran.map(({ record, effect, moved }): Outcome => {
         const verdict = Paged.decode(
