@@ -418,13 +418,17 @@ fn naming(
         .commit_seq)
 }
 
-/// The rows `by_parent` finds naming `parent`.
+/// The rows `by_parent` finds naming `parent`, read at the id the store files that row under, as
+/// a handler handed either of its ids reaches it (docs/spec/storage/ids.md, First, Reached).
 fn parented(store: &EmbeddedStore, parent: &str, most: usize) -> Result<u64, StorageError> {
+    let row = value::RowId::decode(parent)
+        .ok_or_else(|| StorageError::Invariant(format!("{parent} is no row id")))?;
+    let parent = store.id().resolve(crate::scale::refs::REFS, row)?;
     let answer = store.doc().plan().read(&Plan {
         table: crate::scale::refs::REFS.to_owned(),
         index: Some("by_parent".to_owned()),
         bounds: Some(vec![Bound::Eq {
-            value: ColValue::Text(parent.to_owned()),
+            value: ColValue::Text(parent.id().to_owned()),
         }]),
         order: Order::Asc,
         after: None,
