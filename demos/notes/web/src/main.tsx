@@ -7,6 +7,8 @@ import { createRoot } from "react-dom/client";
 import { api } from "~convex/_generated/api";
 
 import { App } from "./app";
+import { CliSignIn } from "./cli";
+import { decodeCli } from "./lib/cli";
 import { client } from "./lib/client";
 import { Viewport } from "./lib/viewport";
 import { DemoErrorBoundary } from "./startup-error";
@@ -14,19 +16,25 @@ import { DemoErrorBoundary } from "./startup-error";
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("Missing #app mount point.");
 
+const cli = decodeCli(location.search);
+
 createRoot(app).render(
   <DemoErrorBoundary>
-    <ConvexAuthProvider
-      client={client}
-      api={{
-        refreshSession: api.auth.refreshSession,
-        signOut: api.auth.signOut,
-        isAuthenticated: api.auth.isAuthenticated,
-      }}
-      ambientSignIns={[]}
-    >
-      <App viewport={new Viewport()} />
-    </ConvexAuthProvider>
+    {cli !== undefined ? (
+      <CliSignIn cli={cli} />
+    ) : (
+      <ConvexAuthProvider
+        client={client}
+        api={{
+          refreshSession: api.auth.refreshSession,
+          signOut: api.auth.signOut,
+          isAuthenticated: api.auth.isAuthenticated,
+        }}
+        ambientSignIns={[]}
+      >
+        <App viewport={new Viewport()} />
+      </ConvexAuthProvider>
+    )}
   </DemoErrorBoundary>,
 );
 

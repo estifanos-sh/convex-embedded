@@ -1,5 +1,8 @@
-import { useSignInWithUsernamePasskey } from "@convex-dev/auth/methods/username-passkey/react";
-import { useEffect, useState, type ReactElement } from "react";
+import {
+  useSignInWithUsernamePasskey,
+  type SignInWithUsernamePasskeyResult,
+} from "@convex-dev/auth/methods/username-passkey/react";
+import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -16,9 +19,13 @@ import { Details } from "./ui";
  * with a new passkey, a taken one asks for its passkey, and the browser offers its stored passkeys
  * in the field itself. The field and its button sit beside the mosaic on a wide screen and under
  * it on a narrow one. A browser's keys load once it is signed in, so its mark first shows on the
- * sidebar after this screen.
+ * sidebar after this screen. A terminal's sign-in shows its `heading` above the field, offers no
+ * stored passkeys in the field, and hears each completed ceremony through `onSignedIn`.
  */
-export function SignIn(): ReactElement {
+export function SignIn(props: {
+  heading?: ReactNode;
+  onSignedIn?: (result: Extract<SignInWithUsernamePasskeyResult, { status: "complete" }>) => void;
+}): ReactElement {
   const { signIn, pending, autofill } = useSignInWithUsernamePasskey(api.auth);
   const [draft, setDraft] = useState("");
   const [refused, setRefused] = useState<Refused | null>(null);
@@ -41,10 +48,14 @@ export function SignIn(): ReactElement {
             setRefused(null);
             void signIn({ username: draft }).then((result) => {
               if (result.status === "error") setRefused(result.userError);
+              else props.onSignedIn?.(result);
             });
           }}
         >
           <FieldGroup className="gap-3">
+            {props.heading === undefined ? null : (
+              <h1 className="text-lg font-semibold tracking-tight">{props.heading}</h1>
+            )}
             <Field data-invalid={message === null ? undefined : true}>
               <FieldLabel htmlFor="username" className="sr-only">
                 Username
@@ -52,7 +63,7 @@ export function SignIn(): ReactElement {
               <Input
                 id="username"
                 placeholder="Username"
-                autoComplete="username webauthn"
+                autoComplete={props.onSignedIn === undefined ? "username webauthn" : "username"}
                 required
                 disabled={pending}
                 aria-invalid={message === null ? undefined : true}
