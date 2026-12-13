@@ -28,8 +28,14 @@ impl Bench {
             .filter(|push| *push < u64::MAX)
             .max()
             .unwrap_or(0);
-        let mut keys = Keys::load("bench".to_owned(), user.to_owned(), &seed, held)
-            .map_err(|error| error.to_string())?;
+        let mut keys = Keys::load(
+            "bench".to_owned(),
+            user.to_owned(),
+            &seed,
+            held,
+            &|_, row| Some(row.to_owned()),
+        )
+        .map_err(|error| error.to_string())?;
         keys.label("Bench");
         Ok(Self {
             keys,

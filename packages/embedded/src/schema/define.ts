@@ -331,9 +331,12 @@ function place(
         ([, validator]) => audienceMeta.decode(validator) !== undefined,
       )?.[0] ?? sealedFields[0]?.audience;
     if (audienced !== undefined) placements.audiences[name] = audienced;
+    let keyedDef: { field: string; keyed: string | number | boolean } | undefined;
     for (const [field, validator] of Object.entries(fields)) {
       const keyed = keyedMeta.decode(validator);
-      if (keyed !== undefined) placements.keyed[name] = { field, keyed: keyed.keyed };
+      if (keyed === undefined) continue;
+      keyedDef = { field, keyed: keyed.keyed };
+      placements.keyed[name] = keyedDef;
     }
     placements.indexes[name] = indexes;
     if (placement === "remote") continue;
@@ -357,6 +360,7 @@ function place(
       ...kept,
       ...(sealedFields.length === 0 ? {} : { sealedFields }),
       ...(readers[0] === undefined ? {} : { readers: readers[0] }),
+      ...(keyedDef === undefined ? {} : { keyed: keyedDef }),
     });
   }
   for (const list of [

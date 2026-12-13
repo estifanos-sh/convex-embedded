@@ -143,6 +143,8 @@ export const BINDING_DECLARATION = {
     ReadersDef: {
       fields: { field: "str", audience: "str", table: "str", verified: "flag", sealer: "flag" },
     },
+    // docs/spec/fields/sealed.yaml, Audience
+    KeyedDef: { fields: { field: "str", keyed: "value" } },
     TableDef: {
       fields: {
         name: "str",
@@ -151,6 +153,7 @@ export const BINDING_DECLARATION = {
         mergeFields: "MergeFieldDef[]?",
         sealedFields: "SealedFieldDef[]?",
         readers: "ReadersDef?",
+        keyed: "KeyedDef?",
         document: "str?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",
