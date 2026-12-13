@@ -14,7 +14,7 @@ use storage::{
     Bound, ColValue, ColumnDef, EmbeddedStore, IndexDef, Order as ReadOrder, ReadSpec, RunFinish,
     RunPush, RunRoom, RunStart, RunWrite, StoreSchema,
 };
-use value::{Object, Value};
+use value::{Object, RowId, Value};
 
 use super::driver::{Deployment, entered, prepare, report, store};
 
@@ -67,11 +67,25 @@ fn schema() -> StoreSchema {
     schema
 }
 
-/// How many of the rows naming a parent a read of `by_parent` at that parent's hosted id finds,
-/// as a handler's `withIndex` reads them.
+/// The id the store files row `at` under, reached from its hosted id as a handler's `get` reaches
+/// it (docs/spec/storage/ids.md, First, Reached).
+fn filed(store: &EmbeddedStore, at: usize) -> Result<String, String> {
+    let hosted = hosted(at);
+    let row = RowId::decode(&hosted).ok_or("a hosted id that is no row id")?;
+    Ok(store
+        .id()
+        .resolve("notes", row)
+        .map_err(|error| error.to_string())?
+        .id()
+        .to_owned())
+}
+
+/// How many of the rows naming a parent a read of `by_parent` at that parent's id finds, as a
+/// handler's `withIndex` reads them at the `_id` its reads hold.
 fn indexed(store: &EmbeddedStore, rows: usize) -> Result<i64, String> {
     let mut found = 0;
     for at in 1..rows {
+        let (parent, child) = (filed(store, at - 1)?, filed(store, at)?);
         let (page, _) = store
             .doc()
             .page()
@@ -79,7 +93,7 @@ fn indexed(store: &EmbeddedStore, rows: usize) -> Result<i64, String> {
                 table: "notes".to_owned(),
                 index: Some("by_parent".to_owned()),
                 bounds: Some(vec![Bound::Eq {
-                    value: ColValue::Text(hosted(at - 1)),
+                    value: ColValue::Text(parent),
                 }]),
                 order: ReadOrder::Asc,
                 page_size: Some(2),
@@ -87,7 +101,7 @@ fn indexed(store: &EmbeddedStore, rows: usize) -> Result<i64, String> {
             })
             .map_err(|error| error.to_string())?;
         for document in page.iter() {
-            if document.id().map_err(|error| error.to_string())? == hosted(at) {
+            if document.id().map_err(|error| error.to_string())? == child {
                 found += 1;
             }
         }
@@ -180,15 +194,15 @@ fn page(rows: usize) -> String {
     format!(r#"{{"pageId":"pg0","removed":[],"changes":[[{changes}]],"files":[]}}"#)
 }
 
-/// How many of the `rows` rows the device holds under their hosted ids, and how many of them keep
-/// a creation time other than the deployment's.
+/// How many of the `rows` rows the device holds, reached by their hosted ids, and how many of them
+/// keep a creation time other than the deployment's.
 fn stamped(store: &EmbeddedStore, rows: usize) -> Result<[i64; 2], String> {
     let mut held = 0;
     let mut device = 0;
     for at in 0..rows {
         let Some(Value::Object(row)) = store
             .doc()
-            .image("notes", &hosted(at))
+            .image("notes", &filed(store, at)?)
             .map_err(|error| error.to_string())?
         else {
             continue;
@@ -359,6 +373,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         answer(10 * n).len() / (10 * n),
         10 * n
     );
+    let mut later: Option<[Cost; 2]> = None;
     for (order, label) in [
         (Order::Equal, "page at the commit's time"),
         (Order::Later, "page past the commit"),
@@ -368,11 +383,14 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         let at = created(dir, n, order)?;
         let at_m = created(dir, 10 * n, order)?;
         let rows = [n, 10 * n].map(|rows| i64::try_from(rows).unwrap_or(i64::MAX));
+        if matches!(order, Order::Later) {
+            later = Some([at.paged, at_m.paged]);
+        }
         for (step, small, large, bound, holds) in [
             if matches!(order, Order::Released) {
-                // docs/spec/sync/pages.yaml, Release: rows this device inserted stay held past
-                // release even when no held page lists them yet, taking the deployment's creation
-                // time once a page lands.
+                // docs/spec/sync/pages.yaml, Release: a row this device inserted stays until it is
+                // deleted, a held query that listed it removes it or the partition resets, so the
+                // release no page listing them runs keeps all k.
                 (
                     "released: rows held",
                     at.first[0],
@@ -428,29 +446,63 @@ pub fn run(dir: &Path) -> Result<bool, String> {
                 holds,
             );
         }
-        for (phase, cost, cost_m) in [
-            ("the record's answer", at.settled, at_m.settled),
-            ("the page", at.paged, at_m.paged),
-        ] {
-            for (what, small, large) in [
-                ("commits its ticks applied", cost.applied, cost_m.applied),
-                ("store commits", cost.commits, cost_m.commits),
-                ("log versions written", cost.versions, cost_m.versions),
-                ("log bytes written", cost.logged, cost_m.logged),
-                ("bytes allocated", cost.allocated, cost_m.allocated),
-                ("allocations", cost.blocks, cost_m.blocks),
-            ] {
-                held &= report(
-                    &format!("created: {label}: {phase}: {what}"),
-                    what,
-                    n,
-                    small,
-                    large,
-                    "<= 2x a row",
-                    large <= 20 * small.max(1),
-                );
-            }
-        }
+        let kept = matches!(order, Order::Released).then_some(later).flatten();
+        held &= costs(
+            label,
+            n,
+            [at.settled, at_m.settled],
+            [at.paged, at_m.paged],
+            kept,
+        );
     }
     Ok(held)
+}
+
+/// Each phase's cost a row, judged to grow at most 2x a row from `n` to `10 * n` rows; past the
+/// release, the page's versions against `kept`, the page past the commit's at each size.
+fn costs(
+    label: &str,
+    n: usize,
+    [settled, settled_m]: [Cost; 2],
+    [paged, paged_m]: [Cost; 2],
+    kept: Option<[Cost; 2]>,
+) -> bool {
+    let mut held = true;
+    for (phase, cost, cost_m) in [
+        ("the record's answer", settled, settled_m),
+        ("the page", paged, paged_m),
+    ] {
+        for (what, small, large) in [
+            ("commits its ticks applied", cost.applied, cost_m.applied),
+            ("store commits", cost.commits, cost_m.commits),
+            ("log versions written", cost.versions, cost_m.versions),
+            ("log bytes written", cost.logged, cost_m.logged),
+            ("bytes allocated", cost.allocated, cost_m.allocated),
+            ("allocations", cost.blocks, cost_m.blocks),
+        ] {
+            // docs/spec/sync/pages.yaml, Release, Applied: the release kept every row, so the
+            // page past it lands on the k rows held as the page past the commit does and writes
+            // no version more. The census counts the versions in memory, which a flush in the
+            // window lowers, so over a few rows it is no per-row unit to grow.
+            let (bound, holds) = match kept {
+                Some([later, later_m]) if phase == "the page" && what == "log versions written" => {
+                    (
+                        "<= the page past the commit's",
+                        small <= later.versions && large <= later_m.versions,
+                    )
+                }
+                _ => ("<= 2x a row", large <= 20 * small.max(1)),
+            };
+            held &= report(
+                &format!("created: {label}: {phase}: {what}"),
+                what,
+                n,
+                small,
+                large,
+                bound,
+                holds,
+            );
+        }
+    }
+    held
 }
