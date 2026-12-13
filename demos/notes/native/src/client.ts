@@ -55,6 +55,8 @@ class Composition {
   readonly drill = new Drill(this.client, this.account, this.navigator, this.joins, this.linked);
 
   constructor() {
+    // A failed open is the client's own failure state (`client.subscribeToFailure`, the stopped
+    // stance); the catch only keeps the rejection handled.
     void this.client.open().catch(() => undefined);
     AppState.addEventListener("change", (state) => {
       if (state !== "active") this.telemetry?.flush();
@@ -62,10 +64,12 @@ class Composition {
   }
 }
 
-const scope = globalThis as typeof globalThis & { __convexEmbeddedDemo?: Composition };
+declare global {
+  // Fast Refresh re-evaluates this module; the store and its session outlive it.
+  var __convexEmbeddedDemo: Composition | undefined;
+}
 
-// Fast Refresh re-evaluates this module; the store and its session outlive it.
-const composed = scope.__convexEmbeddedDemo ?? (scope.__convexEmbeddedDemo = new Composition());
+const composed = (globalThis.__convexEmbeddedDemo ??= new Composition());
 
 export const { client, account, linked, navigator, menus, drill, joins } = composed;
 export { joinUrl };

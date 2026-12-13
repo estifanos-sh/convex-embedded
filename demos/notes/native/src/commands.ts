@@ -74,10 +74,17 @@ export function openMenu(name: string, state: Stance): void {
   menus.show(
     name,
     [
-      ...(state.failure === null ? [] : [{ label: "Why sync stopped", run: () => explain(state) }]),
+      ...(state.kind === "stopped"
+        ? [{ label: "Why sync stopped", run: () => explain(state) }]
+        : []),
       { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
       { label: "Trash", glyph: "trash", run: () => navigator.push({ kind: "trash" }) },
       { label: "New space", glyph: "new", run: createSpace },
+      {
+        label: "Scan to join",
+        glyph: "scanCode" as const,
+        run: () => navigator.push({ kind: "scan" }),
+      },
       {
         label: "Sign out",
         glyph: "signOut",

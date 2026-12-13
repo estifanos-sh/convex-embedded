@@ -20,16 +20,7 @@ import { createPage, createSpace } from "./commands";
 import { decodeFailure, decodeStorage, refused } from "./failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
-import {
-  ComposeFab,
-  fabRoom,
-  Toolbar,
-  HomeHead,
-  HomeList,
-  AccountButton,
-  SyncBadge,
-  Sidebar,
-} from "./home";
+import { Toolbar, HomeHead, HomeList, AccountButton, SyncBadge, Sidebar } from "./home";
 import { MenuHost } from "./host";
 import { decodeRequest, state as keysState } from "./keys";
 import { Links } from "./links";
@@ -226,12 +217,11 @@ function Shell() {
             <View style={styles.ground}>
               <HomeHead />
               <ScrollView
-                contentContainerStyle={{ paddingBottom: insets.bottom + fabRoom }}
+                contentContainerStyle={{ paddingBottom: insets.bottom }}
                 style={styles.ground}
               >
                 <HomeList />
               </ScrollView>
-              <ComposeFab />
             </View>
           )}
         </ScreenStackItem>

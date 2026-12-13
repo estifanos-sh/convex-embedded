@@ -7,7 +7,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { account, menus, navigator } from "./client";
+import { account, navigator } from "./client";
 import { Icon } from "./icon";
 import { Person } from "./mark";
 import { why } from "./refusal";
@@ -98,7 +98,7 @@ function StandingLine() {
   return (
     <Pressable
       accessibilityLiveRegion="polite"
-      disabled={state.failure === null}
+      disabled={state.kind !== "stopped"}
       onPress={() => explain(state)}
     >
       <Text style={[text.subhead, styles.standing]}>{line}</Text>
@@ -296,44 +296,24 @@ function Refused({
 }
 
 /**
- * A new space, or joining one by its code: a page is made inside its space. None until the account
- * holds a space, when Home's first-space card is the one way on.
- */
-export function useCompose(): (() => void) | null {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
-  if (spaces.results.length === 0) return null;
-  return () =>
-    menus.show(undefined, [
-      { label: "New space", glyph: "space", run: createSpace },
-      { label: "Scan to join", glyph: "scanCode", run: () => navigator.push({ kind: "scan" }) },
-    ]);
-}
-
-/**
- * iOS's bottom toolbar, as UIKit draws a plain one: Search, which opens the search screen, and
- * compose, on the bar's own paper under a hairline.
+ * iOS's bottom toolbar: one search field, as UIKit draws a bottom search bar, on the bar's own
+ * paper under a hairline. A new page is made inside its space; a new space from the account's menu.
  */
 export function Toolbar() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
-  const compose = useCompose();
   return (
     <View style={[styles.toolbar, { paddingBottom: insets.bottom }]}>
       <Pressable
+        accessibilityLabel="Search"
         accessibilityRole="search"
-        hitSlop={8}
         onPress={() => navigator.push({ kind: "search", query: "" })}
-        style={({ pressed }) => [styles.tool, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.search, pressed && styles.pressed]}
       >
-        <Icon color={colors.content.primary} name="search" size={icon.md} />
-        <Text numberOfLines={1} style={[text.body, styles.ink]}>
-          Search
-        </Text>
+        <Icon color={colors.content.secondary} name="search" size={icon.md} />
+        <Text style={[text.body, styles.hint]}>Search</Text>
       </Pressable>
-      {compose === null ? null : (
-        <IconButton glyph="new" label="New" onPress={compose} size={icon.lg} />
-      )}
     </View>
   );
 }
@@ -381,7 +361,7 @@ export function SyncBadge() {
       accessibilityRole="button"
       hitSlop={8}
       onPress={() =>
-        state.failure === null ? navigator.push({ kind: "settings" }) : explain(state)
+        state.kind === "stopped" ? explain(state) : navigator.push({ kind: "settings" })
       }
       style={styles.badge}
     >
@@ -436,31 +416,6 @@ export function MoreButton() {
     />
   );
 }
-
-/** Android's floating action button: a new space or joining one, above the navigation bar. */
-export function ComposeFab() {
-  const colors = usePalette();
-  const styles = sheets[useScheme()];
-  const insets = useSafeAreaInsets();
-  const compose = useCompose();
-  if (compose === null) return null;
-  return (
-    <View style={[styles.fab, { bottom: insets.bottom + space.lg }]}>
-      <Pressable
-        accessibilityLabel="New"
-        accessibilityRole="button"
-        android_ripple={{ color: colors.background.hover }}
-        onPress={compose}
-        style={styles.fabButton}
-      >
-        <Icon color={colors.content.onAccent} name="new" size={icon.xl} />
-      </Pressable>
-    </View>
-  );
-}
-
-/** Room under the list for the floating action button. */
-export const fabRoom = 56 + 2 * space.lg;
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
@@ -517,14 +472,22 @@ function sheet(colors: Palette) {
     toolbar: {
       paddingHorizontal: space.lg,
       paddingTop: space.xs,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.line.standard,
       backgroundColor: ground(colors),
     },
-    tool: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm },
+    search: {
+      minHeight: 40,
+      marginVertical: space.xs,
+      paddingHorizontal: space.md,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.sm,
+      backgroundColor: colors.background.secondary,
+      borderRadius: corner.field,
+      borderCurve: "continuous",
+    },
+    hint: { color: colors.content.secondary },
     pressed: { opacity: 0.6 },
     head: { backgroundColor: colors.background.secondary },
     headBar: {
@@ -533,25 +496,6 @@ function sheet(colors: Palette) {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-    },
-    fab: {
-      position: "absolute",
-      right: space.lg,
-      borderRadius: 16,
-      backgroundColor: colors.accent.base,
-      elevation: 3,
-      shadowColor: colors.shadow.e2,
-      shadowOpacity: 1,
-      shadowRadius: 6,
-      shadowOffset: { width: 0, height: 3 },
-    },
-    fabButton: {
-      width: 56,
-      height: 56,
-      alignItems: "center",
-      justifyContent: "center",
-      overflow: "hidden",
-      borderRadius: 16,
     },
   });
 }

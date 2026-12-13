@@ -29,17 +29,14 @@ import { Shelf } from "./bodies";
 import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
-import { createPage, named } from "./commands";
+import { named } from "./commands";
 import { decodeFailure, decodeForged, decodeUnheld, detail, saying, type Failure } from "./failure";
-import { Icon, type Sense } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
 import { useSpaceName } from "./space-name";
 import {
   caret,
   corner,
-  ground,
-  icon,
   ios,
   layout,
   palettes,
@@ -111,9 +108,8 @@ export function IconSheet({ screen, page }: { screen: string; page: Id<"pages"> 
 
 /**
  * One page. Writing fills the screen: the title, one line saying when it was last written, then
- * the blocks. iOS: a small navigation bar (back to where it opened from, Share, History, more) and
- * a toolbar while nothing is being typed. Android: the top app bar and a bottom app
- * bar with its small FAB. A wide window shows it beside the sidebar under its own bar.
+ * the blocks. iOS: a small navigation bar (back to where it opened from, Share, History, more).
+ * Android: the top app bar. A wide window shows it beside the sidebar under its own bar.
  */
 export function PageScreen({
   space,
@@ -314,75 +310,7 @@ function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean })
   const header = useMemo(() => <Head body={body} space={held.space} />, [body, held.space]);
   if (refused !== undefined) return <Sealed error={refused} />;
   if (!loaded) return <Loading />;
-  const editor = held.space.member.role !== "viewer";
-  return (
-    <>
-      <BlockList body={body} header={header} wide={wide} />
-      {editor ? <Idle body={body} held={held} wide={wide} /> : null}
-    </>
-  );
-}
-
-/** The tools, while no block has the caret or is selected. */
-function Idle({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
-  const focused = useSyncExternalStore(body.focused.subscribe, body.focused.get);
-  const selected = useSyncExternalStore(body.selected.subscribe, () => body.selected.get().size);
-  if (focused !== null || selected > 0) return null;
-  return <Tools body={body} held={held} wide={wide} />;
-}
-
-/**
- * The tools while nothing is being typed: write at the end, add a photo, and a new page in this
- * space. iOS sets them in a plain toolbar; Android in a bottom app bar beside its small FAB.
- */
-function Tools({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
-  const colors = usePalette();
-  const styles = sheets[useScheme()];
-  const insets = useSafeAreaInsets();
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
-  const entry = spaces.results.find((each) => each.space._id === held.space.space._id);
-  const tools: readonly { glyph: Sense; label: string; run: () => void }[] = [
-    { glyph: "text", label: "Write at the end", run: () => body.append() },
-    { glyph: "camera", label: "Add a photo", run: () => void body.pick() },
-  ];
-  const compose = () => {
-    if (entry !== undefined) void createPage(entry, null, wide);
-  };
-  if (!ios)
-    return (
-      <View style={[styles.bottomBar, { paddingBottom: insets.bottom }]}>
-        <View style={styles.cluster}>
-          {tools.map((tool) => (
-            <IconButton
-              glyph={tool.glyph}
-              key={tool.label}
-              label={tool.label}
-              onPress={tool.run}
-              size={24}
-            />
-          ))}
-        </View>
-        <Pressable
-          accessibilityLabel="New page"
-          accessibilityRole="button"
-          android_ripple={{ color: colors.background.hover }}
-          onPress={compose}
-          style={styles.smallFab}
-        >
-          <Icon color={colors.content.onAccent} name="compose" size={icon.xl} />
-        </Pressable>
-      </View>
-    );
-  return (
-    <View style={[styles.toolbar, { paddingBottom: insets.bottom }]}>
-      <View style={styles.cluster}>
-        {tools.map((tool) => (
-          <IconButton glyph={tool.glyph} key={tool.label} label={tool.label} onPress={tool.run} />
-        ))}
-      </View>
-      <IconButton glyph="compose" label="New page" onPress={compose} />
-    </View>
-  );
+  return <BlockList body={body} header={header} wide={wide} />;
 }
 
 /**
@@ -596,35 +524,6 @@ function sheet(colors: Palette) {
     meta: { marginTop: space.xs, color: colors.content.secondary },
     tag: { color: colors.content.primary, fontWeight: "500" },
     failure: { marginTop: space.md, marginHorizontal: -space.lg },
-    toolbar: {
-      paddingHorizontal: space.lg,
-      paddingTop: space.xs,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.line.standard,
-      backgroundColor: ground(colors),
-    },
-    bottomBar: {
-      minHeight: 80,
-      paddingLeft: space.sm,
-      paddingRight: space.lg,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      backgroundColor: colors.background.tertiary,
-    },
-    cluster: { flexDirection: "row", gap: space.xs },
-    smallFab: {
-      width: 56,
-      height: 56,
-      alignItems: "center",
-      justifyContent: "center",
-      overflow: "hidden",
-      borderRadius: corner.card,
-      backgroundColor: colors.accent.base,
-    },
   });
 }
 

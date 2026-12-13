@@ -16,7 +16,11 @@ import { Banner, Button } from "./ui";
 /** What this device is called in a sentence: "iPhone", "iPad", "phone". */
 export const thisDevice = Platform.OS === "ios" ? (Platform.isPad ? "iPad" : "iPhone") : "phone";
 
-type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
+type Step =
+  | { kind: "idle" }
+  | { kind: "scanning" }
+  | { kind: "busy" }
+  | { kind: "failed"; failure: Failure };
 
 /**
  * A signed-in device whose account already has devices, before one of them adds it (§8.2 Locked
@@ -35,7 +39,6 @@ export function LockedScreen({
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const run = useMutation(unlock);
-  const [scanning, setScanning] = useState(false);
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const bodies = useContext(Shelf);
   useEffect(() => {
@@ -44,7 +47,6 @@ export function LockedScreen({
     return () => subscription.remove();
   }, [bodies]);
   const tried = (value: string) => {
-    setScanning(false);
     setStep({ kind: "busy" });
     run({ value }).then(
       () => setStep({ kind: "idle" }),
@@ -102,23 +104,23 @@ export function LockedScreen({
             <Button
               busy={step.kind === "busy"}
               label="Scan its code"
-              onPress={() => setScanning(true)}
+              onPress={() => setStep({ kind: "scanning" })}
             />
           ) : (
             <Button
               busy={step.kind === "busy"}
               kind={ios ? "plain" : "tonal"}
               label="Scan a code instead"
-              onPress={() => setScanning(true)}
+              onPress={() => setStep({ kind: "scanning" })}
             />
           )}
           <Button kind="plain" label="Use a recovery code" onPress={recover} />
         </View>
       </ScrollView>
-      {scanning ? (
+      {step.kind === "scanning" ? (
         <Scanner
           hint="On a device that already opens your sealed spaces, open Settings, Devices, Add a device and choose Show a code instead."
-          onClose={() => setScanning(false)}
+          onClose={() => setStep({ kind: "idle" })}
           onScanned={tried}
           title="Scan its code"
         />

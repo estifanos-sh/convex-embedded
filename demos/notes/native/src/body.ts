@@ -169,9 +169,7 @@ function refusal(error: unknown): Failure {
 export type Private = { readonly space: Id<"spaces">; readonly written: Written };
 
 export class Block {
-  readonly key: string;
   row: Row;
-  minted: BlockId;
   input: Input | null = null;
   selection: Caret = { start: 0, end: 0 };
   placing: Caret | undefined;
@@ -186,8 +184,6 @@ export class Block {
     row: Row,
     private readonly sealed: Private | null,
   ) {
-    this.key = row._id;
-    this.minted = row._id;
     this.row = row;
     this.view = new Signal<View>({ row, rich: row.content, epoch: 0 });
     this.writer = new Title(({ base, next }) => {
@@ -221,7 +217,7 @@ export class Block {
   value(text: string): Sealed {
     const { row } = this;
     const read = { type: row.type, value: { content: row.content, props: row.props } };
-    const held = this.sealed === null ? read : this.sealed.written.value(this.key, read);
+    const held = this.sealed === null ? read : this.sealed.written.value(this.id, read);
     return { type: held.type, value: { ...held.value, content: shown(held.value.content, text) } };
   }
 
@@ -235,7 +231,6 @@ export class Block {
 
   read(row: Row, again = false): void {
     if (row === this.row && !again) return;
-    if (row._id !== this.row._id) this.minted = this.row._id;
     this.row = row;
     this.writer.read(row.content.text);
     const view = this.view.get();
@@ -275,7 +270,7 @@ export class Block {
 function written(at: Private, block: Block, sealed: Sealed): Promise<null> {
   const { type, value } = sealed;
   return at.written.write(
-    block.key,
+    block.id,
     sealed,
     client.mutation(api.blocks.sealedWrite, { space: at.space, id: block.id, type, sealed: value }),
   );
@@ -296,10 +291,9 @@ export class Upload {
   async store(): Promise<void> {
     this.state.write({ phase: "unstored" });
     const { picked } = this;
-    let id: string;
     try {
       const bytes = device.bytes(picked.path);
-      id = await client.action(storeImage, {
+      await client.action(storeImage, {
         bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
         contentType: picked.contentType,
         space: this.body.space,
@@ -315,12 +309,7 @@ export class Upload {
       this.state.write({ phase: "failed", failure: refusal(error) });
       return;
     }
-    this.body.stored(this, id);
-  }
-
-  moved(minted: BlockId, hosted: BlockId): void {
-    if (this.after === minted) this.after = hosted;
-    if (this.parent === minted) this.parent = hosted;
+    this.body.stored(this);
   }
 }
 
@@ -347,10 +336,6 @@ export class Body {
   readonly #blocks = new Map<BlockId, Block>();
   readonly #disclosed = new Map<BlockId, () => void>();
   readonly #awaited = new Map<string, (id: BlockId) => void>();
-  readonly #made = new Map<
-    BlockId,
-    { stop: () => void; answer: () => BlockId | null | undefined; block?: Block }
-  >();
   #order: readonly BlockId[] | undefined;
   /** The children each block with an order row lists, as the outline last answered. */
   #children = new Map<BlockId, readonly BlockId[]>();
@@ -424,8 +409,6 @@ export class Body {
   close(): void {
     for (const stop of this.#stops.splice(0)) stop();
     this.lead.close();
-    for (const made of this.#made.values()) made.stop();
-    this.#made.clear();
     this.#pages.close();
   }
 
@@ -445,12 +428,7 @@ export class Body {
     this.whole.write(status === "Exhausted");
     const before = this.#read;
     this.#read = pages;
-    if (
-      before === undefined ||
-      this.#order === undefined ||
-      this.#made.size > 0 ||
-      pages.length < before.length
-    )
+    if (before === undefined || this.#order === undefined || pages.length < before.length)
       return this.#whole();
     let placed = false;
     for (const [at, was] of before.entries()) {
@@ -497,18 +475,15 @@ export class Body {
       for (const row of page) if (!this.#home.has(row._id)) this.#home.set(row._id, at);
     const rows = pages.flatMap((page, at) => page.filter((row) => this.#home.get(row._id) === at));
     const held = new Set<BlockId>(rows.map((row) => row._id));
-    const refiled = this.#refiled(held);
     for (const row of rows) {
-      const block = this.#blocks.get(row._id) ?? refiled.get(row._id);
+      const block = this.#blocks.get(row._id);
       if (block === undefined) {
         this.#blocks.set(row._id, new Block(row, this.#sealed));
         this.#arrived(row._id);
       } else {
-        this.#blocks.set(row._id, block);
         block.read(row);
       }
     }
-    for (const [hosted, block] of refiled) this.#moved(block.minted, hosted);
     for (const id of this.#blocks.keys()) {
       if (held.has(id)) continue;
       this.#blocks.delete(id);
@@ -526,42 +501,6 @@ export class Body {
     this.loaded.write(true);
   }
 
-  #refiled(held: ReadonlySet<BlockId>): Map<BlockId, Block> {
-    const refiled = new Map<BlockId, Block>();
-    for (const [minted, made] of this.#made) {
-      made.block = this.#blocks.get(minted) ?? made.block;
-      const now = made.answer();
-      if (now === undefined || now === minted) continue;
-      if (now !== null && !held.has(now)) continue;
-      made.stop();
-      this.#made.delete(minted);
-      if (now !== null && made.block !== undefined) refiled.set(now, made.block);
-    }
-    return refiled;
-  }
-
-  #follow(id: BlockId): BlockId {
-    if (!id.includes("|") || this.#made.has(id)) return id;
-    const query = client.watchQuery(api.pages.block, { id });
-    const stop = query.onUpdate(() => this.#whole());
-    this.#made.set(id, { stop, answer: () => query.localQueryResult() });
-    return id;
-  }
-
-  #moved(minted: BlockId, hosted: BlockId): void {
-    if (this.#focusing?.id === minted) this.#focusing = { ...this.#focusing, id: hosted };
-    if (this.focused.get() === minted) this.focused.write(hosted);
-    const folded = this.folded.get();
-    if (folded.has(minted))
-      this.folded.write(new Set([...folded].map((id) => (id === minted ? hosted : id))));
-    const menu = this.menu.get();
-    if (menu?.mode === "slash" && menu.id === minted) this.menu.write({ ...menu, id: hosted });
-    const selected = this.selected.get();
-    if (selected.has(minted))
-      this.selected.write(new Set([...selected].map((id) => (id === minted ? hosted : id))));
-    for (const upload of this.#uploads) upload.moved(minted, hosted);
-  }
-
   #held(id: BlockId): Promise<void> {
     if (this.#blocks.has(id)) return Promise.resolve();
     return new Promise((resolve) => this.#disclosed.set(id, resolve));
@@ -571,12 +510,12 @@ export class Body {
     const order = this.#order;
     if (order === undefined) return;
     const was = this.entries.get();
-    const keyed = new Map<string, Block>();
-    for (const block of this.#blocks.values()) keyed.set(block.key, block);
+    const byId = new Map<string, Block>();
+    for (const block of this.#blocks.values()) byId.set(block.id, block);
     let last: string | undefined;
     for (let at = was.length - 1; at >= 0 && last === undefined; at--) {
       const entry = was[at];
-      if (entry?.kind === "block" && keyed.has(entry.key)) last = entry.key;
+      if (entry?.kind === "block" && byId.has(entry.key)) last = entry.key;
     }
     const previous = new Map(was.map((entry) => [entry.key, entry]));
     const laid: Laid = {
@@ -589,7 +528,7 @@ export class Body {
     this.#pending(laid, null, 0, previous);
     const cut = this.#lay(laid, last, previous);
     if (cut !== undefined) laid.walked.length = cut;
-    const next = this.#kept(was, laid.walked, laid.seen, laid.hidden, keyed);
+    const next = this.#kept(was, laid.walked, laid.seen, laid.hidden, byId);
     this.#laid = next === laid.walked && cut === undefined ? laid : undefined;
     this.#headed();
     if (next.length === was.length && next.every((entry, at) => entry === was[at])) return;
@@ -600,8 +539,8 @@ export class Body {
   #headed(): void {
     const first = this.#order?.[0];
     const block = first === undefined ? undefined : this.#blocks.get(first);
-    // An order whose first block has not loaded (a refiled head's hosted row) is not a page
-    // without a head: dropping the line under the title would collapse the caret on it.
+    // An order whose first block has not loaded is not a page without a head: dropping the line
+    // under the title would collapse the caret on it.
     if (first !== undefined && block === undefined) return;
     this.head.write(block?.row.type === "paragraph" ? block : undefined);
     const focusing = this.#focusing;
@@ -652,8 +591,8 @@ export class Body {
       frame.at++;
       if (block === undefined || seen.has(id)) continue;
       seen.add(id);
-      const { row, key } = block;
-      if (key === last) passed = true;
+      const { row } = block;
+      if (id === last) passed = true;
       const start = row.props.start;
       frame.number =
         row.type !== "numberedListItem"
@@ -664,7 +603,7 @@ export class Body {
               ? start
               : 1;
       const { parent, depth, number } = frame;
-      const kept = previous?.get(key);
+      const kept = previous?.get(id);
       laid.walked.push(
         kept?.kind === "block" &&
           kept.id === id &&
@@ -672,7 +611,7 @@ export class Body {
           kept.depth === depth &&
           kept.number === number
           ? kept
-          : { kind: "block", id, key, parent, depth, number },
+          : { kind: "block", id, key: id, parent, depth, number },
       );
       this.#pending(laid, id, depth, previous);
       const children = this.#children.get(id) ?? [];
@@ -782,8 +721,7 @@ export class Body {
       return;
     }
     this.#focusing = { id, caret: { start, end } };
-    const key = block?.key ?? id;
-    if (this.#index.has(id)) this.reveal?.(key);
+    if (this.#index.has(id)) this.reveal?.(id);
   }
 
   focusedBlock(): Block | undefined {
@@ -898,7 +836,7 @@ export class Body {
     return this.#intent(async () => {
       let previous = after;
       for (const row of rows) {
-        previous = this.#follow(await this.#insert(parent, previous, row));
+        previous = await this.#insert(parent, previous, row);
         if (this.#sealed !== null || row.content.marks.length === 0) continue;
         await this.#held(previous);
         await client.mutation(api.blocks.edit, { id: previous, content: row.content });
@@ -1003,13 +941,11 @@ export class Body {
       if (strip !== "") void this.#track(block.type(text.slice(0, from) + text.slice(end)));
       if (kind.type === "image") return void this.pick();
       void this.#intent(async () => {
-        this.#follow(
-          await this.#insert(this.#entry(block.id)?.parent ?? null, block.id, {
-            type: "divider",
-            props: {},
-            content: { text: "", marks: [] },
-          }),
-        );
+        await this.#insert(this.#entry(block.id)?.parent ?? null, block.id, {
+          type: "divider",
+          props: {},
+          content: { text: "", marks: [] },
+        });
         this.focus(block.id, from);
       });
       return;
@@ -1093,11 +1029,10 @@ export class Body {
     const sealed = this.#sealed;
     void this.#intent(async () => {
       const split = { id: block.id, at, next: this.#next(row), base: text };
-      const created = this.#follow(
+      const created =
         sealed === null
           ? await client.mutation(api.blocks.split, split)
-          : await this.#landed(await this.#split(sealed, block, split)),
-      );
+          : await this.#landed(await this.#split(sealed, block, split));
       this.focus(created, 0);
       if (rest.length === 0 || sealed !== null) return;
       await this.#held(created);
@@ -1118,7 +1053,7 @@ export class Body {
     const { head, tail } = cut(value.content, at, base);
     const kept = { type, value: { ...value, content: head } };
     return sealed.written.write(
-      block.key,
+      block.id,
       kept,
       client.mutation(api.blocks.sealedSplit, {
         space: sealed.space,
@@ -1150,7 +1085,7 @@ export class Body {
           value: { ...target.value, content: joined(target.value.content, content) },
         };
         await sealed.written.write(
-          into.key,
+          into.id,
           joins,
           client.mutation(api.blocks.sealedMerge, {
             space: sealed.space,
@@ -1227,14 +1162,6 @@ export class Body {
     this.#slashed(block, next, cursor);
   }
 
-  /** The block first read as `key`, which it keeps once its insert settles and it is refiled. */
-  keyed(key: BlockId): Block | undefined {
-    const block = this.#blocks.get(key);
-    if (block !== undefined) return block;
-    for (const held of this.#blocks.values()) if (held.key === key) return held;
-    return undefined;
-  }
-
   /**
    * New top-level paragraphs of `first` and then `rest` after `after` (first when null), each
    * insert made as the one before it answers its id: the ids, in order.
@@ -1249,11 +1176,11 @@ export class Body {
       props: paragraph,
       content: { text, marks: [] },
     });
-    const head = this.#insert(null, after, row(first)).then((id) => this.#follow(id));
+    const head = this.#insert(null, after, row(first));
     const ids: [Promise<BlockId>, ...Promise<BlockId>[]] = [head];
     let previous = head;
     for (const text of rest) {
-      previous = previous.then(async (at) => this.#follow(await this.#insert(null, at, row(text))));
+      previous = previous.then((at) => this.#insert(null, at, row(text)));
       ids.push(previous);
     }
     void this.#track(previous);
@@ -1286,13 +1213,11 @@ export class Body {
       return;
     }
     void this.#intent(async () => {
-      const created = this.#follow(
-        await this.#insert(null, last ?? null, {
-          type: "paragraph",
-          props: paragraph,
-          content: { text: "", marks: [] },
-        }),
-      );
+      const created = await this.#insert(null, last ?? null, {
+        type: "paragraph",
+        props: paragraph,
+        content: { text: "", marks: [] },
+      });
       this.focus(created, 0);
     });
   }
@@ -1425,8 +1350,7 @@ export class Body {
     void upload.store();
   }
 
-  stored(upload: Upload, id: string): void {
-    for (const block of this.#blocks.values()) if (block.id === id) this.#follow(block.id);
+  stored(upload: Upload): void {
     this.#uploads = this.#uploads.filter((candidate) => candidate !== upload);
     this.#walk();
   }

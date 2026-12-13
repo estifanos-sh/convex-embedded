@@ -67,7 +67,7 @@ export function SettingsScreen({ screen }: { screen: string }) {
       <Gap />
       <Group>
         <Row
-          onPress={state.failure === null ? undefined : () => explain(state)}
+          onPress={state.kind === "stopped" ? () => explain(state) : undefined}
           title="Sync"
           value={standingWord(state)}
         />
@@ -108,7 +108,11 @@ export function DevicesScreen({ screen }: { screen: string }) {
   const state = useStanding();
   const lock = decodeLock(keys);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const waiting = state.unsent === null || state.unsent === 0 ? null : state.unsent;
+  const waiting =
+    (state.kind === "unsettled" || state.kind === "offline" || state.kind === "stopped") &&
+    state.unsent > 0
+      ? state.unsent
+      : null;
   return (
     <Pushed
       screen={screen}
@@ -191,9 +195,12 @@ export function AddScreen({ screen }: { screen: string }) {
   const styles = sheets[useScheme()];
   const name = useName();
   const keys = useQuery(keysState, {});
-  const [scanning, setScanning] = useState(false);
-  const [showing, setShowing] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [mode, setMode] = useState<
+    | { readonly kind: "idle" }
+    | { readonly kind: "showing" }
+    | { readonly kind: "scanning" }
+    | { readonly kind: "refused"; readonly failure: Failure }
+  >({ kind: "idle" });
   return (
     <Pushed screen={screen} title="Add a device">
       <View style={styles.pad}>
@@ -203,46 +210,53 @@ export function AddScreen({ screen }: { screen: string }) {
           instead and scan that with the new device.
         </Text>
       </View>
-      {failure === null ? null : (
-        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
-      )}
+      {mode.kind === "refused" ? (
+        <Banner action="Dismiss" failure={mode.failure} onPress={() => setMode({ kind: "idle" })} />
+      ) : null}
       <View style={styles.actions}>
-        <Button glyph="scanCode" label="Scan its code" onPress={() => setScanning(true)} />
+        <Button
+          glyph="scanCode"
+          label="Scan its code"
+          onPress={() => setMode({ kind: "scanning" })}
+        />
         <Button
           kind={ios ? "plain" : "secondary"}
-          label={showing ? "Hide this device’s code" : "Show a code instead"}
-          onPress={() => setShowing(!showing)}
+          label={mode.kind === "showing" ? "Hide this device’s code" : "Show a code instead"}
+          onPress={() => setMode(mode.kind === "showing" ? { kind: "idle" } : { kind: "showing" })}
         />
       </View>
-      {showing ? (
-        keys?.link === null || keys?.link === undefined ? (
-          <Loading />
-        ) : (
-          <View style={styles.link}>
-            <Code value={keys.link} size={232} />
-            <Prose center>
-              On the new device, signed in as {name}, choose Scan a code instead and scan this.
-            </Prose>
-            <Button
-              glyph="copy"
-              kind="plain"
-              label="Copy the code"
-              onPress={() => device.copy(keys.link ?? "")}
-            />
-          </View>
-        )
-      ) : null}
-      {scanning ? (
+      {mode.kind !== "showing" ? null : keys?.link === null || keys?.link === undefined ? (
+        <Loading />
+      ) : (
+        <View style={styles.link}>
+          <Code value={keys.link} size={232} />
+          <Prose center>
+            On the new device, signed in as {name}, choose Scan a code instead and scan this.
+          </Prose>
+          <Button
+            glyph="copy"
+            kind="plain"
+            label="Copy the code"
+            onPress={() => device.copy(keys.link ?? "")}
+          />
+        </View>
+      )}
+      {mode.kind === "scanning" ? (
         <Scanner
           hint="The new device shows it when you sign in."
-          onClose={() => setScanning(false)}
+          onClose={() => setMode({ kind: "idle" })}
           onScanned={(read) => {
-            setScanning(false);
             if (decodeScanned(read)?.kind === "fingerprint")
-              setFailure(
-                saying("That code is a person’s, from Share. Scan the code on the new device."),
-              );
-            else navigator.push({ kind: "approve", request: read });
+              setMode({
+                kind: "refused",
+                failure: saying(
+                  "That code is a person’s, from Share. Scan the code on the new device.",
+                ),
+              });
+            else {
+              setMode({ kind: "idle" });
+              navigator.push({ kind: "approve", request: read });
+            }
           }}
           title="Scan the new device"
         />

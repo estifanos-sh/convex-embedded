@@ -9,17 +9,20 @@ import { client, linked } from "./client";
 
 /**
  * Where this device's writes stand (§8.7 Offline, Syncing, Linked), from the connection and the
- * session: said in words, never in a colour.
+ * session: said in words, never in a colour. `links` is the account's devices this one is linked
+ * to directly; `unsent` the writes this device holds that the deployment has not answered, where a
+ * stance can still send or has them waiting; `failure` what sync stopped by (`client.failure()`),
+ * its code shown on a press.
  */
-export interface Stance {
-  readonly kind: "synced" | "unsettled" | "dialed" | "offline" | "stopped" | "outdated";
-  /** Writes this device holds that the deployment has not answered, while offline or stopped. */
-  readonly unsent: number | null;
-  /** The account's devices this one is linked to directly. */
-  readonly links: number;
-  /** What sync stopped by (`client.failure()`), its code shown on a press. */
-  readonly failure: EmbeddedConnectionError | null;
-}
+export type Stance =
+  | { readonly kind: "synced" | "dialed" | "outdated"; readonly links: number }
+  | { readonly kind: "unsettled" | "offline"; readonly unsent: number; readonly links: number }
+  | {
+      readonly kind: "stopped";
+      readonly unsent: number;
+      readonly links: number;
+      readonly failure: EmbeddedConnectionError;
+    };
 
 export function standing(
   connection: ConnectionState,
@@ -28,21 +31,16 @@ export function standing(
   session: SessionState,
 ): Stance {
   const links = session.kind === "open" ? session.links : 0;
-  const shown = (kind: Stance["kind"], unsent: number | null = null): Stance => ({
-    kind,
-    unsent,
-    links,
-    failure,
-  });
-  if (protocol === "mismatched") return shown("outdated");
-  if (failure !== null) return shown("stopped", connection.inflightMutations);
+  if (protocol === "mismatched") return { kind: "outdated", links };
+  if (failure !== null)
+    return { kind: "stopped", unsent: connection.inflightMutations, links, failure };
   if (connection.isWebSocketConnected)
     return connection.inflightMutations === 0
-      ? shown("synced")
-      : shown("unsettled", connection.inflightMutations);
+      ? { kind: "synced", links }
+      : { kind: "unsettled", unsent: connection.inflightMutations, links };
   if (connection.hasEverConnected || connection.connectionRetries > 0)
-    return shown("offline", connection.inflightMutations);
-  return shown("dialed");
+    return { kind: "offline", unsent: connection.inflightMutations, links };
+  return { kind: "dialed", links };
 }
 
 // One identity each, so `useSyncExternalStore` keeps its subscription across renders.
@@ -81,17 +79,19 @@ export function sentence(state: Stance): string | null {
     state.links === 0
       ? null
       : `Linked to ${state.links === 1 ? "1 of your devices" : `${state.links} of your devices`}.`;
-  const waiting =
-    state.unsent === null || state.unsent === 0
+  const waiting = (unsent: number): string =>
+    unsent === 0
       ? "Your edits are saved on this device."
-      : `${edits(state.unsent)} ${state.unsent === 1 ? "is" : "are"} waiting to send.`;
+      : `${edits(unsent)} ${unsent === 1 ? "is" : "are"} waiting to send.`;
   switch (state.kind) {
     case "outdated":
-      return `Update to keep syncing. ${waiting}`;
+      return "Update to keep syncing. Your edits are saved on this device.";
     case "stopped":
-      return `Syncing stopped. ${waiting}`;
+      return `Syncing stopped. ${waiting(state.unsent)}`;
     case "offline":
-      return [`Offline. ${waiting}`, linkedTo].filter((part) => part !== null).join(" ");
+      return [`Offline. ${waiting(state.unsent)}`, linkedTo]
+        .filter((part) => part !== null)
+        .join(" ");
     default:
       return linkedTo;
   }
@@ -112,11 +112,11 @@ export function badge(state: Stance): string {
     outdated: "Needs an update",
   }[state.kind];
   const phase =
-    state.unsent === null || state.unsent === 0
-      ? named
-      : state.kind === "unsettled"
-        ? `Sending ${edits(state.unsent)}`
-        : `${named} · ${edits(state.unsent)} waiting`;
+    state.kind === "unsettled"
+      ? `Sending ${edits(state.unsent)}`
+      : (state.kind === "offline" || state.kind === "stopped") && state.unsent > 0
+        ? `${named} · ${edits(state.unsent)} waiting`
+        : named;
   if (state.links === 0) return phase;
   const devices = state.links === 1 ? "1 device" : `${state.links} devices`;
   return state.kind === "synced" ? `Linked to ${devices}` : `${phase} · linked to ${devices}`;
@@ -138,7 +138,7 @@ export function spoken(state: Stance): string {
 
 /** That sync stopped, and the typed code it stopped by, as the web app's settings show it. */
 export function explain(state: Stance): void {
-  if (state.failure !== null)
+  if (state.kind === "stopped")
     Alert.alert(
       "Syncing stopped",
       `It starts again when you reopen the app.\n\nCode: ${state.failure.code}`,

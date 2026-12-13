@@ -184,18 +184,9 @@ export class Drill {
     }
     if (verb === "made") {
       const [kind, title = ""] = id.split("|");
-      // A write before the store has loaded the account's held state is refused, as Swift's waits.
-      const held = await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
-      // A relaunch with the same steps makes no second space of the name, as Swift's skips it.
-      const names = await Promise.all(
-        held.page.map(async (each) => {
-          const listed = spaceName(each);
-          if (listed !== undefined) return listed;
-          const row = await this.client.query(api.spaces.name, { id: each.space._id });
-          return row === null ? undefined : named(row);
-        }),
-      );
-      if (names.includes(title)) return;
+      // A write before the store has loaded the account's held state is refused, as Swift's waits;
+      // a relaunch with the same steps makes no second space of the name, as Swift's skips it.
+      if ((await this.#named(title)) !== undefined) return;
       const sealed = kind === "private";
       const space = await this.client.mutation(api.spaces.create, {
         kind: sealed ? "private" : "shared",
@@ -206,15 +197,19 @@ export class Drill {
     }
     if (verb === "page") {
       const [name, title = "", text = ""] = id.split("|");
-      await until(this.spaces, (spaces) => spaces.some((held) => spaceName(held) === name));
-      const space = this.spaces.get().find((held) => spaceName(held) === name)?.space._id;
-      if (space === undefined) return;
+      const held = await this.#named(name);
+      if (held === undefined) return;
+      const space = held.space._id;
+      const sealed = held.space.kind === "private";
       const page = await this.client.mutation(api.pages.create, {
         space,
         parent: null,
         after: null,
-        title,
+        title: sealed ? "" : title,
+        ...(sealed ? { sealed: "" } : {}),
       });
+      if (sealed && title !== "")
+        await this.client.mutation(api.pages.sealTitle, { space, id: page, sealed: title });
       await this.client.mutation(api.blocks.insert, {
         space,
         page,
@@ -222,7 +217,8 @@ export class Drill {
         after: null,
         type: "paragraph",
         props: {},
-        text,
+        text: sealed ? "" : text,
+        ...(sealed ? { sealed: { content: { text, marks: [] }, props: {} } } : {}),
       });
       return;
     }
@@ -367,6 +363,22 @@ export class Drill {
     }
     await seen;
     rooms();
+  }
+
+  /**
+   * The held space of `name`, a private one's sealed name read with `spaces:name`, as the app
+   * reads it: `spaces:list` carries no private name.
+   */
+  async #named(name: string): Promise<Space | undefined> {
+    const held = await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
+    for (const each of held.page) {
+      const listed = spaceName(each);
+      if (listed === name) return each;
+      if (listed !== undefined) continue;
+      const row = await this.client.query(api.spaces.name, { id: each.space._id });
+      if (row !== null && named(row) === name) return each;
+    }
+    return undefined;
   }
 
   /** The page titled `name` in one of the shared spaces, once one of them holds it. */

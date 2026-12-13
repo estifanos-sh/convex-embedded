@@ -263,10 +263,9 @@ export class Lead {
       minted: undefined,
       writer: new Title(async ({ base, next }) => {
         const minted = await id;
-        const current = this.body.keyed(minted)?.id ?? minted;
         if (sealed === null)
           return client.mutation(api.blocks.type, {
-            id: current,
+            id: minted,
             text: next,
             ...(base === undefined ? {} : { base }),
           });
@@ -276,7 +275,7 @@ export class Lead {
           { type: "paragraph", value },
           client.mutation(api.blocks.sealedWrite, {
             space: sealed.space,
-            id: current,
+            id: minted,
             type: "paragraph",
             sealed: value,
           }),
@@ -339,7 +338,7 @@ export class Lead {
     if (state.kind === "inserted") {
       const pending = state.inserted;
       const minted = pending.minted;
-      const block = minted === undefined ? undefined : this.body.keyed(minted);
+      const block = minted === undefined ? undefined : this.body.block(minted);
       if (
         block === undefined ||
         pending.writer.pending ||
@@ -367,7 +366,7 @@ export class Lead {
           ? this.#head?.id
           : minted === undefined
             ? undefined
-            : this.body.keyed(minted)?.id,
+            : this.body.block(minted)?.id,
     );
     const was = this.lines.get();
     if (was.title === title && same(was.line, line)) return;
