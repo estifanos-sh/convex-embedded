@@ -37,6 +37,10 @@ enum Lease {
     },
 }
 
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/runtime/kernel.yaml, Leased
+#[cfg(feature = "counters")]
+pub static OWED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/runtime/kernel.yaml, Leased
 pub(crate) enum Outcome {
     Committed,
@@ -191,7 +195,11 @@ impl Schedule {
     /// docs/spec/runtime/kernel.yaml, Leased; docs/spec/storage/end.md, Failed
     pub(crate) fn owed(&mut self) {
         self.leased = match std::mem::take(&mut self.leased) {
-            Lease::Run(leased) => Lease::Owed(leased),
+            Lease::Run(leased) => {
+                #[cfg(feature = "counters")]
+                OWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Lease::Owed(leased)
+            }
             held => held,
         };
     }

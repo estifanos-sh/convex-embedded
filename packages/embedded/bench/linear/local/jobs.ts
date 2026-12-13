@@ -1,9 +1,13 @@
+import { makeFunctionReference } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
 import { local } from "../convex/_embedded/local";
 
 /** A year out, so a scheduled job stays pending for the whole of a gate. */
 const FAR = 31_536_000_000;
+
+const insert = makeFunctionReference<"mutation">("local/shapes:insert");
+const point = makeFunctionReference<"query">("local/shapes:point");
 
 export const jobNoop = local.mutation({
   args: {},
@@ -83,6 +87,37 @@ export const jobsOverwrite = local.mutation({
       stamp: 7,
       bytes: 8,
     });
+    return null;
+  },
+});
+
+/** Schedules `local/shapes:insert` of row `n` of `run` at once: each run that commits adds a row. */
+export const jobsInsert = local.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    await ctx.scheduler.runAfter(0, "local/shapes:insert", { run, from: n, count: 1, bytes: 8 });
+    return null;
+  },
+});
+
+/**
+ * Inserts row `n` of `run`, then reads it: an action's run writes before it reads, so a run a
+ * failed read ended has left its row, and a second run would leave two.
+ */
+export const jobAct = local.action({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }): Promise<null> => {
+    await ctx.runMutation(insert, { run, from: n, count: 1, bytes: 8 });
+    await ctx.runQuery(point, { run, n });
+    return null;
+  },
+});
+
+/** Schedules the action `jobAct` of row `n` of `run` at once. */
+export const jobsAct = local.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    await ctx.scheduler.runAfter(0, "local/jobs:jobAct", { run, n });
     return null;
   },
 });

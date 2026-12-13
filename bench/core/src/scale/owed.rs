@@ -1,28 +1,56 @@
 //! `owed <pack> [dir]`: a scheduled job's turns the platform fails once end nothing and lose
-//! nothing (docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Leased). The job
-//! `local/jobs:jobsOverwrite` schedules at once overwrites the one row under its key: where a
-//! device holds two it throws at its `unique` read and is settled `failed` with that error, and
-//! where it holds one it commits. The gate first counts the transactions the job's turns begin,
-//! then fails each of them once, a fresh device a transaction: at every one the store stands, and
-//! the job reads as the job no failure touched reads, its state and its error both, the run a
-//! failed read ended run again; or, where the failure refused the call that schedules it, was
-//! never scheduled.
+//! nothing (docs/spec/storage/end.md, Failed; docs/spec/runtime/kernel.yaml, Leased). A mutation
+//! schedules one job at once: `local/shapes:overwrite`, which throws at its `unique` read where
+//! the device holds two rows under its key and is settled `failed` with that error;
+//! `local/shapes:insert`, which commits one row a run; or the action `local/jobs:jobAct`, which
+//! inserts a row and then reads it. The gate first counts the transactions the job's turns begin,
+//! then fails each of them once, a fresh device a transaction. A mutation's job reads as the job
+//! no failure touched reads, its state, its error and its table's rows, the run a failed read
+//! ended run again, so the committing job wrote once; an action's job settles `failed` at its
+//! first failure and is never owed, its row written once at most. Then, for every transaction
+//! that owed the committing job, the turn that runs it again has each of its transactions failed
+//! once: a failure the job's second run takes ends the store, and at every one the table holds a
+//! row exactly where the job reads complete.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use storage::{EmbeddedStore, Order, ScheduledState, Walk};
+use value::{Object, Value};
 
-use super::device::{Driven, now, request, watch_args};
+use super::device::{Driven, now, remote_options, request, watch_args};
 use super::driver::SIGNED_OUT;
 
 const RUN: &str = "owed";
 
+/// A job, by the mutation that schedules it at once and the rows under its key before.
+struct Case {
+    name: &'static str,
+    schedules: &'static str,
+    rows: usize,
+}
+
+const THROWS: Case = Case {
+    name: "throwing",
+    schedules: "local/jobs:jobsOverwrite",
+    rows: 2,
+};
+const COMMITS: Case = Case {
+    name: "committing",
+    schedules: "local/jobs:jobsInsert",
+    rows: 0,
+};
+const ACTS: Case = Case {
+    name: "action",
+    schedules: "local/jobs:jobsAct",
+    rows: 0,
+};
+
 /// What one device's job came to.
 struct Device {
-    /// The transactions the call that schedules the job, and the job's own turns, began.
+    /// The transactions the turns the gate counted began.
     began: u64,
     /// Whether the failure the gate armed was taken.
     failed: bool,
@@ -30,7 +58,33 @@ struct Device {
     called: bool,
     /// Whether the store stood: no turn answered that it had failed.
     stood: bool,
+    /// The times the core owed the job's run again.
+    owed: u64,
     jobs: Vec<(ScheduledState, Option<String>)>,
+    /// The rows the job's table holds.
+    rows: i64,
+}
+
+impl Device {
+    fn complete(&self) -> bool {
+        matches!(self.jobs.as_slice(), [(ScheduledState::Complete, _)])
+    }
+
+    /// Its jobs' states, as Convex names them.
+    fn states(&self) -> String {
+        let named: Vec<&str> = self
+            .jobs
+            .iter()
+            .map(|(state, _)| match state {
+                ScheduledState::Pending => "pending",
+                ScheduledState::InProgress { .. } => "inProgress",
+                ScheduledState::Complete => "success",
+                ScheduledState::Canceled => "canceled",
+                ScheduledState::Failed => "failed",
+            })
+            .collect();
+        named.join(", ")
+    }
 }
 
 fn arm(armed: Option<(u64, u64)>) -> Option<(u64, u64)> {
@@ -42,38 +96,92 @@ fn arm(armed: Option<(u64, u64)>) -> Option<(u64, u64)> {
     )
 }
 
-/// A device of `rows` rows under the job's key, the transaction `armed` skips to failed once.
-fn device(
+/// A device over a store at `path` and the root it installed, which runs its jobs.
+struct Started {
+    driven: Driven,
+    path: PathBuf,
+    root: String,
+}
+
+/// A device holding `case`'s rows, and the call that schedules its job.
+fn start(
     pack: &str,
     dir: &Path,
-    rows: usize,
-    armed: Option<(u64, u64)>,
-) -> Result<Device, String> {
+    case: &Case,
+) -> Result<(Started, u32, CoreInput<'static>), String> {
     let path = dir.join("owed-job");
-    let mut driven = Driven::open(pack, &path)?;
+    let (mut driven, root) = Driven::prepared(pack, None, &path, false, &|_| Ok(()))?;
+    if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let options = remote_options(&root)?;
+    let call = driven.next_call();
+    driven.drive(vec![
+        CoreInput::Jobs { local: true },
+        CoreInput::Start { call, options },
+    ])?;
     let row = watch_args(RUN, &[("from", 0.0), ("count", 1.0), ("bytes", 8.0)]);
-    for _ in 0..rows {
+    for _ in 0..case.rows {
         driven.call(CallKind::Mutation, "local/shapes:insert", &row)?;
     }
-    let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
-    arm(armed);
+    kernel::OWED.store(0, Ordering::Relaxed);
     let call = driven.next_call();
-    let stood = driven
-        .drive(vec![CoreInput::Call {
-            call,
-            request: request(
-                CallKind::Mutation,
-                "local/jobs:jobsOverwrite",
-                &watch_args(RUN, &[("n", 0.0)]),
-            ),
-        }])
-        .is_ok();
-    let failed = arm(None).is_none();
-    let began = storage::TRANSACTIONS.load(Ordering::Relaxed) - before;
-    let called = matches!(driven.settled(call), Some(CoreAnswer::Returned { .. }));
-    let step = driven.step + 1;
-    drop(driven);
+    let input = CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            case.schedules,
+            &watch_args(RUN, &[("n", 0.0)]),
+        ),
+    };
+    Ok((Started { driven, path, root }, call, input))
+}
+
+/// The rows under the job's key, read by a core opened over the store the device's core left, as
+/// a host's relaunch opens it, and never told to run jobs.
+fn rows(started: Started) -> Result<i64, String> {
+    let Started { driven, path, root } = started;
+    let step = driven.step;
+    driven.core.crash();
     let db = path.join("device.db").to_string_lossy().into_owned();
+    let mut fresh = Driven::after(driven.ended(), &db, false, 8, step + 2)?;
+    if let Some(failure) = fresh.install(root, None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let mut paged = Object::new();
+    paged.insert("numItems", Value::Float64(8.0));
+    paged.insert("cursor", Value::Null);
+    let mut args = Object::new();
+    args.insert("run", Value::String(RUN.to_owned()));
+    args.insert("paginationOpts", Value::Object(paged));
+    let page = fresh
+        .call(CallKind::Query, "local/shapes:page", &Value::Object(args))?
+        .ok_or("the rows' page did not settle")?;
+    let held = page
+        .get("page")
+        .and_then(Value::as_array)
+        .ok_or("the rows' page held no page")?;
+    Ok(i64::try_from(held.len()).unwrap_or(i64::MAX))
+}
+
+/// What the device's store holds once its core is gone.
+fn held(
+    mut started: Started,
+    call: u32,
+    (began, failed, stood): (u64, bool, bool),
+) -> Result<Device, String> {
+    let called = matches!(
+        started.driven.settled(call),
+        Some(CoreAnswer::Returned { .. })
+    );
+    let owed = kernel::OWED.load(Ordering::Relaxed);
+    let step = started.driven.step + 8;
+    let db = started
+        .path
+        .join("device.db")
+        .to_string_lossy()
+        .into_owned();
+    let rows = rows(started)?;
     let store = EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], crate::KEY, now(step))
         .map_err(|error| error.to_string())?;
     let jobs = store
@@ -92,65 +200,232 @@ fn device(
         failed,
         called,
         stood,
+        owed,
         jobs: jobs.into_iter().map(|job| (job.state, job.error)).collect(),
+        rows,
     })
 }
 
-/// The job of a device of `rows` rows, which reads `settled` where no failure touches it.
-fn law(pack: &str, dir: &Path, rows: usize, settled: ScheduledState) -> Result<bool, String> {
-    let name = if settled == ScheduledState::Failed {
-        "throwing"
-    } else {
-        "committing"
-    };
-    let clean = device(pack, dir, rows, None)?;
-    if !matches!(clean.jobs.as_slice(), [(state, _)] if *state == settled) || !clean.called {
-        return Err(format!("the {name} job no failure touched read otherwise"));
+/// A device whose job is `case`'s, the transaction `armed` skips to failed once.
+fn device(
+    pack: &str,
+    dir: &Path,
+    case: &Case,
+    armed: Option<(u64, u64)>,
+) -> Result<Device, String> {
+    let (mut started, call, input) = start(pack, dir, case)?;
+    let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
+    arm(armed);
+    let stood = started.driven.drive(vec![input]).is_ok();
+    let failed = arm(None).is_none();
+    let began = storage::TRANSACTIONS.load(Ordering::Relaxed) - before;
+    held(started, call, (began, failed, stood))
+}
+
+/// A device whose committing job the transaction `skip` failed once owed, the turn that runs the
+/// job again then failed once at the transaction `armed` skips to: `began` counts that turn's.
+fn again(pack: &str, dir: &Path, skip: u64, armed: Option<u64>) -> Result<Device, String> {
+    let (mut started, call, input) = start(pack, dir, &COMMITS)?;
+    let driven = &mut started.driven;
+    arm(Some((skip, 1)));
+    let mut busy = driven.once(vec![input])?;
+    while busy && kernel::OWED.load(Ordering::Relaxed) == 0 {
+        busy = driven.once(Vec::new())?;
     }
-    let (mut ended, mut unsettled, mut untaken) = (0, 0, 0);
-    for skip in 0..clean.began {
-        let one = device(pack, dir, rows, Some((skip, 1)))?;
-        let settled = if one.jobs.is_empty() {
-            !one.called
-        } else {
-            one.jobs == clean.jobs
-        };
-        println!(
-            "owed: a {name} job, transaction {skip} of {} failed once: taken {}, called {}, the store stood {}, jobs {}, settled {settled}",
-            clean.began,
-            one.failed,
-            one.called,
-            one.stood,
-            one.jobs.len(),
-        );
-        ended += u64::from(!one.stood);
-        unsettled += u64::from(one.stood && !settled);
-        untaken += u64::from(!one.failed);
+    arm(None);
+    if !busy || kernel::OWED.load(Ordering::Relaxed) != 1 {
+        return Err(format!("transaction {skip} did not owe the job's run"));
     }
-    let lost = ended + unsettled + untaken;
+    let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
+    arm(armed.map(|skip| (skip, 1)));
+    let turned = driven.once(Vec::new());
+    let began = storage::TRANSACTIONS.load(Ordering::Relaxed) - before;
+    let failed = arm(None).is_none();
+    let stood = turned.is_ok() && driven.drive(Vec::new()).is_ok();
+    held(started, call, (began, failed, stood))
+}
+
+fn lost(name: &str, began: u64, lost: u64) -> bool {
     println!(
         "{}",
         super::gate(
-            format!("owed: a {name} job's turns, each transaction failed once"),
+            format!("owed: {name}, each transaction failed once"),
             "lost",
             "devices",
-            (clean.began, clean.began),
+            (began, began),
             (lost, lost),
             "= 0",
             lost == 0
         )
     );
+    lost == 0
+}
+
+/// A mutation's job, which reads `settled` and leaves `wrote` rows more where no failure touches
+/// it: whether it reads so with each transaction failed once, and the transactions that owed it.
+fn law(
+    pack: &str,
+    dir: &Path,
+    case: &Case,
+    settled: ScheduledState,
+    wrote: i64,
+) -> Result<(bool, Vec<u64>), String> {
+    let name = case.name;
+    let clean = device(pack, dir, case, None)?;
+    let before = clean.rows - wrote;
+    if !matches!(clean.jobs.as_slice(), [(state, _)] if *state == settled)
+        || !clean.called
+        || usize::try_from(before) != Ok(case.rows)
+        || clean.owed != 0
+    {
+        return Err(format!("the {name} job no failure touched read otherwise"));
+    }
+    let (mut ended, mut unsettled, mut untaken) = (0, 0, 0);
+    let mut owed = Vec::new();
+    for skip in 0..clean.began {
+        let one = device(pack, dir, case, Some((skip, 1)))?;
+        let settled = if one.jobs.is_empty() {
+            !one.called && one.rows == before
+        } else {
+            one.jobs == clean.jobs && one.rows == clean.rows
+        };
+        println!(
+            "owed: a {name} job, transaction {skip} of {} failed once: taken {}, called {}, the store stood {}, jobs {}, rows {}, owed again {}, settled {settled}",
+            clean.began,
+            one.failed,
+            one.called,
+            one.stood,
+            one.jobs.len(),
+            one.rows,
+            one.owed,
+        );
+        ended += u64::from(!one.stood);
+        unsettled += u64::from(one.stood && !settled);
+        untaken += u64::from(!one.failed);
+        if one.owed != 0 {
+            owed.push(skip);
+        }
+    }
+    let held = lost(
+        &format!("a {name} job's turns"),
+        clean.began,
+        ended + unsettled + untaken,
+    );
     println!(
-        "owed: a {name} job, of {} transactions failed once, a device each: the store ended at {ended}, the job read neither as the untouched job nor unscheduled at {unsettled}, the failure was not taken at {untaken}",
+        "owed: a {name} job, of {} transactions failed once, a device each: the store ended at {ended}, the job read neither as the untouched job, its {} rows beside it, nor unscheduled at {unsettled}, the failure was not taken at {untaken}, the job's run was owed again at [{}]",
+        clean.began,
+        clean.rows,
+        owed.iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok((held, owed))
+}
+
+/// An action's job settles `failed` at its first failure: it is never owed, and its run, which
+/// writes a row before it reads, is never run twice.
+fn acted(pack: &str, dir: &Path) -> Result<bool, String> {
+    let clean = device(pack, dir, &ACTS, None)?;
+    if !clean.complete() || !clean.called || clean.rows != 1 || clean.owed != 0 {
+        return Err("the action job no failure touched read otherwise".to_owned());
+    }
+    let (mut ended, mut unsettled, mut untaken, mut failed) = (0, 0, 0, 0u64);
+    for skip in 0..clean.began {
+        let one = device(pack, dir, &ACTS, Some((skip, 1)))?;
+        let settled = one.owed == 0
+            && match one.jobs.as_slice() {
+                [] => !one.called && one.rows == 0,
+                [(ScheduledState::Complete, _)] => one.rows == 1,
+                [(ScheduledState::Failed, _)] => {
+                    failed += 1;
+                    one.rows <= 1
+                }
+                _ => false,
+            };
+        println!(
+            "owed: an action job, transaction {skip} of {} failed once: taken {}, called {}, the store stood {}, jobs [{}], rows {}, owed again {}, settled {settled}",
+            clean.began,
+            one.failed,
+            one.called,
+            one.stood,
+            one.states(),
+            one.rows,
+            one.owed,
+        );
+        ended += u64::from(!one.stood);
+        unsettled += u64::from(one.stood && !settled);
+        untaken += u64::from(!one.failed);
+    }
+    let held = lost(
+        "an action job's turns",
+        clean.began,
+        ended + unsettled + untaken,
+    );
+    println!(
+        "owed: an action job, of {} transactions failed once, a device each: the store ended at {ended}, the job read neither complete with its row, failed with a row at most, nor unscheduled, or was owed again, at {unsettled}, the failure was not taken at {untaken}, the job settled failed at {failed}",
         clean.began
     );
-    Ok(lost == 0)
+    if failed == 0 {
+        return Err("no failed transaction was the action job's own".to_owned());
+    }
+    Ok(held)
+}
+
+/// The committing job, owed again at each of `owed`'s transactions: the turn that runs it again,
+/// each of its transactions failed once.
+fn twice(pack: &str, dir: &Path, owed: &[u64]) -> Result<bool, String> {
+    let (mut devices, mut unkept, mut ended, mut reran) = (0, 0, 0, 0u64);
+    for &skip in owed {
+        let clean = again(pack, dir, skip, None)?;
+        if !clean.stood || !clean.complete() || clean.rows != 1 || clean.owed != 1 {
+            return Err(format!(
+                "the job transaction {skip} owed did not commit once in the turn after"
+            ));
+        }
+        for armed in 0..clean.began {
+            let one = again(pack, dir, skip, Some(armed))?;
+            let second = one.owed == 2;
+            let kept = one.failed
+                && one.rows == i64::from(one.complete())
+                && (!second || (!one.stood && one.rows == 0));
+            println!(
+                "owed: the job transaction {skip} owed, transaction {armed} of {} of the turn after failed once: taken {}, the store stood {}, the job's second run took it {second}, jobs [{}], rows {}, kept {kept}",
+                clean.began,
+                one.failed,
+                one.stood,
+                one.states(),
+                one.rows,
+            );
+            devices += 1;
+            unkept += u64::from(!kept);
+            ended += u64::from(!one.stood);
+            reran += u64::from(second);
+        }
+    }
+    let held = lost(
+        "a committing job owed again, the turn that runs it again",
+        devices,
+        unkept,
+    );
+    println!(
+        "owed: of {devices} transactions of the turn after a job was owed, failed once, a device each: the store ended at {ended}, the job's second run took the failure at {reran} and the store ended at each, the table held a row other than where the job read complete at {unkept}"
+    );
+    if reran == 0 {
+        return Err("no failed transaction was the second run's own".to_owned());
+    }
+    Ok(held)
 }
 
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
-    let thrown = law(pack, dir, 2, ScheduledState::Failed)?;
-    let committed = law(pack, dir, 1, ScheduledState::Complete)?;
-    Ok(thrown && committed)
+    let (thrown, _) = law(pack, dir, &THROWS, ScheduledState::Failed, 0)?;
+    let (committed, owed) = law(pack, dir, &COMMITS, ScheduledState::Complete, 1)?;
+    if owed.is_empty() {
+        return Err("no failed transaction owed the committing job's run".to_owned());
+    }
+    let acted = acted(pack, dir)?;
+    let twice = twice(pack, dir, &owed)?;
+    Ok(thrown && committed && acted && twice)
 }
 
 /// `owed <pack> [dir]`: the owed laws alone.
