@@ -435,7 +435,10 @@ impl Core {
     #[inline(never)]
     pub(super) fn reply(&mut self, now: Time, mut step: Step) -> Vec<u8> {
         self.spare();
-        self.outbox.flush(&self.store);
+        // docs/spec/runtime/kernel.yaml, Broken
+        if let Err(error) = self.outbox.flush(&self.store) {
+            self.broken.unread(error);
+        }
         self.release_firsts();
         self.coordinate();
         self.then(|core| {
@@ -461,7 +464,11 @@ impl Core {
             self.refuse_calls();
         }
         self.peers.answer(&mut self.outbox);
-        self.outbox.flush(&self.store);
+        // docs/spec/runtime/kernel.yaml, Broken, Owes
+        if let Err(error) = self.outbox.flush(&self.store) {
+            self.broken.unread(error);
+            step = Step::Busy;
+        }
         #[cfg(feature = "counters")]
         let released = storage::Phase::enter("reply release");
         let effects = self.outbox.release();

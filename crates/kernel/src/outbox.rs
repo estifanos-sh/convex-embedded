@@ -199,16 +199,14 @@ impl Outbox {
         oldest.keys().next().copied()
     }
 
-    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
-    pub(crate) fn flush(&mut self, store: &EmbeddedStore) {
+    /// docs/spec/runtime/kernel.yaml, Released, Broken; docs/spec/queries/watches.yaml, Landed
+    pub(crate) fn flush(&mut self, store: &EmbeddedStore) -> Result<(), storage::StorageError> {
         if self.waiting.is_empty() {
-            return;
+            return Ok(());
         }
         let mut read = Err(storage::StorageError::Ended);
         let ran = store.job(&mut |store| read = store.fields().landed());
-        let Ok(landed) = ran.and(read) else {
-            return;
-        };
+        let landed = ran.and(read)?;
         let leaving: Vec<Client> = self
             .waiting
             .keys()
@@ -222,6 +220,7 @@ impl Outbox {
         if self.waiting.keys().all(Option::is_none) {
             self.leave(None, None);
         }
+        Ok(())
     }
 
     /// docs/spec/runtime/kernel.yaml, Released

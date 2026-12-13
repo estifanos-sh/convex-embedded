@@ -18,7 +18,10 @@
 //! once, and the turn after takes a second sign-out and a mutation, each of its transactions
 //! failed once. A failure before the call's own first transaction is the second of the turn's
 //! admission, which breaks the turn: the call is settled refused `EMBEDDED_STORE_ENDED`, the
-//! store ends holding no row, and the host's next open, calling again, writes one.
+//! store ends holding no row, and the host's next open, calling again, writes one. A failure the
+//! call outlives is handed on: the store ends, as a second failed read in the turn that reads
+//! again ends it, or the turn that took it owes another and a turn traces the failed read
+//! (docs/spec/runtime/kernel.yaml, Broken, Owes).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -633,6 +636,10 @@ struct Admitted {
     /// Whether the store stood: no turn answered that it had failed.
     stood: bool,
     answer: Answer,
+    /// Whether the failure was handed on: the store ended, as a second failed read in a turn that
+    /// reads again ends it, or the turn that took it owed another and a turn traced the failed
+    /// read (docs/spec/runtime/kernel.yaml, Broken, Owes).
+    handed: bool,
     /// The rows the host's next open reads, and those it reads once it called the mutation again.
     rows: i64,
     again: i64,
@@ -657,6 +664,7 @@ fn admitted(pack: &str, dir: &Path, armed: Option<u64>) -> Result<Admitted, Stri
         return Err("the first sign-out's read was not failed once and owed again".to_owned());
     }
     let call = driven.next_call();
+    driven.heard = Some(Vec::new());
     let before = storage::TRANSACTIONS.load(Ordering::Relaxed);
     arm(armed.map(|skip| (skip, 1)));
     let turned = driven.once(vec![
@@ -668,7 +676,10 @@ fn admitted(pack: &str, dir: &Path, armed: Option<u64>) -> Result<Admitted, Stri
     ]);
     let began = storage::TRANSACTIONS.load(Ordering::Relaxed) - before;
     let failed = arm(None).is_none();
+    let busy = turned.as_ref().is_ok_and(|busy| *busy);
     let stood = turned.is_ok() && driven.drive(Vec::new()).is_ok();
+    let traced = (driven.heard.iter().flatten())
+        .any(|effect| matches!(effect, CoreEffect::Trace { span, .. } if span == "store.read"));
     let answer = match driven.settled(call) {
         Some(CoreAnswer::Returned { .. }) => Answer::Returned,
         Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
@@ -683,6 +694,7 @@ fn admitted(pack: &str, dir: &Path, armed: Option<u64>) -> Result<Admitted, Stri
         failed,
         stood,
         answer,
+        handed: !stood || busy && traced,
         rows: ended.rows,
         again: again.rows,
     })
@@ -709,7 +721,7 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
     if first == 0 {
         return Err("no transaction came before the mutation's own".to_owned());
     }
-    let (mut unrefused, mut inexact) = (0, 0u64);
+    let (mut unrefused, mut inexact, mut swallowed, mut returned) = (0, 0u64, 0u64, 0u64);
     for (armed, one) in devices.iter().enumerate() {
         let before = armed < first;
         let once = one.failed
@@ -720,17 +732,21 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
                 Answer::Unanswered => false,
             };
         let refused = !one.stood && one.answer == ended && one.rows == 0;
+        let past = one.failed && one.answer == Answer::Returned;
         println!(
-            "owed: a mutation in the turn after a sign-out's read failed, transaction {armed} of {} failed once: before the mutation's own {before}, taken {}, the store stood {}, answered {}, rows {}, rows once called again {}, exactly once {once}, refused by the end {refused}",
+            "owed: a mutation in the turn after a sign-out's read failed, transaction {armed} of {} failed once: before the mutation's own {before}, taken {}, the store stood {}, answered {}, rows {}, rows once called again {}, exactly once {once}, refused by the end {refused}, handed on {}",
             clean.began,
             one.failed,
             one.stood,
             one.answer.named(),
             one.rows,
             one.again,
+            one.handed,
         );
         unrefused += u64::from(before && !refused);
         inexact += u64::from(!once);
+        returned += u64::from(past);
+        swallowed += u64::from(past && !one.handed);
     }
     let started = u64::try_from(first).unwrap_or(u64::MAX);
     println!(
@@ -745,6 +761,20 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
             unrefused == 0
         )
     );
+    // docs/spec/runtime/kernel.yaml, Broken, Owes
+    println!(
+        "{}",
+        super::gate(
+            "owed: a failed read the call outlived, in a turn that takes a sign-out and a mutation"
+                .to_owned(),
+            "not handed on",
+            "devices",
+            (returned, returned),
+            (swallowed, swallowed),
+            "= 0",
+            swallowed == 0
+        )
+    );
     let exact = lost(
         "a mutation in the turn after a sign-out's read failed",
         clean.began,
@@ -754,7 +784,7 @@ fn refused(pack: &str, dir: &Path) -> Result<bool, String> {
         "owed: of {} transactions of the turn that takes a sign-out and a mutation after a sign-out's read failed, a device each: {first} came before the mutation's own, and the mutation was not refused `EMBEDDED_STORE_ENDED` with no row and the store ended at {unrefused}; the mutation was unanswered, its row not written exactly where it returned, or the next open's call did not write one more at {inexact}",
         clean.began
     );
-    Ok(unrefused == 0 && exact)
+    Ok(unrefused == 0 && swallowed == 0 && exact)
 }
 
 fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
