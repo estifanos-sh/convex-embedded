@@ -12,13 +12,13 @@ impl Txn<'_> {
     }
 
     pub(super) fn receipts_drain(&self) -> Result<(), StorageError> {
-        let acks = std::mem::take(&mut *self.store().acks.lock());
+        let acks = self.store().acks.lock();
         if acks.is_empty() {
             return Ok(());
         }
         let selector = &self.store().selector_key;
         self.driver.keys(&mut |keys| {
-            for (owner, mutation_id) in &acks {
+            for (owner, mutation_id) in &*acks {
                 keys.mutation_delete(selector, owner, mutation_id)?;
             }
             Ok(())

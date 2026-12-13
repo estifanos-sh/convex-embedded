@@ -66,7 +66,9 @@ impl Receipt<'_> {
                 let selector = &txn.store().selector_key;
                 txn.driver
                     .keys(&mut |keys| keys.mutation_write(selector, owner, mutation_id, row))
-            })
+            })?;
+            txn.store().acks.lock().clear();
+            Ok(())
         })
     }
 
@@ -87,7 +89,9 @@ impl Receipt<'_> {
             if txn.store().acks.lock().is_empty() {
                 return Ok(());
             }
-            txn.atomic(|| txn.receipts_drain())
+            txn.atomic(|| txn.receipts_drain())?;
+            txn.store().acks.lock().clear();
+            Ok(())
         })
     }
 

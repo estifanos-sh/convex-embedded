@@ -657,6 +657,7 @@ impl Txn<'_> {
         lands: fn(&T) -> bool,
     ) -> Result<T, StorageError> {
         self.transaction_begin()?;
+        let replica_id = self.store().replica_id.read();
         self.enter(super::txn::Scope::Within);
         let written = write();
         self.enter(super::txn::Scope::Outside);
@@ -673,6 +674,7 @@ impl Txn<'_> {
         };
         let rolled = self.rollback();
         self.rolled_back();
+        self.store().replica_id.write(replica_id);
         match failed {
             Ok(value) => rolled.map(|()| value),
             Err(error) => Err(error.with_rollback(rolled)),
@@ -690,6 +692,7 @@ impl Txn<'_> {
     /// docs/spec/storage/durability.md, Cached
     pub(super) fn rolled_back(&self) {
         self.fields_forget();
+        self.store().rowed.write(None);
         self.store().held.lock().undo(None);
         self.store().rooms.lock().undo(0);
     }

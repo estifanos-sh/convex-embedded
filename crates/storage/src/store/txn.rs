@@ -114,12 +114,13 @@ impl<'a> Txn<'a> {
             self.unnamed.borrow().len(),
             self.store().held.lock().mark(),
             self.store().rooms.lock().mark(),
+            self.store().replica_id.read(),
         ))
     }
 
     fn unit_end(
         &self,
-        (savepoint, unnamed, held, rooms): &Unit,
+        (savepoint, unnamed, held, rooms, replica_id): &Unit,
         kept: bool,
     ) -> Result<(), StorageError> {
         if kept {
@@ -128,6 +129,8 @@ impl<'a> Txn<'a> {
         self.driver.rollback_to(savepoint)?;
         self.unnamed.borrow_mut().truncate(*unnamed);
         self.fields_forget();
+        self.store().rowed.write(None);
+        self.store().replica_id.write(*replica_id);
         if let Some(held) = held {
             self.store().held.lock().undo(Some(*held));
         }
@@ -137,7 +140,13 @@ impl<'a> Txn<'a> {
 }
 
 /// docs/spec/storage/durability.md, Cached
-type Unit = (Savepoint, usize, Option<super::held::Mark>, usize);
+type Unit = (
+    Savepoint,
+    usize,
+    Option<super::held::Mark>,
+    usize,
+    Option<[u8; 16]>,
+);
 
 #[cold]
 #[optimize(size)]
