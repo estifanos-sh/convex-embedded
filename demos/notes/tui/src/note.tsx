@@ -77,19 +77,6 @@ function Page(props: {
   }, [status, loadMore]);
   const lines = useMemo(() => laid(outline ?? [], blocks.results), [outline, blocks.results]);
   const caret = useSyncExternalStore(editor.caret.subscribe, editor.caret.get);
-  const present = caret.kind === "title" || lines.some((line) => line.row._id === caret.id);
-  // A block this device inserted is read under its hosted id once its insert settles
-  // (docs/spec/storage/ids.md, Settled): `pages:block` answers that id, and the caret follows.
-  const followed = useQuery(
-    api.pages.block,
-    caret.kind === "block" && !present ? { id: caret.id } : "skip",
-  );
-  useEffect(() => {
-    const now = editor.caret.get();
-    if (followed === undefined || followed === null || now.kind !== "block") return;
-    if (followed !== now.id) editor.caret.write({ ...now, id: followed });
-  }, [editor, followed]);
-
   const scroll = useRef<ScrollBoxRenderable>(null);
   const key = caret.kind === "title" ? "title" : caret.id;
   useEffect(() => {

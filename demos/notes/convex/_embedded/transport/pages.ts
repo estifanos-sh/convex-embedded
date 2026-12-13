@@ -8,7 +8,6 @@ import * as $app from "../../pages.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "pages").register([
-  "block",
   "blocks",
   "create",
   "editTitle",
@@ -31,7 +30,6 @@ const $transports = new Transports($app, "pages").register([
 ]);
 
 export const {
-  block,
   blocks,
   create,
   editTitle,
