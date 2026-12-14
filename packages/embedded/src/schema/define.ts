@@ -610,7 +610,13 @@ function serverFields(fields: Record<string, GenericValidator>): Record<string, 
     Object.entries(fields).map(([fieldName, field]) => {
       const merge = fieldMeta.decode(field)?.merge;
       if (merge === undefined) return [fieldName, field];
-      return [fieldName, v.optional(merge.kind === "text" ? v.string() : v.any())];
+      const rendered = merge.kind === "text" ? v.string() : v.any();
+      return [
+        fieldName,
+        v.optional(
+          sealedMeta.decode(field) === undefined ? rendered : v.union(v.bytes(), rendered),
+        ),
+      ];
     }),
   );
 }

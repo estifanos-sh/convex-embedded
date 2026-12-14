@@ -31,7 +31,8 @@ Projected:
   rule: >-
     The hosted projection, which the schema's `tables` and `export()` carry, drops local tables and
     reduces each replicated table to its server fields: a plain field as declared, a collaborative
-    one as its rendered value, optional since a row holds none before its first write and already
+    one as its rendered value, or its envelope's bytes where it is sealed (fields/sealed.yaml,
+    Audience), optional since a row holds none before its first write and already
     checked by the run's write (fields/log.yaml, Rendered), a union as declared, every index
     declared again, and the validator `.staged()` attached reduced the same way. A device, as the
     deployment until the staged validator moves into `defineTable`, enforces the table's own.
