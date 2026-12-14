@@ -783,6 +783,8 @@ private fun TreeItem(
 
 @Composable
 fun NewSpaceDialog(workspace: Workspace, modal: WorkspaceOverlay.NewSpace) {
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    val locked = keysState.valueOrNull?.locked == true
     AlertDialog(
         onDismissRequest = workspace::closeOverlay,
         title = { Text("New space") },
@@ -797,20 +799,31 @@ fun NewSpaceDialog(workspace: Workspace, modal: WorkspaceOverlay.NewSpace) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(16.dp))
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = modal.kind == SpaceKind.Shared,
-                        onClick = { workspace.updateNewSpace(kind = SpaceKind.Shared) },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    ) {
-                        Text("Shared")
+                // A phone not added yet holds no key of its account to root a sealed space's keyring
+                // with (docs/spec/sync/keys.yaml, Rooted): it is offered the way in instead.
+                if (locked) {
+                    TextButton(onClick = {
+                        workspace.closeOverlay()
+                        workspace.go(Route.Locked)
+                    }) {
+                        Text("Add this phone to seal a space")
                     }
-                    SegmentedButton(
-                        selected = modal.kind == SpaceKind.Private,
-                        onClick = { workspace.updateNewSpace(kind = SpaceKind.Private) },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    ) {
-                        Text("Sealed")
+                } else {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = modal.kind == SpaceKind.Shared,
+                            onClick = { workspace.updateNewSpace(kind = SpaceKind.Shared) },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                        ) {
+                            Text("Shared")
+                        }
+                        SegmentedButton(
+                            selected = modal.kind == SpaceKind.Private,
+                            onClick = { workspace.updateNewSpace(kind = SpaceKind.Private) },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                        ) {
+                            Text("Sealed")
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -828,7 +841,8 @@ fun NewSpaceDialog(workspace: Workspace, modal: WorkspaceOverlay.NewSpace) {
         confirmButton = {
             TextButton(
                 onClick = workspace::submitNewSpace,
-                enabled = modal.name.isNotBlank() && !modal.creating,
+                enabled = modal.name.isNotBlank() && !modal.creating &&
+                    !(modal.kind == SpaceKind.Private && locked),
             ) {
                 Text("Create")
             }

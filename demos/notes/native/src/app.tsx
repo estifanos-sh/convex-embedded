@@ -20,6 +20,7 @@ import { createPage, createSpace } from "./commands";
 import { decodeFailure, decodeStorage, refused } from "./failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
+import { useLock } from "./keys";
 import { Toolbar, HomeHead, HomeList, AccountButton, SyncBadge, Sidebar } from "./home";
 import { MenuHost } from "./host";
 import { Links } from "./links";
@@ -266,8 +267,9 @@ function Routed({ screen }: { screen: Screen }) {
 
 function NewPage() {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 1 });
+  const lock = useLock();
   const first = spaces.results[0];
-  if (first === undefined) return <Button label="New space" onPress={createSpace} />;
+  if (first === undefined) return <Button label="New space" onPress={() => createSpace(lock)} />;
   return <Button label="New page" onPress={() => void createPage(first, null, true)} />;
 }
 

@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { account, navigator } from "./client";
 import { Icon } from "./icon";
-import { state as keysState } from "./keys";
+import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
 import { why } from "./refusal";
 import { createSpace, named, openMenu, spaceTitle } from "./commands";
@@ -51,6 +51,7 @@ export function HomeList() {
   const styles = sheets[useScheme()];
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
+  const lock = useLock();
   return (
     <View style={styles.list}>
       {ios ? null : <StandingLine />}
@@ -64,7 +65,7 @@ export function HomeList() {
           body="A space holds your pages. Seal it to your own devices, or share it with people you invite."
           title="Make your first space"
         >
-          <Button label="New space" onPress={createSpace} />
+          <Button label="New space" onPress={() => createSpace(lock)} />
           <Button
             kind="plain"
             label="Scan to join"
@@ -303,13 +304,14 @@ export function HomeHead() {
   const insets = useSafeAreaInsets();
   const name = useName();
   const state = useStanding();
+  const lock = useLock();
   return (
     <View style={[styles.head, { paddingTop: insets.top }]}>
       <View style={styles.headBar}>
         <IconButton
           glyph="menu"
           label={`${name}, ${spoken(state)}`}
-          onPress={() => openMenu(name, state)}
+          onPress={() => openMenu(name, state, lock)}
           size={24}
         />
         <IconButton
@@ -372,12 +374,13 @@ function glyph(state: Stance): "nearby" | "synced" | "unsettled" | "offline" | "
 export function AccountButton() {
   const name = useName();
   const state = useStanding();
+  const lock = useLock();
   return (
     <Pressable
       accessibilityLabel={`${name}, ${spoken(state)}`}
       accessibilityRole="button"
       hitSlop={8}
-      onPress={() => openMenu(name, state)}
+      onPress={() => openMenu(name, state, lock)}
     >
       <Person name={name} size={32} />
     </Pressable>
@@ -388,11 +391,12 @@ export function AccountButton() {
 export function MoreButton() {
   const name = useName();
   const state = useStanding();
+  const lock = useLock();
   return (
     <IconButton
       glyph="more"
       label={`${name}, ${spoken(state)}`}
-      onPress={() => openMenu(name, state)}
+      onPress={() => openMenu(name, state, lock)}
     />
   );
 }

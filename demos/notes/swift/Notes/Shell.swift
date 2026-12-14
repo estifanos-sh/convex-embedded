@@ -239,7 +239,7 @@ private struct NewSpaceSheet: View {
         Section {
           Picker("Who can read it", selection: $kind) {
             Text("Shared").tag(SpaceKind.shared)
-            Text("Sealed").tag(SpaceKind.private)
+            if workspace.lock != .locked { Text("Sealed").tag(SpaceKind.private) }
           }
           .pickerStyle(.inline)
           .labelsHidden()
@@ -249,6 +249,16 @@ private struct NewSpaceSheet: View {
               ? "Pages are sealed on your devices. Only members' own devices can open them, never the server."
               : "Members see each other's edits as they happen, and edits made offline join up later."
           )
+        }
+        // A device not added yet holds no key of its account to root a sealed space's keyring with
+        // (docs/spec/sync/keys.yaml, Rooted): it is offered the way in instead.
+        if workspace.lock == .locked {
+          Section {
+            Button("Add this \(Device.model) to seal a space") {
+              dismiss()
+              workspace.show(.devices)
+            }
+          }
         }
       }
       .grouped()
@@ -267,7 +277,9 @@ private struct NewSpaceSheet: View {
               busy = false
             }
           }
-          .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || busy)
+          .disabled(
+            title.trimmingCharacters(in: .whitespaces).isEmpty || busy
+              || (kind == .private && workspace.lock == .locked))
         }
       }
     }

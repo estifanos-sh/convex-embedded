@@ -35,7 +35,7 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 
-import { useLock } from "./keys";
+import { AddNotice, useLock } from "./keys";
 import { client, router } from "./lib/client";
 import { Banner, decodeFailure, type Attempt } from "./ui";
 
@@ -66,8 +66,11 @@ const KINDS: readonly { kind: Kind; title: string; body: string; glyph: LucideIc
   },
 ];
 
-/** What blocks a create on a browser not yet added: it holds no key to seal a space with. */
-const UNADDED = "Add this browser from one of your devices first.";
+/**
+ * What blocks a create on a browser not yet added: it holds no key of its account to root the
+ * space's keyring with (docs/spec/sync/keys.yaml, Rooted), so it is offered the way in instead.
+ */
+const UNADDED = "Add this browser from one of your devices to make a space here.";
 
 /** The new-space dialog, shared or sealed. */
 export function NewSpace(props: {
@@ -139,7 +142,7 @@ export function NewSpace(props: {
                 ))}
               </RadioGroup>
             </FieldSet>
-            {lock.kind === "locked" ? <FieldDescription>{UNADDED}</FieldDescription> : null}
+            {lock.kind === "locked" ? <AddNotice text={UNADDED} /> : null}
             {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
           </FieldGroup>
           <DialogFooter>
@@ -206,7 +209,7 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
             Create
           </Button>
         </form>
-        {lock.kind === "locked" ? <p className="text-sm text-muted-foreground">{UNADDED}</p> : null}
+        {lock.kind === "locked" ? <AddNotice text={UNADDED} /> : null}
         {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
         <Button variant="link" size="sm" className="text-muted-foreground" onClick={props.onMore}>
           Make a sealed space instead

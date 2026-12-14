@@ -3,8 +3,10 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
+import { state } from "../../convex/_embedded/keys.ts";
 import { api } from "../../convex/_generated/api.ts";
 import type { Doc, Id } from "../../convex/_generated/dataModel.ts";
+import { decodeLock } from "../../lib/devices.ts";
 import { spaceName, unsealed, type Space } from "../../lib/workspace.ts";
 import { client, peers } from "./lib/client.ts";
 import { Devices, Join, Share } from "./sheets.tsx";
@@ -47,6 +49,9 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
     [],
   );
   const { width } = useTerminalDimensions();
+  // A machine not added yet holds no key of its account to root a sealed space's keyring with
+  // (docs/spec/sync/keys.yaml, Rooted): a sealed space opens Devices, the way in, instead.
+  const locked = decodeLock(useQuery(state, {})).kind === "locked";
 
   const rows = spaces.results;
   const chosenSpace = rows.find((row) => row.space._id === spaceId);
@@ -77,7 +82,11 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
           if (space !== undefined) setFocus("pages");
           return;
         case "n":
-          return setOverlay({ kind: "create", sealed: key.shift, name: "" });
+          return setOverlay(
+            key.shift && locked
+              ? { kind: "devices" }
+              : { kind: "create", sealed: key.shift, name: "" },
+          );
       }
     }
     switch (key.name) {
@@ -100,7 +109,9 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
     const typed = (change: (now: { sealed: boolean; name: string }) => Overlay): void =>
       setOverlay((now) => (now.kind === "create" ? change(now) : now));
     if (key.name === "tab")
-      return typed((now) => ({ ...now, kind: "create", sealed: !now.sealed }));
+      return overlay.sealed || !locked
+        ? typed((now) => ({ ...now, kind: "create", sealed: !now.sealed }))
+        : setOverlay({ kind: "devices" });
     if (key.name === "backspace")
       return typed((now) => ({ kind: "create", sealed: now.sealed, name: now.name.slice(0, -1) }));
     if (key.name === "return") {

@@ -1,9 +1,11 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { client, menus, navigator } from "./client";
+import type { Choice } from "./menus";
 import { decodeFailure, detail } from "./failure";
 import { explain, spoken, type Stance } from "./stance";
 
+import type { Lock } from "../../lib/devices";
 import { spaceName, title, type Page, type Space } from "../../lib/workspace";
 
 /** A page's name as every list shows it: {@link title}, locked where this device cannot open it. */
@@ -32,11 +34,26 @@ export async function createPage(
 }
 
 /** Asks for a new space's name and makes it, shared or private. */
-export function createSpace(): void {
+export function createSpace(lock: Lock): void {
   menus.show("New space", [
     { label: "Shared space", run: () => askName("shared") },
-    { label: "Sealed space", run: () => askName("private") },
+    sealing(lock, { label: "Sealed space", run: () => askName("private") }),
   ]);
+}
+
+/**
+ * A menu's sealed-space choice, `choice` itself on a device its account added. One not added yet
+ * holds no key of its account to root the space's keyring with (docs/spec/sync/keys.yaml, Rooted),
+ * so it is offered the way in instead.
+ */
+function sealing(lock: Lock, choice: Choice): Choice {
+  return lock.kind === "locked"
+    ? {
+        ...choice,
+        label: "Add this device to seal a space",
+        run: () => navigator.push({ kind: "unlock" }),
+      }
+    : choice;
 }
 
 function askName(kind: "shared" | "private"): void {
@@ -69,7 +86,7 @@ function askName(kind: "shared" | "private"): void {
  * The account's menu: its name and where its writes stand, then Settings, Trash, a new space of
  * either kind in one step, joining one, and once sync stopped, why.
  */
-export function openMenu(name: string, state: Stance): void {
+export function openMenu(name: string, state: Stance, lock: Lock): void {
   menus.show(
     name,
     [
@@ -79,7 +96,7 @@ export function openMenu(name: string, state: Stance): void {
       { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
       { label: "Trash", glyph: "trash", run: () => navigator.push({ kind: "trash" }) },
       { label: "New shared space", glyph: "shared", run: () => askName("shared") },
-      { label: "New sealed space", glyph: "sealed", run: () => askName("private") },
+      sealing(lock, { label: "New sealed space", glyph: "sealed", run: () => askName("private") }),
       {
         label: "Scan to join",
         glyph: "scanCode" as const,
