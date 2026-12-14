@@ -184,6 +184,19 @@ function annotated(validator: GenericValidator): string | undefined {
 }
 
 /** {@link Unindexed} */
+function opaque(validator: GenericValidator): boolean {
+  switch (validator.kind) {
+    case "bytes":
+    case "any":
+      return true;
+    case "union":
+      return validator.members.some(opaque);
+    default:
+      return false;
+  }
+}
+
+/** {@link Unindexed} */
 function below(validator: GenericValidator): string | undefined {
   switch (validator.kind) {
     case "object":
@@ -222,6 +235,10 @@ function sealed(validator: GenericValidator, audience: string): GenericValidator
       `e.sealed holds a plain value or one collaborative kind, not ${inside}: an annotated field cannot be sealed`,
     );
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealed names no audience field");
+  if (opaque(validator))
+    throw new EmbeddedDefinitionError(
+      "e.sealed holds no bytes: in a keyless audience a plain value of bytes would read as an envelope",
+    );
   const sealing = new Veil(validator, audience);
   const merge = fieldMeta.decode(validator);
   const held: GenericValidator = sealing.file ? v.id("_storage") : v.union(v.bytes(), validator);

@@ -1388,38 +1388,43 @@ impl Sealer {
         &mut self,
         store: &storage::Step<'_>,
         argument: &kept::Argument,
-    ) -> bool {
+    ) -> Result<bool, Unsealed> {
         let (table, field) = (&argument.placed.0, &argument.placed.1);
         let (Some(row), Some(audience)) = (&argument.audience, self.audience_table(table, field))
         else {
-            return false;
+            return Ok(false);
         };
-        let Ok(named) = named(store, &audience, row) else {
-            return false;
+        let Some(row) = named(store, &audience, row).map_err(Failure::from)? else {
+            return Ok(false);
         };
-        let Some(hosted) = named else {
-            return inserted(store, &audience, row)
-                .ok()
-                .flatten()
-                .is_some_and(|doc| {
-                    self.keyed_tables
-                        .get(&audience)
-                        .is_some_and(|(field, keyed)| doc.get(field) != Some(keyed))
-                });
-        };
+        self.keyless_row(store, (&audience, &row))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Audience, Unkeyed
+    pub(crate) fn keyless_row(
+        &mut self,
+        store: &storage::Step<'_>,
+        (audience, row): (&str, &str),
+    ) -> Result<bool, Unsealed> {
         let asking = self.online;
         let Some(keys) = self.held.keys_mut() else {
-            return false;
+            return Err(match self.unloaded(store) {
+                Ok(()) => Unsealed {
+                    failure: Box::new(unheld(
+                        "this device holds no key of the signed-in user's account",
+                    )),
+                    loading: true,
+                },
+                Err(failure) => failure.into(),
+            });
         };
-        let Ok(resolved) = resolved(store, keys, &audience) else {
-            return false;
-        };
+        let resolved = resolved(store, keys, audience).map_err(Failure::from)?;
         keys.keyless(
-            (&audience, &hosted),
+            (audience, row),
             &|_, row| resolved.get(row).cloned(),
             asking,
         )
-        .unwrap_or(false)
+        .map_err(|unsealed| unsealed_of(&unsealed, audience, row))
     }
 
     /// docs/spec/fields/sealed.yaml, Call

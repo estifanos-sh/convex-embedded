@@ -807,9 +807,10 @@ private fun Kept(workspace: Workspace, page: PageId, revId: RevisionId) {
 }
 
 private fun titled(revision: Revision): String? {
-    val title = when (val kept = (revision.value as? JsonObject)?.get("title")) {
-        is JsonPrimitive -> kept.content.takeIf { kept.isString }
-        is JsonObject -> LOCKED
+    val kept = (revision.value as? JsonObject)?.get("title")
+    val title = when {
+        envelope(kept) != null -> LOCKED
+        kept is JsonPrimitive -> kept.content.takeIf { kept.isString }
         else -> null
     }
     return title?.ifEmpty { "Untitled" }

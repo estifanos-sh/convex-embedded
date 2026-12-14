@@ -530,7 +530,7 @@ class Body(
     }
 
     private suspend fun edit(id: BlockId, text: String, marks: List<Mark>) {
-        intent<Unit?>("blocks:edit", mapOf("id" to id.raw, "content" to Content(text, marks).wire()))
+        intent<Unit?>("blocks:edit", mapOf("space" to space.raw, "id" to id.raw, "content" to Content(text, marks).wire()))
     }
 
     private fun nextKind(row: BlockRow): Pair<String, Map<String, Any?>> =

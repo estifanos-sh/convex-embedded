@@ -423,8 +423,10 @@ export const finish = replicated.internalMutation({
   args: { page: v.id("pages"), marked: marksValidator },
   returns: v.null(),
   handler: async (ctx, { page, marked }) => {
+    const space = (await ctx.db.get(page))?.space;
+    if (space === undefined) return null;
     for (const { id, content } of marked) {
-      await ctx.runMutation(internal.samples.written, { id, content });
+      await ctx.runMutation(internal.samples.written, { space, id, content });
     }
     const created = await history.create(ctx, page);
     await save(ctx, page, created.revId);
@@ -438,6 +440,7 @@ export const finish = replicated.internalMutation({
     const content = block === null ? undefined : plainRich(block.content);
     if (block !== null && content !== undefined)
       await ctx.runMutation(internal.samples.written, {
+        space,
         id: block._id,
         content: { text: `${content.text} Invites go out the week before.`, marks: content.marks },
       });
@@ -507,7 +510,7 @@ export const commented = replicated.internalMutation({
 
 /** A block's text and marks written whole, its stamp and search copy with them. */
 export const written = replicated.internalMutation({
-  args: { id: v.id("blocks"), content: sealedRich },
+  args: { space: v.id("spaces"), id: v.id("blocks"), content: sealedRich },
   returns: v.null(),
   handler: async (ctx, { id, content }) => {
     const block = await ctx.db.get(id);

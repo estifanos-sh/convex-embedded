@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import type { FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError } from "convex/values";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
@@ -20,10 +20,10 @@ const saved: Save = { kind: "saved" };
 
 import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
 import { Pages } from "../../lib/pages";
-import { clipped, mapped, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
+import { clipped, mapped, scalarAt, typed, utf16, type MarkValue, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
-import { body, readable } from "../../lib/workspace";
+import { body, unsealed } from "../../lib/workspace";
 
 type Read = FunctionReturnType<typeof api.pages.blocks>["page"][number];
 /** A block row as the editor reads it, its text and props opened (`body`). */
@@ -371,7 +371,8 @@ export class Body {
     const readTitle = (): void => {
       try {
         const read = row.localQueryResult();
-        if (read) body.lead.read(readable(read.page.title));
+        const title = read ? unsealed<string>(read.page.title) : undefined;
+        if (title !== undefined) body.lead.read(title);
       } catch {
         return;
       }
@@ -822,7 +823,11 @@ export class Body {
         previous = await this.#insert(parent, previous, row);
         if (row.content.marks.length === 0) continue;
         await this.#held(previous);
-        await client.mutation(api.blocks.edit, { id: previous, content: row.content });
+        await client.mutation(api.blocks.edit, {
+          space: this.space,
+          id: previous,
+          content: row.content,
+        });
       }
       this.focus(previous, this.#blocks.get(previous)?.text.length ?? 0);
     });
@@ -998,6 +1003,7 @@ export class Body {
       if (rest.length === 0) return;
       await this.#held(created);
       await client.mutation(api.blocks.edit, {
+        space: this.space,
         id: created,
         content: { text: tail, marks: rest },
       });
@@ -1041,7 +1047,7 @@ export class Body {
     return covered.every((value) => value === 1);
   }
 
-  mark(key: string, value: Value, block = this.focusedBlock()): void {
+  mark(key: string, value: MarkValue, block = this.focusedBlock()): void {
     if (block === undefined) return;
     const { start, end } = block.selection;
     if (start >= end) return;

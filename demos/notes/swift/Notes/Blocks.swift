@@ -378,7 +378,7 @@ final class Body {
   /// An intent's arguments with the space its sealed arguments are sealed to, for the functions
   /// that name it (docs/spec/fields/sealed.yaml, Call).
   private func spaced(_ name: String, _ args: [String: JSON]) -> [String: JSON] {
-    let named = ["blocks:type", "blocks:mark", "blocks:convert", "blocks:split", "blocks:insert"]
+    let named = ["blocks:type", "blocks:mark", "blocks:convert", "blocks:split", "blocks:insert", "blocks:edit"]
     guard named.contains(name) else { return args }
     var send = args
     send["space"] = .string(space)

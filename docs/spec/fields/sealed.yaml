@@ -89,8 +89,10 @@ Attached:
     deployment is reachable and refuses `EMBEDDED_UNHELD` as Unkeyed states, the bytes' landing
     one of the events it runs again at. Each file's seal and each plain name commits after every
     check of the call's arguments, as its own step whose commit is its last fallible act
-    (storage/lifecycle.yaml, Stepped).
-  from: [File, Call, Unkeyed, files/upload.Order, principles.NoLoss, principles.Typed]
+    (storage/lifecycle.yaml, Stepped). Where the argument's audience row's verified root states it
+    keyless (Audience) nothing is sealed: the call names an unnamed file plain, accepts one already
+    plain, and refuses `EMBEDDED_INVALID_ARGUMENT` one this device holds sealed.
+  from: [File, Call, Unkeyed, Audience, files/upload.Order, principles.NoLoss, principles.Typed]
 
 Served:
   rule: >-
@@ -256,7 +258,8 @@ Unindexed:
     kind's value, a plain value the head run decides between concurrent writes, which the device
     store and the deployment keep out of the field's log. No collaborative kind holds bytes, so a
     collaborative field holding bytes is that envelope, decided by the value alone, never by a
-    flag beside it. `e.sealed`
+    flag beside it. `e.sealed` of a validator that admits bytes itself (`v.bytes()`, `v.any()`, or
+    a union holding one), whose keyless value would read as an envelope, `e.sealed`
     of any other validator an `e.*` annotation sits in or on (`e.audience`, `e.readers`,
     `e.sealers`, `e.keyed`, `e.sealed`, or a collaborative kind below its top), and an index, search
     index or vector index reading a sealed field, are refused `EMBEDDED_DEFINITION`, since the
@@ -340,9 +343,9 @@ Opened:
     plain field, such as a search index's copy, from that result and never from the argument
     itself, which it sees as `Sealed<T>` on the device alone. A call with no inputs is such a call,
     so a handler sealing a value it makes hands `ctx.open` a sealed value of the audience it writes
-    in. An argument whose audience argument
-    names no row the device holds rooted or its run inserted, or that names none, is sealed until
-    its commit.
+    in. An argument whose audience argument names no row the device holds rooted, or that names
+    none, is sealed until its commit, so a call over it is a call over a sealed input; an argument
+    whose audience row's keys the device has not answered waits as Unkeyed states.
     Plaintext of a sealed input exists only inside `compute`. Each call keeps the digests of the
     envelopes it was handed, every bytes input in order. An input whose key the device does not hold waits or refuses
     as a call's sealed argument does (Unkeyed). A result written to a sealed field is sealed at the
@@ -356,9 +359,9 @@ Image:
     to the audience the written row names then, under its newest generation, the value checked
     against the field's inner validator first, and writes the envelope in the row; where that
     audience row's verified root states it keyless (Audience) it writes the checked value itself and carries no
-    after-image, the deployment's replay computing it over the same plain values, and a value its
-    run computed from envelopes it opened is refused there `EMBEDDED_INVALID_ARGUMENT`, writing
-    nothing, since no replay could compute it. A row's move seals its sealed fields again so (Audience),
+    after-image, the deployment's replay computing it over the same plain values, and the result of
+    a `ctx.open` over sealed inputs, the only kind that is a `Sealed<T>` (Opened), is refused there
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing, since no replay could compute it. A row's move seals its sealed fields again so (Audience),
     and a move between a keyed and a keyless audience row is refused `EMBEDDED_INVALID_ARGUMENT`,
     writing nothing. The record carries those envelopes as its sealed
     after-images (`j`), each naming its row, field and the digests it was computed from, and the

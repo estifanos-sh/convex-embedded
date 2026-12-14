@@ -238,7 +238,32 @@ impl Sealer {
                 refused("EMBEDDED_INVALID_ARGUMENT", &format!("File {id} not found")).into(),
             );
         };
-        if store.file().unnamed(&local).map_err(Failure::from)? {
+        let unnamed = store.file().unnamed(&local).map_err(Failure::from)?;
+        if self.keyless_row(store, audience)? {
+            if unnamed {
+                store.file().name(&local).map_err(Failure::from)?;
+                return Ok(());
+            }
+            return match self.opening(store, &metadata) {
+                Ok(None) => Ok(()),
+                Err(Unread::Refused(failure)) => Err(failure.into()),
+                Ok(Some(_)) => Err(refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!(
+                        "file {id} is sealed, so it cannot be named in keyless audience {}",
+                        audience.0
+                    ),
+                )
+                .into()),
+                Err(Unread::Unloaded) => Err(Unsealed {
+                    failure: Box::new(unheld(&format!(
+                        "file {id}'s audience keys are not answered yet"
+                    ))),
+                    loading: self.online,
+                }),
+            };
+        }
+        if unnamed {
             return self.seal_file(store, entropy, &metadata, audience, place);
         }
         match self.opened_under(store, &metadata, (audience, place)) {

@@ -1577,19 +1577,15 @@ impl Handlers {
             let sealed =
                 cx.sealer
                     .seal_written(cx.store, cx.sealing, (table, field), &after, plain)?;
-            // docs/spec/fields/sealed.yaml, Audience, Image
+            // docs/spec/fields/sealed.yaml, Audience, Image, Opened
             let Some(envelope) = sealed else {
-                if !reads.is_empty() {
-                    return Err(crate::sealer::refused(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!(
-                            "{table}.{field} is written plain to a keyless audience from sealed values its run opened"
-                        ),
-                    )
-                    .into());
-                }
-                patch(cx, (table, id, true), field, plain.clone())?;
-                continue;
+                return Err(crate::sealer::refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!(
+                        "{table}.{field} is written plain to a keyless audience from a ctx.open over sealed inputs"
+                    ),
+                )
+                .into());
             };
             patch(cx, (table, id, true), field, Value::Bytes(envelope.clone()))?;
             images.push(storage::SealedImage {

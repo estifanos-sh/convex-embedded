@@ -1,9 +1,7 @@
-import type { Value } from "convex/values";
-
 import type { Id } from "~convex/_generated/dataModel";
 
 import type { Props } from "../../../lib/kinds";
-import type { Mark, Rich } from "../../../lib/rich";
+import type { Mark, MarkValue, Rich } from "../../../lib/rich";
 import type { Block } from "./block";
 
 type BlockId = Id<"blocks">;
@@ -40,7 +38,7 @@ export interface Blocks {
     from: number,
     to: number,
     key: string,
-    value: Value,
+    value: MarkValue,
   ): Promise<unknown>;
   set(block: Block, type: string, props: Props): Promise<unknown>;
   convert(block: Block, type: string, props: Props, strip: string): Promise<unknown>;

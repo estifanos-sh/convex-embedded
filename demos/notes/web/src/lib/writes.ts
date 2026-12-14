@@ -1,11 +1,11 @@
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError } from "convex/values";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import type { Props } from "../../../lib/kinds";
-import type { Mark, Rich } from "../../../lib/rich";
+import type { Mark, MarkValue, Rich } from "../../../lib/rich";
 import type { Block } from "./block";
 import type { Blocks, Place, Stored } from "./blocks";
 import { filePath } from "./upload";
@@ -45,7 +45,7 @@ export class SpaceBlocks implements Blocks {
     });
   }
 
-  mark(block: Block, base: string, from: number, to: number, key: string, value: Value) {
+  mark(block: Block, base: string, from: number, to: number, key: string, value: MarkValue) {
     return this.client.mutation(api.blocks.mark, {
       space: this.space,
       id: block.id,
@@ -58,7 +58,7 @@ export class SpaceBlocks implements Blocks {
   }
 
   #edit(id: BlockId, content: Rich): Promise<unknown> {
-    return this.client.mutation(api.blocks.edit, { id, content });
+    return this.client.mutation(api.blocks.edit, { space: this.space, id, content });
   }
 
   set(block: Block, type: string, props: Props): Promise<unknown> {

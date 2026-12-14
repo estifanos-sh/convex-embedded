@@ -1,6 +1,6 @@
 import { EmbeddedError, type ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 import type { FunctionReturnType } from "convex/server";
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError } from "convex/values";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
@@ -8,7 +8,7 @@ import type { Id } from "~convex/_generated/dataModel";
 import type { Blocks } from "./blocks";
 
 import { Pages } from "../../../lib/pages";
-import { utf16, type Mark } from "../../../lib/rich";
+import { utf16, type Mark, type MarkValue } from "../../../lib/rich";
 import {
   lists,
   matching,
@@ -987,7 +987,7 @@ export class Body implements Holder {
   }
 
   /** Sets `key` to `value` over the selection, or clears it there when it is already set throughout. */
-  mark(block: Block, caret: Caret, key: string, value: Value = true): void {
+  mark(block: Block, caret: Caret, key: string, value: MarkValue = true): void {
     if (caret.start === caret.end) return;
     const clear = value === true && this.marked(block, key, caret);
     const base = block.text;

@@ -4,7 +4,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { Title } from "../../../lib/title";
-import { title as named } from "../../../lib/workspace";
+import { unsealed } from "../../../lib/workspace";
 
 /**
  * One title binding per page opened this session, kept across switches so a page switched back
@@ -49,7 +49,9 @@ export class Titles {
       } catch {
         return;
       }
-      if (answer !== undefined && answer !== null) binding.read(named(answer.page));
+      const name =
+        answer === undefined || answer === null ? undefined : unsealed<string>(answer.page.title);
+      if (name !== undefined) binding.read(name);
     };
     const stop = watch.onUpdate(read);
     read();

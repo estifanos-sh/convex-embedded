@@ -148,6 +148,10 @@ sealed class Sealed<out T> {
     }
 }
 
+/** A field's envelope, `{"$bytes": …}` alone, or null where it holds a value (docs/spec/fields/sealed.yaml, Delivered). */
+internal fun envelope(field: JsonElement?): JsonObject? =
+    (field as? JsonObject)?.takeIf { it.size == 1 && (it["\$bytes"] as? JsonPrimitive)?.isString == true }
+
 /**
  * Decodes a sealed field with the decoder's own `Json`, the client's (ignoring unknown keys), as
  * part of decoding the answer, so a field that does not decode fails the answer, never a getter.
@@ -158,8 +162,9 @@ class SealedSerializer<T>(private val value: KSerializer<T>) : KSerializer<Seale
     override fun deserialize(decoder: Decoder): Sealed<T> {
         val json = decoder as? JsonDecoder ?: throw SerializationException("A sealed field decodes only from JSON")
         val field = json.decodeJsonElement()
-        return if (field is JsonObject && field.size == 1 && (field["\$bytes"] as? JsonPrimitive)?.isString == true) {
-            Sealed.Locked(field)
+        val envelope = envelope(field)
+        return if (envelope != null) {
+            Sealed.Locked(envelope)
         } else {
             Sealed.Open(json.json.decodeFromJsonElement(value, field))
         }

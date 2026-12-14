@@ -48,10 +48,17 @@ impl Session<'_, '_> {
             {
                 let plain = plain.clone();
                 reads.extend_from_slice(read);
-                sealed |= match self.state.kept.argument(n) {
-                    Some(argument) => !self.env.sealer.keyless_argument(self.env.store, argument),
-                    None => true,
+                let keyless = match self.state.kept.argument(n) {
+                    Some(argument) => self.env.sealer.keyless_argument(self.env.store, argument),
+                    None => Ok(false),
                 };
+                match keyless {
+                    Ok(keyless) => sealed |= !keyless,
+                    Err(unsealed) => {
+                        self.state.keyed |= unsealed.loading;
+                        return Err(unsealed.failure);
+                    }
+                }
                 opened.push(plain);
                 continue;
             }

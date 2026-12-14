@@ -102,8 +102,9 @@ function Page(props: {
   };
 
   const keys = (key: KeyEvent): void => {
-    if (!active || got === undefined || got === null || unsealed(got.page.title) === undefined)
-      return;
+    if (!active) return;
+    if (key.name === "escape") return onLeave();
+    if (got === undefined || got === null || unsealed(got.page.title) === undefined) return;
     // Keys arrive faster than renders: each reads the caret as the last key left it.
     const caret = editor.caret.get();
     const at = caret.kind === "title" ? -1 : lines.findIndex((line) => line.row._id === caret.id);
@@ -111,7 +112,6 @@ function Page(props: {
     const text = draft(at);
     const offset = Math.min(caret.at, text.length);
     const name = key.name;
-    if (name === "escape") return onLeave();
     if (name === "up")
       return at >= 0 ? place(at - 1, Math.min(offset, draft(at - 1).length)) : undefined;
     if (name === "down") {

@@ -5,6 +5,9 @@ import { placed } from "./title.ts";
 /** A mark over the scalars `from` to `to` of a block's text, keyed as BlockNote keys its styles. */
 export type Mark = { from: number; to: number; key: string; value: Value };
 
+/** A value a person sets a mark to, or `null` to clear it: the plain kinds `blocks:mark` takes. */
+export type MarkValue = boolean | string | number | null;
+
 /** A block's rich text: offsets in its marks count Unicode scalar values, as the engine's do. */
 export type Rich = { text: string; marks: Mark[] };
 

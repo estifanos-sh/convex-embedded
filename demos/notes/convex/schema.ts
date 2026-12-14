@@ -31,7 +31,10 @@ export const sealedTitle = e.sealed(e.text(), "space");
 export const sealedRich = e.sealed(e.rich(), "space");
 export const sealedText = e.sealed(v.string(), "space");
 export const sealedProps = e.sealed(v.record(v.string(), v.any()), "space");
-export const sealedValue = e.sealed(v.any(), "space");
+export const sealedValue = e.sealed(
+  v.union(v.boolean(), v.string(), v.number(), v.null()),
+  "space",
+);
 export const sealedFile = e.sealed(v.id("_storage"), "space");
 export const sealedComment = e.sealed(e.text(), "space");
 export const savedRich = e.sealed(e.rich(), "space");

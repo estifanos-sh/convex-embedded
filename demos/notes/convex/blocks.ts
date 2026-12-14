@@ -289,10 +289,10 @@ export const search = replicated.query({
  * (`docs/spec/fields/conflicts.yaml, Marks`).
  */
 export const edit = replicated.mutation({
-  args: { id: v.id("blocks"), content: sealedRich },
+  args: { space: v.id("spaces"), id: v.id("blocks"), content: sealedRich },
   returns: v.null(),
-  handler: async (ctx, { id, content }) => {
-    const { block, edited } = await editable(ctx, id);
+  handler: async (ctx, { space, id, content }) => {
+    const { block, edited } = await editable(ctx, id, space);
     const next = await ctx.open([content], ([written]) => written);
     await ctx.db.patch(id, { content: next, ...copied(block, plainRich(next)), ...edited });
     return null;
