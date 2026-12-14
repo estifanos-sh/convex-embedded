@@ -1444,20 +1444,22 @@ pub(super) enum Wrote<'a> {
     Inserted(&'a str, &'a str),
 }
 
-/// A store the deployment delivered the vault `vault` and `member`'s membership row `row` of it,
-/// which a push of this device then wrote as `wrote` says, and the deployment has not answered.
-pub(super) fn queued_write(
+/// A store the deployment delivered the vault `vault` and each membership row of it `members`
+/// names with the user it names.
+fn members_store(
     dir: &Path,
     vault: &str,
-    row: &str,
-    member: &str,
-    wrote: Wrote<'_>,
+    members: &[(&str, &str)],
 ) -> Result<EmbeddedStore, StorageError> {
     let store = blank(dir, "scale-sealer-crashed")?;
-    let rows = vec![
-        delivered(TABLE, vault, &[]),
-        delivered(MEMBERS, row, &[("vault", vault), ("user", member)]),
-    ];
+    let mut rows = vec![delivered(TABLE, vault, &[])];
+    for (row, member) in members {
+        rows.push(delivered(
+            MEMBERS,
+            row,
+            &[("vault", vault), ("user", member)],
+        ));
+    }
     store.remote().page().write(RemotePageWrite {
         withheld: Vec::new(),
         subscription: "members".to_owned(),
@@ -1481,6 +1483,19 @@ pub(super) fn queued_write(
         tails: Vec::new(),
         landed: Vec::new(),
     })?;
+    Ok(store)
+}
+
+/// A store the deployment delivered the vault `vault` and `member`'s membership row `row` of it,
+/// which a push of this device then wrote as `wrote` says, and the deployment has not answered.
+pub(super) fn queued_write(
+    dir: &Path,
+    vault: &str,
+    row: &str,
+    member: &str,
+    wrote: Wrote<'_>,
+) -> Result<EmbeddedStore, StorageError> {
+    let store = members_store(dir, vault, &[(row, member)])?;
     queue(&store, "removed", (vault, row), wrote)?;
     Ok(store)
 }
@@ -2347,6 +2362,103 @@ fn refused_first(seed: Digest, dir: &Path, minted: bool) -> Result<(u64, String)
         Err(error) => error,
     };
     Ok((roots, unsealed))
+}
+
+/// A device that roots a delivered vault of `n` members besides its own account, `n` past one page
+/// of entries so its root is paged over more than one append, the session carrying it ending once its first append was filed and before
+/// the rest were answered, then run against a deployment that files its appends
+/// (docs/spec/sync/keys.yaml, Hosted, Paged, Ordered): the appends refused, the logs it keeps under
+/// the vault's root, and whether an online seal to the vault then seals.
+fn paged_root(seed: Digest, dir: &Path, n: usize) -> Result<(u64, u64, bool), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let members: Vec<Account> = (0..n)
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    for member in &members {
+        member.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    let vouched: Vec<&Account> = members.iter().collect();
+    audience(&mut entropy, "vouched", &owner, &vouched, &mut held).map_err(fail)?;
+    let mut filed = Filed::default();
+    for (root, entries) in &held.logs {
+        filed.logs.insert(*root, entries.clone());
+    }
+    let users: Vec<String> = std::iter::once("owner".to_owned())
+        .chain((0..n).map(|at| format!("member{at}")))
+        .collect();
+    for (user, account) in users.iter().zip(std::iter::once(&owner).chain(&members)) {
+        filed
+            .names
+            .entry(user.clone())
+            .or_default()
+            .push(account.root().map_err(fail)?);
+    }
+    let vault = super::store::numbered_id(200, 3);
+    let rows: Vec<String> = (0..users.len())
+        .map(|at| super::store::numbered_id(201, 3 + at))
+        .collect();
+    let named: Vec<(&str, &str)> = rows
+        .iter()
+        .zip(&users)
+        .map(|(row, user)| (row.as_str(), user.as_str()))
+        .collect();
+    let store = members_store(dir, &vault, &named).map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    for (row, user) in &named {
+        device.owe((TABLE, &vault), user, (MEMBERS, row), false);
+    }
+    let audience = format!("{TABLE}:{vault}");
+    let mut root = None;
+    let mut refused = 0;
+    let mut kept = 0;
+    for _ in 0..16 {
+        let mut ended = false;
+        answered_round(
+            &mut device,
+            &store,
+            &mut filed,
+            &audience,
+            &mut |filed, rooted, append| {
+                if root.is_none() && rooted.is_some() {
+                    root = rooted;
+                    ended = true;
+                    return filed_answer(filed, &append);
+                }
+                if ended {
+                    return remote::KeyringAnswer::Unanswered { id: append.id };
+                }
+                let answer = filed_answer(filed, &append);
+                if matches!(
+                    &answer,
+                    remote::KeyringAnswer::Appended { result: Err(_), .. }
+                ) {
+                    refused += 1;
+                }
+                answer
+            },
+        )?;
+        let Some(root) = root else {
+            continue;
+        };
+        kept += u64::try_from(
+            device
+                .kept()
+                .logs
+                .iter()
+                .filter(|(held, _)| *held == root)
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
+    }
+    if root.is_none() {
+        return Err("a device that appended no root of the vault".to_owned());
+    }
+    let sealed = device.seal_online((TABLE, &vault), FIELD, b"paged").is_ok();
+    Ok((refused, kept, sealed))
 }
 
 /// What a creator's device does once a session ended before the deployment answered its `Named`
@@ -3317,6 +3429,20 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
 
 fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
+    let (rejected, kept, sealed) = paged_root([23; 32], &dir, 1025)?;
+    let paged = rejected == 0 && kept == 1 && sealed;
+    lines.push(super::gate(
+        "sealer: a paged root of a delivered vault its session ended on part filed",
+        "kept",
+        "logs",
+        (1, 1),
+        (kept, kept),
+        "= 1, the rest sent and the vault sealed",
+        paged,
+    ));
+    lines.push(format!(
+        "sealer: a paged root of a delivered vault, its first append filed and the rest unanswered: appends refused {rejected}; logs kept under its root {kept}; an online seal then sealed {sealed}"
+    ));
     let withheld = refused_record([20; 32], &dir)?;
     lines.push(super::gate(
         "sealer: a sender record of a creator's refused root",
@@ -3348,7 +3474,7 @@ fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a first root refused, minted then hosted: roots appended {} and {}; an online seal then answered {:?} and {:?}",
         minted.0, hosted.0, minted.1, hosted.1
     ));
-    Ok(withheld.is_none() && refuses)
+    Ok(paged && withheld.is_none() && refuses)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {

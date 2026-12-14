@@ -294,7 +294,8 @@ impl Keys {
         if !matches!(self.signing.get(&root), Some(Signed::Asked(_))) {
             return None;
         }
-        Some((self.asked(&root, result.as_ref()), result.is_err()))
+        let asked = self.asked(&root, result.as_ref());
+        Some((asked, result.is_err() || self.signing.contains_key(&root)))
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
