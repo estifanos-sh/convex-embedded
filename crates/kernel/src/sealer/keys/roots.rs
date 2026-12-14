@@ -239,6 +239,7 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an account with no key"))?
             .digest()?;
         let appended = self.append(None, bytes, wraps, Vec::new());
+        let calls = self.calls_since(appended);
         self.rootings.insert(
             appended,
             Rooted {
@@ -248,6 +249,7 @@ impl Keys {
                 entries: stored,
                 opened: Some((key, holder, own)),
                 owed: Vec::new(),
+                calls,
             },
         );
         Ok(())
@@ -262,6 +264,7 @@ impl Keys {
             tip: _,
             opened,
             owed,
+            calls: _,
         } = rooting;
         let Some(name) = name else {
             let Some((key, holder, wrap)) = opened else {
@@ -539,8 +542,7 @@ impl Keys {
                 || audience.ring.proposed.is_some()
                 || !audience.ring.settled(log.length())
                 || self
-                    .rootings
-                    .values()
+                    .signing()
                     .any(|rooting| Some(rooting.root) == audience.ring.root())
             {
                 continue;

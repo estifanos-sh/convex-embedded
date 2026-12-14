@@ -1,24 +1,63 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    Audience, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient, KeyringWrap,
-    Keys, Name, Ordered, PAGE, Proposed, Rooted, StorageError, Value, Wrapped, Wraps, agrees,
-    apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused, sender_of,
-    unordered, unrootable, walk,
+    Audience, BTreeSet, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
+    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Rooted, StorageError, Value, Wrapped, Wraps,
+    agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused,
+    sender_of, unordered, unrootable, walk,
 };
 
 impl Keys {
-    /// docs/spec/sync/remote.yaml, Ended
+    /// docs/spec/sync/remote.yaml, Ended; docs/spec/sync/keys.yaml, Ordered
     pub(super) fn unanswered(&mut self, id: u64) -> bool {
         let Some(rooting) = self.rootings.remove(&id) else {
             return false;
         };
-        self.unroot(rooting, false);
+        self.asking.insert(rooting.root, rooting);
+        true
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Succeeded
+    pub(super) fn asked(
+        &mut self,
+        root: &Digest,
+        result: Result<&Value, &remote::KeyringRefusal>,
+    ) -> bool {
+        let Some(rooting) = self.asking.remove(root) else {
+            return false;
+        };
+        let held = result.ok().and_then(|value| number(value.get("length")));
+        let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
+        if held.is_some_and(|held| held >= length) {
+            if let Err(error) = self.rooted(rooting) {
+                self.unrootable = Some(unrootable(&error));
+            }
+            return true;
+        }
+        let mut skipped = 0;
+        let mut sent = None;
+        for call in &rooting.calls {
+            let entries = match call.get("entries") {
+                Some(Value::Array(entries)) => u64::try_from(entries.len()).unwrap_or(u64::MAX),
+                _ => 0,
+            };
+            if sent.is_none() && entries > 0 && skipped + entries <= held.unwrap_or(0) {
+                skipped += entries;
+                continue;
+            }
+            sent = Some(self.sent(call.clone()));
+        }
+        match sent {
+            Some(id) => {
+                self.rootings.insert(id, rooting);
+            }
+            None => self.unroot(rooting),
+        }
         true
     }
 
     /// docs/spec/sync/keys.yaml, Hosted
-    fn unroot(&mut self, rooting: Rooted, refused: bool) {
+    fn unroot(&mut self, rooting: Rooted) {
         if let Some(name) = &rooting.name {
             if let Some(audience) = self.audiences.get_mut(name) {
                 if audience.root() == Some(rooting.root) {
@@ -30,7 +69,7 @@ impl Keys {
                 {
                     audience.next = None;
                 }
-                audience.refused |= refused;
+                audience.refused = true;
             }
             if self.roots.get(&rooting.root) == Some(name) {
                 self.roots.remove(&rooting.root);
@@ -83,7 +122,7 @@ impl Keys {
                 None => {
                     self.unrooted = Some(result.map_or_else(refused, |_| unordered()));
                 }
-                Some(_) => self.unroot(rooting, true),
+                Some(_) => self.unroot(rooting),
             }
             return true;
         }
@@ -247,6 +286,7 @@ impl Keys {
                 .chain(
                     self.rootings
                         .values()
+                        .chain(self.asking.values())
                         .filter(|rooting| rooting.root == root)
                         .flat_map(|rooting| &rooting.entries),
                 )
@@ -484,13 +524,13 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn keep(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         // docs/spec/sync/keys.yaml, Ordered
-        let rooting = |root: &Digest| self.rootings.values().any(|rooting| rooting.root == *root);
+        let signing: BTreeSet<Digest> = self.signing().map(|rooting| rooting.root).collect();
         let (logs, ordered): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unkept.logs)
             .into_iter()
-            .partition(|(root, _)| rooting(root));
+            .partition(|(root, _)| signing.contains(root));
         let (wraps, opened): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unkept.wraps)
             .into_iter()
-            .partition(|wrap| rooting(&wrap.root));
+            .partition(|wrap| signing.contains(&wrap.root));
         self.unkept.logs = ordered;
         self.unkept.wraps = opened;
         let kept = self.kept(store);
@@ -546,7 +586,7 @@ impl Keys {
         entropy: &mut Entropy,
     ) -> Result<bool, StorageError> {
         let mut moved = false;
-        let rooting = self.rootings.values().any(|rooting| rooting.name.is_none());
+        let rooting = self.signing().any(|rooting| rooting.name.is_none());
         // docs/spec/sync/keys.yaml, Unlock
         let over = !self.unlocked() && self.starting_over();
         if (self.account.is_none() || over)

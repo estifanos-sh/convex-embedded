@@ -1814,6 +1814,9 @@ impl Filed {
         let Some(Value::Array(entries)) = args.get("entries") else {
             return Err("an append with no entries".to_owned());
         };
+        if entries.is_empty() {
+            return Ok(Value::Null);
+        }
         let mut root = None;
         for bytes in entries {
             let Value::Bytes(bytes) = bytes else {
@@ -1826,6 +1829,9 @@ impl Filed {
             };
             if let Op::Root { name, .. } = &entry.body.op {
                 let digest = entry.digest().map_err(fail)?;
+                if self.logs.contains_key(&digest) {
+                    return Err(format!("keyring {} exists", Hex::encode(&digest)));
+                }
                 self.names
                     .entry(Self::named(name))
                     .or_default()
@@ -1872,13 +1878,22 @@ impl Filed {
         )
     }
 
-    fn answer(&self, key: &str, read: &remote::KeyringRead, user: &str) -> Option<Value> {
+    fn answer(
+        &self,
+        key: &str,
+        read: &remote::KeyringRead,
+        user: &str,
+    ) -> Option<Result<Value, remote::KeyringRefusal>> {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
         match kind {
-            "find" if rest.is_empty() => Some(self.roots(user)),
-            "find" | "user" => Some(self.roots(rest)),
+            "find" if rest.is_empty() => Some(Ok(self.roots(user))),
+            "find" | "user" => Some(Ok(self.roots(rest))),
             "entries" => {
-                let log = self.logs.get(&unhex::<32>(rest)?)?;
+                let Some(log) = self.logs.get(&unhex::<32>(rest)?) else {
+                    return Some(Err(remote::KeyringRefusal::plain(format!(
+                        "no keyring {rest}"
+                    ))));
+                };
                 let from = match read.args.get("from") {
                     Some(Value::Float64(from)) => *from,
                     _ => 0.0,
@@ -1892,10 +1907,10 @@ impl Filed {
                 let mut answer = value::Object::with_capacity(2);
                 answer.insert("length", number(log.len()));
                 answer.insert("entries", Value::Array(entries));
-                Some(Value::Object(answer))
+                Some(Ok(Value::Object(answer)))
             }
-            "senders" => Some(Value::Array(Vec::new())),
-            _ => Some(Value::Null),
+            "senders" => Some(Ok(Value::Array(Vec::new()))),
+            _ => Some(Ok(Value::Null)),
         }
     }
 }
@@ -1938,11 +1953,8 @@ fn created(seed: Digest, dir: &Path, late: usize) -> Result<(u64, u64), String> 
             held.push((round + late, answer));
         }
         for (key, read) in device.reads() {
-            if let Some(value) = filed.answer(&key, &read, "owner") {
-                answers.push(remote::KeyringAnswer::Read {
-                    key,
-                    result: Ok(value),
-                });
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read { key, result });
             }
         }
         let (due, later): (Vec<_>, Vec<_>) = held.into_iter().partition(|(at, _)| *at <= round);
@@ -1974,8 +1986,63 @@ struct Rerooted {
     sealed: u64,
 }
 
-/// One round of `device` against `filed`: its turn, each append answered, the first root of
-/// `audience` refused while `refused` is `None` and named there, and each read answered.
+/// The digest of the root of `audience` an append `args` carries first, if it carries one.
+fn rooted_by(args: &value::Object, audience: &str) -> Result<Option<Digest>, String> {
+    let Some(Value::Array(entries)) = args.get("entries") else {
+        return Ok(None);
+    };
+    let Some(Value::Bytes(bytes)) = entries.first() else {
+        return Ok(None);
+    };
+    let entry = decoded(bytes)?;
+    match &entry.body.op {
+        Op::Root { name, .. } if Filed::named(name) == audience => {
+            Ok(Some(entry.digest().map_err(fail)?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// One round of `device` against `filed`: its turn, each append answered as `answer` says given
+/// the root of `audience` it carries, and each read answered.
+fn answered_round(
+    device: &mut Sealing,
+    store: &EmbeddedStore,
+    filed: &mut Filed,
+    audience: &str,
+    answer: &mut dyn FnMut(
+        &mut Filed,
+        Option<Digest>,
+        remote::KeyringAppend,
+    ) -> remote::KeyringAnswer,
+) -> Result<(), String> {
+    device.turn(store)?;
+    let mut answers = Vec::new();
+    for append in device.appends() {
+        let root = rooted_by(&append.args, audience)?;
+        answers.push(answer(filed, root, append));
+    }
+    for (key, read) in device.reads() {
+        if let Some(result) = filed.answer(&key, &read, "owner") {
+            answers.push(remote::KeyringAnswer::Read { key, result });
+        }
+    }
+    device.answer(answers);
+    Ok(())
+}
+
+/// `append` filed by `filed` and answered as the deployment answers it.
+fn filed_answer(filed: &mut Filed, append: &remote::KeyringAppend) -> remote::KeyringAnswer {
+    remote::KeyringAnswer::Appended {
+        id: append.id,
+        result: filed
+            .append(&append.args)
+            .map_err(remote::KeyringRefusal::plain),
+    }
+}
+
+/// One round of `device` against `filed`, the first root of `audience` refused while `refused`
+/// is `None` and named there.
 fn reroot_round(
     device: &mut Sealing,
     store: &EmbeddedStore,
@@ -1983,48 +2050,103 @@ fn reroot_round(
     audience: &str,
     refused: &mut Option<Digest>,
 ) -> Result<(), String> {
-    device.turn(store)?;
-    let mut answers = Vec::new();
-    for append in device.appends() {
-        let root = match append.args.get("entries") {
-            Some(Value::Array(entries)) => match entries.first() {
-                Some(Value::Bytes(bytes)) => {
-                    let entry = decoded(bytes)?;
-                    match &entry.body.op {
-                        Op::Root { name, .. } if Filed::named(name) == audience => {
-                            Some(entry.digest().map_err(fail)?)
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        let result = match (root, *refused) {
+    answered_round(
+        device,
+        store,
+        filed,
+        audience,
+        &mut |filed, root, append| match (root, *refused) {
             (Some(root), None) => {
                 *refused = Some(root);
-                Err(remote::KeyringRefusal::plain("refused".to_owned()))
+                remote::KeyringAnswer::Appended {
+                    id: append.id,
+                    result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
+                }
             }
-            _ => filed
-                .append(&append.args)
-                .map_err(remote::KeyringRefusal::plain),
-        };
-        answers.push(remote::KeyringAnswer::Appended {
-            id: append.id,
-            result,
-        });
-    }
-    for (key, read) in device.reads() {
-        if let Some(value) = filed.answer(&key, &read, "owner") {
-            answers.push(remote::KeyringAnswer::Read {
-                key,
-                result: Ok(value),
-            });
+            _ => filed_answer(filed, &append),
+        },
+    )
+}
+
+/// What a creator's device does once the session carrying the first root of its own new audience
+/// ended before the deployment answered it (docs/spec/sync/keys.yaml, Ordered, Succeeded).
+struct Lapsed {
+    /// The roots the deployment filed for the audience at the end.
+    roots: u64,
+    /// The appends the deployment refused after the session ended.
+    refused: u64,
+    /// Whether the value sealed before the session ended opens at the end.
+    opened: bool,
+    /// Whether the creator's online seal to its audience sealed at the end.
+    sealed: bool,
+}
+
+/// A creator's device that sealed a value under the first root of the vault its own push
+/// inserted, whose session then ended before that root's append was answered, the deployment
+/// having filed it when `landed`; then run against a deployment that files its appends.
+fn ended_root(seed: Digest, dir: &Path, landed: bool) -> Result<Lapsed, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = crate::fixture::minted(TABLE, 0);
+    let row = crate::fixture::minted(MEMBERS, 0);
+    let hosted = (
+        super::store::numbered_id(200, 1),
+        super::store::numbered_id(201, 1),
+    );
+    let store = created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{vault}");
+    let mut sealed = None;
+    let mut refused = 0;
+    for round in 0..24 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
         }
+        device.turn(&store)?;
+        let mut answers = Vec::new();
+        for append in device.appends() {
+            let root = rooted_by(&append.args, &audience)?;
+            if root.is_some() && sealed.is_none() {
+                if landed {
+                    filed.append(&append.args)?;
+                }
+                sealed = Some(device.seal((TABLE, &vault), FIELD, b"before")?);
+                answers.push(remote::KeyringAnswer::Unanswered { id: append.id });
+                continue;
+            }
+            let answer = filed_answer(&mut filed, &append);
+            if matches!(
+                &answer,
+                remote::KeyringAnswer::Appended { result: Err(_), .. }
+            ) {
+                refused += 1;
+            }
+            answers.push(answer);
+        }
+        for (key, read) in device.reads() {
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read { key, result });
+            }
+        }
+        device.answer(answers);
     }
-    device.answer(answers);
-    Ok(())
+    let Some(envelope) = sealed else {
+        return Err("a creator that appended no root of its audience".to_owned());
+    };
+    let opened = device
+        .open((TABLE, &vault), FIELD, &envelope)
+        .is_ok_and(|plain| plain == b"before");
+    let sealed = device.seal_online((TABLE, &vault), FIELD, b"after").is_ok();
+    let roots =
+        u64::try_from(filed.names.get(&audience).map_or_default(Vec::len)).unwrap_or(u64::MAX);
+    Ok(Lapsed {
+        roots,
+        refused,
+        opened,
+        sealed,
+    })
 }
 
 /// A creator's device whose first root of the vault its own push inserted the deployment refused,
@@ -2806,12 +2928,10 @@ fn collisions(lines: &mut Vec<String>) -> Result<bool, String> {
 }
 
 /// The crashed removal row's gate and counted lines, and whether it holds.
-fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
+/// A creator's own new audience whose first root its deployment refused, or whose session ended
+/// before its append was answered (docs/spec/sync/keys.yaml, Ordered).
+fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
-    let crashed = crashed([12; 32], &dir)?;
-    let (roots, sealed) = created([13; 32], &dir, 0)?;
-    let (_, sealed_late) = created([13; 32], &dir, 1)?;
-    let (_, sealed_later) = created([13; 32], &dir, 2)?;
     let rerooted = rerooted([16; 32], &dir)?;
     let reroots = !rerooted.held && !rerooted.read && rerooted.roots == 1 && rerooted.sealed == 1;
     lines.push(super::gate(
@@ -2830,6 +2950,33 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's root its deployment refused, restarted from its store: held {}; read {}; roots filed once appends are answered {}; sealed {}",
         rerooted.held, rerooted.read, rerooted.roots, rerooted.sealed
     ));
+    let lost = ended_root([17; 32], &dir, false)?;
+    let landed = ended_root([17; 32], &dir, true)?;
+    let lapsed = [&lost, &landed]
+        .iter()
+        .all(|each| each.roots == 1 && each.refused == 0 && each.opened && each.sealed);
+    lines.push(super::gate(
+        "sealer: a creator's root whose session ended before its append was answered",
+        "refused",
+        "appends",
+        (0, 1),
+        (lost.refused, landed.refused),
+        "= 0, one root filed, the value sealed before it opened",
+        lapsed,
+    ));
+    lines.push(format!(
+        "sealer: a creator's root its session ended on, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
+        lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
+    ));
+    Ok(reroots && lapsed)
+}
+
+fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let crashed = crashed([12; 32], &dir)?;
+    let (roots, sealed) = created([13; 32], &dir, 0)?;
+    let (_, sealed_late) = created([13; 32], &dir, 1)?;
+    let (_, sealed_later) = created([13; 32], &dir, 2)?;
     let read = (handles([14; 32], 10)?, handles([15; 32], 100)?);
     let reread = read.0 == (2, 1) && read.1 == (2, 1);
     lines.push(super::gate(
@@ -2900,7 +3047,7 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a removal across a crash: owed at open {}; Remove entries {}; Key entries {}; entries appended by a second open {}",
         crashed.owed, crashed.removes, crashed.keys, crashed.again
     ));
-    Ok(held && reroots)
+    Ok(held)
 }
 
 fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -3644,7 +3791,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= follows(&mut lines)?;
     pass &= ends(&mut lines)? & collisions(&mut lines)? & floods(&mut lines)?;
     pass &= restarts(&mut lines)? & arrivals(&mut lines)? & coverage(&mut lines)?;
-    pass &= pins(&mut lines)?;
+    pass &= pins(&mut lines)? & unordered_roots(&mut lines)?;
     pass &= rotations(&mut lines)?;
     pass &= attacks::run(&mut lines)?;
     pass &= succession::run(&mut lines)?;

@@ -1318,6 +1318,9 @@ Ordered:
     waits on an account's log (Anchored) it holds the append as an active keyring does, and pays or
     owes it once that log is answered. The length an
     append's answer names bounds signing only until a read of the log answers a shorter one. A root
+    whose append a session ended unanswered (sync/remote.yaml, Ended) is neither torn down nor signed
+    again: the device reads its log, a log holding the whole root orders it, and otherwise the calls
+    carrying it are sent again as they were signed, past those the log already holds. A root
     the deployment refuses is not signed again until a `find` answer of its name moves, and a
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes and each of its own sender records stays in its store until the

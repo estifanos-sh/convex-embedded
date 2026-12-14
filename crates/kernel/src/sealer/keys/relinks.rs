@@ -302,6 +302,7 @@ impl Keys {
                 })
                 .collect();
             let appended = self.append(None, bytes, Vec::new(), Vec::new());
+            let calls = self.calls_since(appended);
             let rooting = |owed| Rooted {
                 name: Some(name.clone()),
                 root,
@@ -309,6 +310,7 @@ impl Keys {
                 entries: stored.clone(),
                 opened: None,
                 owed,
+                calls: calls.clone(),
             };
             // docs/spec/sync/keys.yaml, Hosted
             if value::Minted::decode(&name.1).is_some() {
@@ -379,6 +381,7 @@ impl Keys {
             bytes.pop().into_iter().collect()
         };
         let paged = (!whole).then_some(&root);
+        let first = self.appended + 1;
         for (at, page) in bytes.chunks(STAGED).enumerate() {
             let mut call = Object::with_capacity(4);
             if at > 0 {
@@ -402,8 +405,10 @@ impl Keys {
                 entries: stored.clone(),
                 opened: Some((key.clone(), key.holder()?, wrap.clone())),
                 owed: Vec::new(),
+                calls: Vec::new(),
             })?;
         }
+        let calls = self.calls_since(first);
         self.rootings.insert(
             appended,
             Rooted {
@@ -413,6 +418,7 @@ impl Keys {
                 entries: stored,
                 opened: Some((key, holder, wrap)),
                 owed,
+                calls,
             },
         );
         Ok(())

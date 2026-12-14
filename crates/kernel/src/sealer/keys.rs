@@ -243,6 +243,8 @@ struct Rooted {
     /// docs/spec/sync/keys.yaml, Generation
     opened: Option<(Key, Holder, KeyringWrap)>,
     owed: Vec<Owed>,
+    /// docs/spec/sync/keys.yaml, Ordered, Succeeded
+    calls: Vec<Object>,
 }
 
 impl Ring {
@@ -953,6 +955,8 @@ pub(crate) struct Keys {
     pages: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Ordered
     rootings: BTreeMap<u64, Rooted>,
+    /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/remote.yaml, Ended
+    asking: BTreeMap<Digest, Rooted>,
     /// docs/spec/sync/keys.yaml, Recovery
     recovering: Option<Digest>,
     recovery: Option<Code>,
@@ -1255,6 +1259,7 @@ impl Keys {
             proposals: BTreeMap::new(),
             pages: BTreeMap::new(),
             rootings: BTreeMap::new(),
+            asking: BTreeMap::new(),
             recovering: None,
             recovery: None,
             unsent: BTreeMap::new(),
@@ -1294,9 +1299,22 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Rooted
     fn rooting(&self, name: &(String, String)) -> bool {
-        self.rootings
-            .values()
+        self.signing()
             .any(|rooting| rooting.name.as_ref() == Some(name))
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn signing(&self) -> impl Iterator<Item = &Rooted> {
+        self.rootings.values().chain(self.asking.values())
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Succeeded
+    fn calls_since(&self, first: u64) -> Vec<Object> {
+        self.appends
+            .iter()
+            .filter(|append| append.id >= first)
+            .map(|append| append.args.clone())
+            .collect()
     }
 
     /// docs/spec/sync/keys.yaml, Labeled

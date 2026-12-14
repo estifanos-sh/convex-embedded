@@ -102,6 +102,7 @@ impl Keys {
                 );
             }
         }
+        self.asking_reads(&mut reads);
         self.act_reads(&mut reads);
         self.invite_reads(&mut reads);
         reads
@@ -201,7 +202,7 @@ impl Keys {
             return;
         };
         // docs/spec/sync/sealer.yaml, Asked
-        if self.rootings.values().any(|rooting| rooting.root == root) {
+        if self.signing().any(|rooting| rooting.root == root) {
             return;
         }
         let hex = Hex::encode(&root);
@@ -262,6 +263,36 @@ impl Keys {
         std::mem::replace(&mut self.untold, false)
     }
 
+    /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Asked
+    fn asking_reads(&self, reads: &mut BTreeMap<String, remote::KeyringRead>) {
+        for root in self.asking.keys() {
+            let hex = Hex::encode(root);
+            reads.insert(
+                format!("entries:{hex}"),
+                read(
+                    ENTRIES,
+                    args(&[
+                        ("root", text(&hex)),
+                        ("from", float(0)),
+                        ("count", float(PAGE.unsigned_abs())),
+                    ]),
+                ),
+            );
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn asked_read(&mut self, answer: &remote::KeyringAnswer) -> Option<(bool, bool)> {
+        let remote::KeyringAnswer::Read { key, result } = answer else {
+            return None;
+        };
+        let root = key.strip_prefix("entries:").and_then(fixed::<32>)?;
+        if !self.asking.contains_key(&root) {
+            return None;
+        }
+        Some((self.asked(&root, result.as_ref()), result.is_err()))
+    }
+
     /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn took(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
         let mut moved = false;
@@ -278,6 +309,12 @@ impl Keys {
                 remote::KeyringAnswer::Read { result: Ok(_), .. }
                     | remote::KeyringAnswer::Appended { result: Ok(_), .. }
             );
+            if let Some((asked, taken)) = self.asked_read(&answer) {
+                moved |= asked;
+                if taken {
+                    continue;
+                }
+            }
             match answer {
                 remote::KeyringAnswer::Read {
                     key,
