@@ -2133,6 +2133,8 @@ struct Index {
     store: Option<[u8; 16]>,
     floor: Option<([u8; 16], u64)>,
     batches: std::collections::VecDeque<Batch>,
+    /// docs/spec/storage/outbox.md, Compact
+    batched: u64,
     /// docs/spec/storage/outbox.md, Rot
     rot: Option<u64>,
     /// docs/spec/storage/outbox.md, Rot
@@ -2422,10 +2424,12 @@ impl Index {
         let Some(held) = self.rows.rows_mut() else {
             let settled = (count as u64).min(self.calls);
             if settled > 0 {
+                let listed = if self.kept.any() { self.listed } else { 0 };
+                let called = self.live - self.batched - listed;
                 let share = if settled == self.calls {
-                    self.live
+                    called
                 } else {
-                    self.live / self.calls * settled
+                    called / self.calls * settled
                 };
                 self.live -= share;
                 self.dead += share;
@@ -2519,6 +2523,7 @@ impl Index {
         if self.store == Some(store) {
             return;
         }
+        self.batched = 0;
         for batch in self.batches.drain(..) {
             self.live -= batch.spot.weight;
             self.dead += batch.spot.weight;
@@ -2551,6 +2556,7 @@ impl Index {
             return;
         }
         self.live += spot.weight;
+        self.batched += spot.weight;
         self.batches.push_back(Batch { sequence, spot });
     }
 
@@ -2565,6 +2571,7 @@ impl Index {
             return;
         }
         while let Some(batch) = self.batches.pop_front_if(|batch| batch.sequence < floor) {
+            self.batched -= batch.spot.weight;
             self.live -= batch.spot.weight;
             self.dead += batch.spot.weight;
         }
@@ -2993,6 +3000,12 @@ struct Rejoin {
 }
 
 impl Outbox {
+    /// docs/spec/storage/outbox.md, Compact
+    #[cfg(feature = "counters")]
+    pub(crate) const fn span(&self) -> (u64, u64) {
+        (self.end, self.index.live)
+    }
+
     /// docs/spec/storage/outbox.md, Batch, Recycled
     #[cfg(feature = "counters")]
     pub(crate) fn batched(&self) -> u64 {
@@ -3890,6 +3903,7 @@ impl Outbox {
         self.index.calls = index.calls;
         self.index.store = index.store;
         self.index.batches = index.batches;
+        self.index.batched = index.batched;
         self.index.rot = index.rot;
     }
 

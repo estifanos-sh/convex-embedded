@@ -64,6 +64,13 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
+    pub fn outbox_span(&self) -> (u64, u64) {
+        self.store.maintenance().outbox_span()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    #[must_use]
     pub fn field_renders(&self) -> u64 {
         self.store.fields().rendered()
     }

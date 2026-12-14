@@ -218,8 +218,9 @@ fn set(id: &Value, at: usize) -> Value {
     Value::Object(args)
 }
 
-/// The call turns, the frame turns by the frame's type, and the calls that settled late.
-type Online = (Vec<Turn>, Vec<(String, Turn)>, u64);
+/// The call turns, the frame turns by the frame's type, the calls that settled late, and the
+/// outbox's file end and live bytes once the run ends.
+type Online = (Vec<Turn>, Vec<(String, Turn)>, u64, (u64, u64));
 
 fn kind(input: Option<&CoreInput>) -> String {
     match input {
@@ -283,7 +284,7 @@ fn online(pack: &str, program: &str, dir: &Path, paused: bool) -> Result<Online,
             }
         }
         socket.answer(&mut driven)?;
-        Ok((calls, frames, waited))
+        Ok((calls, frames, waited, driven.core.outbox_span()))
     })();
     socket.close();
     ran
@@ -324,6 +325,26 @@ fn split(label: &str, turns: &[&Turn]) {
     print(&format!("{label} wrote segments"), &wrote);
     print(&format!("{label} wrote none"), &buffered);
     slowest(label, turns);
+}
+
+/// docs/spec/storage/outbox.md, Compact: one is due once dead bytes match live ones and a reserve,
+/// and the file grows by at most the live bytes again while it runs.
+fn compacted(host: &str, end: u64, live: u64) -> bool {
+    let room = live.max(storage::RESERVE as u64);
+    let held = live <= end && end <= storage::FRAMES as u64 + 4 * room;
+    println!(
+        "{}",
+        super::gate(
+            "Queued",
+            &format!("{host}: the outbox file's end once the run ends, over its live bytes"),
+            "bytes",
+            (live, live),
+            (end, end),
+            "live <= end <= 4x the live bytes or a reserve",
+            held,
+        )
+    );
+    held
 }
 
 fn ms(ns: u64) -> String {
@@ -485,7 +506,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let mut pass = true;
     for (paused, host) in [(true, "paused online"), (false, "typing online")] {
         match online(pack, program, &dir, paused) {
-            Ok((calls, frames, waited)) => {
+            Ok((calls, frames, waited, (end, live))) => {
                 split(&format!("{host} call"), &calls.iter().collect::<Vec<_>>());
                 split(
                     &format!("{host} frame"),
@@ -531,6 +552,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         )
                     );
                 }
+                pass &= compacted(host, end, live);
                 println!("queued {host}: {waited} of {ONLINE} calls settled after their turn");
             }
             Err(error) => {

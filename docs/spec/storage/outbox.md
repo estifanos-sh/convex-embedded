@@ -412,7 +412,8 @@ file before any region that names the current file's frames ends. A close drops 
 read every frame and retired the batches below the store's floor, runs a due compaction whole,
 since its cost lies within the bytes the open read, so a device reopened more often than a
 compaction's shares take still compacts, and the appends after it pay none. Without the rows (Index) a
-settled call counts as its share of the live bytes, each call a mean's worth, and the first shares
+settled call counts as its share of the live calls' bytes, each call a mean's worth, the live batches
+and the kept index counted apart, which a retired batch or a new index takes out, and the first shares
 of a compaction read the file for the exact bytes; one that finds none due waits until the file grew
 by what it found live, so a count that reads wrong costs no more than the bytes written since. A compaction that fails leaves
 the other file empty, synced, since a write that failed may have landed whole. No compaction runs while a file of calls is left (Left). Once dead bytes of the

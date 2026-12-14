@@ -43,6 +43,12 @@ impl Maintenance<'_> {
         self.store.driver.steps()
     }
 
+    /// docs/spec/storage/outbox.md, Compact
+    #[cfg(feature = "counters")]
+    pub fn outbox_span(&self) -> (u64, u64) {
+        self.store.driver.outbox_read(&mut |outbox| outbox.span())
+    }
+
     #[cfg(feature = "counters")]
     pub fn refused_begin(&self) -> Result<(bool, Option<f64>, Option<i64>), StorageError> {
         self.store.read(|txn| {
