@@ -141,7 +141,11 @@ interface Held {
   stage: { kind: "applied"; ahead: number } | { kind: "unapplied" };
   pair?: Pair;
   /** {@link Applied} */
-  base?: { readonly kept: Pick<Kept, "docs" | "bytes">; readonly logged: number };
+  base?: {
+    readonly kept: Pick<Kept, "docs" | "bytes">;
+    readonly logged: number;
+    readonly hosted: number;
+  };
   moved: boolean;
   named?: number;
   handed?: number;
@@ -388,7 +392,8 @@ export class Push {
   }
 
   async #reopened(holding: Held, corrected = true): Promise<Head> {
-    const { checked, place, kind, base } = holding;
+    const { checked, place, kind } = holding;
+    const base = corrected ? holding.base : undefined;
     const head = await Head.open(
       checked.snap,
       {
@@ -402,12 +407,15 @@ export class Push {
       kind,
       checked.value,
       this.#further,
-      corrected ? base?.kept : undefined,
+      base?.kept,
     );
     head.carry(holding.head.counter);
     for (const logged of corrected ? holding.logged.slice(base?.logged ?? 0) : holding.logged)
       await Push.#applied(head, corrected ? Records.folded(logged) : logged.ops);
-    await Push.#folded(head, this.#hosted.get(place.field) ?? []);
+    const rows = this.#hosted.get(place.field) ?? [];
+    // docs/spec/fields/log.yaml, Applied
+    const standing = base !== undefined && head.field.first === undefined;
+    await Push.#folded(head, standing ? rows.slice(base.hosted) : rows);
     return head;
   }
 
@@ -596,7 +604,7 @@ export class Push {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
         return await this.#done(record, restored, touched);
       }
-      if (holding.pending.length === 0) Push.#base(holding);
+      if (holding.pending.length === 0) this.#base(holding);
       const before = holding.pending.at(-1);
       const read = await Push.#render(holding);
       const named = new Unminted(kind, holding.checked.value).written(read);
@@ -732,11 +740,15 @@ export class Push {
     }
   }
 
-  static #base(this: void, holding: Held): void {
+  #base(holding: Held): void {
     const field = holding.head.field;
     holding.base = field.adopting
       ? undefined
-      : { kept: { docs: field.moved, bytes: field.bytes }, logged: holding.logged.length };
+      : {
+          kept: { docs: field.moved, bytes: field.bytes },
+          logged: holding.logged.length,
+          hosted: (this.#hosted.get(holding.place.field) ?? []).length,
+        };
   }
 
   async #refuse(
