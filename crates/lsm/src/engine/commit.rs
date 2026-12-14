@@ -60,7 +60,11 @@ impl Engine {
             return Ok(());
         };
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(feature = "counters")]
+        let backpressure = crate::counted::Phase::enter("lsm backpressure");
         let paid = self.run(&mut work, budget);
+        #[cfg(feature = "counters")]
+        drop(backpressure);
         let Ok(mut state) = self.state() else {
             return Ok(());
         };

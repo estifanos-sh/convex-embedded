@@ -332,33 +332,18 @@ fn ms(ns: u64) -> String {
     format!("{ms:.2} ms")
 }
 
-/// The three slowest turns beside the mean turn, each by the phases it spent its own time in.
+/// The three slowest turns beside the mean turn and the middle fifth's mean turn (the turns
+/// ranked between p40 and p60 by wall), each by the phases it spent its own time in.
 fn slowest(label: &str, turns: &[&Turn]) {
-    let n = turns.len().max(1) as u64;
-    let mut mean: Vec<(&'static str, u64)> = Vec::new();
-    for turn in turns {
-        for (phase, ns) in &turn.why.phases {
-            match mean.iter_mut().find(|(each, _)| each == phase) {
-                Some((_, total)) => *total += ns,
-                None => mean.push((phase, *ns)),
-            }
-        }
-    }
-    mean.sort_unstable_by_key(|(_, ns)| std::cmp::Reverse(*ns));
-    let wall = turns.iter().map(|turn| turn[0]).sum::<u64>() / n;
-    let syncs = turns.iter().map(|turn| turn.why.syncs).sum::<u64>();
-    let orders = turns.iter().map(|turn| turn.why.orders).sum::<u64>();
-    println!(
-        "queued {label} mean turn: {} wall, {syncs} syncs and {orders} orders over {n} turns; {}",
-        ms(wall),
-        mean.iter()
-            .take(6)
-            .map(|(phase, ns)| format!("{phase} {}", ms(ns / n)))
-            .collect::<Vec<_>>()
-            .join(", ")
+    mean(&format!("{label} mean turn"), turns);
+    let mut ranked: Vec<&Turn> = turns.to_vec();
+    ranked.sort_unstable_by_key(|turn| turn[0]);
+    let n = ranked.len();
+    mean(
+        &format!("{label} middle turn (p40 to p60)"),
+        &ranked[n * 2 / 5..n * 3 / 5],
     );
-    let mut ranked: Vec<&&Turn> = turns.iter().collect();
-    ranked.sort_unstable_by_key(|turn| std::cmp::Reverse(turn[0]));
+    ranked.reverse();
     for (rank, turn) in ranked.iter().take(3).enumerate() {
         let accounted: u64 = turn.why.phases.iter().map(|(_, ns)| ns).sum();
         println!(
@@ -388,6 +373,39 @@ fn slowest(label: &str, turns: &[&Turn]) {
                 .join(", ")
         );
     }
+}
+
+/// The mean of `turns`: wall, CPU, time in no phase, syncs, orders and the six phases most
+/// spent in.
+fn mean(label: &str, turns: &[&Turn]) {
+    let n = turns.len().max(1) as u64;
+    let mut phases: Vec<(&'static str, u64)> = Vec::new();
+    for turn in turns {
+        for (phase, ns) in &turn.why.phases {
+            match phases.iter_mut().find(|(each, _)| each == phase) {
+                Some((_, total)) => *total += ns,
+                None => phases.push((phase, *ns)),
+            }
+        }
+    }
+    phases.sort_unstable_by_key(|(_, ns)| std::cmp::Reverse(*ns));
+    let wall = turns.iter().map(|turn| turn[0]).sum::<u64>();
+    let ran = turns.iter().map(|turn| turn.why.ran[0]).sum::<u64>();
+    let accounted = phases.iter().map(|(_, ns)| ns).sum::<u64>();
+    let syncs = turns.iter().map(|turn| turn.why.syncs).sum::<u64>();
+    let orders = turns.iter().map(|turn| turn.why.orders).sum::<u64>();
+    println!(
+        "queued {label}: {} wall, {} on a CPU, {} in no phase, {syncs} syncs and {orders} orders over {n} turns; {}",
+        ms(wall / n),
+        ms(ran / n),
+        ms(wall.saturating_sub(accounted) / n),
+        phases
+            .iter()
+            .take(6)
+            .map(|(phase, ns)| format!("{phase} {}", ms(ns / n)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 }
 
 fn print(label: &str, turns: &[&Turn]) {
