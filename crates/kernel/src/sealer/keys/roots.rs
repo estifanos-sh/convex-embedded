@@ -6,8 +6,8 @@ use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Grantee, Hex, Holdings, KEY_ID, Key, KeyringEntry, KeyringRecipient, KeyringUnsent,
     KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Proposed, Recipient,
-    Rooted, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name, owing,
-    rescuer, text,
+    Rooted, Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name,
+    owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -240,7 +240,7 @@ impl Keys {
             .digest()?;
         let appended = self.append(None, bytes, wraps, Vec::new());
         let calls = self.calls_since(appended);
-        self.rootings.insert(
+        self.sign(
             appended,
             Rooted {
                 name: None,
@@ -301,12 +301,12 @@ impl Keys {
         let audience = if held.ring.root().is_some_and(|held| held != root) {
             if held
                 .next
-                .as_ref()
+                .held()
                 .is_none_or(|next| next.root() != Some(root))
             {
-                held.next = Some(Box::new(Audience::new()));
+                held.next = Successor::Held(Box::new(Audience::new()));
             }
-            match held.next.as_deref_mut() {
+            match held.next.held_mut() {
                 Some(next) => next,
                 None => return Ok(()),
             }
@@ -424,9 +424,7 @@ impl Keys {
             };
             let in_flight = self.rooting(&name);
             match (&audience.found, &audience.ring.log) {
-                (Found::Unrooted, _)
-                    if audience.ring.entries.is_empty() && !audience.refused && !in_flight =>
-                {
+                (Found::Unrooted, _) if audience.ring.entries.is_empty() && !in_flight => {
                     // docs/spec/sync/keys.yaml, Added; docs/spec/fields/sealed.yaml, Audience
                     if (sealer || self.direct(&member.0))
                         && let Some(keyed) = self.keyed_row(store, &name.0, &name.1)?
@@ -541,9 +539,10 @@ impl Keys {
                 || signer != Some(device)
                 || audience.ring.proposed.is_some()
                 || !audience.ring.settled(log.length())
-                || self
-                    .signing()
-                    .any(|rooting| Some(rooting.root) == audience.ring.root())
+                || audience
+                    .ring
+                    .root()
+                    .is_some_and(|root| self.signing.contains_key(&root))
             {
                 continue;
             }

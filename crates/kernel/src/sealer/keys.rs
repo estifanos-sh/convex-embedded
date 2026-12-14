@@ -247,6 +247,24 @@ struct Rooted {
     calls: Vec<Object>,
 }
 
+/// docs/spec/sync/keys.yaml, Ordered
+enum Signed {
+    Sent {
+        id: u64,
+        rooted: Rooted,
+    },
+    /// docs/spec/sync/remote.yaml, Ended
+    Asked(Rooted),
+}
+
+impl Signed {
+    const fn rooted(&self) -> &Rooted {
+        match self {
+            Self::Sent { rooted, .. } | Self::Asked(rooted) => rooted,
+        }
+    }
+}
+
 impl Ring {
     /// docs/spec/sync/keys.yaml, Staged
     fn push(&mut self, stored: KeyringEntry) -> Result<(), seal::SealError> {
@@ -623,7 +641,43 @@ type Grantee = (Digest, [u8; 32]);
 enum Found {
     Asked,
     Unrooted,
+    /// docs/spec/sync/keys.yaml, Ordered
+    Refused,
     Rooted(Digest),
+}
+
+/// docs/spec/sync/keys.yaml, Succeeded
+enum Successor {
+    Unsigned,
+    /// docs/spec/sync/keys.yaml, Ordered
+    Refused,
+    Held(Box<Audience>),
+}
+
+impl Successor {
+    fn held(&self) -> Option<&Audience> {
+        match self {
+            Self::Held(next) => Some(next),
+            Self::Unsigned | Self::Refused => None,
+        }
+    }
+
+    fn held_mut(&mut self) -> Option<&mut Audience> {
+        match self {
+            Self::Held(next) => Some(next),
+            Self::Unsigned | Self::Refused => None,
+        }
+    }
+
+    fn take(&mut self) -> Option<Box<Audience>> {
+        match std::mem::replace(self, Self::Unsigned) {
+            Self::Held(next) => Some(next),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
 }
 
 /// docs/spec/sync/sealer.yaml, Opened
@@ -644,8 +698,6 @@ struct Audience {
     unverified: BTreeSet<(u32, [u8; KEY_ID])>,
     /// docs/spec/sync/sealer.yaml, Opened
     own: Option<(u32, Key)>,
-    /// docs/spec/sync/keys.yaml, Ordered
-    refused: bool,
     /// docs/spec/sync/keys.yaml, Staged
     staging: Option<Box<Draft>>,
     /// docs/spec/sync/sealer.yaml, Opened
@@ -656,7 +708,7 @@ struct Audience {
     /// docs/spec/sync/sealer.yaml, Asked
     failed: bool,
     /// docs/spec/sync/keys.yaml, Succeeded
-    next: Option<Box<Self>>,
+    next: Successor,
     prior: Option<Box<Self>>,
     /// docs/spec/sync/keys.yaml, Reappended
     reappending: (u64, u64),
@@ -686,13 +738,12 @@ impl Audience {
             senders: BTreeMap::new(),
             unverified: BTreeSet::new(),
             own: None,
-            refused: false,
             staging: None,
             exhausted: BTreeSet::new(),
             paged: BTreeMap::new(),
             missing: BTreeMap::new(),
             failed: false,
-            next: None,
+            next: Successor::Unsigned,
             prior: None,
             reappending: (0, 0),
         }
@@ -710,10 +761,10 @@ impl Audience {
         }
         if self
             .next
-            .as_ref()
+            .held()
             .is_some_and(|next| next.root() == Some(*root))
         {
-            return self.next.as_deref_mut();
+            return self.next.held_mut();
         }
         self.prior
             .as_deref_mut()
@@ -773,7 +824,7 @@ impl Audience {
     fn root(&self) -> Option<Digest> {
         self.ring.root().or(match self.found {
             Found::Rooted(root) => Some(root),
-            Found::Asked | Found::Unrooted => None,
+            Found::Asked | Found::Unrooted | Found::Refused => None,
         })
     }
 }
@@ -954,9 +1005,9 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Staged
     pages: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Ordered
-    rootings: BTreeMap<u64, Rooted>,
-    /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/remote.yaml, Ended
-    asking: BTreeMap<Digest, Rooted>,
+    signing: BTreeMap<Digest, Signed>,
+    /// docs/spec/sync/keys.yaml, Ordered
+    signed: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Recovery
     recovering: Option<Digest>,
     recovery: Option<Code>,
@@ -1258,8 +1309,8 @@ impl Keys {
             appended: 0,
             proposals: BTreeMap::new(),
             pages: BTreeMap::new(),
-            rootings: BTreeMap::new(),
-            asking: BTreeMap::new(),
+            signing: BTreeMap::new(),
+            signed: BTreeMap::new(),
             recovering: None,
             recovery: None,
             unsent: BTreeMap::new(),
@@ -1299,13 +1350,32 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Rooted
     fn rooting(&self, name: &(String, String)) -> bool {
-        self.signing()
+        self.rootings()
             .any(|rooting| rooting.name.as_ref() == Some(name))
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    fn signing(&self) -> impl Iterator<Item = &Rooted> {
-        self.rootings.values().chain(self.asking.values())
+    fn rootings(&self) -> impl Iterator<Item = &Rooted> {
+        self.signing.values().map(Signed::rooted)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn sign(&mut self, id: u64, rooted: Rooted) {
+        self.signed.insert(id, rooted.root);
+        self.signing
+            .insert(rooted.root, Signed::Sent { id, rooted });
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn answered_root(&mut self, id: u64) -> Option<Rooted> {
+        let root = self.signed.remove(&id)?;
+        match self.signing.remove(&root)? {
+            Signed::Sent { id: sent, rooted } if sent == id => Some(rooted),
+            other => {
+                self.signing.insert(root, other);
+                None
+            }
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Succeeded

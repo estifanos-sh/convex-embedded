@@ -4,7 +4,7 @@ use super::chain;
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holder, Holdings,
     KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Op,
-    Recipient, Resolve, Ring, Seated, eras, ordinal, room, wrap_of,
+    Recipient, Resolve, Ring, Seated, Successor, eras, ordinal, room, wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -86,7 +86,7 @@ impl Keys {
             if current {
                 self.audiences.insert(name.clone(), audience);
             } else if let Some(held) = self.audiences.get_mut(name) {
-                held.next = Some(Box::new(audience));
+                held.next = Successor::Held(Box::new(audience));
             }
             waits = self.verify_audience(name);
             let adopted = self
@@ -706,7 +706,7 @@ impl Keys {
         };
         // docs/spec/sync/keys.yaml, Reappended
         let (ring, old) = if successor {
-            let Some(next) = next.as_deref_mut() else {
+            let Some(next) = next.held_mut() else {
                 return false;
             };
             (&mut next.ring, Some(&*outer))
@@ -838,7 +838,7 @@ impl Keys {
         let Some(audience) = self.audiences.get(name) else {
             return;
         };
-        let (Some(log), Some(next)) = (audience.ring.log.as_ref(), audience.next.as_deref()) else {
+        let (Some(log), Some(next)) = (audience.ring.log.as_ref(), audience.next.held()) else {
             return;
         };
         let Some(successor) = next.ring.log.as_ref().filter(|log| log.newest().is_some()) else {

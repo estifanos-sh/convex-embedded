@@ -1,17 +1,17 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    Audience, BTreeSet, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient,
-    KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, Rooted, StorageError, Value, Wrapped, Wraps,
-    agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed, refused,
-    sender_of, unordered, unrootable, walk,
+    Audience, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient, KeyringWrap,
+    Keys, Name, Ordered, PAGE, Proposed, Rooted, Signed, StorageError, Successor, Value, Wrapped,
+    Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number, placed,
+    refused, sender_of, unordered, unrootable, walk,
 };
 
 impl Keys {
     /// docs/spec/sync/remote.yaml, Ended; docs/spec/sync/keys.yaml, Ordered
     pub(super) fn unanswered(&mut self, id: u64) -> bool {
-        if let Some(rooting) = self.rootings.remove(&id) {
-            self.asking.insert(rooting.root, rooting);
+        if let Some(rooting) = self.answered_root(id) {
+            self.signing.insert(rooting.root, Signed::Asked(rooting));
             return true;
         }
         if let Some(sent) = self.unsent.remove(&id) {
@@ -34,8 +34,13 @@ impl Keys {
         root: &Digest,
         result: Result<&Value, &remote::KeyringRefusal>,
     ) -> bool {
-        let Some(rooting) = self.asking.remove(root) else {
-            return false;
+        let rooting = match self.signing.remove(root) {
+            Some(Signed::Asked(rooting)) => rooting,
+            Some(sent) => {
+                self.signing.insert(*root, sent);
+                return false;
+            }
+            None => return false,
         };
         let held = result.ok().and_then(|value| number(value.get("length")));
         let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
@@ -60,7 +65,7 @@ impl Keys {
         }
         match sent {
             Some(id) => {
-                self.rootings.insert(id, rooting);
+                self.sign(id, rooting);
             }
             None => self.unroot(rooting),
         }
@@ -73,14 +78,14 @@ impl Keys {
             if let Some(audience) = self.audiences.get_mut(name) {
                 if audience.root() == Some(rooting.root) {
                     *audience = Audience::new();
+                    audience.found = Found::Refused;
                 } else if audience
                     .next
-                    .as_ref()
-                    .is_some_and(|next| next.root() == Some(rooting.root))
+                    .held()
+                    .is_none_or(|next| next.root() == Some(rooting.root))
                 {
-                    audience.next = None;
+                    audience.next = Successor::Refused;
                 }
-                audience.refused = true;
             }
             if self.roots.get(&rooting.root) == Some(name) {
                 self.roots.remove(&rooting.root);
@@ -117,7 +122,7 @@ impl Keys {
                 self.unbound = false;
             }
         }
-        if let Some(rooting) = self.rootings.remove(&id) {
+        if let Some(rooting) = self.answered_root(id) {
             let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
             if answered == Some((rooting.tip, length)) {
                 if let Err(error) = self.rooted(rooting) {
@@ -296,10 +301,10 @@ impl Keys {
                 .iter()
                 .flat_map(|proposed| &proposed.entries)
                 .chain(
-                    self.rootings
-                        .values()
-                        .chain(self.asking.values())
-                        .filter(|rooting| rooting.root == root)
+                    self.signing
+                        .get(&root)
+                        .map(Signed::rooted)
+                        .into_iter()
                         .flat_map(|rooting| &rooting.entries),
                 )
                 .find(|own| own.bytes == bytes)
@@ -393,14 +398,14 @@ impl Keys {
             || successor == *root
             || audience
                 .next
-                .as_ref()
+                .held()
                 .is_some_and(|next| next.root() == Some(successor))
         {
             return false;
         }
         let mut next = Audience::new();
         next.found = Found::Rooted(successor);
-        audience.next = Some(Box::new(next));
+        audience.next = Successor::Held(Box::new(next));
         self.roots.insert(successor, name);
         true
     }
@@ -536,13 +541,13 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn keep(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         // docs/spec/sync/keys.yaml, Ordered
-        let signing: BTreeSet<Digest> = self.signing().map(|rooting| rooting.root).collect();
+        let signing = &self.signing;
         let (logs, ordered): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unkept.logs)
             .into_iter()
-            .partition(|(root, _)| signing.contains(root));
+            .partition(|(root, _)| signing.contains_key(root));
         let (wraps, opened): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unkept.wraps)
             .into_iter()
-            .partition(|wrap| signing.contains(&wrap.root));
+            .partition(|wrap| signing.contains_key(&wrap.root));
         self.unkept.logs = ordered;
         self.unkept.wraps = opened;
         let kept = self.kept(store);
@@ -598,7 +603,7 @@ impl Keys {
         entropy: &mut Entropy,
     ) -> Result<bool, StorageError> {
         let mut moved = false;
-        let rooting = self.signing().any(|rooting| rooting.name.is_none());
+        let rooting = self.rootings().any(|rooting| rooting.name.is_none());
         // docs/spec/sync/keys.yaml, Unlock
         let over = !self.unlocked() && self.starting_over();
         if (self.account.is_none() || over)

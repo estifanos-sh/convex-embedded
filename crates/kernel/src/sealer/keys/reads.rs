@@ -2,8 +2,8 @@
 
 use super::{
     Audience, BTreeMap, BTreeSet, Digest, ENTRIES, FIND, Found, HANDLE, Hex, KEY_ID, KeyringUnsent,
-    Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, StorageError, Value, WRAP, Wrapped, Wraps,
-    args, fixed, float, ordinal, read, refused, roots_of, text,
+    Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, Signed, StorageError, Value, WRAP, Wrapped,
+    Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
 };
 
 impl Keys {
@@ -67,7 +67,7 @@ impl Keys {
                 continue;
             }
             self.read_audience(audience, true, &mut reads);
-            if let Some(next) = &audience.next {
+            if let Some(next) = audience.next.held() {
                 self.read_audience(next, true, &mut reads);
             }
             let mut prior = audience.prior.as_deref();
@@ -202,7 +202,7 @@ impl Keys {
             return;
         };
         // docs/spec/sync/sealer.yaml, Asked
-        if self.signing().any(|rooting| rooting.root == root) {
+        if self.signing.contains_key(&root) {
             return;
         }
         let hex = Hex::encode(&root);
@@ -265,7 +265,11 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Asked
     fn asking_reads(&self, reads: &mut BTreeMap<String, remote::KeyringRead>) {
-        for root in self.asking.keys() {
+        for (root, _) in self
+            .signing
+            .iter()
+            .filter(|(_, signing)| matches!(signing, Signed::Asked(_)))
+        {
             let hex = Hex::encode(root);
             reads.insert(
                 format!("entries:{hex}"),
@@ -287,7 +291,7 @@ impl Keys {
             return None;
         };
         let root = key.strip_prefix("entries:").and_then(fixed::<32>)?;
-        if !self.asking.contains_key(&root) {
+        if !matches!(self.signing.get(&root), Some(Signed::Asked(_))) {
             return None;
         }
         Some((self.asked(&root, result.as_ref()), result.is_err()))
@@ -606,7 +610,6 @@ impl Keys {
                     .copied()
                     .map_or(Found::Unrooted, Found::Rooted);
                 let moved = audience.found != found;
-                audience.refused &= !moved;
                 audience.found = found;
                 if let Found::Rooted(root) = found {
                     self.roots.insert(root, (table.to_owned(), row.to_owned()));

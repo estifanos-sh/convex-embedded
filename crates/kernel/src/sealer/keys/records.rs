@@ -2,7 +2,7 @@
 
 use super::{
     Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, Keys, Log, Name, Resolve, Ring,
-    Unopened, sender_of,
+    Successor, Unopened, sender_of,
 };
 
 impl Keys {
@@ -111,10 +111,10 @@ impl Keys {
         };
         // docs/spec/sync/keys.yaml, Succeeded
         if held.ring.split() {
-            return Err(if held.next.is_some() || !held.refused {
-                wait("keyring the deployment's log agrees with")
-            } else {
+            return Err(if matches!(held.next, Successor::Refused) {
                 Unopened::Unheld("keyring the deployment's log agrees with")
+            } else {
+                wait("keyring the deployment's log agrees with")
             });
         }
         if log.rooted(&named, &account).is_err() {

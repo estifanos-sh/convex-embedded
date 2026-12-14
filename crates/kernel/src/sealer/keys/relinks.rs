@@ -3,7 +3,7 @@
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Grantee, Hex, Key, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed, Proposed,
-    Recipient, Rooted, STAGED, Value, Wrap, encoded, kind_byte, marked, text,
+    Recipient, Rooted, STAGED, Successor, Value, Wrap, encoded, kind_byte, marked, text,
 };
 
 impl Keys {
@@ -130,8 +130,7 @@ impl Keys {
                 continue;
             };
             if !audience.ring.split()
-                || audience.next.is_some()
-                || audience.refused
+                || !matches!(audience.next, Successor::Unsigned)
                 || self.rooting(name)
             {
                 continue;
@@ -316,7 +315,7 @@ impl Keys {
             if value::Minted::decode(&name.1).is_some() {
                 self.rooted(rooting(Vec::new()))?;
             }
-            self.rootings.insert(appended, rooting(owed));
+            self.sign(appended, rooting(owed));
             return Ok(());
         }
         let key = Key::fresh(entropy)?;
@@ -409,7 +408,7 @@ impl Keys {
             })?;
         }
         let calls = self.calls_since(first);
-        self.rootings.insert(
+        self.sign(
             appended,
             Rooted {
                 name: Some(name.clone()),
