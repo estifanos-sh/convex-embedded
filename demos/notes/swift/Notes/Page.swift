@@ -132,10 +132,9 @@ private struct PageNotice: View {
   let page: PageModel
 
   var body: some View {
-    if let refused = workspace.refused, refused.page == page.id {
+    if let refusal = page.refusal {
       box {
-        Notice(title: "Your edit wasn't saved", detail: "\(refused.reason) It's kept in this page's history.", unread: true) {
-          workspace.refused = nil
+        Notice(title: "Your edit wasn't saved", detail: "\(refusal.why) It's kept in this page's history.", unread: true) {
           page.history = true
         }
       }
@@ -479,7 +478,7 @@ private struct Card: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(revision.refused ? "Your edit from \(when(revision.createdAt))" : "Saved \(when(revision.createdAt))")
           .font(.body.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
-        Text(revision.refused ? "Not saved: \(reason(revision))" : "Restoring puts back its title and every block it saved.")
+        Text(revision.refused ? "Not saved. \(revision.why)" : "Restoring puts back its title and every block it saved.")
           .font(.subheadline).foregroundStyle(revision.refused ? Theme.contentError : Theme.contentSecondary)
       }
       Strip(revisions: revisions, picked: revision.revId) { picked = $0 }
@@ -557,23 +556,21 @@ extension String {
   var nilIfBlank: String? { trimmingCharacters(in: .whitespaces).isEmpty ? nil : self }
 }
 
-/// Why a refused revision was refused, in one sentence.
-private func reason(_ revision: Revision) -> String {
-  if let code = revision.data?["code"]?.shown { return Revision.explain(code) }
-  return revision.code.map(Revision.explain) ?? "It couldn't be saved."
-}
-
 extension Revision {
-  static func explain(_ code: String) -> String {
+  /// Why the deployment refused this write, in one plain sentence: the handler's own code where it
+  /// threw one, else the refusal's (demos/notes/lib/refused.ts).
+  var why: String { Self.explain(data?["code"]?.shown ?? code) }
+
+  /// The sentence for a refusal's code, the handler's own or Embedded's.
+  static func explain(_ code: String?) -> String {
     switch code {
-    case "LOCKED": "someone locked the page before it arrived."
-    case "MOVED": "someone moved or changed this block first."
-    case "FORBIDDEN": "you could no longer edit here when it arrived."
-    case "NOT_FOUND": "the page or block was deleted first."
-    case EmbeddedErrorCode.rejected.rawValue: "the server checked it again when it arrived and turned it down."
-    case EmbeddedErrorCode.inadmissible.rawValue: "it was larger than one save can hold."
-    case EmbeddedErrorCode.replayReclaimed.rawValue: "it waited offline longer than the server keeps its place."
-    default: "it couldn't be saved."
+    case "LOCKED": "Someone locked the page before it arrived."
+    case "MOVED": "Someone moved or changed this block first."
+    case "FORBIDDEN": "You could no longer edit this space when it arrived."
+    case "NOT_FOUND": "What it changed was deleted on another device first."
+    case EmbeddedErrorCode.inadmissible.rawValue: "It was larger than one save can hold."
+    case EmbeddedErrorCode.replayReclaimed.rawValue: "It waited offline longer than the server keeps its place."
+    default: "The server didn't accept it."
     }
   }
 }

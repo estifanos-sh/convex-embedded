@@ -17,6 +17,12 @@ final class PageModel {
   /// The blocks the editor has selected, for the bottom toolbar.
   let selection = Selection()
   var failure: Failure?
+  /// The page's newest revision, held while the page is: a write the deployment refused is never
+  /// refused through its call, only kept as a `rejected` revision (docs/spec/runtime/client.yaml).
+  let newest: Live<PageResult<Revision>>
+  /// The page's write the deployment refused, while it needs you: its newest revision, while that
+  /// is a `rejected` one. A restore or a save of the page lands a newer one and so clears it.
+  var refusal: Revision? { newest.value?.page.first.flatMap { $0.refused ? $0 : nil } }
   /// What the page's views show of its row and meta. A title keystroke answers `pages:get` anew
   /// with a new title and `updatedAt`, which the title field alone shows, so the views read this,
   /// assigned only when it differs, never the row.
@@ -101,6 +107,7 @@ final class PageModel {
     self.client = client
     read = Live(client, "pages:get", ["id": id])
     edited = Live(client, "pages:edited", ["id": id])
+    newest = Live(client, "rev:list", ["id": id, "paginationOpts": ["numItems": 1.0, "cursor": nil] as [String: ConvexEncodable?]])
     let spaceId = space.id
     title = Title { base, next in
       var args: [String: ConvexEncodable?] = ["space": spaceId, "id": id, "title": next]
@@ -112,7 +119,6 @@ final class PageModel {
     title.committed = { perf?.record(.keystroke, since: $0) }
     body.committed = { perf?.record(.keystroke, since: $0) }
     body.sent = { perf?.wrote($0, $1) }
-    body.refused = { [weak self] reason in self?.refuse(reason) }
     read.changed = { [weak self] in
       guard let self else { return }
       let phase = Self.phase(of: self.read.state)
@@ -203,6 +209,7 @@ final class PageModel {
   func reopen() {
     read.reopen()
     body.reopen()
+    newest.reopen()
     revisions?.reopen()
     comments?.reopen()
   }
@@ -211,12 +218,9 @@ final class PageModel {
     await settle()
     hide()
     read.close()
+    newest.close()
     body.close()
     panel = .none
-  }
-
-  private func refuse(_ reason: String) {
-    workspace?.refused = Refused(page: id, title: read.value??.page.shown ?? "Untitled", reason: reason)
   }
 
   private func run(_ name: String, _ args: [String: ConvexEncodable?]) async {
@@ -239,7 +243,6 @@ final class PageModel {
   }
 
   private func fail(_ error: Error) {
-    let failed = Failure(error)
-    if failed.code == .rejected { refuse(failed.message) } else { failure = failed }
+    failure = Failure(error)
   }
 }

@@ -152,8 +152,6 @@ final class Body {
   /// A slash command's kind chosen on the head as the lead field shows it: the head's id, where the
   /// command stood, the command if it is still in the text, and the text.
   @ObservationIgnored var slashHead: ((String, Kind, Int, String, String) -> Void)?
-  /// Told why the deployment refused a write; the device keeps it as a `rejected` revision.
-  @ObservationIgnored var refused: ((String) -> Void)?
   @ObservationIgnored var appeared: (() -> Void)?
   @ObservationIgnored private(set) var rows: [String: BlockRow] = [:]
   /// The pages' rows the last read met: a read looks up only those between the first and last that differ.
@@ -306,8 +304,7 @@ final class Body {
         if failures[id] != nil { failures[id] = nil }
         committed?(since)
       case .failure(let error):
-        let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[id] = failed }
+        failures[id] = Failure(error)
       }
       guard keyed.isEmpty, case .keys = pipeline else { return }
       pipeline = .idle
@@ -357,8 +354,7 @@ final class Body {
         }
         applied = true
       } catch {
-        let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[intent.typed] = failed }
+        failures[intent.typed] = Failure(error)
       }
       running = nil
       if let block = intent.typed { settling.insert(block) }

@@ -165,8 +165,7 @@ func describe(_ error: Error) -> String {
   case .ConvexError(let data):
     let decoded = try? JSONDecoder().decode(JSON.self, from: Data(data.utf8))
     if case .string(let code)? = decoded?["code"] {
-      let said = Revision.explain(code)
-      return said.prefix(1).uppercased() + said.dropFirst()
+      return Revision.explain(code)
     }
     return decoded?.shown ?? data
   case .ServerError(let message), .InternalError(let message):

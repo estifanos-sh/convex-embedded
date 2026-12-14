@@ -34,15 +34,6 @@ enum Purpose: String, Equatable {
   case join
 }
 
-/// A write the deployment refused, shown once as a banner: the device keeps it in the page's
-/// history (docs/spec/mutations/revisions.yaml).
-struct Refused: Equatable, Identifiable {
-  let id = UUID()
-  let page: PageID
-  let title: String
-  let reason: String
-}
-
 /// The signed-in user's workspace: their spaces, each space's page tree, this device's favorites
 /// and recent pages, the device's keys, and each page opened, held for the session.
 @MainActor @Observable
@@ -62,10 +53,11 @@ final class Workspace {
   var path: [Route] = []
   var sheet: Sheet?
   var failure: Failure?
-  var refused: Refused?
   private(set) var models: [SpaceID: SpaceModel] = [:]
   @ObservationIgnored private(set) weak var app: AppModel?
-  @ObservationIgnored private var opened: [PageID: PageModel] = [:]
+  private var opened: [PageID: PageModel] = [:]
+  /// An opened page whose write the deployment refused, while it needs you (`PageModel.refusal`).
+  var refused: PageModel? { opened.values.first { $0.refusal != nil } }
 
   init(app: AppModel, user: String, name: String) {
     self.app = app

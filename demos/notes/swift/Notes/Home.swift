@@ -77,17 +77,13 @@ struct HomeScreen: View {
     let failure = workspace.failure
     if refused != nil || failure != nil {
       Section {
-        if let refused {
+        if let refused, let refusal = refused.refusal {
           Notice(
-            title: "Your edit to \(refused.title) wasn't saved",
-            detail: "\(refused.reason) It's kept in the page's history.", unread: true
+            title: "Your edit to \(refused.read.value??.page.shown ?? "Untitled") wasn't saved",
+            detail: "\(refusal.why) It's kept in the page's history.", unread: true
           ) {
-            workspace.refused = nil
-            workspace.show(.page(refused.page))
-            workspace.page(refused.page)?.history = true
-          }
-          .swipeActions {
-            Button("Dismiss", systemImage: Icon.close.symbol) { workspace.refused = nil }.labelStyle(.iconOnly).tint(.gray)
+            workspace.show(.page(refused.id))
+            refused.history = true
           }
         }
         if let failure {
