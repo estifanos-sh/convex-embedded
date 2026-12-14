@@ -276,12 +276,14 @@ impl File for CountedFile {
     fn sync(&self) -> Result<(), Error> {
         self.counts.operate(self.class)?;
         self.counts.add(self.class, SYNCS, 1);
+        let _sync = Phase::enter("file sync");
         self.file.sync()
     }
 
     fn order(&self) -> Result<(), Error> {
         self.counts.operate(self.class)?;
         self.counts.add(self.class, ORDERS, 1);
+        let _order = Phase::enter("file order");
         self.file.order()
     }
 
