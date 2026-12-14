@@ -69,9 +69,10 @@ pub struct Moved {
 }
 
 /// docs/spec/mutations/revisions.yaml, Archive, Sequenced
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Archived {
-    Refused(Rejection),
+    /// docs/spec/errors/redaction.yaml, Settlement
+    Refused(Rejection, Option<std::sync::Arc<Value>>),
     Replaced,
 }
 
@@ -865,7 +866,7 @@ impl Txn<'_> {
         #[cfg(feature = "counters")]
         let refused = rejected
             .iter()
-            .any(|rejected| matches!(rejected.archived, Archived::Refused(_)));
+            .any(|rejected| matches!(rejected.archived, Archived::Refused(..)));
         let places: Vec<Option<HeldPlace>> = rejected
             .iter()
             .map(|rejected| holds.places.get(&rejected.field).cloned())
@@ -884,7 +885,7 @@ impl Txn<'_> {
                 &(table, row, name),
                 super::fields::stays(rejected.shown),
                 &deferred,
-                rejected.archived,
+                &rejected.archived,
                 &mut written.kept,
             )?);
         }
@@ -1151,7 +1152,7 @@ impl Txn<'_> {
                         shown: unkeyed.shown,
                         mutation_id: unkeyed.mutation.id,
                         time: unkeyed.mutation.time,
-                        archived: Archived::Refused(rejection),
+                        archived: Archived::Refused(rejection, None),
                     });
                     refused.push(rejection);
                 }
@@ -1426,7 +1427,7 @@ impl Txn<'_> {
                         shown: unkeyed.shown,
                         mutation_id: unkeyed.mutation.id,
                         time: unkeyed.mutation.time,
-                        archived: Archived::Refused(refusing(&unkeyed.refusal)),
+                        archived: Archived::Refused(refusing(&unkeyed.refusal), None),
                     });
                 }
             }

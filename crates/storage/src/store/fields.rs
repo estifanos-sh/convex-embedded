@@ -3574,7 +3574,7 @@ impl Txn<'_> {
             place,
             stays(value),
             deferred,
-            super::held::Archived::Refused(rejection),
+            &super::held::Archived::Refused(rejection, None),
             flipped,
         )
     }
@@ -3588,7 +3588,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         value: Option<Value>,
         deferred: &Deferred,
-        archived: super::held::Archived,
+        archived: &super::held::Archived,
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let (table, id, field) = place;
@@ -3628,8 +3628,8 @@ impl Txn<'_> {
             time: deferred.time,
             left: &[],
             refused: match archived {
-                super::held::Archived::Refused(rejection) => {
-                    Some(super::revision::Refused::of(rejection, None))
+                super::held::Archived::Refused(rejection, data) => {
+                    Some(super::revision::Refused::of(*rejection, data.as_deref()))
                 }
                 super::held::Archived::Replaced => None,
             },

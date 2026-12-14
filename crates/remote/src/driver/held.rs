@@ -25,8 +25,13 @@ use crate::{
 /// docs/spec/sync/remote.yaml, Transited
 pub(crate) type Taken = (Vec<Settled>, storage::Written);
 
-/// docs/spec/fields/log.yaml, Settled; docs/spec/mutations/revisions.yaml, Archive
-pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
+/// docs/spec/fields/log.yaml, Settled; docs/spec/mutations/revisions.yaml, Archive;
+/// docs/spec/errors/redaction.yaml, Settlement
+pub(crate) fn reject(
+    holds: &mut storage::Holds,
+    settled: &[Settled],
+    data: Option<&std::sync::Arc<::value::Value>>,
+) {
     for settled in settled {
         let (field, shown, mutation, archived) = match settled {
             Settled::Refused {
@@ -39,7 +44,7 @@ pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
                 field,
                 shown,
                 mutation,
-                storage::Archived::Refused(code.rejection()),
+                storage::Archived::Refused(code.rejection(), data.map(std::sync::Arc::clone)),
             ),
             Settled::Replaced {
                 field,
@@ -891,7 +896,7 @@ impl Watch {
                     Self::ahead(heard, &transition, plan.ahead.map(|own| (held.writer, own)));
                 let (settled, delta) =
                     held.transition(&mut holds.fields, transition, &paged.values, heard)?;
-                reject(holds, &settled);
+                reject(holds, &settled, None);
                 Ok(((settled, delta), ahead))
             })?;
             Ok(((settled, written), delta))

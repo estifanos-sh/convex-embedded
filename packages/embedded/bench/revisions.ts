@@ -11,6 +11,7 @@ import { Replica } from "./linear/replica";
 import { Device } from "./device";
 import { Verdict, type Row } from "./verdict";
 import type { Listed, Restore } from "../../../docs/spec/mutations/revisions.yaml";
+import type { Settlement } from "../../../docs/spec/errors/redaction.yaml";
 
 /**
  * The `revisions` product check: {@link Restore} on three
@@ -20,8 +21,8 @@ import type { Listed, Restore } from "../../../docs/spec/mutations/revisions.yam
  *
  * 1. `save`: the first device saves the note; every replica lists the savepoint under one `revId`.
  * 2. `edit`: every device types `operations` keystrokes, every fifth of the first's through a
- *    handler that throws on the deployment (refused, so its device archives a `rejected`
- *    revision); the second drops the list's first item and appends another.
+ *    handler that throws a `ConvexError` on the deployment (refused, so its device archives a
+ *    `rejected` revision carrying the thrown data beside its code, {@link Settlement}); the second drops the list's first item and appends another.
  * 3. `restore`: the first restores the savepoint while the second types and appends beside it.
  *    The text is the saved one plus the second's concurrent keystrokes, each of which, where the
  *    restore settles as a Head, its `displaced` or `rejected` revision holds instead; the list the saved items
@@ -93,22 +94,28 @@ interface Entry {
   deleted: boolean;
   text: string | null;
   items: Item[] | null;
+  code?: string;
+  data?: unknown;
 }
 interface Whole {
   revId: string;
   origin: string;
   status: string;
   deleted: boolean;
+  code?: string;
+  data?: unknown;
   value?: { body: { text: string }; doc: { items?: Item[] } };
 }
 const listing = (whole: Whole[]): Entry[] =>
-  whole.map(({ revId, origin, status, deleted, value }) => ({
+  whole.map(({ revId, origin, status, deleted, code, data, value }) => ({
     revId,
     origin,
     status,
     deleted,
     text: value?.body.text ?? null,
     items: value?.doc.items ?? null,
+    code,
+    data,
   }));
 
 type Order =
@@ -544,6 +551,13 @@ async function parent(): Promise<void> {
       `edit: ${failed.length - struck} of ${failed.length} refused keystrokes not archived`,
     );
   const cascade = archived.length - struck;
+  const carried = archived.filter(
+    (revision) => revision.code === "EMBEDDED_REJECTED" && same(revision.data, { refused: "fail" }),
+  ).length;
+  if (carried !== failed.length)
+    failures.push(
+      `edit: ${failed.length - carried} of ${failed.length} refused keystrokes' revisions lack their ConvexError data`,
+    );
 
   step("restore");
   const [restored, concurrent] = await Promise.all([

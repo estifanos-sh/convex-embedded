@@ -1111,7 +1111,7 @@ impl PushLane {
                 let settled = held
                     .answer(&mut holds.fields, answer)
                     .map_err(storage::StorageError::from)?;
-                super::held::reject(holds, &settled);
+                super::held::reject(holds, &settled, None);
                 Ok(settled)
             })?)
         })
@@ -1154,7 +1154,7 @@ impl PushLane {
                 let settled = held
                     .hear(&mut holds.fields, heard)
                     .map_err(storage::StorageError::from)?;
-                super::held::reject(holds, &settled);
+                super::held::reject(holds, &settled, None);
                 Ok(settled)
             })?)
         })
@@ -1210,7 +1210,7 @@ impl PushLane {
                     let settled = held
                         .denied(&mut holds.fields, &records)
                         .map_err(storage::StorageError::from)?;
-                    super::held::reject(holds, &settled);
+                    super::held::reject(holds, &settled, None);
                     Ok(())
                 })?;
             }
@@ -1365,6 +1365,7 @@ impl PushLane {
                             .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0)),
                         pending: held_verdicts(sent, answer, settled.err()),
                         settled: Vec::new(),
+                        data: answer.data.as_ref().map(Arc::clone),
                     });
                 let written = Settlement {
                     envelope: sent,
@@ -2368,6 +2369,8 @@ struct Verdicts<'h> {
     ts: u64,
     pending: Vec<Verdict>,
     settled: Vec<Settled>,
+    /// docs/spec/errors/redaction.yaml, Settlement
+    data: Option<Arc<value::Value>>,
 }
 
 impl storage::RemoteVerdicts for Verdicts<'_> {
@@ -2378,7 +2381,7 @@ impl storage::RemoteVerdicts for Verdicts<'_> {
     fn answer(&mut self, holds: &mut storage::Holds) -> Result<Vec<String>, storage::StorageError> {
         let verdicts = std::mem::take(&mut self.pending);
         let verdicted = self.held.verdicts(&mut holds.fields, self.ts, verdicts)?;
-        super::held::reject(holds, &verdicted.settled);
+        super::held::reject(holds, &verdicted.settled, self.data.as_ref());
         self.settled = verdicted.settled;
         Ok(verdicted.shown.into_iter().collect())
     }
