@@ -82,7 +82,7 @@ object Drill {
                     page.body.block(entry.id)?.takeIf { it.isText && it.type == "paragraph" }
                 } ?: return
                 page.body.requestFocus(FocusTarget.BlockAt(block.id, TextRange(block.field.text.length)))
-                page.body.focusedBlock.first { it == block.id }
+                page.body.focus.first { it.block == block.id }
                 page.body.openSlash(Body.Slash(block.id, block.field.text.length, ""))
             }
             "format" -> currentPage(workspace)?.let { page ->
@@ -133,7 +133,7 @@ object Drill {
                     body.block(entry.id)?.takeIf { it.isText }
                 } ?: return
                 body.requestFocus(FocusTarget.BlockAt(block.id, TextRange(block.field.text.length)))
-                body.focusedBlock.first { it == block.id }
+                body.focus.first { it.block == block.id }
             }
             "title" -> currentPage(workspace)?.let { page ->
                 page.phase.first { it is PagePhase.Ready }
@@ -442,7 +442,7 @@ object Drill {
         body.focusTarget.first { it == null }
         if (text.isEmpty()) return
         page.typeTitle(page.titleField.text.toString() + "\n", end + 1)
-        val firstBlockId = body.focusedBlock.filterNotNull().first()
+        val firstBlockId = body.focus.mapNotNull { it.block }.first()
         val block = body.block(firstBlockId) ?: return
         for (character in text) {
             block.field.edit {

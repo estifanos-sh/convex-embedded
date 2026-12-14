@@ -172,13 +172,12 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
     val readyPhase = phase as? PagePhase.Ready
     val editable = memberCanEdit && readyPhase?.locked != true
 
-    val focusedBlock by page.body.focusedBlock.collectAsStateWithLifecycle()
-    val titleFocused by page.body.titleFocused.collectAsStateWithLifecycle()
+    val focus by page.body.focus.collectAsStateWithLifecycle()
     val focusTarget by page.body.focusTarget.collectAsStateWithLifecycle()
     val selected by page.body.selected.collectAsStateWithLifecycle()
     val imeVisible = WindowInsets.isImeVisible
     val showToolbar = editable && readyPhase != null &&
-        (imeVisible || focusedBlock != null || titleFocused || focusTarget != null || selected.isNotEmpty())
+        (imeVisible || focus != Focus.Away || focusTarget != null || selected.isNotEmpty())
 
     Column(
         Modifier
@@ -1053,7 +1052,8 @@ private fun EditorToolbar(body: Body, images: Images) {
     val focusManager = LocalFocusManager.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val focusedId by body.focusedBlock.collectAsStateWithLifecycle()
+    val focus by body.focus.collectAsStateWithLifecycle()
+    val focusedId = focus.block
     val selected by body.selected.collectAsStateWithLifecycle()
     val slash by body.slash.collectAsStateWithLifecycle()
     val entries by body.entries.collectAsStateWithLifecycle()

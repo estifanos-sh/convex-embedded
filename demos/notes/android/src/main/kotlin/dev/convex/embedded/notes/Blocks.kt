@@ -286,8 +286,8 @@ fun BlockItem(
     }.collectAsStateWithLifecycle(initialValue = entry.id in body.selected.value)
 
     val focused by remember(body, entry.id) {
-        body.focusedBlock.map { it == entry.id }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = body.focusedBlock.value == entry.id)
+        body.focus.map { it.block == entry.id }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = body.focus.value.block == entry.id)
 
     val dragged by remember(body, entry.id) {
         body.dragging.map { it == entry.id }.distinctUntilChanged()

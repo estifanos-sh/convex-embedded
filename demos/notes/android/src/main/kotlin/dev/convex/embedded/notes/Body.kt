@@ -38,6 +38,18 @@ sealed interface BodyPhase {
     data class Ready(val entries: List<Body.Entry>, val whole: Boolean) : BodyPhase
 }
 
+/** Where the person's caret is: out of the page, in its title, or in one block. */
+sealed interface Focus {
+    data object Away : Focus
+
+    data object Title : Focus
+
+    data class InBlock(val id: BlockId) : Focus
+
+    val block: BlockId?
+        get() = (this as? InBlock)?.id
+}
+
 sealed interface FocusTarget {
     data class TitleAt(val offset: Int) : FocusTarget
 
@@ -70,19 +82,22 @@ class Body(
     private val _phase = MutableStateFlow<BodyPhase>(BodyPhase.Asked)
     val phase: StateFlow<BodyPhase> = _phase.asStateFlow()
 
-    private val _refused = MutableStateFlow<Failure?>(null)
-    private val _blockFailure = MutableStateFlow<Failure?>(null)
+    /** How the last intent ended: answered, or refused with why until the next lands or a retry. */
+    private sealed interface Outcome {
+        data object Answered : Outcome
+
+        data class Refused(val failure: Failure) : Outcome
+    }
+
+    private var outcome: Outcome = Outcome.Answered
     private val _failure = MutableStateFlow<Failure?>(null)
     val failure: StateFlow<Failure?> = _failure.asStateFlow()
 
     private val _focusTarget = MutableStateFlow<FocusTarget?>(null)
     val focusTarget: StateFlow<FocusTarget?> = _focusTarget.asStateFlow()
 
-    private val _focusedBlock = MutableStateFlow<BlockId?>(null)
-    val focusedBlock: StateFlow<BlockId?> = _focusedBlock.asStateFlow()
-
-    private val _titleFocused = MutableStateFlow(false)
-    val titleFocused: StateFlow<Boolean> = _titleFocused.asStateFlow()
+    private val _focus = MutableStateFlow<Focus>(Focus.Away)
+    val focus: StateFlow<Focus> = _focus.asStateFlow()
 
     private val _heldFocus = MutableStateFlow<BlockId?>(null)
     val heldFocus: StateFlow<BlockId?> = _heldFocus.asStateFlow()
@@ -149,18 +164,18 @@ class Body(
 
     fun onBlockFocus(id: BlockId, focused: Boolean) {
         if (focused) {
-            _focusedBlock.value = id
-            _titleFocused.value = false
-        } else if (_focusedBlock.value == id) {
-            _focusedBlock.value = null
+            _focus.value = Focus.InBlock(id)
+        } else if (_focus.value.block == id) {
+            _focus.value = Focus.Away
         }
     }
 
     fun onTitleFocus(focused: Boolean) {
-        _titleFocused.value = focused
         if (focused) {
-            _focusedBlock.value = null
+            _focus.value = Focus.Title
             _slash.value = null
+        } else if (_focus.value == Focus.Title) {
+            _focus.value = Focus.Away
         }
     }
 
@@ -214,14 +229,14 @@ class Body(
     }
 
     fun retry() {
-        _refused.value = null
+        outcome = Outcome.Answered
         refreshFailure()
         for (block in blocks.values) block.title.retry()
     }
 
     private fun refreshFailure() {
-        _blockFailure.value = blocks.values.firstNotNullOfOrNull { it.title.failure.value }
-        _failure.value = _refused.value ?: _blockFailure.value
+        _failure.value = (outcome as? Outcome.Refused)?.failure
+            ?: blocks.values.firstNotNullOfOrNull { it.title.failure.value }
     }
 
     @Stable
@@ -612,7 +627,7 @@ class Body(
     private suspend fun setNow(id: BlockId, type: String, props: Map<String, Any?>) {
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
-        if (_focusedBlock.value == id) _heldFocus.value = id
+        if (_focus.value.block == id) _heldFocus.value = id
         val next = defaults(type) + kept + props
         intent<Unit?>("blocks:set", mapOf("id" to id.raw, "type" to type, "props" to next))
     }
@@ -637,7 +652,7 @@ class Body(
     private suspend fun convert(id: BlockId, type: String, props: Map<String, Any?>, strip: String) {
         val row = blocks[id]?.row ?: return
         val kept = row.props.mapValues { it.value.plain() }.filterKeys { it in SHARED }
-        if (_focusedBlock.value == id) _heldFocus.value = id
+        if (_focus.value.block == id) _heldFocus.value = id
         val next = defaults(type) + kept + props
         intent<Unit?>(
             "blocks:convert",
@@ -849,7 +864,7 @@ class Body(
     val previews = HashMap<String, ImageBitmap>()
 
     fun image(bytes: ByteArray, preview: ImageBitmap, name: String, contentType: String) {
-        val at = _focusedBlock.value?.let(::entry) ?: _entries.value.lastOrNull { it.parent == null }
+        val at = _focus.value.block?.let(::entry) ?: _entries.value.lastOrNull { it.parent == null }
         val upload = Upload(at?.id, at?.parent, preview, name, contentType, bytes)
         _uploads.update { it + upload }
         upload.store()
@@ -863,13 +878,13 @@ class Body(
         running++
         return try {
             serial.withLock { call<T>(name, args) }.also {
-                _refused.value = null
+                outcome = Outcome.Answered
                 refreshFailure()
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            _refused.value = explain(error)
+            outcome = Outcome.Refused(explain(error))
             refreshFailure()
             null
         } finally {
