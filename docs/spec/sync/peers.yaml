@@ -343,7 +343,10 @@ Dialed:
     relay where the key's home relay is its own, else at the book's first local address, and opens
     every address of the book its dial did not go to as a path once the link is up, each on the
     link's first turn after the far end issued it a connection id, where NAT traversal moves it
-    onto a direct path and the relay's backs it (Connection). A path whose validation nothing
+    onto a direct path and the relay's backs it (Connection): a direct path is marked available as
+    it validates, as NAT traversal opens its paths backups (noq-proto 1.7.0,
+    `open_nat_traversed_paths`) and a dialer whose every path is a backup sends on any of them, the
+    relay's among them. A path whose validation nothing
     answers ends after three probe timeouts, QUIC's own path validation (RFC 9000 8.2.4), and a
     path that validated keeps no idle deadline, so an address nothing answers costs a few
     datagrams and never a probe for the life of the link. A QUIC connection

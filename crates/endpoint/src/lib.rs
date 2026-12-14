@@ -1318,6 +1318,9 @@ impl Endpoint {
                 conn.set_path_max_idle_timeout(now, id, None).ok();
                 if direct && Some(id) != relay_path {
                     self.counts.direct += 1;
+                    // docs/spec/sync/peers.yaml, Dialed
+                    #[expect(clippy::unused_result_ok, reason = "a path established is open")]
+                    conn.set_path_status(id, PathStatus::Available).ok();
                     if let Some(relay) = relay_path {
                         #[expect(
                             clippy::unused_result_ok,
