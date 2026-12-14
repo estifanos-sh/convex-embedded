@@ -285,7 +285,7 @@ function Member(props: {
         <ItemTitle>{props.me ? "You" : member.name}</ItemTitle>
         {props.sealed && !props.me && props.unverified ? (
           <ItemDescription className="text-destructive">
-            Their key changed. Verify them again before sharing more.
+            Not verified. Verify them in person before sharing more.
           </ItemDescription>
         ) : null}
       </ItemContent>

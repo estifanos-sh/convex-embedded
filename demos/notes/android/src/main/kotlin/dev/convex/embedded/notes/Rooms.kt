@@ -198,7 +198,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                         )
                                     }
                                     val you = member.user == workspace.user
-                                    val keyChanged = isPrivate && !you && member.user in unverified
+                                    val notVerified = isPrivate && !you && member.user in unverified
                                     ListItem(
                                         content = {
                                             Text(
@@ -209,8 +209,8 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                         },
                                         supportingContent = {
                                             Text(
-                                                if (keyChanged) "Key changed · check codes" else member.role.label,
-                                                color = if (keyChanged) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                if (notVerified) "Not verified · check codes" else member.role.label,
+                                                color = if (notVerified) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         },
                                         leadingContent = { PersonMark(member.user, member.name, 38.dp) },
