@@ -265,10 +265,11 @@ deployment's `/telemetry`):
 import { ConvexEmbeddedClient, EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 
 import { Failures } from "../../../lib/failure";
+import { Peers } from "../../../lib/peers";
+import { Status } from "../../../lib/stance";
 
 import { options } from "./exporter";
 import { Held } from "./held";
-import { Peers } from "./peers";
 import { Router } from "./route";
 import { Titles } from "./titles";
 
@@ -300,32 +301,27 @@ function Properties(props: {
   const tags = [...(props.meta?.tags ?? [])].sort();
 ```
 
-The status line follows the connection with `useConvexConnectionState()`; a write the device
+The status line follows the connection with `client.connectionState()`; a write the device
 committed counts in `inflightMutations` until the deployment settles it, `client.paused()` says
 while sync waits to sign in, and `client.failure()` says when sync stopped for good:
 
-<!-- sample: demos/notes/web/src/status.tsx -->
+<!-- sample: demos/notes/lib/stance.ts -->
 
-```tsx
-export function useSync(): Sync {
-  const connection = useConvexConnectionState();
-  const session = useSyncExternalStore(peers.subscribe, () => peers.state);
-  const outdated = useProtocol() === "mismatched";
-  const failure = useFailure();
-  const paused = usePaused();
-  const link: Link = outdated
-    ? "outdated"
-    : failure !== null
-      ? "stopped"
-      : paused !== null
-        ? "signing"
-        : connection.isWebSocketConnected
-          ? connection.inflightMutations > 0
-            ? "unsettled"
-            : "synced"
-          : connection.hasEverConnected || connection.connectionRetries > 0
-            ? "offline"
-            : "dialed";
+```ts
+  #stance(): Stance {
+    const connection = this.client.connectionState();
+    const session = this.session.get();
+    const links = session.kind === "open" ? session.links : 0;
+    const unsent = connection.inflightMutations;
+    if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
+    const failure = this.client.failure();
+    if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
+    if (this.client.paused() !== null) return { kind: "unsigned", links };
+    if (connection.isWebSocketConnected)
+      return unsent === 0 ? { kind: "synced", links } : { kind: "unsettled", unsent, links };
+    if (away(connection)) return { kind: "offline", unsent, links };
+    return { kind: "dialed", links };
+  }
 ```
 
 A device-only function is a Convex function reference too, imported from its module instead of

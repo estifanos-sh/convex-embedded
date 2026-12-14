@@ -16,7 +16,7 @@ import type { Lead } from "./lead";
 import { device } from "./device";
 import { decodeRequest, invite, state, unlock } from "./keys";
 import type { Joins } from "./joins";
-import type { Linked } from "./linked";
+import type { Peers } from "../../lib/peers";
 import type { Navigator } from "./navigator";
 import { wideWidth } from "./theme";
 
@@ -67,7 +67,7 @@ export class Drill {
     private readonly account: Account,
     private readonly navigator: Navigator,
     private readonly joins: Joins,
-    private readonly linked: Linked,
+    private readonly peers: Peers,
   ) {}
 
   /**
@@ -175,7 +175,7 @@ export class Drill {
       return;
     }
     if (verb === "linked") {
-      await until(this.linked.state, (state) => state.kind === "open" && state.links >= 1);
+      await until(this.peers.state, (state) => state.kind === "open" && state.links >= 1);
       // docs/spec/sync/peers.yaml, Keyrings
       await new Promise<void>((resolve) => {
         const seated = (rooms: readonly unknown[] | undefined) => {
@@ -188,7 +188,7 @@ export class Drill {
     }
     if (verb === "roomed") {
       // docs/spec/sync/peers.yaml, Scope, Homes: a room seats another user.
-      await until(this.linked.state, (state) => state.kind === "open");
+      await until(this.peers.state, (state) => state.kind === "open");
       await new Promise<void>((resolve) => {
         const seated = (rooms: readonly PeerRoom[] | undefined) => {
           if (rooms?.some((room) => room.members.length > 0) === true) resolve();

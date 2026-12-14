@@ -1,0 +1,100 @@
+import type { EmbeddedConnectionError, PausedState } from "@estifanos-sh/convex-embedded/browser";
+import type { SessionState } from "@estifanos-sh/convex-embedded/peer";
+import type { ConnectionState } from "convex/browser";
+
+import { Signal } from "./signal.ts";
+
+/** What a host's client reports about its link: the browser's and React Native's alike. */
+export interface Reports {
+  connectionState(): ConnectionState;
+  subscribeToConnectionState(cb: (state: ConnectionState) => void): () => void;
+  protocol(): "current" | "mismatched";
+  subscribeToProtocol(cb: (protocol: "current" | "mismatched") => void): () => void;
+  failure(): EmbeddedConnectionError | null;
+  subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void;
+  paused(): PausedState;
+  subscribeToPaused(cb: (paused: PausedState) => void): () => void;
+}
+
+/**
+ * Where this device's writes stand, each variant holding only what it says: `links` the account's
+ * devices this one is linked to directly; `unsent` the writes the deployment has not answered,
+ * where they can still go or wait; `code` the typed code sync stopped by (`client.failure()`).
+ * `unsigned` is the session's wait to sign in (`client.paused()`), ahead of the link's own state.
+ */
+export type Stance =
+  | { readonly kind: "synced" | "dialed" | "outdated" | "unsigned"; readonly links: number }
+  | { readonly kind: "unsettled" | "offline"; readonly unsent: number; readonly links: number }
+  | {
+      readonly kind: "stopped";
+      readonly unsent: number;
+      readonly links: number;
+      readonly code: string;
+    };
+
+/** Out of reach of the deployment after reaching it once, whatever else the stance says. */
+function away(connection: ConnectionState): boolean {
+  return (
+    !connection.isWebSocketConnected &&
+    (connection.hasEverConnected || connection.connectionRetries > 0)
+  );
+}
+
+/**
+ * The device's stance, built once at an app's composition root over its client and its peer
+ * session, and written only when what it says changes: a keystroke moves the unsent count, and
+ * the stance only while it says that count. `away` is the link alone, for lines that show only
+ * offline.
+ */
+export class Status {
+  readonly state: Signal<Stance>;
+  readonly away: Signal<boolean>;
+  readonly #stops: readonly (() => void)[];
+
+  constructor(
+    private readonly client: Reports,
+    private readonly session: Signal<SessionState>,
+  ) {
+    this.state = new Signal(this.#stance());
+    this.away = new Signal(away(client.connectionState()));
+    const read = (): void => {
+      const next = this.#stance();
+      if (!Status.#same(this.state.get(), next)) this.state.write(next);
+      this.away.write(away(this.client.connectionState()));
+    };
+    this.#stops = [
+      client.subscribeToConnectionState(read),
+      client.subscribeToProtocol(read),
+      client.subscribeToFailure(read),
+      client.subscribeToPaused(read),
+      session.subscribe(read),
+    ];
+  }
+
+  close(): void {
+    for (const stop of this.#stops) stop();
+  }
+
+  #stance(): Stance {
+    const connection = this.client.connectionState();
+    const session = this.session.get();
+    const links = session.kind === "open" ? session.links : 0;
+    const unsent = connection.inflightMutations;
+    if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
+    const failure = this.client.failure();
+    if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
+    if (this.client.paused() !== null) return { kind: "unsigned", links };
+    if (connection.isWebSocketConnected)
+      return unsent === 0 ? { kind: "synced", links } : { kind: "unsettled", unsent, links };
+    if (away(connection)) return { kind: "offline", unsent, links };
+    return { kind: "dialed", links };
+  }
+
+  static #same(left: Stance, right: Stance): boolean {
+    if (left.kind !== right.kind || left.links !== right.links) return false;
+    if (left.kind === "stopped" && right.kind === "stopped")
+      return left.unsent === right.unsent && left.code === right.code;
+    if ("unsent" in left && "unsent" in right) return left.unsent === right.unsent;
+    return true;
+  }
+}

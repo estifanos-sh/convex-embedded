@@ -1,78 +1,15 @@
-import type { EmbeddedConnectionError, PausedState } from "@estifanos-sh/convex-embedded/native";
-import type { SessionState } from "@estifanos-sh/convex-embedded/peer";
-import type { ConnectionState } from "convex/browser";
-import { useConvexConnectionState } from "convex/react";
 import { useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 
-import { client, linked } from "./client";
+import type { Stance } from "../../lib/stance";
 
-/**
- * Where this device's writes stand (§8.7 Offline, Syncing, Linked), from the connection and the
- * session: said in words, never in a colour. `links` is the account's devices this one is linked
- * to directly; `unsent` the writes this device holds that the deployment has not answered, where a
- * stance can still send or has them waiting; `failure` what sync stopped by (`client.failure()`),
- * its code shown on a press. `unsigned` is the session's wait to sign in (`client.paused()`),
- * ahead of the link's own state, as the web app orders it.
- */
-export type Stance =
-  | { readonly kind: "synced" | "dialed" | "outdated" | "unsigned"; readonly links: number }
-  | { readonly kind: "unsettled" | "offline"; readonly unsent: number; readonly links: number }
-  | {
-      readonly kind: "stopped";
-      readonly unsent: number;
-      readonly links: number;
-      readonly failure: EmbeddedConnectionError;
-    };
+import { standing } from "./client";
 
-export function standing(
-  connection: ConnectionState,
-  protocol: "current" | "mismatched",
-  failure: EmbeddedConnectionError | null,
-  paused: PausedState,
-  session: SessionState,
-): Stance {
-  const links = session.kind === "open" ? session.links : 0;
-  if (protocol === "mismatched") return { kind: "outdated", links };
-  if (failure !== null)
-    return { kind: "stopped", unsent: connection.inflightMutations, links, failure };
-  if (paused !== null) return { kind: "unsigned", links };
-  if (connection.isWebSocketConnected)
-    return connection.inflightMutations === 0
-      ? { kind: "synced", links }
-      : { kind: "unsettled", unsent: connection.inflightMutations, links };
-  if (connection.hasEverConnected || connection.connectionRetries > 0)
-    return { kind: "offline", unsent: connection.inflightMutations, links };
-  return { kind: "dialed", links };
-}
+export type { Stance };
 
-// One identity each, so `useSyncExternalStore` keeps its subscription across renders.
-const protocolChanged = (notify: () => void): (() => void) => client.subscribeToProtocol(notify);
-const protocolNow = (): "current" | "mismatched" => client.protocol();
-const failureChanged = (notify: () => void): (() => void) => client.subscribeToFailure(notify);
-const failureNow = (): EmbeddedConnectionError | null => client.failure();
-const pausedChanged = (notify: () => void): (() => void) => client.subscribeToPaused(notify);
-const pausedNow = (): PausedState => client.paused();
-
-function useProtocol(): "current" | "mismatched" {
-  return useSyncExternalStore(protocolChanged, protocolNow);
-}
-
-function useFailure(): EmbeddedConnectionError | null {
-  return useSyncExternalStore(failureChanged, failureNow);
-}
-
-function usePaused(): PausedState {
-  return useSyncExternalStore(pausedChanged, pausedNow);
-}
-
+/** Where this device's writes stand (§8.7 Offline, Syncing, Linked), said in words, never a colour. */
 export function useStanding(): Stance {
-  const connection = useConvexConnectionState();
-  const protocol = useProtocol();
-  const failure = useFailure();
-  const paused = usePaused();
-  const session = useSyncExternalStore(linked.state.subscribe, linked.state.get);
-  return standing(connection, protocol, failure, paused, session);
+  return useSyncExternalStore(standing.state.subscribe, standing.state.get);
 }
 
 /** How many edits wait here, as a phrase: "3 edits", "1 edit". */
@@ -154,6 +91,6 @@ export function explain(state: Stance): void {
   if (state.kind === "stopped")
     Alert.alert(
       "Syncing stopped",
-      `It starts again when you reopen the app.\n\nCode: ${state.failure.code}`,
+      `It starts again when you reopen the app.\n\nCode: ${state.code}`,
     );
 }

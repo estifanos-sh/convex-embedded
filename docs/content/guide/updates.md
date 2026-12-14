@@ -76,15 +76,10 @@ another wire contract, `"current"` otherwise, and `client.subscribeToProtocol(fn
 with each change, as `subscribeToConnectionState` does. The notes demo shows the prompt in its
 sync badge:
 
-<!-- sample: demos/notes/web/src/lib/protocol.ts -->
+<!-- sample: demos/notes/lib/stance.ts -->
 
 ```ts
-export function useProtocol(): "current" | "mismatched" {
-  return useSyncExternalStore(
-    (notify) => client.subscribeToProtocol(notify),
-    () => client.protocol(),
-  );
-}
+if (this.client.protocol() === "mismatched") return { kind: "outdated", links };
 ```
 
 The badge reads "Update to keep syncing" while it is `"mismatched"`, and goes back to its usual

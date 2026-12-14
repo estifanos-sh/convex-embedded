@@ -1,4 +1,3 @@
-import { useConvexConnectionState } from "convex/react";
 import {
   CloudCheck,
   CloudOff,
@@ -11,62 +10,23 @@ import { useSyncExternalStore, type ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
 
-import { peers, router } from "./lib/client";
-import { useFailure } from "./lib/failure";
-import { usePaused } from "./lib/paused";
-import { useProtocol } from "./lib/protocol";
+import type { Stance } from "../../lib/stance";
+import { router, standing } from "./lib/client";
 
-/** Where the device stands with the deployment. */
-const links = [
+/** Every stance kind, the badge's slot sized to the widest phrase among them. */
+const kinds = [
   "synced",
   "unsettled",
-  "signing",
+  "unsigned",
   "offline",
   "dialed",
   "outdated",
   "stopped",
-] as const;
-type Link = (typeof links)[number];
+] as const satisfies readonly Stance["kind"][];
 
-/** Where sync stands: the link, the writes still to send, and the devices linked directly. */
-export type Sync = {
-  readonly link: Link;
-  readonly unsent: number;
-  readonly links: number;
-  /** The typed code of what stopped sync. */
-  readonly code: string | null;
-};
-
-/**
- * The sync state: the deployment link from Convex's `ConnectionState`, the writes still to send, a
- * wait to sign in (`client.paused()`), the devices this one is linked to directly (`Session.state()`), and what
- * stopped sync (`client.failure()`).
- */
-export function useSync(): Sync {
-  const connection = useConvexConnectionState();
-  const session = useSyncExternalStore(peers.subscribe, () => peers.state);
-  const outdated = useProtocol() === "mismatched";
-  const failure = useFailure();
-  const paused = usePaused();
-  const link: Link = outdated
-    ? "outdated"
-    : failure !== null
-      ? "stopped"
-      : paused !== null
-        ? "signing"
-        : connection.isWebSocketConnected
-          ? connection.inflightMutations > 0
-            ? "unsettled"
-            : "synced"
-          : connection.hasEverConnected || connection.connectionRetries > 0
-            ? "offline"
-            : "dialed";
-  return {
-    link,
-    unsent: connection.inflightMutations,
-    links: session.kind === "open" ? session.links : 0,
-    code: failure?.code ?? null,
-  };
+/** Where sync stands: the device's {@link Stance}, rendering again only when it changes. */
+export function useSync(): Stance {
+  return useSyncExternalStore(standing.state.subscribe, standing.state.get);
 }
 
 /**
@@ -77,14 +37,14 @@ export function useSync(): Sync {
 export function Badge(props: { compact?: boolean }): ReactElement {
   const sync = useSync();
   const said = phrase(sync);
-  const quiet = sync.link === "synced" && sync.links === 0;
+  const quiet = sync.kind === "synced" && sync.links === 0;
   const Glyph = glyph(sync);
   // A narrow header keeps room for the page's name: there the glyph alone says it, its words in
   // its label.
   const short = props.compact === true;
   return (
     <Button
-      variant={sync.link === "stopped" ? "destructive" : "ghost"}
+      variant={sync.kind === "stopped" ? "destructive" : "ghost"}
       size={short ? "icon-sm" : "sm"}
       className={quiet ? "text-muted-foreground" : undefined}
       aria-label={short ? said : undefined}
@@ -107,13 +67,13 @@ export function Badge(props: { compact?: boolean }): ReactElement {
   );
 }
 
-function glyph(sync: Sync): LucideIcon {
+function glyph(sync: Stance): LucideIcon {
   if (sync.links > 0) return RadioTower;
-  switch (sync.link) {
+  switch (sync.kind) {
     case "synced":
       return CloudCheck;
     case "unsettled":
-    case "signing":
+    case "unsigned":
     case "dialed":
       return RefreshCw;
     case "offline":
@@ -129,36 +89,37 @@ function glyph(sync: Sync): LucideIcon {
  * state alone, never a count, which rises and falls with every keystroke ({@link sentences} says
  * it).
  */
-export function phrase(sync: Pick<Sync, "link" | "links">): string {
-  const phase = short[sync.link];
+export function phrase(sync: Pick<Stance, "kind" | "links">): string {
+  const phase = short[sync.kind];
   if (sync.links === 0) return phase;
-  return sync.link === "synced" ? "Linked directly" : `${phase} · linked`;
+  return sync.kind === "synced" ? "Linked directly" : `${phase} · linked`;
 }
 
 const short = {
   synced: "Up to date",
   unsettled: "Sending",
-  signing: "Waiting to sign in",
+  unsigned: "Waiting to sign in",
   offline: "Offline",
   dialed: "Connecting",
   outdated: "Needs a reload",
   stopped: "Stopped",
-} satisfies Record<Link, string>;
+} satisfies Record<Stance["kind"], string>;
 
 /** What the phrase leaves out, in a sentence or two; null while all is well. */
-export function sentences(sync: Sync): string | null {
+export function sentences(sync: Stance): string | null {
+  const unsent = "unsent" in sync ? sync.unsent : 0;
   const here =
-    sync.unsent === 0
+    unsent === 0
       ? "Your edits are saved on this browser."
-      : sync.unsent === 1
+      : unsent === 1
         ? "1 edit is waiting to send."
-        : `${sync.unsent} edits are waiting to send.`;
+        : `${unsent} edits are waiting to send.`;
   const said =
-    sync.link === "offline"
+    sync.kind === "offline"
       ? `Offline. ${here}`
-      : sync.link === "outdated"
+      : sync.kind === "outdated"
         ? `Reload to keep syncing. ${here}`
-        : sync.link === "stopped"
+        : sync.kind === "stopped"
           ? `Syncing stopped. ${here} It starts again when this page reloads.`
           : null;
   const linked =
@@ -173,5 +134,5 @@ export function sentences(sync: Sync): string | null {
 
 /** Every phrase the badge can say, which its slot is sized to. */
 const phrases = [
-  ...new Set(links.flatMap((link) => [0, 1].map((linked) => phrase({ link, links: linked })))),
+  ...new Set(kinds.flatMap((kind) => [0, 1].map((linked) => phrase({ kind, links: linked })))),
 ];

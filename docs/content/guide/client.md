@@ -77,17 +77,12 @@ of the store, and `EMBEDDED_REPLICATION` for the rest ([error codes](/reference/
 change. It holds until the network comes back up or the client starts again, never on a timer.
 Meanwhile local reads and writes go on, queries answer from the store, and every write stays on
 the device, counted in `inflightMutations`. The notes demo's sync badge reads "Sync stopped" and
-shows the code when pressed:
+shows the code when pressed, from the stance it builds over `client.failure()`:
 
-<!-- sample: demos/notes/web/src/lib/failure.ts -->
+<!-- sample: demos/notes/lib/stance.ts -->
 
 ```ts
-export function useFailure(): EmbeddedConnectionError | null {
-  return useSyncExternalStore(
-    (notify) => client.subscribeToFailure(notify),
-    () => client.failure(),
-  );
-}
+if (failure !== null) return { kind: "stopped", unsent, links, code: failure.code };
 ```
 
 Swift publishes it as `watchFailure()` and Kotlin as `failureFlow`

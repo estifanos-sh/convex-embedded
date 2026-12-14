@@ -12,7 +12,7 @@ import { decodeInvite } from "./links";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, ios, type Palette } from "./theme";
-import { listed } from "./together";
+import { listed } from "../../lib/together";
 import { Banner, Button, Empty, Loading } from "./ui";
 
 const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";

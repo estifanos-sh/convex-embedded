@@ -53,7 +53,7 @@ export function Settings(props: { name: string }): ReactElement {
             </ItemContent>
             <ItemActions className="text-sm text-muted-foreground">{phrase(sync)}</ItemActions>
           </Item>,
-          ...(sync.link === "stopped" && sync.code !== null
+          ...(sync.kind === "stopped"
             ? [
                 <Item key="stopped" size="sm">
                   <ItemContent>

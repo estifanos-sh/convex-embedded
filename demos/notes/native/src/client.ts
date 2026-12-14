@@ -6,12 +6,14 @@ import {
 import { AppState, Platform } from "react-native";
 
 import { Failures } from "../../lib/failure";
+import { Peers } from "../../lib/peers";
+import { Status } from "../../lib/stance";
 import { Telemetry } from "../../lib/telemetry";
 
 import { Account } from "./account";
+import { device } from "./device";
 import { Drill } from "./drill";
 import { Joins } from "./joins";
-import { Linked } from "./linked";
 import { Menus } from "./menus";
 import { Navigator } from "./navigator";
 
@@ -55,7 +57,8 @@ class Composition {
   readonly upload = new UploadFetch(this.client).fetch;
   readonly failures = new Failures(EmbeddedError);
   readonly account = new Account();
-  readonly linked = Linked.open(this.client);
+  readonly peers = new Peers(this.client);
+  readonly standing = new Status(this.client, this.peers.state);
   readonly navigator = new Navigator();
   readonly menus = new Menus();
   readonly joins = new Joins(this.client, this.failures);
@@ -65,13 +68,16 @@ class Composition {
     this.account,
     this.navigator,
     this.joins,
-    this.linked,
+    this.peers,
   );
 
   constructor() {
     // A failed open is the client's own failure state (`client.subscribeToFailure`, the stopped
     // stance); the catch only keeps the rejection handled.
     void this.client.open().catch(() => undefined);
+    this.peers
+      .open()
+      .catch((error: unknown) => device.log(`the peer session never opened: ${String(error)}`));
     AppState.addEventListener("change", (state) => {
       if (state !== "active") this.telemetry?.flush();
     });
@@ -85,6 +91,16 @@ declare global {
 
 const composed = (globalThis.__convexEmbeddedDemo ??= new Composition());
 
-export const { client, upload, failures, account, linked, navigator, menus, drill, joins } =
-  composed;
+export const {
+  client,
+  upload,
+  failures,
+  account,
+  peers,
+  standing,
+  navigator,
+  menus,
+  drill,
+  joins,
+} = composed;
 export { joinUrl };

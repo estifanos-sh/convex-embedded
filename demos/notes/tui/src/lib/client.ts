@@ -2,7 +2,7 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/bun";
 
 import { Callback } from "./callback.ts";
 import { Home } from "./home.ts";
-import { Peers } from "./peers.ts";
+import { Peers } from "../../../lib/peers.ts";
 import { FileTokens } from "./tokens.ts";
 
 /**
