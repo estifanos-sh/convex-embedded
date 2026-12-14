@@ -429,9 +429,12 @@ Readback:
     this device reaches it or while it is one, each a probe of the row's keys, never its value: a
     rerun reading R rows of which Δ were written asks of those Δ and the edits. A read the store
     could not answer defers to the result; else the run's value stands where a covered result agrees
-    with it row for row, or an uncovered one shows no local edit worth keeping. A row is applied at
-    the newest commit of the applied writes holding it (sync/pages.yaml, Applied).
+    with it row for row, or an uncovered one shows no local edit worth keeping. A row is an object
+    whose `_id` is a row id: a list item's or tree node's names none, so a run that returns its own
+    row stands over a copy that lacks it whatever nodes the row holds. A row is applied at the newest
+    commit of the applied writes holding it (sync/pages.yaml, Applied).
   from: [queries/watches.Overlay, queries/watches.OwnWrites, principles.Cost]
+  checked: [stale]
 
 Localized:
   rule: >-

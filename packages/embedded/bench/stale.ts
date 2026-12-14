@@ -5,15 +5,23 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import type { Row } from "./verdict";
+import { record } from "./runner/json";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import type { Call, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
+import type { Readback } from "../../../docs/spec/runtime/dispatch.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
 const get = makeFunctionReference<"query">("papers:get");
 const outline = makeFunctionReference<"query">("papers:outline");
+const paged = makeFunctionReference<"query">("kinds:paged");
+const seed = makeFunctionReference<"mutation">("kinds:seed");
+const edit = makeFunctionReference<"mutation">("kinds:edit");
+
+/** A page that holds every row of a run, as the notes demo's drill asks for spaces. */
+const ALL = { numItems: 200, cursor: null };
 
 /** The blocks the device inserts into each paper. */
 const BLOCKS = 40;
@@ -29,7 +37,10 @@ type Before = "released" | "unwatched" | "unsettled" | "offline";
  * (`unsettled`), or released it while a watch of the paper holds the paper ({@link Held}) and inserts
  * and calls offline (`offline`). Every call, and every answer a watch opened after the calls hands,
  * must list every block: online a query call answers the deployment's copy or the device's own
- * writes, never the result a released watch retained from before them.
+ * writes, never the result a released watch retained from before them. Last it inserts a `kinds`
+ * row whose tree holds a node into a run whose list a released watch retained empty, its pushes
+ * held on the device: a fresh watch of the list must show the row as its first answer, since a
+ * tree node's `_id` names no row ({@link Readback}).
  *
  * Each wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes
  * `PREFIX.backend.SCALE.stale.json` and exits 1 when red.
@@ -135,10 +146,50 @@ export class StaleCheck {
         failures.push(`${before}: a fresh watch answered ${JSON.stringify(lengths)} blocks`);
       await call(before, paper, "after the watch");
     }
+
+    stage = "tree";
+    const kinds = `${run}-tree`;
+    await bounded(
+      "the list's first answer",
+      device.until(paged, { run: kinds, paginationOpts: ALL }, () => true),
+    );
+    await device.tamper("pushes");
+    await device.mutation(seed, { run: kinds });
+    const grown = await device.mutation(edit, { run: kinds, kind: "tree", params: [0, 1, 0, 0] });
+    const nested = record(grown) ? grown.nested : undefined;
+    const nodes = record(nested) ? nested.tree : undefined;
+    if (!Array.isArray(nodes) || nodes.length === 0)
+      failures.push(`tree: the edit planted no node: ${JSON.stringify(grown)}`);
+    await device.tampered(1);
+    const trees: number[] = [];
+    await bounded(
+      "a fresh watch to list the row",
+      new Promise<true>((resolve) => {
+        const stop = device.watch<{ page: unknown[] }>(
+          paged,
+          { run: kinds, paginationOpts: ALL },
+          ({ page }) => {
+            trees.push(page.length);
+            if (page.length !== 1) return;
+            stop();
+            resolve(true);
+          },
+        );
+      }),
+    );
+    if (trees.some((length) => length !== 1))
+      failures.push(`tree: a fresh watch answered ${JSON.stringify(trees)} rows`);
+    await device.online(false);
+    await device.tamper(null);
+    await device.online(true);
+    await bounded(
+      "the tree's writes to settle",
+      device.idle().then(() => true),
+    );
     await device.close();
     clearTimeout(guard);
 
-    const counts = { blocks: BLOCKS, calls: answered, watches: watched };
+    const counts = { blocks: BLOCKS, calls: answered, watches: watched, trees };
     for (const failure of failures) console.error(`stale: ${failure}`);
     console.log(`stale: ${JSON.stringify(counts)}`);
     const row: Row = {

@@ -227,6 +227,16 @@ export const listed = replicated.query({
       .collect(),
 });
 
+/** The run's rows a page at a time, as the notes demo's `spaces:list` pages a user's spaces (`bench/stale.ts`). */
+export const paged = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: (ctx, { run, paginationOpts }) =>
+    ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
+});
+
 /** The run's `watch` rows a page at a time, beside `notes` read by id (`bench-core scale device`'s `slotted`). */
 export const slots = replicated.query({
   args: { run: v.string(), notes: v.array(v.id("watch")), paginationOpts: paginationOptsValidator },

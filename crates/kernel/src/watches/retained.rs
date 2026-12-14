@@ -405,7 +405,10 @@ impl Edits {
             }
             Value::Object(fields) => {
                 let mut any = match fields.get("_id") {
-                    Some(Value::String(id)) => self.edited(store, id, true)?,
+                    // docs/spec/runtime/dispatch.yaml, Readback
+                    Some(Value::String(id)) if value::RowId::decode(id).is_some() => {
+                        self.edited(store, id, true)?
+                    }
                     _ => false,
                 };
                 for (_, field) in fields.iter() {
