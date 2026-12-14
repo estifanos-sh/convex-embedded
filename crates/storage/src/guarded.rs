@@ -1,4 +1,4 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Default)]
 pub(crate) struct Guarded<T>(Mutex<T>);
@@ -9,7 +9,14 @@ impl<T> Guarded<T> {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        #[cfg(feature = "counters")]
+        let guard = lsm::counted::locked(&self.0, "store lock wait");
+        #[cfg(not(feature = "counters"))]
+        let guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
     }
 
     pub(crate) fn write(&self, value: T) {

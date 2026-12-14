@@ -213,6 +213,7 @@ impl Counted {
 
 impl Io for Counted {
     fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        let _open = Phase::enter("file open");
         Ok(Self::file(
             self.io.open(name)?,
             Class::of(name),
@@ -221,10 +222,12 @@ impl Io for Counted {
     }
 
     fn delete(&self, name: &str) -> Result<(), Error> {
+        let _delete = Phase::enter("file delete");
         self.io.delete(name)
     }
 
     fn retire(&self, name: &str) -> Result<(), Error> {
+        let _retire = Phase::enter("file retire");
         self.io.retire(name)
     }
 
@@ -295,10 +298,12 @@ impl File for CountedFile {
 
     fn size(&self) -> Result<u64, Error> {
         self.counts.add(self.class, SIZES, 1);
+        let _size = Phase::enter("file size");
         self.file.size()
     }
 
     fn truncate(&self, size: u64) -> Result<(), Error> {
+        let _truncate = Phase::enter("file truncate");
         self.counts.operate(self.class)?;
         self.counts.add(self.class, TRUNCATES, 1);
         self.file.truncate(size)?;
@@ -427,6 +432,23 @@ pub type Hooks = (fn(&'static str), fn());
 /// docs/spec/storage/lsm.yaml, Counted
 #[must_use]
 pub struct Phase;
+
+/// docs/spec/storage/lsm.yaml, Counted
+pub fn locked<'a, T>(
+    mutex: &'a std::sync::Mutex<T>,
+    label: &'static str,
+) -> std::sync::MutexGuard<'a, T> {
+    match mutex.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let _wait = Phase::enter(label);
+            mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    }
+}
 
 impl Phase {
     pub fn enter(label: &'static str) -> Self {

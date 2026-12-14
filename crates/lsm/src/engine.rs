@@ -633,6 +633,9 @@ impl Engine {
     }
 
     pub(crate) fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
+        #[cfg(feature = "counters")]
+        let state = crate::counted::locked(&self.state, "lsm state wait");
+        #[cfg(not(feature = "counters"))]
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.stage == Stage::Ended {
             return Err(Error::Ended);

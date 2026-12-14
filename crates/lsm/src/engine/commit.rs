@@ -59,6 +59,9 @@ impl Engine {
         let Some(budget) = appended? else {
             return Ok(());
         };
+        #[cfg(feature = "counters")]
+        let mut work = crate::counted::locked(&self.work, "lsm work wait");
+        #[cfg(not(feature = "counters"))]
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         #[cfg(feature = "counters")]
         let backpressure = crate::counted::Phase::enter("lsm backpressure");
