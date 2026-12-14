@@ -7,7 +7,7 @@ import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import type { Id } from "../server";
 import type { Kept } from "./applied";
-import type { Fields, Patch, Store } from "./store";
+import type { Fields, Patch, Receipted, Store } from "./store";
 import type { Pair } from "./version";
 import type { Applied, Behind, Cursor, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -45,7 +45,7 @@ export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
 export type Logged = Pick<Fields<"admissions">, "deployed" | "logged">;
 
 /** {@link Behind} */
-export interface Admitted<R extends Logged> {
+export interface Admitted<R extends Logged> extends Receipted {
   admitted(writer: string): Promise<R | null>;
   owe(writer: string, row: R | null, held: Patch<"admissions">): Promise<void>;
 }

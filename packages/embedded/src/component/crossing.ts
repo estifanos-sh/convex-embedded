@@ -885,9 +885,11 @@ export class Cross {
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
     await fences.close();
-    await admissions.file();
     const folded = heads === undefined ? undefined : await heads.log(admissions);
-    if (last) await this.#room.close();
+    if (last) {
+      await this.#room.close();
+      await admissions.file();
+    }
     await admissions.close();
     this.#spent.add("log", logging);
     for (const { pending: each, logged: answered } of answers) await this.#settled(each, answered);
@@ -1075,7 +1077,6 @@ export class Cross {
     const writer = new Writer(new Uint8Array(this.#writer)).hex;
     await rooms.release(writer, pushed.counter);
     await rooms.pass(writer, pushed.claims ?? pushed.failed?.claims ?? []);
-    await admissions.file();
     await admissions.close();
     this.#answer({ ...settled, rows: [] });
     if (settled.outcome === Cross.#unbound().outcome) this.#unbounded = true;

@@ -80,12 +80,21 @@ export interface Store extends Reads, Writes {
   flip(writer: string, counter: number, code: string): Promise<void>;
 }
 
+/** docs/spec/fields/log.yaml, Hold */
+export interface Receipted {
+  receipts(writer: string): Receipts;
+}
+
 export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"admissions">> {
+  private readonly receipted: Receipted;
+
   constructor(
     private readonly writer: MutationCtx,
     rowIds?: ReadonlyMap<string, string>,
+    receipted?: Receipted,
   ) {
     super(writer, rowIds);
+    this.receipted = receipted ?? this;
   }
 
   /** docs/spec/fields/log.yaml, Hold */
@@ -139,8 +148,12 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
     return ConvexStore.nonce();
   }
 
+  receipts(writer: string): Receipts {
+    return new Receipts(this.writer.db, writer);
+  }
+
   async flip(writer: string, counter: number, code: string): Promise<void> {
-    await new Receipts(this.writer.db, writer).flip(counter, code);
+    await this.receipted.receipts(writer).flip(counter, code);
   }
 
   static nonce(this: void): string {

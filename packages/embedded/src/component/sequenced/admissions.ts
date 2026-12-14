@@ -41,7 +41,7 @@ export class Admissions implements Admitted<Logged> {
   #row: Row | undefined;
   readonly #ids = new Map<string, Id<"admissions">>();
   #capabilities: Promise<Capabilities> | undefined;
-  #receipts: Receipts | undefined;
+  readonly #receipts = new Map<string, Receipts>();
 
   constructor(
     private readonly ctx: MutationCtx,
@@ -109,9 +109,12 @@ export class Admissions implements Admitted<Logged> {
     return this.#capabilities;
   }
 
+  /** {@link Held} */
   receipts(writer: string): Receipts {
-    this.#receipts ??= new Receipts(this.ctx.db, writer);
-    return this.#receipts;
+    let receipts = this.#receipts.get(writer);
+    if (receipts === undefined)
+      this.#receipts.set(writer, (receipts = new Receipts(this.ctx.db, writer)));
+    return receipts;
   }
 
   /** {@link Behind} */
@@ -181,7 +184,7 @@ export class Admissions implements Admitted<Logged> {
 
   /** {@link Held} */
   async file(): Promise<void> {
-    await this.#receipts?.close();
+    for (const receipts of this.#receipts.values()) await receipts.close();
   }
 
   /** {@link Behind} */

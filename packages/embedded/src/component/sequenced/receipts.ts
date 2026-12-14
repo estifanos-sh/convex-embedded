@@ -20,22 +20,32 @@ const KEYED_BYTES = "keyed".length + 1 + 2 + 2;
 
 const INDEX = "by_writer_and_through_and_from";
 
-interface Filed {
+interface Stored {
+  readonly kind: "stored";
   readonly docs: readonly Doc<"receipts">[];
   readonly from: number;
   readonly through: number;
   readonly entries: readonly Receipt[];
 }
 
+/** {@link Retired} */
+interface Open {
+  readonly kind: "open";
+  readonly from: number;
+  readonly entries: readonly Receipt[];
+}
+
+type Filed = Stored | Open;
+
 /** {@link Resend} {@link Retired} */
 export class Receipts {
-  #read: Filed | null = null;
+  #read: Stored | null = null;
   readonly #filed: Receipt[] = [];
   #bytes = 0;
 
   constructor(
     private readonly db: MutationCtx["db"],
-    private readonly writer: string,
+    readonly writer: string,
     private readonly under?: number,
   ) {}
 
@@ -51,6 +61,13 @@ export class Receipts {
   }
 
   async #holding(counter: number): Promise<Filed | null> {
+    const open = this.#filed[0];
+    if (
+      open !== undefined &&
+      open.counter <= counter &&
+      counter - open.counter < this.#filed.length
+    )
+      return { kind: "open", from: open.counter, entries: this.#filed };
     const read = this.#read;
     if (read !== null && read.from <= counter && counter - read.from < read.entries.length)
       return read;
@@ -76,7 +93,8 @@ export class Receipts {
             )
             .take(doc.parts ?? 1);
     const parts = docs.flatMap(({ entries }) => entries);
-    const filed = {
+    const filed: Stored = {
+      kind: "stored",
       docs,
       from: doc.from,
       through: doc.through,
@@ -325,7 +343,7 @@ export class Receipts {
           code: "EMBEDDED_INVARIANT",
           message: "a held record's verdict or bare field names no receipt",
         });
-      if (holding !== filed) {
+      if (filed === null || !Receipts.#same(holding, filed)) {
         if (filed !== null) await this.#patch(filed, entries);
         filed = holding;
         entries = [...holding.entries];
@@ -342,8 +360,18 @@ export class Receipts {
     if (filed !== null) await this.#patch(filed, entries);
   }
 
+  static #same(this: void, a: Filed, b: Filed): boolean {
+    return a === b || (a.kind === "open" && b.kind === "open");
+  }
+
   /** {@link Resend} */
   async #patch(filed: Filed, entries: Receipt[]): Promise<void> {
+    if (filed.kind === "open") {
+      this.#filed.splice(0);
+      this.#bytes = 0;
+      for (const entry of entries) await this.file(entry);
+      return;
+    }
     const [doc] = filed.docs;
     if (
       doc !== undefined &&
@@ -360,7 +388,7 @@ export class Receipts {
     await packed.close();
   }
 
-  async #delete(filed: Filed): Promise<void> {
+  async #delete(filed: Stored): Promise<void> {
     for (const { _id } of filed.docs) await this.db.delete("receipts", _id);
     this.#read = null;
   }
@@ -393,7 +421,7 @@ export class Receipts {
     if (filed === null || entry === undefined) return;
     const entries = [...filed.entries];
     entries[at] = { ...entry, fields: [...(entry.fields ?? []), { field }] };
-    if (entries.length === 1) return await this.#patch(filed, entries);
+    if (entries.length === 1 || filed.kind === "open") return await this.#patch(filed, entries);
     await this.#delete(filed);
     let low = 0;
     let high = entries.length;
