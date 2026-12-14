@@ -415,6 +415,8 @@ final class AppModel {
     case watched(Session, AnyCancellable)
   }
   @ObservationIgnored private var peers = Peers.idle
+  /// Holds every failed read again each time the socket opens: what failed offline may answer now.
+  @ObservationIgnored private var reopening: Task<Void, Never>?
 
   init(deploymentUrl: String, siteUrl: String) {
     let provider = SignIn(deployment: deploymentUrl)
@@ -425,7 +427,14 @@ final class AppModel {
       exporter: siteUrl.isEmpty ? nil : Telemetry(site: siteUrl, deployment: deploymentUrl))
     connection = Connection(client, deployed: !deploymentUrl.isEmpty)
     provider.app = self
-    connection.opened = { [weak self] in self?.workspace?.reopen() }
+    let connection = self.connection
+    reopening = Task { [weak self] in
+      var was = connection.link
+      for await link in Observations({ connection.link }) {
+        if link == .online, was != .online { self?.workspace?.reopen() }
+        was = link
+      }
+    }
   }
 
   /// Opens the session, which costs nothing while no other device of the user is reachable

@@ -456,8 +456,6 @@ final class Connection {
 
   private(set) var stance: Stance
   private(set) var link: Link
-  /// Told each time the socket opens.
-  @ObservationIgnored var opened: (() -> Void)?
   /// The client's latest reports, which the stance is read from.
   @ObservationIgnored private var reported: Reported
   @ObservationIgnored private var subscriptions: [AnyCancellable] = []
@@ -510,11 +508,9 @@ final class Connection {
 
   private func report(_ change: (inout Reported) -> Void) {
     change(&reported)
-    let opening = reported.link == .online && link != .online
     if reported.link != link { link = reported.link }
     let next = reported.stance
     if next != stance { stance = next }
-    if opening { opened?() }
   }
 }
 
