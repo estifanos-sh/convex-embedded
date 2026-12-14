@@ -127,10 +127,10 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
                   ios
                     ? sealed && !you
                       ? verified
-                        ? "Verified in person"
+                        ? "Verified"
                         : "Not verified yet"
                       : undefined
-                    : `${roleName(member.role)}${sealed && !you ? (verified ? ". Verified in person" : ". Not verified yet") : ""}`
+                    : `${roleName(member.role)}${sealed && !you ? (verified ? ". Verified" : ". Not verified yet") : ""}`
                 }
                 key={member._id}
                 leading={<Person name={member.name} size={ios ? 32 : 40} user={member.user} />}

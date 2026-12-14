@@ -216,7 +216,7 @@ private struct MemberLine: View {
         Text(me ? "You" : member.name).foregroundStyle(Theme.contentPrimary)
         if space.kind == .private, !me {
           if verified {
-            Text("Verified in person").font(.subheadline).foregroundStyle(Theme.contentSecondary)
+            Text("Verified").font(.subheadline).foregroundStyle(Theme.contentSecondary)
           } else {
             Button("Verify in person", action: verify)
               .font(.subheadline.weight(.medium)).foregroundStyle(Theme.contentPrimary)
