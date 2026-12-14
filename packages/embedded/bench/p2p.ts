@@ -901,12 +901,14 @@ try {
         p50: percentile(ab, 0.5),
         p99: percentile(ab, 0.99),
         max: percentile(ab, 1),
+        ms: ab,
       };
       result.bToA = {
         crossed: ba.length,
         p50: percentile(ba, 0.5),
         p99: percentile(ba, 0.99),
         max: percentile(ba, 1),
+        ms: ba,
       };
       // The relay's traffic still cut and linked with nothing written, over as long as the exchange
       // took: the keepalives and probes the exchange's count also holds. A relayed write is at
