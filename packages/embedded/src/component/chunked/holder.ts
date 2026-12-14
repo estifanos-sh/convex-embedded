@@ -1,4 +1,4 @@
-import { ConvexError, type Infer, v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { inadmissible } from "../../lib/error";
 import { DocumentSize } from "../../lib/size";
@@ -95,6 +95,7 @@ export class Holder {
 
   async run(pages: readonly (readonly HeldField[])[]): Promise<Folded> {
     const answers: { folded: Held; held: boolean }[] = [];
+    const rowed: { rowId: string; logged: number }[] = [];
     const patched = new Patched();
     const left = { bytes: 0, documents: 0 };
     const holds = new Map<string, { held: boolean; left: boolean }>();
@@ -132,9 +133,16 @@ export class Holder {
         left.documents += 1;
       }
       answers.push({ folded: told, held });
+      rowed.push({ rowId: asked.rowId, logged });
     }
-    if ([...holds.values()].some((row) => row.held && row.left))
-      throw new ConvexError({ embeddedUnheld: true });
+    // docs/spec/fields/merge.yaml, Cut; docs/spec/fields/log.yaml, Hold
+    for (const [at, answer] of answers.entries()) {
+      const row = rowed[at];
+      if (row === undefined || !answer.held || holds.get(row.rowId)?.left !== true) continue;
+      answer.held = false;
+      left.bytes += row.logged;
+      left.documents += 1;
+    }
     const crossed = DocumentSize.refusal(patched.largest);
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
     return {
