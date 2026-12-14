@@ -237,7 +237,10 @@ impl Txn<'_> {
             (Some((fields, created)), _) => (fields.clone(), *created),
             (None, Some(image)) => imaged(image, held.as_ref().map_or(0.0, |(_, at)| *at)),
             // docs/spec/sync/peers.yaml, Placed
-            (None, None) => return Ok(Lodged::Unlanded),
+            (None, None) if held.is_none() && hidden.is_none() && before.rowed.is_none() => {
+                return Ok(Lodged::Unlanded);
+            }
+            (None, None) => (Object::new(), 0.0),
         };
         let present = (landed.is_some() || image.is_some()) && hidden.is_none();
         let kinds = &runtime.def.merge_fields;
