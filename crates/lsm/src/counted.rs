@@ -245,10 +245,12 @@ impl File for CountedFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
         self.counts.add(self.class, READS, 1);
         self.counts.add(self.class, FETCHED, buffer.len() as u64);
+        let _read = Phase::enter("file read");
         self.file.read(at, buffer)
     }
 
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        let _write = Phase::enter("file write");
         self.counts.operate(self.class)?;
         let mut size = self.size.load(Ordering::Relaxed);
         if size == UNKNOWN {
