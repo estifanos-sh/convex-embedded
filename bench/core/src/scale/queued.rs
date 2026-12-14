@@ -339,6 +339,16 @@ fn slowest(label: &str, turns: &[&Turn]) {
     let mut ranked: Vec<&Turn> = turns.to_vec();
     ranked.sort_unstable_by_key(|turn| turn[0]);
     let n = ranked.len();
+    println!(
+        "queued {label} middle walls: {}",
+        [30, 35, 40, 45, 50, 55, 60, 65, 70]
+            .iter()
+            .filter_map(|percent| ranked
+                .get(n * percent / 100)
+                .map(|turn| format!("p{percent} {}", ms(turn[0]))))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     mean(
         &format!("{label} middle turn (p40 to p60)"),
         &ranked[n * 2 / 5..n * 3 / 5],
