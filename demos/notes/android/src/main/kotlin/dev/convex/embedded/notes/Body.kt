@@ -256,10 +256,11 @@ class Body(
         val isText: Boolean
             get() = _row.value?.line ?: true
 
-        init {
-            scope.launch {
-                title.failure.collect { refreshFailure() }
-            }
+        private val failing = scope.launch { title.failure.collect { refreshFailure() } }
+
+        fun close() {
+            failing.cancel()
+            refreshFailure()
         }
 
         val input = InputTransformation {
@@ -399,7 +400,7 @@ class Body(
             val id = taken[at].id
             if (id in arrived) continue
             rows.remove(id)
-            blocks.remove(id)
+            blocks.remove(id)?.close()
             if (id in _selected.value) _selected.update { it - id }
             reshaped = true
         }

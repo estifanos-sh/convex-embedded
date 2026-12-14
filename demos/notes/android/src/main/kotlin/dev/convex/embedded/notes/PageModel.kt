@@ -117,54 +117,43 @@ class PageModel(
         .map { state -> state.valueOrNull?.takeIf { it.origin == "rejected" } }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
-    private val _phase = MutableStateFlow<PagePhase>(PagePhase.Asked)
-    val phase: StateFlow<PagePhase> = _phase.asStateFlow()
+    val phase: StateFlow<PagePhase> =
+        combine(entry.state, body.phase, workspace.keys.state) { entryState, bodyPhase, keysState ->
+            val deviceLocked = keysState.valueOrNull?.locked == true
+            val entryCode = entryState.codeOrNull
+            val bodyCode = when (bodyPhase) {
+                is BodyPhase.Failed -> bodyPhase.code
+                else -> null
+            }
+            when {
+                entryCode == EmbeddedErrorCode.SEALED || bodyCode == EmbeddedErrorCode.SEALED ->
+                    PagePhase.Sealed(SealedKind.Forged)
+                entryState is QueryState.Ready && entryState.value?.page?.title?.opened == null && entryState.value != null ->
+                    PagePhase.Sealed(if (deviceLocked) SealedKind.LockedDevice else SealedKind.WaitingForKey)
+                entryState is QueryState.Ready && entryState.value == null ->
+                    PagePhase.Unavailable(Failure.Said("This page is no longer available."))
+                entryState is QueryState.Failed ->
+                    PagePhase.Unavailable(entryState.failure)
+                bodyPhase is BodyPhase.Failed ->
+                    PagePhase.Unavailable(bodyPhase.failure)
+                entryState is QueryState.Ready && entryState.value != null && bodyPhase is BodyPhase.Ready ->
+                    PagePhase.Ready(
+                        icon = entryState.value.page.icon,
+                        tags = entryState.value.meta?.tags.orEmpty(),
+                        locked = entryState.value.meta?.locked == true,
+                    )
+                else -> PagePhase.Asked
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, PagePhase.Asked)
 
     private val _overlay = MutableStateFlow<PageOverlay>(PageOverlay.None)
     val overlay: StateFlow<PageOverlay> = _overlay.asStateFlow()
 
-    private val _failure = MutableStateFlow<Failure?>(null)
-    val failure: StateFlow<Failure?> = _failure.asStateFlow()
+    val failure: StateFlow<Failure?> = combine(title.failure, body.failure) { titleErr, bodyErr -> titleErr ?: bodyErr }
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     private var commentsQuery: Live<List<CommentRow>>? = null
     private val entryWatch = scope.launch { entry.state.collect { syncTitleFromEntry() } }
-
-    init {
-        scope.launch {
-            combine(entry.state, body.phase, workspace.keys.state) { entryState, bodyPhase, keysState ->
-                val deviceLocked = keysState.valueOrNull?.locked == true
-                val entryCode = entryState.codeOrNull
-                val bodyCode = when (bodyPhase) {
-                    is BodyPhase.Failed -> bodyPhase.code
-                    else -> null
-                }
-                when {
-                    entryCode == EmbeddedErrorCode.SEALED || bodyCode == EmbeddedErrorCode.SEALED ->
-                        PagePhase.Sealed(SealedKind.Forged)
-                    entryState is QueryState.Ready && entryState.value?.page?.title?.opened == null && entryState.value != null ->
-                        PagePhase.Sealed(if (deviceLocked) SealedKind.LockedDevice else SealedKind.WaitingForKey)
-                    entryState is QueryState.Ready && entryState.value == null ->
-                        PagePhase.Unavailable(Failure.Said("This page is no longer available."))
-                    entryState is QueryState.Failed ->
-                        PagePhase.Unavailable(entryState.failure)
-                    bodyPhase is BodyPhase.Failed ->
-                        PagePhase.Unavailable(bodyPhase.failure)
-                    entryState is QueryState.Ready && entryState.value != null && bodyPhase is BodyPhase.Ready ->
-                        PagePhase.Ready(
-                            icon = entryState.value.page.icon,
-                            tags = entryState.value.meta?.tags.orEmpty(),
-                            locked = entryState.value.meta?.locked == true,
-                        )
-                    else -> PagePhase.Asked
-                }
-            }.collect { _phase.value = it }
-        }
-        scope.launch {
-            combine(title.failure, body.failure) { titleErr, bodyErr ->
-                titleErr ?: bodyErr
-            }.collect { _failure.value = it }
-        }
-    }
 
     @OptIn(ExperimentalFoundationApi::class)
     private fun syncTitleFromEntry() {
