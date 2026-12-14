@@ -232,6 +232,9 @@ export class Mutation {
         const { folded } = hosted;
         rows.push({
           field: ref,
+          table,
+          rowId,
+          name: field,
           value: folded.kind === "folded" && folded.value !== undefined ? folded.value : written,
           writer: hosted.row.writer,
           index: hosted.row.index,

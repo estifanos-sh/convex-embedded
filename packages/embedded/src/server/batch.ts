@@ -706,6 +706,9 @@ export const steppedValidator = () =>
           v.array(
             v.object({
               field: v.string(),
+              table: v.string(),
+              rowId: v.string(),
+              name: v.string(),
               value: v.any(),
               writer: v.string(),
               index: v.number(),

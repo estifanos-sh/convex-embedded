@@ -646,7 +646,7 @@ export class Cross {
         ? []
         : await heads.judge(pushed, prepared, ran.held.held, ran.held.wrote, this.#hosted);
     if (heads !== undefined && ran.held?.hosted !== undefined)
-      await heads.hosted(ran.held.hosted, pushed.counter);
+      await heads.hosted(ran.held.hosted, pushed.counter, (id) => this.#minted.get(id));
     if (heads !== undefined && ran.held !== undefined)
       for (const { field, table, rowId, name, left } of ran.held.held) {
         const row = key({ table, rowId });

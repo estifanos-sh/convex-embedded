@@ -150,8 +150,18 @@ export class Heads {
     return this.#push.reject(record);
   }
 
-  /** {@link Cut} */
-  async hosted(rows: readonly HostedRow[], record: number): Promise<void> {
+  /** {@link Cut}, {@link Born} */
+  async hosted(
+    hosted: readonly HostedRow[],
+    record: number,
+    local: (id: string) => string | undefined,
+  ): Promise<void> {
+    const rows = hosted.map((row) => ({
+      ...row,
+      field:
+        this.#at.get(`${row.table}\u0000${local(row.rowId) ?? row.rowId}\u0000${row.name}`) ??
+        row.field,
+    }));
     for (const { field, value } of rows) {
       const row = this.#rows.get(field);
       if (row === undefined) continue;
