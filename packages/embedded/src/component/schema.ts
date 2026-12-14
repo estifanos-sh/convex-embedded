@@ -371,6 +371,8 @@ export default defineSchema({
     next: v.number(),
     writers: v.number(),
     bytes: v.number(),
+    /** docs/spec/fields/merge.yaml, Floor */
+    weight: v.number(),
     seed: v.string(),
     cursor: cursorValidator(),
     /** docs/spec/fields/log.yaml, Reseeded */

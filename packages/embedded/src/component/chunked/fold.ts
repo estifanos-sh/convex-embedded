@@ -262,7 +262,7 @@ export class Folder {
     value: Value,
     bodies: Bodies,
     seed?: string,
-  ): Promise<{ control: Fields<"chunkHeads">; field: Field }> {
+  ): Promise<{ control: Omit<Fields<"chunkHeads">, "weight">; field: Field }> {
     const first = Field.first(asked, asked.kind, value, seed);
     const control = { ...first.control, ...bodies.state(first.state.encode(), undefined) };
     await this.#lay(first, asked.field);
@@ -281,13 +281,17 @@ export class Folder {
   }
 
   /** {@link Reseeded} */
-  async #replace(field: string, control: Stored): Promise<void> {
+  async #replace(field: string, control: Stored): Promise<number> {
+    let dropped = 0;
     for (const doc of await this.store.bodies(field))
-      if (doc.address !== undefined || (doc.inc !== 0 && doc.inc <= control.next))
+      if (doc.address !== undefined || (doc.inc !== 0 && doc.inc <= control.next)) {
         await this.store.delete("chunkBodies", doc._id);
+        dropped += doc.chunk.byteLength;
+      }
     for (const doc of await this.store.maps(field, ALL))
       if (doc.address !== undefined || doc.inc <= control.next)
         await this.store.delete("chunkMaps", doc._id);
+    return dropped;
   }
 
   /** {@link Isolated} {@link Raw} {@link Reseeded} */
@@ -304,7 +308,7 @@ export class Folder {
       this.#named.set(asked.named.writer, asked.named.index);
     const bodies = new Bodies(this.store, asked.field, born);
     const own = asked.own ?? [];
-    let opened: { control: Fields<"chunkHeads">; field: Field | undefined };
+    let opened: { control: Omit<Fields<"chunkHeads">, "weight">; field: Field | undefined };
     if (stored === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
       if (
@@ -346,8 +350,9 @@ export class Folder {
     await field.adopted(from);
     const laid = unnamedValue(field.kind, from) ? field.digest(await field.value(from)) : undefined;
     const first = stored === null ? undefined : field.first;
+    let weight = stored === null ? 0 : stored.weight - stored.state.byteLength;
     if (stored !== null && first !== undefined) {
-      await this.#replace(asked.field, stored);
+      weight -= await this.#replace(asked.field, stored);
       await this.#lay(first, asked.field);
     }
     const chain = field.chain;
@@ -470,10 +475,11 @@ export class Folder {
     }
     const outside = !sameVersion(asked.entry, control.row);
     if (!changed && !outside) {
-      if (stored === null) {
-        await this.store.insert("chunkHeads", control);
-        await bodies.flush();
-      }
+      if (stored === null)
+        await this.store.insert("chunkHeads", {
+          ...control,
+          weight: (await bodies.flush()) + control.state.byteLength,
+        });
       return { kind: "idle" };
     }
     const value = await field.value(row);
@@ -487,6 +493,7 @@ export class Folder {
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
     const state = bodies.state(placed.encode(), control.parts);
+    weight += (await bodies.flush()) + state.state.byteLength;
     const folds = new Folds(this.store);
     const starting = sameVersion(control.version, FIRST);
     const followed = (starting || chain.length === 0) && !field.raw && field.next === control.next;
@@ -500,7 +507,7 @@ export class Folder {
             digest: starting ? field.digest(from) : control.digest,
           },
           this.#landed,
-          { kept: control.kept ?? 0, bytes: field.bytes },
+          { kept: control.kept ?? 0, weight },
         )
       : control.kept;
     const patch = {
@@ -513,6 +520,7 @@ export class Folder {
       next: field.next,
       writers: given.n,
       bytes: field.bytes,
+      weight,
       cursor,
       ...(first === undefined
         ? {}
@@ -528,7 +536,6 @@ export class Folder {
         ? await this.store.insert("chunkHeads", { ...control, ...patch })
         : stored._id;
     if (stored !== null) await this.store.patch("chunkHeads", id, patch);
-    await bodies.flush();
     this.#wrote = { control: { ...control, ...patch, _id: id }, handed };
     return {
       kind: "folded",

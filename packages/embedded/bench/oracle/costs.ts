@@ -14,7 +14,7 @@ import { type Conflict, type Read, Versions } from "./store";
 import type { Failure } from "./system";
 
 /** What one operation may touch of a table: documents for the operation, for each record it
- * carries (a pass's step, each row it covers; a retire step, each counter it passes), and for each fold it runs (a push's holds, a settle's one) {@link RETIRED}, each named
+ * carries (a pass's step, each row it covers; a retire step, each counter it passes), and for each fold it runs, one a held field's head it writes (a push's call holds each field its records name) {@link RETIRED}, each named
  * by the rule that requires it. A table no row names allows none. */
 interface Touch {
   readonly base: number;
@@ -168,7 +168,7 @@ export class Costs {
     }
     if (!push && !op.job) return out;
     const carried = Math.max(1, records);
-    const holds = op.crossed.filter((name) => name === "fields:push").length;
+    const folds = Math.max(1, op.tabled.written.chunkHeads ?? 0);
     for (const what of ["read", "written"] as const)
       for (const [table, n] of Object.entries(op.tabled[what])) {
         if (!COMPONENT.has(table)) continue;
@@ -178,7 +178,7 @@ export class Costs {
             ? ROWS * carried
             : (touch.base + touch.record * carried) *
                 (what === "read" && !push && touch.rewritten === true ? 2 : 1) +
-              (touch.retired === true ? Math.max(1, holds) * RETIRED : 0);
+              (touch.retired === true ? folds * RETIRED : 0);
         if (n <= bound) continue;
         out.push(
           this.add(

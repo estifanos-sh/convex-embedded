@@ -310,9 +310,12 @@ Floor:
 
     A held field's floor is the version its oldest kept fold folded past: each fold that moves a
     started field's version keeps the records it applied (fields/log.yaml, Follow) unless they
-    alone outweigh the field, then deletes its oldest kept folds while those kept outweigh it, so
-    what a field keeps for its followers never outweighs the field, and a follower further behind
-    is answered the documents written past its version, which never do either. A fold that re-seeds after an outside write,
+    alone outweigh the field's stored bytes, its head's state and chunk bodies as written (a
+    running total its control keeps, so the check reads nothing); a fold that keeps its records
+    while those kept outweigh the field then deletes its oldest kept fold, one a fold, so a fold
+    touches a bounded number of kept folds, the count it keeps never grows while they outweigh the
+    field, and each kept fold's records never outweighed the field it folded; a follower further behind
+    is answered the documents written past its version. A fold that re-seeds after an outside write,
     holds the field raw or numbers a document (a split or a re-key, fields/log.yaml, Repointed)
     keeps nothing, so no follow reaches past it and the floor collects the folds before it as it
     passes them; a field started again keeps none. Deleting a fold

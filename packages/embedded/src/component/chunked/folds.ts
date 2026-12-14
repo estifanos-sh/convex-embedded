@@ -51,7 +51,7 @@ export class Folds {
       digest,
     }: { from: Version; version: Version; next: number; digest: string },
     landed: readonly Landed[],
-    { kept, bytes }: { kept: number; bytes: number },
+    { kept, weight }: { kept: number; weight: number },
   ): Promise<number> {
     const shell = {
       field,
@@ -65,8 +65,8 @@ export class Folds {
     };
     const room = LIMITS.documentBytes - DocumentSize.measure(shell, LIMITS.longestId);
     const encoded = landed.map(Folds.#record);
-    const weight = encoded.reduce((sum, record) => sum + record.length, 0);
-    if (weight > bytes) return kept;
+    const applied = encoded.reduce((sum, record) => sum + record.length, 0);
+    if (applied > weight) return kept;
     let wrote = 0;
     let part = 0;
     let at = 0;
@@ -93,11 +93,11 @@ export class Folds {
       at = end;
     } while (at < encoded.length);
     let held = kept + wrote;
-    if (held <= bytes) return held;
+    if (held <= weight) return held;
     let retiring: number | undefined;
     for await (const doc of this.store.kept(field)) {
       if (doc.counter === version.counter) break;
-      if (doc.counter !== retiring && held <= bytes) break;
+      if (doc.counter !== retiring && (retiring !== undefined || held <= weight)) break;
       retiring = doc.counter;
       await this.store.delete("chunkFolds", doc._id);
       held -= Folds.#size(doc);

@@ -30,6 +30,10 @@ use super::heavy::Socket;
 
 const RUN: &str = "r:restored";
 const TEXT: &str = "abcdefghij";
+/// The short note's text, which one fold's records outweigh as a rendered value.
+const SHORT: &str = "a";
+/// The keystroke the device types after its save, which its restore takes out again.
+const OWN: &str = "Y";
 /// The keystroke the other client types at the note's start while the device restores.
 const TYPED: &str = "X";
 
@@ -227,10 +231,15 @@ fn hosted(socket: &mut Socket, id: &str) -> Result<(String, Vec<f64>), String> {
 /// A flagged run's note, written by another client, held by the device's watches as the check's
 /// device holds it, and its savepoint by the device, its watches numbered from `first`: the note's
 /// id and what the save answered.
-fn held(driven: &mut Driven, socket: &mut Socket, first: u32) -> Result<(String, Value), String> {
+fn held(
+    driven: &mut Driven,
+    socket: &mut Socket,
+    first: u32,
+    text: &str,
+) -> Result<(String, Value), String> {
     let born = socket.write(
         "notes:born",
-        &serde_json::json!({ "run": RUN, "text": TEXT, "items": 5 }),
+        &serde_json::json!({ "run": RUN, "text": text, "items": 5 }),
     )?;
     let id = born.as_str().ok_or("notes:born returned no id")?.to_owned();
     socket.write("notes:flag", &serde_json::json!({ "run": RUN }))?;
@@ -292,11 +301,92 @@ fn outcomes(socket: &mut Socket) -> Vec<String> {
     outcomes
 }
 
+/// A third note of one character, the device's own keystroke typed after its save: offline, the
+/// device restores the savepoint while the other client types at its start, so the restore's push
+/// rebuilds the field's frontier from the folds its floor keeps (docs/spec/fields/merge.yaml,
+/// Floor), which a short field keeps as a long one does.
+#[derive(Default)]
+struct Short {
+    saved: String,
+    pushed: String,
+    landed: String,
+    rejected_before: usize,
+    rejected_after: usize,
+    outcomes: Vec<String>,
+}
+
+impl Short {
+    fn failures(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        let expected = format!("{TYPED}{}", self.saved);
+        for (when, text) in [
+            ("as the push left the row", &self.pushed),
+            ("settled", &self.landed),
+        ] {
+            if *text != expected {
+                failures.push(format!(
+                    "short: text {text:?} {when}, not {expected:?}: saved {:?} and {TYPED:?} typed concurrently",
+                    self.saved
+                ));
+            }
+        }
+        if self.rejected_after != self.rejected_before {
+            failures.push(format!(
+                "short: rejected revisions {} before, {} after",
+                self.rejected_before, self.rejected_after
+            ));
+        }
+        failures
+    }
+}
+
+fn short(driven: &mut Driven, socket: &mut Socket) -> Result<Short, String> {
+    let (id, saved) = held(driven, socket, 9, SHORT)?;
+    let rev_id = text(field(&saved, &["revId"])).ok_or("history:save named no revId")?;
+    let mut short = Short {
+        saved: text(field(&saved, &["text"])).unwrap_or_default(),
+        ..Short::default()
+    };
+    driven.call(
+        CallKind::Mutation,
+        "notes:edit",
+        &object(&[
+            ("id", Value::String(id.clone())),
+            ("pos", Value::Float64(1.0)),
+            ("remove", Value::Float64(0.0)),
+            ("text", Value::String(OWN.to_owned())),
+            ("mode", Value::String("type".to_owned())),
+        ]),
+    )?;
+    socket.answer(driven)?;
+    short.rejected_before = rejected(driven, socket, &id)?.len();
+    socket.heard = Some(Vec::new());
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "history:restore",
+        &object(&[
+            ("id", Value::String(id.clone())),
+            ("revId", Value::String(rev_id)),
+        ]),
+    )?;
+    socket.write(
+        "notes:edit",
+        &serde_json::json!({ "id": id, "pos": 0, "remove": 0, "text": TYPED, "mode": "type" }),
+    )?;
+    short.pushed = pushed(driven, socket, &id)?.0;
+    short.outcomes = outcomes(socket);
+    short.landed = hosted(socket, &id)?.0;
+    short.rejected_after = rejected(driven, socket, &id)?.len();
+    Ok(short)
+}
+
 /// A second note, saved; offline, the device drops its first item and restores the savepoint in
 /// one call while the other client drops the first item too and appends `101`, so the drop's
 /// deployment handler drops the next and the call corrects it before it judges the restore.
 fn corrected(driven: &mut Driven, socket: &mut Socket) -> Result<Corrected, String> {
-    let (id, saved) = held(driven, socket, 5)?;
+    let (id, saved) = held(driven, socket, 5, TEXT)?;
     let rev_id = text(field(&saved, &["revId"])).ok_or("history:save named no revId")?;
     let mut corrected = Corrected {
         saved: ns(field(&saved, &["items"])),
@@ -324,11 +414,11 @@ fn corrected(driven: &mut Driven, socket: &mut Socket) -> Result<Corrected, Stri
     Ok(corrected)
 }
 
-fn restored(pack: &str, program: &str, dir: &Path) -> Result<(Restored, Corrected), String> {
+fn restored(pack: &str, program: &str, dir: &Path) -> Result<(Restored, Corrected, Short), String> {
     let mut driven = Driven::opened(pack, &dir.join("restored"), true, &|_| Ok(()))?;
     let mut socket = Socket::open(program)?;
-    let ran = (|| -> Result<(Restored, Corrected), String> {
-        let (id, saved) = held(&mut driven, &mut socket, 1)?;
+    let ran = (|| -> Result<(Restored, Corrected, Short), String> {
+        let (id, saved) = held(&mut driven, &mut socket, 1, TEXT)?;
         let rev_id = text(field(&saved, &["revId"])).ok_or("history:save named no revId")?;
         let mut restored = Restored {
             saved: ns(field(&saved, &["items"])),
@@ -353,6 +443,18 @@ fn restored(pack: &str, program: &str, dir: &Path) -> Result<(Restored, Correcte
         socket.answer(&mut driven)?;
         socket.write("history:drop", &serde_json::json!({ "id": id, "at": 0 }))?;
         socket.write("notes:append", &serde_json::json!({ "id": id, "n": 100 }))?;
+        socket.answer(&mut driven)?;
+        driven.call(
+            CallKind::Mutation,
+            "notes:edit",
+            &object(&[
+                ("id", Value::String(id.clone())),
+                ("pos", Value::Float64(5.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String(OWN.to_owned())),
+                ("mode", Value::String("type".to_owned())),
+            ]),
+        )?;
         socket.answer(&mut driven)?;
         let before = rejected(&mut driven, &mut socket, &id)?;
         restored.rejected_before = before.iter().map(|each| each.rev_id.clone()).collect();
@@ -393,7 +495,8 @@ fn restored(pack: &str, program: &str, dir: &Path) -> Result<(Restored, Correcte
             restored.after = Some(hosted(&mut socket, &id)?);
         }
         let corrected = corrected(&mut driven, &mut socket)?;
-        Ok((restored, corrected))
+        let short = short(&mut driven, &mut socket)?;
+        Ok((restored, corrected, short))
     })();
     socket.close();
     drop(driven);
@@ -410,12 +513,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         std::path::PathBuf::from,
     );
     let pass = match restored(pack, program, &dir) {
-        Ok((restored, corrected)) => {
-            let failures = [restored.failures(), corrected.failures()].concat();
+        Ok((restored, corrected, short)) => {
+            let failures = [restored.failures(), corrected.failures(), short.failures()].concat();
             println!(
                 "gate {}",
                 serde_json::json!({
-                    "gate": "a restore keeps the concurrent append and keystroke as its push leaves the row, behind a corrected drop too, archives nothing, and a refused write's revision restores",
+                    "gate": "a restore keeps the concurrent append and keystroke as its push leaves the row, behind a corrected drop too and on a short field, archives nothing, and a refused write's revision restores",
                     "saved": restored.saved,
                     "pushed": restored.pushed,
                     "restored": restored.landed,
@@ -425,6 +528,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                         "pushed": corrected.pushed,
                         "restored": corrected.landed,
                         "outcomes": corrected.outcomes,
+                    },
+                    "short": {
+                        "text": { "saved": short.saved, "pushed": short.pushed, "restored": short.landed },
+                        "rejectedBefore": short.rejected_before,
+                        "rejectedAfter": short.rejected_after,
+                        "outcomes": short.outcomes,
                     },
                     "rejectedBefore": restored.rejected_before.len(),
                     "rejectedAfter": restored.rejected_after.len(),

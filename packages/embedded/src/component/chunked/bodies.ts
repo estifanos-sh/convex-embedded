@@ -5,6 +5,7 @@ import { Parts } from "./parts";
 import { type Store, stored } from "./store";
 import type { Parted } from "../../../../../docs/spec/fields/log.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
 
 export interface Held {
   readonly state: ArrayBuffer;
@@ -19,11 +20,16 @@ interface Due {
   readonly from: number;
 }
 
+interface Part {
+  readonly id: Id<"chunkBodies">;
+  readonly bytes: number;
+}
+
 const keyed = (inc: number, address: Address | undefined): string =>
   address === undefined ? `${inc}` : `${inc} ${JSON.stringify(address)}`;
 
 export class Bodies {
-  readonly #held = new Map<string, Id<"chunkBodies">[]>();
+  readonly #held = new Map<string, Part[]>();
   readonly #due = new Map<string, Due>();
 
   constructor(
@@ -32,13 +38,15 @@ export class Bodies {
     private readonly born = false,
   ) {}
 
-  async #read(inc: number, address: Address | undefined): Promise<Id<"chunkBodies">[]> {
+  async #read(inc: number, address: Address | undefined): Promise<Part[]> {
     const key = keyed(inc, address);
     const held = this.#held.get(key);
     if (held !== undefined) return held;
     const read = this.born
       ? []
-      : (await this.store.parts(this.field, [inc], address)).flat().map((doc) => doc._id);
+      : (await this.store.parts(this.field, [inc], address))
+          .flat()
+          .map((doc) => ({ id: doc._id, bytes: doc.chunk.byteLength }));
     this.#held.set(key, read);
     return read;
   }
@@ -58,33 +66,43 @@ export class Bodies {
     return { state: stored(first), ...(rest.length === 0 ? {} : { parts: rest.length }) };
   }
 
-  async flush(): Promise<void> {
-    for (const due of this.#due.values()) await this.#parts(due);
+  /** {@link Floor} */
+  async flush(): Promise<number> {
+    let grown = 0;
+    for (const due of this.#due.values()) grown += await this.#parts(due);
     this.#due.clear();
+    return grown;
   }
 
-  async #parts({ inc, address, pieces, from }: Due): Promise<void> {
+  async #parts({ inc, address, pieces, from }: Due): Promise<number> {
     const held = await this.#read(inc, address);
-    const written: Id<"chunkBodies">[] = [];
+    const written: Part[] = [];
+    let grown = 0;
     for (const [at, piece] of pieces.entries()) {
-      const id = held[at];
+      const was = held[at];
       const part = from + at;
-      if (id === undefined)
-        written.push(
-          await this.store.insert("chunkBodies", {
+      grown += piece.byteLength - (was?.bytes ?? 0);
+      if (was === undefined)
+        written.push({
+          id: await this.store.insert("chunkBodies", {
             field: this.field,
             ...(address === undefined ? {} : { address: [...address] }),
             inc,
             ...(part === 0 ? {} : { part }),
             chunk: stored(piece),
           }),
-        );
+          bytes: piece.byteLength,
+        });
       else {
-        await this.store.patch("chunkBodies", id, { chunk: stored(piece) });
-        written.push(id);
+        await this.store.patch("chunkBodies", was.id, { chunk: stored(piece) });
+        written.push({ id: was.id, bytes: piece.byteLength });
       }
     }
-    for (const id of held.slice(pieces.length)) await this.store.delete("chunkBodies", id);
+    for (const { id, bytes } of held.slice(pieces.length)) {
+      await this.store.delete("chunkBodies", id);
+      grown -= bytes;
+    }
     this.#held.set(keyed(inc, address), written);
+    return grown;
   }
 }

@@ -129,7 +129,7 @@ interface Taken {
   readonly keys: Set<string>;
 }
 
-export type Control = Omit<Fields<"chunkHeads">, "state" | "parts">;
+export type Control = Omit<Fields<"chunkHeads">, "state" | "parts" | "weight">;
 
 export type Stored = Fields<"chunkHeads"> & { readonly _id: Id<"chunkHeads"> };
 
