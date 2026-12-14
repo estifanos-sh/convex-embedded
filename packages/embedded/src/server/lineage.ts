@@ -31,6 +31,12 @@ import type { Addressed, Calls, Runs } from "../../../../docs/spec/mutations/rep
 import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
 import type { Uninserted, Row as RowLaw, Carried } from "../../../../docs/spec/fields/lineage.yaml";
 
+/** {@link Carried}, {@link Behind} */
+interface Hosted {
+  readonly id: string;
+  readonly kind: "inserted" | "behind";
+}
+
 type Ctx =
   | Pick<GenericQueryCtx<GenericDataModel>, "db" | "meta" | "runQuery">
   | Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
@@ -40,7 +46,7 @@ export class Lineages {
   /** {@link Behind} */
   readonly #held = {
     inserted: new Map<string, { readonly table: string; readonly lineage: string }>(),
-    minted: new Map<string, string>(),
+    minted: new Map<string, Hosted>(),
   };
   #took: readonly { table: string; id: string; localId?: string }[] = [];
   readonly #read = new Map<string, string>();
@@ -64,7 +70,7 @@ export class Lineages {
     return this.#held.inserted;
   }
 
-  get #minted(): ReadonlyMap<string, string> {
+  get #minted(): ReadonlyMap<string, Hosted> {
     this.#take();
     return this.#held.minted;
   }
@@ -79,8 +85,13 @@ export class Lineages {
 
   /** {@link Carried} */
   inserted(table: string, hosted: string, lineage: string): void {
+    this.#hold(table, lineage, { id: hosted, kind: "inserted" });
+  }
+
+  /** {@link Carried}, {@link Behind} */
+  #hold(table: string, lineage: string, hosted: Hosted): void {
     this.#take();
-    this.#held.inserted.set(hosted, { table, lineage });
+    this.#held.inserted.set(hosted.id, { table, lineage });
     this.#held.minted.set(lineage, hosted);
   }
 
@@ -109,7 +120,7 @@ export class Lineages {
       if (typeof named === "string") looked.set(id, named);
     }
     if (looked.size === 0 && this.#minted.size === 0) return args;
-    const hosted = (id: string): string | undefined => looked.get(id) ?? this.#minted.get(id);
+    const hosted = (id: string): string | undefined => looked.get(id) ?? this.#minted.get(id)?.id;
     const rewrite = (held: unknown): unknown => {
       if (typeof held === "string") return hosted(held) ?? held;
       if (Array.isArray(held)) {
@@ -286,7 +297,8 @@ export class Lineages {
     );
     return references.map((held) =>
       held.flatMap(({ path, table: owner, id }) => {
-        const hosted = local.get(id) ?? found.get(`${owner}\u0000${id}`) ?? this.#behind(owner, id);
+        const hosted =
+          local.get(id)?.id ?? found.get(`${owner}\u0000${id}`) ?? this.#behind(owner, id);
         if (hosted === id) return [];
         this.#read.set(`${owner}\u0000${hosted}`, id);
         return [{ path, id: hosted }];
@@ -304,7 +316,7 @@ export class Lineages {
   spelled(id: string): string | undefined {
     const table = Minted.owner(id);
     const found = table === undefined ? undefined : this.#found.get(`${table}\u0000${id}`);
-    return typeof found === "string" ? found : this.#minted.get(id);
+    return typeof found === "string" ? found : this.#minted.get(id)?.id;
   }
 
   /** {@link Runs} */
@@ -442,7 +454,7 @@ export class Lineages {
     for (const id of ids) {
       const owner = Minted.owner(id);
       if (owner === undefined && id.length > LIMITS.longestId) continue;
-      const hosted = this.#minted.get(id);
+      const hosted = this.#minted.get(id)?.id;
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
       for (const table of this.installation.walks.keys()) {
         const key = `${table}\u0000${id}`;
@@ -501,12 +513,16 @@ export class Lineages {
   ): Promise<Field[]> {
     const mints = this.#mints(fields.map(({ rowId }) => rowId));
     const local = this.#minted;
-    for (const id of mints.keys()) if (local.has(id)) mints.delete(id);
+    const taken = (id: string): string | undefined => {
+      const hosted = local.get(id);
+      return hosted?.kind === "inserted" ? hosted.id : undefined;
+    };
+    for (const id of mints.keys()) if (taken(id) !== undefined) mints.delete(id);
     const found = await this.#look([...mints.values()]);
     return fields.map((field) => {
       const minted = mints.get(field.rowId);
       const hosted =
-        local.get(field.rowId) ??
+        taken(field.rowId) ??
         (minted === undefined ? undefined : found.get(`${minted.table}\u0000${minted.lineage}`));
       return typeof hosted === "string" ? { ...field, rowId: hosted } : field;
     });
@@ -517,7 +533,8 @@ export class Lineages {
     return rows.flatMap((row) => {
       const table = Minted.owner(row.rowId);
       if (table === undefined) return [row];
-      const hosted = this.#minted.get(row.rowId) ?? this.#found.get(`${table}\u0000${row.rowId}`);
+      const hosted =
+        this.#minted.get(row.rowId)?.id ?? this.#found.get(`${table}\u0000${row.rowId}`);
       return typeof hosted === "string" ? [{ ...row, rowId: hosted }] : [];
     });
   }
@@ -550,7 +567,7 @@ export class Lineages {
     const internal = new Uint8Array(16);
     Minted.decode(id)?.pack(internal, 0);
     const hosted = TableNumber.encode(number, internal);
-    this.inserted(table, hosted, id);
+    this.#hold(table, id, { id: hosted, kind: "behind" });
     return hosted;
   }
 
