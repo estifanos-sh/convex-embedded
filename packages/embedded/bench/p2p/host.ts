@@ -37,6 +37,8 @@ export interface Host {
   readonly name: string;
   readonly lines: Lines;
   launch(steps: string[]): Promise<void>;
+  /** How long the first launch's passkey sheet took to answer, on a host that shows one. */
+  readonly passkeyMs?: number;
   /** Puts the times of the lines it logs next on this machine's clock, where its own drifts. */
   clock?(): Promise<void>;
   close(): Promise<void>;

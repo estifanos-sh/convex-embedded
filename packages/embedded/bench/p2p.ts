@@ -131,6 +131,7 @@ class IosHost implements Host {
   private readonly provider: Provider;
   /** Whether the app has been launched: its first launch signs up through the passkey sheet. */
   private launched: "never" | "once" = "never";
+  passkeyMs: number | undefined;
 
   private constructor(
     name: string,
@@ -226,7 +227,11 @@ class IosHost implements Host {
       this.bundle,
       ...this.drill(this.user, steps),
     );
+    if (answered === undefined) return;
+    // The sheet shows once the app runs: its span starts where the launch's ends.
+    const launched = Date.now();
     await answered;
+    this.passkeyMs = Date.now() - launched;
   }
 
   async close(): Promise<void> {
@@ -830,7 +835,7 @@ try {
   for (let at = 1; at <= runs; at++) {
     const user = `p2p${at}${randomBytes(3).toString("hex")}`;
     const [a, b] = await Promise.all(
-      (["a", "b"] as const).map((name, index) => {
+      (["a", "b"] as const).map(async (name, index): Promise<Host | undefined> => {
         const named = invited ? `${user}${name}` : user;
         if (meet !== undefined) return meet.open(name, named);
         const kind = HOSTS[pair[index] ?? ""];
@@ -845,6 +850,10 @@ try {
       writes,
       gap,
     };
+    // The spans the harness spends around what a run measures: a relaunch, the passkey sheet, the
+    // reconnect clock's wait for the deployment, each apart from the link, join and restore.
+    const harness: Record<string, number> = {};
+    result.harness = harness;
     await cut(false);
     try {
       const mine = { a: "A notes", b: "B notes" };
@@ -873,8 +882,14 @@ try {
         );
         const joined = Date.now();
         await b.launch([`accept:${text}`]);
+        // The launch spans the simulator's launch and the passkey sheet a UI test answers; the
+        // join is what the app spends after it to accept.
+        const launched = Date.now();
+        const accepted = await done(b, `accept:${text}`, 0);
         result.accept = await said(b, "accept", 0);
-        result.joinMs = Date.now() - joined;
+        harness.launchMs = launched - joined - (b.passkeyMs ?? 0);
+        if (b.passkeyMs !== undefined) harness.passkeyMs = b.passkeyMs;
+        result.joinMs = accepted.at - launched;
       } else {
         await a.launch([...seed, "request"]);
         await done(a, "request", 0);
@@ -898,6 +913,7 @@ try {
         link,
         "offline",
         exchange(own, theirs),
+        "online",
         "idle",
       ];
       if (invited) {
@@ -911,8 +927,13 @@ try {
         result.approveMs = Date.now() - approved;
       }
       const linkedAt = Date.now();
-      await Promise.all([done(a, link, marks.a), done(b, link, marks.b)]);
-      result.linkMs = Date.now() - linkedAt;
+      const idled = await Promise.all([done(a, "idle", marks.a), done(b, "idle", marks.b)]);
+      const roomed = await Promise.all([done(a, link, marks.a), done(b, link, marks.b)]);
+      // The link from both hosts idle on their open pages to both seated: never the relaunch and
+      // page opens before it, which `harness.relaunchMs` counts.
+      const ready = Math.max(...idled.map((line) => line.at));
+      harness.relaunchMs = ready - linkedAt;
+      result.linkMs = Math.max(...roomed.map((line) => line.at)) - ready;
       await Promise.all([a.clock?.(), b.clock?.()]);
       const before = await relay.carried();
       await cut(true);
@@ -968,6 +989,12 @@ try {
       await cut(false);
       const restored = Date.now();
       await Promise.all([done(a, steps.a, marks.a), done(b, steps.b, marks.b)]);
+      // The reconnect clock's wait until each host's socket opened again; the restore counts from
+      // the later of them.
+      const online = await Promise.all([done(a, "online", marks.a), done(b, "online", marks.b)]);
+      harness.reconnectAMs = online[0].at - restored;
+      harness.reconnectBMs = online[1].at - restored;
+      const connected = Math.max(...online.map((line) => line.at));
       // The idle after the exchange, never the one before the cut: counted from the exchange's end.
       const exchanged = (host: Host, step: string) =>
         host.lines.all.findIndex((line) => line.message === `drill ${step} done`) + 1;
@@ -979,8 +1006,8 @@ try {
       // Counted from the last `idle done` of the exchange's tail, which the step above awaited.
       const settled = { a: a.lines.all.length, b: b.lines.all.length };
       await Promise.all([a.launch(["dump"]), b.launch(["dump"])]);
-      await Promise.all([done(a, "dump", settled.a), done(b, "dump", settled.b)]);
-      result.restoreMs = Date.now() - restored;
+      const dumps = await Promise.all([done(a, "dump", settled.a), done(b, "dump", settled.b)]);
+      result.restoreMs = Math.max(...dumps.map((line) => line.at)) - connected;
       const judgedA = judged(a.lines.all, marks.a, returned.a, writes);
       const judgedB = judged(b.lines.all, marks.b, returned.b, writes);
       const wentBack = { a: judgedA.back, b: judgedB.back };

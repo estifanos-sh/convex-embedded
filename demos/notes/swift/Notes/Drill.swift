@@ -73,6 +73,8 @@ final class Drill {
       await until { workspace.keys.value?.kind == .unlocked }
     } else if step == "offline" {
       await until { app.connection.link == .offline }
+    } else if step == "online" {
+      await until { app.connection.link == .online }
     } else if step == "idle" {
       await until { app.connection.link == .online && !app.connection.pending }
     } else if step.hasPrefix("exchange:") {

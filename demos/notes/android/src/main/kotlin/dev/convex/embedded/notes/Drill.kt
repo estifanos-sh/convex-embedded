@@ -167,6 +167,7 @@ object Drill {
             "made" -> made(workspace, rest)
             "page" -> page(workspace, rest)
             "unlocked" -> workspace.keys.state.first { it.valueOrNull?.kind == LockKind.Unlocked }
+            "online" -> app.connection.state.first { it is SyncState.Online }
             "idle" -> app.connection.state.first { it.isOnlineIdle }
             "offline" -> app.connection.state.first { it.isOffline }
             "linked" -> {

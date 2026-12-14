@@ -296,13 +296,15 @@ class Device {
         });
         break;
       case "offline":
+      case "online":
       case "idle":
         await new Promise<void>((resolve) => {
           const reached = () => {
             const state = this.client.connectionState();
-            return verb === "offline"
-              ? !state.isWebSocketConnected
-              : state.isWebSocketConnected && state.inflightMutations === 0;
+            if (verb === "offline") return !state.isWebSocketConnected;
+            return (
+              state.isWebSocketConnected && (verb === "online" || state.inflightMutations === 0)
+            );
           };
           if (reached()) return resolve();
           const stop = this.client.subscribeToConnectionState(() => {

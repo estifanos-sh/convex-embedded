@@ -170,6 +170,10 @@ export class Drill {
       );
       return;
     }
+    if (verb === "online") {
+      await this.#connection((state) => state.isWebSocketConnected);
+      return;
+    }
     if (verb === "offline") {
       await this.#connection((state) => !state.isWebSocketConnected && state.hasEverConnected);
       return;
