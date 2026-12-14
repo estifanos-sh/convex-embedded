@@ -339,6 +339,10 @@ impl Core {
         let turned = (self.broken).read(&self.store, &mut self.budgets.turned, |step| {
             sealer.turn(step, sealing, client.keyring_answers())
         });
+        // docs/spec/storage/end.md, Reopen; docs/spec/sync/remote.yaml, Ended
+        if self.store.ended() {
+            drop(client.keyring_answers());
+        }
         // docs/spec/sync/keys.yaml, Ordered
         if let Some(withheld) = shared {
             let sealer = &self.outbox.sealer;
