@@ -69,7 +69,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel, reason } from "./history";
 import { AddNotice, AddSheet, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
-import { held, router, titles } from "./lib/client";
+import { router, titles } from "./lib/client";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
 import { PageLine, SpaceList, write } from "./space-list";
@@ -298,7 +298,6 @@ const Opened = memo(function Opened(props: {
   const editor = useRef<EditorPaneHandle | null>(null);
   const record = useMutation(visit);
   useEffect(() => {
-    held.hold(id);
     record({ page: id, at: Date.now() }).catch(() => undefined);
   }, [id, record]);
   useRefusals(id, title);

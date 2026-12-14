@@ -91,16 +91,6 @@ declare global {
 
 const composed = (globalThis.__convexEmbeddedDemo ??= new Composition());
 
-export const {
-  client,
-  upload,
-  failures,
-  account,
-  peers,
-  standing,
-  navigator,
-  menus,
-  drill,
-  joins,
-} = composed;
+export const { client, upload, failures, account, standing, navigator, menus, drill, joins } =
+  composed;
 export { joinUrl };

@@ -269,15 +269,12 @@ import { Peers } from "../../../lib/peers";
 import { Status } from "../../../lib/stance";
 
 import { options } from "./exporter";
-import { Held } from "./held";
 import { Router } from "./route";
 import { Titles } from "./titles";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
 
 export const failures = new Failures(EmbeddedError);
-
-export const held = new Held(client);
 ```
 
 The demo hands the client to Convex Auth's `ConvexAuthProvider` (`web/src/main.tsx`), which signs
