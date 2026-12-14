@@ -485,6 +485,44 @@ fn refusing(seed: Digest) -> Result<u64, String> {
     ))
 }
 
+/// The lapsed refused invite seed: the session carrying the `Invite` ends unanswered, a read of the
+/// unmoved log sends it again as it was, and the deployment refuses that send; whether the next
+/// call ends refused with the deployment's code, signing no `Invite` again.
+fn lapsed_refusing(seed: Digest) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let (log, _) = audience(&mut entropy, "lapsed", &owner, &[], &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    device.invite((TABLE, "lapsed"), URL)?;
+    let sent = device.appends();
+    let sent = sent.first().ok_or("an invite that appended nothing")?;
+    device.answer(vec![
+        remote::KeyringAnswer::Unanswered { id: sent.id },
+        read_to(&root, log.len()),
+    ]);
+    let resent = device.appends();
+    let resent = resent.first().ok_or("a lapsed invite sent nothing again")?;
+    device.answer(vec![
+        remote::KeyringAnswer::Appended {
+            id: resent.id,
+            result: Err(refusal("a second invite of its token")),
+        },
+        read_to(&root, log.len()),
+    ]);
+    let ended = device.invite((TABLE, "lapsed"), URL);
+    let typed = ended
+        .as_ref()
+        .is_err_and(|refused| refused.starts_with("EMBEDDED_INVALID_ARGUMENT"));
+    Ok(u64::from(typed && device.appends().is_empty()))
+}
+
 /// The restart seed: the link is shared and the device restarts before its `Invite` is appended,
 /// so the store holds only the seed; the reopened device registers that one seed with no call
 /// waiting, presenting nothing, and lets it go once the log orders it. A second restart whose
@@ -833,6 +871,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let unheld = unheld([55; 32])?;
     let reminted = reminted([56; 32])?;
     let refusing = refusing([57; 32])?;
+    let lapsed = lapsed_refusing([60; 32])?;
     let (restart_ordered, restart_typed) = restarted([58; 32])?;
     let seeds = [
         (
@@ -843,6 +882,10 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ("a join before its Invite is ordered waits", acted.waited),
         ("an outrun Invite re-minted under the shared seed", reminted),
         ("a refused Invite ends its call typed", refusing),
+        (
+            "an Invite sent again after its session ended, refused: typed",
+            lapsed,
+        ),
         (
             "shared, restarted before the append: Invite ordered under the shared seed",
             restart_ordered,

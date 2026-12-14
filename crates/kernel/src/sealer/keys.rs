@@ -164,10 +164,18 @@ enum Condition {
     Unsuited(u32),
 }
 
+/// docs/spec/sync/keys.yaml, Ordered
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Out(u64),
+    /// docs/spec/sync/remote.yaml, Ended
+    Lapsed(u64),
+}
+
 /// docs/spec/sync/sealer.yaml, Holdings
 struct Proposed {
     /// docs/spec/sync/keys.yaml, Ordered
-    id: Option<u64>,
+    sent: Sent,
     /// docs/spec/sync/keys.yaml, Ordered, Paged
     calls: Vec<Object>,
     prev: Digest,

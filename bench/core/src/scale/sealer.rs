@@ -4073,6 +4073,95 @@ fn lapsed_proposal(seed: Digest) -> Result<(u64, bool), String> {
     Ok((u64::try_from(signed.len()).unwrap_or(u64::MAX), landed))
 }
 
+/// A device adding `member0` to a vault it holds the audience of, the session carrying the `Add`
+/// ending before the deployment answered it, then a read of the vault's log answering another
+/// entry in its kept tip's place, splitting it (docs/spec/sync/keys.yaml, Ordered, Split): the
+/// memberships the device owes at the end, and the appends it sent onto the split log.
+fn lapsed_split(seed: Digest, dir: &Path) -> Result<(u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let joining = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    joining.held(&mut entropy, false, &mut held).map_err(fail)?;
+    let vault = super::store::numbered_id(200, 5);
+    let rows = (
+        super::store::numbered_id(201, 5),
+        super::store::numbered_id(201, 6),
+    );
+    audience(&mut entropy, "vouched", &owner, &[&joining], &mut held).map_err(fail)?;
+    let (log, _) = audience(&mut entropy, &vault, &owner, &[], &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let store = members_store(dir, &vault, &[(&rows.0, "owner"), (&rows.1, "member0")])
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    device.directory("member0", &[joining.root().map_err(fail)?]);
+    device.owe((TABLE, &vault), "member0", (MEMBERS, &rows.1), false);
+    device.turn(&store)?;
+    let sent = device.appends();
+    if sent.is_empty() {
+        return Err("a device that appended no Add".to_owned());
+    }
+    let mut answers: Vec<remote::KeyringAnswer> = sent
+        .iter()
+        .map(|append| remote::KeyringAnswer::Unanswered { id: append.id })
+        .collect();
+    let tip = log.len() - 1;
+    let prev = log[tip - 1].digest().map_err(fail)?;
+    let apart = Entry::signed(
+        &owner.device,
+        prev,
+        Some(owner.anchor().map_err(fail)?),
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: [7; 32],
+            },
+            recipient: None,
+            via: Vec::new(),
+            public: None,
+        },
+    )
+    .map_err(fail)?;
+    let mut entries: Vec<Value> = log
+        .iter()
+        .take(tip)
+        .enumerate()
+        .map(|(at, entry)| {
+            entry_answer(
+                at,
+                &KeyringEntry {
+                    bytes: encoded(entry, Entry::encode),
+                    recipients: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    entries.push(entry_answer(
+        tip,
+        &KeyringEntry {
+            bytes: encoded(&apart, Entry::encode),
+            recipients: Vec::new(),
+        },
+    ));
+    let mut answer = value::Object::with_capacity(2);
+    answer.insert("length", number(entries.len()));
+    answer.insert("entries", Value::Array(entries));
+    answers.push(answered(
+        format!("entries:{}", Hex::encode(&root)),
+        Value::Object(answer),
+    ));
+    device.answer(answers);
+    Ok((
+        u64::try_from(device.owed()).unwrap_or(u64::MAX),
+        u64::try_from(device.appends().len()).unwrap_or(u64::MAX),
+    ))
+}
+
 fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
     let (n, m) = (3, 30);
     let small = rotation([14; 32], n)?;
@@ -4086,6 +4175,19 @@ fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
             && counted.removed == 0
     };
     let held = holds(&small, n) && holds(&large, m);
+    let (owes, onto) = lapsed_split([26; 32], &std::env::temp_dir().join("device-harness"))?;
+    lines.push(super::gate(
+        "sealer: an Add whose session ended, its log then split",
+        "owed",
+        "memberships",
+        (1, 0),
+        (owes, onto),
+        "= 1 owed again, 0 appends onto the split log",
+        owes == 1 && onto == 0,
+    ));
+    lines.push(format!(
+        "sealer: an Add its session ended on, the log then split: memberships owed {owes}; appends onto the split log {onto}"
+    ));
     let (runs, landed) = lapsed_proposal([22; 32])?;
     lines.push(super::gate(
         "sealer: a revocation whose session ended before its append was answered",
@@ -4119,7 +4221,7 @@ fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
             counted.removed
         ));
     }
-    Ok(held)
+    Ok(held && owes == 1 && onto == 0)
 }
 
 /// docs/spec/sync/keys.yaml, Appended: a device reopened holding two verified account logs naming

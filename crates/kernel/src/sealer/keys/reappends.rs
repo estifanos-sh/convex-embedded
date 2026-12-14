@@ -2,7 +2,7 @@
 
 use super::{
     Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, KeyringEntry, Keys, Kind, Log,
-    Member, Op, Proposed,
+    Member, Op, Proposed, Sent,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -326,7 +326,7 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,

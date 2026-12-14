@@ -6,8 +6,8 @@ use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Grantee, Hex, Holdings, KEY_ID, Key, KeyringEntry, KeyringRecipient, KeyringUnsent,
     KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Proposed, Recipient,
-    Rooted, Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte, kind_name,
-    owing, rescuer, text,
+    Rooted, Sent, Successor, Value, Wrap, Wrapped, deleted, encoded, gone, keyed, kind_byte,
+    kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -603,7 +603,7 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,

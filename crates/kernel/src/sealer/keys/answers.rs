@@ -2,8 +2,8 @@
 
 use super::{
     Audience, Digest, Entropy, Found, HANDLE, KEY_ID, KeyringEntry, KeyringRecipient, KeyringWrap,
-    Keys, Name, Ordered, PAGE, Proposed, Ring, Rooted, Signed, StorageError, Successor, Value,
-    Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number,
+    Keys, Name, Ordered, PAGE, Proposed, Ring, Rooted, Sent, Signed, StorageError, Successor,
+    Value, Wrapped, Wraps, agrees, apart, bytes_of, diverged, fixed, kind_byte, kind_named, number,
     placed, refused, sender_of, unordered, unrootable, walk,
 };
 
@@ -178,10 +178,10 @@ impl Keys {
         if self.roots.contains_key(&root) {
             self.answered_proposal(root);
         }
-        let Some(proposed) = self
-            .proposing(&root)
-            .and_then(|ring| ring.proposed.take_if(|proposed| proposed.id == Some(id)))
-        else {
+        let Some(proposed) = self.proposing(&root).and_then(|ring| {
+            ring.proposed
+                .take_if(|proposed| proposed.sent == Sent::Out(id))
+        }) else {
             return false;
         };
         self.decided(root, proposed, answered)
@@ -195,11 +195,11 @@ impl Keys {
         let Some(proposed) = self
             .proposing(&root)
             .and_then(|ring| ring.proposed.as_mut())
-            .filter(|proposed| proposed.id == Some(id))
+            .filter(|proposed| proposed.sent == Sent::Out(id))
         else {
             return false;
         };
-        proposed.id = None;
+        proposed.sent = Sent::Lapsed(id);
         true
     }
 
@@ -209,14 +209,17 @@ impl Keys {
         let Some(ring) = self.proposing(&root) else {
             return false;
         };
-        let (length, tip) = (ring.length(), ring.tip());
-        let Some(mut proposed) = ring
-            .proposed
-            .take_if(|proposed| proposed.id.is_none() && read == Some(length))
-        else {
+        let (length, tip, active) = (ring.length(), ring.tip(), ring.active());
+        let Some(mut proposed) = ring.proposed.take_if(|proposed| {
+            matches!(proposed.sent, Sent::Lapsed(_))
+                && (!active || read.is_some_and(|read| read <= length))
+        }) else {
             return false;
         };
-        if tip != Some(proposed.prev) {
+        let Sent::Lapsed(lapsed) = proposed.sent else {
+            return false;
+        };
+        if !active || read != Some(length) || tip != Some(proposed.prev) {
             if self.roots.contains_key(&root) {
                 self.answered_proposal(root);
             }
@@ -225,12 +228,13 @@ impl Keys {
         if let Some(staging) = proposed.staging.take() {
             proposed.rekeyed = proposed.rekeyed.take().or_else(|| staging.opened());
         }
+        let mut sent = lapsed;
         for call in proposed.calls.clone() {
-            proposed.id = Some(self.sent(call));
+            sent = self.sent(call);
         }
-        if let Some(id) = proposed.id {
-            self.proposals.insert(id, root);
-        }
+        proposed.sent = Sent::Out(sent);
+        self.proposals.insert(sent, root);
+        self.invite_resent(lapsed, sent);
         if let Some(ring) = self.proposing(&root) {
             ring.proposed = Some(proposed);
         }

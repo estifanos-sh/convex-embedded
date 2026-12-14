@@ -3,7 +3,7 @@
 use super::{
     Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, KEY_ID, Key, KeyringEntry,
     KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Public,
-    Recipient, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
+    Recipient, Sent, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
 };
 
 impl Keys {
@@ -99,7 +99,7 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,
@@ -278,7 +278,7 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,
@@ -562,7 +562,7 @@ impl Keys {
         let calls = self.calls_since(first);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,
@@ -827,7 +827,7 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(ring) = self.rings.get_mut(&root) {
             ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,

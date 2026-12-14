@@ -3,7 +3,7 @@
 use super::{
     APPEND, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, Holder, KEY_ID, Key, KeyringOwed,
     KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Rooted, STAGED,
-    Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing, settled, staging, text,
+    Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing, settled, staging, text,
     wrap_of,
 };
 
@@ -264,7 +264,7 @@ impl Keys {
         let Some(append) = self
             .appends
             .iter()
-            .find(|append| Some(append.id) == proposed.id)
+            .find(|append| Sent::Out(append.id) == proposed.sent)
         else {
             return;
         };
@@ -545,7 +545,7 @@ impl Keys {
         let calls = self.calls_since(first);
         if let Some(audience) = self.audience(&root) {
             audience.ring.proposed = Some(Proposed {
-                id: Some(id),
+                sent: Sent::Out(id),
                 calls,
                 prev,
                 tip,

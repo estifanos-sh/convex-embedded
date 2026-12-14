@@ -7,7 +7,7 @@ use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
 use super::invites::{Join, Minted};
-use super::{Keys, Proposed, Wraps, encoded, fixed, kind_byte, wrap_of};
+use super::{Keys, Proposed, Sent, Wraps, encoded, fixed, kind_byte, wrap_of};
 
 /// docs/spec/sync/keys.yaml, Unlocked
 pub(crate) struct Status {
@@ -825,7 +825,7 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(ring) = self.rings.get_mut(root) {
             ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,

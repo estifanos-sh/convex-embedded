@@ -6,7 +6,9 @@ use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink, KeyringMi
 use value::{Digest, Hex, Object, Value};
 
 use super::acts::{Act, Entered, Linked, Moved};
-use super::{Audience, Found, Keys, Proposed, args, bytes_of, encoded, fixed, read, text, wrap_of};
+use super::{
+    Audience, Found, Keys, Proposed, Sent, args, bytes_of, encoded, fixed, read, text, wrap_of,
+};
 
 /// docs/spec/sync/keys.yaml, Invited
 pub(super) const JOIN: &str = "_embedded/keyrings:join";
@@ -415,6 +417,27 @@ impl Keys {
         moved
     }
 
+    /// docs/spec/sync/keys.yaml, Invited, Ordered
+    pub(super) fn invite_resent(&mut self, lapsed: u64, sent: u64) {
+        let acting = match self.act.as_mut() {
+            Some(Act::Invite {
+                minted: Some((held, _)),
+                ..
+            }) => Some(held),
+            _ => None,
+        };
+        let held = acting
+            .into_iter()
+            .chain(self.resumed.values_mut().map(|(_, held)| held));
+        for held in held {
+            if let Append::Sent { id, .. } = &mut held.append
+                && *id == lapsed
+            {
+                *id = sent;
+            }
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn invite_refused(&mut self, id: u64, refusal: &remote::KeyringRefusal) {
         let acting = match self.act.as_mut() {
@@ -546,7 +569,7 @@ impl Keys {
         let calls = self.calls_since(appended);
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
-                id: Some(appended),
+                sent: Sent::Out(appended),
                 calls,
                 prev,
                 tip,
