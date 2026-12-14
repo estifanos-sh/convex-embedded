@@ -1,6 +1,6 @@
-//! Lane 7's contract gate (arch/writers build5.md §5): devices holding `storage::held` fields
+//! The held field's contract gate: devices holding `storage::held` fields
 //! against a deployment folding their calls into a router of chunks, every run through the
-//! identity oracle (wmint2.md): no char lost, duplicated or resurrected, every view a subsequence
+//! identity oracle: no char lost, duplicated or resurrected, every view a subsequence
 //! of the final order, every device's keys the head's, no insert on a held key, no honest
 //! refusal. Every inserted char is a unique scalar, so the oracle reads identities.
 
@@ -285,7 +285,7 @@ pub(super) struct Ledger {
     pub(super) refused: FxHashSet<(usize, i64)>,
 }
 
-/// A run's switches: the contract's, and the controls a lane 7 config can turn on.
+/// A run's switches: the contract's, and the controls a config can turn on.
 #[derive(Clone, Copy, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -308,7 +308,7 @@ pub(super) struct Config {
     pub(super) deletes: f64,
     /// A row folds one fold after it was queued.
     pub(super) lag: bool,
-    /// build5.md §7's candidate: a delete-only first send skips the fence.
+    /// A candidate: a delete-only first send skips the fence.
     pub(super) skip_deletes: bool,
 }
 
@@ -991,7 +991,7 @@ fn config(named: &Named, seeds: u32) -> Out<(serde_json::Value, usize)> {
     Ok((line, failed))
 }
 
-/// build5.md §5's `EMPTY=root` case, scripted: a writer types until the seed's incarnation is
+/// The `EMPTY=root` case, scripted: a writer types until the seed's incarnation is
 /// re-keyed away, deletes every char, then inserts into the empty view beside another writer's
 /// insert. Answers its failures and whether the seed's incarnation was gone.
 fn empty(root: bool) -> Out<(Failures, bool)> {

@@ -821,14 +821,13 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
 
 /// The keystroke's writes, watch runs and allocations (the harness's own left out, [`product`])
 /// at `n` and `10n` rows against 1.6x their floors
-/// (`arch/research-1126/floors.md`, B3 and S3), and the operations of a watched page's rerun
+/// and the operations of a watched page's rerun
 /// beyond the commit's: the rerun reads every row its page returns under Convex's semantics
 /// (docs/spec/queries/pagination.yaml, Reached), one index scan with the key past the pinned end,
 /// the page's 64 bodies and a result digest, a floor of 66 and 1.6x of the page and its two
 /// extra reads, and the commit's operations are held to 1.6x of its floor of 10. A keystroke
 /// patches a row its device already holds, so its writes' floor is a patch's 4 (the row, its
-/// dirty head, the queue's header and the field counter), not an insert's 6
-/// (`arch/costs-1126/store.md`, S3).
+/// dirty head, the queue's header and the field counter), not an insert's 6.
 fn floors(
     name: &str,
     n: u32,

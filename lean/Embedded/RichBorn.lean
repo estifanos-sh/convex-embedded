@@ -3,7 +3,7 @@ import Embedded.Bare
 /-!
 # A log field born in a push that starts no field
 
-The model of the design in `arch/richborn-1202.md` (lane wrichborn) against
+The model of the design against
 `docs/spec/fields/log.yaml, Born`, `Seeded`, `Hosted` and `Unlanded`. Today a field the field log
 holds (a rich text, or a list or tree whose items nest one: `docs/spec/fields/merge.yaml, Holds`)
 of a row a pushed record inserts is started by that push: the device authors the insert as its

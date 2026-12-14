@@ -21,7 +21,7 @@
 //!   each write folded into the head as a device that does not replicate folds its own job's
 //!   (docs/spec/mutations/scheduler.yaml, Unreplicated) and flushed: the bytes the last 20 folds
 //!   allocated and their flushes wrote, a write. The head's chunk takes every insert, for a local
-//!   fold mints no incarnation (arch/held-seed-chunks.md), so it is red.
+//!   fold mints no incarnation, so it is red.
 //! - `page steps` (Unreplicated): 10,000 and 100,000 values written in one write at one place of
 //!   a list of 100 and folded into the head's one chunk, then 20 more inserted in their middle: the
 //!   pages and page nodes a write and its fold look at (`pages::steps`), within 2x of the
@@ -41,8 +41,8 @@
 //!   are reported, not gated.
 //! - `keystroke` and `seeded keystroke` (20): a keystroke into a text `n` long that the device
 //!   installed from the deployment's bounded chunks, and into one it holds as its seed: its
-//!   allocations, bytes allocated and elements weighed, each at most 1.6x its floor (floors.md
-//!   E1; the seeded text's bytes 119 B, what a keystroke into a keyed piece leaves resident).
+//!   allocations, bytes allocated and elements weighed, each at most 1.6x its floor (the
+//!   spike's E1; the seeded text's bytes 119 B, what a keystroke into a keyed piece leaves resident).
 //!   `keystroke fold`: the deployment's fold of one keystroke into its bounded chunks, the
 //!   elements it weighs at most 1.6x the floor of 4, and its page steps. `typed at the end`:
 //!   keystrokes at the end of the device's own text, one local piece `n` chars long, each read
@@ -814,7 +814,7 @@ fn keystroke_folds(long: usize) -> Out<[u64; 2]> {
 }
 
 /// The `keystroke` rows: a keystroke's bytes, allocations and elements weighed at most 1.6x their
-/// floors (floors.md E1: 80 B, 2 allocations, 4 elements an edit weighs), and flat from `n` to
+/// floors (the spike's E1: 80 B, 2 allocations, 4 elements an edit weighs), and flat from `n` to
 /// `10n`. A keystroke into a seeded text's keyed piece leaves more resident than an edit's 80 B,
 /// which is its bytes' floor: the cut tail and the local piece (2 x 32 B) with their share of a
 /// full leaf's 92 B (its `Arc` and header 56 B, the slab's pointer 8 B, its parent's child and

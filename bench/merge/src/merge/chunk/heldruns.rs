@@ -1,6 +1,6 @@
 //! The held text's runs (`storage::held::Chars`), counted at L and 10L chars: a write, mint,
 //! landing or forget that covers a run of L cells costs what the run holds, never L copies of the
-//! rest of its piece (arch/quadratics/engine.md, item 1). Each row is red when its bytes a char
+//! rest of its piece. Each row is red when its bytes a char
 //! at 10L pass 3x its bytes a char at L (`docs/spec/fields/cost.yaml`, Grown).
 //!
 //! - `delete`: a seeded text of L chars written empty, then minted, folded, landed and forgotten;

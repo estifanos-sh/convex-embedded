@@ -77,7 +77,7 @@ Rules:
   admit), `docs/spec/storage/close.md`, `docs/spec/sync/status.yaml`.
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
   `docs/spec/queries/watches.yaml`, `docs/spec/queries/pagination.yaml`.
-- `tick.ts`, `change.ts`: `docs/spec/mutations/settlement.yaml`, `docs/spec/fields/kinds.yaml`.
+- `change.ts`: `docs/spec/mutations/settlement.yaml`, `docs/spec/fields/kinds.yaml`.
 - `file.ts`, `upload.ts`, `upload-token.ts`: `docs/spec/files/storage.yaml`. `crates/kernel/src/schedule.rs`:
   `docs/spec/sync/auth/partitions.yaml` (Fenced).
 - `lib/error.ts`, `lib/refusal.ts`: `docs/spec/errors/`. `lib/digest.ts`, `lib/domain.ts`: `docs/spec/sync/contracts.yaml`.

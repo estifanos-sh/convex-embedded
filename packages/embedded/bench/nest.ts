@@ -15,7 +15,7 @@ const whole = makeFunctionReference<"query">("notes:whole");
 const text = makeFunctionReference<"query">("notes:text");
 const revised = makeFunctionReference<"query">("notes:revised");
 
-/** The offline nest writes each size types, as k4fix's harness did. */
+/** The offline nest writes each size types. */
 const SIZES = [100, 1000];
 const MARKS = 0xf0000;
 

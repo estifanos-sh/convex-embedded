@@ -1,4 +1,4 @@
-//! Lane 7's held gates for every kind (`storage::held::Containers`): offline whole-value writes
+//! The held gates for every kind (`storage::held::Containers`): offline whole-value writes
 //! held as pending records over each container's head, a deployment folding a call of them every
 //! 512 under the bound (its chunks re-keyed), each answer installed as a clean jump, and the
 //! field read back from its store after a reopen, at N and 10N. A text, a rich text and a list
@@ -1279,8 +1279,8 @@ fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
 
 /// Two devices, each a writer of its own, typing one field of kind `name` (a text, a rich text, or
 /// a list's or a tree's one-char items) through `keystrokes` whole-value writes, each diffed
-/// against the version its typist was last handed, and acked, with its own keystrokes since
-/// (build5.md §9.1); every 16 both send, the deployment folds them in commit order (`late`: the
+/// against the version its typist was last handed, and acked, with its own keystrokes since;
+/// every 16 both send, the deployment folds them in commit order (`late`: the
 /// records sent a round before, the round's own still in flight), and both land the answer as a
 /// clean jump and take its view, or (`lazy`) only every third round. Every char typed is unique,
 /// so the final value reads identities: red on a duplicated, resurrected or lost char, or devices

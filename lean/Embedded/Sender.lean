@@ -306,7 +306,7 @@ example :
     outcome s true = .awaited ∧ outcome (land s) true = .opened := by
   decide
 
-/-- The run lane wsealpeer4 left open: a member's record under the writer's handle, verifying and
+/-- Left open: a member's record under the writer's handle, verifying and
 not opening the value, held before the writer's: the value loads, then is pending once the read
 answers without a new record, never forged, and opens when the writer's record arrives. -/
 example :

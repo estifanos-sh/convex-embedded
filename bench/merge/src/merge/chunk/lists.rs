@@ -1,4 +1,4 @@
-//! Lists over the chunk core (build2.md §5, build3.md §8): a deployment folding rows of list ops
+//! Lists over the chunk core: a deployment folding rows of list ops
 //! into a router of key chunks under an id index, and devices that author every change as a
 //! whole-array write, diffed against their view (the head they last received plus their own
 //! pending records) into puts, drops, moves and sets. Every item's value carries a unique
@@ -8,7 +8,7 @@
 //! deployment; a device's unsent write naming an id read before it is refused when replayed.
 //!
 //! The `key` control routes a drop, a move and a set by the key their author saw, a move as a
-//! drop there and a put under a new id (build2.md §5's "key only" arm): it must fail.
+//! drop there and a put under a new id (the spike's "key only" arm): it must fail.
 //! `packages/embedded/bench/walker/chunklists.ts` is the same harness over the TypeScript core.
 
 use std::collections::{HashMap, HashSet};
@@ -1408,7 +1408,7 @@ pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
     }))
 }
 
-/// build2.md §5's lists, with real chunks and whole-array writes (build3.md §8): `items0` items
+/// The spike's lists, with real chunks and whole-array writes: `items0` items
 /// in chunks of 100 under a 4 KB bound, 20 rounds, each round every writer writing against one
 /// head: half move one hot item, the rest move another (85%) or drop it and put a new one. The
 /// rows fold in a shuffled commit order, one fold a round. Counted: the documents each op reads

@@ -1,4 +1,4 @@
-//! Lane 7's gate (arch/writers build5.md, `wreplica`): the device's held field under hybrid H
+//! The device's held field under hybrid H
 //! (`storage::held`), counted in process at N and 10N. Each line is one row; a row is red when a
 //! per-operation count at 10N passes 3x its count at N (`docs/spec/fields/cost.yaml`, Grown).
 //!
@@ -10,7 +10,7 @@
 //! - `follow` (alone): 1,000 and 10,000 sent records left in one batch under as many unsent
 //!   ones, unlanded, refused and unkeyed;
 //! - `feed`: another writer's folds landing as clean jumps on a 10,000 and a 100,000-char head;
-//! - `nest`: 100 and 1,000 offline writes each nested in the one before (build2.md §7);
+//! - `nest`: 100 and 1,000 offline writes each nested in the one before;
 //! - `kinds`: every kind's held field, written, jumped and reopened (`heldkinds`);
 //! - `runs`: a write, mint, landing and forget over a run of 10,000 and 100,000 chars
 //!   (`heldruns`).
@@ -728,7 +728,7 @@ fn feed(chars: usize) -> Out<Value> {
     }))
 }
 
-/// Offline writes, each placed in the middle of the one before (build2.md §7): unsent bytes held
+/// Offline writes, each placed in the middle of the one before: unsent bytes held
 /// while offline, then the row bytes sent on reconnect in calls of 64 records, a fold between
 /// calls. `authoring` is the control that mints each write as it is made: its keys deepen a level
 /// a write, so the bytes it holds grow with the nest.
@@ -818,7 +818,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
 }
 
 /// An offline drain of nest writes sent in calls of 500 records with no fold between them
-/// (wmint2.md F8, the bound scaled to 64 KiB): sized by row bytes, no row passes the bound;
+/// (the bound scaled to 64 KiB): sized by row bytes, no row passes the bound;
 /// `count` is the control that sizes a call by its records alone.
 fn drain(writes: usize, count: bool) -> Out<Value> {
     const SCALED: usize = 64 << 10;

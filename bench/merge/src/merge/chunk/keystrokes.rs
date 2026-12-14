@@ -1,9 +1,9 @@
-//! hybrid.md's typists over the chunk core, counted with the real codec: a 2,000-char seed, two
+//! Hybrid H's typists over the chunk core, counted with the real codec: a 2,000-char seed, two
 //! keystrokes a push (3% caret jumps, 5% deletes, or 50% under churn), a fold a round, 30% of
 //! syncs skipped. It reports chunk bytes a live char beside their cause (the segments section's
 //! bytes, apart from the text), row bytes a record, and what a check reads: the head chunk holding the router (the field's
-//! control, build3.md §8), the chunks its spans route to, its own row, and its writer's dictionary
-//! entry until it has an index, with the plain value counted apart. With marks (wmarkspike.md's
+//! control), the chunks its spans route to, its own row, and its writer's dictionary
+//! entry until it has an index, with the plain value counted apart. With marks (the mark spike's
 //! cost runs), a mark over 1 to 32 chars comes every `marks` keystrokes, and its own check is
 //! counted apart from the keystrokes'.
 

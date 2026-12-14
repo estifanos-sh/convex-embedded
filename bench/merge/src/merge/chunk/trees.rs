@@ -1,4 +1,4 @@
-//! Trees over the chunk core (arch/writers/wtree.md): a deployment folding rows of tree ops into a
+//! Trees over the chunk core: a deployment folding rows of tree ops into a
 //! router of key chunks under an id index whose entries hold each node's parent, and devices that author every change as a whole-tree write diffed against their view:
 //! the same fold, run over the head they last received and their own pending records, so a device
 //! mirrors every revert and flip. Every node's value carries a unique identity. The oracle applies
@@ -1268,7 +1268,7 @@ pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
     }))
 }
 
-/// The spike's trees (arch/writers/wtree.md) with real chunks and whole-tree writes: `nodes`
+/// The spike's trees with real chunks and whole-tree writes: `nodes`
 /// nodes in key chunks of 100 under a 4 KB bound, 20 rounds, each round every writer writing one
 /// change against one head: a move 60% (to a random parent outside the node's subtree), a put
 /// 25%, a drop 10%, a set 5%. The rows fold in a shuffled commit order, one fold a round. Counted:

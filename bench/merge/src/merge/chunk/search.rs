@@ -1,10 +1,10 @@
-//! k4fix.md's adversarial search over the chunk core: devices type, erase, send, fold, sync and go
+//! The adversarial search over the chunk core: devices type, erase, send, fold, sync and go
 //! offline at random, with refusals, under a run bound, a size bound or both, and the shapes built
 //! to break K4 (nest-then-delete, prepend-at-top). Every snapshot of every view must be a
 //! subsequence of the final order, with no char lost, extra or duplicated, and every device must
 //! end on the head.
 //!
-//! With marks, 15% of steps are wmarkspike.md's mark ops (`b` and `i` set or cleared, `a` one of
+//! With marks, 15% of steps are mark ops (`b` and `i` set or cleared, `a` one of
 //! four values or cleared, over 1 to 6 visible chars), and the mark oracle reads every surviving
 //! char's marks after every fold and at the end.
 
@@ -14,7 +14,7 @@ use value::Value;
 
 use super::world::{Dev, Faults, Out, Random, World, check};
 
-/// wmarkspike.md's mark rate a step.
+/// The mark rate a step.
 const MARKS: f64 = 0.15;
 const MARK_KEYS: [&str; 3] = ["b", "i", "a"];
 

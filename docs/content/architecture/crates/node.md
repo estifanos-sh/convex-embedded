@@ -9,7 +9,8 @@ instantiates (`web.rs`, built for `wasm32-wasip1`). Both drive `kernel::Core` sy
 calling thread: one encoded call in and one encoded reply out (`Core::call`), and one exchange a
 turn carrying the core's inputs and effects (`Core::exchange`). There is no host loop here: the
 JavaScript loop in `packages/embedded/src/storage/loop.ts` is the loop, and its performer answers
-the effects.
+the effects. The addon starts one sync thread of the host crate's, which syncs the files the core
+asks a fence for (`docs/spec/runtime/addon.yaml`, Synced); the browser module syncs them inline.
 
 ## The idea
 
@@ -25,7 +26,7 @@ module starts, and the module's file calls are imports over those handles
 ## Where it sits
 
 - **Depends on:** `kernel`, `binding`, `storage`, `pack`, `value` (its `region` allocator); `napi`
-  and `host` (its `endpoint`) for the addon; `endpoint` (relayed over the worker's WebSocket) and
+  and `host` (its `endpoint` and its sync thread) for the addon; `endpoint` (relayed over the worker's WebSocket) and
   `bytes` for the module; `heap` with the `heap` feature.
 - **Used by:** no Rust crate. `packages/embedded/src/storage/artifact.ts` loads the addon;
   `packages/embedded/src/browser` loads the module.

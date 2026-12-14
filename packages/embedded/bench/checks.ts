@@ -345,7 +345,7 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  *   nested mutation after a caught one that threw.
  * - `kinds-typed`: `kinds` below saturation: each device writes one record a second, an editing
  *   rate of structured fields (a toggle, a count, a tag), so the three together offer about 3 a
- *   second to one row, under the 3.5 a second the deployment commits (`arch/kinds-prepare.md`).
+ *   second to one row, under the 3.5 a second the deployment commits.
  * - `drain-kinds`: `kinds` with `drain`'s returning device: its offline edits go in pushes past one
  *   read-ahead segment, so each call folds a writer's records of every kind at its boundary.
  *

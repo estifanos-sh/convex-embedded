@@ -4,7 +4,7 @@ import Embedded.Register
 # A room's order: one chain an author, carried depth, a checked rank, the answer's sources
 
 The executable model of `docs/spec/sync/peers.yaml` Ranked, Checked, Forked and Placed as revision 7
-states them (`arch/rooms.md`; review 6, `arch/rooms-review6.md`).
+states them (review 6).
 
 A room chain is one room author's frames: a store sends a room frame only once durable, no two
 stores share a device key, and a restored or copied store holds none and writes as a new author. A
@@ -48,8 +48,8 @@ convictions are keyed `(scope, author)` (`Frame.who`), and a rank leads with its
 * **Whole records** (`record_whole`, `record_floor`).
 * **No wait** (`arrival_places`, `placed_stays`).
 * **Moves** (`epoch_agree`, `departed_unrendered`, `moved_own_wins`).
-* **The probes** of `arch/core-verdict-probe.lean` and `arch/review3-probe.lean`, re-run; those of
-  reviews 4 to 6 are restated in `arch/rooms7-probe.lean`, and review 4's P2 and P4 are here
+* **The probes** of the core-verdict and review 3 probe files, re-run; those of
+  reviews 4 to 6 are restated in the rooms 7 probe, and review 4's P2 and P4 are here
   (`p2_unconvicted`, `p4_history_free`, `p4_per_cell`).
 -/
 
@@ -1622,8 +1622,8 @@ theorem moved_own_wins (k : Known V) (S : List (Frame V)) (arr ed : Frame V) (r 
 
 /-! ## The probes, re-run
 
-Every counterexample of `arch/core-verdict-probe.lean` and `arch/review3-probe.lean`, restated in
-this model. `RoomSwitch` re-runs the ones about the switch; `arch/rooms7-probe.lean` restates
+Every counterexample of the core-verdict and review 3 probe files, restated in
+this model. `RoomSwitch` re-runs the ones about the switch; the rooms 7 probe restates
 review 4's. -/
 
 /-- review 3, R1: `c1` committed; A's answer carries it at its source rank, B's nothing. `d1`

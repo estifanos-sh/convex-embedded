@@ -59,7 +59,7 @@ const ASKED: Asked[] = [
  * only once they settle; and one opened after every write, which takes the rows whole. The
  * deployment then rewrites three rows unchanged and deletes three. Once every device holds the
  * deployment's rows and creation times, each searches its store alone (offline) with the probe's
- * queries (`arch/research/searchprobe`): a 40-row group of one text (one score) spelled, by
+ * queries: a 40-row group of one text (one score) spelled, by
  * prefix, by two terms, filtered, taken 7 and paginated 7, and texts of close and equal scores.
  * It passes when every device answers every search with the deployment's rows in the deployment's
  * order: Convex orders equal scores newest creation first.

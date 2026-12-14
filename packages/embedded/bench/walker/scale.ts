@@ -1,7 +1,7 @@
 /**
  * The quadratics audit's gates on the TypeScript side: each runs one shape at `n` and `10n` and is
  * flat when what it counts at `10n` is at most twice what it counts at `n`. The hosted append's
- * (C9) are `walker/hosted.ts`'s, the planned write's (C10) `walker/planned.ts`'s. Each gate is one
+ * (C9) are `walker/hosted.ts`'s. Each gate is one
  * `gate` line, its JSON as `run.ts --race scale` reads it.
  */
 import { FilesCost } from "./files";

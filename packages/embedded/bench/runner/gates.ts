@@ -53,7 +53,7 @@ const side = (source: string): "push" | "settle" | "app" =>
       : "app";
 
 /**
- * The writers build's gates (`arch/writers/build2.md` §7), each counted from a workload's function
+ * The writers build's gates, each counted from a workload's function
  * log and report, and written to report per workload. A gate that needs two sizes takes them from
  * one run (its first against its last tenth or half) or from two runs of one workload at 10 and
  * 100 writers. Grown is `docs/spec/fields/cost.yaml`: at most 3x at 10x.

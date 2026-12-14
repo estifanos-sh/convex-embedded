@@ -68,7 +68,7 @@ export const CRATES: Record<string, Crate[]> = {
 };
 // The wire's roots hold the component's schema: its tables' layout is the contract's
 // (docs/spec/storage/component/tables.md, Contract). The chunk fold holds the diff an outside
-// write's adoption mints by, which every reader of the field must share (build5.md §2.2).
+// write's adoption mints by, which every reader of the field must share.
 const DECLARATIONS: Record<string, string[]> = {
   wire: ["src/sequence/op.ts", "src/component/schema.ts", "src/sequence/chunk/fold.ts"],
   storage: [

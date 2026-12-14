@@ -1,6 +1,5 @@
 //! `bench-store twin rooms [from] [count]`, `twin rooms probes [probe]`, and every seed of
-//! `twin [count] [from] all`: the whole-system oracle's world of principals sharing one audience
-//! (`arch/rooms.md`, revision 6, §9: R0).
+//! `twin [count] [from] all`: the whole-system oracle's world of principals sharing one audience (R0).
 //!
 //! Two accounts, each with one or two devices, share one keyless audience whose row holds a counter
 //! `n` (row 0) and two plain cells `s` and `t` (row 1). Every device writes records (a `+1`, a

@@ -1735,7 +1735,7 @@ const linux = (): string => {
  * QuickJS-ng's pack compiler (`crates/runtime`, the `compile` feature) and the compatibility gate's
  * runner (`bench/gate`), through the native profile into `target/runtime`; then the compatibility gate
  * (`packages/embedded/bench/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
- * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
+ * QuickJS-ng through the device pack, row by row. A row whose answers differ is what
  * `--gate` fails on. The gate's pack carries ICU's data as its `icu` section, the file a device
  * installs, placed where the gate packs it. The gate imports the bundler and the backend, which an EAS builder never
  * reaches, so it loads only here.
@@ -1764,7 +1764,9 @@ const runtime = async (
   }
   const differ = await compat.gate(paths, only);
   if (gate && differ.length > 0) {
-    fail(`${differ.length} rows block lane Q: ${differ.map((row) => row.name).join(", ")}`);
+    fail(
+      `${differ.length} rows differ from Convex's runtime: ${differ.map((row) => row.name).join(", ")}`,
+    );
   }
   return join(TARGET, "runtime/gate/gate.pack");
 };
@@ -2687,7 +2689,7 @@ const ARTIFACTS: Record<string, Artifact> = {
   runtime: {
     args: "[--gate] [--core] [--smoke] [--rows a,b]",
     does: `QuickJS-ng's pack compiler and the gate runner into target/runtime, and the
-                         compatibility gate's rows (--gate: fail while a row blocks lane Q;
+                         compatibility gate's rows (--gate: fail while a row differs;
                          --rows: only the rows whose names start with these prefixes;
                          --core: run each row in the product's core through the Node host, over
                          the platform package and dist/icu, comparing values and failures; --smoke: only

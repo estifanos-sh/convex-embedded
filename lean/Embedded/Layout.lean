@@ -1,7 +1,7 @@
 /-!
 # Layout: two changes to the component's tables, against today's
 
-Lane wlayoutdesign (`arch/layout-1128.md`). Two models.
+Two models.
 
 ## (a) A held field's head not rewritten by a holding push
 

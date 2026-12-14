@@ -5,7 +5,7 @@
 //! reaches one text an item, so every phase is red when its bytes or blocks an op grow past three
 //! times from `n` to `10n`. The `replace` phase settles such a record while it is still pending
 //! with one more op, a delete in a text another writer placed, so its reach gains a path as its
-//! ops are reseated (`arch/review-wqreach.md`, Q4).
+//! ops are reseated.
 use std::collections::BTreeMap;
 
 use sequence::fold::{Fold, Row};

@@ -969,7 +969,7 @@ fn late() -> Result<String, String> {
 }
 
 /// An end that loses a row's disclosure holds that row's undecided frames until a signed fact
-/// decides them (`arch/rooms-minimal.md`, residuals): account 2 edits the row in the old room,
+/// decides them: account 2 edits the row in the old room,
 /// account 1 moves it out, and account 3, a member of the old room alone, takes both; the row is
 /// withheld there, so no answer lands it at 3 again, and its marks never decide either frame. Only
 /// account 2's verdict of its edit lets the edit go; the departure stays held.

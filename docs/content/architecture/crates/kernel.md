@@ -64,6 +64,7 @@ so the tree's shape is a function of its contents.
 | `Watches`, `Readers`    | each watch's read set, and the index from rows and index ranges to the watches that read them                    |
 | `Fan`                   | one watch per provider and request, shared by every subscriber                                                   |
 | `Outbox`                | the effect queue: answers, publications and settlements leave in order                                           |
+| `Syncer`                | what syncs a fence the core asks: `Inline` on the browser module, the host's sync thread elsewhere               |
 | `Hosted`                | the deployment's own functions, called over the session                                                          |
 | `Replication`, `Client` | the driver's supervisor, and the driver wrapped for the core                                                     |
 | `Schedule`              | scheduled jobs and their fenced runs; a replicated mutation's job for a hosted function is held, never leased    |

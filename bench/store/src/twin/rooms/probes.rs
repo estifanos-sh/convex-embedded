@@ -1,5 +1,5 @@
-//! The review probes as rooms histories (`arch/rooms-review4.md` P2, P3, P4; `arch/rooms-review5.md`
-//! Q1, Q6; `arch/rooms-review6.md` S1, S2, S3, S6, F8; a removed member's frames anchored before
+//! The review probes as rooms histories (review 4 P2, P3, P4; review 5
+//! Q1, Q6; review 6 S1, S2, S3, S6, F8; a removed member's frames anchored before
 //! its removal; a landed source over a lower placed reset; a deferred `+1` a later push renders),
 //! each in a room (`two`: the probe's accounts) and
 //! among one account's devices (`one`: every account the probe does not need apart made one).

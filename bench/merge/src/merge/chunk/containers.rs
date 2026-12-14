@@ -1,7 +1,7 @@
-//! build2.md §5's containers, `page.blocks: e.tree(v.object({ type, content: e.rich() }))`, in its
+//! The spike's containers, `page.blocks: e.tree(v.object({ type, content: e.rich() }))`, in its
 //! inline layout (one container a node, its router held in its head chunk), on the same seeded
-//! draws as `arch/writers/build2/spike.ts`, with every content byte the real chunk codec's: real
-//! keys minted by each writer's one counter, real chunks folded and encoded. Item chunks (lane 3)
+//! draws as the spike, with every content byte the real chunk codec's: real
+//! keys minted by each writer's one counter, real chunks folded and encoded. Item chunks
 //! keep the spike's assumed 4 KB. Chunk bytes a check are reported beside their cause (the
 //! segments a head read and the bytes of its keys); the documents a check and a fold stay gated.
 

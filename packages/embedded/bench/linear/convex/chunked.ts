@@ -1,5 +1,5 @@
 /**
- * Lane 6's component gate on a preview (build2.md §7, T1 to T3): a bench settle module shaped as
+ * The component gate on a preview (T1 to T3): a bench settle module shaped as
  * the generated one, over notes whose `body` the chunked field renders. A push is one stale query
  * (the row's value and the component's `check`) and one `log`; a settle one `fold`. Each logs what
  * the gate counts: `chunk-check` the documents and bytes a check read net of the row, `chunk-fold`

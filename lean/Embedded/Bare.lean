@@ -3,7 +3,7 @@ import Embedded.Reads
 /-!
 # A field born in a record that keeps no document of its own
 
-The model of the design in `arch/bornbare.md` (lane wbornbare) against
+The model of the design against
 `docs/spec/fields/log.yaml, Born` and `Unlanded`, `docs/spec/fields/merge.yaml, Born` and `Seed`,
 and `docs/spec/fields/ids.yaml, Expected`. Today a held field of a row a record of the call
 inserts is folded by the call's hold into its chunk documents beside the row. Under the design the

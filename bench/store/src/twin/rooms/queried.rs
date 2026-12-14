@@ -1784,7 +1784,7 @@ fn archived(store: &EmbeddedStore, mutation: &str, id: &str, field: &str) -> Ran
     })
 }
 
-/// The view as a function of the landed copy and the standing writes (arch/roomview.md, R1-R4,
+/// The view as a function of the landed copy and the standing writes (R1-R4,
 /// R7, R9), each its own history, the co-member account 2:
 ///
 /// - **settled foreign other order**: the co-member's `title` shows first, then this end's patches

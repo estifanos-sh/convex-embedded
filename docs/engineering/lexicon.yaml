@@ -55,9 +55,9 @@ Client:
     The client is a drop-in for Convex's `ConvexReactClient`, so its members are Convex's
     (`watchQuery`, `prewarmQuery`, `setAuth`, `clearAuth`, `connectionState`,
     `subscribeToConnectionState`, `url`, `logger`); the device adds only `open`, `flush`, `clear`,
-    `reset`, `trace`, `protocol` and `subscribeToProtocol`, `failure` and `subscribeToFailure`, and
-    `peers` and `subscribeToPeers`, and what only the package's adapters reach is behind the
-    client's internal `handle`.
+    `reset`, `trace`, `protocol` and `subscribeToProtocol`, `failure` and `subscribeToFailure`,
+    `paused` and `subscribeToPaused`, and `peers` and `subscribeToPeers`, and what only the
+    package's adapters reach is behind the client's internal `handle`.
   from: [principles.Convex]
 
 Pack:
@@ -180,7 +180,6 @@ Nouns:
     `Fold`,
     `Folder`,
     `Fresh`,
-    `Glossary`,
     `Grantee`,
     `Ground`,
     `Group`,
@@ -239,7 +238,6 @@ Nouns:
     `Orders`,
     `Outbound`,
     `Owed`,
-    `PageDialog`,
     `Pager`,
     `PageRow`,
     `Parked`,
@@ -276,7 +274,6 @@ Nouns:
     `Residue`,
     `Rest`,
     `Restore`,
-    `Restorer`,
     `Rewrite`,
     `Rooted`,
     `Roster`,

@@ -1,8 +1,8 @@
-//! k4fix.md's review harness over the chunk core (`sequence::chunk`): a deployment folding rows
+//! The review harness over the chunk core (`sequence::chunk`): a deployment folding rows
 //! into a router of chunks, and devices that hold the head they last received plus their own
 //! pending records in the keys they were authored in, minted again in the head's keys on every
 //! head (fix 3). Every inserted char is a unique scalar, so the oracle reads identities, not
-//! text, and a mark's oracle the identities its author saw (wmarkspike.md). `packages/embedded/
+//! text, and a mark's oracle the identities its author saw. `packages/embedded/
 //! bench/walker/chunk.ts` is the same harness over the TypeScript core.
 
 use std::collections::{HashMap, HashSet};
@@ -37,7 +37,7 @@ pub(super) fn fault(error: sequence::Error) -> String {
     error.to_string()
 }
 
-/// k4fix's seeded generator, the same in both ports.
+/// The seeded generator, the same in both ports.
 pub(super) struct Random(u32);
 
 impl Random {
@@ -488,7 +488,7 @@ pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32, own: Option<u32>) ->
     Ok(Translated { dels, ins, marks })
 }
 
-/// What the mark oracle found, by (char, mark key) (wmarkspike.md, The search): the store lacks
+/// What the mark oracle found, by (char, mark key): the store lacks
 /// the oracle's value (lost), holds one a later committed op cleared (resurrected) or superseded
 /// (wrong), or marks a char no op named (extra).
 #[derive(Clone, Copy, Default)]

@@ -1,10 +1,10 @@
 //! The chunk core's gates and the parity its TypeScript port is held to
 //! (`packages/embedded/bench/run.ts --race merge`):
 //!
-//! - `chunk search <seeds>` runs k4fix.md's adversarial search over every config and prints one
+//! - `chunk search <seeds>` runs the adversarial search over every config and prints one
 //!   line each, with a digest of every seed's final chunks and router. `bench/walker.ts chunk
 //!   search` prints the same lines;
-//! - `chunk marks <seeds>` runs the same search with wmarkspike.md's mark ops and its mark oracle,
+//! - `chunk marks <seeds>` runs the same search with mark ops and its mark oracle,
 //!   and `bench/walker.ts chunk marks` prints the same lines;
 //! - `chunk hostile` folds one row naming 1,000,000 offsets over 10 chars in 10 segments, as a
 //!   delete and as a mark: the segments walked must not pass the segments held. `bench/walker.ts
@@ -21,20 +21,20 @@
 //!   same lines;
 //! - `chunk keystrokes` counts typists with the real codec, its documents a check flat in writers (100
 //!   writers within 1.5x of 10 at the same keystrokes); chunk bytes a live char are a report;
-//! - `chunk containers` counts build2.md §5's 2,000-node tree in its inline layout, its documents a
+//! - `chunk containers` counts the spike's 2,000-node tree in its inline layout, its documents a
 //!   check and a fold, router bytes a check and bytes written a record within 1.5x of the spike's
 //!   counts and its documents a check flat in writers; chunk bytes a check are a report;
 //! - `chunk lists <seeds>` runs the lists search (`lists.rs`) over every config with the
 //!   identity oracle and prints one line each, with a digest of every seed's final chunks, router
 //!   and id index.
 //!   `bench/walker.ts chunk lists` prints the same lines;
-//! - `chunk listcost` counts build2.md §5's lists with real chunks and whole-array writes at 2,000
+//! - `chunk listcost` counts the spike's lists with real chunks and whole-array writes at 2,000
 //!   and 20,000 items and 10 and 100 writers: documents an op within 1.5x of the spike's 3.85 and
 //!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write; and two
 //!   rows over time (one write putting 2,000 items, then sets of them; set-only items beside puts
 //!   that re-key their chunks): documents an op within 1.5x of the spike's and the last rounds'
 //!   within 1.5x of the first's;
-//! - `chunk held` counts lane 7's held field (`storage::held`): install, view and read at N and
+//! - `chunk held` counts the held field (`storage::held`): install, view and read at N and
 //!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`);
 //! - `chunk laws` counts the engine's cost laws on the chunk core
 //!   (`chunk/laws.rs`): each a `gate` line at N and 10N, red past its bound;
@@ -42,7 +42,7 @@
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
 //!   each. `bench/walker.ts chunk trees` prints the same lines;
-//! - `chunk treecost` counts arch/writers/wtree.md's trees with real chunks and whole-tree writes
+//! - `chunk treecost` counts the spike's trees with real chunks and whole-tree writes
 //!   at 2,000 and 20,000 nodes and 10 and 100 writers: documents an op within 1.5x of the spike's
 //!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced;
 //! - `chunk treediff` counts one whole-tree write of a one-node change at 1,000 and 10,000 nodes:
@@ -180,7 +180,7 @@ fn typing() -> Result<(), String> {
     }
 }
 
-/// build2.md's inline row at 2,000 nodes and 100 writers, for the counts that are cost, not size.
+/// The spike's inline row at 2,000 nodes and 100 writers, for the counts that are cost, not size.
 const SPIKE: [(&str, f64); 4] = [
     ("docsACheck", 4.0),
     ("routerBytesACheck", 68.0),
@@ -375,7 +375,7 @@ fn treed(seeds: &str) -> Result<(), String> {
     }
 }
 
-/// arch/writers/wtree.md's index layout: documents an op, the most of its eight rows.
+/// The spike's tree index layout: documents an op, the most of its eight rows.
 const TREE_SPIKE: f64 = 5.65;
 
 /// A one-node change's whole-tree write at 1,000 and 10,000 nodes, keys one segment a chunk or one
@@ -544,7 +544,7 @@ fn keyedcost() -> Result<(), String> {
     }
 }
 
-/// build2.md §5's lists row: documents an op at 2,000 items and 100 writers.
+/// The spike's lists row: documents an op at 2,000 items and 100 writers.
 const LIST_SPIKE: f64 = 3.85;
 
 fn listcost() -> Result<(), String> {

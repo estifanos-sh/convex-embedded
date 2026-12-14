@@ -6,8 +6,9 @@ description: The native host loop every native platform drives the core through,
 `crates/host` is the loop every native platform runs its core on: iOS, Android and React Native
 through its ABIs, and the bench's device gates. It owns one serial thread per open store and one
 inbox (an `mpsc` channel, its sender waking the thread's one `mio` poll) every event reaches that
-thread through. It is a host crate, not a core
-one: it is where the thread, the channel and the one timer live, so that the core needs none.
+thread through, and one sync thread beside it that syncs the files the core asks a fence for. It
+is a host crate, not a core one: it is where the threads, the channel and the one timer live, so
+that the core needs none.
 
 Each ABI is a module behind its own feature, a thin shim over `Host`: `abi::c` (`abi-c`) for Swift
 and the React Native TurboModule's C++, and `abi::jni` (`abi-jni`, which takes `abi-c` with it) for
@@ -45,32 +46,37 @@ loop.
 
 ## Main types
 
-| Item                     | Role                                                                                                                                      |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `Host`                   | a store's handle: `open`, `call`, `give`, `frame`, `chunk`, `append`, `export`, `suspend`, `resume`, `close`                              |
-| `Performer`              | what a platform implements: `perform(Turn)` for a turn's effects, `failed` for a failure                                                  |
-| `Turn`                   | a turn's reply: the step, and each effect, which the platform performs or leaves for the application                                      |
-| `Answer`, `Once`         | reply channels that settle exactly once, and settle as closed if dropped unsent                                                           |
-| `Clock`                  | samples the monotonic and wall clocks into `value::Time`, and draws the 32 bytes of entropy at open                                       |
-| `delete`, `place`, `map` | removing a store's files; placing a pack (one at a time per process), each file verified as copied; reading a pack where the build put it |
+| Item                     | Role                                                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Host`                   | a store's handle: `open`, `call`, `give`, `frame`, `chunk`, `append`, `export`, `suspend`, `resume`, `close`                                     |
+| `Performer`              | what a platform implements: `perform(Turn)` for a turn's effects, `failed` for a failure                                                         |
+| `Turn`                   | a turn's reply: the step, and each effect, which the platform performs or leaves for the application                                             |
+| `Answer`, `Once`         | reply channels that settle exactly once, and settle as closed if dropped unsent                                                                  |
+| `SyncThread`             | the store's one sync thread: syncs each fence the core hands it, then wakes the store's thread (`kernel::Syncer`); the Node addon starts one too |
+| `Holds`                  | the native client's hold on a turn's answers while a mutation it made is untaken, and the subscribers it lands them on                           |
+| `Clock`                  | samples the monotonic and wall clocks into `value::Time`, and draws the 32 bytes of entropy at open                                              |
+| `delete`, `place`, `map` | removing a store's files; placing a pack (one at a time per process), each file verified as copied; reading a pack where the build put it        |
 
 ## The ABIs
 
-| Entry point                                                    | Role                                                                                        |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `cem_admit`                                                    | admits the library for the platform's contracts                                             |
-| `cem_open_path`                                                | opens a store under its key with the platform's performer table                             |
-| `cem_store_slot`                                               | the name of the slot the store's key lives in, read or filled before the open               |
-| `cem_call`, `cem_give`, `cem_frame`, `cem_network`             | a call answered at once; inputs for a turn, numbered; a socket's frame; the network's state |
-| `cem_dial`                                                     | the deployment's sync URL and header                                                        |
-| `cem_suspend`, `cem_resume`                                    | letting the store's lease go at the process's suspension, and taking it again               |
-| `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file` | file bytes, a chunk at a time                                                               |
-| `cem_map`, `cem_place`, `cem_delete_path`, `cem_close`         | mapping or placing a pack; deleting a store; closing                                        |
-| `cem_value_walk`                                               | walks one value (`binding::values`) into a sink                                             |
-| `cem_json_read`, `cem_buffer_free`                             | Convex JSON into the value encoding; freeing a returned buffer                              |
-| `CemPerformer`                                                 | the performer table: `perform`, `app` and `release`                                         |
-| `Java_dev_convex_embedded_host_Native_*`                       | the JNI entry points                                                                        |
-| `cem_android_*`                                                | the React Native Android platform bridge                                                    |
+| Entry point                                                                                                                  | Role                                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `cem_admit`                                                                                                                  | admits the library for the platform's contracts                                                                    |
+| `cem_open_path`                                                                                                              | opens a store under its key with the platform's performer table                                                    |
+| `cem_store_slot`                                                                                                             | the name of the slot the store's key lives in, read or filled before the open                                      |
+| `cem_call`, `cem_give`, `cem_frame`, `cem_network`                                                                           | a call answered at once; inputs for a turn, numbered; a socket's frame; the network's state                        |
+| `cem_dial`                                                                                                                   | the deployment's sync URL and header                                                                               |
+| `cem_suspend`, `cem_resume`                                                                                                  | letting the store's lease go at the process's suspension, and taking it again                                      |
+| `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file`                                                               | file bytes, a chunk at a time                                                                                      |
+| `cem_map`, `cem_place`, `cem_delete_path`, `cem_close`                                                                       | mapping or placing a pack; deleting a store; closing                                                               |
+| `cem_value_walk`                                                                                                             | walks one value (`binding::values`) into a sink                                                                    |
+| `cem_json_read`, `cem_buffer_free`                                                                                           | Convex JSON into the value encoding; freeing a returned buffer                                                     |
+| `cem_hold_open`, `cem_hold_close`, `cem_hold_make`, `cem_hold_unmake`, `cem_hold_land`, `cem_hold_release`, `cem_hold_clear` | a client's hold on the answers of a turn that has not taken its mutation (`docs/spec/queries/watches.yaml`, Taken) |
+| `cem_failure`                                                                                                                | a failure's code and text as a returned buffer                                                                     |
+| `cem_tally`, `cem_gate`                                                                                                      | the diagnostics build's counters of the crossings into the core, and its gate on socket frames                     |
+| `CemPerformer`                                                                                                               | the performer table: `perform`, `app` and `release`                                                                |
+| `Java_dev_convex_embedded_host_Native_*`                                                                                     | the JNI entry points                                                                                               |
+| `cem_android_*`                                                                                                              | the React Native Android platform bridge                                                                           |
 
 Every platform admits the library before it opens a store: it hands `cem_admit` (or JNI's
 `Native.admit`) the bridge, wire and storage contracts it was generated with, and the ABI refuses a
@@ -107,6 +113,11 @@ names, the thread's one timer. The endpoint's sockets register with that same po
 
 A frame's reader blocks in `Host::frame` until the core has taken that frame, so frames never pile
 up in memory faster than the driver consumes them; when nothing reads, the core lets them go.
+
+A fence the core asks (`docs/spec/storage/durability.md`, Asked) leaves the store's thread as its
+turn ends: `SyncThread` syncs the file, leaves the completion for the core's next run and wakes
+the thread through its inbox's waker, so the thread never waits on a disk
+(`docs/spec/runtime/host.yaml`, Synced).
 
 The iOS and Android libraries install `value::region::Regions` as their global allocator (set by
 `tools/build.ts` on the library alone), so a core turn's blocks come from a region its end returns

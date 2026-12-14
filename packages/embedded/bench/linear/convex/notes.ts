@@ -465,7 +465,7 @@ export const remove = replicated.mutation({
   },
 });
 
-/** The note's plain text written, and `other`'s run moved: a plain write of another row (`bench/walker/fieldcut.ts`). */
+/** The note's plain text written, and `other`'s run moved: a plain write of another row. */
 export const beside = replicated.mutation({
   args: { id: v.id("notes"), plain: v.string(), other: v.id("notes"), run: v.string() },
   handler: async (ctx, { id, plain, other, run }) => {

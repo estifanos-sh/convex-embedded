@@ -28,7 +28,7 @@ Memory is reported, never gated.
 
 ## bench
 
-The bench is split by domain, so a lane builds only the binary its change touches. Each binary
+The bench is split by domain, so a change builds only the binary its change touches. Each binary
 is `bench-<domain> <measure>`, built with `--profile trace` (release, sixteen codegen units,
 incremental: counted rows do not depend on codegen units) by `packages/embedded/bench/run.ts`:
 

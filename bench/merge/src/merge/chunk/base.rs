@@ -1,4 +1,4 @@
-//! wbase's oracle under hybrid H, in process (arch/writers build5.md §9): typists each on a
+//! The oracle under hybrid H, in process: typists each on a
 //! device of its own, a client each, every write a whole value diffed against `B(V, client)`, the
 //! keyed view at the version the client last applied plus its own calls (`Chars::write`).
 //!

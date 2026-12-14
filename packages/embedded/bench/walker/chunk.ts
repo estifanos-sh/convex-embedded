@@ -1,9 +1,9 @@
 /**
  * The TypeScript half of the chunk core's parity (`bench/merge/src/merge/chunk.rs` is the Rust
  * half, `bench/merge/src/merge/chunk/world.rs` the same harness): `search <seeds>` runs
- * k4fix.md's adversarial search over every config and prints one line each, with a digest of every
+ * the adversarial search over every config and prints one line each, with a digest of every
  * seed's final chunks and router; `marks <seeds>` the same with
- * wmarkspike.md's mark ops and mark oracle; `ahead` a session's return by hand (`chunkahead.ts`); `hostile` one row naming 1,000,000 offsets over 10
+ * mark ops and a mark oracle; `ahead` a session's return by hand (`chunkahead.ts`); `hostile` one row naming 1,000,000 offsets over 10
  * chars; `codec` prints seeded chunks, rows and answers in hex; `lists <seeds>` the lists
  * search (`chunklists.ts`); `trees <seeds>` the trees search (`chunktrees.ts`); `keyed <seeds>`
  * the keyed values' search and `keyedhostile` their bounds (`chunkkeyed.ts`);
@@ -51,7 +51,7 @@ import { Lists } from "./chunklists";
 import { Oracle } from "./chunkoracle";
 import { Trees } from "./chunktrees";
 
-/** k4fix's seeded generator, the same in both ports. */
+/** The seeded generator, the same in both ports. */
 export class Random {
   constructor(private state: number) {}
 
@@ -320,7 +320,7 @@ const translate = (
   return new Translated(dels, ins, marks);
 };
 
-/** What the mark oracle found, by (char, mark key) (wmarkspike.md, The search). */
+/** What the mark oracle found, by (char, mark key). */
 interface Faults {
   lost: number;
   resurrected: number;
@@ -835,7 +835,7 @@ const CONFIGS: readonly Config[] = [
   ),
 ];
 
-/** wmarkspike.md's mark rate a step. */
+/** The mark rate a step. */
 const MARKS = 0.15;
 const MARK_KEYS = ["b", "i", "a"] as const;
 

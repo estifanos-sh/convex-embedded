@@ -1,7 +1,7 @@
 /-!
 # LagOrder: where a fold puts an outside write among the rows it folds
 
-Lane wlagspike (`arch/lag-order.md`), a design model: no port is held to it yet.
+A design model: no port is held to it yet.
 
 `docs/spec/fields/sequencer.yaml, Lag` and `docs/spec/fields/log.yaml, Adopted`: a write from
 outside the replicated functions moves only the application row, and the next fold adopts it
@@ -36,7 +36,7 @@ registers only: a text's or a list's inserts and deletes fold to one state in an
   except where an outside write commits between a push's view and its commit and no row before
   that push saw it.
 
-The logged adoption (owner, 2026-11-29; lane wadoptlog): the first view that adopts an outside
+The logged adoption (owner, 2026-11-29): the first view that adopts an outside
 write logs it, and every later view and the fold reuse it, so a window is a chain of stages.
 
 - `logged_exact`: with any number of stages, rows before the first and between every two, and

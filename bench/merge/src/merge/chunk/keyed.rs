@@ -1,4 +1,4 @@
-//! Keyed values over the chunk core (build2.md §6, `sequence::chunk::keyed`): a deployment folding
+//! Keyed values over the chunk core (`sequence::chunk::keyed`): a deployment folding
 //! rows of keyed ops in commit order into a directory of entry chunks, and writers that author
 //! every change as a whole-value write against a head they last received, up to `stale` folds
 //! old, diffed into assigns, unsets, counts, adds, removes and reaches. Each config's root is an
@@ -135,7 +135,7 @@ pub(super) const CONFIGS: [Config; 9] = [
 /// The members every writer may add or remove, beside the unique ones it adds.
 const SHARED: [&str; 3] = ["x", "y", "z"];
 
-/// A keyed chunk's bound: build3.md §9's C, and the search's, small so its containers split
+/// A keyed chunk's bound: the spike's C, and the search's, small so its containers split
 /// and an unset strips across chunks.
 const BOUND: Bound = Bound {
     bytes: 4096,

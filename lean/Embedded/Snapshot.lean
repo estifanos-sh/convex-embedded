@@ -1,7 +1,7 @@
 /-!
 # Snapshot: a row's collaborative fields read at one state
 
-Lanes wsnapshotdesign to wsnaprev4 (`arch/snapshot-row.md`, revision 4), a design model: no port is held to it yet.
+A design model: no port is held to it yet.
 
 Owner ruling 2026-12-04: a function reads all of a row's collaborative fields at one consistent
 state, as Convex reads a document at one snapshot (`docs/spec/principles.yaml, Convex`). Today a
@@ -42,7 +42,7 @@ each field is complete through `R`.
   order in the log. The device's landing, the deployment's settle and a tail are all such cuts.
 - `split_torn`: two fields landed through two cursors are not, in general.
 
-**Closed sets** (lane wsnapshotdesign2). A reader holds a set, not always a prefix: the
+**Closed sets**. A reader holds a set, not always a prefix: the
 deployment's rendered set, a device's landed set with its own records on top.
 
 - `closed_one`: a set closed per writer (each writer's records in it below its records out of it)
@@ -78,19 +78,19 @@ deployment's rendered set, a device's landed set with its own records on top.
   frontier for a field it did not write, so a plain-only frame places on arrival
   (`plain_at_once`); `alone_torn`: placed each on its own wait, they do not.
 
-**Removal under a waiting round** (lane wrowremove). A record leaving the folds of a waiting row
+**Removal under a waiting round**. A record leaving the folds of a waiting row
 renders at once in every field it wrote, at the rendered frontier lowered below it
 (`removal_whole`, `removal_closed`, `meet_readmits_nothing`); skipping the unrendered field
 tears it (`skip_torn`), waiting for the round leaves the documents ahead of a write's lens
 (`wait_lens`), and a kept frontier reads a record filed again as shown (`kept_readmits`).
 
-**Removal cascades and chained refusals** (lane wrowcascade). A record leaves every field it
+**Removal cascades and chained refusals**. A record leaves every field it
 wrote when any of its rows loses its base (`cascade_whole`, `cascade_closed`; one field at a time
 tears, `per_field_torn`), and the session's close, taking every other member's record, is such a
 set (`close_upward`). A refused last row's writer falls past every refused row
 (`fall_unrefused`; its row before alone can be refused, `chained_names`).
 
-**A window of pages** (lane wwindow). A field's pages from the first carrying an own record's
+**A window of pages**. A field's pages from the first carrying an own record's
 answer wait unfiled until the row renders, so the fold holds the version of that record the
 document shows (`window_agrees`, `window_renders`); filed as they come, a page of `more` leaves the
 document behind a write's lens (`paged_torn`).
@@ -1095,7 +1095,7 @@ theorem lane_over : lane.total = 19 ∧ lane.within 9 = false := by decide
 theorem spike_over : spike.total = 15 ∧ spike.within 9 = false := by decide
 theorem revision5_within : revision5.total = 13 ∧ revision5.within 9 = true := by decide
 
-/-! ## Removal under a waiting round (lane wrowremove)
+/-! ## Removal under a waiting round
 
 A record leaves a field's fold after it showed: a member's record the deployment refused unlogged,
 a device's own record refused, a member's frames dropped when its session closes. While the row
@@ -1198,7 +1198,7 @@ theorem kept_readmits :
 
 end Removal
 
-/-! ## Removal cascades and chained refusals (lane wrowcascade)
+/-! ## Removal cascades and chained refusals
 
 A removal takes a set `G` of records out of every field (`left`). A record `q`'s row in field `f`
 stands on `p`'s where both wrote `f` and the frontier of `q`'s row there, `base q f`, names `p`.
@@ -1376,7 +1376,7 @@ theorem judged_holds (step : St → Op → Option St) (s : St) (records : List (
 
 end Ends
 
-/-! ## A write after a reopen while a held view waits filed (lane wheldreopen)
+/-! ## A write after a reopen while a held view waits filed
 
 A held field whose row waits keeps its moved view filed unrendered: its document shows the state at
 the sequence `s` it last rendered, its head every landing since (`docs/spec/fields/merge.yaml,
@@ -1467,7 +1467,7 @@ def Stored.base (k : Stored) (own : List Nat) : Nat → Bool :=
 theorem reopen_kept (k : Stored) (own : List Nat) :
     Stored.base { ls := k.ls, shown := k.shown } own = k.base own := rfl
 
-/-! ### A token handed before the reopen (lane wstaletoken)
+/-! ### A token handed before the reopen
 
 A landing a client was handed is the store's token, which outlasts the reopen; the field's landings
 of the last open took tokens `ts`, rising. The token `T` names the state through the landings at or
@@ -1520,7 +1520,7 @@ theorem reopened_drops :
 
 end Reopen
 
-/-! ## A window of pages (lane wwindow)
+/-! ## A window of pages
 
 A field's row waits while a tail answer spans pages (`more`) or while another field of the row is
 read on to the round's bound (`docs/spec/fields/log.yaml, Unrendered`). A device's own record `r`
