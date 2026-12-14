@@ -627,34 +627,7 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Turn
     fn kept(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
-        if self.unkept.logs.is_empty()
-            && self.unkept.wraps.is_empty()
-            && self.unkept.senders.is_empty()
-            && self.unkept.owed.is_empty()
-            && self.unkept.cleared.is_empty()
-            && self.unkept.unsent.is_empty()
-            && self.unkept.sent.is_empty()
-            && self.unkept.pins.is_empty()
-            && self.unkept.deleted.is_empty()
-            && self.unkept.undeleted.is_empty()
-            && self.unkept.joins.is_empty()
-            && self.unkept.unjoined.is_empty()
-            && self.unkept.minted.is_empty()
-            && self.unkept.unminted.is_empty()
-            && self.unkept.links.is_empty()
-            && self.unkept.anchors.is_empty()
-            && self.unkept.anchored.is_empty()
-            && self.unkept.device.is_none()
-            && self.unkept.confirmed.is_none()
-            && self.unkept.heals.is_empty()
-            && self.unkept.healed.is_empty()
-            && self.unkept.predecessors.is_empty()
-            && self.unkept.unpredecessors.is_empty()
-            && self.unkept.stops.is_empty()
-            && self.unkept.unstopped.is_empty()
-            && self.unkept.splits.is_empty()
-            && self.unkept.unsplit.is_empty()
-        {
+        if self.unkept.is_empty() {
             return Ok(());
         }
         store.keyrings().keep(&self.partition, &self.unkept)?;

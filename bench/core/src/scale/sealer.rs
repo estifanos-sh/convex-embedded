@@ -2246,6 +2246,56 @@ fn restarted_root(seed: Digest, dir: &Path, landed: bool) -> Result<Lapsed, Stri
     })
 }
 
+/// A creator's device whose turn signs the first root of the vault its own push inserted and keeps
+/// nothing else, its owed membership kept the turn before, restarted from its store before the
+/// root's append is answered (docs/spec/sync/keys.yaml, Ordered, Held): whether the reopened device
+/// holds that root in flight.
+fn signed_alone(seed: Digest, dir: &Path) -> Result<bool, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = crate::fixture::minted(TABLE, 0);
+    let row = crate::fixture::minted(MEMBERS, 0);
+    let hosted = (
+        super::store::numbered_id(200, 1),
+        super::store::numbered_id(201, 1),
+    );
+    let store = created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{vault}");
+    let mut root = None;
+    for round in 0..16 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        device.keep(&store)?;
+        device.turn(&store)?;
+        let mut answers = Vec::new();
+        for append in device.appends() {
+            if let Some(rooted) = rooted_by(&append.args, &audience)? {
+                root = Some(rooted);
+                continue;
+            }
+            answers.push(filed_answer(&mut filed, &append));
+        }
+        if root.is_some() {
+            break;
+        }
+        for (key, read) in device.reads() {
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read { key, result });
+            }
+        }
+        device.answer(answers);
+    }
+    let root = root.ok_or("a creator that appended no root of its audience")?;
+    let device = restart(device, &owner.seed, "owner", &store, [seed[0] ^ 1; 32])?;
+    Ok(device
+        .reads()
+        .contains_key(&format!("entries:{}", Hex::encode(&root))))
+}
+
 /// The push a creator's device withholds once the deployment refused the first root of the vault
 /// its own push inserted, after the device sealed a value under it and bound that seal to its
 /// first push, its sender record then refused with the root (docs/spec/sync/keys.yaml, Ordered).
@@ -3459,6 +3509,19 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
 
 fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
+    let alone = signed_alone([24; 32], &dir)?;
+    lines.push(super::gate(
+        "sealer: a turn that signs a root and keeps nothing else, restarted",
+        "lost",
+        "roots",
+        (1, 1),
+        (u64::from(!alone), u64::from(!alone)),
+        "= 0, the reopened device reads the root in flight",
+        alone,
+    ));
+    lines.push(format!(
+        "sealer: a root signed alone in its turn, restarted before its answer: the reopened device holds it in flight {alone}"
+    ));
     let (rejected, kept, sealed) = paged_root([23; 32], &dir, 1025)?;
     let paged = rejected == 0 && kept == 1 && sealed;
     lines.push(super::gate(
@@ -3504,7 +3567,7 @@ fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a first root refused, minted then hosted: roots appended {} and {}; an online seal then answered {:?} and {:?}",
         minted.0, hosted.0, minted.1, hosted.1
     ));
-    Ok(paged && withheld.is_none() && refuses)
+    Ok(alone && paged && withheld.is_none() && refuses)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {

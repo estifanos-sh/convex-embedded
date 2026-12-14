@@ -208,6 +208,77 @@ pub struct KeyringsHeld {
     pub unsplit: Vec<[u8; 32]>,
 }
 
+impl KeyringsHeld {
+    /// docs/spec/sync/sealer.yaml, Turn
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        let Self {
+            logs,
+            wraps,
+            senders,
+            owed,
+            cleared,
+            unsent,
+            sent,
+            pins,
+            deleted,
+            undeleted,
+            members,
+            unmembered,
+            proposed,
+            answered,
+            joins,
+            unjoined,
+            minted,
+            unminted,
+            links,
+            anchors,
+            anchored,
+            device,
+            confirmed,
+            heals,
+            healed,
+            predecessors,
+            unpredecessors,
+            stops,
+            unstopped,
+            splits,
+            unsplit,
+        } = self;
+        logs.is_empty()
+            && wraps.is_empty()
+            && senders.is_empty()
+            && owed.is_empty()
+            && cleared.is_empty()
+            && unsent.is_empty()
+            && sent.is_empty()
+            && pins.is_empty()
+            && deleted.is_empty()
+            && undeleted.is_empty()
+            && members.is_empty()
+            && unmembered.is_empty()
+            && proposed.is_empty()
+            && answered.is_empty()
+            && joins.is_empty()
+            && unjoined.is_empty()
+            && minted.is_empty()
+            && unminted.is_empty()
+            && links.is_empty()
+            && anchors.is_empty()
+            && anchored.is_empty()
+            && device.is_none()
+            && confirmed.is_none()
+            && heals.is_empty()
+            && healed.is_empty()
+            && predecessors.is_empty()
+            && unpredecessors.is_empty()
+            && stops.is_empty()
+            && unstopped.is_empty()
+            && splits.is_empty()
+            && unsplit.is_empty()
+    }
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
