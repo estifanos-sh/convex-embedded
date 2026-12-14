@@ -1,5 +1,7 @@
 import type { PaginationOptions, PaginationResult } from "convex/server";
 
+import { Signal } from "./signal.ts";
+
 /** What a paginated query's watch answers, as the client's `watchQuery` returns it. */
 interface PageWatch<Item> {
   onUpdate(callback: () => void): () => void;
@@ -66,9 +68,8 @@ class Page<Item> {
  */
 export class Pages<Item> {
   #pages: Page<Item>[] = [];
-  #listeners = new Set<() => void>();
   #snapshot: PagesSnapshot<Item> = { pages: [], status: "LoadingFirstPage" };
-  #told: PagesSnapshot<Item> = this.#snapshot;
+  readonly #told = new Signal<PagesSnapshot<Item>>(this.#snapshot);
 
   constructor(
     private readonly open: (paginationOpts: PaginationOptions) => PageWatch<Item>,
@@ -81,14 +82,14 @@ export class Pages<Item> {
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
+    const stop = this.#told.subscribe(listener);
     if (this.#pages.length === 0) {
       this.#pages.push(this.#page(null));
       this.#changed();
     }
     return () => {
-      this.#listeners.delete(listener);
-      if (this.#listeners.size === 0) this.close();
+      stop();
+      if (!this.#told.observed) this.close();
     };
   };
 
@@ -160,8 +161,6 @@ export class Pages<Item> {
 
   #changed(): void {
     this.#sync();
-    if (this.#snapshot === this.#told) return;
-    this.#told = this.#snapshot;
-    for (const listener of this.#listeners) listener();
+    this.#told.write(this.#snapshot);
   }
 }

@@ -1,3 +1,5 @@
+import { Signal } from "./signal.ts";
+
 /** One title edit: the text the input showed (`base`), and the next. */
 export type TitleEdit = { readonly base?: string; readonly next: string };
 
@@ -24,15 +26,14 @@ export class Title {
   #state: TitleState = { kind: "settled" };
   #serial = 0;
   #writing: Promise<void> = Promise.resolve();
-  #draft: string;
-  readonly #listeners = new Set<() => void>();
+  readonly #draft: Signal<string>;
   // Plain fields, not parameter properties: the deployment bundler evaluates this module, which
   // `lib/rich.ts` imports, with Node's strip-only TypeScript.
   readonly #edit: (edit: TitleEdit) => Promise<unknown>;
 
   constructor(edit: (edit: TitleEdit) => Promise<unknown>, draft = "") {
     this.#edit = edit;
-    this.#draft = draft;
+    this.#draft = new Signal(draft);
   }
 
   /** Whether a written value is still to resolve. */
@@ -47,17 +48,16 @@ export class Title {
 
   /** The title the input shows. */
   get draft(): string {
-    return this.#draft;
+    return this.#draft.get();
   }
 
   subscribe(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    return this.#draft.subscribe(listener);
   }
 
   /** A keystroke: the input now shows `next`, written as the edit from what it showed before. */
   type(next: string): Promise<void> {
-    const base = this.#draft;
+    const base = this.#draft.get();
     this.#show(next);
     return this.write(next, base);
   }
@@ -120,9 +120,7 @@ export class Title {
   }
 
   #show(draft: string): void {
-    if (draft === this.#draft) return;
-    this.#draft = draft;
-    for (const listener of this.#listeners) listener();
+    this.#draft.write(draft);
   }
 }
 
