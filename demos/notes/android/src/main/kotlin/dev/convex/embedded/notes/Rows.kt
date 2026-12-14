@@ -4,9 +4,11 @@ import dev.convex.android.Float64
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.MapSerializer
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -122,34 +124,64 @@ data class SpaceRow(
 const val LOCKED = "🔒 Locked"
 
 /**
- * A sealed field as an answer carries it: its value, or null where this device holds no key that
- * opens it and the answer carries its envelope's bytes in place, `{"$bytes": …}`
+ * A sealed field as an answer carries it: its value, or [Locked] where this device holds no key
+ * that opens it and the answer carries its envelope's bytes in place, `{"$bytes": …}`
  * (docs/spec/fields/sealed.yaml, Delivered).
  */
-fun <T> opened(field: JsonElement, serializer: KSerializer<T>): T? =
-    if (field is JsonObject && "\$bytes" in field) null else Json.decodeFromJsonElement(serializer, field)
+@Serializable(with = SealedSerializer::class)
+sealed class Sealed<out T> {
+    data class Open<out T>(val value: T) : Sealed<T>()
 
-/** A block's props, sealed in a private space. */
-val PROPS: KSerializer<Map<String, JsonElement>> = MapSerializer(String.serializer(), JsonElement.serializer())
+    data class Locked(val envelope: JsonObject) : Sealed<Nothing>()
+
+    /** The value, or [locked] where this device cannot open it. */
+    fun or(locked: @UnsafeVariance T): T = when (this) {
+        is Open -> value
+        is Locked -> locked
+    }
+}
+
+/**
+ * Decodes a sealed field with the decoder's own `Json`, the client's (ignoring unknown keys), as
+ * part of decoding the answer, so a field that does not decode fails the answer, never a getter.
+ */
+class SealedSerializer<T>(private val value: KSerializer<T>) : KSerializer<Sealed<T>> {
+    override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor
+
+    override fun deserialize(decoder: Decoder): Sealed<T> {
+        val json = decoder as? JsonDecoder ?: throw SerializationException("A sealed field decodes only from JSON")
+        val field = json.decodeJsonElement()
+        return if (field is JsonObject && "\$bytes" in field) {
+            Sealed.Locked(field)
+        } else {
+            Sealed.Open(json.json.decodeFromJsonElement(value, field))
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: Sealed<T>) = when (value) {
+        is Sealed.Open -> encoder.encodeSerializableValue(this.value, value.value)
+        is Sealed.Locked -> encoder.encodeSerializableValue(JsonObject.serializer(), value.envelope)
+    }
+}
 
 @Serializable
 data class PageRow(
     @SerialName("_id") val id: PageId,
     val space: SpaceId,
-    val title: JsonElement,
+    val title: Sealed<String>,
     val icon: String? = null,
     val trashedAt: Float64? = null,
     val updatedAt: Float64,
 ) {
     /** The page's title, or [LOCKED] where this device cannot open it. */
     val name: String
-        get() = opened(title, String.serializer()) ?: LOCKED
+        get() = title.or(LOCKED)
 }
 
 @Serializable
-data class NameRow(val name: JsonElement) {
+data class NameRow(val name: Sealed<String>) {
     val shown: String
-        get() = opened(name, String.serializer()) ?: LOCKED
+        get() = name.or(LOCKED)
 }
 
 @Serializable
@@ -181,11 +213,11 @@ data class CommentRow(
     @SerialName("_creationTime") val created: Float64,
     val author: UserId,
     val name: String,
-    val body: JsonElement,
+    val body: Sealed<String>,
     val reactions: Float64,
 ) {
     val text: String
-        get() = opened(body, String.serializer()) ?: LOCKED
+        get() = body.or(LOCKED)
 }
 
 @Serializable
@@ -251,8 +283,8 @@ data class SavedBlock(
     val block: BlockId,
     val depth: Float64,
     val type: String,
-    val props: JsonElement,
-    val content: JsonElement,
+    val props: Sealed<Map<String, JsonElement>>,
+    val content: Sealed<BlockRow.Rich>,
     val table: JsonElement? = null,
 ) {
     val row: BlockRow

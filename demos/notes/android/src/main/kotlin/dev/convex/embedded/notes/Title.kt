@@ -129,17 +129,19 @@ class Title(
 data class BlockRow(
     @SerialName("_id") val id: BlockId,
     val type: String,
-    @SerialName("props") private val sealedProps: JsonElement,
-    @SerialName("content") private val sealedContent: JsonElement,
+    @SerialName("props") private val sealedProps: Sealed<Map<String, JsonElement>>,
+    @SerialName("content") private val sealedContent: Sealed<Rich>,
     val table: JsonElement? = null,
 ) {
     @Serializable
     data class Rich(val text: String, val marks: List<JsonElement>)
 
     private val held: Pair<Rich, Map<String, JsonElement>> by lazy {
-        val content = opened(sealedContent, Rich.serializer())
-        val props = opened(sealedProps, PROPS)
-        if (content == null || props == null) Rich(LOCKED, emptyList()) to emptyMap() else content to props
+        if (sealedContent is Sealed.Open && sealedProps is Sealed.Open) {
+            sealedContent.value to sealedProps.value
+        } else {
+            Rich(LOCKED, emptyList()) to emptyMap()
+        }
     }
 
     val content: Rich

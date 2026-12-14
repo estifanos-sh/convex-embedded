@@ -763,8 +763,8 @@ class Body(
             ?: plain?.split("\n")?.map { line -> BlockRow(
                     BlockId(""),
                     "paragraph",
-                    sealedProps = JsonObject(emptyMap()),
-                    sealedContent = JsonObject(mapOf("text" to JsonPrimitive(line), "marks" to JsonArray(emptyList()))),
+                    sealedProps = Sealed.Open(emptyMap()),
+                    sealedContent = Sealed.Open(BlockRow.Rich(line, emptyList())),
                 ) }
             ?: return
         scope.launch {
