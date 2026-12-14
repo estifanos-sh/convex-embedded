@@ -49,10 +49,10 @@ pub use objects::{Document, Objects};
 pub use outbox::{Carried, Restored};
 #[cfg(feature = "counters")]
 pub use outbox::{
-    FRAMES, Grown, Measure, RESERVE, Sealed, Typed, Unjoined, extents, grown, guessed, misbound,
-    misjoined, misread, missed, mixed, moved, paced, rebased, rebound, refused, rejoined, rekept,
-    resynced, rewritten, rotted, sealed, tails, torn, typed, unemptied, unguarded, unjoined,
-    unkept_moved, unlaid, unopened, unread_page, unretired, withdrawn_pinned,
+    FRAMES, Grown, Measure, RESERVE, Sealed, Typed, Unjoined, emptied, extents, grown, guessed,
+    misbound, misjoined, misread, missed, mixed, moved, paced, rebased, rebound, refused, rejoined,
+    rekept, resynced, rewritten, rotted, sealed, tails, torn, typed, unemptied, unguarded,
+    unjoined, unkept_moved, unlaid, unopened, unread_page, unretired, withdrawn_pinned,
 };
 pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored

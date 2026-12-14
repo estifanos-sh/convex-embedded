@@ -44,6 +44,9 @@
 //! - F58: `n` and `10n` commits of twice the log's backlog while a handed fence is out: no order
 //!   of the log until it returns, and the freeze after it (`storage/maintenance.md`, Fenced).
 //!   Runs with F3.
+//! - F59: `n` and `10n` typing pairs appended while a handed fence of the outbox's file is out:
+//!   no truncate of the outbox's files until it returns, and a region begins after it
+//!   (`storage/maintenance.md`, Fenced). Runs with F3.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -161,6 +164,34 @@ fn paced(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/maintenance.md, Fenced: F59, typing pairs appended while a handed fence of the
+/// outbox's file is out begin no compaction region, whose emptying of the other file would wait
+/// behind that sync, and one begins once it returned.
+fn emptied(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::emptied(n).map_err(fail)?,
+        storage::emptied(10 * n).map_err(fail)?,
+    );
+    let pass = small.0 == 0 && large.0 == 0 && small.1 > 0 && large.1 > 0;
+    println!(
+        "{}",
+        super::gate(
+            "F59",
+            &format!(
+                "outbox truncates while a handed fence is out ({} and {} once it returned)",
+                small.1, large.1
+            ),
+            "truncates",
+            (n as u64, 10 * n as u64),
+            (small.0, large.0),
+            "= 0, and > 0 once it returned",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 /// docs/spec/storage/maintenance.md, Fenced: F58, commits that put the log past its backlog while a
 /// handed fence is out take no order of the log, and the freeze runs once it returned.
 fn drained(n: usize) -> Result<bool, String> {
@@ -207,7 +238,7 @@ fn fenced() -> Result<bool, String> {
         );
         pass &= held;
     }
-    Ok(drained(8)? && pass)
+    Ok(emptied(1_000)? && drained(8)? && pass)
 }
 
 /// F52: `n` and `10n` commits on a store in files, each a row and a call with a host's step

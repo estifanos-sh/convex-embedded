@@ -7,7 +7,7 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::Keys;
 use crate::keyspace::names::Names;
-use crate::outbox::{Frame, Items, Latest, Outbox, Pinned, RESERVE};
+use crate::outbox::{Frame, Handoff, Items, Latest, Outbox, Pinned, RESERVE};
 
 #[cfg(feature = "counters")]
 mod cuts;
@@ -201,26 +201,6 @@ pub(crate) struct Driver {
     begun: AtomicU64,
     /// docs/spec/storage/durability.md, Asked
     fences: AtomicU64,
-    /// docs/spec/storage/durability.md, Asked
-    fencing: Arc<Guarded<Handoff>>,
-}
-
-/// docs/spec/storage/durability.md, Asked
-enum Handoff {
-    Idle,
-    Asked,
-    Handed {
-        number: u64,
-        epoch: u64,
-        done: Arc<OnceLock<Result<(), lsm::Error>>>,
-    },
-}
-
-impl Handoff {
-    /// docs/spec/storage/maintenance.md, Fenced
-    fn out(&self) -> bool {
-        matches!(self, Self::Handed { done, .. } if done.get().is_none())
-    }
 }
 
 /// docs/spec/storage/durability.md, Asked
@@ -241,7 +221,7 @@ impl Fence {
 }
 
 /// docs/spec/storage/outbox.md, Batch
-struct Journal(Arc<Guarded<Outbox>>, Arc<Guarded<Handoff>>);
+struct Journal(Arc<Guarded<Outbox>>);
 
 #[cold]
 #[optimize(size)]
@@ -284,7 +264,7 @@ impl lsm::Journal for Journal {
     }
 
     fn draining(&self) -> bool {
-        self.1.lock().out()
+        self.0.lock().draining()
     }
 
     fn replay(
@@ -538,9 +518,7 @@ impl Driver {
         key: &lsm::Key,
     ) -> Result<Self, StorageError> {
         let outbox = Arc::new(Guarded::new(outbox));
-        let fencing = Arc::new(Guarded::new(Handoff::Idle));
-        let journal: Arc<dyn lsm::Journal> =
-            Arc::new(Journal(Arc::clone(&outbox), Arc::clone(&fencing)));
+        let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(Arc::clone(&outbox)));
         let opened = lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key, &journal)
             .map_err(|error| match error {
             lsm::Error::Corrupt { .. } => StorageError::IncompatibleStore(error.to_string()),
@@ -564,7 +542,6 @@ impl Driver {
             unsynced: AtomicBool::new(false),
             begun: AtomicU64::new(0),
             fences: AtomicU64::new(0),
-            fencing,
         })
     }
 
@@ -738,25 +715,25 @@ impl Driver {
     /// docs/spec/storage/durability.md, Asked
     pub(crate) fn fence_ask(&self) -> Result<(), StorageError> {
         self.live()?;
-        let mut fencing = self.fencing.lock();
-        if matches!(*fencing, Handoff::Idle) {
-            *fencing = Handoff::Asked;
+        let mut outbox = self.outbox.lock();
+        if matches!(outbox.fencing, Handoff::Idle) {
+            outbox.fencing = Handoff::Asked;
         }
         Ok(())
     }
 
     /// docs/spec/storage/durability.md, Asked
     pub(crate) fn fence_hand(&self) -> Option<Fence> {
-        let mut fencing = self.fencing.lock();
-        if !matches!(*fencing, Handoff::Asked) {
+        let mut outbox = self.outbox.lock();
+        if !matches!(outbox.fencing, Handoff::Asked) {
             return None;
         }
-        let (file, epoch) = self.outbox.lock().log();
+        let (file, epoch) = outbox.log();
         let fence = Fence {
             file,
             done: Arc::new(OnceLock::new()),
         };
-        *fencing = Handoff::Handed {
+        outbox.fencing = Handoff::Handed {
             number: self.begun.fetch_add(1, Ordering::AcqRel) + 1,
             epoch,
             done: Arc::clone(&fence.done),
@@ -766,17 +743,17 @@ impl Driver {
 
     /// docs/spec/storage/maintenance.md, Fenced
     pub(crate) fn fence_out(&self) -> bool {
-        self.fencing.lock().out()
+        self.outbox.lock().draining()
     }
 
     /// docs/spec/storage/durability.md, Asked
     pub(crate) fn fence_take(&self) -> Result<(), StorageError> {
-        let mut fencing = self.fencing.lock();
+        let mut outbox = self.outbox.lock();
         let Handoff::Handed {
             number,
             epoch,
             done,
-        } = &*fencing
+        } = &outbox.fencing
         else {
             return Ok(());
         };
@@ -784,8 +761,8 @@ impl Driver {
             return Ok(());
         };
         let (number, epoch, synced) = (*number, *epoch, synced.clone());
-        *fencing = Handoff::Idle;
-        drop(fencing);
+        outbox.fencing = Handoff::Idle;
+        drop(outbox);
         synced.map_err(|error| self.failed(error))?;
         self.outbox.lock().fence_kept(epoch);
         self.fences.fetch_max(number, Ordering::AcqRel);

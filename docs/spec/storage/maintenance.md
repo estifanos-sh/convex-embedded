@@ -118,6 +118,11 @@ Nor does a freeze, whose order of the log waits behind the same sync: a commit's
 (Backpressure) that would freeze leaves it owed while the fence is out, and the step the fence's
 return wakes freezes. Measured on an M5 Max, the freeze a payment took during that sync held its
 turn 3.2 to 5.9 ms, its order ending 0.4 to 0.7 ms after the sync.
+Nor does an outbox compaction begin a region (storage/outbox.md, Compact): emptying the other
+file is a truncate, a metadata write Apple's file system holds behind that sync whichever file it
+names, so the outbox, which holds the fence's handoff, leaves a due compaction unbegun while it is
+out and the first append after its return begins it. Measured on an M5 Max, a region begun during
+that sync held its turn 2.6 to 5.2 ms in its truncate.
 
 ## Close
 

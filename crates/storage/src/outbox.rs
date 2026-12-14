@@ -2763,6 +2763,8 @@ pub(crate) struct Outbox {
     compaction: Compaction,
     /// docs/spec/storage/outbox.md, Synced
     durability: Durability,
+    /// docs/spec/storage/durability.md, Asked
+    pub(crate) fencing: Handoff,
     /// docs/spec/storage/maintenance.md, Ordered
     started: u64,
     /// docs/spec/storage/outbox.md, Compact
@@ -2950,6 +2952,17 @@ impl Durability {
     const fn kept(self) -> bool {
         matches!(self, Self::Synced | Self::Appended)
     }
+}
+
+/// docs/spec/storage/durability.md, Asked
+pub(crate) enum Handoff {
+    Idle,
+    Asked,
+    Handed {
+        number: u64,
+        epoch: u64,
+        done: Arc<std::sync::OnceLock<Result<(), lsm::Error>>>,
+    },
 }
 
 /// docs/spec/storage/outbox.md, Compact
@@ -3224,6 +3237,7 @@ impl Outbox {
             retire: [Shelf::Live; 2],
             compaction: Compaction::Idle,
             durability: Durability::Unwritten,
+            fencing: Handoff::Idle,
             started: 0,
             pinned: [true; 2],
             still: Weak::new(),
@@ -3919,7 +3933,7 @@ impl Outbox {
                 return Ok(());
             }
         }
-        if self.unkept() {
+        if self.unkept() || self.draining() {
             return Ok(());
         }
         self.region_begin(true)
@@ -5251,6 +5265,11 @@ impl Outbox {
         self.durability = self.durability.fenced(epoch);
     }
 
+    /// docs/spec/storage/maintenance.md, Fenced
+    pub(crate) fn draining(&self) -> bool {
+        matches!(&self.fencing, Handoff::Handed { done, .. } if done.get().is_none())
+    }
+
     /// docs/spec/storage/outbox.md, Synced
     fn unkept(&self) -> bool {
         self.index.live() > 0 && !self.durability.kept()
@@ -5944,6 +5963,53 @@ fn counted(
     probed(memory, name, &|file| {
         lsm::counted::Counted::file(file, lsm::counted::Class::Outbox, counts)
     })
+}
+
+/// docs/spec/storage/maintenance.md, Fenced
+#[cfg(feature = "counters")]
+pub fn emptied(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
+    let mut outbox = Outbox::open(counted(&memory, "emptied", counts)?, keyed())?;
+    let truncates = || counts.read()[lsm::counted::Class::Outbox as usize].truncates;
+    let pair = |outbox: &mut Outbox, at: usize| -> Result<(), StorageError> {
+        let id = format!("call{at:08}");
+        outbox.probe(&[Frame::call(
+            id.clone(),
+            "probe".to_owned(),
+            "notes:editTitle",
+            &probe_args(&[("id", &id), ("title", "a title being typed")]),
+            &[],
+            &[],
+            None,
+        )])?;
+        outbox.probe(&[Frame::Settled(id)])?;
+        Ok(())
+    };
+    pair(&mut outbox, 0)?;
+    outbox.sync()?;
+    let done = Arc::new(std::sync::OnceLock::new());
+    outbox.fencing = Handoff::Handed {
+        number: 1,
+        epoch: outbox.epoch,
+        done: Arc::clone(&done),
+    };
+    let before = truncates();
+    for at in 1..=n {
+        pair(&mut outbox, at)?;
+    }
+    let out = truncates() - before;
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "docs/spec/storage/durability.md, Asked"
+    )]
+    done.set(Ok(())).ok();
+    outbox.fencing = Handoff::Idle;
+    let before = truncates();
+    for at in n + 1..=2 * n {
+        pair(&mut outbox, at)?;
+    }
+    Ok((out, truncates() - before))
 }
 
 #[cfg(feature = "counters")]
