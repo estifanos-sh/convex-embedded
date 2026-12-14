@@ -239,8 +239,11 @@ Registered:
     (mutations/scheduler.yaml, Named), and each module's counted context, a whole count; a pack whose
     build counted no context a replay predicts (the component's `fields` and `chunks` modules, the
     push endpoint's and the settle module) is no build of this core's and is refused rather than
-    predicted as free. A host routes a call by the registry's placements and shows a sealed
-    argument only as `sealed` (fields/sealed.yaml, Recorded).
+    predicted as free. An entry the core cannot read whole, a sealed argument's description lacking
+    its audience or validator among them, refuses the call it describes as an invariant, never read
+    as less than it says, so a sealed argument never goes out plain. A host routes a call by the
+    registry's placements and shows a sealed argument only as `sealed` (fields/sealed.yaml,
+    Recorded).
   from:
     [runtime/limits/transactions.Guarded, fields/sealed.Call, principles.NoCompat, principles.Cost]
 

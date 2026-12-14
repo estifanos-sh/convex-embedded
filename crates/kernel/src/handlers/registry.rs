@@ -244,12 +244,14 @@ impl Registry {
                 .collect(),
             _ => Vec::new(),
         };
+        // docs/spec/fields/sealed.yaml, Call
         let sealed = match item.get("sealed") {
+            None | Some(Value::Null) => Vec::new(),
             Some(Value::Object(sealed)) => sealed
                 .iter()
-                .filter_map(|(arg, described)| {
-                    let audience = described.get("audience")?.as_str()?.to_owned();
+                .map(|(arg, described)| {
                     let text = |key: &str| described.get(key).and_then(Value::as_str);
+                    let audience = text("audience").ok_or_else(malformed)?.to_owned();
                     let veil = match (text("table"), text("field")) {
                         (Some(table), Some(field)) => {
                             Veil::Field(table.to_owned(), field.to_owned())
@@ -257,7 +259,8 @@ impl Registry {
                         _ => Veil::Argument {
                             table: text("audienceTable").map(ToOwned::to_owned),
                             validator: Validator::compile(
-                                &Value::parse(text("validator")?).ok()?,
+                                &Value::parse(text("validator").ok_or_else(malformed)?)
+                                    .map_err(|_| malformed())?,
                                 &[],
                             ),
                             // docs/spec/fields/sealed.yaml, Bound
@@ -271,14 +274,14 @@ impl Registry {
                             ),
                         },
                     };
-                    Some(SealedArg {
+                    Ok(SealedArg {
                         name: arg.to_owned(),
                         audience,
                         veil,
                     })
                 })
-                .collect(),
-            _ => Vec::new(),
+                .collect::<Result<_, StorageError>>()?,
+            Some(_) => return Err(malformed()),
         };
         Ok(function.declared.get_or_init(|| Declared {
             args,
