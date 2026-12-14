@@ -66,7 +66,8 @@ import { Comments } from "./comments";
 // Imported, not `lazy`: under TanStack Redact 0.2.1 a lazy memo component re-rendered by its
 // parent in the same flush as its own update drops that update.
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
-import { History as HistoryPanel, reason } from "./history";
+import { History as HistoryPanel } from "./history";
+import { refusal, why } from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { clock, router, titles } from "./lib/client";
@@ -297,7 +298,6 @@ const Opened = memo(function Opened(props: {
   useEffect(() => {
     record({ page: id, at: Date.now() }).catch(() => undefined);
   }, [id, record]);
-  useRefusals(id, title);
   const now = useSignal(clock.now);
   const crumbs = useCrumbs(id, space);
   const home = space.space._id;
@@ -346,6 +346,7 @@ const Opened = memo(function Opened(props: {
                 </AlertAction>
               </Alert>
             ) : null}
+            <Refusal page={id} />
             <PageIcon id={id} icon={props.icon} />
             <TitleField id={id} title={title} onEnter={enter} onKey={key} />
             <Properties
@@ -409,33 +410,30 @@ function Saving(props: { status: Signal<EditorStatus | null> }): ReactElement | 
 }
 
 /**
- * Watches the page's revisions for a write the deployment refused after this page opened, and
- * says so once, with History one tap away: the device keeps it as a `rejected` revision.
+ * The page's write the deployment refused, while it needs you ({@link refusal}), with History one
+ * tap away: the device keeps it there as a `rejected` revision.
  */
-function useRefusals(page: Id<"pages">, title: Title): void {
+function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
   const listed = useQuery(api.rev.list, {
-    id: page,
-    paginationOpts: { cursor: null, numItems: 16 },
+    id: props.page,
+    paginationOpts: { cursor: null, numItems: 1 },
   });
-  const seen = useRef<Set<string> | null>(null);
-  useEffect(() => {
-    if (listed === undefined) return;
-    const refused = listed.page.filter((revision) => revision.origin === "rejected");
-    if (seen.current === null) {
-      seen.current = new Set(refused.map((revision) => revision.revId));
-      return;
-    }
-    for (const revision of refused) {
-      if (seen.current.has(revision.revId)) continue;
-      seen.current.add(revision.revId);
-      shell.toast({
-        tone: "refused",
-        text: `Your edit to ${title.draft || "Untitled"} wasn't saved: ${reason(revision)}. It's kept in the page's history.`,
-        action: { label: "Review", run: () => shell.inspect("history") },
-      });
-    }
-  }, [listed, shell, title]);
+  const refused = refusal(listed?.page ?? []);
+  if (refused === undefined) return null;
+  return (
+    <Alert className="mb-4" variant="destructive">
+      <TriangleAlert />
+      <AlertDescription>
+        Your edit wasn't saved. {why(refused)} It's kept in the page's history.
+      </AlertDescription>
+      <AlertAction>
+        <Button variant="outline" size="sm" onClick={() => shell.inspect("history")}>
+          Review
+        </Button>
+      </AlertAction>
+    </Alert>
+  );
 }
 
 type Crumb = { readonly id: Id<"pages">; readonly icon?: string; readonly title: string };
@@ -951,26 +949,24 @@ function SpaceLine(props: { space: Space }): ReactElement {
 }
 
 /**
- * The newest write of a recent page the deployment refused, if any: what needs you comes first on
+ * A recent page's write the deployment refused, while it needs you ({@link refusal}): it comes first on
  * Home, and opens the page's history, where the device keeps it.
  */
 function Refused(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
   const listed = useQuery(api.rev.list, {
     id: props.page,
-    paginationOpts: { cursor: null, numItems: 16 },
+    paginationOpts: { cursor: null, numItems: 1 },
   });
   const answer = useQuery(api.pages.get, { id: props.page });
-  const refused = listed?.page.find(
-    (revision) => revision.origin === "rejected" && revision.status === "retained",
-  );
+  const refused = refusal(listed?.page ?? []);
   if (refused === undefined || answer === undefined || answer === null) return null;
   return (
     <Line
       glyph={TriangleAlert}
       tone="refused"
       title={`Your edit to ${named(answer.page) || "Untitled"} wasn't saved`}
-      sub={`Not saved because ${reason(refused)}. It's kept in the page's history.`}
+      sub={`${why(refused)} It's kept in the page's history.`}
       onOpen={() => {
         router.go({ kind: "page", id: props.page });
         shell.inspect("history");

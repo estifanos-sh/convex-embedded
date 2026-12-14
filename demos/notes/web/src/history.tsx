@@ -11,25 +11,9 @@ import { Button } from "@/components/ui/button";
 import { body, LOCKED } from "../../lib/workspace";
 
 import { type Attempt } from "../../lib/failure";
+import { why } from "../../lib/refused";
 import { Banner, Loading, when } from "./ui";
 import { failures } from "./lib/client";
-
-/** Why the deployment refused a write, as one line. */
-const REASONS: Record<NonNullable<EmbeddedRevision["code"]>, string> = {
-  EMBEDDED_REJECTED: "the server checked it again when it arrived and turned it down",
-  EMBEDDED_INADMISSIBLE: "it was larger than one save can hold",
-  EMBEDDED_REPLAY_RECLAIMED: "it waited offline longer than the server keeps its place",
-};
-
-/** A refused revision's reason: the handler's own code where it threw one, else the refusal's. */
-export function reason(revision: EmbeddedRevision): string {
-  const data: unknown = revision.data;
-  const code = typeof data === "object" && data !== null && "code" in data ? data.code : undefined;
-  if (code === "LOCKED") return "the page was locked before it arrived";
-  if (code === "FORBIDDEN")
-    return "your role in the space stopped allowing edits before it arrived";
-  return revision.code === undefined ? "the server turned it down" : REASONS[revision.code];
-}
 
 /**
  * What a savepoint kept of the page's body, to read before restoring it. A sealed page's kept
@@ -80,7 +64,7 @@ function described(revision: EmbeddedRevision): { what: string; why: string; ver
   if (revision.origin === "rejected")
     return {
       what: `Your edit from ${when(revision.createdAt)} wasn't saved`,
-      why: `Not saved because ${reason(revision)}. Restoring writes it again.`,
+      why: `Not saved. ${why(revision)} Restoring writes it again.`,
       verb: "Restore this edit",
     };
   if (revision.deleted)

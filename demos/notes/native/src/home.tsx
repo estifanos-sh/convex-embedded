@@ -11,7 +11,7 @@ import { account, navigator } from "./client";
 import { Icon } from "./icon";
 import { state as keysState, useLock } from "./keys";
 import { Person } from "./mark";
-import { why } from "./refusal";
+import { refusal, why } from "../../lib/refused";
 import { createSpace, named, openMenu, spaceLabel, spaceTitle } from "./commands";
 import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
@@ -230,8 +230,8 @@ function Refused({
   const styles = sheets[useScheme()];
   const revisions = usePaginatedQuery(api.rev.list, { id: page }, { initialNumItems: 1 });
   const [later, setLater] = useState(false);
-  const newest = revisions.results[0];
-  if (later || newest === undefined || newest.origin !== "rejected") return null;
+  const newest = refusal(revisions.results);
+  if (later || newest === undefined) return null;
   const review = () => navigator.push({ kind: "history", space, page });
   const said = `${why(newest)} It’s kept in the page’s history.`;
   if (!ios)
