@@ -871,7 +871,7 @@ export class Cross {
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
     await fences.close();
-    if (last) await admissions.file();
+    await admissions.file();
     const folded = heads === undefined ? undefined : await heads.log(admissions);
     if (last) await this.#room.close();
     await admissions.close();
