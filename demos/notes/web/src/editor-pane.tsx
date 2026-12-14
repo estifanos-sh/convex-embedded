@@ -22,7 +22,7 @@ import type { Kind } from "../../lib/kinds";
 import { UploadView } from "./editor/media";
 import { caretOf } from "./editor/text";
 import { Body, blocksType, type EditorStatus, type Stroke, type UploadNotice } from "./lib/body";
-import { client } from "./lib/client";
+import { client, failures } from "./lib/client";
 import { SpaceBlocks } from "./lib/writes";
 import type { Signal } from "../../lib/signal";
 import { useSignal } from "./lib/signal";
@@ -91,7 +91,14 @@ const EditorPane = memo(
     const [retry, setRetry] = useState(0);
     // A restored revision and a retry each open the body afresh.
     const body = useMemo(
-      () => new Body(client, new SpaceBlocks(client, space, documentId), documentId, onUpload),
+      () =>
+        new Body(
+          client,
+          new SpaceBlocks(client, space, documentId),
+          documentId,
+          onUpload,
+          failures,
+        ),
       [space, documentId, onUpload, reopenNonce, retry],
     );
     const listRef = useRef<HTMLDivElement | null>(null);

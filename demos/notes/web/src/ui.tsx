@@ -1,5 +1,3 @@
-import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
-import { ConvexError } from "convex/values";
 import { ShieldCheck, TriangleAlert } from "lucide-react";
 import { Component, type ReactElement, type ReactNode } from "react";
 
@@ -14,82 +12,8 @@ import {
 } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 
-/**
- * What a failure shows: the app's own copy for a refusal it names (`said`), or, for any other
- * refusal, "That didn't work" with its typed code under Details (`unsaid`). A library's message
- * is for developers and never reaches the screen.
- */
-export type Failure =
-  | { readonly kind: "said"; readonly code: string | undefined; readonly message: string }
-  | { readonly kind: "unsaid"; readonly code: string | undefined };
-
-/** What an unsaid failure reads as. */
-const UNSAID = "That didn't work";
-
-/** The line a failure shows. */
-export function said(failure: Failure): string {
-  return failure.kind === "said" ? failure.message : UNSAID;
-}
-
-/** A submit: not run, running, or refused with its failure. */
-export type Attempt =
-  | { readonly kind: "idle" }
-  | { readonly kind: "running" }
-  | { readonly kind: "failed"; readonly failure: Failure };
-
-/**
- * A thrown value as its failure: the demo's own `ConvexError` codes said in its copy, a
- * `ConvexError` the handlers threw with a sentence said as written, and anything else unsaid
- * with the typed code it carries.
- */
-export function decodeFailure(error: unknown): Failure {
-  if (error instanceof EmbeddedError) return { kind: "unsaid", code: error.code };
-  if (error instanceof ConvexError) {
-    const data: unknown = error.data;
-    if (typeof data === "string") return { kind: "said", code: undefined, message: data };
-    const code =
-      typeof data === "object" && data !== null && "code" in data && typeof data.code === "string"
-        ? data.code
-        : undefined;
-    return refused(code);
-  }
-  return { kind: "unsaid", code: undefined };
-}
-
-/** A typed code as its failure: said where the demo has copy for it, unsaid otherwise. */
-export function refused(code: string | undefined): Failure {
-  const message = code === undefined ? undefined : sentence(code);
-  return message === undefined ? { kind: "unsaid", code } : { kind: "said", code, message };
-}
-
-/** The demo's own refusal codes, said as the person would read them. */
-function sentence(code: string): string | undefined {
-  switch (code) {
-    case "LOCKED":
-      return "This page is locked.";
-    case "FORBIDDEN":
-      return "Your role in this space doesn't allow that.";
-    case "NOT_FOUND":
-      return "It's no longer here.";
-    case "ALREADY_MEMBER":
-      return "They're already a member.";
-    case "LAST_OWNER":
-      return "A space keeps at least one owner.";
-    case "INVALID_TAG":
-      return "A tag is 1 to 32 characters.";
-    case "INVALID_NAME":
-      return "Type a name.";
-    case "INVALID_CODE":
-      return "That link couldn't be made. Try again.";
-    default:
-      return undefined;
-  }
-}
-
-/** Whether a failure is the device waiting on a key it does not hold (sealed.yaml, Unkeyed). */
-export function unheld(failure: Failure): boolean {
-  return failure.code === "EMBEDDED_UNHELD";
-}
+import { said, type Failure } from "../../lib/failure";
+import { failures } from "./lib/client";
 
 /** A region's empty answer: one line, one line of help, one action at most. */
 export function Empty(props: { title: string; body?: string; children?: ReactNode }): ReactElement {
@@ -179,7 +103,7 @@ export class Region extends Component<
   state: RegionState = { failure: null, attempt: 0 };
 
   static getDerivedStateFromError(error: unknown): Partial<RegionState> {
-    return { failure: decodeFailure(error) };
+    return { failure: failures.decode(error) };
   }
 
   readonly retry = (): void => {

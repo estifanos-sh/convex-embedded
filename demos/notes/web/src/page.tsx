@@ -76,7 +76,7 @@ import { PageLine, SpaceList, write } from "./space-list";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import { ago, Banner, Empty, Loading, Region, refused, SealedRow, when } from "./ui";
+import { ago, Banner, Empty, Loading, Region, SealedRow, when } from "./ui";
 
 const ICONS = [
   "📄",
@@ -412,7 +412,7 @@ function Saving(props: { status: Signal<EditorStatus | null> }): ReactElement | 
     return status?.kind === "failed" ? status.error : null;
   });
   if (error === null) return null;
-  return <Banner failure={refused(error.code)} />;
+  return <Banner failure={error} />;
 }
 
 /**

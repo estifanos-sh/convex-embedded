@@ -36,8 +36,9 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 
 import { AddNotice, useLock } from "./keys";
-import { client, router } from "./lib/client";
-import { Banner, decodeFailure, Loading, type Attempt } from "./ui";
+import { client, router, failures } from "./lib/client";
+import { type Attempt } from "../../lib/failure";
+import { Banner, Loading } from "./ui";
 
 type Kind = "shared" | "private";
 
@@ -84,14 +85,14 @@ export function NewSpace(props: {
   const lock = useLock();
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    setAttempt({ kind: "running" });
+    setAttempt({ kind: "asked" });
     try {
       await create(kind, name);
       setName("");
       setAttempt({ kind: "idle" });
       props.onOpenChange(false);
     } catch (error) {
-      setAttempt({ kind: "failed", failure: decodeFailure(error) });
+      setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
   const change = (open: boolean): void => {
@@ -154,8 +155,8 @@ export function NewSpace(props: {
           <DialogFooter>
             <DialogClose render={<Button type="button" variant="outline" />}>Cancel</DialogClose>
             {lock.kind === "unlocked" ? (
-              <Button type="submit" disabled={attempt.kind === "running" || name.trim() === ""}>
-                {attempt.kind === "running" ? <Spinner /> : null}
+              <Button type="submit" disabled={attempt.kind === "asked" || name.trim() === ""}>
+                {attempt.kind === "asked" ? <Spinner /> : null}
                 Create space
               </Button>
             ) : null}
@@ -176,11 +177,11 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
   const lock = useLock();
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    setAttempt({ kind: "running" });
+    setAttempt({ kind: "asked" });
     try {
       await create("shared", name);
     } catch (error) {
-      setAttempt({ kind: "failed", failure: decodeFailure(error) });
+      setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
   return (
@@ -210,8 +211,8 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
                 value={name}
                 onChange={(event) => setName(event.currentTarget.value)}
               />
-              <Button type="submit" disabled={attempt.kind === "running" || name.trim() === ""}>
-                {attempt.kind === "running" ? <Spinner /> : null}
+              <Button type="submit" disabled={attempt.kind === "asked" || name.trim() === ""}>
+                {attempt.kind === "asked" ? <Spinner /> : null}
                 Create
               </Button>
             </form>

@@ -262,7 +262,9 @@ deployment's `/telemetry`):
 <!-- sample: demos/notes/web/src/lib/client.ts -->
 
 ```ts
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+import { ConvexEmbeddedClient, EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
+
+import { Failures } from "../../../lib/failure";
 
 import { options } from "./exporter";
 import { Held } from "./held";
@@ -271,6 +273,8 @@ import { Router } from "./route";
 import { Titles } from "./titles";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
+
+export const failures = new Failures(EmbeddedError);
 
 export const held = new Held(client);
 ```

@@ -1,14 +1,19 @@
-import { EmbeddedError } from "@estifanos-sh/convex-embedded/native";
 import { ConvexError } from "convex/values";
 
 /**
  * What a failure shows: the app's own sentence for a refusal it names (`said`), or, for any other,
- * "That didn't work" with its typed code under Details (`unsaid`). A library's message is never
- * shown.
+ * "That didn’t work" with its typed code under Details (`unsaid`). A library's message is for
+ * developers and never reaches the screen.
  */
 export type Failure =
   | { readonly kind: "said"; readonly code: string | undefined; readonly message: string }
   | { readonly kind: "unsaid"; readonly code: string | undefined };
+
+/** A submit: not sent, asked and not yet answered, or refused with its failure. */
+export type Attempt =
+  | { readonly kind: "idle" }
+  | { readonly kind: "asked" }
+  | { readonly kind: "failed"; readonly failure: Failure };
 
 /** The line a failure shows. */
 export function said(failure: Failure): string {
@@ -25,44 +30,65 @@ export function saying(message: string): Failure {
   return { kind: "said", code: undefined, message };
 }
 
-/**
- * A thrown value as its failure: the demo's own `ConvexError` codes said in its copy, a
- * `ConvexError` thrown with a sentence said as written, and anything else unsaid with the typed
- * code it carries.
- */
-export function decodeFailure(error: unknown): Failure {
-  if (error instanceof EmbeddedError) return refused(error.code);
-  if (error instanceof ConvexError) {
-    const data: unknown = error.data;
-    if (typeof data === "string") return saying(data);
-    return refused(
-      typeof data === "object" && data !== null && "code" in data && typeof data.code === "string"
-        ? data.code
-        : undefined,
-    );
-  }
-  return { kind: "unsaid", code: undefined };
-}
-
 /** A typed code as its failure: said where the app has copy for it, unsaid otherwise. */
 export function refused(code: string | undefined): Failure {
   const message = code === undefined ? undefined : sentence(code);
   return message === undefined ? { kind: "unsaid", code } : { kind: "said", code, message };
 }
 
-/** A failure of `keys.unlock`: a code it doesn't take is one for another account, or mistyped. */
-export function unlocking(error: unknown): Failure {
-  const failure = decodeFailure(error);
-  return failure.code === "EMBEDDED_INVALID_ARGUMENT"
-    ? {
-        kind: "said",
-        code: failure.code,
-        message: "That code isn’t for this account. Check it and try again.",
-      }
-    : failure;
+/** The client's own error class, whose `code` is a lexicon code (`EMBEDDED_*`). */
+export type Embedded = abstract new (...args: never[]) => { readonly code: string };
+
+/**
+ * A thrown value read as the app shows it. Built once by each app's composition root over its
+ * host's `EmbeddedError`, which only the host's entrypoint exports.
+ */
+export class Failures {
+  readonly #embedded: Embedded;
+
+  constructor(embedded: Embedded) {
+    this.#embedded = embedded;
+  }
+
+  /**
+   * A thrown value as its failure: the client's and the demo's own codes said in the app's copy,
+   * a `ConvexError` thrown with a sentence said as written, and anything else unsaid with the
+   * typed code it carries.
+   */
+  decode(error: unknown): Failure {
+    if (error instanceof this.#embedded) return refused(error.code);
+    if (error instanceof ConvexError) {
+      const data: unknown = error.data;
+      if (typeof data === "string") return saying(data);
+      return refused(
+        typeof data === "object" && data !== null && "code" in data && typeof data.code === "string"
+          ? data.code
+          : undefined,
+      );
+    }
+    return { kind: "unsaid", code: undefined };
+  }
+
+  /** The lexicon code of a client refusal, `undefined` for anything else thrown. */
+  code(error: unknown): string | undefined {
+    return error instanceof this.#embedded ? error.code : undefined;
+  }
+
+  /** A failure of `keys.unlock`: a code it doesn't take is one for another account, or mistyped. */
+  unlocking(error: unknown): Failure {
+    const failure = this.decode(error);
+    return failure.code === "EMBEDDED_INVALID_ARGUMENT"
+      ? saying("That code isn’t for this account. Check it and try again.")
+      : failure;
+  }
 }
 
-/** The app's refusal codes, said as the person reads them (the web app's and Swift's copy). */
+/** Whether a failure is the device waiting on a key it does not hold (sealed.yaml, Unkeyed). */
+export function unheld(failure: Failure): boolean {
+  return failure.code === "EMBEDDED_UNHELD";
+}
+
+/** The app's refusal codes and the client's, said as the person reads them. */
 function sentence(code: string): string | undefined {
   switch (code) {
     case "LOCKED":
@@ -100,22 +126,4 @@ function sentence(code: string): string | undefined {
     default:
       return undefined;
   }
-}
-
-/** Whether `error` is a sealed read waiting on a key this device does not hold yet. */
-export function decodeUnheld(error: unknown): EmbeddedError | undefined {
-  return error instanceof EmbeddedError && error.code === "EMBEDDED_UNHELD" ? error : undefined;
-}
-
-/**
- * Whether `error` is the device's own store refusing, such as its key's Keychain slot at the open:
- * the open does not run again until the app does, so trying the read again answers it again.
- */
-export function decodeStorage(error: unknown): EmbeddedError | undefined {
-  return error instanceof EmbeddedError && error.code === "EMBEDDED_STORAGE" ? error : undefined;
-}
-
-/** Whether `error` is a sealed value that failed to verify. */
-export function decodeForged(error: unknown): EmbeddedError | undefined {
-  return error instanceof EmbeddedError && error.code === "EMBEDDED_SEALED" ? error : undefined;
 }

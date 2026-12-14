@@ -1,12 +1,11 @@
 import { api } from "$convex/_generated/api";
 import type { Doc, Id } from "$convex/_generated/dataModel";
-import { EmbeddedError } from "@estifanos-sh/convex-embedded/native";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { joinUrl, menus, navigator } from "./client";
-import { decodeFailure, saying, unlocking, type Failure } from "./failure";
+import { joinUrl, menus, navigator, failures } from "./client";
+import { saying, type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
 import { invite as mint, state as keysState, unlock } from "./keys";
 import { Person } from "./mark";
@@ -79,7 +78,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const fail = (error: unknown) => setFailure(decodeFailure(error));
+  const fail = (error: unknown) => setFailure(failures.decode(error));
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
   const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
@@ -201,8 +200,7 @@ function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: un
 
 /** A refusal of an invite link as the person reads it. */
 function refusal(error: unknown): Failure {
-  if (!(error instanceof EmbeddedError)) return decodeFailure(error);
-  switch (error.code) {
+  switch (failures.code(error)) {
     case "EMBEDDED_UNHELD":
       return saying("You’re offline. Share a link once you’re back online.");
     case "EMBEDDED_INVALID_ARGUMENT":
@@ -210,7 +208,7 @@ function refusal(error: unknown): Failure {
         "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.",
       );
     default:
-      return decodeFailure(error);
+      return failures.decode(error);
   }
 }
 
@@ -297,7 +295,7 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (failure: F
                     hitSlop={8}
                     onPress={() =>
                       void remove({ id: each._id }).catch((error: unknown) =>
-                        onFailed(decodeFailure(error)),
+                        onFailed(failures.decode(error)),
                       )
                     }
                   >
@@ -349,7 +347,7 @@ function Verify({
       () => setCheck({ kind: "verified" }),
       (error: unknown) => {
         setCheck({ kind: "idle" });
-        onFailed(unlocking(error));
+        onFailed(failures.unlocking(error));
       },
     );
   };

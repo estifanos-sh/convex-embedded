@@ -14,10 +14,10 @@ import {
 } from "react-native-screens";
 
 import { QueryBoundary } from "./boundary";
-import { account, client, navigator } from "./client";
+import { account, client, navigator, failures } from "./client";
 import { CommentsSheet } from "./comments";
 import { createPage, createSpace, spaceLabel } from "./commands";
-import { decodeFailure, decodeStorage, refused } from "./failure";
+import { refused } from "../../lib/failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
 import { useLock } from "./keys";
@@ -284,10 +284,10 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const styles = sheets[useScheme()];
   return (
     <View style={[styles.ground, styles.failed]}>
-      {decodeStorage(error) === undefined ? (
-        <Banner action="Try again" failure={decodeFailure(error)} onPress={onRetry} />
+      {failures.code(error) !== "EMBEDDED_STORAGE" ? (
+        <Banner action="Try again" failure={failures.decode(error)} onPress={onRetry} />
       ) : (
-        <Banner failure={decodeFailure(error)} />
+        <Banner failure={failures.decode(error)} />
       )}
     </View>
   );

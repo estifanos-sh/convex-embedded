@@ -26,10 +26,11 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 
 import { Viewfinder } from "./keys";
-import { router } from "./lib/client";
+import { router, failures } from "./lib/client";
 import { decodeRoute } from "./lib/route";
 import { Person } from "./mark";
-import { Banner, decodeFailure, Empty, Loading, type Failure } from "./ui";
+import { type Failure } from "../../lib/failure";
+import { Banner, Empty, Loading } from "./ui";
 
 type OpenState =
   | { kind: "idle" }
@@ -41,7 +42,7 @@ type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failur
 
 /** A refusal of a join as the person reads it. */
 function refusal(error: unknown): Failure {
-  const failure = decodeFailure(error);
+  const failure = failures.decode(error);
   switch (failure.code) {
     case "EMBEDDED_UNHELD":
       return {

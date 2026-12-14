@@ -34,7 +34,9 @@ import { Scanner } from "./lib/scanner";
 import { DeviceMark } from "./mark";
 import { QrCode } from "./qr-code";
 import { useShell } from "./shell";
-import { Banner, decodeFailure, Loading, type Attempt, type Failure } from "./ui";
+import { type Attempt, type Failure } from "../../lib/failure";
+import { Banner, Loading } from "./ui";
+import { failures } from "./lib/client";
 
 /** This device's lock as the Devices screen and the locked canvas read it. */
 export function useLock(): Lock {
@@ -55,21 +57,6 @@ function grouped(text: string, size: number, separator: string): string {
   const groups: string[] = [];
   for (let at = 0; at < text.length; at += size) groups.push(text.slice(at, at + size));
   return groups.join(separator);
-}
-
-/**
- * A refused code as the person reads it: `keys.unlock` refuses a value that is no code of this
- * account with `EMBEDDED_INVALID_ARGUMENT`.
- */
-function unlocking(error: unknown): Failure {
-  const failure = decodeFailure(error);
-  return failure.code === "EMBEDDED_INVALID_ARGUMENT"
-    ? {
-        kind: "said",
-        code: failure.code,
-        message: "That code isn't for this account. Check it and try again.",
-      }
-    : failure;
 }
 
 /**
@@ -96,21 +83,21 @@ export function CodeEntry(props: {
       props.onRequest(text);
       return;
     }
-    setAttempt({ kind: "running" });
+    setAttempt({ kind: "asked" });
     try {
       await run({ value: text });
       setDraft("");
       setAttempt({ kind: "idle" });
       props.onDone?.();
     } catch (error) {
-      setAttempt({ kind: "failed", failure: unlocking(error) });
+      setAttempt({ kind: "failed", failure: failures.unlocking(error) });
     }
   };
   const scanned = decodeScanned(draft);
   return (
     <div className="flex flex-col gap-3">
       {mode === "scan" ? (
-        <Viewfinder busy={attempt.kind === "running"} onRead={(text) => void submit(text)} />
+        <Viewfinder busy={attempt.kind === "asked"} onRead={(text) => void submit(text)} />
       ) : (
         <form
           className="flex gap-2"
@@ -130,8 +117,8 @@ export function CodeEntry(props: {
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
-          <Button type="submit" disabled={attempt.kind === "running" || draft.trim() === ""}>
-            {attempt.kind === "running" ? <Spinner /> : null}
+          <Button type="submit" disabled={attempt.kind === "asked" || draft.trim() === ""}>
+            {attempt.kind === "asked" ? <Spinner /> : null}
             {scanned?.kind === "fingerprint" ? "Verify" : "Use code"}
           </Button>
         </form>
@@ -286,16 +273,16 @@ function SavedRecovery(props: { code: string }): ReactElement {
   const run = useMutation(unlock);
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const use = (): void => {
-    setAttempt({ kind: "running" });
+    setAttempt({ kind: "asked" });
     run({ value: props.code }).then(
       () => setAttempt({ kind: "idle" }),
-      (error: unknown) => setAttempt({ kind: "failed", failure: unlocking(error) }),
+      (error: unknown) => setAttempt({ kind: "failed", failure: failures.unlocking(error) }),
     );
   };
   return (
     <>
-      <Button variant="outline" disabled={attempt.kind === "running"} onClick={use}>
-        {attempt.kind === "running" ? <Spinner /> : null}
+      <Button variant="outline" disabled={attempt.kind === "asked"} onClick={use}>
+        {attempt.kind === "asked" ? <Spinner /> : null}
         Use saved recovery code
       </Button>
       {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
@@ -376,7 +363,7 @@ export function Devices(props: { name: string }): ReactElement {
                     onClick={() => {
                       setFailure(null);
                       drop({ device: device.device }).catch((error: unknown) =>
-                        setFailure(decodeFailure(error)),
+                        setFailure(failures.decode(error)),
                       );
                     }}
                   >
@@ -533,13 +520,13 @@ function Approve(props: {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const add = async (): Promise<void> => {
-    setAttempt({ kind: "running" });
+    setAttempt({ kind: "asked" });
     try {
       await run({ value: props.request });
       shell.toast({ text: "Added the new device", tone: "plain" });
       props.onDone();
     } catch (error) {
-      setAttempt({ kind: "failed", failure: decodeFailure(error) });
+      setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
   const count = spaces.status === "Exhausted" ? spaces.results.length : null;
@@ -585,8 +572,8 @@ function Approve(props: {
         <Button variant="outline" onClick={props.onCancel}>
           Not now
         </Button>
-        <Button disabled={attempt.kind === "running"} onClick={() => void add()}>
-          {attempt.kind === "running" ? <Spinner /> : null}
+        <Button disabled={attempt.kind === "asked"} onClick={() => void add()}>
+          {attempt.kind === "asked" ? <Spinner /> : null}
           Add this device
         </Button>
       </DialogFooter>

@@ -1,8 +1,8 @@
 import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
 import { Component, useState, type ReactElement } from "react";
 
-import { client } from "./lib/client";
-import { decodeFailure, Details } from "./ui";
+import { client, failures } from "./lib/client";
+import { Details } from "./ui";
 
 type FatalFailure = { message: string; code: string | undefined };
 
@@ -35,7 +35,7 @@ export class DemoErrorBoundary extends Component<
 function fatalFailure(error: unknown): FatalFailure {
   return {
     message: error instanceof Error ? error.message : String(error),
-    code: decodeFailure(error).code,
+    code: failures.decode(error).code,
   };
 }
 

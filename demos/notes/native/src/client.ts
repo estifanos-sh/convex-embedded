@@ -1,6 +1,11 @@
-import { ConvexEmbeddedClient, UploadFetch } from "@estifanos-sh/convex-embedded/native";
+import {
+  ConvexEmbeddedClient,
+  EmbeddedError,
+  UploadFetch,
+} from "@estifanos-sh/convex-embedded/native";
 import { AppState, Platform } from "react-native";
 
+import { Failures } from "../../lib/failure";
 import { Telemetry } from "../../lib/telemetry";
 
 import { Account } from "./account";
@@ -48,11 +53,12 @@ class Composition {
     ...(this.telemetry === undefined ? {} : { otel: this.telemetry }),
   });
   readonly upload = new UploadFetch(this.client).fetch;
+  readonly failures = new Failures(EmbeddedError);
   readonly account = new Account();
   readonly linked = Linked.open(this.client);
   readonly navigator = new Navigator();
   readonly menus = new Menus();
-  readonly joins = new Joins(this.client);
+  readonly joins = new Joins(this.client, this.failures);
   readonly drill = new Drill(
     this.client,
     this.upload,
@@ -79,5 +85,6 @@ declare global {
 
 const composed = (globalThis.__convexEmbeddedDemo ??= new Composition());
 
-export const { client, upload, account, linked, navigator, menus, drill, joins } = composed;
+export const { client, upload, failures, account, linked, navigator, menus, drill, joins } =
+  composed;
 export { joinUrl };

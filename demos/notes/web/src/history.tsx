@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 
 import { body, LOCKED } from "../../lib/workspace";
 
-import { Banner, decodeFailure, Loading, when, type Attempt } from "./ui";
+import { type Attempt } from "../../lib/failure";
+import { Banner, Loading, when } from "./ui";
+import { failures } from "./lib/client";
 
 /** Why the deployment refused a write, as one line. */
 const REASONS: Record<NonNullable<EmbeddedRevision["code"]>, string> = {
@@ -121,12 +123,12 @@ export function History(props: {
   const restore = useMutation(api.rev.restore);
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const run = async (write: () => Promise<unknown>): Promise<void> => {
-    setAttempt({ kind: "running" });
+    setAttempt({ kind: "asked" });
     try {
       await write();
       setAttempt({ kind: "idle" });
     } catch (error) {
-      setAttempt({ kind: "failed", failure: decodeFailure(error) });
+      setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
   const revisions = (listed?.page ?? [])
@@ -196,14 +198,14 @@ export function History(props: {
       <div className="scrubActions">
         <Button
           variant="secondary"
-          disabled={attempt.kind === "running"}
+          disabled={attempt.kind === "asked"}
           onClick={() => void run(async () => props.onSelect(await save({ id: props.page })))}
         >
           Save a version
         </Button>
         {selected === null || shown === null ? null : (
           <Button
-            disabled={attempt.kind === "running"}
+            disabled={attempt.kind === "asked"}
             onClick={() =>
               void run(async () => {
                 await restore({ id: props.page, revId: selected.revId });

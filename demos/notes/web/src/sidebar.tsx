@@ -91,7 +91,8 @@ import { router } from "./lib/client";
 import type { Route } from "./lib/route";
 import { Badge } from "./status";
 import { useShell } from "./shell";
-import { Banner, Region, unheld, type Failure } from "./ui";
+import { unheld, type Failure } from "../../lib/failure";
+import { Banner, Region } from "./ui";
 
 /** How many pages of a space's tree one page of `pages:list` loads. */
 const PAGE = 64;

@@ -10,7 +10,7 @@ import {
   type TextInputProps,
 } from "react-native";
 
-import { said, type Failure } from "./failure";
+import { said, type Failure } from "../../lib/failure";
 import { Icon, type Sense } from "./icon";
 import {
   caret,

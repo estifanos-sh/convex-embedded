@@ -3,8 +3,8 @@ import type { Id } from "$convex/_generated/dataModel";
 import { useMutation, usePaginatedQuery } from "convex/react";
 import { useState } from "react";
 
-import { menus } from "./client";
-import { decodeFailure, type Failure } from "./failure";
+import { menus, failures } from "./client";
+import { type Failure } from "../../lib/failure";
 import { Pushed } from "./screens";
 import { named, spaceTitle } from "./commands";
 import { Report, useTally, type Answer } from "./tally";
@@ -38,7 +38,7 @@ export function TrashScreen({ screen }: { screen: string }) {
       {spaces.results.map((space) => (
         <Trashed
           key={space.space._id}
-          onFailed={(error) => setFailure(decodeFailure(error))}
+          onFailed={(error) => setFailure(failures.decode(error))}
           report={report}
           space={space}
         />

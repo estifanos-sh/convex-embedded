@@ -28,9 +28,9 @@ import { BlockList, spans } from "./blocks";
 import { Shelf } from "./bodies";
 import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
-import { client, menus, navigator } from "./client";
+import { client, menus, navigator, failures } from "./client";
 import { named, spaceTitle } from "./commands";
-import { decodeFailure, decodeForged, decodeUnheld, detail, saying, type Failure } from "./failure";
+import { detail, saying, type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
 import { Sheet } from "./screens";
 import { TRASHED } from "./space";
@@ -75,7 +75,7 @@ export function IconSheet({ screen, page }: { screen: string; page: Id<"pages"> 
   const choose = (icon: string | null) =>
     void client.mutation(api.pages.update, { id: page, icon }).then(
       () => navigator.dismissed(screen),
-      (error: unknown) => setFailure(decodeFailure(error)),
+      (error: unknown) => setFailure(failures.decode(error)),
     );
   return (
     <Sheet detents={[0.4, 1]} done screen={screen} title="Icon">
@@ -124,7 +124,7 @@ export function TagsSheet({ screen, page }: { screen: string; page: Id<"pages"> 
     setFailure(null);
     client
       .mutation(api.pages.tag, { id: page, tag: name, present })
-      .catch((error: unknown) => setFailure(decodeFailure(error)));
+      .catch((error: unknown) => setFailure(failures.decode(error)));
   };
   const add = () => {
     const name = draft.trim();
@@ -315,7 +315,7 @@ function More({ page: id, space: home }: { page: Id<"pages">; space: Id<"spaces"
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";
   const fail = (error: unknown) =>
-    menus.confirm("That didn’t work", detail(decodeFailure(error)), "OK", () => undefined);
+    menus.confirm("That didn’t work", detail(failures.decode(error)), "OK", () => undefined);
   const open = () =>
     menus.show(named(page), [
       {
@@ -402,8 +402,12 @@ function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean })
   // `pages:get` anew, leaves the list unrendered: the head reads the page itself.
   const header = useMemo(() => <Head body={body} space={held.space} />, [body, held.space]);
   if (refused !== undefined) {
-    if (decodeForged(refused) === undefined && decodeUnheld(refused) === undefined) throw refused;
-    return <Sealed forged={decodeForged(refused) !== undefined} />;
+    if (
+      failures.code(refused) !== "EMBEDDED_SEALED" &&
+      failures.code(refused) !== "EMBEDDED_UNHELD"
+    )
+      throw refused;
+    return <Sealed forged={failures.code(refused) === "EMBEDDED_SEALED"} />;
   }
   if (!loaded) return <Loading />;
   return <BlockList body={body} header={header} wide={wide} />;
@@ -539,7 +543,7 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const styles = sheets[useScheme()];
   return (
     <View style={styles.column}>
-      <Banner action="Try again" failure={decodeFailure(error)} onPress={onRetry} />
+      <Banner action="Try again" failure={failures.decode(error)} onPress={onRetry} />
     </View>
   );
 }

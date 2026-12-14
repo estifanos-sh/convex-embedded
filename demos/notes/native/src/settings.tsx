@@ -3,9 +3,9 @@ import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { Fragment, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import { account, menus, navigator } from "./client";
+import { account, menus, navigator, failures } from "./client";
 import { device } from "./device";
-import { saying, unlocking, type Failure } from "./failure";
+import { saying, type Failure } from "../../lib/failure";
 import { devices as deviceList, remove as removeDevice, state as keysState, unlock } from "./keys";
 import { thisDevice } from "./locked";
 import { DeviceMark, Person } from "./mark";
@@ -160,7 +160,7 @@ export function DevicesScreen({ screen }: { screen: string }) {
                               "Remove",
                               () =>
                                 void drop({ device: each.device }).catch((error: unknown) =>
-                                  setFailure(unlocking(error)),
+                                  setFailure(failures.unlocking(error)),
                                 ),
                             ),
                         },
@@ -300,7 +300,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
   const add = () => {
     setStep({ kind: "busy" });
     run({ value: request }).then(close, (error: unknown) =>
-      setStep({ kind: "failed", failure: unlocking(error) }),
+      setStep({ kind: "failed", failure: failures.unlocking(error) }),
     );
   };
   return (
@@ -368,7 +368,7 @@ export function RecoveryScreen({ screen }: { screen: string }) {
     setStep({ kind: "busy" });
     run({ value: typed }).then(
       () => navigator.dismissed(screen),
-      (error: unknown) => setStep({ kind: "failed", failure: unlocking(error) }),
+      (error: unknown) => setStep({ kind: "failed", failure: failures.unlocking(error) }),
     );
   };
   return (

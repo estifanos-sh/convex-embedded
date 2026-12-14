@@ -16,7 +16,7 @@ import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sideb
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-import { router, titles } from "./lib/client";
+import { router, titles, failures } from "./lib/client";
 import type { Route } from "./lib/route";
 import { Viewport } from "./lib/viewport";
 import { NewSpace } from "./new-space";
@@ -29,7 +29,8 @@ import { ShellContext, type Inspector, type Shell, type Toast } from "./shell";
 import { Sidebar } from "./sidebar";
 import { SignIn } from "./sign-in";
 import { Trash } from "./trash";
-import { decodeFailure, Loading, Region, said } from "./ui";
+import { said } from "../../lib/failure";
+import { Loading, Region } from "./ui";
 
 /** The signed-out screen, or the workspace once a passkey signed someone in. */
 export function App(props: { viewport: Viewport }): ReactElement {
@@ -95,7 +96,7 @@ function Frame(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
   }, []);
   const report = useCallback(
     (error: unknown) => {
-      const failure = decodeFailure(error);
+      const failure = failures.decode(error);
       toast({
         text: said(failure),
         tone: "refused",

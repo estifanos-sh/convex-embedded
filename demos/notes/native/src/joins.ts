@@ -1,6 +1,6 @@
-import { EmbeddedError, type ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
+import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 
-import { decodeFailure, saying, type Failure } from "./failure";
+import { saying, type Failure, type Failures } from "../../lib/failure";
 import { unlock } from "./keys";
 
 import { Signal } from "../../lib/signal";
@@ -24,7 +24,10 @@ export type JoinState =
 export class Joins {
   readonly state = new Signal<JoinState>({ kind: "idle" });
 
-  constructor(private readonly client: ConvexEmbeddedClient) {}
+  constructor(
+    private readonly client: ConvexEmbeddedClient,
+    private readonly failures: Failures,
+  ) {}
 
   open(text: string): void {
     const now = this.state.get();
@@ -42,25 +45,27 @@ export class Joins {
               }
             : { kind: "opened", text, token: answer.token },
         ),
-      (error: unknown) => this.#settle(text, { kind: "failed", text, failure: refusal(error) }),
+      (error: unknown) =>
+        this.#settle(text, { kind: "failed", text, failure: this.#refusal(error) }),
     );
+  }
+
+  /** A refusal of an invite's unlock as the person reads it. */
+  #refusal(error: unknown): Failure {
+    switch (this.failures.code(error)) {
+      case "EMBEDDED_UNHELD":
+        return saying("You’re offline. Open the link again once you’re back online.");
+      case "EMBEDDED_INVALID_ARGUMENT":
+        return saying(
+          "Someone else joined with this link, or it was turned off. Ask for a new one.",
+        );
+      default:
+        return this.failures.decode(error);
+    }
   }
 
   #settle(text: string, next: JoinState): void {
     const now = this.state.get();
     if (now.kind === "asked" && now.text === text) this.state.write(next);
-  }
-}
-
-/** A refusal of an invite's unlock as the person reads it. */
-function refusal(error: unknown): Failure {
-  if (!(error instanceof EmbeddedError)) return decodeFailure(error);
-  switch (error.code) {
-    case "EMBEDDED_UNHELD":
-      return saying("You’re offline. Open the link again once you’re back online.");
-    case "EMBEDDED_INVALID_ARGUMENT":
-      return saying("Someone else joined with this link, or it was turned off. Ask for a new one.");
-    default:
-      return decodeFailure(error);
   }
 }

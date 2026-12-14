@@ -6,8 +6,8 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
-import { joins, navigator } from "./client";
-import { decodeFailure, said, saying, type Failure } from "./failure";
+import { joins, navigator, failures } from "./client";
+import { said, saying, type Failure } from "../../lib/failure";
 import { decodeInvite } from "./links";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
@@ -21,7 +21,7 @@ type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failur
 
 /** A refusal of `spaces.join` as the person reads it. */
 function refusal(error: unknown): Failure {
-  const failure = decodeFailure(error);
+  const failure = failures.decode(error);
   switch (failure.code) {
     case "EMBEDDED_UNHELD":
       return saying("You’re offline. Join once you’re back online.");

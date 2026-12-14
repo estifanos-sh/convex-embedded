@@ -9,7 +9,9 @@ import { Button } from "@/components/ui/button";
 
 import { readable } from "../../lib/workspace";
 import { Person } from "./mark";
-import { ago, Banner, decodeFailure, Empty, Loading, when, type Failure } from "./ui";
+import { type Failure } from "../../lib/failure";
+import { ago, Banner, Empty, Loading, when } from "./ui";
+import { failures } from "./lib/client";
 
 /**
  * A page's comments, oldest first, and a composer. A private space's comment is sealed: its text
@@ -33,7 +35,7 @@ export function Comments(props: {
   const drop = useMutation(api.comments.remove);
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
-  const report = (error: unknown): void => setFailure(decodeFailure(error));
+  const report = (error: unknown): void => setFailure(failures.decode(error));
   const send = (event: FormEvent): void => {
     event.preventDefault();
     const text = draft.trim();

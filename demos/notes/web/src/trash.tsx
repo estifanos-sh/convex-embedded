@@ -21,7 +21,8 @@ import { spaceName, title, type Page, type Space } from "../../lib/workspace";
 import { Group } from "./group";
 import { router } from "./lib/client";
 import { useShell } from "./shell";
-import { ago, Banner, Empty, Loading, Region, unheld, when } from "./ui";
+import { unheld } from "../../lib/failure";
+import { ago, Banner, Empty, Loading, Region, when } from "./ui";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
 export function Trash(props: { now: number }): ReactElement {

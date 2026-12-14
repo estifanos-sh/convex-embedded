@@ -7,8 +7,8 @@ import { StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { named } from "./commands";
-import { navigator } from "./client";
-import { decodeFailure, type Failure } from "./failure";
+import { navigator, failures } from "./client";
+import { type Failure } from "../../lib/failure";
 import { what, why, type Revision } from "./refusal";
 import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
@@ -62,7 +62,7 @@ export function HistorySheet({
         setStep({ kind: "idle" });
         after?.();
       },
-      (error: unknown) => setStep({ kind: "failed", failure: decodeFailure(error) }),
+      (error: unknown) => setStep({ kind: "failed", failure: failures.decode(error) }),
     );
   };
   const current = read === undefined || read === null ? "" : named(read.page);

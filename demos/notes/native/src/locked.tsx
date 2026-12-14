@@ -4,8 +4,8 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-n
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
-import { menus, navigator } from "./client";
-import { unlocking, type Failure } from "./failure";
+import { menus, navigator, failures } from "./client";
+import { type Failure } from "../../lib/failure";
 import { decodeRequest, state, unlock } from "./keys";
 import { DeviceMark } from "./mark";
 import { Code } from "./qr";
@@ -42,7 +42,7 @@ export function LockedScreen({ screen }: { screen: string }) {
   const tried = (value: string) => {
     setStep({ kind: "busy" });
     run({ value }).then(close, (error: unknown) =>
-      setStep({ kind: "failed", failure: unlocking(error) }),
+      setStep({ kind: "failed", failure: failures.unlocking(error) }),
     );
   };
   const recover = () =>

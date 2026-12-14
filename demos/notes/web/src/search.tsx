@@ -15,7 +15,8 @@ import {
 } from "@/components/ui/command";
 import { Named } from "./page";
 import { router } from "./lib/client";
-import { Banner, Empty, Loading, Region, unheld } from "./ui";
+import { unheld } from "../../lib/failure";
+import { Banner, Empty, Loading, Region } from "./ui";
 
 /** How many matches of each kind one space answers at first. */
 const FIRST = 8;

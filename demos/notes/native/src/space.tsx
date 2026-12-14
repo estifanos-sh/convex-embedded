@@ -5,9 +5,9 @@ import { usePaginatedQuery, useQuery } from "convex/react";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
-import { client, menus, navigator } from "./client";
+import { client, menus, navigator, failures } from "./client";
 import { createPage, named, spaceTitle } from "./commands";
-import { decodeFailure, type Failure } from "./failure";
+import { type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
 import { Pushed } from "./screens";
 import { icon, layout, space as spacing, usePalette, useWide } from "./theme";
@@ -55,7 +55,7 @@ function Opened({ screen, space }: { screen: string; space: Space }) {
               label="New page"
               onPress={() =>
                 void createPage(space, null, wide).catch((error: unknown) =>
-                  setFailure(decodeFailure(error)),
+                  setFailure(failures.decode(error)),
                 )
               }
             />
@@ -94,7 +94,7 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
       new Tree(space.space.pages, new Map(pages.results.map((page) => [page._id, page])), folded),
     [folded, pages.results, space.space.pages],
   );
-  const fail = (error: unknown) => onFailed(decodeFailure(error));
+  const fail = (error: unknown) => onFailed(failures.decode(error));
   const editor = space.member.role !== "viewer";
   const fold = (page: Id<"pages">) => {
     const next = new Set(folded);

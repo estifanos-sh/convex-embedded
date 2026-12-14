@@ -5,8 +5,8 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { menus } from "./client";
-import { decodeFailure, type Failure } from "./failure";
+import { menus, failures } from "./client";
+import { type Failure } from "../../lib/failure";
 import { Sheet } from "./screens";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, type Palette } from "./theme";
@@ -36,7 +36,7 @@ export function CommentsSheet({
   const insets = useSafeAreaInsets();
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
-  const fail = (error: unknown) => setFailure(decodeFailure(error));
+  const fail = (error: unknown) => setFailure(failures.decode(error));
   // A comment is plain or sealed by its space's kind, so it waits for the space: a guess would
   // write a private comment in plaintext.
   const kind = held?.space.kind;

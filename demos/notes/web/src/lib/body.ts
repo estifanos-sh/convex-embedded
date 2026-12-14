@@ -1,6 +1,5 @@
-import { EmbeddedError, type ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 import type { FunctionReturnType } from "convex/server";
-import { ConvexError } from "convex/values";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
@@ -23,6 +22,7 @@ import { caretOf, edge, move, moves, replace, textOf, type Caret } from "../edit
 import { Block, opened, type BlockRow, type Holder } from "./block";
 import { Signal } from "../../../lib/signal";
 import { Upload } from "./upload";
+import type { Failure, Failures } from "../../../lib/failure";
 
 type BlockId = Id<"blocks">;
 
@@ -31,9 +31,6 @@ export type EditorStatus =
   | { readonly kind: "saved" }
   | { readonly kind: "unsaved" }
   | { readonly kind: "failed"; readonly error: Failure };
-
-/** A refused write by its typed code; the screen says it, never the library's message. */
-type Failure = { code?: string };
 
 /**
  * The keys an intent from the keyboard holds. `asked` ends on its turn's answer, `answered` on
@@ -88,18 +85,6 @@ type Copied = { type: string; props: Props; text: string; marks: Mark[] };
 export const PAGE = 64;
 const saved: EditorStatus = { kind: "saved" };
 const none: ReadonlySet<BlockId> = new Set();
-
-function failure(error: unknown): Failure {
-  if (error instanceof EmbeddedError) return { code: error.code };
-  if (error instanceof ConvexError) {
-    const data: unknown = error.data;
-    if (typeof data === "object" && data !== null && "code" in data) {
-      const code = data.code;
-      if (typeof code === "string") return { code };
-    }
-  }
-  return {};
-}
 
 /**
  * Where the split at `at` of `text` stands once the input shows `now`: what a click let the person
@@ -215,6 +200,7 @@ export class Body implements Holder {
     private readonly blocks: Blocks,
     readonly page: Id<"pages">,
     private readonly notify: (notice: UploadNotice) => void,
+    private readonly failures: Failures,
   ) {}
 
   open(): void {
@@ -305,7 +291,7 @@ export class Body implements Holder {
   }
 
   failed(error: unknown, block?: Block): void {
-    this.#failure = { error: failure(error), block };
+    this.#failure = { error: this.failures.decode(error), block };
     this.#status();
   }
 
@@ -740,7 +726,7 @@ export class Body implements Holder {
       try {
         return await intent();
       } catch (error) {
-        this.#failure = { error: failure(error), block: undefined };
+        this.#failure = { error: this.failures.decode(error), block: undefined };
         return undefined;
       } finally {
         this.#running--;

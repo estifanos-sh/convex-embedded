@@ -31,7 +31,9 @@ import { Group } from "./group";
 import { Verify } from "./keys";
 import { Person } from "./mark";
 import { QrCode } from "./qr-code";
-import { Banner, decodeFailure, Loading, Region, when, type Failure } from "./ui";
+import { type Failure } from "../../lib/failure";
+import { Banner, Loading, Region, when } from "./ui";
+import { failures } from "./lib/client";
 
 type Role = Doc<"members">["role"];
 
@@ -59,7 +61,7 @@ function label(role: Role): string {
 
 /** A refusal of an invite link as the person reads it. */
 function refusal(error: unknown): Failure {
-  const failure = decodeFailure(error);
+  const failure = failures.decode(error);
   switch (failure.code) {
     case "EMBEDDED_UNHELD":
       return {
@@ -117,7 +119,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const keys = useQuery(state, {});
   const [verifying, setVerifying] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const report = (error: unknown): void => setFailure(decodeFailure(error));
+  const report = (error: unknown): void => setFailure(failures.decode(error));
   if (space === undefined) return <Loading />;
   const sealed = space.space.kind === "private";
   const mine = members.results.find((member) => member.user === props.me);
@@ -251,7 +253,7 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
                   size="sm"
                   onClick={() =>
                     remove({ id: each._id }).catch((error: unknown) =>
-                      setMinted({ kind: "failed", failure: decodeFailure(error) }),
+                      setMinted({ kind: "failed", failure: failures.decode(error) }),
                     )
                   }
                 >

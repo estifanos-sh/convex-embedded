@@ -5,9 +5,9 @@ import { ConvexError } from "convex/values";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
-import { client, upload } from "./client";
+import { client, upload, failures } from "./client";
 import { device, type Picked } from "./device";
-import { decodeFailure, type Failure } from "./failure";
+import { type Failure } from "../../lib/failure";
 import { Lead } from "./lead";
 
 /** Where a page's writes stand: all answered, `running` still owed, or one refused. */
@@ -170,7 +170,7 @@ function sameStanding(left: Row, right: Row): boolean {
 
 /** A refused write as the editor says it: a block deleted first is the block's, not the page's. */
 function refusal(error: unknown): Failure {
-  const failure = decodeFailure(error);
+  const failure = failures.decode(error);
   return failure.code === "NOT_FOUND"
     ? { kind: "said", code: failure.code, message: "Someone deleted that block first." }
     : failure;
