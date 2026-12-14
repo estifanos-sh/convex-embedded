@@ -50,7 +50,7 @@ pub use outbox::{Carried, Restored};
 #[cfg(feature = "counters")]
 pub use outbox::{
     FRAMES, Grown, Measure, RESERVE, Sealed, Typed, Unjoined, extents, grown, guessed, misbound,
-    misjoined, misread, missed, mixed, moved, rebased, rebound, refused, rejoined, rekept,
+    misjoined, misread, missed, mixed, moved, paced, rebased, rebound, refused, rejoined, rekept,
     resynced, rewritten, rotted, sealed, tails, torn, typed, unemptied, unguarded, unjoined,
     unkept_moved, unlaid, unopened, unread_page, unretired, withdrawn_pinned,
 };

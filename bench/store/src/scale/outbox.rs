@@ -38,6 +38,9 @@
 //!   carry owes it: the store stands, holds every row and file, and the restore reports each
 //!   one written, so the carry owes replication for what landed (`Reconcile`, `Restored`).
 //!   Alone as `faulted`.
+//! - F57: `n` and `10n` live calls beside one settled 64 MiB call, the rows not held: the bytes
+//!   appended while the region a reread begins runs stay within the live bytes it found or a
+//!   reserve (`Compact`). Alone as `paced`.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -124,6 +127,35 @@ fn grown(n: usize) -> Result<bool, String> {
         small.sizes,
         large.sizes,
     ) && pass)
+}
+
+/// docs/spec/storage/outbox.md, Compact: F57, a region begun after a reread over a count that read
+/// far above the live bytes paces over the live bytes the reread found.
+fn paced(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let large = 64 * 1024 * 1024;
+    let (small, big) = (
+        storage::paced(n, large).map_err(fail)?,
+        storage::paced(10 * n, large).map_err(fail)?,
+    );
+    let room = |live: u64| live.max(storage::RESERVE as u64);
+    let pass = small.0 <= room(small.1) && big.0 <= room(big.1);
+    println!(
+        "{}",
+        super::gate(
+            "F57",
+            &format!(
+                "outbox bytes appended while a region runs over a count read 64 MiB high ({} and {} live)",
+                small.1, big.1
+            ),
+            "bytes",
+            (n as u64, 10 * n as u64),
+            (small.0, big.0),
+            "<= the live bytes or a reserve",
+            pass
+        )
+    );
+    Ok(pass)
 }
 
 fn fenced() -> Result<bool, String> {
@@ -1818,6 +1850,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let alone = match args.first().map(String::as_str) {
         Some("sealed") => Some(sealed(100)),
         Some("grown") => Some(grown(1_000)),
+        Some("paced") => Some(paced(400)),
         Some("unread") => Some(unread_page(10)),
         Some("packed") => Some(packed(64)),
         Some("durable") => Some(durable(100, 5)),
@@ -1892,6 +1925,7 @@ pub fn run(args: &[String]) -> ExitCode {
         rebound(10_000),
         unemptied(8),
         grown(1_000),
+        paced(400),
         fenced(),
         durable(100, 0),
         resumes(1_000),

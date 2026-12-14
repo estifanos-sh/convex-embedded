@@ -2124,7 +2124,7 @@ struct Index {
     kept: Kept,
     listed: u64,
     /// docs/spec/storage/outbox.md, Compact
-    live: u64,
+    called: u64,
     dead: u64,
     calls: u64,
     /// docs/spec/storage/outbox.md, Compact
@@ -2319,7 +2319,7 @@ impl Index {
         coded: bool,
     ) -> Result<(), StorageError> {
         let Some(held) = self.rows.rows_mut() else {
-            self.live += spot.weight;
+            self.called += spot.weight;
             self.calls += 1;
             return Ok(());
         };
@@ -2341,7 +2341,7 @@ impl Index {
             stood.uses += 1;
             if stood.uses == 1 {
                 self.dead -= stood.spot.weight;
-                self.live += stood.spot.weight;
+                self.called += stood.spot.weight;
             }
             bases.push(base);
         }
@@ -2367,9 +2367,9 @@ impl Index {
             stood.push(base);
         }
         for base in waking {
-            held.weigh(base, &mut self.live, &mut self.dead);
+            held.weigh(base, &mut self.called, &mut self.dead);
         }
-        self.live += spot.weight;
+        self.called += spot.weight;
         self.calls += 1;
         held.at.insert(id.to_owned(), held.calls.len());
         held.calls.push(Some(Call {
@@ -2386,7 +2386,7 @@ impl Index {
     /// docs/spec/storage/outbox.md, Base
     fn take_based(&mut self, row: Row, spot: Spot) {
         let Some(held) = self.rows.rows_mut() else {
-            self.live += spot.weight;
+            self.called += spot.weight;
             return;
         };
         self.dead += spot.weight;
@@ -2403,15 +2403,15 @@ impl Index {
             && let Some(stood) = held.stood.get_mut(before)
         {
             stood.newest = false;
-            held.weigh(before, &mut self.live, &mut self.dead);
+            held.weigh(before, &mut self.called, &mut self.dead);
         }
         held.parts.entry(identity).or_default().bases.push(base);
-        held.weigh(base, &mut self.live, &mut self.dead);
+        held.weigh(base, &mut self.called, &mut self.dead);
     }
 
     fn take_base(&mut self, row: Row, spot: Spot) {
         let Some(held) = self.rows.rows_mut() else {
-            self.live += spot.weight;
+            self.called += spot.weight;
             return;
         };
         self.dead += spot.weight;
@@ -2424,14 +2424,12 @@ impl Index {
         let Some(held) = self.rows.rows_mut() else {
             let settled = (count as u64).min(self.calls);
             if settled > 0 {
-                let listed = if self.kept.any() { self.listed } else { 0 };
-                let called = self.live - self.batched - listed;
                 let share = if settled == self.calls {
-                    called
+                    self.called
                 } else {
-                    called / self.calls * settled
+                    self.called / self.calls * settled
                 };
-                self.live -= share;
+                self.called -= share;
                 self.dead += share;
                 self.calls -= settled;
             }
@@ -2446,13 +2444,13 @@ impl Index {
                 continue;
             };
             self.calls -= 1;
-            self.live -= call.spot.weight;
+            self.called -= call.spot.weight;
             self.dead += call.spot.weight;
             for base in call.bases {
                 let stood = &mut held.bases[base];
                 stood.uses -= 1;
                 if stood.uses == 0 {
-                    self.live -= stood.spot.weight;
+                    self.called -= stood.spot.weight;
                     self.dead += stood.spot.weight;
                 }
             }
@@ -2460,7 +2458,7 @@ impl Index {
                 if let Some(stood) = held.stood.get_mut(base) {
                     stood.uses -= 1;
                 }
-                held.weigh(base, &mut self.live, &mut self.dead);
+                held.weigh(base, &mut self.called, &mut self.dead);
             }
             // docs/spec/storage/outbox.md, Base
             let Some(part) = held.parts.get_mut(&call.identity) else {
@@ -2480,7 +2478,7 @@ impl Index {
                         held.keys.remove(&stood.row);
                     }
                 }
-                held.weigh(base, &mut self.live, &mut self.dead);
+                held.weigh(base, &mut self.called, &mut self.dead);
             }
         }
     }
@@ -2503,18 +2501,15 @@ impl Index {
 
     /// docs/spec/storage/outbox.md, Shelved
     fn take_kept(&mut self, kept: Kept, weight: u64) {
-        if self.kept.any() {
-            self.live -= self.listed;
-            self.dead += self.listed;
-        }
-        if kept.any() {
-            self.live += weight;
+        self.dead += self.listed;
+        self.listed = if kept.any() {
+            weight
         } else {
             self.dead += weight;
-        }
+            0
+        };
         self.rewrites = self.rewriting(&kept);
         self.kept = kept;
-        self.listed = weight;
     }
 
     /// docs/spec/storage/outbox.md, Batch
@@ -2523,11 +2518,8 @@ impl Index {
         if self.store == Some(store) {
             return;
         }
-        self.batched = 0;
-        for batch in self.batches.drain(..) {
-            self.live -= batch.spot.weight;
-            self.dead += batch.spot.weight;
-        }
+        self.dead += std::mem::take(&mut self.batched);
+        self.batches.clear();
         self.store = Some(store);
         self.rot = None;
     }
@@ -2555,7 +2547,6 @@ impl Index {
             self.dead += spot.weight;
             return;
         }
-        self.live += spot.weight;
         self.batched += spot.weight;
         self.batches.push_back(Batch { sequence, spot });
     }
@@ -2572,7 +2563,6 @@ impl Index {
         }
         while let Some(batch) = self.batches.pop_front_if(|batch| batch.sequence < floor) {
             self.batched -= batch.spot.weight;
-            self.live -= batch.spot.weight;
             self.dead += batch.spot.weight;
         }
     }
@@ -2587,8 +2577,13 @@ impl Index {
     }
 
     /// docs/spec/storage/outbox.md, Compact
+    const fn live(&self) -> u64 {
+        self.called + self.batched + self.listed
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
     fn due(&self, end: u64) -> bool {
-        end >= self.waits && self.dead >= (self.live + self.rewrites).max(RESERVE as u64)
+        end >= self.waits && self.dead >= (self.live() + self.rewrites).max(RESERVE as u64)
     }
 }
 
@@ -3003,7 +2998,7 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Compact
     #[cfg(feature = "counters")]
     pub(crate) const fn span(&self) -> (u64, u64) {
-        (self.end, self.index.live)
+        (self.end, self.index.live())
     }
 
     /// docs/spec/storage/outbox.md, Batch, Recycled
@@ -3816,7 +3811,7 @@ impl Outbox {
         {
             return Ok(());
         }
-        let synced = if self.index.live > 0 && !self.durable {
+        let synced = if self.index.live() > 0 && !self.durable {
             self.sync()
         } else {
             Ok(())
@@ -3844,15 +3839,14 @@ impl Outbox {
                     .rows
                     .rows()
                     .map_or_else(|| self.end - self.begin(), |_| 0)
-                    + self.index.live,
-                self.index.live,
+                    + self.index.live(),
+                self.index.live(),
             ),
         })
     }
 
     /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Index
     fn reread_share(&mut self, mut reread: Box<Reread>, budget: u64) -> Result<(), StorageError> {
-        let pace = reread.pace;
         if self.index.rows.rows().is_none() {
             self.scan_share(&mut reread, budget)?;
             if reread.reader.at() < self.end {
@@ -3865,15 +3859,15 @@ impl Outbox {
             }
             self.looked(index);
             if !self.index.due(self.end) {
-                self.index.waits = self.end + self.index.live;
+                self.index.waits = self.end + self.index.live();
                 self.index.rows.shed();
                 return Ok(());
             }
         }
-        if self.index.live > 0 && !self.durable {
+        if self.index.live() > 0 && !self.durable {
             self.sync()?;
         }
-        self.region_begin(true, pace)
+        self.region_begin(true)
     }
 
     /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Index
@@ -3898,7 +3892,8 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Index
     fn looked(&mut self, index: Index) {
         self.index.rows = index.rows;
-        self.index.live = index.live;
+        self.index.called = index.called;
+        self.index.listed = index.listed;
         self.index.dead = index.dead;
         self.index.calls = index.calls;
         self.index.store = index.store;
@@ -4059,7 +4054,7 @@ impl Outbox {
         if self.index.rows.rows().is_none() {
             self.look()?;
         }
-        self.region_begin(retry, Pace::new(0, 0))?;
+        self.region_begin(retry)?;
         while let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
             self.region_share(region, u64::MAX)?;
         }
@@ -4067,7 +4062,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Compact
-    fn region_begin(&mut self, retry: bool, pace: Pace) -> Result<(), StorageError> {
+    fn region_begin(&mut self, retry: bool) -> Result<(), StorageError> {
         if self.shelved != VERSION {
             return Err(unupgraded());
         }
@@ -4105,10 +4100,7 @@ impl Outbox {
         let mut index = Index::sized(calls, stood);
         index.floor = self.index.floor;
         let slots = (calls + stood + unbound.len()) as u64 * RECORD as u64;
-        let pace = Pace {
-            work: slots + self.index.live,
-            ..pace
-        };
+        let pace = Pace::new(slots + self.index.live(), self.index.live());
         let region = Box::new(Region {
             kept,
             unbound,
@@ -5839,7 +5831,7 @@ pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError>
     let mut outbox = Outbox::open(files()?, keyed())?;
     let mut previous: Option<String> = None;
     let mut at = 0;
-    while !grow && outbox.index.dead + 4096 < outbox.index.live.max(RESERVE as u64) {
+    while !grow && outbox.index.dead + 4096 < outbox.index.live().max(RESERVE as u64) {
         let id = format!("churn{at:08}");
         let mut frames = vec![call(id.clone())];
         frames.extend(previous.replace(id).map(Frame::Settled));
@@ -6020,6 +6012,58 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
         compactions: outbox.epoch - from_epoch,
         reserved,
     })
+}
+
+/// docs/spec/storage/outbox.md, Compact
+#[cfg(feature = "counters")]
+pub fn paced(n: usize, large: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let mut outbox = Outbox::open(probed(&memory, "paced", &|file| file)?, keyed())?;
+    let call = |id: &str, title: &str| {
+        Frame::call(
+            id.to_owned(),
+            "probe".to_owned(),
+            "notes:editTitle",
+            &probe_args(&[("id", id), ("title", title)]),
+            &[],
+            &[],
+            None,
+        )
+    };
+    outbox.probe(&[call("large", &"x".repeat(large))])?;
+    let live: Vec<Frame> = (0..n)
+        .map(|at| call(&format!("live{at:08}"), "a title"))
+        .collect();
+    outbox.probe(&live)?;
+    outbox.release();
+    outbox.probe(&[Frame::Settled("large".to_owned())])?;
+    let filler = "y".repeat(RESERVE);
+    let (mut begun, mut appended) = (None, 0);
+    for at in 0..usize::MAX {
+        let (epoch, end) = (outbox.epoch, outbox.end);
+        let reading = matches!(outbox.compaction, Compaction::Rows(_));
+        let id = format!("pair{at:08}");
+        outbox.probe(&[call(&id, if reading { &filler } else { "a title" })])?;
+        outbox.probe(&[Frame::Settled(id)])?;
+        outbox.sync()?;
+        if outbox.epoch != epoch {
+            if let Some(live) = begun {
+                return Ok((appended, live));
+            }
+            continue;
+        }
+        match (&outbox.compaction, begun) {
+            (Compaction::Region(_), None) => begun = Some(outbox.index.live()),
+            (Compaction::Region(_), Some(_)) => appended += outbox.end - end,
+            _ => {}
+        }
+        if let Some(live) = begun
+            && appended > 4 * live.max(RESERVE as u64)
+        {
+            return Ok((appended, live));
+        }
+    }
+    Err(unreadable("the probe's compaction never ended"))
 }
 
 #[cfg(feature = "counters")]
