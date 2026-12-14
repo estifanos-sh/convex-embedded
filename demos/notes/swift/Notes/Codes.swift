@@ -338,7 +338,7 @@ private struct Approval: View {
         .font(.subheadline).foregroundStyle(Theme.contentSecondary)
         .padding(.top, Theme.spaceXs)
       VStack(alignment: .leading, spacing: 0) {
-        if workspace.spaces.status == .exhausted, !names.isEmpty {
+        if workspace.spaces.value != nil, !names.isEmpty {
           line(names.count == 1 ? "Reads your space" : "Reads all \(names.count) spaces", Self.list(names))
         } else {
           line("Reads all your spaces", nil)

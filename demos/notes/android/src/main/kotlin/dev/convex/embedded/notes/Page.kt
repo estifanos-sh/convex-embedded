@@ -166,7 +166,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
     val spaceHeld by workspace.space(page.space).heldFlow().collectAsStateWithLifecycle()
 
     val spaceEntry = remember(spacesState, spaceHeld, page.space) {
-        spacesState.items.firstOrNull { it.space.id == page.space } ?: spaceHeld.valueOrNull
+        spacesState.valueOrNull.orEmpty().firstOrNull { it.space.id == page.space } ?: spaceHeld.valueOrNull
     }
     val memberCanEdit = spaceEntry?.member?.role?.canEdit != false
     val readyPhase = phase as? PagePhase.Ready
@@ -966,16 +966,16 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
             )
             Box(Modifier.weight(1f)) {
                 when (val current = commentsState) {
-                    PagesState.LoadingFirst -> Waiting()
-                    is PagesState.FailedFirst -> Empty("Comments didn’t load", current.failure)
-                    is PagesState.Loaded -> if (current.items.isEmpty()) {
+                    QueryState.Asked -> Waiting()
+                    is QueryState.Failed -> Empty("Comments didn’t load", current.failure)
+                    is QueryState.Ready -> if (current.value.isEmpty()) {
                         Empty("No comments yet", "Leave a note about this page.")
                     } else {
                         LazyColumn(
                             Modifier.fillMaxSize().padding(horizontal = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            items(current.items, key = { it.id.raw }) { comment ->
+                            items(current.value, key = { it.id.raw }) { comment ->
                                 Row {
                                     PersonMark(comment.author, comment.name, 32.dp)
                                     Spacer(Modifier.width(12.dp))

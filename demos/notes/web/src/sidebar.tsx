@@ -15,7 +15,6 @@ import {
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -93,9 +92,6 @@ import { Badge } from "./status";
 import { useShell } from "./shell";
 import { unheld, type Failure } from "../../lib/failure";
 import { Banner, Region } from "./ui";
-
-/** How many pages of a space's tree one page of `pages:list` loads. */
-const PAGE = 64;
 
 /** The drag of a page in the sidebar carries its id under this type. */
 const pageType = "application/x-convex-embedded-notes-page";
@@ -248,19 +244,12 @@ function Linked(props: { page: Id<"pages">; active: boolean }): ReactElement | n
 /** The caller's spaces, each a section with its tree. */
 function Spaces(props: Routed): ReactElement {
   const shell = useShell();
-  const { results, status, loadMore } = usePaginatedQuery(
-    api.spaces.list,
-    {},
-    { initialNumItems: 32 },
-  );
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(32);
-  }, [status, loadMore]);
+  const results = useQuery(api.spaces.list, {});
   return (
     <SidebarGroup>
       <SidebarGroupLabel>Spaces</SidebarGroupLabel>
       <SidebarMenu>
-        {status === "LoadingFirstPage" ? (
+        {results === undefined ? (
           <SidebarMenuSkeleton showIcon />
         ) : results.length === 0 ? (
           <SidebarMenuItem>
@@ -311,16 +300,12 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const shell = useShell();
   const id = space.space._id;
   const sealed = space.space.kind === "private";
-  const pages = usePaginatedQuery(api.pages.list, { space: id }, { initialNumItems: PAGE });
-  const { status, loadMore } = pages;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(PAGE);
-  }, [status, loadMore]);
+  const pages = useQuery(api.pages.list, { space: id });
   const create = useMutation(api.pages.create);
   const move = useMutation(api.pages.move);
   const byId = useMemo(
-    () => new Map(pages.results.map((page) => [page._id, page] as const)),
-    [pages.results],
+    () => new Map((pages ?? []).map((page) => [page._id, page] as const)),
+    [pages],
   );
   const tree = useMemo(() => new Tree(space.space.pages, byId, shown), [space.space.pages, byId]);
   const here = route.kind === "space" && route.id === id;
@@ -333,7 +318,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     setWas(inside);
     if (inside) setOpen(true);
   }
-  const count = pages.results.length;
+  const count = pages?.length ?? 0;
   // A row's actions keep one identity across a title edit, so only the edited row renders; a drop
   // reads the tree as it is when it lands.
   const current = useRef(tree);
@@ -368,7 +353,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         <Glyph aria-label={sealed ? "Sealed" : "Shared"} />
         <span>{spaceName(space) || "Untitled space"}</span>
       </SidebarMenuButton>
-      {pages.status === "Exhausted" && count > 0 ? (
+      {count > 0 ? (
         <SidebarMenuBadge className="group-focus-within/menu-item:hidden group-hover/menu-item:hidden max-md:hidden">
           {count}
         </SidebarMenuBadge>

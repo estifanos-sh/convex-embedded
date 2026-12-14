@@ -273,7 +273,6 @@ sealed interface PagesState<out Item> {
  */
 class Pages<Item>(
     private val key: (Item) -> String,
-    private val loadAll: Boolean = false,
     private val open: (cursor: String?) -> Live<PageResult<Item>>,
 ) {
     private val _state = MutableStateFlow<PagesState<Item>>(PagesState.LoadingFirst)
@@ -363,10 +362,6 @@ class Pages<Item>(
             else -> PagesState.Loaded(combined, PagesState.Tail.CanLoadMore)
         }
         _state.value = next
-        if (loadAll && next is PagesState.Loaded && next.tail == PagesState.Tail.CanLoadMore) {
-            val last = pages.lastOrNull()?.value
-            if (last != null && !last.isDone) return add(last.continueCursor)
-        }
         changed?.invoke()
     }
 }
@@ -376,10 +371,9 @@ inline fun <reified Item> ConvexClient.pages(
     name: String,
     args: Map<String, Any?> = emptyMap(),
     numItems: Double,
-    loadAll: Boolean = false,
     noinline key: (Item) -> String,
 ): Pages<Item> =
-    Pages(key, loadAll) { cursor ->
+    Pages(key) { cursor ->
         live<PageResult<Item>>(scope, name, args + ("paginationOpts" to mapOf("numItems" to numItems, "cursor" to cursor)))
     }
 

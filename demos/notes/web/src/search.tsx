@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { usePaginatedQuery, type PaginationStatus } from "convex/react";
+import { type PaginationStatus, usePaginatedQuery, useQuery } from "convex/react";
 import { useDeferredValue, useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -20,10 +20,6 @@ import { Banner, Empty, Loading, Region } from "./ui";
 
 /** How many matches of each kind one space answers at first. */
 const FIRST = 8;
-/** How many spaces a page of the search reads. */
-const SPACES = 32;
-/** How many pages of a sealed space a page of its title search opens. */
-const PRIVATE = 256;
 
 /**
  * Search over every space: a shared space's titles and block text by its search indexes, a
@@ -73,12 +69,8 @@ export function SearchPalette(props: {
  * further, so an empty page with more behind it never reads as none.
  */
 function Spaces(props: { query: string; close: () => void }): ReactElement {
-  const {
-    results: spaces,
-    status,
-    loadMore,
-  } = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
-  if (status === "LoadingFirstPage") return <Loading />;
+  const spaces = useQuery(api.spaces.list, {});
+  if (spaces === undefined) return <Loading />;
   return (
     <>
       {spaces.map((space) => (
@@ -93,7 +85,6 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
           )}
         </Region>
       ))}
-      <Further status={status} label="Search more spaces" onSelect={() => loadMore(SPACES)} />
       <div className="group-has-[[cmdk-group],[role=status],[data-more]]/results:hidden">
         <Empty
           title={`Nothing matches “${props.query}”`}
@@ -140,10 +131,12 @@ function Shared(props: { space: Space; query: string; close: () => void }): Reac
     <Group
       space={props.space}
       results={results(titles.results, hits.results, props.query)}
-      status={status}
-      onMore={() => {
-        if (titles.status === "CanLoadMore") titles.loadMore(FIRST);
-        if (hits.status === "CanLoadMore") hits.loadMore(FIRST);
+      further={{
+        status,
+        onMore: () => {
+          if (titles.status === "CanLoadMore") titles.loadMore(FIRST);
+          if (hits.status === "CanLoadMore") hits.loadMore(FIRST);
+        },
       }}
       close={props.close}
     />
@@ -151,31 +144,21 @@ function Shared(props: { space: Space; query: string; close: () => void }): Reac
 }
 
 function Private(props: { space: Space; query: string; close: () => void }): ReactElement | null {
-  const pages = usePaginatedQuery(
-    api.pages.list,
-    { space: props.space.space._id },
-    { initialNumItems: PRIVATE },
-  );
-  if (pages.status === "LoadingFirstPage") return <Loading />;
-  return (
-    <Group
-      space={props.space}
-      results={opened(pages.results, props.query)}
-      status={pages.status}
-      onMore={() => pages.loadMore(PRIVATE)}
-      close={props.close}
-    />
-  );
+  const pages = useQuery(api.pages.list, { space: props.space.space._id });
+  if (pages === undefined) return <Loading />;
+  return <Group space={props.space} results={opened(pages, props.query)} close={props.close} />;
 }
 
 function Group(props: {
   space: Space;
   results: Result[];
-  status: PaginationStatus;
-  onMore: () => void;
+  /** A search the deployment pages: how far it has read, and reading on. */
+  further?: { status: PaginationStatus; onMore: () => void };
   close: () => void;
 }): ReactElement | null {
-  if (props.results.length === 0 && props.status === "Exhausted") return null;
+  const further = props.further;
+  if (props.results.length === 0 && (further === undefined || further.status === "Exhausted"))
+    return null;
   const id = props.space.space._id;
   const go = (page: Result): void => {
     router.go({ kind: "page", id: page.kind === "page" ? page.page._id : page.hit.page });
@@ -218,7 +201,9 @@ function Group(props: {
           </CommandItem>
         ),
       )}
-      <Further status={props.status} label="More results" onSelect={props.onMore} />
+      {further === undefined ? null : (
+        <Further status={further.status} label="More results" onSelect={further.onMore} />
+      )}
     </CommandGroup>
   );
 }

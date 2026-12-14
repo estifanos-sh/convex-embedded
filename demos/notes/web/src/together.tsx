@@ -1,4 +1,4 @@
-import { usePaginatedQuery, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { Fragment, useSyncExternalStore, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -21,16 +21,12 @@ export function Together(props: { space: Id<"spaces"> }): ReactElement | null {
   const away = useSyncExternalStore(standing.away.subscribe, standing.away.get);
   const rooms = useSyncExternalStore(subscribe, read);
   const space = useQuery(api.spaces.get, { id: props.space });
-  const members = usePaginatedQuery(
-    api.members.list,
-    { space: props.space },
-    { initialNumItems: 64 },
-  );
+  const members = useQuery(api.members.list, { space: props.space });
   const room = rooms?.find((each) => each.audience === props.space);
   if (!away || room === undefined || space === undefined) return null;
   const said = gathered(
     room,
-    new Map(members.results.map((member) => [member.user, member.name])),
+    new Map((members ?? []).map((member) => [member.user, member.name])),
     space.member.user,
   );
   if (said === undefined) return null;

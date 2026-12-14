@@ -383,8 +383,9 @@ final class Body {
   }
 
   /// Reads the rows once the main queue has handed out every answer of the change that reached
-  /// one: the client publishes a change's answers together, one subscription after another, so
-  /// the read sees the outline and the pages at the same change.
+  /// one, so the read sees the outline and the pages at the same change: the client hands a turn's
+  /// answers in one main-thread block, one subscriber after another, with no store a sink reads
+  /// before the others are handed theirs (docs/spec/runtime/swift.yaml, Handed).
   private func answer(_ request: Read = .queued) {
     let pending = reading
     if pending != .paged { reading = request }

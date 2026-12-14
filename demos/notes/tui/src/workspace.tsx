@@ -1,6 +1,6 @@
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard, useTerminalDimensions } from "@opentui/react";
-import { usePaginatedQuery, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { state } from "../../convex/_embedded/keys.ts";
@@ -25,7 +25,6 @@ type Overlay =
 type Said = { readonly kind: "none" } | { readonly kind: "refused"; readonly text: string };
 
 const NONE: Overlay = { kind: "none" };
-const SPACES = 64;
 
 /**
  * The three panes, as a terminal mail client lays them out: spaces, the selected space's pages,
@@ -35,11 +34,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   useEffect(() => {
     void peers.open();
   }, []);
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: SPACES });
-  const { status, loadMore } = spaces;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(SPACES);
-  }, [status, loadMore]);
+  const spaces = useQuery(api.spaces.list, {});
   const [focus, setFocus] = useState<Focus>("spaces");
   const [overlay, setOverlay] = useState<Overlay>(NONE);
   const [spaceId, setSpaceId] = useState<Id<"spaces"> | null>(null);
@@ -50,7 +45,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
   );
   const { width } = useTerminalDimensions();
 
-  const rows = spaces.results;
+  const rows = spaces ?? [];
   const chosenSpace = rows.find((row) => row.space._id === spaceId);
   const space = spaceId === null ? rows[0] : chosenSpace;
   const editable = space !== undefined && space.member.role !== "viewer";
@@ -126,7 +121,7 @@ export function Workspace(props: { me: Doc<"people"> }): ReactNode {
       {following}
       <box flexDirection="row" flexGrow={1}>
         <Pane width={wide ? 24 : 20} focused={focus === "spaces"}>
-          {status === "LoadingFirstPage" ? (
+          {spaces === undefined ? (
             <Quiet> …</Quiet>
           ) : rows.length === 0 ? (
             <Quiet> n new space</Quiet>

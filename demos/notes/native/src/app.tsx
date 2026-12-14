@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import { ConvexAuthProvider, useAuthActions } from "@convex-dev/auth/react";
-import { useConvexAuth, usePaginatedQuery, useQuery } from "convex/react";
+import { useConvexAuth, useQuery } from "convex/react";
 import * as SecureStore from "expo-secure-store";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useSyncExternalStore } from "react";
@@ -266,9 +266,9 @@ function Routed({ screen }: { screen: Screen }) {
 }
 
 function NewPage() {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 1 });
+  const spaces = useQuery(api.spaces.list, {});
   const lock = useLock();
-  const first = spaces.results[0];
+  const first = spaces?.[0];
   if (first === undefined)
     return (
       <Button

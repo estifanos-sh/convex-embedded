@@ -1,6 +1,6 @@
-import { usePaginatedQuery, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { FileText, Plus, ShieldCheck, Users } from "lucide-react";
-import { memo, useEffect, type ReactElement } from "react";
+import { memo, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
@@ -14,9 +14,6 @@ import { Line } from "./line";
 import { useShell } from "./shell";
 import { Loading, Region } from "./ui";
 
-/** How many of a space's pages one page of `pages:list` loads. */
-const PAGE = 64;
-
 /**
  * The middle pane at desktop width, as Linear's list beside an open issue: the open page's space,
  * whether it is sealed or shared, and its pages, the last edited first, each with who edited it.
@@ -27,15 +24,7 @@ export const SpaceList = memo(function SpaceList(props: {
 }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.space });
-  const pages = usePaginatedQuery(
-    api.pages.list,
-    { space: props.space },
-    { initialNumItems: PAGE },
-  );
-  const { status, loadMore } = pages;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(PAGE);
-  }, [status, loadMore]);
+  const pages = useQuery(api.pages.list, { space: props.space });
   if (answer === undefined)
     return (
       <aside className="w-75 shrink-0 border-r max-[1099px]:hidden" aria-label="Pages">
@@ -44,13 +33,11 @@ export const SpaceList = memo(function SpaceList(props: {
     );
   const sealed = answer.space.kind === "private";
   const editable = answer.member.role !== "viewer";
-  const rows = pages.results;
+  const rows = pages ?? [];
   const detail = [
     sealed ? "Sealed" : "Shared",
     ...(editable ? [] : ["View only"]),
-    ...(status === "Exhausted" && rows.length > 0
-      ? [rows.length === 1 ? "1 page" : `${rows.length} pages`]
-      : []),
+    ...(rows.length > 0 ? [rows.length === 1 ? "1 page" : `${rows.length} pages`] : []),
   ].join(" · ");
   const add = (): void => {
     write(props.space).catch(shell.report);
@@ -88,7 +75,7 @@ export const SpaceList = memo(function SpaceList(props: {
         ) : null}
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-6">
-        {status === "LoadingFirstPage" ? (
+        {pages === undefined ? (
           <Loading />
         ) : rows.length === 0 ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">

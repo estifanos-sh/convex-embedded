@@ -45,7 +45,7 @@ final class PageModel {
   private enum Panel {
     case none
     case history(Live<PageResult<Revision>>)
-    case comments(Pages<CommentRow>)
+    case comments(Live<[CommentRow]>)
     case icon
     case tags
   }
@@ -60,7 +60,7 @@ final class PageModel {
   var revisions: Live<PageResult<Revision>>? {
     if case .history(let read) = panel { read } else { nil }
   }
-  var comments: Pages<CommentRow>? {
+  var comments: Live<[CommentRow]>? {
     if case .comments(let read) = panel { read } else { nil }
   }
   var history: Bool {
@@ -83,7 +83,7 @@ final class PageModel {
     set {
       guard newValue != sheet else { return }
       switch newValue {
-      case .comments?: panel = .comments(Pages(client, "comments:list", ["page": id], numItems: 64))
+      case .comments?: panel = .comments(Live(client, "comments:list", ["page": id]))
       case .icon?: panel = .icon
       case .tags?: panel = .tags
       case nil: panel = .none

@@ -1,4 +1,4 @@
-import { useMutation, usePaginatedQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { ThumbsUp, X } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
 
@@ -25,11 +25,7 @@ export function Comments(props: {
   now: number;
   onClose: () => void;
 }): ReactElement {
-  const { results, status, loadMore } = usePaginatedQuery(
-    api.comments.list,
-    { page: props.page },
-    { initialNumItems: 32 },
-  );
+  const comments = useQuery(api.comments.list, { page: props.page });
   const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const drop = useMutation(api.comments.remove);
@@ -67,16 +63,16 @@ export function Comments(props: {
           </Button>
         </header>
         <div className="inspectorScroll">
-          {status === "LoadingFirstPage" ? (
+          {comments === undefined ? (
             <Loading />
-          ) : results.length === 0 ? (
+          ) : comments.length === 0 ? (
             <Empty
               title="No comments yet"
               body="A comment here is seen by everyone in the space."
             />
           ) : (
             <ul className="comments">
-              {results.map((comment) => (
+              {comments.map((comment) => (
                 <li key={comment._id} className="comment">
                   <Person user={comment.author} name={comment.name} size={28} />
                   <div className="commentBody">
@@ -110,13 +106,6 @@ export function Comments(props: {
                   </div>
                 </li>
               ))}
-              {status === "CanLoadMore" ? (
-                <li>
-                  <Button variant="ghost" size="sm" onClick={() => loadMore(32)}>
-                    Show more
-                  </Button>
-                </li>
-              ) : null}
             </ul>
           )}
         </div>

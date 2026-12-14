@@ -101,7 +101,7 @@ export function Share(props: {
 }): ReactNode {
   const { space, report } = props;
   const id = space.space._id;
-  const members = usePaginatedQuery(api.members.list, { space: id }, { initialNumItems: 64 });
+  const members = useQuery(api.members.list, { space: id });
   const owner = space.member.role === "owner";
   const open = usePaginatedQuery(api.invites.list, owner ? { space: id } : "skip", {
     initialNumItems: 16,
@@ -115,7 +115,7 @@ export function Share(props: {
   const [at, setAt] = useState(0);
   const [minted, setMinted] = useState<Minted>({ kind: "none" });
   const [verifying, setVerifying] = useState<Verifying>({ kind: "closed" });
-  const rows = members.results;
+  const rows = members ?? [];
   const chosen = rows[Math.min(at, rows.length - 1)];
   const sealed = space.space.kind === "private";
   const unverified = new Set(lock.kind === "unlocked" ? lock.unverified : []);
@@ -192,7 +192,7 @@ export function Share(props: {
       ]}
     >
       <box flexDirection="column" flexShrink={0}>
-        {members.status === "LoadingFirstPage" ? (
+        {members === undefined ? (
           <Quiet>…</Quiet>
         ) : (
           rows.map((member, index) => (

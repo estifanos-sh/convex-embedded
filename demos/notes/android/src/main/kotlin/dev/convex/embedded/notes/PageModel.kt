@@ -39,7 +39,7 @@ sealed interface PagePhase {
 sealed interface PageOverlay {
     data object None : PageOverlay
 
-    data class Comments(val list: Pages<CommentRow>, val draft: String = "") : PageOverlay
+    data class Comments(val list: Live<List<CommentRow>>, val draft: String = "") : PageOverlay
 
     data object Share : PageOverlay
 
@@ -109,7 +109,7 @@ class PageModel(
     private val _failure = MutableStateFlow<Failure?>(null)
     val failure: StateFlow<Failure?> = _failure.asStateFlow()
 
-    private var commentsQuery: Pages<CommentRow>? = null
+    private var commentsQuery: Live<List<CommentRow>>? = null
     private var seenRefused: Set<RevisionId>? = null
 
     init {
@@ -220,13 +220,11 @@ class PageModel(
     }
 
     fun openComments() {
-        val list = commentsQuery ?: client.pages<CommentRow>(
+        val list = commentsQuery ?: client.live<List<CommentRow>>(
             scope,
             "comments:list",
             mapOf("page" to id.raw),
-            numItems = 64.0,
-            loadAll = true,
-        ) { it.id.raw }.also { commentsQuery = it }
+        ).also { commentsQuery = it }
         _overlay.value = PageOverlay.Comments(list)
     }
 

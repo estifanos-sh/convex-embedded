@@ -129,8 +129,8 @@ final class Drill {
   private func find(_ title: String, _ workspace: Workspace) async -> (SpaceModel, PageID)? {
     await loaded(workspace)
     for space in workspace.ordered {
-      await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
-      if let page = space.pages.results.first(where: { $0.name == title }) { return (space, page.id) }
+      await until { space.pages.value != nil || space.pages.failed != nil }
+      if let page = space.pages.value?.first(where: { $0.name == title }) { return (space, page.id) }
     }
     return nil
   }
@@ -203,8 +203,8 @@ final class Drill {
   private func measure(_ app: AppModel, _ workspace: Workspace) async {
     await loaded(workspace)
     guard let space = workspace.ordered.first(where: { $0.kind == .shared }) else { return }
-    await until { space.pages.status != .loadingFirstPage || space.pages.failed != nil }
-    guard let first = space.pages.results.first else { return }
+    await until { space.pages.value != nil || space.pages.failed != nil }
+    guard let first = space.pages.value?.first else { return }
     let page = workspace.page(first.id, in: space)
     still { workspace.show(.page(first.id)) }
     await until { page.loaded || page.unavailable != nil }
@@ -384,9 +384,9 @@ final class Drill {
     await loaded(workspace)
     await until { workspace.ordered.contains { $0.name == parts[0] } }
     guard let space = workspace.ordered.first(where: { $0.name == parts[0] }) else { return }
-    await until { space.pages.status == .exhausted || space.pages.failed != nil }
+    await until { space.pages.value != nil || space.pages.failed != nil }
     let client = workspace.client
-    if let made = space.pages.results.first(where: { $0.name == parts[1] }) {
+    if let made = space.pages.value?.first(where: { $0.name == parts[1] }) {
       hold(client, made.id)
       return
     }
@@ -487,9 +487,7 @@ final class Drill {
     let client = workspace.client
     let all = JSON.object(["numItems": .number(200), "cursor": .null])
     for space in workspace.ordered where space.kind == .shared {
-      guard let listed = await answer(client, "pages:list", ["space": space.id, "paginationOpts": all]),
-        case .array(let pages)? = listed["page"]
-      else { continue }
+      guard case .array(let pages)? = await answer(client, "pages:list", ["space": space.id]) else { continue }
       var shown: [String] = []
       for page in pages {
         guard case .string(let id)? = page["_id"] else { continue }
@@ -619,7 +617,7 @@ final class Drill {
   }
 
   private func loaded(_ workspace: Workspace) async {
-    await until { workspace.spaces.status != .loadingFirstPage || workspace.spaces.failed != nil }
+    await until { workspace.spaces.value != nil || workspace.spaces.failed != nil }
   }
 
   /// Runs `change` without the navigation's animation, so the next step never lands mid-transition.

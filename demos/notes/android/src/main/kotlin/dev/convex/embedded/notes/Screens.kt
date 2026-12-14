@@ -628,7 +628,7 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
             manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
     }
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
-    val spaces = spacesState.items
+    val spaces = spacesState.valueOrNull.orEmpty()
     val names = spaces.map {
         workspace.name(it).ifEmpty { if (it.space.isPrivate) "a sealed space" else "an untitled space" }
     }

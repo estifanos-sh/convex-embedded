@@ -111,18 +111,14 @@ export function ShareDialog(props: {
 
 function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const space = useQuery(api.spaces.get, { id: props.space });
-  const members = usePaginatedQuery(
-    api.members.list,
-    { space: props.space },
-    { initialNumItems: 64 },
-  );
+  const members = useQuery(api.members.list, { space: props.space });
   const keys = useQuery(state, {});
   const [verifying, setVerifying] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const report = (error: unknown): void => setFailure(failures.decode(error));
   if (space === undefined) return <Loading />;
   const sealed = space.space.kind === "private";
-  const mine = members.results.find((member) => member.user === props.me);
+  const mine = members?.find((member) => member.user === props.me);
   const owner = mine?.role === "owner";
   const unverified = new Set(keys?.unverified ?? []);
   if (verifying !== null)
@@ -154,7 +150,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
         </DialogDescription>
       </DialogHeader>
       {failure === null ? null : <Banner failure={failure} />}
-      {members.status === "LoadingFirstPage" ? (
+      {members === undefined ? (
         <Loading />
       ) : (
         <Group
@@ -164,7 +160,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
               ? "Editors write pages. Viewers read them. Verify a member in person to be sure their devices are theirs."
               : "Editors write pages. Viewers read them."
           }
-          rows={members.results.map((member) => (
+          rows={members.map((member) => (
             <Member
               key={member._id}
               member={member}

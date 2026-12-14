@@ -255,15 +255,12 @@ export class Drill {
     if (verb === "dump") {
       const all = { numItems: 200, cursor: null };
       // The list's own answer, not the sidebar's: a dump launched alone runs before any screen reads.
-      const spaces = await this.#answer(api.spaces.list, { paginationOpts: HELD }, (list) => list);
-      for (const held of spaces.page) {
+      const spaces = await this.#answer(api.spaces.list, {}, (list) => list);
+      for (const held of spaces) {
         if (held.space.kind === "private") continue;
-        const pages = await this.client.query(api.pages.list, {
-          space: held.space._id,
-          paginationOpts: all,
-        });
+        const pages = await this.client.query(api.pages.list, { space: held.space._id });
         const shown: string[] = [];
-        for (const page of pages.page) {
+        for (const page of pages) {
           const blocks = await this.client.query(api.pages.blocks, {
             id: page._id,
             paginationOpts: all,
@@ -402,8 +399,8 @@ export class Drill {
     const held = await this.#named(spaceName);
     if (held === undefined) return device.log(`drill image failed: space ${spaceName} not found`);
     const space = held.space._id;
-    const pages = await this.client.query(api.pages.list, { space, paginationOpts: ALL });
-    const page = pages.page.find((row) => title(row) === pageTitle)?._id;
+    const pages = await this.client.query(api.pages.list, { space });
+    const page = pages.find((row) => title(row) === pageTitle)?._id;
     if (page === undefined) return device.log(`drill image failed: page ${pageTitle} not found`);
     const token = crypto.randomUUID();
     const url = await this.client.mutation(api.files.generateUploadUrl, {});
@@ -452,8 +449,8 @@ export class Drill {
 
   /** The held space of `name`, as `spaces:list` carries it. */
   async #named(name: string): Promise<Space | undefined> {
-    const held = await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
-    return held.page.find((each) => spaceName(each) === name);
+    const held = await this.#answer(api.spaces.list, {}, (spaces) => spaces);
+    return held.find((each) => spaceName(each) === name);
   }
 
   /** The page titled `name` in one of the shared spaces, once one of them holds it. */
@@ -466,8 +463,8 @@ export class Drill {
       shared.map(
         (held) =>
           new Promise<{ space: Id<"spaces">; page: Id<"pages"> }>((resolve) =>
-            this.#hold(api.pages.list, { space: held.space._id, paginationOpts: HELD }, (pages) => {
-              const page = pages.page.find((row) => title(row) === name);
+            this.#hold(api.pages.list, { space: held.space._id }, (pages) => {
+              const page = pages.find((row) => title(row) === name);
               if (page !== undefined) resolve({ space: held.space._id, page: page._id });
             }),
           ),
@@ -581,7 +578,6 @@ const PIXEL_PNG = new Uint8Array([
   0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 208, 154, 219, 15, 0, 2, 75, 1,
   87, 73, 32, 158, 51, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ]);
-const ALL = { numItems: 200, cursor: null };
 /** The page size the harness's drills hold each list at, so a later read is the held one. */
 const HELD = { numItems: 64, cursor: null };
 

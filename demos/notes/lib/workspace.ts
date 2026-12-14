@@ -7,10 +7,10 @@ import type { Props } from "./kinds.ts";
 import type { Rich } from "./rich.ts";
 
 /** One of the caller's spaces as `spaces:list` answers it: the membership, the space, its name. */
-export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>["page"][number];
+export type Space = Opened<FunctionReturnType<typeof api.spaces.list>>[number];
 
 /** A page row as `pages:list`, `pages:search` and `pages:get` answer it, a private title opened. */
-export type Page = Opened<FunctionReturnType<typeof api.pages.list>>["page"][number];
+export type Page = Opened<FunctionReturnType<typeof api.pages.list>>[number];
 
 /** A block row as `blocks:search` answers it. */
 export type Hit = Opened<FunctionReturnType<typeof api.blocks.search>>["page"][number];

@@ -85,7 +85,7 @@ class Workspace(
 ) {
     val client = services.client
 
-    val spaces = client.pages<SpaceEntry>(scope, "spaces:list", numItems = 32.0, loadAll = true) { it.space.id.raw }
+    val spaces = client.live<List<SpaceEntry>>(scope, "spaces:list")
     val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = 64.0) { it.id.raw }
     val recent = client.pages<Visit>(scope, "local/recent:list", numItems = 8.0) { it.page.id.raw }
     val keys = client.live<KeysState>(scope, "_embedded/keys:state")
@@ -195,7 +195,7 @@ class Workspace(
     }
 
     fun entry(space: SpaceId): SpaceEntry? =
-        spaces.results.firstOrNull { it.space.id == space } ?: space(space).heldEntry()
+        spaces.value.orEmpty().firstOrNull { it.space.id == space } ?: space(space).heldEntry()
 
     fun space(id: SpaceId): SpaceModel = models.getOrPut(id) { SpaceModel(this, id) }
 
@@ -285,7 +285,7 @@ class Workspace(
     }
 
     fun editableSpaceForQuickNote(): SpaceId? {
-        val editableIds = spaces.results
+        val editableIds = spaces.value.orEmpty()
             .filter { it.member.role.canEdit && !(it.space.isPrivate && isLocked) }
             .map { it.space.id }
         if (editableIds.isEmpty()) return null
@@ -466,13 +466,11 @@ class Workspace(
 }
 
 class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
-    val pages = workspace.client.pages<PageRow>(
+    val pages = workspace.client.live<List<PageRow>>(
         workspace.scope,
         "pages:list",
         mapOf("space" to id.raw),
-        numItems = 64.0,
-        loadAll = true,
-    ) { it.id.raw }
+    )
 
     private var got: Live<SpaceEntry>? = null
 
@@ -480,7 +478,7 @@ class SpaceModel(private val workspace: Workspace, val id: SpaceId) {
     val collapsed: StateFlow<Set<PageId>> = _collapsed.asStateFlow()
 
     fun tree(entry: SpaceEntry, collapsedIds: Set<PageId> = _collapsed.value): PageTree =
-        PageTree(entry.space.pages, pages.results.associateBy { it.id }, collapsedIds)
+        PageTree(entry.space.pages, pages.value.orEmpty().associateBy { it.id }, collapsedIds)
 
     fun toggleCollapse(page: PageId) {
         _collapsed.update { current -> if (page in current) current - page else current + page }
@@ -543,7 +541,7 @@ class SearchModel(private val workspace: Workspace) {
             _phase.value = Phase.Blank
             return
         }
-        val shared = workspace.spaces.results.filter { !it.space.isPrivate }.map { it.space.id }
+        val shared = workspace.spaces.value.orEmpty().filter { !it.space.isPrivate }.map { it.space.id }
         titles = shared.map { space ->
             space to workspace.client.pages<PageRow>(
                 workspace.scope,
@@ -578,14 +576,14 @@ class SearchModel(private val workspace: Workspace) {
         val sharedPages = titles.flatMap { (space, found) ->
             found.results.filter { it.trashedAt == null }.map { PageMatch(it, space) }
         }
-        val privatePages = workspace.spaces.results.filter { it.space.isPrivate }.flatMap { entry ->
-            workspace.space(entry.space.id).pages.results.filter { page ->
+        val privatePages = workspace.spaces.value.orEmpty().filter { it.space.isPrivate }.flatMap { entry ->
+            workspace.space(entry.space.id).pages.value.orEmpty().filter { page ->
                 val held = page.title.opened?.lowercase()?.split(Regex("\\s+"))
                 page.trashedAt == null && held != null && words.all { word -> held.any { it.startsWith(word) } }
             }.map { PageMatch(it, entry.space.id) }
         }
         val textHits = bodies.flatMap { (space, found) ->
-            val spacePages = workspace.space(space).pages.results.associateBy { it.id }
+            val spacePages = workspace.space(space).pages.value.orEmpty().associateBy { it.id }
             found.results.map { hit ->
                 TextMatch(
                     hit = hit,
@@ -626,14 +624,12 @@ class TrashModel(private val workspace: Workspace) {
     private val _confirmPurge = MutableStateFlow<PageRow?>(null)
     val confirmPurge: StateFlow<PageRow?> = _confirmPurge.asStateFlow()
 
-    private val spaceQueries = workspace.spaces.results.map { entry ->
-        entry to workspace.client.pages<PageRow>(
+    private val spaceQueries = workspace.spaces.value.orEmpty().map { entry ->
+        entry to workspace.client.live<List<PageRow>>(
             workspace.scope,
             "pages:trashed",
             mapOf("space" to entry.space.id.raw),
-            numItems = 64.0,
-            loadAll = true,
-        ) { it.id.raw }.also { it.changed = { refresh() } }
+        ).also { it.changed = { refresh() } }
     }
 
     init {
@@ -641,12 +637,12 @@ class TrashModel(private val workspace: Workspace) {
     }
 
     private fun refresh() {
-        if (workspace.spaces.current is PagesState.LoadingFirst || spaceQueries.any { it.second.current is PagesState.LoadingFirst }) {
+        if (workspace.spaces.current is QueryState.Asked || spaceQueries.any { it.second.current is QueryState.Asked }) {
             _phase.value = Phase.Asked
             return
         }
         val rows = spaceQueries
-            .flatMap { (entry, pages) -> pages.results.map { Item(entry, it) } }
+            .flatMap { (entry, pages) -> pages.value.orEmpty().map { Item(entry, it) } }
             .sortedByDescending { it.page.trashedAt ?: 0.0 }
         _phase.value = Phase.Ready(rows)
     }

@@ -2,7 +2,7 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { pinned, toggle } from "$local/pins";
 import { visit } from "$local/recent";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import {
   Fragment,
   memo,
@@ -286,8 +286,8 @@ function header(colors: Palette, actions: ReactNode): ScreenStackHeaderConfigPro
 /** The wide page's crumb: the space it is in. */
 function Crumb({ space }: { space: Id<"spaces"> }) {
   const styles = sheets[useScheme()];
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
-  const entry = spaces.results.find((each) => each.space._id === space);
+  const spaces = useQuery(api.spaces.list, {});
+  const entry = spaces?.find((each) => each.space._id === space);
   return entry === undefined ? <View style={styles.flex} /> : <CrumbName space={entry} />;
 }
 

@@ -22,7 +22,7 @@ final class Together {
 
   /// Nil until the device's first report.
   private(set) var rooms: [PeerRoom]?
-  let members: Pages<MemberRow>
+  let members: Live<[MemberRow]>
   @ObservationIgnored private let space: SpaceModel
   @ObservationIgnored private let user: String
   @ObservationIgnored private var subscription: AnyCancellable?
@@ -30,7 +30,7 @@ final class Together {
   init(workspace: Workspace, space: SpaceModel) {
     self.space = space
     user = workspace.user
-    members = Pages(workspace.client, "members:list", ["space": space.id], numItems: 64)
+    members = Live(workspace.client, "members:list", ["space": space.id])
     subscription = workspace.client.watchPeers()
       .receive(on: DispatchQueue.main)
       .sink { [weak self] rooms in
@@ -44,7 +44,7 @@ final class Together {
   var line: Line? {
     guard let room = rooms?.first(where: { $0.audience == space.id.rawValue }) else { return nil }
     let me = space.row.value?.member.user ?? user
-    let names = Dictionary(members.results.map { ($0.user, $0.name) }, uniquingKeysWith: { $1 })
+    let names = Dictionary((members.value ?? []).map { ($0.user, $0.name) }, uniquingKeysWith: { $1 })
     let name = { (member: PeerMember) in names[member.user] ?? "Someone" }
     let others = room.members.filter { $0.user != me }
     let direct = others.filter { $0.via != nil }

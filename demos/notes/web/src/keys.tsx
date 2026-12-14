@@ -1,4 +1,4 @@
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import {
   useEffect,
   useRef,
@@ -517,7 +517,7 @@ function Approve(props: {
 }): ReactElement {
   const shell = useShell();
   const run = useMutation(unlock);
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
+  const spaces = useQuery(api.spaces.list, {});
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const add = async (): Promise<void> => {
     setAttempt({ kind: "asked" });
@@ -529,8 +529,8 @@ function Approve(props: {
       setAttempt({ kind: "failed", failure: failures.decode(error) });
     }
   };
-  const count = spaces.status === "Exhausted" ? spaces.results.length : null;
-  const sealed = spaces.results.filter((space) => space.space.kind === "private").length;
+  const count = spaces === undefined ? null : spaces.length;
+  const sealed = (spaces ?? []).filter((space) => space.space.kind === "private").length;
   return (
     <>
       <DialogHeader className="items-center text-center sm:items-center sm:text-center">

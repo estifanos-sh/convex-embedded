@@ -11,7 +11,7 @@ struct ShareSheet: View {
   let workspace: Workspace
   let space: SpaceModel
   @Environment(\.dismiss) private var dismiss
-  @State private var members: Pages<MemberRow>?
+  @State private var members: Live<[MemberRow]>?
   @State private var links: Pages<InviteRow>?
   @State private var verifying = false
   @State private var ending: SpaceModel?
@@ -53,7 +53,7 @@ struct ShareSheet: View {
     .presentationDragIndicator(.visible)
     .onAppear {
       if members == nil {
-        members = Pages(workspace.client, "members:list", ["space": space.id], numItems: 64)
+        members = Live(workspace.client, "members:list", ["space": space.id])
       }
       if links == nil, space.role == .owner {
         links = Pages(workspace.client, "invites:list", ["space": space.id], numItems: 16)
@@ -66,9 +66,9 @@ struct ShareSheet: View {
   }
 
   @ViewBuilder private var rows: some View {
-    if let members, members.status != .loadingFirstPage {
-      let owners = members.results.filter { $0.role == .owner }.count
-      ForEach(members.results) { member in
+    if let listed = members?.value {
+      let owners = listed.filter { $0.role == .owner }.count
+      ForEach(listed) { member in
         MemberLine(
           workspace: workspace, space: space, member: member,
           me: member.user == workspace.user, alone: owners < 2,

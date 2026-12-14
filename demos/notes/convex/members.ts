@@ -1,4 +1,3 @@
-import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, type MutationCtx } from "./_embedded/members";
@@ -6,16 +5,16 @@ import { caller, member } from "./lib/access";
 import { memberRow } from "./lib/rows";
 import { roleValidator } from "./schema";
 
-/** A space's members, a page at a time, for any member to read. */
+/** Every member of a space, for any member to read. */
 export const list = replicated.query({
-  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(memberRow),
-  handler: async (ctx, { space, paginationOpts }) => {
+  args: { space: v.id("spaces") },
+  returns: v.array(memberRow),
+  handler: async (ctx, { space }) => {
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", space))
-      .paginate(paginationOpts);
+      .collect();
   },
 });
 

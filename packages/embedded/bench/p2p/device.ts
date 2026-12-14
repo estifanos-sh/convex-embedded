@@ -130,8 +130,7 @@ class Device {
 
   /** The shared and private spaces `answer` lists, each named by its `names` row. */
   static listed(answer: unknown): Array<{ id: string; name: string; kind: string }> {
-    const page = record(answer)?.page;
-    return (Array.isArray(page) ? page : []).flatMap((row: unknown) => {
+    return (Array.isArray(answer) ? answer : []).flatMap((row: unknown) => {
       const space = record(record(row)?.space);
       const id = text(space?._id);
       const kind = text(space?.kind);
@@ -141,13 +140,13 @@ class Device {
   }
 
   async spaces(): Promise<Array<{ id: string; name: string; kind: string }>> {
-    return Device.listed(await this.answer("spaces:list", { paginationOpts: ALL }));
+    return Device.listed(await this.answer("spaces:list", {}));
   }
 
   /** The space named `name`, once an answer of `spaces:list` lists it. */
   space(name: string): Promise<{ id: string; name: string; kind: string }> {
-    this.hold("spaces:list", { paginationOpts: ALL });
-    return this.until("spaces:list", { paginationOpts: ALL }, (answer) => {
+    this.hold("spaces:list", {});
+    return this.until("spaces:list", {}, (answer) => {
       const listed = Device.listed(answer);
       this.print(`spaces ${JSON.stringify(listed.map((one) => `${one.kind}:${one.name}`))}`);
       return listed.find((one) => one.name === name);
@@ -155,9 +154,8 @@ class Device {
   }
 
   async pages(space: string): Promise<Array<{ id: string; title: string }>> {
-    const listed = record(await this.answer("pages:list", { space, paginationOpts: ALL }));
-    const page = Array.isArray(listed?.page) ? listed.page : [];
-    return page.flatMap((row: unknown) => {
+    const listed = await this.answer("pages:list", { space });
+    return (Array.isArray(listed) ? listed : []).flatMap((row: unknown) => {
       const id = text(record(row)?._id);
       const title = text(record(row)?.title);
       return id === undefined || title === undefined ? [] : [{ id, title }];
@@ -167,18 +165,13 @@ class Device {
   /** The page titled `title` in a shared space, once an answer of its list names it. */
   async find(title: string): Promise<{ space: string; page: string }> {
     const space = await this.space(SPACE);
-    this.hold("pages:list", { space: space.id, paginationOpts: ALL });
-    const page = await this.until(
-      "pages:list",
-      { space: space.id, paginationOpts: ALL },
-      (answer) => {
-        const rows = record(answer)?.page;
-        const row = (Array.isArray(rows) ? rows : []).find(
-          (one: unknown) => text(record(one)?.title) === title,
-        );
-        return text(record(row)?._id);
-      },
-    );
+    this.hold("pages:list", { space: space.id });
+    const page = await this.until("pages:list", { space: space.id }, (answer) => {
+      const row = (Array.isArray(answer) ? answer : []).find(
+        (one: unknown) => text(record(one)?.title) === title,
+      );
+      return text(record(row)?._id);
+    });
     return { space: space.id, page };
   }
 
@@ -224,8 +217,8 @@ class Device {
       case "request": {
         // The space's rows held before the keys unlock, as an app's space list holds them
         // (docs/spec/sync/peers.yaml, Keyrings).
-        this.hold("spaces:list", { paginationOpts: ALL });
-        await this.until("spaces:list", { paginationOpts: ALL }, (answer) =>
+        this.hold("spaces:list", {});
+        await this.until("spaces:list", {}, (answer) =>
           Device.listed(answer).length > 0 ? true : undefined,
         );
         const request = await this.until("_embedded/keys:state", {}, (answer) => {
@@ -353,7 +346,7 @@ class Device {
             answer === null ? undefined : true,
           );
           const joined = text(await this.mutation("spaces:join", { token }));
-          await this.until("spaces:list", { paginationOpts: ALL }, (answer) =>
+          await this.until("spaces:list", {}, (answer) =>
             Device.listed(answer).some((one) => one.id === joined) ? true : undefined,
           );
           this.print("accept ok");

@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { useMutation, usePaginatedQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 
 import { menus, failures } from "./client";
@@ -18,10 +18,8 @@ import { type Space } from "../../lib/workspace";
  * deleted for good; the deployment deletes what stays 30 days.
  */
 export function TrashScreen({ screen }: { screen: string }) {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
-  const { tally, report } = useTally(
-    spaces.status === "LoadingFirstPage" ? undefined : spaces.results.map((each) => each.space._id),
-  );
+  const spaces = useQuery(api.spaces.list, {});
+  const { tally, report } = useTally(spaces?.map((each) => each.space._id));
   const [failure, setFailure] = useState<Failure | null>(null);
   return (
     <Pushed screen={screen} title="Trash">
@@ -35,7 +33,7 @@ export function TrashScreen({ screen }: { screen: string }) {
           title="Trash is empty"
         />
       ) : null}
-      {spaces.results.map((space) => (
+      {(spaces ?? []).map((space) => (
         <Trashed
           key={space.space._id}
           onFailed={(error) => setFailure(failures.decode(error))}
@@ -57,15 +55,15 @@ function Trashed({
   onFailed: (error: unknown) => void;
 }) {
   const id = space.space._id;
-  const pages = usePaginatedQuery(api.pages.trashed, { space: id }, { initialNumItems: 32 });
+  const pages = useQuery(api.pages.trashed, { space: id });
   const restore = useMutation(api.pages.restore);
   const purge = useMutation(api.pages.purge);
   const name = spaceTitle(space);
-  if (pages.status === "LoadingFirstPage") return null;
+  if (pages === undefined) return null;
   const answer = (
-    <Report answer={{ kind: "counted", count: pages.results.length }} report={report} space={id} />
+    <Report answer={{ kind: "counted", count: pages.length }} report={report} space={id} />
   );
-  if (pages.results.length === 0) return answer;
+  if (pages.length === 0) return answer;
   const editor = space.member.role !== "viewer";
   const now = Date.now();
   return (
@@ -73,7 +71,7 @@ function Trashed({
       {answer}
       <Section title={name ?? ""} />
       <Group>
-        {pages.results.map((page) => (
+        {pages.map((page) => (
           <Row
             detail={`Moved here ${ago(page.trashedAt ?? page.updatedAt, now)}`}
             emoji={page.icon}

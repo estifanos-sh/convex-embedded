@@ -107,7 +107,7 @@ struct HomeScreen: View {
   }
 
   @ViewBuilder private var spaces: some View {
-    if workspace.spaces.status == .loadingFirstPage {
+    if workspace.spaces.value == nil {
       if let failed = workspace.spaces.failed {
         if let kind = SealedState.of(failed, lock: workspace.lock) {
           SealedState(kind: kind)
@@ -196,7 +196,7 @@ private struct SpaceLine: View {
     if locked { return "Sealed · Locked" }
     var parts = [space.kind == .private ? "Sealed" : "Shared"]
     if !space.editable { parts.append("View only") }
-    if space.pages.status == .exhausted {
+    if space.pages.value != nil {
       let count = space.count
       if count > 0 { parts.append(count == 1 ? "1 page" : "\(count) pages") }
     }
@@ -206,7 +206,7 @@ private struct SpaceLine: View {
 
 extension SpaceModel {
   /// The pages the space holds outside Trash.
-  var count: Int { pages.results.count { $0.trashedAt == nil } }
+  var count: Int { (pages.value ?? []).count { $0.trashedAt == nil } }
 }
 
 extension PageRow {
@@ -397,13 +397,13 @@ struct SpaceScreen: View {
   }
 
   @ViewBuilder private var content: some View {
-    if let failed = space.pages.failed, space.pages.status == .loadingFirstPage {
+    if let failed = space.pages.failed {
       if let kind = SealedState.of(failed, lock: workspace.lock) {
         SealedState(kind: kind)
       } else {
         FailureRow(failure: failed) { space.reopen() }
       }
-    } else if space.pages.status != .exhausted {
+    } else if space.pages.value == nil {
       ProgressView().frame(maxWidth: .infinity)
     } else {
       let rows = space.tree.rows.filter { $0.row != nil }

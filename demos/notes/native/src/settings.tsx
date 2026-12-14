@@ -1,5 +1,5 @@
 import { api } from "$convex/_generated/api";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { Fragment, useState, useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -289,10 +289,10 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const run = useMutation(unlock);
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
+  const spaces = useQuery(api.spaces.list, {});
   const [step, setStep] = useState<Step>({ kind: "idle" });
-  const sealed = spaces.results.some((each) => each.space.kind === "private");
-  const count = spaces.results.length;
+  const sealed = (spaces ?? []).some((each) => each.space.kind === "private");
+  const count = spaces?.length ?? 0;
   const close = () => {
     const add = navigator.screens.get().find((each) => each.route.kind === "add");
     navigator.dismissed(add?.key ?? screen);
@@ -314,14 +314,14 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
           Check that this mark matches the one on its screen.
         </Text>
       </View>
-      {spaces.status === "LoadingFirstPage" ? (
+      {spaces === undefined ? (
         <Loading />
       ) : (
         <Group>
           <Row
             detail={
               <>
-                {spaces.results.map((each, at) => (
+                {spaces.map((each, at) => (
                   <Fragment key={each.space._id}>
                     {at === 0 ? "" : at === count - 1 ? " and " : ", "}
                     <Named space={each} />

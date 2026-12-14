@@ -204,11 +204,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
 export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.id });
-  const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: 64 });
-  const { status, loadMore } = pages;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(64);
-  }, [status, loadMore]);
+  const pages = useQuery(api.pages.list, { space: props.id });
   if (answer === undefined)
     return (
       <div className={canvas}>
@@ -237,9 +233,9 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
       </TopBar>
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col px-3 pt-2 pb-24">
-          {status === "LoadingFirstPage" ? (
+          {pages === undefined ? (
             <Loading />
-          ) : pages.results.length === 0 ? (
+          ) : pages.length === 0 ? (
             <Empty
               title="No pages yet"
               body={
@@ -255,7 +251,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
               ) : undefined}
             </Empty>
           ) : (
-            pages.results.map((page) => (
+            pages.map((page) => (
               <Region key={page._id} fallback={() => null}>
                 <PageLine page={page} open={false} />
               </Region>
@@ -851,22 +847,14 @@ function Section(props: {
 
 function Start(): ReactElement {
   const shell = useShell();
-  const { results, status, loadMore } = usePaginatedQuery(
-    api.spaces.list,
-    {},
-    { initialNumItems: 32 },
-  );
+  const results = useQuery(api.spaces.list, {});
   const recent = usePaginatedQuery(recentList, {}, { initialNumItems: 8 });
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(32);
-  }, [status, loadMore]);
   const spaces = useMemo(
-    () => new Map(results.map((space) => [space.space._id, space] as const)),
+    () => new Map((results ?? []).map((space) => [space.space._id, space] as const)),
     [results],
   );
-  if (status === "LoadingFirstPage") return <Loading />;
-  if (results.length === 0)
-    return status === "Exhausted" ? <FirstSpace onMore={shell.newSpace} /> : <Loading />;
+  if (results === undefined) return <Loading />;
+  if (results.length === 0) return <FirstSpace onMore={shell.newSpace} />;
   const now = Date.now();
   return (
     <>
@@ -938,15 +926,13 @@ function SpaceLine(props: { space: Space }): ReactElement {
   const lock = useLock();
   const locked = props.space.name !== null && unsealed(props.space.name.name) === undefined;
   const [adding, setAdding] = useState(false);
-  const pages = usePaginatedQuery(api.pages.list, { space: space._id }, { initialNumItems: 64 });
-  const count = pages.results.length;
+  const pages = useQuery(api.pages.list, { space: space._id });
+  const count = pages?.length ?? 0;
   const detail = [
     sealed ? "Sealed" : "Shared",
     ...(locked ? ["Locked"] : []),
     ...(member.role === "viewer" ? ["View only"] : []),
-    ...(pages.status === "Exhausted" && count > 0
-      ? [count === 1 ? "1 page" : `${count} pages`]
-      : []),
+    ...(count > 0 ? [count === 1 ? "1 page" : `${count} pages`] : []),
   ].join(" · ");
   return (
     <>

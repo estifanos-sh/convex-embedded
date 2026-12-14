@@ -94,11 +94,11 @@ export const edited = replicated.query({
   },
 });
 
-/** A space's pages outside the trash, most recently edited first, a page at a time. */
+/** Every page of a space outside the trash, most recently edited first. */
 export const list = replicated.query({
-  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(pageRow),
-  handler: async (ctx, { space, paginationOpts }) => {
+  args: { space: v.id("spaces") },
+  returns: v.array(pageRow),
+  handler: async (ctx, { space }) => {
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("pages")
@@ -106,15 +106,15 @@ export const list = replicated.query({
         q.eq("space", space).eq("trashedAt", undefined),
       )
       .order("desc")
-      .paginate(paginationOpts);
+      .collect();
   },
 });
 
-/** A space's trashed pages, most recently trashed first, a page at a time. */
+/** Every trashed page of a space, most recently trashed first. */
 export const trashed = replicated.query({
-  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(pageRow),
-  handler: async (ctx, { space, paginationOpts }) => {
+  args: { space: v.id("spaces") },
+  returns: v.array(pageRow),
+  handler: async (ctx, { space }) => {
     await member(ctx, space, "viewer");
     return await ctx.db
       .query("pages")
@@ -122,7 +122,7 @@ export const trashed = replicated.query({
         q.eq("space", space).gt("trashedAt", 0),
       )
       .order("desc")
-      .paginate(paginationOpts);
+      .collect();
   },
 });
 

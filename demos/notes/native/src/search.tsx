@@ -95,12 +95,10 @@ export function SearchScreen({ screen, initial }: { screen: string; initial: str
 
 /** What `query` finds in every space, as the search screen and iOS's home search list it. */
 export function SearchResults({ query }: { query: string }) {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
+  const spaces = useQuery(api.spaces.list, {});
   const asked = query.trim();
   const { tally, report } = useTally(
-    asked === "" || spaces.status === "LoadingFirstPage"
-      ? undefined
-      : spaces.results.map((each) => each.space._id),
+    asked === "" ? undefined : spaces?.map((each) => each.space._id),
     asked,
   );
   if (asked === "") return null;
@@ -108,7 +106,7 @@ export function SearchResults({ query }: { query: string }) {
     <>
       {tally.kind === "loading" ? <Loading /> : null}
       {tally.kind === "empty" ? <Empty title="No results" /> : null}
-      {spaces.results.map((space) => (
+      {(spaces ?? []).map((space) => (
         <SpaceResults key={space.space._id} query={asked} report={report} space={space} />
       ))}
     </>
@@ -148,13 +146,9 @@ function SharedResults({ space, query, report }: Region) {
 }
 
 function PrivateResults({ space, query, report }: Region) {
-  const pages = usePaginatedQuery(
-    api.pages.list,
-    { space: space.space._id },
-    { initialNumItems: 64 },
-  );
-  if (pages.status === "LoadingFirstPage") return null;
-  return <Found found={opened(pages.results, query)} report={report} space={space} />;
+  const pages = useQuery(api.pages.list, { space: space.space._id });
+  if (pages === undefined) return null;
+  return <Found found={opened(pages, query)} report={report} space={space} />;
 }
 
 function Found({

@@ -51,7 +51,7 @@ final class Workspace {
   let user: String
   let name: String
   let client: ConvexClient
-  let spaces: Pages<SpaceEntry>
+  let spaces: Live<[SpaceEntry]>
   let pins: Pages<PageRow>
   let recent: Pages<Visit>
   let keys: Live<KeysState>
@@ -72,7 +72,7 @@ final class Workspace {
     self.user = user
     self.name = name
     client = app.client
-    spaces = Pages(client, "spaces:list", numItems: 64)
+    spaces = Live(client, "spaces:list")
     pins = Pages(client, "local/pins:pinned", numItems: 64)
     recent = Pages(client, "local/recent:list", numItems: 8)
     keys = Live(client, "_embedded/keys:state")
@@ -86,7 +86,7 @@ final class Workspace {
   }
 
   /// The spaces in the order the list answered them.
-  var ordered: [SpaceModel] { spaces.results.compactMap { models[$0.id] } }
+  var ordered: [SpaceModel] { (spaces.value ?? []).compactMap { models[$0.id] } }
 
   /// The favorites' ids, assigned only when they change: a title keystroke answers the favorites
   /// anew with the page's new title, which every tree row reading this would otherwise re-run on.
@@ -97,8 +97,7 @@ final class Workspace {
   var lock: KeysState.Kind? { keys.value?.kind }
 
   private func listed() {
-    spaces.loadAll()
-    for entry in spaces.results {
+    for entry in spaces.value ?? [] {
       if let held = models[entry.id] {
         held.listed(entry)
       } else {
@@ -307,7 +306,7 @@ final class SpaceModel: Identifiable {
   let id: SpaceID
   private(set) var entry: SpaceEntry
   let row: Live<SpaceRead>
-  let pages: Pages<PageRow>
+  let pages: Live<[PageRow]>
   var collapsed: Set<PageID> = [] {
     didSet { if collapsed != oldValue { build() } }
   }
@@ -319,12 +318,9 @@ final class SpaceModel: Identifiable {
     self.entry = entry
     self.workspace = workspace
     row = Live(workspace.client, "spaces:get", ["id": entry.id])
-    pages = Pages(workspace.client, "pages:list", ["space": entry.id], numItems: 64)
+    pages = Live(workspace.client, "pages:list", ["space": entry.id])
     row.changed = { [weak self] in self?.build() }
-    pages.changed = { [weak self] in
-      self?.pages.loadAll()
-      self?.build()
-    }
+    pages.changed = { [weak self] in self?.build() }
   }
 
   func listed(_ next: SpaceEntry) {
@@ -361,7 +357,7 @@ final class SpaceModel: Identifiable {
   func ancestors(_ page: PageID) -> [PageID] { tree.ancestors(page) }
 
   private func build() {
-    byId = Dictionary(pages.results.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+    byId = Dictionary((pages.value ?? []).map { ($0.id, $0) }, uniquingKeysWith: { $1 })
     let next = Tree(nodes: (row.value?.space ?? entry.space).pages, pages: byId, collapsed: collapsed)
     if next != tree { tree = next }
   }
@@ -378,11 +374,11 @@ final class SpaceModel: Identifiable {
 }
 
 /// A space's page tree as the sidebar shows it, as `demos/notes/lib/workspace.ts` builds it: the
-/// space row's tree in pre-order joined to the page rows loaded so far, a trashed page hiding with
-/// its subpages. Built whole from one answer of each, in one pass over the nodes.
+/// space row's tree in pre-order joined to the page rows `pages:list` answered, a trashed page
+/// hiding with its subpages. Built whole from one answer of each, in one pass over the nodes.
 struct Tree: Equatable {
-  /// One visible row: the page row once a page of `pages:list` delivered it, since the tree may
-  /// name it first.
+  /// One visible row: the page row once `pages:list` delivered it, since the tree may name it
+  /// first.
   struct Row: Equatable, Identifiable {
     let page: PageID
     let row: PageRow?

@@ -1,6 +1,6 @@
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
-import { usePaginatedQuery, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { api } from "../../convex/_generated/api.ts";
@@ -12,8 +12,6 @@ import { Boundary, Quiet, Row, tone } from "./ui.tsx";
 
 /** Which pane the keys drive. */
 export type Focus = "spaces" | "pages" | "note";
-
-const PAGES = 64;
 
 /**
  * The open space: its pages, the last edited first, and the selected one open beside them. It
@@ -30,13 +28,9 @@ export function SpaceView(props: {
   const { space, onFocus, report } = props;
   const id = space.space._id;
   const editable = space.member.role !== "viewer";
-  const pages = usePaginatedQuery(api.pages.list, { space: id }, { initialNumItems: PAGES });
-  const { status, loadMore } = pages;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(PAGES);
-  }, [status, loadMore]);
+  const pages = useQuery(api.pages.list, { space: id });
   const [pageId, setPageId] = useState<Id<"pages"> | null>(null);
-  const rows = pages.results;
+  const rows = pages ?? [];
   const chosen = rows.find((row) => row._id === pageId);
   const page = pageId === null ? rows[0] : chosen;
   // The note pane holds the keys only while a page is open in it.
@@ -107,7 +101,7 @@ export function SpaceView(props: {
             <Follow id={pageId} onMoved={setPageId} />
           </Boundary>
         ) : null}
-        {status === "LoadingFirstPage" ? (
+        {pages === undefined ? (
           <Quiet> …</Quiet>
         ) : rows.length === 0 ? (
           <Quiet>{editable ? " n new page" : " No pages"}</Quiet>

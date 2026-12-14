@@ -3,7 +3,7 @@ import type { Id } from "$convex/_generated/dataModel";
 import { pinned } from "$local/pins";
 import { list as recentList } from "$local/recent";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -49,7 +49,7 @@ function useName(): string {
  */
 export function HomeList() {
   const styles = sheets[useScheme()];
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
+  const spaces = useQuery(api.spaces.list, {});
   const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
   const lock = useLock();
   return (
@@ -58,9 +58,9 @@ export function HomeList() {
       {(visits?.page ?? []).map(({ page }) => (
         <Refused key={page._id} page={page._id} space={page.space} title={named(page)} />
       ))}
-      {spaces.status === "LoadingFirstPage" ? (
+      {spaces === undefined ? (
         <Loading />
-      ) : spaces.results.length === 0 ? (
+      ) : spaces.length === 0 ? (
         <Empty
           body="A space holds your pages. Seal it to your own devices, or share it with people you invite."
           title="Make your first space"
@@ -78,7 +78,7 @@ export function HomeList() {
         </Empty>
       ) : (
         <Group>
-          {spaces.results.map((each) => (
+          {spaces.map((each) => (
             <SpaceRow key={each.space._id} space={each} />
           ))}
         </Group>
@@ -187,17 +187,7 @@ function SpaceRow({ space }: { space: Space }) {
  * `undefined` until then, as Swift's and Android's Home count.
  */
 function usePageCount(space: Space): number | undefined {
-  const pages = usePaginatedQuery(
-    api.pages.list,
-    { space: space.space._id },
-    { initialNumItems: 64 },
-  );
-  const { status, loadMore } = pages;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(64);
-  }, [status, loadMore]);
-  if (status !== "Exhausted") return undefined;
-  return pages.results.length;
+  return useQuery(api.pages.list, { space: space.space._id })?.length;
 }
 
 function Favorites() {

@@ -70,10 +70,10 @@ function RoleMenu({ role, onPress, label }: { role: Role; onPress?: () => void; 
  */
 export function ShareSheet({ screen, space }: { screen: string; space: Id<"spaces"> }) {
   const held = useQuery(api.spaces.get, { id: space });
-  const listed = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
-  const entry = listed.results.find((each) => each.space._id === space);
+  const listed = useQuery(api.spaces.list, {});
+  const entry = listed?.find((each) => each.space._id === space);
   const name = spaceTitle(entry);
-  const members = usePaginatedQuery(api.members.list, { space }, { initialNumItems: 64 });
+  const members = useQuery(api.members.list, { space });
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
@@ -82,18 +82,18 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
   const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
-  const owners = members.results.filter((member) => member.role === "owner").length;
+  const owners = (members ?? []).filter((member) => member.role === "owner").length;
   return (
     <Sheet detents={[1]} done full screen={screen} title={name ?? "Share"}>
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       <Section title="Members" />
-      {members.status === "LoadingFirstPage" ? (
+      {members === undefined ? (
         <Loading />
       ) : (
         <Group inset={44}>
-          {members.results.map((member) => {
+          {members.map((member) => {
             const you = member.user === held?.member.user;
             const verified = !unverified.has(member.user);
             const change =

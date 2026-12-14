@@ -1,4 +1,3 @@
-import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
@@ -8,29 +7,29 @@ import { memberRow, nameRow, spaceRow } from "./lib/rows";
 import { sealedName } from "./schema";
 
 /**
- * The caller's spaces, a page at a time, each its membership, its row and its name row, whole so a
+ * Every space of the caller's, each its membership, its row and its name row, whole so a
  * device holds them and runs every handler that checks them offline. A private space's name this
  * device cannot open yet reads as its envelope, in place (docs/spec/fields/sealed.yaml, Delivered).
  */
 export const list = replicated.query({
-  args: { paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(
+  args: {},
+  returns: v.array(
     v.object({ member: memberRow, space: spaceRow, name: v.union(nameRow, v.null()) }),
   ),
-  handler: async (ctx, { paginationOpts }) => {
+  handler: async (ctx) => {
     const { user } = await caller(ctx);
     const memberships = await ctx.db
       .query("members")
       .withIndex("by_user", (q) => q.eq("user", user))
-      .paginate(paginationOpts);
-    const page = [];
-    for (const membership of memberships.page) {
+      .collect();
+    const spaces = [];
+    for (const membership of memberships) {
       const space = await ctx.db.get(membership.space);
       if (space === null) continue;
       const name = await nameOf(ctx, space._id);
-      page.push({ member: membership, space, name });
+      spaces.push({ member: membership, space, name });
     }
-    return { ...memberships, page };
+    return spaces;
   },
 });
 

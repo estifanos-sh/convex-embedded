@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { useMutation, usePaginatedQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
@@ -26,7 +26,7 @@ import { ago, Banner, Empty, Loading, Region, when } from "./ui";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
 export function Trash(props: { now: number }): ReactElement {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
+  const spaces = useQuery(api.spaces.list, {});
   const [purging, setPurging] = useState<Page | null>(null);
   const shell = useShell();
   const purge = useMutation(api.pages.purge);
@@ -35,10 +35,10 @@ export function Trash(props: { now: number }): ReactElement {
       <p className="px-1 text-sm text-muted-foreground">
         Pages stay in Trash for 30 days, then are deleted for good.
       </p>
-      {spaces.status === "LoadingFirstPage" ? (
+      {spaces === undefined ? (
         <Loading />
       ) : (
-        <Groups spaces={spaces.results} now={props.now} onPurge={setPurging} />
+        <Groups spaces={spaces} now={props.now} onPurge={setPurging} />
       )}
       <AlertDialog
         open={purging !== null}
@@ -103,19 +103,15 @@ function SpaceTrash(props: {
   onPurge: (page: Page) => void;
 }): ReactElement | null {
   const shell = useShell();
-  const trashed = usePaginatedQuery(
-    api.pages.trashed,
-    { space: props.space.space._id },
-    { initialNumItems: 64 },
-  );
+  const trashed = useQuery(api.pages.trashed, { space: props.space.space._id });
   const restore = useMutation(api.pages.restore);
-  if (trashed.status === "LoadingFirstPage") return <Loading />;
-  if (trashed.results.length === 0) return null;
+  if (trashed === undefined) return <Loading />;
+  if (trashed.length === 0) return null;
   return (
     <div data-trashed="">
       <Group
         label={spaceName(props.space) || "Untitled space"}
-        rows={trashed.results.map((page) => (
+        rows={trashed.map((page) => (
           <Item key={page._id} size="sm">
             <ItemContent>
               <ItemTitle>

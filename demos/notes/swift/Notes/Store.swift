@@ -340,12 +340,6 @@ final class Pages<Item: Decodable & Equatable & Identifiable> {
     }
   }
 
-  /// Loads every page, each once the one before it has answered: a reader that needs the whole
-  /// list (a space's page tree joins every page row) asks again from its `changed`.
-  func loadAll() {
-    if status == .canLoadMore { loadMore() }
-  }
-
   /// Asks for the page after the last one, once that one has answered and more remain.
   func loadMore() {
     guard let last = pages.last?.value, !last.isDone else { return }

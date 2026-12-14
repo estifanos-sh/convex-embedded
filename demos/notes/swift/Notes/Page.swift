@@ -620,7 +620,8 @@ private struct CommentsSheet: View {
 
   @ViewBuilder private var content: some View {
     if let comments = page.comments {
-      if comments.status == .loadingFirstPage {
+      let rows = comments.value ?? []
+      if comments.value == nil {
         if let failed = comments.failed {
           if let kind = SealedState.of(failed, lock: workspace.lock) {
             SealedState(kind: kind).padding(Theme.spaceXl).frame(maxHeight: .infinity, alignment: .top)
@@ -630,10 +631,10 @@ private struct CommentsSheet: View {
         } else {
           LoadingState()
         }
-      } else if comments.results.isEmpty {
+      } else if rows.isEmpty {
         EmptyState(title: "No comments yet", message: "Say something about this page. Everyone in the space sees it.")
       } else {
-        List(comments.results) { comment in
+        List(rows) { comment in
           HStack(alignment: .top, spacing: Theme.spaceMd) {
             PersonMark(user: comment.author, name: comment.name, size: 28)
             VStack(alignment: .leading, spacing: 2) {

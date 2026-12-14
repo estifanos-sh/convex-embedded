@@ -227,7 +227,7 @@ export const listed = replicated.query({
       .collect(),
 });
 
-/** The run's rows a page at a time, as the notes demo's `spaces:list` pages a user's spaces (`bench/stale.ts`). */
+/** The run's rows a page at a time (`bench/stale.ts`). */
 export const paged = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },
   handler: (ctx, { run, paginationOpts }) =>

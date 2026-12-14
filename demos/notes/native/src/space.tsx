@@ -1,8 +1,8 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { pinned, toggle } from "$local/pins";
-import { usePaginatedQuery, useQuery } from "convex/react";
-import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "convex/react";
+import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { client, menus, navigator, failures } from "./client";
@@ -20,8 +20,8 @@ import { Tree, type Row as TreeRow, type Space } from "../../lib/workspace";
  * chevron folds them, Share and a new page in the bar. A long press moves, favorites or trashes.
  */
 export function SpaceScreen({ screen, space }: { screen: string; space: Id<"spaces"> }) {
-  const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
-  const held = spaces.results.find((each) => each.space._id === space);
+  const spaces = useQuery(api.spaces.list, {});
+  const held = spaces?.find((each) => each.space._id === space);
   return (
     <>
       {held === undefined ? (
@@ -78,21 +78,13 @@ function Opened({ screen, space }: { screen: string; space: Space }) {
 
 function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure) => void }) {
   const wide = useWide();
-  const pages = usePaginatedQuery(
-    api.pages.list,
-    { space: space.space._id },
-    { initialNumItems: 64 },
-  );
-  const { status, loadMore } = pages;
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(64);
-  }, [status, loadMore]);
+  const pages = useQuery(api.pages.list, { space: space.space._id });
   const pins = useQuery(pinned, { paginationOpts: { numItems: 64, cursor: null } });
   const [folded, setFolded] = useState<ReadonlySet<Id<"pages">>>(new Set());
   const tree = useMemo(
     () =>
-      new Tree(space.space.pages, new Map(pages.results.map((page) => [page._id, page])), folded),
-    [folded, pages.results, space.space.pages],
+      new Tree(space.space.pages, new Map((pages ?? []).map((page) => [page._id, page])), folded),
+    [folded, pages, space.space.pages],
   );
   const fail = (error: unknown) => onFailed(failures.decode(error));
   const editor = space.member.role !== "viewer";
@@ -155,7 +147,7 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure)
         : []),
     ]);
   };
-  if (pages.status === "LoadingFirstPage") return <Loading />;
+  if (pages === undefined) return <Loading />;
   const rows = tree.rows.filter((row) => row.row !== undefined);
   const parents = rows.some((row) => row.children);
   if (rows.length === 0)

@@ -117,7 +117,7 @@ fun HomeScreen(workspace: Workspace) {
 
     val locked = keysState.valueOrNull?.locked == true
     val canCompose = remember(spacesState, locked) {
-        spacesState.items.any { it.member.role.canEdit && !(it.space.isPrivate && locked) }
+        spacesState.valueOrNull.orEmpty().any { it.member.role.canEdit && !(it.space.isPrivate && locked) }
     }
 
     Scaffold(
@@ -326,15 +326,15 @@ private fun CardHairline() {
 
 private fun LazyListScope.homeSpacesSection(
     workspace: Workspace,
-    spacesState: PagesState<SpaceEntry>,
+    spacesState: QueryState<List<SpaceEntry>>,
     outdated: Boolean,
     locked: Boolean,
 ) {
     when (spacesState) {
-        is PagesState.FailedFirst -> item(key = "spaces-failed") {
+        is QueryState.Failed -> item(key = "spaces-failed") {
             Empty("Spaces didn’t load", spacesState.failure, action = "Try again" to workspace.spaces::reopen)
         }
-        PagesState.LoadingFirst -> if (outdated) {
+        QueryState.Asked -> if (outdated) {
             item(key = "spaces-outdated") {
                 Empty(
                     title = "Update required",
@@ -347,7 +347,7 @@ private fun LazyListScope.homeSpacesSection(
                 Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
             }
         }
-        is PagesState.Loaded -> if (spacesState.items.isEmpty()) {
+        is QueryState.Ready -> if (spacesState.value.isEmpty()) {
             item(key = "spaces-empty") {
                 val context = LocalContext.current
                 SectionCard(Modifier.padding(top = 8.dp)) {
@@ -381,7 +381,7 @@ private fun LazyListScope.homeSpacesSection(
         } else {
             item(key = "spaces-card") {
                 SectionCard(Modifier.padding(top = 4.dp)) {
-                    spacesState.items.forEachIndexed { index, entry ->
+                    spacesState.value.forEachIndexed { index, entry ->
                         if (index > 0) CardHairline()
                         SpaceItem(workspace, entry, locked)
                     }
@@ -396,7 +396,7 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry, locked: Boolean) 
     val space = remember(entry.space.id) { workspace.space(entry.space.id) }
     val pagesState by space.pages.state.collectAsStateWithLifecycle()
     val shownName = entry.name?.shown.orEmpty()
-    val count = if (pagesState.isExhausted) pagesState.items.count { it.trashedAt == null } else null
+    val count = pagesState.valueOrNull?.count { it.trashedAt == null }
     val sealedAway = entry.name?.name is Sealed.Locked
     val failure = pagesState.failureOrNull
 
@@ -549,7 +549,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
     val pinned by workspace.pinned.collectAsStateWithLifecycle()
 
     val entry = remember(spacesState, heldState, id) {
-        spacesState.items.firstOrNull { it.space.id == id } ?: heldState.valueOrNull
+        spacesState.valueOrNull.orEmpty().firstOrNull { it.space.id == id } ?: heldState.valueOrNull
     }
     val spaceTitle = entry?.name?.shown?.takeIf { it.isNotEmpty() }
         ?: if (entry?.space?.isPrivate == true) "Sealed space" else "Space"
@@ -616,7 +616,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
             contentPadding = PaddingValues(top = padding.calculateTopPadding() + 4.dp, bottom = 112.dp),
         ) {
             when {
-                entry == null || pagesState is PagesState.LoadingFirst -> item(key = "loading") {
+                entry == null || pagesState is QueryState.Asked -> item(key = "loading") {
                     Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() }
                 }
                 pagesState.failureOrNull != null && rows.isEmpty() -> item(key = "failed") {

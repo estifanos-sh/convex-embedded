@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import type { PeerRoom } from "@estifanos-sh/convex-embedded/native";
-import { usePaginatedQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useSyncExternalStore } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
@@ -25,12 +25,12 @@ export function Together({ space: audience, me }: { space: Id<"spaces">; me: str
   const styles = sheets[useScheme()];
   const offline = useSyncExternalStore(standing.away.subscribe, standing.away.get);
   const rooms = useSyncExternalStore(subscribe, read);
-  const members = usePaginatedQuery(api.members.list, { space: audience }, { initialNumItems: 64 });
+  const members = useQuery(api.members.list, { space: audience });
   const room = rooms?.find((each) => each.audience === audience);
   if (!offline || room === undefined) return null;
   const said = gathered(
     room,
-    new Map(members.results.map((member) => [member.user, member.name])),
+    new Map((members ?? []).map((member) => [member.user, member.name])),
     me,
   );
   if (said === undefined) return null;

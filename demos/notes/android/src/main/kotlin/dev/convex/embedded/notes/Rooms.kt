@@ -108,19 +108,17 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
     val heldState by workspace.space(space).heldFlow().collectAsStateWithLifecycle()
     val entry = remember(spacesState, heldState, space) {
-        spacesState.items.firstOrNull { it.space.id == space } ?: heldState.valueOrNull
+        spacesState.valueOrNull.orEmpty().firstOrNull { it.space.id == space } ?: heldState.valueOrNull
     }
     val owner = entry?.member?.role?.isOwner == true
     val isPrivate = entry?.space?.isPrivate == true
 
     val members = remember(space) {
-        workspace.client.pages<MemberRow>(
+        workspace.client.live<List<MemberRow>>(
             workspace.scope,
             "members:list",
             mapOf("space" to space.raw),
-            numItems = 64.0,
-            loadAll = true,
-        ) { it.id.raw }
+        )
     }
     DisposableEffect(members) { onDispose { members.close() } }
     val membersState by members.state.collectAsStateWithLifecycle()
@@ -184,12 +182,12 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
                     item(key = "members-header") { SectionLabel("Members") }
-                    if (membersState is PagesState.LoadingFirst) {
+                    if (membersState is QueryState.Asked) {
                         item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
-                    } else if (membersState.items.isNotEmpty()) {
+                    } else if (membersState.valueOrNull.orEmpty().isNotEmpty()) {
                         item(key = "members-card") {
                             SectionCard {
-                                membersState.items.forEachIndexed { index, member ->
+                                membersState.valueOrNull.orEmpty().forEachIndexed { index, member ->
                                     if (index > 0) {
                                         HorizontalDivider(
                                             Modifier.padding(start = 68.dp, end = 16.dp),
@@ -640,19 +638,17 @@ fun Together(workspace: Workspace, space: SpaceId) {
     val rooms by remember(workspace) { workspace.client.peersFlow }.collectAsStateWithLifecycle(initialValue = null)
     val room = rooms?.firstOrNull { it.audience == space.raw } ?: return
     val members = remember(space) {
-        workspace.client.pages<MemberRow>(
+        workspace.client.live<List<MemberRow>>(
             workspace.scope,
             "members:list",
             mapOf("space" to space.raw),
-            numItems = 64.0,
-            loadAll = true,
-        ) { it.id.raw }
+        )
     }
     DisposableEffect(members) { onDispose { members.close() } }
     val membersState by members.state.collectAsStateWithLifecycle()
 
     val me = (workspace.entry(space)?.member?.user ?: workspace.user).raw
-    val names = remember(membersState) { membersState.items.associate { it.user.raw to it.name } }
+    val names = remember(membersState) { membersState.valueOrNull.orEmpty().associate { it.user.raw to it.name } }
     val others = room.members.filter { it.user != me }
     val direct = others.filter { it.via != null }
     val later = others.filter { it.via == null }
