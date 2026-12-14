@@ -292,7 +292,9 @@ Unindexed:
 Call:
   rule: >-
     A replicated mutation's sealed arguments, the ones its argument validator declares `e.sealed`,
-    are checked by the device at the call against the inner validator (a value it refuses is
+    each naming as its audience argument a required one or none (one naming an optional argument is
+    refused `EMBEDDED_DEFINITION`, so every call names its audience or none does), are checked by
+    the device at the call against the inner validator (a value it refuses is
     `EMBEDDED_INVALID_ARGUMENT`, never quoting it) and sealed at the run's commit, not before its
     handler runs, so one call creates an audience row and the sealed values it holds, offline as
     online. The handler sees each as the opaque `Sealed<T>` every handler sees (Blind), held in
