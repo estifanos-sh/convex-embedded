@@ -357,6 +357,8 @@ const { values } = parseArgs({
     runs: { type: "string", default: "7" },
     writes: { type: "string", default: "20" },
     gap: { type: "string", default: "300" },
+    /** `2`: the two devices are two users, `b` joining `a`'s space by an invite. */
+    users: { type: "string" },
     logs: { type: "boolean", default: false },
     /** `<port>,<url>`: run the run here as the meeting point at that port, reached at that URL. */
     meet: { type: "string" },
@@ -788,7 +790,7 @@ try {
   }
   const report = join(ROOT, "target/bench/p2p.jsonl");
   mkdirSync(join(ROOT, "target/bench"), { recursive: true });
-  const invited = HOSTS[pair[1] ?? ""]?.mobile === "ios";
+  const invited = values.users === "2" || HOSTS[pair[1] ?? ""]?.mobile === "ios";
   for (let at = 1; at <= runs; at++) {
     const user = `p2p${at}${randomBytes(3).toString("hex")}`;
     const [a, b] = await Promise.all(

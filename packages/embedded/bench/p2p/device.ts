@@ -321,6 +321,45 @@ class Device {
         await this.until("pages:blocks", { id: found.page, paginationOpts: HELD }, Device.first);
         break;
       }
+      // docs/spec/sync/keys.yaml, Invited: the space's invite and its application row, as the
+      // Swift drill's `invite` mints them; logs the text after the link's `#`.
+      case "invite": {
+        const space = await this.space(rest);
+        const minted = record(
+          await this.mutation("_embedded/keys:invite", {
+            audience: space.id,
+            url: "https://localhost/join",
+          }),
+        );
+        const token = text(minted?.token) ?? "";
+        await this.mutation("invites:create", { space: space.id, token, role: "editor" });
+        this.print(`invite ${(text(minted?.link) ?? "").split("#").pop() ?? ""}`);
+        break;
+      }
+      // The invite screen's Join: the text unlocked, the invite's row held until it answers,
+      // then the application's join, and the space listed.
+      case "accept": {
+        try {
+          const unlocked = record(await this.mutation("_embedded/keys:unlock", { value: rest }));
+          const token = text(unlocked?.token);
+          if (token === undefined) {
+            this.print("accept none");
+            break;
+          }
+          this.hold("invites:get", { token });
+          await this.until("invites:get", { token }, (answer) =>
+            answer === null ? undefined : true,
+          );
+          const joined = text(await this.mutation("spaces:join", { token }));
+          await this.until("spaces:list", { paginationOpts: ALL }, (answer) =>
+            Device.listed(answer).some((one) => one.id === joined) ? true : undefined,
+          );
+          this.print("accept ok");
+        } catch (error) {
+          this.print(`accept ${error instanceof Error ? error.message : String(error)}`);
+        }
+        break;
+      }
       case "exchange":
         await this.exchange(parts);
         break;
