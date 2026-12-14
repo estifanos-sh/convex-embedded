@@ -96,6 +96,12 @@ impl Keys {
             }
             self.unkept.logs.retain(|(root, _)| *root != rooting.root);
             self.unkept.wraps.retain(|wrap| wrap.root != rooting.root);
+            let (gone, resending) = std::mem::take(&mut self.resending)
+                .into_iter()
+                .partition(|unsent| unsent.root == rooting.root);
+            self.resending = resending;
+            self.unkept.sent.extend(gone);
+            self.released();
         }
         self.reowe(rooting.owed);
     }
@@ -116,15 +122,12 @@ impl Keys {
             return moved;
         }
         if let Some(sent) = self.unsent.remove(&id) {
-            if result.is_ok() {
+            if result.is_ok() || self.held_record(&sent).is_none() {
                 self.unkept.sent.push(sent);
             } else {
                 self.resending.push(sent);
             }
-            if self.unsent.is_empty() && self.resending.is_empty() {
-                self.sealing = None;
-                self.unbound = false;
-            }
+            self.released();
         }
         if let Some(rooting) = self.answered_root(id) {
             let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);

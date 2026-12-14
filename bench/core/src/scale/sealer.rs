@@ -2363,7 +2363,11 @@ fn signed_alone(seed: Digest, dir: &Path) -> Result<bool, String> {
 /// The push a creator's device withholds once the deployment refused the first root of the vault
 /// its own push inserted, after the device sealed a value under it and bound that seal to its
 /// first push, its sender record then refused with the root (docs/spec/sync/keys.yaml, Ordered).
-fn refused_record(seed: Digest, dir: &Path) -> Result<Option<u64>, String> {
+fn refused_record(
+    seed: Digest,
+    dir: &Path,
+    (settled, record_first): (bool, bool),
+) -> Result<Option<u64>, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let vault = crate::fixture::minted(TABLE, 0);
@@ -2377,6 +2381,11 @@ fn refused_record(seed: Digest, dir: &Path) -> Result<Option<u64>, String> {
     let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
     let mut filed = Filed::default();
     let audience = format!("{TABLE}:{vault}");
+    let refusal = |id: u64, why: &str| remote::KeyringAnswer::Appended {
+        id,
+        result: Err(remote::KeyringRefusal::plain(why.to_owned())),
+    };
+    let mut held = None;
     let mut sealed = 0;
     for round in 0..24 {
         if round == 1 {
@@ -2389,25 +2398,26 @@ fn refused_record(seed: Digest, dir: &Path) -> Result<Option<u64>, String> {
                 device.seal((TABLE, &vault), FIELD, b"refused")?;
                 device.bind(1);
                 sealed = 1;
-                answers.push(remote::KeyringAnswer::Appended {
-                    id: append.id,
-                    result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
-                });
+                if record_first {
+                    held = Some(append.id);
+                } else {
+                    answers.push(refusal(append.id, "refused"));
+                }
                 continue;
             }
             if sealed == 1 && sends(&append.args) > 0 {
-                answers.push(remote::KeyringAnswer::Appended {
-                    id: append.id,
-                    result: Err(remote::KeyringRefusal::plain("no keyring".to_owned())),
-                });
+                answers.push(refusal(append.id, "no keyring"));
+                answers.extend(held.take().map(|id| refusal(id, "refused")));
                 sealed += 1;
                 continue;
             }
             answers.push(filed_answer(&mut filed, &append));
         }
-        for (key, read) in device.reads() {
-            if let Some(result) = filed.answer(&key, &read, "owner") {
-                answers.push(remote::KeyringAnswer::Read { key, result });
+        if !settled || sealed == 0 {
+            for (key, read) in device.reads() {
+                if let Some(result) = filed.answer(&key, &read, "owner") {
+                    answers.push(remote::KeyringAnswer::Read { key, result });
+                }
             }
         }
         device.answer(answers);
@@ -3613,7 +3623,27 @@ fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
     lines.push(format!(
         "sealer: a paged root of a delivered vault, its first append filed and the rest unanswered: appends refused {rejected}; logs kept under its root {kept}; an online seal then sealed {sealed}"
     ));
-    let withheld = refused_record([20; 32], &dir)?;
+    let withheld = refused_record([20; 32], &dir, (false, false))?;
+    let settled = (
+        refused_record([20; 32], &dir, (true, false))?,
+        refused_record([20; 32], &dir, (true, true))?,
+    );
+    lines.push(super::gate(
+        "sealer: a refused root's sender record refused with no other answer after it",
+        "withheld",
+        "pushes",
+        (1, 1),
+        (
+            u64::from(settled.0.is_some()),
+            u64::from(settled.1.is_some()),
+        ),
+        "= 0, refused after the root and before it",
+        settled == (None, None),
+    ));
+    lines.push(format!(
+        "sealer: a refused root's sender record refused, reads settled, after then before the root's refusal: push withheld at the end {:?} and {:?}",
+        settled.0, settled.1
+    ));
     lines.push(super::gate(
         "sealer: a sender record of a creator's refused root",
         "withheld",
@@ -3644,7 +3674,7 @@ fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a first root refused, minted then hosted: roots appended {} and {}; an online seal then answered {:?} and {:?}",
         minted.0, hosted.0, minted.1, hosted.1
     ));
-    Ok(again == 1 && alone && paged && withheld.is_none() && refuses)
+    Ok(again == 1 && alone && paged && withheld.is_none() && settled == (None, None) && refuses)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {

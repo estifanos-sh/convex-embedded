@@ -188,11 +188,16 @@ impl Keys {
                 None => self.unkept.sent.push(unsent),
             }
         }
+        self.released();
+        moved
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    pub(super) fn released(&mut self) {
         if self.unsent.is_empty() && self.resending.is_empty() {
             self.sealing = None;
             self.unbound = false;
         }
-        moved
     }
 
     /// docs/spec/sync/peers.yaml, Room
