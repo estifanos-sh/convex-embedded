@@ -151,6 +151,8 @@ struct Ring {
     kept: usize,
     /// docs/spec/sync/keys.yaml, Split
     condition: Condition,
+    /// docs/spec/sync/keys.yaml, Succeeded
+    answered: Option<(u64, Digest)>,
 }
 
 /// docs/spec/sync/keys.yaml, Condition
@@ -660,8 +662,10 @@ enum Found {
 /// docs/spec/sync/keys.yaml, Succeeded
 enum Successor {
     Unsigned,
-    /// docs/spec/sync/keys.yaml, Ordered
-    Refused,
+    /// docs/spec/sync/keys.yaml, Succeeded
+    Refused {
+        against: Option<(u64, Digest)>,
+    },
     Held(Box<Audience>),
 }
 
@@ -669,14 +673,14 @@ impl Successor {
     fn held(&self) -> Option<&Audience> {
         match self {
             Self::Held(next) => Some(next),
-            Self::Unsigned | Self::Refused => None,
+            Self::Unsigned | Self::Refused { .. } => None,
         }
     }
 
     fn held_mut(&mut self) -> Option<&mut Audience> {
         match self {
             Self::Held(next) => Some(next),
-            Self::Unsigned | Self::Refused => None,
+            Self::Unsigned | Self::Refused { .. } => None,
         }
     }
 

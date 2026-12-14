@@ -415,7 +415,12 @@ Succeeded:
     against all the same. A device never does so by restarting: its store keeps each append to an
     audience's log the deployment has not answered as it sent it, with the owes it settles, and an
     open sends those bytes again while the log's tip is the one they were signed on, signing nothing
-    else there, so its two sends are one entry (Ordered). The deployment answers the old
+    else there, so its two sends are one entry (Ordered). A successor the deployment refuses leaves
+    the audience refused, holding the length and the newest entry's digest of the old log's read it
+    was signed against: a read of the old log answering another length or tip, whether the log grew,
+    another successor landed or the caller was added again, ends it, and the device signs one
+    successor on that read; a read answering the same leaves it refused, signing nothing, and an
+    open finds it unsigned (principles.Explicit). The deployment answers the old
     log's reads naming its successor, and admits a successor root only where its `Succeeds` states
     a length the old log holds with the digest of its entry there as tip, one succession past the
     old root's own, and the generations the old root's `Succeeds` states plus those its log holds

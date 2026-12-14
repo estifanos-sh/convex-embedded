@@ -89,7 +89,9 @@ impl Keys {
                 .held()
                 .is_none_or(|next| next.root() == Some(rooting.root))
             {
-                audience.next = Successor::Refused;
+                audience.next = Successor::Refused {
+                    against: audience.ring.answered,
+                };
             }
             if self.roots.get(&rooting.root) == Some(name) {
                 self.roots.remove(&rooting.root);
@@ -156,6 +158,39 @@ impl Keys {
             self.invite_refused(id, refusal);
         }
         self.proposal_answered(id, answered)
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded
+    pub(super) fn reread(&mut self, root: Digest, value: &Value) -> bool {
+        let (Some(length), Some(Value::Array(entries))) =
+            (number(value.get("length")), value.get("entries"))
+        else {
+            return false;
+        };
+        let Some(tip) = placed(entries)
+            .last()
+            .and_then(|(_, bytes)| seal::read(bytes, seal::layout::Entry::decode).ok())
+            .and_then(|entry| entry.digest().ok())
+        else {
+            return false;
+        };
+        let Some(audience) = self
+            .roots
+            .get(&root)
+            .and_then(|name| self.audiences.get_mut(name))
+            .filter(|audience| audience.root() == Some(root))
+        else {
+            return false;
+        };
+        let read = Some((length, tip));
+        audience.ring.answered = read;
+        match audience.next {
+            Successor::Refused { against } if against != read => {
+                audience.next = Successor::Unsigned;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Ordered

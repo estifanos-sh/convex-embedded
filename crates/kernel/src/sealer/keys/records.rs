@@ -113,7 +113,7 @@ impl Keys {
         };
         // docs/spec/sync/keys.yaml, Succeeded
         if held.ring.split() {
-            return Err(if matches!(held.next, Successor::Refused) {
+            return Err(if matches!(held.next, Successor::Refused { .. }) {
                 Unopened::Unheld("keyring the deployment's log agrees with")
             } else {
                 wait("keyring the deployment's log agrees with")

@@ -1324,7 +1324,79 @@ fn gaps(lines: &mut Vec<String>) -> Result<bool, String> {
 }
 
 /// The successions' gate and counted lines, and whether they hold.
+/// A member device split from the vault's audience whose successor the deployment refused: the
+/// appends it sends while reads of the old log answer the state it was refused against, those it
+/// sends once a read answers the log as the deployment holds it, which admits its appends with no
+/// other successor landed, and whether it then seals under a successor (docs/spec/sync/keys.yaml,
+/// Succeeded).
+fn refused_successor(seed: Digest, n: usize) -> Result<(u64, u64, bool), String> {
+    let mut vault = vault(seed, ROW, n)?;
+    let mut chain = Chain::new(&mut vault)?;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let root = vault.deployment.root;
+    let [first, .., forger] = vault.others.as_slice() else {
+        return Err("an audience of fewer than two members".to_owned());
+    };
+    let mut entropy = seal::Entropy::new(seed);
+    let held = member(
+        &mut entropy,
+        first,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut a = Sealing::load(&first.seed, "member0", held)?;
+    split(&mut a, &vault, &[(forger, None)])?;
+    a.reroot()?;
+    let refused: Vec<remote::KeyringAnswer> = appended(&mut a)
+        .iter()
+        .map(|append| remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: Err(remote::KeyringRefusal::plain("refused".to_owned())),
+        })
+        .collect();
+    if refused.is_empty() {
+        return Err("a split device that appended no successor".to_owned());
+    }
+    a.answer(refused);
+    let mut same = 0;
+    for _ in 0..4 {
+        split(&mut a, &vault, &[(forger, None)])?;
+        a.reroot()?;
+        same += u64::try_from(appended(&mut a).len()).unwrap_or(u64::MAX);
+    }
+    let mut moved = 0;
+    for _ in 0..4 {
+        a.reroot()?;
+        moved += chain.served(&mut a, "member0");
+    }
+    let succeeded = root_of(&a).is_some_and(|held| held != root) && sealed(&mut a, ROW).is_some();
+    Ok((same, moved, succeeded))
+}
+
+fn refusals(lines: &mut Vec<String>) -> Result<bool, String> {
+    let (same, moved, resealed) = refused_successor([94; 32], 10)?;
+    let rerooted = same == 0 && moved == 1 && resealed;
+    lines.push(super::super::gate(
+        "sealer: a split audience's refused successor, the old log read again",
+        "signed",
+        "appends",
+        (0, 1),
+        (same, moved),
+        "= 0 while the read answers the state it was refused against, then 1 and sealed",
+        rerooted,
+    ));
+    lines.push(format!(
+        "sealer: a refused successor: appends while reads answer the refused state {same}; once a read answers the log moved {moved}; then sealed under a successor {resealed}"
+    ));
+    Ok(rerooted)
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
+    let rerooted = refusals(lines)?;
     let sizes = (succeeded(90, 10)?, succeeded(92, 100)?);
     let recovered = |at: &Succeeded| {
         at.before == 0
@@ -1415,5 +1487,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     let reappends = gaps(lines)?;
-    Ok(held && refused == (0, 0) && controls && kept && reappends)
+    Ok(rerooted && held && refused == (0, 0) && controls && kept && reappends)
 }

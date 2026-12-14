@@ -626,7 +626,8 @@ impl Keys {
             }
             "entries" => fixed::<32>(rest).is_some_and(|root| {
                 let moved = self.entries_answered(root, value);
-                self.reproposed(root, value) || moved
+                let reread = self.reread(root, value);
+                self.reproposed(root, value) || reread || moved
             }),
             "escrow" => self.escrowed(rest, value),
             "recipients" => {
