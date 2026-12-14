@@ -10,10 +10,12 @@ Placed:
 Kept:
   rule: >-
     A placed pack stays while something may run it: natively the bundled pack (never deleted, run by
-    a device that never connects), the current one and the previous (the pack the store last
-    recorded opening, runtime/handlers.yaml, Touched), so a deployment naming it again needs no
-    download; in a browser every file a store lists.
-  from: [Placed, principles.Cost, runtime/handlers.Touched]
+    a device that never connects), the current one and the previous, so a deployment naming it again
+    needs no download; in a browser every file a store lists. A bundled placing's previous is the
+    pack it replaced (Bundled); a served placing's is the pack that served before it
+    (runtime/kernel.yaml, Journaled), or at a process's first install the one the store last
+    recorded opening (runtime/handlers.yaml, Touched).
+  from: [Placed, principles.Cost, runtime/kernel.Journaled, runtime/handlers.Touched]
 
 Bundled:
   rule: >-
@@ -56,12 +58,13 @@ Origin:
 
 Pruned:
   rule: >-
-    Once the manifest is written, the directory deletes every file no kept pack names, each kept
+    Once the manifest is written, and for a served pack once its install is answered done, so a
+    refused install deletes nothing, the directory deletes every file no kept pack names, each kept
     pack's sections and its manifest (the bundled one's under `manifest`, every other's under
     `<digest>.manifest`): a section of an earlier build, or a part a process ended before it was
-    sealed. A served pack's placing prunes alike, keeping the bundled pack beside it; a store whose
-    record cannot be read prunes nothing. A file that will not go stays until the next placing,
-    since nothing reads a file no manifest names.
+    sealed. A kept manifest the directory fails to read for any reason but its absence, or a
+    store's record that names no digest, deletes nothing and is traced `pack.prune`. A file that
+    will not go stays until the next placing, since nothing reads a file no manifest names.
   from: [Kept, Copied]
 
 Served:

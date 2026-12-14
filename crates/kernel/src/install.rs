@@ -1,7 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Installed
 
 use crate::handlers::{Handlers, Root};
-use crate::journal::Refused;
+use crate::journal::{Refused, Replaced};
 use crate::setup::{Checked, Setup, Unit};
 use binding::{CoreAnswer, CoreInput, Failure};
 use storage::StorageError;
@@ -81,8 +81,8 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) fn install(&mut self, now: Time, call: u32, root: Root) {
-        let opened = match self.tried(now, &root) {
-            Ok(opened) => opened,
+        let (opened, recorded) = match self.tried(now, &root) {
+            Ok(tried) => tried,
             Err(failure) => return self.install_refused(now, call, &failure),
         };
         #[cfg(feature = "counters")]
@@ -102,13 +102,13 @@ impl Core {
                 {
                     return self.install_refused(now, call, &error.into());
                 }
-                match Setup::new(call, root, schema, Checked::new(sealer, opened)) {
+                match Setup::new(call, root, schema, Checked::new(sealer, opened, recorded)) {
                     Ok(setup) => self.setup = Some(setup),
                     Err(error) => self.install_refused(now, call, &error.into()),
                 }
             }
             Ok(None) => {
-                let checked = Checked::new(sealer::Sealer::new(None), opened);
+                let checked = Checked::new(sealer::Sealer::new(None), opened, recorded);
                 self.installed(now, call, &root, checked);
             }
             Err(failure) => self.install_refused(now, call, &failure),
@@ -157,7 +157,20 @@ impl Core {
                         );
                     }
                 };
-                self.journal.serves(call, generation);
+                if let Replaced::Placed { before } = self.journal.serves(call, generation) {
+                    cfg_select! {
+                        unix => {
+                            self.pack_prune(
+                                &root.manifest,
+                                before.as_deref(),
+                                checked.recorded.as_deref(),
+                            );
+                        }
+                        _ => {
+                            drop((before, checked.recorded));
+                        }
+                    }
+                }
                 self.carry();
                 self.outbox
                     .settle((&self.store, &mut self.broken), call, CoreAnswer::Done);
@@ -170,7 +183,11 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
-    fn tried(&mut self, now: Time, root: &Root) -> Result<Option<String>, Failure> {
+    fn tried(
+        &mut self,
+        now: Time,
+        root: &Root,
+    ) -> Result<(Option<String>, Option<Vec<u8>>), Failure> {
         let mut opened = Ok(None);
         let took = crate::broken::Broken::held(self.own(
             crate::broken::Asked::Somebody,
@@ -185,7 +202,8 @@ impl Core {
             Err(Some(error)) => return Err(error.into()),
             Err(None) => return Err(Failure::from(StorageError::Ended)),
         }
-        handlers::trial(root, now, opened?.as_deref())
+        let recorded = opened?;
+        Ok((handlers::trial(root, now, recorded.as_deref())?, recorded))
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed

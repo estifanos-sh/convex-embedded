@@ -175,20 +175,27 @@ impl Install {
     }
 
     /// docs/spec/runtime/pack/place.yaml, Kept, Pruned
-    #[must_use]
-    pub fn kept(&self, current: &Manifest, previous: Option<&str>, engine: &Digest) -> Kept {
+    pub fn kept(
+        &self,
+        current: &str,
+        previous: Option<&str>,
+        engine: &Digest,
+    ) -> Result<Kept, Error> {
         let held = |file: &str| {
-            std::fs::read(self.dir.join(file))
-                .ok()
-                .and_then(|bytes| Manifest::decode(&bytes, engine).ok())
+            let path = self.dir.join(file);
+            match std::fs::read(&path) {
+                Ok(bytes) => Ok(Manifest::decode(&bytes, engine).ok()),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(unwritten(&path, &error)),
+            }
         };
-        let bundled = held(MANIFEST);
-        let previous = previous.and_then(|digest| {
-            let mut file = digest.to_owned();
-            file.push_str(MANIFESTS);
-            held(&file)
-        });
-        Kept::new(bundled.as_ref(), current, previous.as_ref())
+        let bundled = held(MANIFEST)?;
+        let placed = held(current)?.ok_or_else(|| Error::Incomplete(current.to_owned()))?;
+        let previous = match previous {
+            Some(file) => held(file)?,
+            None => None,
+        };
+        Ok(Kept::new(bundled.as_ref(), &placed, previous.as_ref()))
     }
 
     /// docs/spec/runtime/pack/place.yaml, Pruned
@@ -222,7 +229,10 @@ impl Kept {
         current: &Manifest,
         previous: Option<&Manifest>,
     ) -> Self {
-        let mut files = vec![MANIFEST.to_owned()];
+        let mut files = Vec::new();
+        if bundled.is_some() {
+            files.push(MANIFEST.to_owned());
+        }
         for manifest in [bundled, Some(current), previous].into_iter().flatten() {
             let mut named = manifest.digest().hex();
             named.push_str(MANIFESTS);

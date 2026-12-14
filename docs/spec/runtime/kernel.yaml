@@ -543,13 +543,14 @@ Installed:
     the performer's `download` effect in the store's 64 KiB unit into a part verified against its
     digest name before it takes it; the manifest streams first and is verified under the
     application's key before any section is fetched, and is renamed last, so a directory holding it
-    holds every section it names (runtime/pack/signature.yaml, Verify), then prunes to the packs it
-    keeps (runtime/pack/place.yaml, Kept, Pruned); a browser's worker places every file itself. The
-    store's setup runs a unit a turn behind the maintenance its commits owe (storage/migration.md,
-    Units); a pack this store has not seen open is trialled once and its digest recorded, a refused
-    record costing only another trial (runtime/handlers.yaml, Touched); a candidate whose bind was
-    asked is released on any failure; a refusal leaves the serving pack as the journal says
-    (Journaled); the store's close refuses a placing or setup under way.
+    holds every section it names (runtime/pack/signature.yaml, Verify), and once the install is
+    answered done prunes to the packs it keeps (runtime/pack/place.yaml, Kept, Pruned); a browser's
+    worker places every file itself. The store's setup runs a unit a turn behind the maintenance its
+    commits owe (storage/migration.md, Units); a pack this store has not seen open is trialled once
+    and its digest recorded, a refused record costing only another trial (runtime/handlers.yaml,
+    Touched); a candidate whose bind was asked is released on any failure; a refusal leaves the
+    serving pack as the journal says (Journaled); the store's close refuses a placing or setup
+    under way.
   from:
     [
       runtime/calls.Install,

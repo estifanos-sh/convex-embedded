@@ -28,6 +28,14 @@ pub(crate) enum Refused {
     Moved,
 }
 
+/// docs/spec/runtime/pack/place.yaml, Kept
+pub(crate) enum Replaced {
+    /// docs/spec/runtime/pack/place.yaml, Bundled
+    Unplaced,
+    /// docs/spec/runtime/pack/place.yaml, Kept, Pruned
+    Placed { before: Option<String> },
+}
+
 /// docs/spec/runtime/kernel.yaml, Journaled
 struct Live {
     install: Install,
@@ -95,17 +103,22 @@ impl Journal {
         }
     }
 
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn serves(&mut self, call: u32, generation: Option<i64>) {
-        if self
-            .install
-            .as_ref()
-            .is_some_and(|install| install.call == call)
-        {
-            self.serving = self.install.take().map(|install| Live {
-                install,
-                generation,
-            });
+    /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/runtime/pack/place.yaml, Kept
+    pub(crate) fn serves(&mut self, call: u32, generation: Option<i64>) -> Replaced {
+        let Some(install) = self.install.take_if(|install| install.call == call) else {
+            return Replaced::Unplaced;
+        };
+        let placed = !install.files.is_empty();
+        let before = self.serving.replace(Live {
+            install,
+            generation,
+        });
+        if placed {
+            Replaced::Placed {
+                before: before.map(|before| before.install.root),
+            }
+        } else {
+            Replaced::Unplaced
         }
     }
 

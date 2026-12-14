@@ -9,11 +9,21 @@ use crate::sealer::Sealer;
 pub(crate) struct Checked {
     pub(crate) sealer: Sealer,
     pub(crate) opened: Option<String>,
+    /// docs/spec/runtime/pack/place.yaml, Kept
+    pub(crate) recorded: Option<Vec<u8>>,
 }
 
 impl Checked {
-    pub(crate) const fn new(sealer: Sealer, opened: Option<String>) -> Self {
-        Self { sealer, opened }
+    pub(crate) const fn new(
+        sealer: Sealer,
+        opened: Option<String>,
+        recorded: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            sealer,
+            opened,
+            recorded,
+        }
     }
 }
 
@@ -78,7 +88,10 @@ impl Setup {
     /// docs/spec/storage/migration.md, Install
     pub(crate) fn delete(&mut self) -> Checked {
         self.stage = Stage::Delete;
-        std::mem::replace(&mut self.checked, Checked::new(Sealer::new(None), None))
+        std::mem::replace(
+            &mut self.checked,
+            Checked::new(Sealer::new(None), None, None),
+        )
     }
 
     /// docs/spec/storage/migration.md, Replaced

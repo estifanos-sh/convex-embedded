@@ -18,7 +18,7 @@ pub(crate) struct Served {
     /// docs/spec/runtime/kernel.yaml, Installed
     files: VecDeque<PackFile>,
     /// docs/spec/runtime/kernel.yaml, Installed
-    manifest: Option<(pack::Part, pack::Manifest)>,
+    manifest: Option<pack::Part>,
     current: Option<Current>,
 }
 
@@ -108,8 +108,8 @@ impl Core {
             (Some(error), ..) => Err(error),
             (None, Some(200), None, None) => served.install.seal(current.part),
             (None, Some(200), None, Some(bytes)) => {
-                verified(&bytes, served.root.key.as_ref()).map(|manifest| {
-                    served.manifest = Some((current.part, manifest));
+                verified(&bytes, served.root.key.as_ref()).map(|()| {
+                    served.manifest = Some(current.part);
                 })
             }
             (None, _, failure, _) => Err(unfetched(&current.file.url, status, failure)),
@@ -125,13 +125,11 @@ impl Core {
             return;
         };
         let Some(file) = served.files.pop_front() else {
-            let Some((part, manifest)) = served.manifest.take() else {
-                return self.pack_end(Ok(()), now);
-            };
-            if let Err(error) = served.install.seal(part) {
+            if let Some(manifest) = served.manifest.take()
+                && let Err(error) = served.install.seal(manifest)
+            {
                 return self.pack_end(Err(refused(&error)), now);
             }
-            self.pack_prune(&manifest);
             return self.pack_end(Ok(()), now);
         };
         let manifest = std::path::Path::new(&served.root.manifest)
@@ -162,28 +160,49 @@ impl Core {
         }
     }
 
-    /// docs/spec/runtime/pack/place.yaml, Kept, Pruned; docs/spec/runtime/handlers.yaml, Touched
-    fn pack_prune(&mut self, current: &pack::Manifest) {
-        let mut recorded = Ok(None);
-        let took = crate::broken::Broken::held(self.own(
-            crate::broken::Asked::Somebody,
-            |budgets| &mut budgets.install,
-            |step| {
-                recorded = step.migration().pack();
-                Ok(())
+    /// docs/spec/runtime/pack/place.yaml, Kept, Pruned; docs/spec/runtime/kernel.yaml, Journaled
+    pub(crate) fn pack_prune(&mut self, root: &str, before: Option<&str>, recorded: Option<&[u8]>) {
+        let path = std::path::Path::new(root);
+        let (Some(dir), Some(current)) = (path.parent(), path.file_name().and_then(|f| f.to_str()))
+        else {
+            return;
+        };
+        let before = before
+            .map(std::path::Path::new)
+            .filter(|before| before.parent() == Some(dir))
+            .and_then(|before| before.file_name()?.to_str())
+            .filter(|before| *before != current);
+        let previous = match (before, recorded) {
+            (Some(before), _) => Some(before.to_owned()),
+            (None, None) => None,
+            (None, Some(recorded)) => match std::str::from_utf8(recorded)
+                .ok()
+                .and_then(pack::Digest::decode)
+            {
+                Some(digest) => {
+                    let mut file = digest.hex();
+                    file.push_str(".manifest");
+                    Some(file)
+                }
+                None => return self.pack_unpruned(&unrecorded()),
             },
-        ));
-        let (Ok(()), Ok(recorded)) = (took, recorded) else {
-            return;
         };
-        let Some(served) = self.served.as_ref() else {
-            return;
-        };
-        let previous = recorded
-            .as_deref()
-            .and_then(|digest| std::str::from_utf8(digest).ok());
-        let kept = served.install.kept(current, previous, &runtime::ENGINE);
-        served.install.prune(&|file| kept.holds(file));
+        let pruned = pack::Install::open(dir).and_then(|install| {
+            let kept = install.kept(current, previous.as_deref(), &runtime::ENGINE)?;
+            install.prune(&|file| kept.holds(file));
+            Ok(())
+        });
+        if let Err(error) = pruned {
+            self.pack_unpruned(&error);
+        }
+    }
+
+    /// docs/spec/runtime/pack/place.yaml, Pruned
+    fn pack_unpruned(&mut self, error: &pack::Error) {
+        self.outbox.effect(&CoreEffect::Trace {
+            span: "pack.prune".to_owned(),
+            failure: refused(error),
+        });
     }
 
     fn pack_end(&mut self, placed: Result<(), Failure>, now: Time) {
@@ -212,12 +231,9 @@ impl Core {
 }
 
 /// docs/spec/runtime/kernel.yaml, Installed
-fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<pack::Manifest, pack::Error> {
+fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<(), pack::Error> {
     let manifest = pack::Manifest::decode(bytes, &runtime::ENGINE)?;
-    if let Some(key) = key {
-        manifest.verify(key)?;
-    }
-    Ok(manifest)
+    key.map_or(Ok(()), |key| manifest.verify(key))
 }
 
 #[cold]
@@ -233,4 +249,11 @@ fn unfetched(
         |failure| failure.message.clone(),
     );
     pack::Error::Unwritten(format!("{url} answered {answer}"))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrecorded() -> pack::Error {
+    pack::Error::Malformed("the store's record of the pack it opened names no digest".to_owned())
 }
