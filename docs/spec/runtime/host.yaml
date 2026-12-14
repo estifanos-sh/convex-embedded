@@ -301,8 +301,10 @@ Bonjour:
     On Apple the endpoint's DNS-SD is mDNSResponder's `dns_sd`, which needs only the service type in
     the application's `NSBonjourServices` where a raw multicast socket would need Apple's multicast
     entitlement. Every operation shares one connection whose socket joins the loop's poll, and its
-    callbacks run only inside `DNSServiceProcessResult` on the loop's thread, called while that
-    socket is readable; a reference a callback ended is freed once the callback has returned. A
+    callbacks run only inside `DNSServiceProcessResult` on the loop's thread, called only while that
+    socket holds a reply, checked before each call: the call reads its socket blocking, and a
+    readiness the loop drained already would hold the thread, and every link's packet behind it,
+    until mDNSResponder next writes; a reference a callback ended is freed once the callback has returned. A
     browse's add starts a resolve, a resolve whose TXT names a wanted key starts an address lookup
     that stays open for the addresses' changes in place of the instance held for that key on its
     interface, any other resolve ends holding nothing, and a removal ends them. A network change or

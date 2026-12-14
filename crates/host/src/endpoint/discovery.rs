@@ -617,7 +617,9 @@ impl Discovery {
         if !std::mem::take(&mut self.ready) {
             return;
         }
-        while let Conn::Up { conn, fd, .. } = self.shared().conn {
+        while let Conn::Up { conn, fd, .. } = self.shared().conn
+            && readable(fd)
+        {
             // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             if unsafe { DNSServiceProcessResult(conn) } != 0 {
                 self.shared().fail();
@@ -629,9 +631,6 @@ impl Discovery {
             }
             if let Some(panic) = shared.panic.take() {
                 resume_unwind(panic);
-            }
-            if !readable(fd) {
-                break;
             }
         }
         self.shared().report();
