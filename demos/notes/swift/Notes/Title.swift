@@ -23,7 +23,13 @@ final class Title {
   }
 
   private(set) var draft = ""
-  private var write: Write = .settled
+  /// Unobserved: it moves twice on every keystroke, and a view shows only `failure`.
+  @ObservationIgnored private var write: Write = .settled {
+    didSet {
+      let failure: Failure? = if case .failed(_, _, let failure, _) = write { failure } else { nil }
+      if failure != self.failure { self.failure = failure }
+    }
+  }
   var saving: Bool {
     switch write {
     case .settled: false
@@ -31,9 +37,7 @@ final class Title {
     case .failed(_, _, _, let writes): writes > 0
     }
   }
-  var failure: Failure? {
-    if case .failed(_, _, let failure, _) = write { failure } else { nil }
-  }
+  private(set) var failure: Failure?
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   /// Told when a read changed the draft.
   @ObservationIgnored var changed: (() -> Void)?

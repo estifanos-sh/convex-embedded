@@ -3,7 +3,8 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// A document's body as a list of blocks, each its own text input, laid out only while on screen,
-/// under `header`, which scrolls with them.
+/// under `header`, which scrolls with them. The header carries no input that changes: each of its
+/// parts observes the page itself, so it is hosted once.
 struct BlockEditor: UIViewControllerRepresentable {
   let header: PageHeader
 
@@ -11,9 +12,7 @@ struct BlockEditor: UIViewControllerRepresentable {
     EditorController(header: header)
   }
 
-  func updateUIViewController(_ controller: EditorController, context: Context) {
-    if controller.header.together !== header.together { controller.header = header }
-  }
+  func updateUIViewController(_ controller: EditorController, context: Context) {}
 }
 
 /// The block editor: it shows the rows, keeps the caret, and turns each thing a person does into

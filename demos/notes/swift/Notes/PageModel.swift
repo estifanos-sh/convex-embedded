@@ -17,6 +17,23 @@ final class PageModel {
   /// The blocks the editor has selected, for the bottom toolbar.
   let selection = Selection()
   var failure: Failure?
+  /// What the page's views show of its row and meta. A title keystroke answers `pages:get` anew
+  /// with a new title and `updatedAt`, which the title field alone shows, so the views read this,
+  /// assigned only when it differs, never the row.
+  struct Head: Equatable {
+    let icon: String?
+    let trashed: Bool
+    /// The title reads as its envelope: this device holds no key to open it
+    /// (docs/spec/fields/sealed.yaml, Delivered).
+    let sealed: Bool
+    let tags: [String]
+    let locked: Bool
+  }
+  private(set) var head: Head?
+  /// Why the read shows no page: it failed, or the page is gone. Assigned with `head`.
+  private(set) var missing: Failure?
+  /// Who edits this page together while offline, held while the page shows (`show`, `hide`).
+  private(set) var together: Together?
   /// The one panel over the page: its history (the inspector on a wide screen, a sheet on a
   /// phone), or a sheet: its comments, its icon or its tags.
   private enum Panel {
@@ -91,30 +108,55 @@ final class PageModel {
     body.sent = { perf?.wrote($0, $1) }
     body.refused = { [weak self] reason in self?.refuse(reason) }
     read.changed = { [weak self] in
-      guard let self, let name = self.read.value??.page.title.opened else { return }
+      guard let self else { return }
+      self.heard()
+      guard let name = self.read.value??.page.title.opened else { return }
       self.title.read(name)
     }
   }
 
-  var row: PageRow? { read.value??.page }
-  var meta: MetaRow? { read.value??.meta }
-  var locked: Bool { meta?.locked == true }
-  var editable: Bool { space.editable && !locked && row?.trashedAt == nil }
+  /// `head` and `missing` from the read as it stands, each assigned only when it differs.
+  private func heard() {
+    let head = read.value?.map { answer in
+      Head(
+        icon: answer.page.icon,
+        trashed: answer.page.trashedAt != nil,
+        sealed: answer.page.title.opened == nil,
+        tags: answer.meta?.tags ?? [],
+        locked: answer.meta?.locked == true)
+    }
+    if head != self.head { self.head = head }
+    let missing: Failure? =
+      if let failed = read.failed { failed }
+      else if case .ready(nil) = read.state { Failure(message: "This page is no longer available.") }
+      else { nil }
+    if missing != self.missing { self.missing = missing }
+  }
+
+  var tags: [String] { head?.tags ?? [] }
+  var locked: Bool { head?.locked == true }
+  var editable: Bool { space.editable && !locked && head?.trashed != true }
 
   /// Whether the row and the body's first page both answered.
-  var loaded: Bool { row != nil && body.loaded }
+  var loaded: Bool { head != nil && body.loaded }
 
   /// The failure that keeps the page from showing: its row gone, or a read refused.
-  var unavailable: Failure? {
-    if let failed = read.failed ?? body.readFailed { return failed }
-    if case .ready(nil) = read.state { return Failure(message: "This page is no longer available.") }
-    return nil
-  }
+  var unavailable: Failure? { missing ?? body.readFailed }
 
   var saving: Bool { title.saving || body.saving }
   var saveFailure: Failure? { title.failure ?? body.failure }
 
   func type(_ next: String) { title.type(next) }
+
+  func show() {
+    guard together == nil, let workspace else { return }
+    together = Together(workspace: workspace, space: space)
+  }
+
+  func hide() {
+    together?.close()
+    together = nil
+  }
 
   func tag(_ tag: String, present: Bool) async {
     await run("pages:tag", ["id": id, "tag": tag, "present": present])
@@ -153,6 +195,7 @@ final class PageModel {
 
   func reopen() {
     read.reopen()
+    heard()
     body.reopen()
     revisions?.reopen()
     comments?.reopen()
@@ -166,7 +209,7 @@ final class PageModel {
   }
 
   private func refuse(_ reason: String) {
-    workspace?.refused = Refused(page: id, title: row?.shown ?? "Untitled", reason: reason)
+    workspace?.refused = Refused(page: id, title: read.value??.page.shown ?? "Untitled", reason: reason)
   }
 
   private func run(_ name: String, _ args: [String: ConvexEncodable?]) async {

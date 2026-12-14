@@ -285,11 +285,10 @@ writes the page's tags (`api` comes from `convex/_generated/api`):
 
 ```tsx
 function Properties(props: {
-  page: Page;
+  id: Id<"pages">;
   meta: Meta;
   sealed: boolean;
   editable: boolean;
-  now: number;
 }): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);

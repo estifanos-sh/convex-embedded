@@ -9,7 +9,6 @@ struct PageScreen: View {
   let app: AppModel
   let workspace: Workspace
   @Bindable var page: PageModel
-  @State private var together: Together?
   @Environment(\.horizontalSizeClass) private var size
 
   var body: some View {
@@ -34,13 +33,8 @@ struct PageScreen: View {
       }
     }
     .animation(.easeOut(duration: Theme.motionStandard), value: page.loaded)
-    .onAppear {
-      if together == nil { together = Together(workspace: workspace, space: page.space) }
-    }
-    .onDisappear {
-      together?.close()
-      together = nil
-    }
+    .onAppear { page.show() }
+    .onDisappear { page.hide() }
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     // After the inspector, so the bar belongs to the page's column and not to the inspector's content.
@@ -62,7 +56,7 @@ struct PageScreen: View {
 
   private func canvas(wide: Bool) -> some View {
     let inset = wide ? Theme.spaceXxxl - Theme.spaceLg : Theme.spaceXs
-    return BlockEditor(header: PageHeader(app: app, workspace: workspace, page: page, together: together))
+    return BlockEditor(header: PageHeader(app: app, workspace: workspace, page: page))
       .padding(.horizontal, inset)
       .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
       .frame(maxWidth: .infinity)
@@ -73,14 +67,13 @@ struct PageHeader: View {
   let app: AppModel
   let workspace: Workspace
   let page: PageModel
-  let together: Together?
 
   var body: some View {
     VStack(alignment: .leading, spacing: Theme.spaceXs) {
       PageNotice(workspace: workspace, page: page)
-      TogetherLine(connection: app.connection, together: together)
+      TogetherLine(connection: app.connection, together: page.together)
       Meta(page: page)
-      if let icon = page.row?.icon, !icon.isEmpty { Text(icon).font(.title) }
+      if let icon = page.head?.icon, !icon.isEmpty { Text(icon).font(.title) }
       LeadField(page: page)
     }
     .padding(.horizontal, Theme.spaceLg)
@@ -116,16 +109,16 @@ private struct Meta: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      if let row = page.row, let last = page.edited.value ?? nil {
+      if let head = page.head, let last = page.edited.value ?? nil {
         let at = relative(last.at)
         let by = last.by.map { " by \($0)" } ?? ""
-        Text(row.trashedAt != nil ? "In Trash, edited \(at)\(by)" : "Edited \(at)\(by)")
+        Text(head.trashed ? "In Trash, edited \(at)\(by)" : "Edited \(at)\(by)")
       }
       if page.locked {
         Text("Locked. Unlock it from the menu to edit.")
       }
-      if let tags = page.meta?.tags, !tags.isEmpty {
-        Text("Tagged \(tags.sorted().formatted(.list(type: .and)))")
+      if !page.tags.isEmpty {
+        Text("Tagged \(page.tags.sorted().formatted(.list(type: .and)))")
       }
     }
     .font(.footnote)
@@ -204,7 +197,7 @@ private struct PageActions: View {
         .keyboardShortcut("l", modifiers: [.command, .shift])
       }
       Divider()
-      if page.row?.trashedAt != nil {
+      if page.head?.trashed == true {
         Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(page.id) } }
           .disabled(!page.space.editable)
       } else {
@@ -213,7 +206,7 @@ private struct PageActions: View {
         }
       }
     }
-    .disabled(page.row == nil)
+    .disabled(page.head == nil)
     .confirmationDialog(
       "Move this page to Trash?", isPresented: Binding(get: { trash == .asked }, set: { if !$0 { trash = .idle } }),
       titleVisibility: .visible
@@ -245,7 +238,7 @@ private struct IconSheet: View {
   ]
 
   var body: some View {
-    let current = page.row?.icon
+    let current = page.head?.icon
     NavigationStack {
       ScrollView {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: Theme.spaceSm)], spacing: Theme.spaceSm) {
@@ -297,7 +290,7 @@ private struct TagsSheet: View {
     NavigationStack {
       List {
         Section {
-          ForEach((page.meta?.tags ?? []).sorted(), id: \.self) { held in
+          ForEach(page.tags.sorted(), id: \.self) { held in
             Label(held, systemImage: Icon.tag.symbol)
               .swipeActions {
                 Button("Remove", systemImage: Icon.trash.symbol) {

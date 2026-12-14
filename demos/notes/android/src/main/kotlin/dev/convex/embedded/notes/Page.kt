@@ -225,7 +225,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
         PageOverlay.None -> Unit
         is PageOverlay.Comments -> CommentsSheet(workspace, page, sheet)
         PageOverlay.Share -> ShareDialog(workspace, page.space, close = page::closeOverlay)
-        PageOverlay.IconPicker -> IconSheet(page, currentIcon = readyPhase?.page?.icon, close = page::closeOverlay)
+        PageOverlay.IconPicker -> IconSheet(page, currentIcon = readyPhase?.icon, close = page::closeOverlay)
         is PageOverlay.Tags -> TagsSheet(page, tags = readyPhase?.tags.orEmpty(), draft = sheet.draft)
         PageOverlay.ConfirmTrash -> AlertDialog(
             onDismissRequest = page::closeOverlay,
@@ -578,6 +578,39 @@ private fun Editor(
     }
 }
 
+/**
+ * The line under the title: when the page was last edited and by whom, and its states. Its own
+ * composable, since `pages:edited` answers anew on every keystroke in any of the page's blocks and
+ * `pages:get` on every title keystroke: they recompose this line, not the header.
+ */
+@Composable
+private fun EditedLine(page: PageModel, locked: Boolean) {
+    val editedState by page.edited.state.collectAsStateWithLifecycle()
+    val entryState by page.entry.state.collectAsStateWithLifecycle()
+    val metaParts = buildList {
+        val lastAt = editedState.valueOrNull
+        if (lastAt != null) {
+            val whenText = relative(lastAt.at).replaceFirstChar { it.lowercase() }
+            val byText = lastAt.by?.let { " by $it" }.orEmpty()
+            add("Edited $whenText$byText")
+        } else {
+            entryState.valueOrNull?.page?.updatedAt?.let {
+                add("Edited ${relative(it).replaceFirstChar { first -> first.lowercase() }}")
+            }
+        }
+        if (page.isPrivate) add("Sealed")
+        if (locked) add("Locked")
+    }
+
+    Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) {
+        Text(
+            metaParts.joinToString(" · "),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PageHeader(
@@ -587,7 +620,6 @@ private fun PageHeader(
     editable: Boolean,
     writeFailure: Failure?,
 ) {
-    val editedState by page.edited.state.collectAsStateWithLifecycle()
     val focusTarget by page.body.focusTarget.collectAsStateWithLifecycle()
     val requester = remember { FocusRequester() }
 
@@ -606,27 +638,7 @@ private fun PageHeader(
         Together(workspace, page.space)
         writeFailure?.let { ErrorText(it, Modifier.padding(bottom = 8.dp)) }
 
-        val metaParts = buildList {
-            val lastAt = editedState.valueOrNull
-            if (lastAt != null) {
-                val whenText = relative(lastAt.at).replaceFirstChar { it.lowercase() }
-                val byText = lastAt.by?.let { " by $it" }.orEmpty()
-                add("Edited $whenText$byText")
-            } else {
-                val fallbackWhen = relative(ready.page.updatedAt).replaceFirstChar { it.lowercase() }
-                add("Edited $fallbackWhen")
-            }
-            if (page.isPrivate) add("Sealed")
-            if (ready.locked) add("Locked")
-        }
-
-        Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) {
-            Text(
-                metaParts.joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        EditedLine(page, locked = ready.locked)
 
         if (ready.tags.isNotEmpty()) {
             FlowRow(
@@ -655,7 +667,7 @@ private fun PageHeader(
             Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            val icon = ready.page.icon
+            val icon = ready.icon
             if (!icon.isNullOrEmpty()) {
                 Box(
                     Modifier

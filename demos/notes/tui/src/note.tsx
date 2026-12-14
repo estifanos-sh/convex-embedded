@@ -3,6 +3,7 @@ import { useKeyboard, usePaste } from "@opentui/react";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -212,7 +213,9 @@ function Page(props: {
             key={line.row._id}
             first={index === 0}
             editor={editor}
-            line={line}
+            row={line.row}
+            depth={line.depth}
+            number={line.number}
             caret={active && caret.kind === "block" && caret.id === line.row._id ? caret.at : null}
           />
         ))
@@ -239,14 +242,20 @@ function TitleLine(props: { editor: Editor; text: string; caret: number | null }
   );
 }
 
-function BlockLine(props: {
+/**
+ * One block's line. It takes the row, never a {@link Line}: the lines are laid out again on every
+ * keystroke and caret move, and a row no write reached keeps its identity, so only the line typed
+ * in, or the one the caret left or reached, renders.
+ */
+const BlockLine = memo(function BlockLine(props: {
   editor: Editor;
-  line: Line;
+  row: BlockRow;
+  depth: number;
+  number: number;
   first: boolean;
   caret: number | null;
 }): ReactNode {
-  const { editor, line } = props;
-  const { row, depth, number } = line;
+  const { editor, row, depth, number } = props;
   const text = body(row).content.text;
   const writer = useMemo(() => editor.block(row), [editor, row._id]);
   useEffect(() => editor.read(row._id, text), [editor, text]);
@@ -272,7 +281,7 @@ function BlockLine(props: {
       )}
     </box>
   );
-}
+});
 
 /** How a block of `type` reads in a terminal: a marker before its text, and its text's style. */
 function shape(

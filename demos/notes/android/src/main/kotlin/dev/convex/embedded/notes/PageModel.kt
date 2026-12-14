@@ -24,8 +24,13 @@ sealed interface PagePhase {
 
     data class Unavailable(val failure: Failure) : PagePhase
 
+    /**
+     * What the screen shows of the page row, never the row: a title keystroke answers `pages:get`
+     * anew with a new title and `updatedAt`, and an equal `Ready` emits nothing, so the keystroke
+     * recomposes the title field alone.
+     */
     data class Ready(
-        val page: PageRow,
+        val icon: String?,
         val tags: List<String>,
         val locked: Boolean,
     ) : PagePhase
@@ -131,7 +136,7 @@ class PageModel(
                         PagePhase.Unavailable(bodyPhase.failure)
                     entryState is QueryState.Ready && entryState.value != null && bodyPhase is BodyPhase.Ready ->
                         PagePhase.Ready(
-                            page = entryState.value.page,
+                            icon = entryState.value.page.icon,
                             tags = entryState.value.meta?.tags.orEmpty(),
                             locked = entryState.value.meta?.locked == true,
                         )

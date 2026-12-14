@@ -55,7 +55,6 @@ export const SpaceList = memo(function SpaceList(props: {
   const add = (): void => {
     write(props.space).catch(shell.report);
   };
-  const now = Date.now();
   const Glyph = sealed ? ShieldCheck : Users;
   return (
     <aside
@@ -100,7 +99,7 @@ export const SpaceList = memo(function SpaceList(props: {
         ) : (
           rows.map((page) => (
             <Region key={page._id} fallback={() => null}>
-              <PageLine page={page} open={page._id === props.open} now={now} />
+              <PageLine page={page} open={page._id === props.open} />
             </Region>
           ))
         )}
@@ -123,8 +122,11 @@ export async function write(space: Id<"spaces">): Promise<void> {
   router.go({ kind: "page", id: page });
 }
 
-/** One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right. */
-export function PageLine(props: { page: Page; open: boolean; now: number }): ReactElement {
+/**
+ * One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right. A
+ * title keystroke answers the list anew with only its own row changed, so only that line renders.
+ */
+export const PageLine = memo(function PageLine(props: { page: Page; open: boolean }): ReactElement {
   const { page } = props;
   const last = useQuery(api.pages.edited, { id: page._id });
   return (
@@ -148,9 +150,9 @@ export function PageLine(props: { page: Page; open: boolean; now: number }): Rea
             ? "Edited by you"
             : `Edited by ${last.by}`
       }
-      at={{ at: last?.at ?? page.updatedAt, now: props.now }}
+      at={{ at: last?.at ?? page.updatedAt, now: Date.now() }}
       current={props.open}
       onOpen={() => router.go({ kind: "page", id: page._id })}
     />
   );
-}
+});

@@ -61,6 +61,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val LINK = BuildConfig.LINK_ORIGIN.substringAfter("://")
@@ -630,8 +632,11 @@ private fun among(names: List<String>, whole: Boolean): String {
 
 @Composable
 fun Together(workspace: Workspace, space: SpaceId) {
-    val sync by workspace.sync.collectAsStateWithLifecycle()
-    if (!sync.isOffline) return
+    // Offline alone: the unsent count in `sync` rises and falls with every keystroke.
+    val offline by remember(workspace) {
+        workspace.sync.map { it.isOffline }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = workspace.sync.value.isOffline)
+    if (!offline) return
     val rooms by remember(workspace) { workspace.client.peersFlow }.collectAsStateWithLifecycle(initialValue = null)
     val room = rooms?.firstOrNull { it.audience == space.raw } ?: return
     val members = remember(space) {

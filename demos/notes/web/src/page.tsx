@@ -59,14 +59,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-import {
-  ancestors,
-  spaceName,
-  title as named,
-  unsealed,
-  type Page,
-  type Space,
-} from "../../lib/workspace";
+import { ancestors, spaceName, title as named, unsealed, type Space } from "../../lib/workspace";
 import type { Title } from "../../lib/title";
 import { Signal } from "../../lib/signal";
 import { Comments } from "./comments";
@@ -185,8 +178,18 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
         <Loading />
       </div>
     );
-  if (unsealed(answer.page.title) === undefined) return <Locked />;
-  return <Opened page={answer.page} meta={answer.meta} space={space} />;
+  const { page, meta } = answer;
+  if (unsealed(page.title) === undefined) return <Locked />;
+  return (
+    <Opened
+      id={page._id}
+      icon={page.icon}
+      trashed={page.trashedAt !== undefined}
+      meta={meta}
+      space={space}
+      title={titles.get(page._id, page.space, named(page))}
+    />
+  );
 }
 
 /**
@@ -212,7 +215,6 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const add = (): void => {
     write(props.id).catch(shell.report);
   };
-  const now = Date.now();
   return (
     <div className={canvas}>
       <TopBar crumbs={[]} title={spaceName(answer) || "Untitled space"}>
@@ -250,7 +252,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
           ) : (
             pages.results.map((page) => (
               <Region key={page._id} fallback={() => null}>
-                <PageLine page={page} open={false} now={now} />
+                <PageLine page={page} open={false} />
               </Region>
             ))
           )}
@@ -262,15 +264,28 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
 
 type Meta = { tags: string[]; locked?: boolean } | null;
 
-/** A page whose row has landed: its bar, its canvas and its inspector. */
-function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
-  const { page, meta, space } = props;
-  const id = page._id;
+/**
+ * A page whose row has landed: its bar, its canvas and its inspector. It takes what it shows of the
+ * row, never the row: a title keystroke answers `pages:get` anew, and the title is its binding's
+ * to show, so the keystroke renders the title field alone.
+ */
+const Opened = memo(function Opened(props: {
+  id: Id<"pages">;
+  icon: string | undefined;
+  trashed: boolean;
+  meta: Meta;
+  space: Space;
+  title: Title;
+}): ReactElement {
+  const { id, meta, space, title } = props;
   const shell = useShell();
-  const shown = named(page) || "Untitled";
   useEffect(() => {
-    document.title = shown;
-  }, [shown]);
+    const show = (): void => {
+      document.title = title.draft || "Untitled";
+    };
+    show();
+    return title.subscribe(show);
+  }, [title]);
   const sealed = space.space.kind === "private";
   const [viewing, setViewing] = useState<EmbeddedRevision | null>(null);
   const [reopen, setReopen] = useState(0);
@@ -281,9 +296,10 @@ function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
     held.hold(id);
     record({ page: id, at: Date.now() }).catch(() => undefined);
   }, [id, record]);
-  useRefusals(id, named(page));
+  useRefusals(id, title);
   const now = Date.now();
-  const crumbs = useCrumbs(page, space);
+  const crumbs = useCrumbs(id, space);
+  const home = space.space._id;
   const onUpload = useCallback(
     (notice: UploadNotice) => {
       if (notice.phase === "failed")
@@ -297,28 +313,27 @@ function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
   );
   const enter = useCallback(() => editor.current?.focus(), []);
   const key = useCallback((stroke: Stroke) => editor.current?.hold(stroke) === true, []);
-  const trashed = page.trashedAt !== undefined;
   const restore = useMutation(api.pages.restore);
   return (
     <div className="flex h-full min-h-0">
       {shell.compact || shell.inspector === "comments" ? null : (
         <Region fallback={() => null}>
-          <SpaceList space={page.space} open={page._id} />
+          <SpaceList space={home} open={id} />
         </Region>
       )}
       <div className={canvas}>
         <TopBar crumbs={crumbs}>
           <PageActions
-            page={page}
+            id={id}
             meta={meta}
-            space={page.space}
+            space={home}
             sealed={sealed}
             editable={space.member.role !== "viewer"}
           />
         </TopBar>
         <div className="min-h-0 flex-1 overflow-auto">
           <article className={cn(column, "group/page relative")}>
-            {trashed ? (
+            {props.trashed ? (
               <Alert className="mb-4">
                 <Trash2 />
                 <AlertDescription>This page is in Trash.</AlertDescription>
@@ -333,26 +348,20 @@ function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
                 </AlertAction>
               </Alert>
             ) : null}
-            <PageIcon page={page} />
-            <TitleField
-              id={id}
-              title={titles.get(id, page.space, named(page))}
-              onEnter={enter}
-              onKey={key}
-            />
+            <PageIcon id={id} icon={props.icon} />
+            <TitleField id={id} title={title} onEnter={enter} onKey={key} />
             <Properties
-              page={page}
+              id={id}
               meta={meta}
               sealed={sealed}
               editable={space.member.role !== "viewer"}
-              now={now}
             />
-            <Together space={page.space} />
+            <Together space={home} />
             <Saving status={status} />
             <EditorPane
               ref={editor}
               key={`${id}:${reopen}`}
-              space={page.space}
+              space={home}
               documentId={id}
               empty={loading}
               reopenNonce={reopen}
@@ -380,7 +389,7 @@ function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
       {shell.inspector === "comments" ? (
         <Comments
           page={id}
-          space={page.space}
+          space={home}
           sealed={sealed}
           me={shell.me.user}
           now={now}
@@ -389,7 +398,7 @@ function Opened(props: { page: Page; meta: Meta; space: Space }): ReactElement {
       ) : null}
     </div>
   );
-}
+});
 
 /** The write state under the title: a failed save, said once, never a spinner per keystroke. */
 function Saving(props: { status: Signal<EditorStatus | null> }): ReactElement | null {
@@ -405,7 +414,7 @@ function Saving(props: { status: Signal<EditorStatus | null> }): ReactElement | 
  * Watches the page's revisions for a write the deployment refused after this page opened, and
  * says so once, with History one tap away: the device keeps it as a `rejected` revision.
  */
-function useRefusals(page: Id<"pages">, title: string): void {
+function useRefusals(page: Id<"pages">, title: Title): void {
   const shell = useShell();
   const listed = useQuery(api.rev.list, {
     id: page,
@@ -424,7 +433,7 @@ function useRefusals(page: Id<"pages">, title: string): void {
       seen.current.add(revision.revId);
       shell.toast({
         tone: "refused",
-        text: `Your edit to ${title || "Untitled"} wasn't saved: ${reason(revision)}. It's kept in the page's history.`,
+        text: `Your edit to ${title.draft || "Untitled"} wasn't saved: ${reason(revision)}. It's kept in the page's history.`,
         action: { label: "Review", run: () => shell.inspect("history") },
       });
     }
@@ -435,16 +444,11 @@ type Crumb = { readonly id: Id<"pages">; readonly icon?: string; readonly title:
 
 type Crumbs = { space: Space | null; pages: Crumb[] };
 
-function useCrumbs(page: Page, space: Space): Crumbs {
+function useCrumbs(page: Id<"pages">, space: Space): Crumbs {
   const nodes = space.space.pages;
-  const chain = useMemo(() => ancestors(nodes, page._id), [nodes, page._id]);
-  return {
-    space,
-    pages: [
-      ...chain.map((id) => ({ id, title: "" })),
-      { id: page._id, ...(page.icon === undefined ? {} : { icon: page.icon }), title: named(page) },
-    ],
-  };
+  const chain = useMemo(() => ancestors(nodes, page), [nodes, page]);
+  // The bar shows the pages above this one; its own title is the title field's.
+  return { space, pages: [...chain.map((id) => ({ id, title: "" })), { id: page, title: "" }] };
 }
 
 /** The bar over the canvas: the sidebar's toggle, the way back up or the screen's name, the actions. */
@@ -531,16 +535,16 @@ export function Named(props: { id: Id<"pages"> }): ReactElement | null {
  * Trash. New page is here as on the space's list, so a narrow window with no list makes one too.
  */
 function PageActions(props: {
-  page: Page;
+  id: Id<"pages">;
   meta: Meta;
   space: Id<"spaces">;
   sealed: boolean;
   editable: boolean;
 }): ReactElement {
   const shell = useShell();
-  const { page, meta } = props;
+  const { id, meta } = props;
   const pins = usePaginatedQuery(pinned, {}, { initialNumItems: 64 });
-  const favorite = pins.results.some((pin) => pin._id === page._id);
+  const favorite = pins.results.some((pin) => pin._id === id);
   const pin = useMutation(toggle);
   const lock = useMutation(api.pages.lock);
   const trash = useMutation(api.pages.trash);
@@ -588,12 +592,10 @@ function PageActions(props: {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">
           <DropdownMenuGroup>
-            <DropdownMenuItem onClick={() => pin({ page: page._id }).catch(shell.report)}>
+            <DropdownMenuItem onClick={() => pin({ page: id }).catch(shell.report)}>
               {favorite ? "Remove from favorites" : "Add to favorites"}
             </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => lock({ id: page._id, locked: !locked }).catch(shell.report)}
-            >
+            <DropdownMenuItem onClick={() => lock({ id, locked: !locked }).catch(shell.report)}>
               {locked ? "Unlock page" : "Lock page"}
             </DropdownMenuItem>
           </DropdownMenuGroup>
@@ -601,9 +603,7 @@ function PageActions(props: {
           <DropdownMenuGroup>
             <DropdownMenuItem
               variant="destructive"
-              onClick={() =>
-                trash({ id: page._id }).then(() => router.go({ kind: "home" }), shell.report)
-              }
+              onClick={() => trash({ id }).then(() => router.go({ kind: "home" }), shell.report)}
             >
               Move to Trash
             </DropdownMenuItem>
@@ -618,15 +618,15 @@ function PageActions(props: {
  * The page's emoji, chosen from a short set, or none: with none, its button waits in the column's
  * top padding on hover, so the title is the first line of the page.
  */
-function PageIcon(props: { page: Page }): ReactElement {
+function PageIcon(props: { id: Id<"pages">; icon: string | undefined }): ReactElement {
   const shell = useShell();
   const update = useMutation(api.pages.update);
   const [open, setOpen] = useState(false);
   const set = (icon: string | null): void => {
     setOpen(false);
-    update({ id: props.page._id, icon }).catch(shell.report);
+    update({ id: props.id, icon }).catch(shell.report);
   };
-  const empty = props.page.icon === undefined;
+  const empty = props.icon === undefined;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -643,7 +643,7 @@ function PageIcon(props: { page: Page }): ReactElement {
           />
         }
       >
-        {props.page.icon ?? "Add icon"}
+        {props.icon ?? "Add icon"}
       </PopoverTrigger>
       <PopoverContent align="start" className="w-auto">
         <div className="grid grid-cols-8 gap-0.5">
@@ -722,18 +722,16 @@ const TitleField = memo(function TitleField(props: {
  * tags. Tags merge across devices; a locked page refuses edits.
  */
 function Properties(props: {
-  page: Page;
+  id: Id<"pages">;
   meta: Meta;
   sealed: boolean;
   editable: boolean;
-  now: number;
 }): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);
   const [draft, setDraft] = useState<string | null>(null);
   const tags = [...(props.meta?.tags ?? [])].sort();
-  const id = props.page._id;
-  const last = useQuery(api.pages.edited, { id });
+  const { id } = props;
   const Glyph = props.sealed ? ShieldCheck : Users;
   return (
     <div className="mt-1 mb-4 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
@@ -748,12 +746,7 @@ function Properties(props: {
           Locked
         </span>
       ) : null}
-      {last === undefined || last === null ? null : (
-        <time title={when(last.at)}>
-          Edited {ago(last.at, props.now)}
-          {last.by === null ? null : ` by ${last.by}`}
-        </time>
-      )}
+      <Edited id={id} />
       {tags.map((name) => (
         <ShadBadge key={name} variant="secondary" className="pr-0.5">
           {name}
@@ -803,6 +796,21 @@ function Properties(props: {
         </form>
       )}
     </div>
+  );
+}
+
+/**
+ * When the page was last edited and by whom: `pages:edited` answers anew on every keystroke in
+ * any of the page's blocks, so it renders this line alone.
+ */
+function Edited(props: { id: Id<"pages"> }): ReactElement | null {
+  const last = useQuery(api.pages.edited, { id: props.id });
+  if (last === undefined || last === null) return null;
+  return (
+    <time title={when(last.at)}>
+      Edited {ago(last.at, Date.now())}
+      {last.by === null ? null : ` by ${last.by}`}
+    </time>
   );
 }
 

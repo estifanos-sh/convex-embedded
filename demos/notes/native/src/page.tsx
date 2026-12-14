@@ -207,9 +207,6 @@ export function PageScreen({
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
-  const held = useHeld(space, page);
-  const pins = useQuery(pinned, { paginationOpts: { numItems: 64, cursor: null } });
-  const favorite = pins?.page.some((row) => row._id === page) === true;
   const record = useMutation(visit);
   useEffect(() => {
     void record({ page, at: Date.now() }).catch(() => undefined);
@@ -226,21 +223,12 @@ export function PageScreen({
         label="History"
         onPress={() => navigator.push({ kind: "history", space, page })}
       />
-      {held === undefined || held.read === null ? null : <More favorite={favorite} held={held} />}
+      <More page={page} space={space} />
     </>
   );
   const canvas = (
     <QueryBoundary fallback={(error, retry) => <Failed error={error} onRetry={retry} />}>
-      {held === undefined ? (
-        <Loading />
-      ) : held.read === null ? (
-        <Empty
-          body="It was moved to the trash or deleted on another device."
-          title="This page is no longer here"
-        />
-      ) : (
-        <Canvas held={held} wide={screen === null} />
-      )}
+      <Opened page={page} space={space} wide={screen === null} />
     </QueryBoundary>
   );
   if (screen === null)
@@ -309,10 +297,17 @@ function CrumbName({ space }: { space: Parameters<typeof spaceTitle>[0] }) {
   );
 }
 
-/** The page's more menu, actions on this page alone: favorite, comments, icon, tags, the lock, then Trash. */
-function More({ held, favorite }: { held: Held; favorite: boolean }) {
+/**
+ * The page's more menu, actions on this page alone: favorite, comments, icon, tags, the lock, then
+ * Trash. It reads the page and the favorites itself, so a title keystroke, which answers both
+ * anew, renders this button and leaves the screen and its native header alone.
+ */
+function More({ page: id, space: home }: { page: Id<"pages">; space: Id<"spaces"> }) {
+  const held = useHeld(home, id);
+  const pins = useQuery(pinned, { paginationOpts: { numItems: 64, cursor: null } });
+  const favorite = pins?.page.some((row) => row._id === id) === true;
+  if (held === undefined || held.read === null) return null;
   const { read, space } = held;
-  if (read === null) return null;
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";
   const fail = (error: unknown) =>
@@ -368,6 +363,20 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
         : []),
     ]);
   return <IconButton glyph="more" label="More" onPress={open} />;
+}
+
+/** The page once it and its space have answered, or what stands in its place. */
+function Opened({ page, space, wide }: { page: Id<"pages">; space: Id<"spaces">; wide: boolean }) {
+  const held = useHeld(space, page);
+  if (held === undefined) return <Loading />;
+  if (held.read === null)
+    return (
+      <Empty
+        body="It was moved to the trash or deleted on another device."
+        title="This page is no longer here"
+      />
+    );
+  return <Canvas held={held} wide={wide} />;
 }
 
 /** The canvas: the column of the page's head and blocks, once its body has loaded. */
