@@ -10,9 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use remote::link::room::Resolve;
 use seal::Entropy;
-use storage::{
-    EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSpec, SEALED, StorageError,
-};
+use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSpec, StorageError};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
@@ -732,7 +730,7 @@ impl Sealer {
             let Some(metadata) = store.file().read(&id).map_err(Failure::from)? else {
                 continue;
             };
-            if metadata.content_type.as_deref() != Some(SEALED) {
+            if !metadata.sealed {
                 continue;
             }
             if let Ok(Some(_)) = self.opening(store, &metadata) {

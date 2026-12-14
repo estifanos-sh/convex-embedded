@@ -2478,11 +2478,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             identity?: string;
             localStorageId: string;
             replicaId: string;
+            sealed: boolean;
             sha256: string;
             size: number;
           };
         },
         string | null,
+        Name
+      >;
+      sealed: FunctionReference<
+        "query",
+        "internal",
+        { storageIds: Array<string> },
+        Array<string>,
         Name
       >;
     };

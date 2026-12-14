@@ -11,6 +11,7 @@ import type {
   Reserve,
 } from "../../../../docs/spec/files/upload.yaml";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
+import type { Stated } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Reserve} */
 const uploadKey = {
@@ -24,6 +25,7 @@ export const reserveRequestValidator = () =>
     ...uploadKey,
     sha256: v.string(),
     size: v.number(),
+    sealed: v.boolean(),
   });
 
 export const bindRequestValidator = () =>
@@ -47,10 +49,14 @@ export class Uploads {
   ): Promise<string | null> {
     const held = await this.held(request);
     if (held !== null) {
-      if (held.sha256 !== request.sha256 || held.size !== request.size) {
+      if (
+        held.sha256 !== request.sha256 ||
+        held.size !== request.size ||
+        held.sealed !== request.sealed
+      ) {
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
-          `Upload ${request.localStorageId} was reserved with another sha256 or size.`,
+          `Upload ${request.localStorageId} was reserved with another sha256, size or seal.`,
         );
       }
       return held.status.kind === "bound" ? held.status.storageId : null;
@@ -131,6 +137,23 @@ export class Uploads {
           ? { storageId, sha256: bound.sha256, size: bound.size }
           : null,
       );
+    }
+    return out;
+  }
+
+  /** {@link Stated} */
+  static async sealed(
+    this: void,
+    db: QueryCtx["db"],
+    storageIds: readonly string[],
+  ): Promise<string[]> {
+    const out: string[] = [];
+    for (const storageId of storageIds) {
+      const bound = await db
+        .query("uploads")
+        .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
+        .first();
+      if (bound?.sealed === true) out.push(storageId);
     }
     return out;
   }

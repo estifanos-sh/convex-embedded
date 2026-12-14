@@ -293,6 +293,8 @@ export default defineSchema({
     localStorageId: v.string(),
     sha256: v.string(),
     size: v.number(),
+    /** docs/spec/fields/sealed.yaml, Stated */
+    sealed: v.boolean(),
     status: v.union(
       v.object({ kind: v.literal("reserved") }),
       v.object({ kind: v.literal("bound"), storageId: v.string() }),

@@ -18,8 +18,9 @@ Named:
 Reserve:
   rule: >-
     Uploads go through the push endpoint beside its batches on the one session, and there is no
-    upload function: `upload` reserves by identity key, replica, local id, sha256 and size,
-    answering an upload URL or the file an earlier attempt bound.
+    upload function: `upload` reserves by identity key, replica, local id, sha256, size and
+    whether the file is sealed (fields/sealed.yaml, Stated), answering an upload URL or the file
+    an earlier attempt bound.
   from: []
 
 One:

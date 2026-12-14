@@ -7,6 +7,8 @@ pub struct FileMetadata {
     pub source: Option<String>,
     pub created_time: i64,
     pub updated_time: i64,
+    /// docs/spec/fields/sealed.yaml, Stated
+    pub sealed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,8 @@ pub struct PendingUpload {
     pub sha256: String,
     pub size: i64,
     pub content_type: Option<String>,
+    /// docs/spec/fields/sealed.yaml, Stated
+    pub sealed: bool,
     pub lease: super::Lease,
     pub receipt: Option<UploadReceipt>,
     pub created_time: i64,
@@ -124,6 +128,8 @@ pub struct HostedFile {
     pub content_type: Option<String>,
     pub created_time: i64,
     pub url: String,
+    /// docs/spec/fields/sealed.yaml, Stated
+    pub sealed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

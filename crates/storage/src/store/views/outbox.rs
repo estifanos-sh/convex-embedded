@@ -558,14 +558,16 @@ impl Txn<'_> {
                             end: false,
                         });
                     }
+                    let sealed = source.as_deref() == Some(crate::store::file::SEALED_SOURCE);
                     let metadata = FileMetadata {
                         storage_id: id,
                         sha256: String::new(),
                         size: 0,
                         content_type,
-                        source,
+                        source: if sealed { None } else { source },
                         created_time: created,
                         updated_time: created,
+                        sealed,
                     };
                     match self.restore_file(items, metadata, size) {
                         Ok((file, extent)) => {
@@ -666,7 +668,11 @@ impl Txn<'_> {
                 let filed = Filed {
                     id: &id,
                     content_type: metadata.content_type.as_deref(),
-                    source: metadata.source.as_deref(),
+                    source: if metadata.sealed {
+                        Some(crate::store::file::SEALED_SOURCE)
+                    } else {
+                        metadata.source.as_deref()
+                    },
                     created: metadata.created_time,
                     size: body.size,
                 };

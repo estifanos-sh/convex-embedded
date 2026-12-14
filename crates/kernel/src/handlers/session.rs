@@ -1884,6 +1884,7 @@ impl<'a, 'e> Session<'a, 'e> {
             source: None,
             created_time: now,
             updated_time: now,
+            sealed: false,
         };
         let ordinal = u32::try_from(self.state.effects.files.len()).unwrap_or(u32::MAX);
         let frame = self.state.frame();

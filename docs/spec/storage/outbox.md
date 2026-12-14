@@ -197,11 +197,11 @@ storage/maintenance.md, Recycle).
 A kept file holds items, each reached only through the kept index: a frame whose payload is one
 UTF-8 JSON object of one kind, a file's followed by its bytes.
 
-| Payload                                                            | Holds                                                                                                                                            |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `{"row":[TABLE,ID,VALUE],"identity":KEY}`                          | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                                                                         |
-| `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"size":N}` | a kept file (Kept): its content type and source or `null`, its creation time, and its `N` bytes as the chunk frames after it                     |
-| `{"pair":[TABLE,FROM,TO],"identity":KEY}`                          | a kept pair (Kept), format 10 on: a device id `FROM` of `TABLE` and the hosted id its row is filed under, or the id a replay minted again for it |
+| Payload                                                            | Holds                                                                                                                                                                                 |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"row":[TABLE,ID,VALUE],"identity":KEY}`                          | a kept row (Kept), `VALUE` its fields and `_creationTime` as Convex JSON                                                                                                              |
+| `{"file":ID,"identity":KEY,"meta":[TYPE,SOURCE,CREATED],"size":N}` | a kept file (Kept): its content type and source or `null`, `sealed` for a sealed file (fields/sealed.yaml, Stated), its creation time, and its `N` bytes as the chunk frames after it |
+| `{"pair":[TABLE,FROM,TO],"identity":KEY}`                          | a kept pair (Kept), format 10 on: a device id `FROM` of `TABLE` and the hosted id its row is filed under, or the id a replay minted again for it                                      |
 
 A chunk frame's payload is the file's bytes as they stand, never encoded; the chunks after a file's
 item hold its `N` bytes in order, each of any length, so a keep or a restore holds one chunk at a

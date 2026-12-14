@@ -5,6 +5,8 @@ use super::{
 
 /// docs/spec/fields/sealed.yaml, File
 pub const SEALED: &str = "application/octet-stream";
+/// docs/spec/storage/outbox.md, Items; docs/spec/fields/sealed.yaml, Stated
+pub(crate) const SEALED_SOURCE: &str = "sealed";
 
 impl Txn<'_> {
     #[inline(never)]
@@ -71,6 +73,7 @@ impl Txn<'_> {
             sha256: metadata.sha256.clone(),
             size: metadata.size,
             content_type: metadata.content_type.clone(),
+            sealed: metadata.sealed,
             lease: Lease::Free,
             receipt: None,
             created_time: metadata.created_time,
@@ -108,6 +111,7 @@ impl Txn<'_> {
             })?,
             content_type: Some(SEALED.to_owned()),
             updated_time: self.store().clock.lock().reading.now_ms(),
+            sealed: true,
             ..metadata.clone()
         };
         self.file_meta_write(&sealed)?;
@@ -338,6 +342,7 @@ impl Txn<'_> {
             content_type,
             created_time,
             url: _,
+            sealed,
         } = &download.file;
         let metadata = FileMetadata {
             storage_id: local.clone(),
@@ -347,6 +352,7 @@ impl Txn<'_> {
             source: None,
             created_time: *created_time,
             updated_time: now,
+            sealed: *sealed,
         };
         let sha256 = match stage {
             Some(stage) => self.stage_publish(stage)?.0,

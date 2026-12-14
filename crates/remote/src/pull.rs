@@ -701,7 +701,14 @@ impl PullFile {
                 let file = Spans::exact(
                     file,
                     "hosted file",
-                    &["sha256", "size", "contentType", "creationTime", "url"],
+                    &[
+                        "sha256",
+                        "size",
+                        "contentType",
+                        "creationTime",
+                        "url",
+                        "sealed",
+                    ],
                 )?;
                 storage::RemoteFileState::Hosted(storage::HostedFile {
                     sha256: file.string("sha256")?,
@@ -709,6 +716,7 @@ impl PullFile {
                     content_type: file.present_string("contentType")?,
                     created_time: Self::count(&file, "creationTime")?,
                     url: file.string("url")?,
+                    sealed: file.boolean("sealed")?,
                 })
             }
         };

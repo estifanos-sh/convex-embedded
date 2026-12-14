@@ -88,6 +88,7 @@ impl Upload<'_> {
             .object("upload")
             .text("sha256", &self.pending.sha256)
             .number("size", self.pending.size)
+            .value("sealed", ::value::Value::Boolean(self.pending.sealed))
             .request())
     }
 

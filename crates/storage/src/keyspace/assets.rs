@@ -21,6 +21,7 @@ fn file_encode(file: &FileMetadata) -> Vec<u8> {
         .opt_text(file.source.as_deref())
         .int(file.created_time)
         .int(file.updated_time)
+        .flag(file.sealed)
         .into_bytes()
 }
 
@@ -34,6 +35,7 @@ fn file_decode(storage_id: String, bytes: &[u8]) -> Result<FileMetadata, Storage
         source: values.opt_text()?,
         created_time: values.int()?,
         updated_time: values.int()?,
+        sealed: values.flag()?,
     })
 }
 
@@ -52,6 +54,7 @@ fn upload_encode(upload: &PendingUpload) -> Vec<u8> {
         )
         .int(upload.created_time)
         .int(upload.updated_time)
+        .flag(upload.sealed)
         .into_bytes()
 }
 
@@ -75,15 +78,18 @@ fn upload_decode(local_storage_id: String, bytes: &[u8]) -> Result<PendingUpload
             })
         })
         .transpose()?;
+    let created_time = values.int()?;
+    let updated_time = values.int()?;
     Ok(PendingUpload {
         local_storage_id,
         sha256,
         size,
         content_type,
+        sealed: values.flag()?,
         lease,
         receipt,
-        created_time: values.int()?,
-        updated_time: values.int()?,
+        created_time,
+        updated_time,
     })
 }
 
@@ -96,6 +102,7 @@ fn download_columns(record: Record, download: &PendingDownload) -> Record {
         .opt_text(file.content_type.as_deref())
         .int(file.created_time)
         .text(&file.url)
+        .flag(file.sealed)
 }
 
 fn download_decode(
@@ -112,6 +119,7 @@ fn download_decode(
             content_type: values.opt_text()?,
             created_time: values.int()?,
             url: values.text()?,
+            sealed: values.flag()?,
         },
     })
 }

@@ -7,6 +7,7 @@ import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
 import type { Reserve, Bind, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Replayed } from "../../../../docs/spec/files/storage.yaml";
+import type { Stated } from "../../../../docs/spec/fields/sealed.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -40,6 +41,17 @@ export const bind = mutation({
     await Stamp.admit(ctx, row);
     return await new Uploads(ctx).bind(args.request);
   },
+});
+
+/** {@link Stated} */
+export const sealed = query({
+  get args() {
+    return { storageIds: v.array(v.string()) };
+  },
+  get returns() {
+    return v.array(v.string());
+  },
+  handler: async (ctx, args) => await Uploads.sealed(ctx.db, args.storageIds),
 });
 
 /** {@link Provenance} */

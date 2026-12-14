@@ -1631,6 +1631,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     noted(&mut world, judged)?;
     renoted(&mut world, judged)?;
     deleted(&mut world, judged)?;
+    plainfile(pack, dir, judged)?;
     let traced: Vec<String> = world
         .peers
         .iter()
@@ -3002,6 +3003,93 @@ fn unplaced(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         format!(
             "alice added an argument-only sealed bonus of 7 to secret 1: {}; {images} after-image(s) pushed as j; rejected {rejected:?}; her list's salary {was:?} then {now:?}",
             rewarded.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `plainfile`: a device of its own, offline, stores a plain file of `application/octet-stream`
+/// whose bytes begin as a PNG's, names it in a plain argument and reads its URL. Its record states
+/// it plain, so the device serves it as stored and never reads its bytes as an envelope
+/// (docs/spec/fields/sealed.yaml, Stated, Served).
+fn plainfile(pack: &str, dir: &Path, judged: &mut Judged) -> Result<(), String> {
+    let mut driven = Driven::apart(pack, &dir.join("plainfile"))?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Stage { call, url: None }])?;
+    let Some(CoreAnswer::Transfer {
+        transfer: Some(transfer),
+    }) = driven.settled(call)
+    else {
+        return Err("the core lent no stage".to_owned());
+    };
+    let png = [
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R',
+    ];
+    let bytes: Vec<u8> = png.iter().copied().cycle().take(4096).collect();
+    let _appended = driven.core.call(
+        super::device::now(driven.step),
+        &binding::store_transfer_append(transfer.op, &bytes),
+    );
+    let storage_id = value::Minted {
+        table: "_storage",
+        bits: [0x5A; 16],
+    }
+    .text();
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Write {
+        call,
+        op: transfer.op,
+        input: binding::FileStoreInput {
+            storage_id: storage_id.clone(),
+            content_type: Some("application/octet-stream".to_owned()),
+            source: Some("generateUploadUrl".to_owned()),
+            sha256: None,
+            created_time: 1,
+            updated_time: 1,
+        },
+    }])?;
+    let written = matches!(driven.settled(call), Some(CoreAnswer::Written { .. }));
+    let run = Value::String(format!("{RUN}-plainfile"));
+    let attached = driven.call(
+        CallKind::Mutation,
+        "attachments:attach",
+        &object(&[
+            ("run", run.clone()),
+            ("n", Value::Float64(1.0)),
+            ("file", Value::String(storage_id)),
+        ]),
+    );
+    let read = driven.call(
+        CallKind::Query,
+        "attachments:urls",
+        &object(&[("run", run)]),
+    );
+    let served = read
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .is_some_and(|rows| match rows {
+            Value::Array(rows) => {
+                rows.len() == 1
+                    && rows
+                        .iter()
+                        .all(|row| row.get("url").and_then(Value::as_str).is_some())
+            }
+            _ => false,
+        });
+    judged.check(
+        "plainfile",
+        written && attached.is_ok() && served,
+        format!(
+            "a device stored a plain octet-stream file whose bytes begin as a PNG's: {}; named it plain: {}; its URL read: {}",
+            if written { "stored" } else { "not stored" },
+            attached.as_ref().map_or_else(Clone::clone, |_| "named".to_owned()),
+            match &read {
+                Ok(Some(rows)) => format!("{rows:?}"),
+                Ok(None) => "never settled".to_owned(),
+                Err(error) => error.clone(),
+            },
         ),
     );
     Ok(())

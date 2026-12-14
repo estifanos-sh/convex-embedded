@@ -182,6 +182,7 @@ impl File<'_> {
                 source,
                 created_time,
                 updated_time,
+                sealed: false,
             };
             txn.atomic(|| {
                 if named {

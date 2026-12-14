@@ -49,6 +49,7 @@ const pushRequestValidator = () =>
       localStorageId: v.string(),
       sha256: v.string(),
       size: v.number(),
+      sealed: v.boolean(),
       contract: contractValidator(),
       epoch: epochValidator(),
     }),
@@ -286,7 +287,7 @@ export class Push {
         );
       }
       const bound = await ctx.runMutation(component.protocol.reserve, {
-        request: { ...key, sha256: request.sha256, size: request.size },
+        request: { ...key, sha256: request.sha256, size: request.size, sealed: request.sealed },
         epoch: request.epoch,
       });
       return bound === null

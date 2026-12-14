@@ -225,6 +225,7 @@ fn file(full: bool) -> FileMetadata {
         source: text(full, "hosted"),
         created_time: 1,
         updated_time: 2,
+        sealed: full,
     }
 }
 
@@ -234,6 +235,7 @@ fn upload(id: String, lease: Lease, full: bool) -> PendingUpload {
         sha256: "digest".to_owned(),
         size: 3,
         content_type: text(full, "text/plain"),
+        sealed: full,
         lease,
         receipt: full.then(|| UploadReceipt {
             storage_id: "hosted".to_owned(),
@@ -1124,6 +1126,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                             content_type: text(full, "text/plain"),
                             created_time: 1,
                             url: "https://files/hosted".to_owned(),
+                            sealed: full,
                         },
                     },
                 )?;

@@ -2,7 +2,7 @@
 
 use binding::Failure;
 use seal::{Bound, Entropy, HANDLE, Key, Stream};
-use storage::{CHUNK_ROOM, FileMetadata, IdMappingContent, SEALED, StorageError};
+use storage::{CHUNK_ROOM, FileMetadata, IdMappingContent, StorageError};
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
@@ -352,7 +352,7 @@ impl Sealer {
         store: &storage::Step<'_>,
         metadata: &FileMetadata,
     ) -> Result<Option<Plain>, Unread> {
-        if metadata.content_type.as_deref() != Some(SEALED) || !self.filing() {
+        if !metadata.sealed || !self.filing() {
             return Ok(None);
         }
         let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {
@@ -382,7 +382,7 @@ impl Sealer {
         metadata: &FileMetadata,
         (audience, place): ((&str, &str), (&str, &str)),
     ) -> Result<Option<Plain>, Unread> {
-        if metadata.content_type.as_deref() != Some(SEALED) {
+        if !metadata.sealed {
             return Ok(None);
         }
         let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {

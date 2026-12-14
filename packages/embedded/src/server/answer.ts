@@ -42,6 +42,7 @@ import type {
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Digest } from "../../../../docs/spec/files/storage.yaml";
 import type { Rows, Union } from "../../../../docs/spec/files/hosted.yaml";
+import type { Stated } from "../../../../docs/spec/fields/sealed.yaml";
 
 const pageFileValidator = () =>
   v.object({
@@ -54,6 +55,7 @@ const pageFileValidator = () =>
         contentType: v.optional(v.string()),
         creationTime: v.number(),
         url: v.string(),
+        sealed: v.boolean(),
       }),
     ),
   });
@@ -430,14 +432,26 @@ export class Answer {
     };
   }
 
-  /** {@link Rows} */
+  /** {@link Rows}, {@link Stated} */
   async #files(
     sent: readonly Sent[],
     stored: ReadonlyMap<string, StoredFile | null>,
     sized: Sized,
   ): Promise<void> {
     if (stored.size === 0) return;
-    for (const id of [...new Set(sent.flatMap((row) => row.files))].sort()) {
+    const ids = [...new Set(sent.flatMap((row) => row.files))].sort();
+    const hosted = ids.flatMap((id) => {
+      const held = stored.get(id) ?? null;
+      return held === null ? [] : [held.storageId];
+    });
+    const sealed = new Set(
+      hosted.length === 0
+        ? []
+        : await this.ctx.runQuery(this.installation.component.protocol.sealed, {
+            storageIds: hosted,
+          }),
+    );
+    for (const id of ids) {
       const held = stored.get(id) ?? null;
       const url = held === null ? null : await this.ctx.storage.getUrl(held.storageId);
       await sized.add("files", {
@@ -453,6 +467,7 @@ export class Answer {
                   : {}),
                 creationTime: Math.floor(held.document._creationTime),
                 url,
+                sealed: sealed.has(held.storageId),
               },
       });
     }

@@ -97,6 +97,18 @@ Attached:
     plain, and refuses `EMBEDDED_INVALID_ARGUMENT` one this device holds sealed.
   from: [File, Call, Unkeyed, Audience, files/upload.Order, principles.NoLoss, principles.Typed]
 
+Stated:
+  rule: >-
+    A file's own record states whether its bytes are an envelope (File), and nothing else decides
+    it, neither its content type nor its bytes: the device records it of a file it seals
+    (Attached), its reservation carries it to the deployment, which keeps it with the upload
+    (files/upload.yaml, Reserve), and a page that discloses the file states it from that upload
+    (files/hosted.yaml, Rows). A file no reservation states sealed, one the deployment or a plain
+    upload stored, is plain whatever its content type and bytes, served as stored and never read
+    as an envelope; one stated sealed is opened as Served states. The frozen outbox spells a
+    sealed file's record by its source, `sealed` (storage/outbox.md, Items).
+  from: [File, Attached, files/upload.Reserve, files/hosted.Rows, principles.Explicit]
+
 Served:
   rule: >-
     `get`, `getMetadata` and `db.system.get("_storage", id)` of a sealed file answer its envelope,
