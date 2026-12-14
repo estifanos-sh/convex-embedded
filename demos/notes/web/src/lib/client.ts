@@ -1,4 +1,8 @@
-import { ConvexEmbeddedClient, EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
+import {
+  ConvexEmbeddedClient,
+  EmbeddedError,
+  UploadFetch,
+} from "@estifanos-sh/convex-embedded/browser";
 
 import { Clock } from "../../../lib/clock";
 import { Failures } from "../../../lib/failure";
@@ -11,6 +15,9 @@ import { Titles } from "./titles";
 import { Viewport } from "./viewport";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
+
+/** Fulfills the device-local upload URLs `generateUploadUrl` answers (runtime/client.yaml, Uploaded). */
+export const upload = new UploadFetch(client).fetch;
 
 export const failures = new Failures(EmbeddedError);
 

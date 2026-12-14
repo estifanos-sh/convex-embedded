@@ -4,6 +4,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { decodeUploaded, fileUrl, type Blocks } from "../../../lib/blocks";
 import { Signal } from "../../../lib/signal";
+import { upload } from "./client";
 
 /** Where an upload stands: storing its bytes on the device, or refused with why. */
 export type UploadState = { kind: "unstored" } | { kind: "failed" };
@@ -42,7 +43,7 @@ export class Upload {
     try {
       const { file } = this;
       const contentType = file.type || "application/octet-stream";
-      const answer = await fetch(await this.blocks.uploadUrl(), {
+      const answer = await upload(await this.blocks.uploadUrl(), {
         method: "POST",
         headers: { "Content-Type": contentType },
         body: file,

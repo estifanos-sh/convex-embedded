@@ -19,7 +19,7 @@ as the demo places an image in a page, one path for a shared and a private space
     try {
       const { file } = this;
       const contentType = file.type || "application/octet-stream";
-      const answer = await fetch(await this.blocks.uploadUrl(), {
+      const answer = await upload(await this.blocks.uploadUrl(), {
         method: "POST",
         headers: { "Content-Type": contentType },
         body: file,
