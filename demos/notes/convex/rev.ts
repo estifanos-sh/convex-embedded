@@ -8,6 +8,7 @@ import { discard, restore as restored, save } from "./lib/saved";
 import { savedProps, savedRich } from "./schema";
 
 const history = revisions("pages");
+const blocked = revisions("blocks");
 
 /** A revision as a result: its row named by the table's id, so a replay maps it as the device's. */
 const revisionResult = v.object({ ...revisionValidator.fields, rowId: v.id("pages") });
@@ -35,6 +36,31 @@ export const list = replicated.query({
   handler: async (ctx, { id, paginationOpts }) => {
     await reach(ctx, id, "viewer");
     return await history.list(ctx, id, paginationOpts);
+  },
+});
+
+/**
+ * The page's newest revision across its row and its blocks' rows, null when it has none. A block
+ * write the deployment refused (one a lock turned away) is kept as a `rejected` revision of the
+ * block's row, never the page's, so the page reads each of its blocks' newest too: its blocks
+ * through `by_page` and one revision each, what the page's blocks touch and no more.
+ */
+export const newest = replicated.query({
+  args: { id: v.id("pages") },
+  returns: v.union(revisionValidator, v.null()),
+  handler: async (ctx, { id }) => {
+    await reach(ctx, id, "viewer");
+    const one = { cursor: null, numItems: 1 };
+    let newest: Infer<typeof revisionValidator> | null =
+      (await history.list(ctx, id, one)).page[0] ?? null;
+    for await (const block of ctx.db
+      .query("blocks")
+      .withIndex("by_page", (q) => q.eq("page", id))) {
+      const held = (await blocked.list(ctx, block._id, one)).page[0];
+      if (held !== undefined && (newest === null || held.createdAt > newest.createdAt))
+        newest = held;
+    }
+    return newest;
   },
 });
 

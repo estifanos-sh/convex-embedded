@@ -415,11 +415,7 @@ function Saving(props: { status: Signal<EditorStatus | null> }): ReactElement | 
  */
 function Refusal(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
-  const listed = useQuery(api.rev.list, {
-    id: props.page,
-    paginationOpts: { cursor: null, numItems: 1 },
-  });
-  const refused = refusal(listed?.page ?? []);
+  const refused = refusal(useQuery(api.rev.newest, { id: props.page }));
   if (refused === undefined) return null;
   return (
     <Alert className="mb-4" variant="destructive">
@@ -954,12 +950,8 @@ function SpaceLine(props: { space: Space }): ReactElement {
  */
 function Refused(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
-  const listed = useQuery(api.rev.list, {
-    id: props.page,
-    paginationOpts: { cursor: null, numItems: 1 },
-  });
+  const refused = refusal(useQuery(api.rev.newest, { id: props.page }));
   const answer = useQuery(api.pages.get, { id: props.page });
-  const refused = refusal(listed?.page ?? []);
   if (refused === undefined || answer === undefined || answer === null) return null;
   return (
     <Line

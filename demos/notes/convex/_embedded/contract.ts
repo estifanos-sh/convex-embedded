@@ -109,6 +109,7 @@ const entries = {
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
+    newest: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
@@ -143,7 +144,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "a13ea9a1c7440abcecdc29bb88be67a3b435fec415a7796caecd90be0ba3abc8";
+export const moduleGraphHash = "18e8b7528f2c5ee156894b10d3b35da1a632c06ea52349669f03451ecffab0b2";
 
 export const schemaHash = "5de3f1d27f56605c283147e34ba84f48540e1fef70a2827aff5adf4bb865e733";
 

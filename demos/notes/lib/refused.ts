@@ -6,14 +6,14 @@ import type { api } from "../convex/_generated/api.ts";
 export type Revision = FunctionReturnType<typeof api.rev.list>["page"][number];
 
 /**
- * The write of a page the deployment refused that needs you: its newest revision, while that is a
- * `rejected` one. A restore or a save of the page lands a newer revision and so clears it; a write
- * the device ran is refused only here, never by its call (docs/spec/runtime/client.yaml).
+ * The write of a page the deployment refused that needs you: the page's newest revision across its
+ * row and its blocks' rows (`rev:newest`), while that is a `rejected` one. A restore or a save of
+ * the page lands a newer revision and so clears it; a write the device ran is refused only as that
+ * revision, never by its call (docs/spec/runtime/client.yaml).
  */
 export function refusal<R extends Pick<Revision, "origin">>(
-  newestFirst: readonly R[],
+  newest: R | null | undefined,
 ): R | undefined {
-  const newest = newestFirst[0];
   return newest?.origin === "rejected" ? newest : undefined;
 }
 

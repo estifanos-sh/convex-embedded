@@ -12,10 +12,11 @@ const $transports = new Transports($app, "rev").register([
   "create",
   "get",
   "list",
+  "newest",
   "remove",
   "restore",
 ]);
 
-export const { blocks, create, get, list, remove, restore } = $transports;
+export const { blocks, create, get, list, newest, remove, restore } = $transports;
 
 export const embeddedRun = new Transports($app, "rev").runs();

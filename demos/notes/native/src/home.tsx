@@ -2,7 +2,7 @@ import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { pinned } from "$local/pins";
 import { list as recentList } from "$local/recent";
-import { usePaginatedQuery, useQuery } from "convex/react";
+import { useQuery } from "convex/react";
 import { useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -228,9 +228,8 @@ function Refused({
 }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
-  const revisions = usePaginatedQuery(api.rev.list, { id: page }, { initialNumItems: 1 });
+  const newest = refusal(useQuery(api.rev.newest, { id: page }));
   const [later, setLater] = useState(false);
-  const newest = refusal(revisions.results);
   if (later || newest === undefined) return null;
   const review = () => navigator.push({ kind: "history", space, page });
   const said = `${why(newest)} It’s kept in the page’s history.`;
