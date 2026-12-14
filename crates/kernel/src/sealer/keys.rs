@@ -1009,6 +1009,8 @@ pub(crate) struct Keys {
     pages: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Ordered
     signing: BTreeMap<Digest, Signed>,
+    /// docs/spec/sync/keys.yaml, Rooted
+    naming: BTreeMap<(String, String), Digest>,
     /// docs/spec/sync/keys.yaml, Ordered
     signed: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Recovery
@@ -1099,6 +1101,8 @@ pub(crate) struct Counted {
     /// docs/spec/sync/keys.yaml, Reappended; docs/spec/sync/sealer.yaml, Counted
     pub(crate) reappended: u64,
     pub(crate) dropped: [u64; reappends::Dropped::COUNT],
+    /// docs/spec/sync/keys.yaml, Rooted; docs/spec/sync/sealer.yaml, Counted
+    pub(crate) rooting: u64,
 }
 
 const fn kind_byte(kind: Kind) -> u8 {
@@ -1313,6 +1317,7 @@ impl Keys {
             proposals: BTreeMap::new(),
             pages: BTreeMap::new(),
             signing: BTreeMap::new(),
+            naming: BTreeMap::new(),
             signed: BTreeMap::new(),
             recovering: None,
             recovery: None,
@@ -1353,8 +1358,29 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Rooted
     fn rooting(&self, name: &(String, String)) -> bool {
-        self.rootings()
-            .any(|rooting| rooting.name.as_ref() == Some(name))
+        self.naming.contains_key(name)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Rooted
+    fn hold_signed(&mut self, signed: Signed) {
+        let rooted = signed.rooted();
+        if let Some(name) = &rooted.name {
+            self.naming.insert(name.clone(), rooted.root);
+        }
+        self.signing.insert(rooted.root, signed);
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Rooted
+    fn unsign(&mut self, root: &Digest) -> Option<Rooted> {
+        let rooted = match self.signing.remove(root)? {
+            Signed::Sent { rooted, .. } | Signed::Asked(rooted) => rooted,
+        };
+        if let Some(name) = &rooted.name
+            && self.naming.get(name) == Some(root)
+        {
+            self.naming.remove(name);
+        }
+        Some(rooted)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -1366,20 +1392,16 @@ impl Keys {
     fn sign(&mut self, id: u64, rooted: Rooted) {
         self.hold_root(&rooted);
         self.signed.insert(id, rooted.root);
-        self.signing
-            .insert(rooted.root, Signed::Sent { id, rooted });
+        self.hold_signed(Signed::Sent { id, rooted });
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
     fn answered_root(&mut self, id: u64) -> Option<Rooted> {
         let root = self.signed.remove(&id)?;
-        match self.signing.remove(&root)? {
-            Signed::Sent { id: sent, rooted } if sent == id => Some(rooted),
-            other => {
-                self.signing.insert(root, other);
-                None
-            }
+        if !matches!(self.signing.get(&root), Some(Signed::Sent { id: sent, .. }) if *sent == id) {
+            return None;
         }
+        self.unsign(&root)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Succeeded

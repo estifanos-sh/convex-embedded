@@ -442,18 +442,15 @@ impl Keys {
                 return self.answered_proposal(root);
             }
         }
-        self.signing.insert(
+        self.hold_signed(Signed::Asked(Rooted {
+            name: Some(name),
             root,
-            Signed::Asked(Rooted {
-                name: Some(name),
-                root,
-                tip,
-                entries,
-                opened,
-                owed,
-                calls,
-            }),
-        );
+            tip,
+            entries,
+            opened,
+            owed,
+            calls,
+        }));
     }
 
     /// docs/spec/sync/sealer.yaml, Owes

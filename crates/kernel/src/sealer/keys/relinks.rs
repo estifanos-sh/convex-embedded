@@ -208,6 +208,7 @@ impl Keys {
         keyed: bool,
     ) -> Result<(), seal::SealError> {
         let rooting = self.rooting(name);
+        self.counted.rooting += 1;
         let held = self
             .audiences
             .get(name)

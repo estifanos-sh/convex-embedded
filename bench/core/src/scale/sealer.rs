@@ -2461,6 +2461,18 @@ fn paged_root(seed: Digest, dir: &Path, n: usize) -> Result<(u64, u64, bool), St
     Ok((refused, kept, sealed))
 }
 
+/// The in-flight roots a device's checks visited rooting `n` rows of its own in one turn, none
+/// answered (docs/spec/sync/keys.yaml, Rooted; principles.Cost).
+fn rooting_visits(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    let rows: Vec<String> = (0..n).map(row).collect();
+    device.root_rows(TABLE, &rows)
+}
+
 /// What a creator's device does once a session ended before the deployment answered its `Named`
 /// entry and its first sender record (docs/spec/sync/keys.yaml, Ordered, Hosted).
 struct Unwaited {
@@ -3424,7 +3436,25 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's root in flight across a restart, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
         lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
     ));
-    Ok(reroots && lapsed && waits && kept)
+    let visits = (
+        rooting_visits([20; 32], 10)?,
+        rooting_visits([20; 32], 100)?,
+    );
+    let flat = visits.0 > 0 && visits.1 <= 2 * 10 * visits.0;
+    lines.push(super::gate(
+        "sealer: checks whether a row is rooting, n rows rooted in one turn",
+        "visited",
+        "roots",
+        (10, 100),
+        visits,
+        "at most 2x a root at 10n",
+        flat,
+    ));
+    lines.push(format!(
+        "sealer: in-flight roots visited checking whether a row is rooting: {} rooting 10 rows, {} rooting 100",
+        visits.0, visits.1
+    ));
+    Ok(reroots && lapsed && waits && kept && flat)
 }
 
 fn refused_roots(lines: &mut Vec<String>) -> Result<bool, String> {

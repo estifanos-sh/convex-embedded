@@ -220,6 +220,17 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
+    /// docs/spec/sync/keys.yaml, Rooted
+    pub fn root_rows(&mut self, table: &str, rows: &[String]) -> Result<u64, String> {
+        let before = self.keys.counted.rooting;
+        for row in rows {
+            self.keys
+                .root_row(&mut self.entropy, &(table.to_owned(), row.clone()), false)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(self.keys.counted.rooting - before)
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub const fn pruned(&self) -> u64 {

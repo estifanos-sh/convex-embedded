@@ -11,7 +11,7 @@ impl Keys {
     /// docs/spec/sync/remote.yaml, Ended; docs/spec/sync/keys.yaml, Ordered
     pub(super) fn unanswered(&mut self, id: u64) -> bool {
         if let Some(rooting) = self.answered_root(id) {
-            self.signing.insert(rooting.root, Signed::Asked(rooting));
+            self.hold_signed(Signed::Asked(rooting));
             return true;
         }
         if let Some(sent) = self.unsent.remove(&id) {
@@ -34,13 +34,11 @@ impl Keys {
         root: &Digest,
         result: Result<&Value, &remote::KeyringRefusal>,
     ) -> bool {
-        let rooting = match self.signing.remove(root) {
-            Some(Signed::Asked(rooting)) => rooting,
-            Some(sent) => {
-                self.signing.insert(*root, sent);
-                return false;
-            }
-            None => return false,
+        if !matches!(self.signing.get(root), Some(Signed::Asked(_))) {
+            return false;
+        }
+        let Some(rooting) = self.unsign(root) else {
+            return false;
         };
         let held = result.ok().and_then(|value| number(value.get("length")));
         let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
