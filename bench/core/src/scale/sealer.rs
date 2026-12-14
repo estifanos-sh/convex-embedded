@@ -1961,6 +1961,126 @@ fn created(seed: Digest, dir: &Path, late: usize) -> Result<(u64, u64), String> 
     Ok((roots, sealed))
 }
 
+/// What a creator's device does across a restart after the deployment refused the first root it
+/// appended for its own new audience (docs/spec/sync/keys.yaml, Ordered, Hosted).
+struct Rerooted {
+    /// Whether the restarted device holds the refused root as its audience's.
+    held: bool,
+    /// Whether the restarted device reads the refused root's entries.
+    read: bool,
+    /// The roots the deployment filed for the audience once it answers appends again.
+    roots: u64,
+    /// Whether the creator's online seal to its audience sealed at the end.
+    sealed: u64,
+}
+
+/// One round of `device` against `filed`: its turn, each append answered, the first root of
+/// `audience` refused while `refused` is `None` and named there, and each read answered.
+fn reroot_round(
+    device: &mut Sealing,
+    store: &EmbeddedStore,
+    filed: &mut Filed,
+    audience: &str,
+    refused: &mut Option<Digest>,
+) -> Result<(), String> {
+    device.turn(store)?;
+    let mut answers = Vec::new();
+    for append in device.appends() {
+        let root = match append.args.get("entries") {
+            Some(Value::Array(entries)) => match entries.first() {
+                Some(Value::Bytes(bytes)) => {
+                    let entry = decoded(bytes)?;
+                    match &entry.body.op {
+                        Op::Root { name, .. } if Filed::named(name) == audience => {
+                            Some(entry.digest().map_err(fail)?)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let result = match (root, *refused) {
+            (Some(root), None) => {
+                *refused = Some(root);
+                Err(remote::KeyringRefusal::plain("refused".to_owned()))
+            }
+            _ => filed
+                .append(&append.args)
+                .map_err(remote::KeyringRefusal::plain),
+        };
+        answers.push(remote::KeyringAnswer::Appended {
+            id: append.id,
+            result,
+        });
+    }
+    for (key, read) in device.reads() {
+        if let Some(value) = filed.answer(&key, &read, "owner") {
+            answers.push(remote::KeyringAnswer::Read {
+                key,
+                result: Ok(value),
+            });
+        }
+    }
+    device.answer(answers);
+    Ok(())
+}
+
+/// A creator's device whose first root of the vault its own push inserted the deployment refused,
+/// restarted from its store once the refusal was answered, then run against a deployment that
+/// files its appends (docs/spec/sync/keys.yaml, Ordered, Hosted; docs/spec/sync/sealer.yaml, Asked).
+fn rerooted(seed: Digest, dir: &Path) -> Result<Rerooted, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = crate::fixture::minted(TABLE, 0);
+    let row = crate::fixture::minted(MEMBERS, 0);
+    let hosted = (
+        super::store::numbered_id(200, 1),
+        super::store::numbered_id(201, 1),
+    );
+    let store = created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{vault}");
+    let mut refused = None;
+    for round in 0..16 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        reroot_round(&mut device, &store, &mut filed, &audience, &mut refused)?;
+        if refused.is_some() {
+            break;
+        }
+    }
+    let Some(refused) = refused else {
+        return Err("a creator that appended no root of its audience".to_owned());
+    };
+    let mut device = restart(device, &owner.seed, "owner", &store, [seed[0] ^ 1; 32])?;
+    let held = device.sealing_root((TABLE, &vault)).0 == Some(refused);
+    let read = device
+        .reads()
+        .contains_key(&format!("entries:{}", Hex::encode(&refused)));
+    let mut answered = Some(refused);
+    for _ in 0..16 {
+        reroot_round(&mut device, &store, &mut filed, &audience, &mut answered)?;
+    }
+    let sealed = u64::from(
+        device
+            .seal_online((TABLE, &vault), FIELD, b"sealed")
+            .is_ok(),
+    );
+    let roots =
+        u64::try_from(filed.names.get(&audience).map_or_default(Vec::len)).unwrap_or(u64::MAX);
+    Ok(Rerooted {
+        held,
+        read,
+        roots,
+        sealed,
+    })
+}
+
 /// A writer device of `account`, signed in as `user`, in an audience whose log the owner's store
 /// `owner` holds: every account's log, its own wrapped, its wrap of the audience's first key, and
 /// an audience of its own it admitted the owner's account `inviter` to, so it trusts the owner.
@@ -2692,6 +2812,24 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
     let (roots, sealed) = created([13; 32], &dir, 0)?;
     let (_, sealed_late) = created([13; 32], &dir, 1)?;
     let (_, sealed_later) = created([13; 32], &dir, 2)?;
+    let rerooted = rerooted([16; 32], &dir)?;
+    let reroots = !rerooted.held && !rerooted.read && rerooted.roots == 1 && rerooted.sealed == 1;
+    lines.push(super::gate(
+        "sealer: a creator's refused root of its own new audience after a restart",
+        "held",
+        "roots",
+        (1, 1),
+        (
+            u64::from(rerooted.held || rerooted.read),
+            u64::from(rerooted.held || rerooted.read),
+        ),
+        "= 0, then rooted again and sealed",
+        reroots,
+    ));
+    lines.push(format!(
+        "sealer: a creator's root its deployment refused, restarted from its store: held {}; read {}; roots filed once appends are answered {}; sealed {}",
+        rerooted.held, rerooted.read, rerooted.roots, rerooted.sealed
+    ));
     let read = (handles([14; 32], 10)?, handles([15; 32], 100)?);
     let reread = read.0 == (2, 1) && read.1 == (2, 1);
     lines.push(super::gate(
@@ -2762,7 +2900,7 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a removal across a crash: owed at open {}; Remove entries {}; Key entries {}; entries appended by a second open {}",
         crashed.owed, crashed.removes, crashed.keys, crashed.again
     ));
-    Ok(held)
+    Ok(held && reroots)
 }
 
 fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {

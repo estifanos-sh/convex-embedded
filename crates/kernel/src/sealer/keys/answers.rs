@@ -36,6 +36,7 @@ impl Keys {
                 self.roots.remove(&rooting.root);
             }
             self.unkept.logs.retain(|(root, _)| *root != rooting.root);
+            self.unkept.wraps.retain(|wrap| wrap.root != rooting.root);
         }
         self.reowe(rooting.owed);
     }
@@ -482,6 +483,24 @@ impl Keys {
 
     /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn keep(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
+        // docs/spec/sync/keys.yaml, Ordered
+        let rooting = |root: &Digest| self.rootings.values().any(|rooting| rooting.root == *root);
+        let (logs, ordered): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unkept.logs)
+            .into_iter()
+            .partition(|(root, _)| rooting(root));
+        let (wraps, opened): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unkept.wraps)
+            .into_iter()
+            .partition(|wrap| rooting(&wrap.root));
+        self.unkept.logs = ordered;
+        self.unkept.wraps = opened;
+        let kept = self.kept(store);
+        self.unkept.logs.extend(logs);
+        self.unkept.wraps.extend(wraps);
+        kept
+    }
+
+    /// docs/spec/sync/sealer.yaml, Turn
+    fn kept(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         if self.unkept.logs.is_empty()
             && self.unkept.wraps.is_empty()
             && self.unkept.senders.is_empty()
