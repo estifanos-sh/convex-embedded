@@ -24,7 +24,7 @@ import type {
   Served,
   Stated,
 } from "../../../docs/spec/fields/sealed.yaml";
-import type { Added, Held, Unlock, Unlocked } from "../../../docs/spec/sync/keys.yaml";
+import type { Added, Held, Trusted, Unlock, Unlocked } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
@@ -134,23 +134,28 @@ class Member {
  *    so no plain write is a control);
  * 6. `unsealed`: a vault's first sealed write before its keyring is rooted waits online for
  *    the root's answer, refusing nothing, and the deployment runs it once, sealed ({@link Unkeyed});
- * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
- *    would decide, refuses `EMBEDDED_UNHELD` and writes no row ({@link Added});
+ * 7. `pending`: the inviter's `add` of B, whom its device pins no root of, runs on its device, which
+ *    holds the membership row it inserted with the vault (docs/spec/sync/pages.yaml, Release), and
+ *    commits; it owes no `Add` and no wrap of B, and `_embedded/keys:state` lists B in `unverified`
+ *    ({@link Added}, {@link Trusted});
  * 8. `forged`: the deployment's own insert of a membership row through the replicated builders
  *    refuses `EMBEDDED_UNHELD`, writing nothing; one written around them and delivered to the
  *    inviter wraps nobody, so C, whom it names, stays refused ({@link Added});
- * 9. `exact`: the refused add leaves no `Add` of B and B unwrapped, and the add the inviter's
- *    device then runs appends once: one `Add` of B and B's one wrap ({@link Added});
+ * 9. `exact`: the pending add leaves no `Add` of B and B unwrapped, and the inviter's pin of B's
+ *    fingerprint (`_embedded/keys:unlock`) appends twice, a `Pin` of B to its account's log and one
+ *    `Add` of B with B's one wrap to the vault's, and `unverified` names B no more ({@link Added},
+ *    {@link Trusted});
  * 10. `touched`: the inviter's write to the forged row appends nothing ({@link Added});
  * 11. `unread`: a run that reads a row the device does not hold and then inserts a membership
  *     refuses `EMBEDDED_UNHELD` and writes no row;
  * 12. `restarted`: the inviter adds D offline and closes before anything is sent; reopened
- *     online, the keyring holds exactly one `Add` of D and D's wrap;
- * 13. `forwarded`: the inviter's `remove` of D before it holds the vault's membership rows, which
- *     the deployment would decide, refuses `EMBEDDED_UNHELD`, deletes no row and appends nothing
- *     ({@link Added});
- * 14. `removed`: the `remove` its own device then runs appends once: one `Remove` of D and one
- *     fresh generation, which every later write seals under;
+ *     online, the add is pending, D in `unverified`, and the inviter's pin of D's fingerprint
+ *     leaves exactly one `Add` of D and D's wrap;
+ * 13. `forwarded`: B's `remove` of D, B's device holding none of the vault's membership rows,
+ *     throws there and is the deployment's to decide, which refuses it `EMBEDDED_UNHELD`, deleting
+ *     no row and appending nothing ({@link Added});
+ * 14. `removed`: the inviter's `remove` of D, run on its own device, appends once: one `Remove` of
+ *     D and one fresh generation, which every later write seals under;
  * 15. `file` ({@link File}, {@link Served}): A posts a 1 MiB file to a local upload URL and names
  *     it in `e.sealed(v.id("_storage"), "vault")`; the deployment's object holds none of its
  *     plaintext and spans 16 B more per 64 KiB chunk, a 22-byte header and `last`; B's device
@@ -168,7 +173,8 @@ class Member {
  * 17. `recorded` ({@link Traced}): every client above has its trace heard, as a shown devtools
  *     panel hears it, and mirrored into an OpenTelemetry tracer; no span, attribute, event or
  *     exported call holds a code typed into `_embedded/keys:unlock` or the outbox stage's sealed
- *     plaintext, and both hold the plain control's argument.
+ *     plaintext, and both hold the plain control's function, `vaults:ledger`, since a call's span
+ *     carries its function's name and no image of its arguments.
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -186,7 +192,6 @@ export class SealedCheck {
     const marks = new Marks(`${out}.backend.functions.jsonl`);
     const hosted = new ConvexHttpClient(url);
     const run = crypto.randomUUID().slice(0, 8);
-    const failures: string[] = [];
     let stage = "sign-up";
     let seen = "";
     const bounded = <T>(promise: Promise<T>): Promise<T> =>
@@ -224,17 +229,30 @@ export class SealedCheck {
     const [a, b, c, d] = members;
     if (a === undefined || b === undefined || c === undefined || d === undefined)
       verdict.fail("too few members");
+    const code = (error: unknown): string =>
+      text(record(error)?.code) ??
+      text(record(record(error)?.data)?.code) ??
+      String(error).slice(0, 300);
+
+    /** A watch's typed refusal ends the run at the step that waits on it. */
+    const watchRefused = (error: unknown): never =>
+      verdict.fail(`${stage}: a watch was refused ${code(error)}`);
     const watcher = new ConvexClient(url);
     watcher.setAuth(a.provider());
     const rooted = (args: Record<string, unknown>): Promise<void> =>
       bounded(
         new Promise<void>((resolve) => {
           new Stopper().watch((stop) =>
-            watcher.onUpdate(find, args, (roots: unknown) => {
-              if (!Array.isArray(roots) || roots.length === 0) return;
-              stop();
-              resolve();
-            }),
+            watcher.onUpdate(
+              find,
+              args,
+              (roots: unknown) => {
+                if (!Array.isArray(roots) || roots.length === 0) return;
+                stop();
+                resolve();
+              },
+              watchRefused,
+            ),
           );
         }),
       );
@@ -273,6 +291,18 @@ export class SealedCheck {
     const rootOf = async (user: string): Promise<string> =>
       text(((await roster_.query(find, { user })) as unknown[])[0]) ??
       verdict.fail(`no account root of ${user}`);
+    /** How many `Add` entries of the account root `member` a page of a keyring's log holds. */
+    const addsIn = (page: unknown, member: string): number => {
+      const entries = record(page)?.entries;
+      let adds = 0;
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        const bytes = record(entry)?.bytes;
+        if (!(bytes instanceof ArrayBuffer)) continue;
+        const { op } = readEntry(new Reader(new Uint8Array(bytes))).body;
+        if (op.op === "add" && Hex.encode(op.member.key) === member) adds += 1;
+      }
+      return adds;
+    };
     /** How many `Add` entries of `user`'s account the vault's keyring holds, as A reads it. */
     const addsOf = async (vault: string, user: string): Promise<number> => {
       roster_.setAuth(await a.rotate());
@@ -281,17 +311,10 @@ export class SealedCheck {
       })) as unknown[];
       const root = text(roots[0]);
       if (root === undefined) return 0;
-      const member = await rootOf(user);
-      const log = record(await roster_.query(entriesOf, { root, from: 0, count: 256 }));
-      const entries = Array.isArray(log?.entries) ? log.entries : [];
-      let adds = 0;
-      for (const entry of entries) {
-        const bytes = record(entry)?.bytes;
-        if (!(bytes instanceof ArrayBuffer)) continue;
-        const { op } = readEntry(new Reader(new Uint8Array(bytes))).body;
-        if (op.op === "add" && Hex.encode(op.member.key) === member) adds += 1;
-      }
-      return adds;
+      return addsIn(
+        await roster_.query(entriesOf, { root, from: 0, count: 256 }),
+        await rootOf(user),
+      );
     };
     /** How many `Remove` entries of `user`'s account, and how many `Key` entries, the vault's keyring holds. */
     const removalsOf = async (user: string): Promise<{ removes: number; keys: number }> => {
@@ -340,9 +363,28 @@ export class SealedCheck {
         name: { table: "vaults", row: vault },
       })) as unknown[];
       const root = text(roots[0]) ?? verdict.fail("the vault has no keyring");
+      const args = { root, member: await rootOf(member.user) };
+      // A first wrap waits on the `Add` that names the member: until it lands, the wrap's
+      // refusal is the deployment's true answer.
+      if (from === null)
+        await bounded(
+          new Promise<void>((resolve) => {
+            new Stopper().watch((stop) =>
+              watcher.onUpdate(
+                entriesOf,
+                { root, from: 0, count: 256 },
+                (page: unknown) => {
+                  if (addsIn(page, args.member) === 0) return;
+                  stop();
+                  resolve();
+                },
+                watchRefused,
+              ),
+            );
+          }),
+        );
       const own = new ConvexClient(url);
       own.setAuth(member.provider());
-      const args = { root, member: await rootOf(member.user) };
       await bounded(
         new Promise<void>((resolve) => {
           new Stopper().watch((stop) =>
@@ -354,7 +396,7 @@ export class SealedCheck {
                 stop();
                 resolve();
               },
-              () => undefined,
+              watchRefused,
             ),
           );
         }),
@@ -373,11 +415,6 @@ export class SealedCheck {
       const wrap = await own.query(wrapOf, { root, member: await rootOf(member.user) });
       return text(record(wrap)?.key) ?? null;
     };
-    const code = (error: unknown): string =>
-      text(record(error)?.code) ??
-      text(record(record(error)?.data)?.code) ??
-      String(error).slice(0, 300);
-
     stage = "accounts";
     for (const member of members) await rooted({ user: member.user });
 
@@ -409,7 +446,7 @@ export class SealedCheck {
       await bounded(a.device.idle());
     });
     if (early !== "written")
-      failures.push(`unsealed: the unrooted vault's sealed write online answered ${early}`);
+      verdict.fail(`unsealed: the unrooted vault's sealed write online answered ${early}`);
     const earlyHolder = new ConvexHttpClient(url);
     earlyHolder.setAuth(await a.rotate());
     const earlyVault =
@@ -424,70 +461,78 @@ export class SealedCheck {
         !new TextDecoder("latin1").decode(row.pay).includes(a.user),
     ).length;
     if (earlyStored.length !== 1 || earlySealed !== 1)
-      failures.push(
+      verdict.fail(
         `unsealed: the deployment holds ${earlyStored.length} rows of the early write, ${earlySealed} sealed, not one`,
       );
 
-    stage = "unheld";
-    // Before the inviter holds its own membership row, its device's `add` throws and the call is
-    // the deployment's to decide; the deployment refuses it EMBEDDED_UNHELD, writing no row, so
-    // no deployment run chooses whom a device wraps (docs/spec/sync/keys.yaml, Added).
+    stage = "pending";
+    // The inviter's device holds the membership row it inserted with the vault
+    // (docs/spec/sync/pages.yaml, Release), so it runs `add` and commits it; it pins no root of B,
+    // so the add is pending: no `Add`, no wrap, and B in `keys.state.unverified`
+    // (docs/spec/sync/keys.yaml, Added, Trusted).
     const rosters = new ConvexHttpClient(url);
     rosters.setAuth(await a.rotate());
-    let unheld = "";
-    const refusedAdd = await measure(async () => {
-      try {
-        await bounded(a.device.mutation(add, { vault: text(own) ?? vault, user: b.user }));
-        unheld = "added";
-      } catch (error) {
-        unheld = code(error);
-      }
+    /** Ends once `device`'s keys list `member` as a pending add. */
+    const unverifiedOf = (device: Replica, member: Member): Promise<void> =>
+      bounded(
+        new Promise<void>((resolve) => {
+          new Stopper().watch((stop) =>
+            device.watch<unknown>(
+              keysState,
+              {},
+              (state) => {
+                const unverified = record(state)?.unverified;
+                if (!Array.isArray(unverified) || !unverified.includes(member.user)) return;
+                stop();
+                resolve();
+              },
+              watchRefused,
+            ),
+          );
+        }),
+      );
+    /** `device` pins `member`'s account by its fingerprint, as a scan of their code does. */
+    const pin = async (device: Replica, member: Member): Promise<void> => {
+      const shown = record(await bounded(member.device.query(keysState, {})));
+      const fingerprint =
+        text(shown?.fingerprint) ?? verdict.fail(`${stage}: ${member.name} shows no fingerprint`);
+      await bounded(device.mutation(keysUnlock, { value: fingerprint }));
+    };
+    const pendingAdd = await measure(async () => {
+      await bounded(a.device.mutation(add, { vault: text(own) ?? vault, user: b.user }));
       await bounded(a.device.idle());
+      await unverifiedOf(a.device, b);
     });
-    const listed = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
-    if (unheld !== "EMBEDDED_UNHELD")
-      failures.push(`unheld: the inviter's unheld add answered ${unheld}`);
-    if (listed.some((row) => row.user === b.user))
-      failures.push("unheld: the refused add wrote B's membership row");
     const exact = {
-      refusedAppends: appends(refusedAdd),
-      refusedAdds: await addsOf(vault, b.user),
-      refusedWrapped: await wrapped(vault, b),
+      pendingAppends: appends(pendingAdd),
+      pendingAdds: await addsOf(vault, b.user),
+      pendingWrapped: await wrapped(vault, b),
       appends: 0,
       adds: 0,
     };
-    if (exact.refusedAdds !== 0 || exact.refusedWrapped)
-      failures.push(
-        `unheld: the refused add left ${exact.refusedAdds} Adds of B and B ${exact.refusedWrapped ? "wrapped" : "unwrapped"}`,
+    if (exact.pendingAppends !== 0 || exact.pendingAdds !== 0 || exact.pendingWrapped)
+      verdict.fail(
+        `pending: the add of B, whom A pins no root of, appended ${exact.pendingAppends} times and left ${exact.pendingAdds} Adds of B and B ${exact.pendingWrapped ? "wrapped" : "unwrapped"}`,
       );
 
     stage = "add";
-    // The inviter holds the vault's membership rows through a held query, so its own device runs
-    // `add`, and its own commit owes the `Add` and B's wrap (docs/spec/sync/keys.yaml, Added).
-    let stopRoster = (): void => undefined;
-    const holding = bounded(
-      new Promise<void>((resolve) => {
-        stopRoster = a.device.watch<Array<{ user: string }>>(
-          roster,
-          { vault },
-          (rows) => {
-            if (rows.some((row) => row.user === a.user)) resolve();
-          },
-          () => undefined,
-        );
-      }),
-    );
-    await holding;
+    // The inviter's pin of B's fingerprint, a `Pin` in its account's log, heals the pending add: its
+    // device owes the `Add` of B and B's wrap (docs/spec/sync/keys.yaml, Added, Trusted, Unlock).
     const added = await measure(async () => {
-      await bounded(a.device.mutation(add, { vault: text(own) ?? vault, user: b.user }));
+      await pin(a.device, b);
       await bounded(a.device.idle());
       await landed(vault, b);
     });
     exact.appends = appends(added);
     exact.adds = await addsOf(vault, b.user);
-    if (exact.appends !== 1 || exact.adds !== 1)
-      failures.push(
-        `add: the device's add appended ${exact.appends} times and the keyring holds ${exact.adds} Adds of B`,
+    const unverified = record(await bounded(a.device.query(keysState, {})))?.unverified;
+    if (exact.appends !== 2 || exact.adds !== 1)
+      verdict.fail(
+        `add: the pin of B appended ${exact.appends} times and the keyring holds ${exact.adds} Adds of B`,
+      );
+    if (!Array.isArray(unverified) || unverified.includes(b.user))
+      verdict.fail(
+        `add: after the pin of B, A's keys list ${JSON.stringify(unverified)} unverified`,
       );
     stage = "forged";
     // The deployment inserts C's membership itself and delivers it to the inviter, whose device
@@ -504,7 +549,7 @@ export class SealedCheck {
               stop();
               resolve(row._id);
             },
-            () => undefined,
+            watchRefused,
           ),
         );
       }),
@@ -517,20 +562,17 @@ export class SealedCheck {
       builders = code(error);
     }
     if (builders !== "EMBEDDED_UNHELD")
-      failures.push(
-        `forged: the deployment's own insert through the builders answered ${builders}`,
-      );
+      verdict.fail(`forged: the deployment's own insert through the builders answered ${builders}`);
     await hosted.mutation(forgeAround, { vault, user: c.user });
     const forgedRow = await forgedSeen;
     const forgedRows = ((await rosters.query(roster, { vault })) as Array<{ user: string }>).filter(
       (row) => row.user === c.user,
     ).length;
     if (forgedRows !== 1)
-      failures.push(
+      verdict.fail(
         `forged: the deployment holds ${forgedRows} membership rows of C, not the one written around the builders`,
       );
     await bounded(a.device.idle());
-    stopRoster();
 
     stage = "touched";
     // A write to the membership row the deployment filed is no insert: it adds nobody
@@ -541,7 +583,7 @@ export class SealedCheck {
     });
     const touched = { appends: appends(touchedUsage), adds: await addsOf(vault, c.user) };
     if (touched.appends !== 0 || touched.adds !== 0)
-      failures.push(
+      verdict.fail(
         `touched: a write to the forged row appended ${touched.appends} times and the keyring holds ${touched.adds} Adds of C`,
       );
 
@@ -565,9 +607,9 @@ export class SealedCheck {
     const unreadRows = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
     const unreadAdds = await addsOf(vault, d.user);
     if (unread !== "EMBEDDED_UNHELD")
-      failures.push(`unread: the add after a withheld read answered ${unread}`);
+      verdict.fail(`unread: the add after a withheld read answered ${unread}`);
     if (unreadRows.some((row) => row.user === d.user) || unreadAdds !== 0)
-      failures.push(`unread: the refused add wrote D's row or left ${unreadAdds} Adds of D`);
+      verdict.fail(`unread: the refused add wrote D's row or left ${unreadAdds} Adds of D`);
 
     stage = "restarted";
     // The inviter commits D's membership offline and closes before anything is sent; reopened
@@ -581,7 +623,7 @@ export class SealedCheck {
           (rows) => {
             if (rows.some((row) => row.user === a.user)) resolve();
           },
-          () => undefined,
+          watchRefused,
         );
       }),
     );
@@ -602,26 +644,30 @@ export class SealedCheck {
       )
         verdict.fail("a was not admitted again");
       await bounded(reopenedWriter.idle());
+      await unverifiedOf(reopenedWriter, d);
+      await pin(reopenedWriter, d);
+      await bounded(reopenedWriter.idle());
       await landed(vault, d);
     });
     const restarted = { appends: appends(restartedUsage), adds: await addsOf(vault, d.user) };
     if (restarted.adds !== 1)
-      failures.push(`restarted: the keyring holds ${restarted.adds} Adds of D after a restart`);
+      verdict.fail(`restarted: the keyring holds ${restarted.adds} Adds of D after a restart`);
 
     stage = "forwarded";
-    // The reopened inviter holds no membership row, so its device's `remove` throws and the call
-    // is the deployment's to decide; the deployment refuses it EMBEDDED_UNHELD, deleting no row,
-    // so no deployment run chooses whom a device re-keys away (docs/spec/sync/keys.yaml, Added).
+    // B's device holds none of the vault's membership rows, so its `remove` throws there and the
+    // call is the deployment's to decide; the deployment refuses it EMBEDDED_UNHELD, deleting no
+    // row, so no deployment run chooses whom a device re-keys away (docs/spec/sync/keys.yaml,
+    // Added).
     const before = await removalsOf(d.user);
     let unheldRemove = "";
     const forwardedUsage = await measure(async () => {
       try {
-        await bounded(a.device.mutation(remove, { vault, user: d.user }));
+        await bounded(b.device.mutation(remove, { vault, user: d.user }));
         unheldRemove = "removed";
       } catch (error) {
         unheldRemove = code(error);
       }
-      await bounded(a.device.idle());
+      await bounded(b.device.idle());
     });
     rosters.setAuth(await a.rotate());
     const kept = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
@@ -632,9 +678,9 @@ export class SealedCheck {
       kept: kept.some((row) => row.user === d.user),
     };
     if (unheldRemove !== "EMBEDDED_UNHELD")
-      failures.push(`forwarded: the inviter's unheld remove answered ${unheldRemove}`);
+      verdict.fail(`forwarded: B's unheld remove answered ${unheldRemove}`);
     if (!forwarded.kept || forwarded.appends !== 0 || forwarded.keys !== before.keys)
-      failures.push(
+      verdict.fail(
         `forwarded: the refused remove ${forwarded.kept ? "kept" : "deleted"} D's row, appended ${forwarded.appends} times and left ${forwarded.keys - before.keys} new generations`,
       );
 
@@ -650,7 +696,7 @@ export class SealedCheck {
           (rows) => {
             if (rows.some((row) => row.user === a.user)) resolve();
           },
-          () => undefined,
+          watchRefused,
         );
       }),
     );
@@ -663,7 +709,7 @@ export class SealedCheck {
     stopMembers();
     const removed = { appends: appends(removedUsage), ...(await removalsOf(d.user)) };
     if (removed.appends !== 1 || removed.removes !== 1 || removed.keys !== before.keys + 1)
-      failures.push(
+      verdict.fail(
         `removed: the device's remove appended ${removed.appends} times and the keyring holds ${removed.removes} Removes of D and ${removed.keys - before.keys} new generations`,
       );
 
@@ -728,12 +774,12 @@ export class SealedCheck {
     stage = "opened";
     const writer = await answered(a.device, true);
     if (writer.rows === undefined || opens(writer.rows) !== scale)
-      failures.push(
+      verdict.fail(
         `opened: the writer's device answered ${writer.error ?? `${opens(writer.rows ?? [])} of ${scale}`}`,
       );
     const opened = await answered(b.device, true);
     if (opened.rows === undefined || opens(opened.rows) !== scale)
-      failures.push(
+      verdict.fail(
         `opened: the member's device answered ${opened.error ?? `${opens(opened.rows ?? [])} of ${scale}`}`,
       );
 
@@ -741,7 +787,7 @@ export class SealedCheck {
     const refused = await answered(c.device, false);
     const enveloped = (refused.rows ?? []).filter((row) => row.pay instanceof ArrayBuffer).length;
     if (refused.rows === undefined || enveloped !== scale)
-      failures.push(
+      verdict.fail(
         `refused: the non-member's device answered ${refused.error ?? `${enveloped} of ${refused.rows?.length ?? 0} rows enveloped`}`,
       );
 
@@ -756,7 +802,7 @@ export class SealedCheck {
       return bytes.includes(a.user) || (salary !== undefined && bytes.includes(String(salary)));
     });
     if (stored.length !== scale || leaked.length > 0)
-      failures.push(`stored: ${leaked.length} of ${stored.length} stored rows are no envelope`);
+      verdict.fail(`stored: ${leaked.length} of ${stored.length} stored rows are no envelope`);
     const envelope = stored[0]?.pay instanceof ArrayBuffer ? stored[0].pay.byteLength : 0;
 
     stage = "file";
@@ -796,11 +842,11 @@ export class SealedCheck {
       contentType: uploaded.contentType,
     };
     if (object.includes(Buffer.from(filling)))
-      failures.push("file: the deployment's object holds the file's plaintext");
+      verdict.fail("file: the deployment's object holds the file's plaintext");
     if (chunks !== FILE / CHUNK || wire.perChunk !== 16 || uploaded.size !== object.length)
-      failures.push(`file: the stored object spans ${JSON.stringify(wire)}`);
+      verdict.fail(`file: the stored object spans ${JSON.stringify(wire)}`);
     if (uploaded.contentType !== "application/octet-stream")
-      failures.push(`file: the deployment stores it as ${uploaded.contentType}`);
+      verdict.fail(`file: the deployment stores it as ${uploaded.contentType}`);
     /**
      * The device's watch of the vault's file rows, until it answers a URL the device minted, read
      * while the watch holds it (files/reads.yaml, Local: a URL given up is removed), or a refusal;
@@ -847,16 +893,16 @@ export class SealedCheck {
     const downloaded = await fileAnswer(b.device, true);
     const { served } = downloaded;
     if (served === undefined)
-      failures.push(`file: the member's device answered ${downloaded.error ?? "no URL it serves"}`);
+      verdict.fail(`file: the member's device answered ${downloaded.error ?? "no URL it serves"}`);
     else if (!Buffer.from(served.bytes).equals(plaintext) || served.type !== fileType)
-      failures.push(
+      verdict.fail(
         `file: the member's URL serves ${served.bytes.byteLength} bytes of ${served.type}, not the file`,
       );
     if (downloaded.row !== undefined && downloaded.row.size !== object.length)
-      failures.push(`file: the member's _storage row names ${downloaded.row.size} bytes`);
+      verdict.fail(`file: the member's _storage row names ${downloaded.row.size} bytes`);
     const withheld = await fileAnswer(c.device, false);
     if (withheld.error !== "EMBEDDED_UNHELD")
-      failures.push(
+      verdict.fail(
         `file: the non-member's device answered ${withheld.error ?? JSON.stringify(withheld.row)}`,
       );
     const plainPosted =
@@ -877,7 +923,7 @@ export class SealedCheck {
       (row) => row.n === 1,
     ).length;
     if (plainAnswer !== "EMBEDDED_INVALID_ARGUMENT" || plainRows !== 0)
-      failures.push(
+      verdict.fail(
         `file: a plain file named in the keyed vault answered ${plainAnswer} and the deployment holds ${plainRows} rows of it`,
       );
     const file = {
@@ -890,9 +936,9 @@ export class SealedCheck {
     };
 
     stage = "invitee";
-    // B's account was admitted by A's, which B's device never added: it pins A's account at the
-    // directory's first answer of A and seals into the vault, and A's device opens what B wrote
-    // (docs/spec/sync/keys.yaml, Trusted).
+    // B's device seals only to an audience it trusts, one whose log a root it pins signed, and the
+    // directory pins nothing: B pins A's fingerprint, as the two verify each other in person, then
+    // seals into the vault, and A's device opens what B wrote (docs/spec/sync/keys.yaml, Trusted).
     const guest = { owner: b.user, salary: 7 };
     let invitee = "";
     let stopVault = (): void => undefined;
@@ -904,10 +950,11 @@ export class SealedCheck {
           (row) => {
             if (row !== null) resolve();
           },
-          () => undefined,
+          watchRefused,
         );
       }),
     );
+    await pin(b.device, a);
     await bounded(b.device.idle());
     const inviteeUsage = await measure(async () => {
       try {
@@ -933,7 +980,7 @@ export class SealedCheck {
                 stop();
                 resolve(pay.owner === guest.owner && pay.salary === guest.salary);
               },
-              () => undefined,
+              watchRefused,
             ),
           );
         }),
@@ -951,7 +998,7 @@ export class SealedCheck {
       sealed: guestSealed,
     };
     if (invitee !== "written" || !guestOpened || !guestSealed)
-      failures.push(
+      verdict.fail(
         `invitee: the invitee's sealed write answered ${invitee}, ${guestOpened ? "opened" : "unopened"} by the inviter, ${guestSealed ? "sealed" : "unsealed"} on the deployment`,
       );
 
@@ -973,7 +1020,7 @@ export class SealedCheck {
       ),
     )) as { rows?: Secret[]; error?: string };
     if (offline.rows === undefined || opens(offline.rows) !== scale)
-      failures.push(
+      verdict.fail(
         `reopened: the member's store offline answered ${offline.error ?? `${opens(offline.rows ?? [])} of ${scale}`}`,
       );
     await reopened.destroy();
@@ -983,14 +1030,14 @@ export class SealedCheck {
     const stated = async (device: Replica, kind: string): Promise<Record<string, unknown>> => {
       const state = record(await bounded(device.query(keysState, {})));
       if (state?.kind !== kind)
-        failures.push(`keys: a device read ${String(state?.kind)}, not ${kind}`);
+        verdict.fail(`keys: a device read ${String(state?.kind)}, not ${kind}`);
       return state ?? {};
     };
     const shownState = await stated(a.device, "unlocked");
     const linkCode = text(shownState.link);
     const recoveryCode = text(shownState.recovery);
-    if (linkCode === undefined) failures.push("keys: the first device shows no link code");
-    if (recoveryCode === undefined) failures.push("keys: the first device shows no recovery code");
+    if (linkCode === undefined) verdict.fail("keys: the first device shows no link code");
+    if (recoveryCode === undefined) verdict.fail("keys: the first device shows no recovery code");
     const forms = (code: string | undefined): string[] =>
       code === undefined ? [] : [code, code.replaceAll("-", ""), code.toLowerCase()];
     const secrets = [...forms(linkCode), ...forms(recoveryCode)];
@@ -1052,7 +1099,7 @@ export class SealedCheck {
     );
     const joined = await stated(joiner.device, "unlocked");
     const keysJoined = { link: text(joined.link) !== undefined && text(joined.link) !== linkCode };
-    if (!keysJoined.link) failures.push("keys: the joined device shows no fresh link code");
+    if (!keysJoined.link) verdict.fail("keys: the joined device shows no fresh link code");
     await joiner.device.close();
 
     stage = "outbox";
@@ -1066,12 +1113,12 @@ export class SealedCheck {
     await bounded(new Promise<boolean>((resolve) => offlineWriter.auth(a.provider(), resolve)));
     const held = await answered(offlineWriter, true);
     if (held.rows === undefined)
-      failures.push(`outbox: the writer's store offline answered ${held.error ?? "no rows"}`);
+      verdict.fail(`outbox: the writer's store offline answered ${held.error ?? "no rows"}`);
     const unsent = { owner: marker, salary: 1 };
     try {
       await bounded(offlineWriter.mutation(write, { vault, n: scale, pay: unsent }));
     } catch (error) {
-      failures.push(`outbox: the offline sealed write failed: ${code(error)}`);
+      verdict.fail(`outbox: the offline sealed write failed: ${code(error)}`);
     }
     await bounded(
       offlineWriter.mutation(ledger, { vault, n: scale, pay: { owner: ledgered, salary: 1 } }),
@@ -1080,7 +1127,7 @@ export class SealedCheck {
     try {
       await bounded(offlineWriter.action(relay, { vault, n: scale + 1, owner: relayed }));
     } catch (error) {
-      failures.push(`outbox: the device action's sealed write failed: ${code(error)}`);
+      verdict.fail(`outbox: the device action's sealed write failed: ${code(error)}`);
     }
     const ahead = await offlineWriter.ahead();
     await offlineWriter.close();
@@ -1097,15 +1144,15 @@ export class SealedCheck {
       return files;
     };
     const holds = (needle: string): boolean => found(needle).length > 0;
-    if (!ahead) failures.push("outbox: the offline writes left nothing unsent");
+    if (!ahead) verdict.fail("outbox: the offline writes left nothing unsent");
     const control = found(planted);
     if (control.length !== 1 || control[0] !== scratch)
-      failures.push(
+      verdict.fail(
         `outbox: the scan found the planted marker in ${control.length} files, not the scratch file alone`,
       );
-    if (holds(marker)) failures.push("outbox: the unsent sealed write holds its plaintext");
+    if (holds(marker)) verdict.fail("outbox: the unsent sealed write holds its plaintext");
     if (holds(relayed))
-      failures.push("outbox: the device action's unsent sealed write holds its plaintext");
+      verdict.fail("outbox: the device action's unsent sealed write holds its plaintext");
     await offlineWriter.destroy();
 
     stage = "keys";
@@ -1121,9 +1168,9 @@ export class SealedCheck {
     const keysReset = {
       recovery: text(reset.recovery) !== undefined && text(reset.recovery) !== recoveryCode,
     };
-    if (!keysReset.recovery) failures.push("keys: the reset device shows no fresh recovery code");
+    if (!keysReset.recovery) verdict.fail("keys: the reset device shows no fresh recovery code");
     const resetLink = text(reset.link);
-    if (resetLink === undefined) failures.push("keys: the reset device shows no link code");
+    if (resetLink === undefined) verdict.fail("keys: the reset device shows no link code");
     seen = "rejoining the device the reset dropped";
     const dropped = await signedIn("a-joined");
     let stopLocked = (): void => undefined;
@@ -1135,7 +1182,7 @@ export class SealedCheck {
           (state) => {
             if (state.kind === "locked") resolve();
           },
-          () => undefined,
+          watchRefused,
         );
       }),
     );
@@ -1149,13 +1196,13 @@ export class SealedCheck {
       .filter(([name]) => name.endsWith("keyrings:append"))
       .reduce((calls, [, each]) => calls + each.calls, 0);
     if (rejoined !== 1)
-      failures.push(`keys: the device the reset dropped rejoined in ${rejoined} appends, not 1`);
+      verdict.fail(`keys: the device the reset dropped rejoined in ${rejoined} appends, not 1`);
     await dropped.device.destroy();
     await resetter.device.destroy();
     const keysRun = Object.keys(keysUsage).filter((name) => name.startsWith("_embedded/keys"));
     if (keysSent.quoted !== 0)
-      failures.push(`keys: ${keysSent.quoted} of ${keysSent.frames} frames sent carry a code`);
-    if (keysRun.length !== 0) failures.push(`keys: the deployment ran ${keysRun.join(", ")}`);
+      verdict.fail(`keys: ${keysSent.quoted} of ${keysSent.frames} frames sent carry a code`);
+    if (keysRun.length !== 0) verdict.fail(`keys: the deployment ran ${keysRun.join(", ")}`);
     const keys = {
       sent: keysSent,
       deploymentRuns: keysRun.length,
@@ -1170,18 +1217,16 @@ export class SealedCheck {
     const traced = {
       codes: recorded.count([...secrets, ...forms(resetLink)]),
       plaintext: recorded.count([marker]),
-      control: recorded.count([ledgered]),
+      control: recorded.count(["vaults:ledger"]),
       spans: recorded.devtools.length,
       exported: recorded.exported.length,
     };
     const exposed =
       traced.codes.devtools + traced.codes.otel + traced.plaintext.devtools + traced.plaintext.otel;
     if (exposed !== 0)
-      failures.push(
-        `recorded: the trace holds a code or a sealed value: ${JSON.stringify(traced)}`,
-      );
+      verdict.fail(`recorded: the trace holds a code or a sealed value: ${JSON.stringify(traced)}`);
     if (traced.control.devtools === 0 || traced.control.otel === 0)
-      failures.push(`recorded: the trace holds no plain argument: ${JSON.stringify(traced)}`);
+      verdict.fail(`recorded: the trace names no plain call: ${JSON.stringify(traced)}`);
 
     const push = (usage: Record<string, Usage>): Usage | undefined => usage["embedded:push"];
     const row: Row = {
@@ -1216,13 +1261,12 @@ export class SealedCheck {
         sealed: push(sealed),
         plain: push(plain),
       },
-      check: { pass: failures.length === 0, failures },
+      check: { pass: true },
     };
     console.log(`check sealed: ${JSON.stringify({ ...report, rows: undefined })}`);
-    for (const failure of failures) console.error(`check sealed: ${failure}`);
     const written = `${out}.backend.${scale}.sealed.json`;
     mkdirSync(dirname(written), { recursive: true });
     writeFileSync(written, JSON.stringify(report, null, 2));
-    process.exit(failures.length === 0 ? 0 : 1);
+    process.exit(0);
   }
 }
