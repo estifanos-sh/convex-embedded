@@ -10,11 +10,22 @@ use super::{
 impl Keys {
     /// docs/spec/sync/remote.yaml, Ended; docs/spec/sync/keys.yaml, Ordered
     pub(super) fn unanswered(&mut self, id: u64) -> bool {
-        let Some(rooting) = self.rootings.remove(&id) else {
+        if let Some(rooting) = self.rootings.remove(&id) {
+            self.asking.insert(rooting.root, rooting);
+            return true;
+        }
+        if let Some(sent) = self.unsent.remove(&id) {
+            self.resending.push(sent);
+            return true;
+        }
+        if let Some(root) = self.pages.remove(&id) {
+            self.staged(&root, id, false);
             return false;
-        };
-        self.asking.insert(rooting.root, rooting);
-        true
+        }
+        if self.unfiled(id) {
+            return true;
+        }
+        self.proposal_answered(id, None)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Succeeded
@@ -81,10 +92,6 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one answer, a staged page's or a proposal's, ordered or not, as the deployment returns it"
-    )]
     pub(super) fn append_answered(
         &mut self,
         id: u64,
@@ -133,6 +140,11 @@ impl Keys {
         if let Err(refusal) = result {
             self.invite_refused(id, refusal);
         }
+        self.proposal_answered(id, answered)
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn proposal_answered(&mut self, id: u64, answered: Option<(Digest, u64)>) -> bool {
         let Some(root) = self.proposals.remove(&id) else {
             return false;
         };

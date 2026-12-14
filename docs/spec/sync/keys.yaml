@@ -1320,7 +1320,10 @@ Ordered:
     append's answer names bounds signing only until a read of the log answers a shorter one. A root
     whose append a session ended unanswered (sync/remote.yaml, Ended) is neither torn down nor signed
     again: the device reads its log, a log holding the whole root orders it, and otherwise the calls
-    carrying it are sent again as they were signed, past those the log already holds. A root
+    carrying it are sent again as they were signed, past those the log already holds; any other
+    append a session ended unanswered is answered as one the log may hold: an entry's log is read
+    before the device signs on it again, a sender record is sent again with the deployment's next
+    answer, a staging page is staged again and a join is filed again. A root
     the deployment refuses is not signed again until a `find` answer of its name moves, and a
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes and each of its own sender records stays in its store until the

@@ -2149,6 +2149,117 @@ fn ended_root(seed: Digest, dir: &Path, landed: bool) -> Result<Lapsed, String> 
     })
 }
 
+/// What a creator's device does once a session ended before the deployment answered its `Named`
+/// entry and its first sender record (docs/spec/sync/keys.yaml, Ordered, Hosted).
+struct Unwaited {
+    /// The `Named` entries the deployment filed in the audience's log at the end.
+    named: u64,
+    /// The sender records the deployment filed at the end.
+    senders: u64,
+    /// The push the device still withholds at the end, if any.
+    withheld: Option<u64>,
+}
+
+/// Whether `args` appends an entry whose op is `Named`.
+fn names_row(args: &value::Object) -> Result<bool, String> {
+    let Some(Value::Array(entries)) = args.get("entries") else {
+        return Ok(false);
+    };
+    for bytes in entries {
+        if let Value::Bytes(bytes) = bytes
+            && matches!(decoded(bytes)?.body.op, Op::Named { .. })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The sender records `args` appends.
+fn sends(args: &value::Object) -> u64 {
+    match args.get("senders") {
+        Some(Value::Array(senders)) => u64::try_from(senders.len()).unwrap_or(u64::MAX),
+        _ => 0,
+    }
+}
+
+/// A creator's device in its own new audience, its push settled under hosted ids, whose session
+/// ended before the deployment answered the `Named` entry and the first sender record it sent,
+/// then run against a deployment that files its appends.
+fn unwaited(seed: Digest, dir: &Path) -> Result<Unwaited, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = crate::fixture::minted(TABLE, 0);
+    let row = crate::fixture::minted(MEMBERS, 0);
+    let hosted = (
+        super::store::numbered_id(200, 1),
+        super::store::numbered_id(201, 1),
+    );
+    let store = created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let mut named = false;
+    let mut sent = false;
+    let mut sealed = false;
+    let mut senders = 0;
+    for round in 0..24 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        device.turn(&store)?;
+        if !sealed
+            && device
+                .seal_online((TABLE, &vault), FIELD, b"sealed")
+                .is_ok()
+        {
+            sealed = true;
+            device.bind(1);
+        }
+        let mut answers = Vec::new();
+        for append in device.appends() {
+            let naming = names_row(&append.args)?;
+            let sending = sends(&append.args) > 0;
+            if (naming && !named) || (sending && !sent) {
+                named |= naming;
+                sent |= sending;
+                answers.push(remote::KeyringAnswer::Unanswered { id: append.id });
+                continue;
+            }
+            let answer = filed_answer(&mut filed, &append);
+            if matches!(
+                &answer,
+                remote::KeyringAnswer::Appended { result: Ok(_), .. }
+            ) {
+                senders += sends(&append.args);
+            }
+            answers.push(answer);
+        }
+        for (key, read) in device.reads() {
+            if let Some(result) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read { key, result });
+            }
+        }
+        device.answer(answers);
+    }
+    if !named || !sent {
+        return Err(format!(
+            "a creator that sent no Named entry ({named}) or sender record ({sent})"
+        ));
+    }
+    let mut logged = 0;
+    for log in filed.logs.values() {
+        for entry in log {
+            logged += u64::from(matches!(decoded(&entry.bytes)?.body.op, Op::Named { .. }));
+        }
+    }
+    Ok(Unwaited {
+        named: logged,
+        senders,
+        withheld: device.withheld(),
+    })
+}
+
 /// A creator's device whose first root of the vault its own push inserted the deployment refused,
 /// restarted from its store once the refusal was answered, then run against a deployment that
 /// files its appends (docs/spec/sync/keys.yaml, Ordered, Hosted; docs/spec/sync/sealer.yaml, Asked).
@@ -2968,7 +3079,22 @@ fn unordered_roots(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's root its session ended on, unfiled then filed: roots filed {} and {}; appends refused after {} and {}; the value sealed before opened {} and {}; sealed again {} and {}",
         lost.roots, landed.roots, lost.refused, landed.refused, lost.opened, landed.opened, lost.sealed, landed.sealed
     ));
-    Ok(reroots && lapsed)
+    let unwaited = unwaited([18; 32], &dir)?;
+    let waits = unwaited.named == 1 && unwaited.senders == 1 && unwaited.withheld.is_none();
+    lines.push(super::gate(
+        "sealer: appends other than a root whose session ended before they were answered",
+        "filed",
+        "appends",
+        (1, 1),
+        (unwaited.named, unwaited.senders),
+        "= 1 each, and no push withheld",
+        waits,
+    ));
+    lines.push(format!(
+        "sealer: a Named entry and a sender record a session ended on: Named entries filed {}; sender records filed {}; push withheld {:?}",
+        unwaited.named, unwaited.senders, unwaited.withheld
+    ));
+    Ok(reroots && lapsed && waits)
 }
 
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {

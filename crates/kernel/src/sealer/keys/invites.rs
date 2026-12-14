@@ -825,6 +825,19 @@ impl Keys {
         true
     }
 
+    /// docs/spec/sync/keys.yaml, Join; docs/spec/sync/remote.yaml, Ended
+    pub(super) fn unfiled(&mut self, id: u64) -> bool {
+        let Some(token) = self.filing.remove(&id) else {
+            return false;
+        };
+        if let Some(entering) = self.entering.get_mut(&token)
+            && matches!(entering.stage, Stage::Sent { id: sent } if sent == id)
+        {
+            entering.stage = Stage::Unfiled;
+        }
+        true
+    }
+
     /// docs/spec/sync/keys.yaml, Join
     pub(super) fn filed(
         &mut self,
