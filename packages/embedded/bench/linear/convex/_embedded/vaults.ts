@@ -34,6 +34,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       float: "mutation",
       forge: "mutation",
       found: "mutation",
+      foundPlain: "mutation",
       hand: "mutation",
       keep: "mutation",
       ledger: "mutation",

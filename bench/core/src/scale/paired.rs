@@ -1622,6 +1622,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     keyless(&mut world, judged)?;
     stamped(&mut world, judged)?;
     spread(&mut world, judged)?;
+    orphaned(&mut world, judged)?;
     forged(&mut world, judged)?;
     reached(&mut world, judged)?;
     founded(&mut world, dir, judged)?;
@@ -3176,6 +3177,57 @@ fn affixed(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             sealed_x.as_ref().map_or_else(Clone::clone, |_| "sealed".to_owned()),
             both.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
             sealed_y.as_ref().map_or_else(Clone::clone, |_| "sealed".to_owned()),
+        ),
+    );
+    Ok(())
+}
+
+/// `orphaned`: Alice inserts a sealed vault and, in the same run, writes a plain pay into its
+/// first row. Her device refuses the run `EMBEDDED_INVALID_ARGUMENT`, writing nothing, so it roots no
+/// keyring for the vault the refused run inserted: the deployment holds as many keyrings after it
+/// as before (docs/spec/fields/sealed.yaml, Audience, Image; docs/spec/sync/keys.yaml, Rooted).
+fn orphaned(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    let before = world.socket.rows("keyrings")?.len();
+    world.socket.heard = Some(Vec::new());
+    let found = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:foundPlain",
+        &object(&[
+            ("run", Value::String(format!("{RUN}-orphaned"))),
+            (
+                "plain",
+                object(&[
+                    ("owner", Value::String("alice".into())),
+                    ("salary", Value::Float64(1.0)),
+                ]),
+            ),
+        ]),
+    );
+    let settled = world.settle();
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let (_, rejected) = pushes(&heard, false);
+    let after = world.socket.rows("keyrings")?.len();
+    let vaults = world
+        .socket
+        .rows("vaults")?
+        .into_iter()
+        .filter(|row| row["run"].as_str() == Some(&format!("{RUN}-orphaned")))
+        .count();
+    judged.check(
+        "orphaned",
+        found
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("EMBEDDED_INVALID_ARGUMENT"))
+            && settled.is_ok()
+            && rejected.is_empty()
+            && vaults == 0
+            && after == before,
+        format!(
+            "alice wrote a plain pay into the sealed vault her run inserts: {}; rejected {rejected:?}; the deployment holds {vaults} such vault(s) and {before} keyring(s) before, {after} after",
+            found.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
     Ok(())

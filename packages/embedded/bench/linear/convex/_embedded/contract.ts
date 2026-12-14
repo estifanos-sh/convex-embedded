@@ -543,6 +543,7 @@ const entries = {
     float: { kind: "mutation", placement: "replicated", visibility: "public" },
     forge: { kind: "mutation", placement: "replicated", visibility: "public" },
     found: { kind: "mutation", placement: "replicated", visibility: "public" },
+    foundPlain: { kind: "mutation", placement: "replicated", visibility: "public" },
     hand: { kind: "mutation", placement: "replicated", visibility: "public" },
     keep: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -605,7 +606,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "edea85db87ac7d6c8f91e07de35b70913a646c25bb365dab95483929e20b5fa0";
+export const moduleGraphHash = "1109aec17156147ab28ecb7b7b93ee005a2ec6c9103dc94633ad409ba088cad9";
 
 export const schemaHash = "13baa588ecedef119239b7cf31d7b967cabeb6c91f9fb7c86b742c1fa7b99c36";
 

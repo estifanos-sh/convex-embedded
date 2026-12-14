@@ -395,6 +395,22 @@ export const spread = replicated.mutation({
   },
 });
 
+/**
+ * A sealed vault of `run` and its row 1, its pay a plain value the handler writes: refused in the
+ * keyed vault the same run inserts (docs/spec/fields/sealed.yaml, Audience, Image).
+ */
+export const foundPlain = replicated.mutation({
+  args: { run: v.string(), plain: v.any() },
+  handler: async (ctx, { run, plain }) => {
+    const user = await getAuthUserId(ctx);
+    if (user === null) throw new ConvexError({ code: "NOT_SIGNED_IN" });
+    const vault = await ctx.db.insert("vaults", { run, kind: "sealed" });
+    await ctx.db.insert("vaultMembers", { vault, user });
+    await ctx.db.insert("secrets", { vault, n: 1, pay: plain });
+    return vault;
+  },
+});
+
 /** The control of `write`: the same pay, plain. */
 export const ledger = replicated.mutation({
   args: {

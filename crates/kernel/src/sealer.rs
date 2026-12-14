@@ -1573,6 +1573,34 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Rooted, Generation; docs/spec/fields/sealed.yaml, Call
+    /// docs/spec/sync/keys.yaml, Hosted, Generation
+    fn inserted_keyed(
+        &self,
+        store: &storage::Step<'_>,
+        audience: &str,
+        row: Option<&str>,
+    ) -> Result<Option<bool>, Unsealed> {
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if named(store, audience, row)
+            .map_err(Failure::from)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        Ok(inserted(store, audience, row)
+            .map_err(Failure::from)?
+            .map(|doc| self.keyed_doc(audience, &doc)))
+    }
+
+    /// docs/spec/sync/keys.yaml, Generation
+    fn keyed_doc(&self, audience: &str, doc: &Value) -> bool {
+        self.keyed_tables
+            .get(audience)
+            .is_none_or(|(field, keyed)| doc.get(field) == Some(keyed))
+    }
+
     fn root_inserted(
         &mut self,
         store: &storage::Step<'_>,
@@ -1583,10 +1611,7 @@ impl Sealer {
         let Some(doc) = inserted(store, audience, row).map_err(Failure::from)? else {
             return Ok(None);
         };
-        let keyed = self
-            .keyed_tables
-            .get(audience)
-            .is_none_or(|(field, keyed)| doc.get(field) == Some(keyed));
+        let keyed = self.keyed_doc(audience, &doc);
         let Some(keys) = self.held.keys_mut() else {
             return Ok(None);
         };
@@ -1661,9 +1686,12 @@ impl Sealer {
             .get(&declared.audience)
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let row = self.audience_row(store, entropy, (table, field), (&audience, id.as_deref()))?;
-        if self.keyless_row(store, (&audience, &row))? {
-            return Ok(());
+        if self.inserted_keyed(store, &audience, id.as_deref())? != Some(true) {
+            let row =
+                self.audience_row(store, entropy, (table, field), (&audience, id.as_deref()))?;
+            if self.keyless_row(store, (&audience, &row))? {
+                return Ok(());
+            }
         }
         Err(refused(
             "EMBEDDED_INVALID_ARGUMENT",
