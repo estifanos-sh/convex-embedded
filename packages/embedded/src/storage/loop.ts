@@ -10,6 +10,7 @@ import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 import type { Turns } from "../../../../docs/spec/storage/lifecycle.yaml";
 import type { Turned, Wiped } from "../../../../docs/spec/runtime/port.yaml";
 import type { Unwind } from "../../../../docs/spec/storage/end.md";
+import type { Synced } from "../../../../docs/spec/runtime/addon.yaml";
 
 /** {@link Turned} */
 export interface CoreAddon {
@@ -17,6 +18,8 @@ export interface CoreAddon {
   call(monoMs: number, wallMs: number, request: Uint8Array, tail?: Uint8Array): Uint8Array;
   exchange(monoMs: number, wallMs: number, inputs: Uint8Array<ArrayBuffer>): Uint8Array;
   close(monoMs: number, wallMs: number): Promise<void> | void;
+  /** {@link Synced} */
+  synced?(woken: () => void): void;
 }
 
 const MAX_WAKE_MS = 2_147_483_647;
@@ -95,6 +98,7 @@ export class Loop implements Transport {
         ? new Immediate()
         : new Channel(() => weak.deref()?.turn());
     host.ended((error) => weak.deref()?.end(error));
+    addon.synced?.(() => weak.deref()?.schedule());
     this.schedule();
   }
 

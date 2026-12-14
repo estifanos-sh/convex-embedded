@@ -398,7 +398,7 @@ impl Driven {
             crate::KEY,
             now(step),
             std::sync::Arc::new(
-                ::host::SyncThread::open()
+                ::host::SyncThread::open(|| {})
                     .map_err(|_| "the store's sync thread could not start".to_owned())?,
             ),
         )

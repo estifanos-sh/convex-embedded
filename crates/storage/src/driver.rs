@@ -748,6 +748,11 @@ impl Driver {
         Some(fence)
     }
 
+    /// docs/spec/storage/maintenance.md, Fenced
+    pub(crate) fn fence_out(&self) -> bool {
+        matches!(&*self.fencing.lock(), Handoff::Handed { done, .. } if done.get().is_none())
+    }
+
     /// docs/spec/storage/durability.md, Asked
     pub(crate) fn fence_take(&self) -> Result<(), StorageError> {
         let mut fencing = self.fencing.lock();

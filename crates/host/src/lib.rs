@@ -105,7 +105,14 @@ impl Host {
             .spawn(move || {
                 let core = Clock::open().and_then(|(clock, entropy)| {
                     let (poll, waker) = Wait::open()?;
-                    let syncer = SyncThread::open()?;
+                    let woken = Arc::clone(&waker);
+                    let syncer = SyncThread::open(move || {
+                        #[expect(
+                            clippy::unused_result_ok,
+                            reason = "docs/spec/runtime/host.yaml, Synced"
+                        )]
+                        woken.wake().ok();
+                    })?;
                     Core::open(
                         &path,
                         &selector_key,

@@ -227,6 +227,9 @@ impl Core {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("store maintenance");
         let maintenance = step.maintenance();
+        if maintenance.fenced() {
+            return Ok(IDLE);
+        }
         let due = maintenance.due();
         let stepped = if due > 0 {
             maintenance.step(due).map(|step| step.owes())

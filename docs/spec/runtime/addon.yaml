@@ -15,7 +15,9 @@ Synced:
   rule: >-
     The addon hands a fence the core asks (storage/durability.md, Asked) to one sync thread of its
     own, which the store's close ends; the browser module, whose worker is its only thread, syncs
-    it as its turn ends. The completion is taken at the core's next call or exchange.
+    it as its turn ends. The sync thread wakes the store's loop once a fence returns, through a
+    weak threadsafe callback that keeps no process alive, so the completion is taken at the turn
+    that wake schedules (principles.Events), never by a poll.
   from: [Native, Module, storage/durability.Asked]
 
 Module:

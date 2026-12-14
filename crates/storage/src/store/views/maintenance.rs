@@ -170,6 +170,12 @@ impl Maintenance<'_> {
         self.step(frames).map(|step| step.owes())
     }
 
+    /// docs/spec/storage/maintenance.md, Fenced
+    #[must_use]
+    pub fn fenced(&self) -> bool {
+        self.store.driver.fence_out()
+    }
+
     #[must_use]
     pub fn due(&self) -> u64 {
         self.store.driver.due()

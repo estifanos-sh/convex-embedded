@@ -105,6 +105,13 @@ finds at most a step's bytes unwritten. Measured on Linux: ordering a piece a st
 the freeze's 2 to 4 ms onto one turn in 70 (p99 0.95 to 1.8 ms), since a sync costs the bytes it
 writes back.
 
+## Fenced
+
+While a fence handed to the sync thread (storage/durability.md, Asked) has not returned, no step
+runs: a step's order would wait behind that sync (Apple's `F_BARRIERFSYNC` behind `F_FULLFSYNC`
+held 4.2 to 5.8 ms against 1.2 to 1.7 ms without one), so the debt stays owed and the step runs
+at the turn the fence's return wakes (runtime/host.yaml, Synced; runtime/addon.yaml, Synced).
+
 ## Close
 
 A fold at the file bound waits on the merges under way, and a close finishes them, so no merge begun

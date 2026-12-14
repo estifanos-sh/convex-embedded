@@ -6,9 +6,12 @@
 )]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, OnceLock};
 
 use kernel::{Core, Time};
+use napi::Status;
 use napi::bindgen_prelude::Uint8Array;
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 use storage::{EmbeddedStore, StorageError};
 
@@ -36,7 +39,12 @@ pub fn dial(deployment: String, header: Option<String>) -> Option<Vec<String>> {
 pub struct Store {
     state: State,
     now: Time,
+    /// docs/spec/runtime/addon.yaml, Synced
+    woken: Arc<OnceLock<Woken>>,
 }
+
+/// docs/spec/runtime/addon.yaml, Synced
+type Woken = ThreadsafeFunction<(), (), (), Status, false, true>;
 
 /// docs/spec/storage/end.md, Unwind
 enum State {
@@ -71,9 +79,15 @@ impl Store {
             ))
         })?;
         let now = time(mono_ms, wall_ms)?;
+        let woken = Arc::new(OnceLock::<Woken>::new());
+        let held = Arc::clone(&woken);
         let core = caught(|| {
-            let syncer = host::SyncThread::open()
-                .map_err(|failure| napi::Error::from_reason(failure.bridge()))?;
+            let syncer = host::SyncThread::open(move || {
+                if let Some(woken) = held.get() {
+                    woken.call((), ThreadsafeFunctionCallMode::NonBlocking);
+                }
+            })
+            .map_err(|failure| napi::Error::from_reason(failure.bridge()))?;
             Core::open(
                 &path,
                 &selector_key,
@@ -88,7 +102,18 @@ impl Store {
         Ok(Self {
             state: State::Open(Box::new(core)),
             now,
+            woken,
         })
+    }
+
+    /// docs/spec/runtime/addon.yaml, Synced
+    #[napi]
+    pub fn synced(&self, woken: Woken) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "docs/spec/runtime/addon.yaml, Synced"
+        )]
+        self.woken.set(woken).ok();
     }
 
     /// docs/spec/runtime/addon.yaml, Native

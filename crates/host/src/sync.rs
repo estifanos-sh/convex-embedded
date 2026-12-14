@@ -9,13 +9,14 @@ pub struct SyncThread(Sender<storage::Fence>);
 
 impl SyncThread {
     /// docs/spec/runtime/host.yaml, Synced
-    pub fn open() -> Result<Self, Failure> {
+    pub fn open(woken: impl Fn() + Send + 'static) -> Result<Self, Failure> {
         let (fences, handed) = mpsc::channel::<storage::Fence>();
         std::thread::Builder::new()
             .name("convex-embedded-sync".to_owned())
             .spawn(move || {
                 for fence in handed {
                     fence.sync();
+                    woken();
                 }
             })
             .map_err(|_| unstarted())?;
