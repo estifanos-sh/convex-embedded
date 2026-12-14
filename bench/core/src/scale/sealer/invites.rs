@@ -24,15 +24,18 @@
 //! - **stale escrow**: a `Key` that removes nobody wraps its generation to each live invite's
 //!   recipient (Invited);
 //! - **owed removal**: a device holding a committed membership delete owes the user's `Remove`
-//!   itself, so a remover removed before it appended strands nothing (Added).
+//!   itself, so a remover removed before it appended strands nothing (Added);
+//! - **seated**: a joiner's own membership row, made by its join, owes its `Invited` and signs no
+//!   `Add` of itself, which the deployment would refuse and so hold the join's seat (Added,
+//!   Invited).
 
 use kernel::{Sealing, Share};
-use seal::layout::{Entry, Kind, Op, Wrap};
+use seal::layout::{Entry, Kind, Member, Name, Op, Wrap};
 use seal::{Entropy, Invitation, SealError};
 use storage::{KeyringEntry, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Object, Reader, Value};
 
-use super::{Account, TABLE, audience, encoded, fail};
+use super::{Account, MEMBERS, TABLE, audience, encoded, fail, members_store};
 
 pub(super) const URL: &str = "https://notes.example/join";
 
@@ -372,6 +375,54 @@ fn refusal(message: &str) -> remote::KeyringRefusal {
         message: message.to_owned(),
         removed: None,
     }
+}
+
+/// The seated seed: a joiner holds a keyless audience that names it nowhere and owes the `Add` of
+/// its own membership row, which its join made; it signs no `Add` of itself, the `Invited` its
+/// join owes being its seat (docs/spec/sync/keys.yaml, Added, Invited).
+fn seated(seed: Digest) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let joiner = Account::new(&mut entropy, "joiner").map_err(fail)?;
+    let vault = super::super::store::numbered_id(250, 0);
+    let member = super::super::store::numbered_id(251, 0);
+    let root = Entry::signed(
+        &owner.device,
+        [0; 32],
+        Some(owner.anchor().map_err(fail)?),
+        Op::Root {
+            name: Name::Row {
+                table: TABLE.to_owned(),
+                row: vault.clone(),
+                keyed: false,
+            },
+            member: Member {
+                kind: Kind::Account,
+                key: owner.root().map_err(fail)?,
+            },
+            public: None,
+        },
+    )
+    .map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    joiner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    owner.held(&mut entropy, false, &mut held).map_err(fail)?;
+    held.logs.push((
+        root.digest().map_err(fail)?,
+        kept(vec![encoded(&root, Entry::encode)]),
+    ));
+    let dir = std::env::temp_dir().join("device-harness");
+    let store =
+        members_store(&dir, &vault, &[(&member, "joiner")]).map_err(|error| error.to_string())?;
+    let mut joining = Sealing::load(&joiner.seed, "joiner", held)?;
+    joining.owe((TABLE, &vault), "joiner", (MEMBERS, &member), false);
+    joining.advance(&store)?;
+    let added = joining.appends().iter().any(|append| {
+        entries_of(append).iter().any(|bytes| {
+            decoded(bytes).is_some_and(|entry| matches!(entry.body.op, Op::Add { .. }))
+        })
+    });
+    Ok(u64::from(!added))
 }
 
 /// The re-mint seed: another member's append outruns the `Invite`, which the deployment refuses
@@ -873,6 +924,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let refusing = refusing([57; 32])?;
     let lapsed = lapsed_refusing([60; 32])?;
     let (restart_ordered, restart_typed) = restarted([58; 32])?;
+    let seated = seated([60; 32])?;
     let seeds = [
         (
             "invite act end to end",
@@ -903,6 +955,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ("stale escrow refreshed by a Key", refreshed),
         ("a removed device's invite escrowed by no Key", unheld),
         ("owed Remove survives its remover", owed),
+        ("a joiner's own membership row signs no Add of it", seated),
     ];
     let mut pass = true;
     for (name, held) in seeds {

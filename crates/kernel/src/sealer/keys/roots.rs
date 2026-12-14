@@ -456,6 +456,10 @@ impl Keys {
                             .as_ref()
                             .is_some_and(|named| log.rooted(named, root).is_ok())
                     };
+                    // docs/spec/sync/keys.yaml, Added, Invited
+                    if member.0 == account && !current(&account) {
+                        continue;
+                    }
                     // docs/spec/sync/keys.yaml, Added
                     let since = log.admitted(&member.0).is_some_and(|(_, at)| at >= each.at)
                         || log.removed(&member.0).is_some_and(|at| at >= each.at);
