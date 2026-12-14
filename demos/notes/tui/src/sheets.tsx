@@ -1,3 +1,4 @@
+import { useAuthActions } from "@convex-dev/auth/react";
 import type { KeyEvent } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
@@ -289,9 +290,11 @@ type Entry =
 /**
  * This machine's keys (docs/spec/sync/keys.yaml): locked, its request as a code the account's other
  * device scans, or a code typed here; unlocked, the account's devices, a new device's request
- * typed to add it (`a`), and the recovery code still to be written down.
+ * typed to add it (`a`), and the recovery code still to be written down. Either way `o` signs this
+ * machine out.
  */
 export function Devices(props: { onClose: () => void }): ReactNode {
+  const { signOut } = useAuthActions();
   const keys = useQuery(state, {});
   const listed = useQuery(devices, {});
   const run = useMutation(unlock);
@@ -307,6 +310,7 @@ export function Devices(props: { onClose: () => void }): ReactNode {
       return;
     }
     if (key.name === "escape" || key.name === "q") return props.onClose();
+    if (key.name === "o") return void signOut();
     if (key.name === "a" || key.name === "c") {
       setRefused(null);
       setEntry({ kind: "drafted", text: "" });
@@ -342,15 +346,18 @@ export function Devices(props: { onClose: () => void }): ReactNode {
             ? saved === null
               ? [
                   ["c", "type a code"],
+                  ["o", "sign out"],
                   ["esc", "close"],
                 ]
               : [
                   ["c", "type a code"],
                   ["r", "use saved recovery code"],
+                  ["o", "sign out"],
                   ["esc", "close"],
                 ]
             : [
                 ["a", "add a device"],
+                ["o", "sign out"],
                 ["esc", "close"],
               ]
       }

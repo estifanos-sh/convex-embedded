@@ -26,8 +26,9 @@ export function SignIn(): ReactNode {
       callback.state.subscribe(() => {
         const now = callback.state.get();
         if (now.kind !== "signed") return;
-        setSession(now.session).catch((error: unknown) =>
-          setAdopted({ kind: "failed", said: said(error) }),
+        setSession(now.session).then(
+          () => callback.settle(),
+          (error: unknown) => setAdopted({ kind: "failed", said: said(error) }),
         );
       }),
     [setSession],

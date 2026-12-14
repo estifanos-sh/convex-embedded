@@ -1,6 +1,6 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { account, client, menus, navigator } from "./client";
+import { client, menus, navigator } from "./client";
 import { decodeFailure, detail } from "./failure";
 import { explain, spoken, type Stance } from "./stance";
 
@@ -67,7 +67,7 @@ function askName(kind: "shared" | "private"): void {
 
 /**
  * The account's menu: its name and where its writes stand, then Settings, Trash, a new space of
- * either kind in one step, joining one, and Sign out, and once sync stopped, why.
+ * either kind in one step, joining one, and once sync stopped, why.
  */
 export function openMenu(name: string, state: Stance): void {
   menus.show(
@@ -84,15 +84,6 @@ export function openMenu(name: string, state: Stance): void {
         label: "Scan to join",
         glyph: "scanCode" as const,
         run: () => navigator.push({ kind: "scan" }),
-      },
-      {
-        label: "Sign out",
-        glyph: "signOut",
-        destructive: true,
-        run: () => {
-          navigator.reset([]);
-          account.signOut();
-        },
       },
     ],
     spoken(state),

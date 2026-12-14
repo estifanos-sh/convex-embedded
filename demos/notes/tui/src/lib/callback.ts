@@ -65,6 +65,11 @@ export class Callback {
     return url.href;
   }
 
+  /** Drops a session once it was adopted, so the form shows again after a sign-out. */
+  settle(): void {
+    if (this.state.get().kind === "signed") this.state.write({ kind: "idle" });
+  }
+
   close(): void {
     const current = this.state.get();
     if (current.kind !== "asked") return;

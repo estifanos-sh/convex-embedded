@@ -1,4 +1,3 @@
-import { useAuthActions } from "@convex-dev/auth/react";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   ChevronRight,
@@ -157,7 +156,6 @@ export const Sidebar = memo(function Sidebar(props: { route: Route }): ReactElem
 /** Who is signed in, as Linear's workspace switcher: the avatar, the name, and its menu. */
 function Account(): ReactElement {
   const { me } = useShell();
-  const { signOut } = useAuthActions();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<SidebarMenuButton className="min-w-0 flex-1 font-medium" />}>
@@ -173,7 +171,6 @@ function Account(): ReactElement {
             Settings
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => router.go({ kind: "trash" })}>Trash</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => void signOut()}>Sign out</DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
